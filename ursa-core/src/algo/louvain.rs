@@ -149,8 +149,16 @@ fn louvain_over(
     }
     // The modularity of the partition so far (the current level's
     // singletons), traced only.
+    // Its passes are timed apart (`tracing_secs`), so the run's time can be
+    // told without them.
+    let mut tracing_secs = 0.0;
     let mut q = match tracing {
-        true => graph.modularity(None, resolution),
+        true => {
+            let t = Stopwatch::start();
+            let q = graph.modularity(None, resolution);
+            tracing_secs += t.secs();
+            q
+        }
         false => 0.0,
     };
     let mut depth = 0usize;
@@ -202,7 +210,9 @@ fn louvain_over(
             level = Some(Linked::from_sorted(c + isolated, pos));
         }
         if let Some(t) = &mut traced {
+            let clock = Stopwatch::start();
             t.q_next = graph.modularity(Some(&comm), resolution);
+            tracing_secs += clock.secs();
         }
         let aggregation_clock = Stopwatch::start();
         graph = graph.aggregate_owned(&comm, c);
@@ -219,9 +229,10 @@ fn louvain_over(
     if tracing {
         trace::say(|| {
             format!(
-                "louvain: {} levels, modularity {q:.6}, {:.2} s",
+                "louvain: {} levels, modularity {q:.6}, {:.2} s \
+                 (and {tracing_secs:.2} s measuring modularity for these notices)",
                 depth + 1,
-                clock.secs()
+                clock.secs() - tracing_secs
             )
         });
     }
