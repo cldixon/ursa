@@ -39,7 +39,9 @@ jobs:
 
       - name: Install the released ursa
         run: |
-          curl -fsSL https://ursagraph.dev/install.sh | URSA_VERSION="$URSA_VERSION" sh
+          # The installer from this checkout (the one ursagraph.dev serves once
+          # the site deploys), so the smoke test doesn't wait on a deploy.
+          URSA_VERSION="$URSA_VERSION" sh site/public/install.sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install uv
