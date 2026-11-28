@@ -1,6 +1,6 @@
 ---
 title: "Command line"
-description: "Run SQL with ursa -c, -f and stdin, in scripts, and from coding agents."
+description: "Run SQL with ursa -c, -f and stdin, in scripts and from coding agents, and open the shell in a browser tab with ursa serve."
 ---
 
 `ursa` with SQL to run runs it and exits, as `duckdb -c` does. In a terminal with nothing to run it starts [the shell](/docs/cli/shell/).
@@ -57,3 +57,21 @@ ursa --skill > ~/.claude/skills/ursa-sql/SKILL.md
 ```
 
 An agent should read results as `--format json` or `--format ndjson` (see [Reading results in a program](/docs/import-export/output/#reading-results-in-a-program)): a table shows at most 40 rows, while CSV and JSON write every row.
+
+## In a browser tab: `ursa serve`
+
+`ursa serve` runs the same shell in a browser tab on your machine, over a local WebSocket to this native engine, with the graph view beside it:
+
+```bash
+ursa serve                 # in memory, in the current directory
+ursa serve data/           # relative paths in queries are data/'s
+ursa serve club.ursa       # the database, as `ursa club.ursa` opens it
+```
+
+It prints a link with a one-time token and opens it in your default browser; `--no-open` only prints it. To open it, it gives the browser a page that redirects to the link, written to a temporary directory only you can read and removed when the server stops, so the token is never on a command line, where other users of the machine could see it. A browser that cannot read the temporary directory (Firefox installed as a snap, on Ubuntu, has a /tmp of its own) shows an error: open the printed link instead. It listens on `127.0.0.1` and `::1` only, on port 4280 or the next free one (`--port N`). Ctrl+C stops it.
+
+A directory, or a database file's own directory, is where relative paths resolve, and where the server writes: `COPY … TO`, `.output` and `.once` take a relative path under it. The shell's tab keeps what `COPY … TO 'name'` writes in the session, as [Ursa Shell](https://shell.ursagraph.dev) in the browser does (`.files` lists them).
+
+`--read-only` writes no files, for pairing with an agent: `COPY … TO`, `INSERT INTO` a table of files, `.output`, `.once`, `ATTACH` of a database that does not exist, and anything that would change the database (opened read-only) are refused. Views and tables in memory still work.
+
+The release binaries (the installers' and GitHub's) have the page built in. A build with `cargo install ursa-cli --features serve` has not: pass `--assets DIR`, a `web/dist` built from Ursa's repository.

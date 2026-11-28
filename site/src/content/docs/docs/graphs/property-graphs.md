@@ -14,10 +14,6 @@ CREATE VIEW ties    AS SELECT * FROM 'karate_edges.csv';
 
 ## CREATE PROPERTY GRAPH
 
-:::note[New in 0.7]
-0.6.0 accepts one vertex table with a `KEY` and one edge table. Several tables, optional `KEY`, `AS` names, `LABEL` and `PROPERTIES` (DuckPGQ's syntax included) are new in `ursa-cli` 0.7.
-:::
-
 Defines a graph over vertex tables and edge tables. The syntax is SQL/PGQ's, the property graph part of the SQL standard, so a graph definition written for another SQL/PGQ engine, such as DuckPGQ, runs here too:
 
 ```text

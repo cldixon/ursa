@@ -1,49 +1,32 @@
 name: Docs
 
-# The documentation site: Zensical builds docs/ into a static site, and GitHub
-# Pages serves it at https://cldixon.github.io/ursa/.
+# The docs are the website's, in site/ (Astro and Starlight, for
+# https://ursagraph.dev/docs/). Three jobs:
 #
-# The `site` job builds the website in site/ (Astro and Starlight, for
-# https://ursagraph.dev), so a broken page or link fails the check.
-# site-deploy.yml deploys it from main.
-#
-# Five jobs, with `site` and `sql-examples` (the SQL in the docs pages) above. `build` runs on every pull request that touches the docs and on every
-# push to main, in strict mode, so a broken link or a page missing from the nav
-# fails the check instead of shipping. `examples` runs the code in the docs pages
-# and the README. `deploy` runs only on main, after a successful build, and
-# publishes through the Pages deployment API — no gh-pages branch, no committed
-# build output.
-#
-# Deliberately separate from ci.yml: the docs never gate the code and the code
-# build never gates the docs. `build` needs no native extension; the pages are
-# markdown with their example output committed, so it takes seconds. `examples`
-# does build the extension, because ci.yml skips docs-only changes and something
-# still has to prove the examples run. A change to both code and docs runs these
-# tests twice (here and in ci.yml's pytest); that is the price of the skip.
-#
-# One-time setup (repository Settings -> Pages): set Source to "GitHub Actions".
-# The site lives under the repository path, so `site_url` in zensical.toml
-# carries the /ursa/ prefix; there is no custom domain.
+# - `site` builds the website on every pull request that touches it, so a
+#   broken page or a broken link between docs pages fails the check.
+#   site-deploy.yml deploys it from main.
+# - `sql-examples` runs the SQL on every docs page and checks the function
+#   reference against ursa_functions() (ursa-cli/tests/docs.rs). ci.yml skips
+#   changes that touch only docs or Markdown, so this job covers them; a change
+#   to code and docs runs it in ci.yml too.
+# - `pages` (on main) keeps the old GitHub Pages site, cldixon.github.io/ursa,
+#   answering: it publishes the two installers there, because 0.13.0's
+#   crates.io README shows `curl -fsSL https://cldixon.github.io/ursa/install.sh
+#   | sh`, and a page that sends every other path to https://ursagraph.dev.
+#   One-time setup (repository Settings -> Pages): Source "GitHub Actions".
 
 on:
   push:
     branches: [main]
     paths:
-      - "docs/**"
       - "site/**"
-      - "zensical.toml"
       - "CHANGELOG.md"
-      - "README.md"
-      - "uv.lock"
       - ".github/workflows/docs.yml"
   pull_request:
     paths:
-      - "docs/**"
       - "site/**"
-      - "zensical.toml"
       - "CHANGELOG.md"
-      - "README.md"
-      - "uv.lock"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
@@ -55,38 +38,6 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
-          # zensical needs Python 3.11+ (the package itself supports 3.10).
-          python-version: "3.13"
-
-      # Only the `docs` dependency group: zensical and nothing else. No native
-      # build, no Rust toolchain.
-      - name: Install zensical
-        run: uv sync --locked --only-group docs
-
-      - name: Build (strict)
-        run: uv run --no-sync zensical build --clean --strict
-
-      # The installers live in site/public/ and are served at
-      # https://ursagraph.dev/install.sh; the old URLs here keep working.
-      - name: Add the installers
-        run: cp site/public/install.sh site/public/install.ps1 zensical-site/
-
-      - name: Upload the site
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: zensical-site
-
   site:
     name: Website (site/, build)
     runs-on: ubuntu-latest
@@ -105,12 +56,8 @@ jobs:
       # (starlight-links-validator) and fails on a broken one.
       - run: bun run build
 
-  # ci.yml skips changes that touch only docs or Markdown, so this job runs the
-  # SQL on every page under docs/sql/ and site/src/content/docs/, and checks
-  # both copies of the function reference against ursa_functions()
-  # (ursa-cli/tests/docs.rs). A change to code and docs runs it in ci.yml too.
   sql-examples:
-    name: SQL examples (docs/sql, site)
+    name: SQL examples (site docs)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -125,37 +72,9 @@ jobs:
       - name: Run the SQL in the docs
         run: cargo test --locked -p ursa-cli --test docs
 
-  examples:
-    name: Examples (docs pages, README)
-    runs-on: ubuntu-latest
-    env:
-      UV_PYTHON: "3.13"
-    steps:
-      - uses: actions/checkout@v4
-
-      # uv sync builds the maturin extension, so the Rust toolchain is needed here.
-      # Pinned to match rust-toolchain.toml, as in ci.yml.
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.97.0
-
-      - name: Cache cargo build
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
-
-      - name: Sync (build extension + dev group)
-        run: uv sync --locked
-
-      - name: Run the examples
-        run: uv run --no-sync pytest tests/test_docs_examples.py tests/test_readme.py
-
-  deploy:
-    name: Deploy to GitHub Pages
+  pages:
+    name: GitHub Pages (installers and a redirect)
     if: github.event_name != 'pull_request'
-    needs: build
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -164,6 +83,36 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v4
+
+      # The installers' only copies are in site/public/. The redirect page is
+      # also the 404 page, so an old docs link lands on the new site.
+      - name: Stage the Pages site
+        run: |
+          mkdir -p pages
+          cp site/public/install.sh site/public/install.ps1 pages/
+          cat > pages/index.html <<'HTML'
+          <!doctype html>
+          <html lang="en">
+          <head>
+          <meta charset="utf-8">
+          <title>Ursa has moved to ursagraph.dev</title>
+          <link rel="canonical" href="https://ursagraph.dev/">
+          <meta http-equiv="refresh" content="0; url=https://ursagraph.dev/">
+          </head>
+          <body>
+          <p>Ursa's website and docs have moved to <a href="https://ursagraph.dev/">ursagraph.dev</a>.
+          Install with <code>curl -fsSL https://ursagraph.dev/install.sh | sh</code>.</p>
+          </body>
+          </html>
+          HTML
+          cp pages/index.html pages/404.html
+          touch pages/.nojekyll
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages
+
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v4

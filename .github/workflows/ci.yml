@@ -1,15 +1,13 @@
 name: CI
 
-# Skip the run when every changed file is docs or prose. The code in the docs
-# pages and the README still runs on those changes: docs.yml's `examples` job
-# covers it.
+# Skip the run when every changed file is docs or prose. The SQL in the docs
+# pages still runs on those changes: docs.yml's `sql-examples` job covers it.
 on:
   push:
     branches: [main]
     paths-ignore:
       - "docs/**"
       - "design/**"
-      - "zensical.toml"
       - "**/*.md"
       - "LICENSE-*"
       - ".github/workflows/docs.yml"
@@ -17,7 +15,6 @@ on:
     paths-ignore:
       - "docs/**"
       - "design/**"
-      - "zensical.toml"
       - "**/*.md"
       - "LICENSE-*"
       - ".github/workflows/docs.yml"

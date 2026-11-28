@@ -1,4 +1,5 @@
--- The Getting Started page's SQL (docs/sql/getting-started.md), from "Query a
+-- The Getting Started page's SQL (once docs/sql/getting-started.md; now the
+-- site's Quickstart and Graphs pages), from "Query a
 -- file" through "Traversals" and "Find out what is available", as one session.
 --
 -- The browser parity test (browser/parity.ts) runs it in the wasm engine and

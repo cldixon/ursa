@@ -8,7 +8,7 @@ Run it from the repo root after building the extension (``uv sync`` or
 Everything is Arrow under the hood. It runs on a bare ``pip install ursa-graph``:
 printing a collected result shows a table preview, and ``.to_arrow()`` /
 ``.to_dicts()`` hand the data back. (Handing results to polars is an optional
-extra; see https://cldixon.github.io/ursa/guides/output/#to-polars.)
+extra, ``ursa-graph[polars]``; see python/README.md.)
 """
 
 from __future__ import annotations
