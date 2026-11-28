@@ -18,6 +18,7 @@
 //! through a per-thread position table, and each node's credits are added once
 //! per list, not once per triangle (#420).
 
+use crate::blocks::Blocks;
 use crate::parallel::*;
 
 use crate::topology::{EdgeMask, Topology, UndirectedCsr};
@@ -248,10 +249,15 @@ impl Forward {
                 .filter(move |&r1| r1 > r + 1)
                 .map(|r1| r1 - 1)
         };
-        let lens: Vec<u32> = (0..n_ranked as u32)
-            .into_par_iter()
-            .map(|r| above(r).count() as u32)
-            .collect();
+        // The ranks go up by degree, so the heavy ones are contiguous:
+        // blocks of about equal degree (see `Blocks`).
+        let blocks = Blocks::of_costs(n_ranked, |r| adj.degree(order[r]) as u64);
+        let mut lens = vec![0u32; n_ranked];
+        blocks.for_each_mut(&mut lens, |ranks, lens| {
+            for (r, len) in ranks.zip(lens) {
+                *len = above(r as u32).count() as u32;
+            }
+        });
         let mut offsets = vec![0usize; n_ranked + 1];
         for r in 0..n_ranked {
             offsets[r + 1] = offsets[r] + lens[r] as usize;
@@ -263,18 +269,21 @@ impl Forward {
         // pointer crosses the thread boundary as a plain address, as in the CSR
         // build.
         let lists_addr = lists.as_mut_ptr() as usize;
-        (0..n_ranked as u32).into_par_iter().for_each(|r| {
-            let (lo, hi) = (offsets[r as usize], offsets[r as usize + 1]);
-            // SAFETY: `lo..hi` is within `lists`, which outlives the loop, and
-            // no other rank reads or writes this segment.
-            let list = unsafe {
-                std::slice::from_raw_parts_mut((lists_addr as *mut u32).add(lo), hi - lo)
-            };
-            // `above` yields exactly the `lens[r]` ranks counted before.
-            for (slot, w) in list.iter_mut().zip(above(r)) {
-                *slot = w;
-            }
-            list.sort_unstable();
+        blocks.for_each(|ranks| {
+            ranks.for_each(|r| {
+                let r = r as u32;
+                let (lo, hi) = (offsets[r as usize], offsets[r as usize + 1]);
+                // SAFETY: `lo..hi` is within `lists`, which outlives the loop, and
+                // no other rank reads or writes this segment.
+                let list = unsafe {
+                    std::slice::from_raw_parts_mut((lists_addr as *mut u32).add(lo), hi - lo)
+                };
+                // `above` yields exactly the `lens[r]` ranks counted before.
+                for (slot, w) in list.iter_mut().zip(above(r)) {
+                    *slot = w;
+                }
+                list.sort_unstable();
+            })
         });
         Forward {
             order,

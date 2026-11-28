@@ -7,7 +7,7 @@
 //! adjacency and folds the present neighbour values. No neighbour list is ever
 //! materialized — this is a segmented reduction straight over the adjacency.
 
-use crate::parallel::*;
+use crate::blocks::Blocks;
 
 use crate::topology::{Adjacency, Direction, EdgeMask, Topology};
 
@@ -52,12 +52,26 @@ pub fn neighbor_aggregate(
     if direction != Direction::Out {
         topo.incoming();
     }
-    (0..n as u32)
-        .into_par_iter()
-        .map_init(Scratch::default, |scratch, u| {
-            aggregate_node(topo, attr, mask, direction, agg, u, scratch)
-        })
-        .collect()
+    // Blocks of about equal degree in `direction`: after the in-degree
+    // relabel the heavy nodes are contiguous.
+    let out = topo.out();
+    let inc = (direction != Direction::Out).then(|| topo.incoming());
+    let blocks = Blocks::new(n, |u| {
+        let o = if direction == Direction::In {
+            0
+        } else {
+            out.offsets[u]
+        };
+        o + inc.map_or(0, |i| i.offsets[u])
+    });
+    let mut values = vec![None; n];
+    blocks.for_each_mut(&mut values, |nodes, slots| {
+        let mut scratch = Scratch::default();
+        for (u, slot) in nodes.zip(slots) {
+            *slot = aggregate_node(topo, attr, mask, direction, agg, u as u32, &mut scratch);
+        }
+    });
+    values
 }
 
 /// Aggregate one node's neighbour attribute values. `scratch` is a reusable

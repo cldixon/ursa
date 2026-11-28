@@ -51,6 +51,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 
 use super::linked::Linked;
+use crate::blocks::Blocks;
 use crate::parallel::*;
 use crate::topology::{Adjacency, EdgeMask, NeighborCursor, Topology};
 
@@ -174,6 +175,20 @@ impl<'a> View<'a> {
                 }
             }),
         }
+    }
+
+    /// The (compact) nodes in blocks of about equal out-degree, for a loop
+    /// over every node (see [`Blocks`]: after the in-degree relabel the
+    /// heavy nodes are contiguous).
+    fn blocks(&self) -> Blocks {
+        Blocks::new(self.n, |u| self.slot(u as u32) as u64)
+    }
+
+    /// The (compact) nodes of `list` in blocks of about equal out-degree.
+    fn list_blocks(&self, list: &[u32]) -> Blocks {
+        Blocks::of_costs(list.len(), |i| {
+            u64::from(self.out.degree(self.node(list[i])))
+        })
     }
 
     /// Whether `f` holds for some out-neighbour of `u`, as [`View::each`].
@@ -377,25 +392,11 @@ fn weak_parallel(topo: &Topology, mask: Option<&EdgeMask>, linked: Option<&Linke
     let m = view.slot(n as u32);
     // One range of sources per thread, of about equal edge counts.
     let parts = current_num_threads().max(2);
-    let mut bounds: Vec<u32> = (0..=parts)
-        .map(|i| {
-            let target = m / parts * i + (m % parts) * i / parts;
-            // The first source whose slots start at or after `target`.
-            let (mut lo, mut hi) = (0u32, n as u32);
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                if view.slot(mid) < target {
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
-                }
-            }
-            lo
-        })
+    let blocks = Blocks::with_count(n, parts, |u| view.slot(u as u32) as u64);
+    let mut ranges: Vec<(u32, u32)> = blocks
+        .ranges()
+        .map(|r| (r.start as u32, r.end as u32))
         .collect();
-    bounds[parts] = n as u32;
-    bounds.dedup();
-    let mut ranges: Vec<(u32, u32)> = bounds.windows(2).map(|w| (w[0], w[1])).collect();
 
     // Each range's own joining edges, marked by slot.
     let cand = Bits::new(m);
@@ -580,9 +581,6 @@ const FRONTIER_GROWN: usize = if cfg!(test) { 64 } else { 1 << 14 };
 const MAX_ROUNDS: usize = 64;
 const MAX_PASSES: usize = 64;
 
-/// Nodes per task of a colouring sweep.
-const SWEEP_CHUNK: usize = if cfg!(test) { 64 } else { 1 << 12 };
-
 /// Fewer unassigned nodes than this go straight to serial Tarjan.
 const SERIAL_REST: usize = if cfg!(test) { 16 } else { 1 << 12 };
 
@@ -611,12 +609,15 @@ fn strong_partition(view: &View) -> Vec<u32> {
     // In-degree from unassigned nodes, self-loops aside (a self-loop puts no
     // second node in a component).
     let indeg: Vec<AtomicU32> = (0..n).into_par_iter().map(|_| AtomicU32::new(0)).collect();
-    (0..n as u32).into_par_iter().for_each(|u| {
-        view.each(u, |v| {
-            if v != u {
-                indeg[v as usize].fetch_add(1, Relaxed);
-            }
-        })
+    view.blocks().for_each(|nodes| {
+        for u in nodes {
+            let u = u as u32;
+            view.each(u, |v| {
+                if v != u {
+                    indeg[v as usize].fetch_add(1, Relaxed);
+                }
+            })
+        }
     });
 
     // `batch` has just been assigned: take its edges out of the in-degrees,
@@ -625,18 +626,13 @@ fn strong_partition(view: &View) -> Vec<u32> {
     // more are.
     let settle = |mut batch: Vec<u32>| {
         while !batch.is_empty() {
-            let next: Vec<u32> = batch
-                .par_iter()
-                .flat_map(|&u| {
-                    let mut freed = Vec::new();
-                    view.each(u, |v| {
-                        if v != u && open(v) && indeg[v as usize].fetch_sub(1, Relaxed) == 1 {
-                            freed.push(v);
-                        }
-                    });
-                    freed
-                })
-                .collect();
+            let next: Vec<u32> = view.list_blocks(&batch).flat_map(&batch, |u, freed| {
+                view.each(u, |v| {
+                    if v != u && open(v) && indeg[v as usize].fetch_sub(1, Relaxed) == 1 {
+                        freed.push(v);
+                    }
+                });
+            });
             next.par_iter()
                 .for_each(|&v| scc[v as usize].store(v, Relaxed));
             batch = next;
@@ -664,11 +660,9 @@ fn strong_partition(view: &View) -> Vec<u32> {
         // (but itself) is a component of its own. A few passes, while they
         // pay.
         for _ in 0..4 {
-            let sinks: Vec<u32> = rest
-                .par_iter()
-                .copied()
-                .filter(|&u| !view.any(u, |v| v != u && open(v)))
-                .collect();
+            let sinks: Vec<u32> = view
+                .list_blocks(&rest)
+                .filter(&rest, |u| !view.any(u, |v| v != u && open(v)));
             sinks
                 .par_iter()
                 .for_each(|&v| scc[v as usize].store(v, Relaxed));
@@ -714,12 +708,12 @@ fn strong_partition(view: &View) -> Vec<u32> {
         rest.par_iter().for_each(|&v| {
             queued.set(v as usize);
         });
+        let rest_blocks = view.list_blocks(&rest);
         loop {
-            let changed: usize = rest
-                .par_chunks(SWEEP_CHUNK)
-                .map(|chunk| {
+            let changed: usize = rest_blocks
+                .map(|block| {
                     let mut changed = 0;
-                    for &u in chunk {
+                    for &u in &rest[block] {
                         if !queued.get(u as usize) {
                             continue;
                         }
@@ -733,6 +727,7 @@ fn strong_partition(view: &View) -> Vec<u32> {
                     }
                     changed
                 })
+                .iter()
                 .sum();
             if changed * 64 < rest.len() {
                 break;
@@ -761,14 +756,9 @@ fn strong_partition(view: &View) -> Vec<u32> {
                 stack.iter().for_each(|&v| queued.clear(v as usize));
                 frontier = stack;
             } else {
-                let next: Vec<u32> = frontier
-                    .par_iter()
-                    .flat_map(|&u| {
-                        let mut to = Vec::new();
-                        push(u, &mut to);
-                        to
-                    })
-                    .collect();
+                let next: Vec<u32> = view
+                    .list_blocks(&frontier)
+                    .flat_map(&frontier, |u, to| push(u, to));
                 next.par_iter().for_each(|&v| queued.clear(v as usize));
                 frontier = next;
             }
@@ -790,23 +780,19 @@ fn strong_partition(view: &View) -> Vec<u32> {
         let mut passes = 0;
         let converged = loop {
             let before = pending.len();
-            pending = pending
-                .par_iter()
-                .copied()
-                .filter(|&v| {
-                    let c = color[v as usize].load(Relaxed);
-                    let back = view.any(v, |w| {
-                        w != v
-                            && reached.get(w as usize)
-                            && open(w)
-                            && color[w as usize].load(Relaxed) == c
-                    });
-                    if back {
-                        reached.set(v as usize);
-                    }
-                    !back
-                })
-                .collect();
+            pending = view.list_blocks(&pending).filter(&pending, |v| {
+                let c = color[v as usize].load(Relaxed);
+                let back = view.any(v, |w| {
+                    w != v
+                        && reached.get(w as usize)
+                        && open(w)
+                        && color[w as usize].load(Relaxed) == c
+                });
+                if back {
+                    reached.set(v as usize);
+                }
+                !back
+            });
             if pending.len() == before {
                 break true;
             }

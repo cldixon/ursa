@@ -553,31 +553,47 @@ fn pagerank_weighted_over(
     let dangling_nodes: Vec<usize> = (0..width).filter(|&u| out_str[u] <= 0.0).collect();
 
     if inc.is_packed() {
-        return power_iterate(n, linked, &blocks, params, &dangling_nodes, None, |c, rank| {
-            pull_packed_weighted(inc, node(c), mask, |v, e| {
-                let v = at(v);
-                let os = out_str[v];
-                (os > 0.0).then(|| weights[e as usize] * rank[v] / os)
-            })
-        });
+        return power_iterate(
+            n,
+            linked,
+            &blocks,
+            params,
+            &dangling_nodes,
+            None,
+            |c, rank| {
+                pull_packed_weighted(inc, node(c), mask, |v, e| {
+                    let v = at(v);
+                    let os = out_str[v];
+                    (os > 0.0).then(|| weights[e as usize] * rank[v] / os)
+                })
+            },
+        );
     }
-    power_iterate(n, linked, &blocks, params, &dangling_nodes, None, |c, rank| {
-        let u = node(c);
-        let mut acc = 0.0;
-        // In-neighbours and their edge rows are aligned element-for-element.
-        let (nbrs, edges) = pulled_from(inc, sources.as_ref(), c, u, true);
-        for (&v, &e) in nbrs.iter().zip(edges) {
-            if !mask.is_none_or(|m| m.keep(e)) {
-                continue;
+    power_iterate(
+        n,
+        linked,
+        &blocks,
+        params,
+        &dangling_nodes,
+        None,
+        |c, rank| {
+            let u = node(c);
+            let mut acc = 0.0;
+            // In-neighbours and their edge rows are aligned element-for-element.
+            let (nbrs, edges) = pulled_from(inc, sources.as_ref(), c, u, true);
+            for (&v, &e) in nbrs.iter().zip(edges) {
+                if !mask.is_none_or(|m| m.keep(e)) {
+                    continue;
+                }
+                let v = if direct { v as usize } else { at(v) };
+                let os = out_str[v];
+                if os > 0.0 {
+                    acc += weights[e as usize] * rank[v] / os;
+                }
             }
-            let v = if direct { v as usize } else { at(v) };
-            let os = out_str[v];
-            if os > 0.0 {
-                acc += weights[e as usize] * rank[v] / os;
-            }
-        }
-        acc
-    })
+            acc
+        },
+    )
 }
 
 #[cfg(test)]

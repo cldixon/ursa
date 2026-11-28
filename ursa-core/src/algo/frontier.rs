@@ -26,6 +26,7 @@
 //! when that is already built or stored (see [`Topology::incoming_is_cheap`]):
 //! the search never builds a transpose just to go bottom-up.
 
+use crate::blocks::Blocks;
 use crate::parallel::*;
 use crate::topology::{Adjacency, Direction, EdgeMask, Topology};
 
@@ -266,27 +267,24 @@ impl Frontier {
         };
         let threads = current_num_threads();
         if self.parallel && threads > 1 && n >= PARALLEL_MIN_NODES {
-            // Each chunk writes only its own flags; the chunks' finds are
-            // joined in chunk order, so the level is in node order as on one
-            // thread.
-            let chunk = (n / (threads * 8)).max(4096);
-            let parts: Vec<Vec<u32>> = self
-                .visited
-                .par_chunks_mut(chunk)
-                .enumerate()
-                .map(|(i, flags)| {
-                    let base = (i * chunk) as u32;
-                    let mut found = Vec::new();
-                    for (j, seen) in flags.iter_mut().enumerate() {
-                        let v = base + j as u32;
-                        if !*seen && joins(v) {
-                            *seen = true;
-                            found.push(v);
-                        }
+            // Each block writes only its own flags; the blocks' finds are
+            // joined in block order, so the level is in node order as on one
+            // thread. The blocks are of about equal degree in the edges read
+            // (see `Blocks`).
+            let blocks = Blocks::new(n, |v| {
+                first.offsets[v] + second.map_or(0, |adj| adj.offsets[v])
+            });
+            let parts: Vec<Vec<u32>> = blocks.map_mut(&mut self.visited, |nodes, flags| {
+                let mut found = Vec::new();
+                for (v, seen) in nodes.zip(flags) {
+                    let v = v as u32;
+                    if !*seen && joins(v) {
+                        *seen = true;
+                        found.push(v);
                     }
-                    found
-                })
-                .collect();
+                }
+                found
+            });
             for part in parts {
                 self.next.extend_from_slice(&part);
             }

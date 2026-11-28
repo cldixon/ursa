@@ -70,7 +70,19 @@ impl Blocks {
     /// Blocks of `0..n` where `before(i)` is the total degree of the items
     /// before `i` (`0..=n`, non-decreasing): a CSR's offsets.
     pub(crate) fn new(n: usize, before: impl Fn(usize) -> u64) -> Blocks {
-        let parts = block_count(n);
+        Blocks::with_count(n, block_count(n), before)
+    }
+
+    /// [`Blocks::new`], cut into `parts` blocks (fewer when `n` is smaller,
+    /// or a heavy item spans several shares), unless [`set_block_count`]
+    /// fixes the count: for a loop whose blocks each cost a thread-sized
+    /// setup.
+    pub(crate) fn with_count(n: usize, parts: usize, before: impl Fn(usize) -> u64) -> Blocks {
+        let parts = match BLOCK_COUNT.load(Relaxed) {
+            0 => parts,
+            fixed => fixed,
+        }
+        .clamp(1, n.max(1));
         // Each item costs its degree plus one.
         let cost = |i: usize| before(i) - before(0) + i as u64;
         let total = cost(n) as u128;
@@ -108,7 +120,11 @@ impl Blocks {
     pub(crate) fn of_costs(n: usize, degree: impl Fn(usize) -> u64 + Sync) -> Blocks {
         let sums: Vec<u64> = (0..n.div_ceil(COST_CHUNK))
             .into_par_iter()
-            .map(|c| (c * COST_CHUNK..((c + 1) * COST_CHUNK).min(n)).map(&degree).sum())
+            .map(|c| {
+                (c * COST_CHUNK..((c + 1) * COST_CHUNK).min(n))
+                    .map(&degree)
+                    .sum()
+            })
             .collect();
         let mut chunk_before = Vec::with_capacity(sums.len() + 1);
         chunk_before.push(0u64);
@@ -154,6 +170,15 @@ impl Blocks {
         out: &mut [T],
         f: impl Fn(Range<usize>, &mut [T]) + Sync + Send,
     ) {
+        self.map_mut(out, f);
+    }
+
+    /// [`Blocks::for_each_mut`], the results in block order.
+    pub(crate) fn map_mut<T: Send, R: Send>(
+        &self,
+        out: &mut [T],
+        f: impl Fn(Range<usize>, &mut [T]) -> R + Sync + Send,
+    ) -> Vec<R> {
         assert_eq!(out.len(), *self.bounds.last().unwrap());
         let mut pieces = Vec::with_capacity(self.bounds.len() - 1);
         let mut rest = out;
@@ -163,26 +188,13 @@ impl Blocks {
             rest = tail;
         }
         #[cfg(feature = "rayon")]
-        pieces
+        return pieces
             .into_par_iter()
             .with_max_len(1)
-            .for_each(|(r, piece)| f(r, piece));
+            .map(|(r, piece)| f(r, piece))
+            .collect();
         #[cfg(not(feature = "rayon"))]
-        pieces.into_iter().for_each(|(r, piece)| f(r, piece));
-    }
-
-    /// `f(item)` for every item, in parallel by block, collected in order.
-    pub(crate) fn collect<R: Send>(&self, f: impl Fn(usize) -> R + Sync + Send) -> Vec<R> {
-        let n = *self.bounds.last().unwrap();
-        let mut out = Vec::with_capacity(n);
-        self.for_each_mut(out.spare_capacity_mut(), |r, piece| {
-            for (slot, i) in piece.iter_mut().zip(r) {
-                slot.write(f(i));
-            }
-        });
-        // SAFETY: every slot of `0..n` was written, the blocks covering it.
-        unsafe { out.set_len(n) };
-        out
+        pieces.into_iter().map(|(r, piece)| f(r, piece)).collect()
     }
 
     /// The items `i` of `list` (the blocks' items) with `keep(i)`, in order,
@@ -257,7 +269,12 @@ mod tests {
             let offsets: Vec<u64> = (0..=n as u64).map(|i| i * i).collect();
             let b = Blocks::of_offsets(&offsets);
             check(&b, n);
-            let got = b.collect(|i| i * 2);
+            let mut got = vec![0; n];
+            b.for_each_mut(&mut got, |r, piece| {
+                for (slot, i) in piece.iter_mut().zip(r) {
+                    *slot = i * 2;
+                }
+            });
             assert_eq!(got, (0..n).map(|i| i * 2).collect::<Vec<_>>());
             let list: Vec<usize> = (0..n).collect();
             assert_eq!(b.filter(&list, |x| x % 3 == 0).len(), n.div_ceil(3));

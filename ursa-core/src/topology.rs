@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use arrow::array::{Array, BooleanArray};
 use arrow::buffer::ScalarBuffer;
 
+use crate::blocks::Blocks;
 use crate::edge_ids::Rebuild;
 #[cfg(unix)]
 pub use crate::edge_ids::SpilledRows;
@@ -939,9 +940,12 @@ pub(crate) fn transpose_parts(
         let mut scratch = Vec::new();
         (0..n_nodes).for_each(|v| sort_segment(&mut scratch, v));
     } else {
-        (0..n_nodes)
-            .into_par_iter()
-            .for_each_init(Vec::new, sort_segment);
+        // Blocks of about equal in-degree: after the in-degree relabel the
+        // heavy segments are contiguous.
+        Blocks::of_offsets(&offsets).for_each(|nodes| {
+            let mut scratch = Vec::new();
+            nodes.for_each(|v| sort_segment(&mut scratch, v));
+        });
     }
 
     (offsets, targets, Some(edge_ids))
@@ -957,21 +961,26 @@ pub(crate) struct SortKeys {
     pub(crate) node: Option<Arc<[u32]>>,
 }
 
-/// Run `f(scratch, u)` for every node `0..n`, in parallel over nodes when
-/// `m` (the slots) is large enough and the caller is not a rayon worker.
+/// Run `f(scratch, u)` for every node of the CSR `offsets`, in parallel over
+/// blocks of nodes of about equal degree (see [`Blocks`]) when the slots are
+/// many enough and the caller is not a rayon worker.
 fn each_node<S: Send>(
-    n: usize,
-    m: usize,
+    offsets: &[u64],
     init: impl Fn() -> S + Sync + Send,
     f: impl Fn(&mut S, usize) + Sync + Send,
 ) {
     use crate::parallel::*;
-    const PARALLEL_MIN_EDGES: usize = 1 << 16;
+    const PARALLEL_MIN_EDGES: u64 = 1 << 16;
+    let n = offsets.len().saturating_sub(1);
+    let m = offsets.last().copied().unwrap_or(0);
     if m < PARALLEL_MIN_EDGES || current_num_threads() <= 1 || in_worker() {
         let mut scratch = init();
         (0..n).for_each(|u| f(&mut scratch, u));
     } else {
-        (0..n).into_par_iter().for_each_init(init, |s, u| f(s, u));
+        Blocks::of_offsets(offsets).for_each(|nodes| {
+            let mut scratch = init();
+            nodes.for_each(|u| f(&mut scratch, u));
+        });
     }
 }
 
@@ -994,11 +1003,9 @@ fn segments_sorted(offsets: &[u64], targets: &[u32]) -> bool {
 /// Sort each segment of `targets` ascending, and when given, `ids` with it,
 /// ties (parallel edges) in id order: each segment by `(target, id)`.
 fn sort_segments(offsets: &[u64], targets: &mut [u32], ids: Option<&mut [u32]>) {
-    let n = offsets.len().saturating_sub(1);
-    let m = targets.len();
     let t_addr = targets.as_mut_ptr() as usize;
     let e_addr = ids.map(|ids| ids.as_mut_ptr() as usize);
-    each_node(n, m, Vec::<(u32, u32)>::new, |scratch, u| {
+    each_node(offsets, Vec::<(u32, u32)>::new, |scratch, u| {
         let (s, e) = (offsets[u] as usize, offsets[u + 1] as usize);
         // SAFETY: segments are disjoint across nodes and inside both
         // buffers, which outlive the pass.
@@ -1053,8 +1060,7 @@ fn encode_segments(offsets: &[u64], targets: &[u32]) -> Packed {
     let addr = bytes.as_mut_ptr() as usize;
     let at = &byte_offsets;
     each_node(
-        n,
-        targets.len(),
+        offsets,
         || (),
         |_, u| {
             let (s, e) = (at[u] as usize, at[u + 1] as usize);
@@ -1159,13 +1165,11 @@ impl Adjacency {
         let Some(p) = &self.packed else {
             return self.clone();
         };
-        let n = self.offsets.len().saturating_sub(1);
         let m = self.n_slots();
         let mut targets = vec![0u32; m];
         let addr = targets.as_mut_ptr() as usize;
         each_node(
-            n,
-            m,
+            &self.offsets,
             || (),
             |_, u| {
                 let (s, e) = (self.offsets[u] as usize, self.offsets[u + 1] as usize);
@@ -2191,16 +2195,26 @@ impl Topology {
     /// smallest original id among the nodes that share its label, so the
     /// labels name the same partition whatever the numbering (#150, #172).
     /// Linear in the nodes. Labels must be below the node count.
+    ///
+    /// In parallel: a minimum does not depend on the order it is taken in.
     pub(crate) fn canonical_labels(&self, labels: &mut [u32]) {
-        let mut least = vec![u32::MAX; labels.len()];
-        for (v, &l) in labels.iter().enumerate() {
+        use crate::parallel::*;
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        let least: Vec<AtomicU32> = (0..labels.len())
+            .into_par_iter()
+            .map(|_| AtomicU32::new(u32::MAX))
+            .collect();
+        labels.par_iter().enumerate().for_each(|(v, &l)| {
             let o = self.original_id(v as u32);
-            let m = &mut least[l as usize];
-            *m = (*m).min(o);
-        }
-        for l in labels.iter_mut() {
-            *l = least[*l as usize];
-        }
+            let m = &least[l as usize];
+            // A plain load first: most nodes do not lower their label's.
+            if m.load(Relaxed) > o {
+                m.fetch_min(o, Relaxed);
+            }
+        });
+        labels
+            .par_iter_mut()
+            .for_each(|l| *l = least[*l as usize].load(Relaxed));
     }
 
     /// This topology numbered by its original ids, as [`Self::build`] gives
@@ -2668,7 +2682,14 @@ impl Topology {
         let lens: Vec<u32> = if in_worker() {
             (0..n as u32).map(fill).collect()
         } else {
-            (0..n as u32).into_par_iter().map(fill).collect()
+            // Blocks of about equal degree (see `Blocks`).
+            let mut lens = vec![0u32; n];
+            Blocks::of_offsets(&bound).for_each_mut(&mut lens, |nodes, lens| {
+                for (u, len) in nodes.zip(lens) {
+                    *len = fill(u as u32);
+                }
+            });
+            lens
         };
 
         // Compact: each segment's kept prefix moves left (never right), in order.
