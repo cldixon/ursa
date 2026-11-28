@@ -16,7 +16,7 @@ name: Build ursa-cli
 #
 # Archives are named ursa-cli-<label>-<target>.tar.gz (.zip on Windows) and
 # hold a directory of the same name with the binary, the README and the
-# licenses. docs/install.sh and docs/install.ps1 download them by that name and
+# licenses. site/public/install.sh and site/public/install.ps1 download them by that name and
 # expect this layout and the .sha256 format, as does ursa-cli/tests/installers.sh:
 # change them together.
 

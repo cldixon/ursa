@@ -10,7 +10,7 @@ ARG URSA_VERSION=0.10.0
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
- && curl -fsSL https://cldixon.github.io/ursa/install.sh \
+ && curl -fsSL https://ursagraph.dev/install.sh \
       | URSA_VERSION="${URSA_VERSION}" URSA_INSTALL_DIR=/usr/local/bin sh \
  && ursa --version
 

@@ -11,8 +11,8 @@ name: Nightly ursa-cli
 # names its commit: `ursa 0.8.0-nightly.20261107 (a1b2c3d4e)`.
 #
 # Install it with the installers' nightly channel:
-#   curl -fsSL https://cldixon.github.io/ursa/install.sh | URSA_CHANNEL=nightly sh
-#   $env:URSA_CHANNEL = 'nightly'; irm https://cldixon.github.io/ursa/install.ps1 | iex
+#   curl -fsSL https://ursagraph.dev/install.sh | URSA_CHANNEL=nightly sh
+#   $env:URSA_CHANNEL = 'nightly'; irm https://ursagraph.dev/install.ps1 | iex
 #
 # The archives have fixed names, ursa-cli-nightly-<target>.tar.gz (.zip on
 # Windows), so the installers download
@@ -115,7 +115,7 @@ jobs:
 
           Nightly builds have the features on \`main\` before they are released, and may change or break. This release is replaced on every merge to \`main\`; only the newest nightly is kept. Stable releases are the \`ursa-cli-v*\` releases.
 
-          Install it with \`curl -fsSL https://cldixon.github.io/ursa/install.sh | URSA_CHANNEL=nightly sh\` on Linux or macOS, or \`\$env:URSA_CHANNEL = 'nightly'; irm https://cldixon.github.io/ursa/install.ps1 | iex\` in PowerShell on Windows. Run the installer again without \`URSA_CHANNEL\` to go back to stable. Or download the archive for your platform below and check it against its \`.sha256\` file.
+          Install it with \`curl -fsSL https://ursagraph.dev/install.sh | URSA_CHANNEL=nightly sh\` on Linux or macOS, or \`\$env:URSA_CHANNEL = 'nightly'; irm https://ursagraph.dev/install.ps1 | iex\` in PowerShell on Windows. Run the installer again without \`URSA_CHANNEL\` to go back to stable. Or download the archive for your platform below and check it against its \`.sha256\` file.
 
           When you report a bug, include the output of \`ursa --version\`."
 

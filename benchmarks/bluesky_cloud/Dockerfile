@@ -17,7 +17,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl python3 python3-boto3 \
  && rm -rf /var/lib/apt/lists/*
 
-RUN curl -fsSL https://cldixon.github.io/ursa/install.sh \
+RUN curl -fsSL https://ursagraph.dev/install.sh \
       | URSA_VERSION="${URSA_VERSION}" URSA_INSTALL_DIR=/usr/local/bin sh \
  && ursa --version
 

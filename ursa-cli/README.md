@@ -5,13 +5,13 @@
 On Linux or macOS, install the prebuilt binary with the install script:
 
 ```bash
-curl -fsSL https://cldixon.github.io/ursa/install.sh | sh
+curl -fsSL https://ursagraph.dev/install.sh | sh
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-irm https://cldixon.github.io/ursa/install.ps1 | iex
+irm https://ursagraph.dev/install.ps1 | iex
 ```
 
 Or build it with Cargo:
@@ -46,7 +46,7 @@ The release binaries (the installers' and GitHub's) have `ursa serve` with its p
 
 The engine is built on [Apache DataFusion](https://datafusion.apache.org/). It runs the same algorithms as Ursa's Python library ([`ursa-graph`](https://pypi.org/project/ursa-graph/)) and gives the same values.
 
-- Documentation: <https://cldixon.github.io/ursa/sql/>
+- Documentation: <https://ursagraph.dev/docs/>
 - Source: <https://github.com/cldixon/ursa>
 
 Licensed under either of MIT or Apache-2.0, at your option.

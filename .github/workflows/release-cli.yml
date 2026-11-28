@@ -300,6 +300,6 @@ jobs:
             --title "ursa-cli $VERSION" \
             --notes "The \`ursa\` command-line tool, version $VERSION: Ursa's SQL engine for graph analytics.
 
-          Install with \`curl -fsSL https://cldixon.github.io/ursa/install.sh | sh\` on Linux or macOS, \`irm https://cldixon.github.io/ursa/install.ps1 | iex\` in PowerShell on Windows, or \`cargo install ursa-cli\`. Or download the archive for your platform below. Each archive holds the \`ursa\` binary; check it against its \`.sha256\` file.
+          Install with \`curl -fsSL https://ursagraph.dev/install.sh | sh\` on Linux or macOS, \`irm https://ursagraph.dev/install.ps1 | iex\` in PowerShell on Windows, or \`cargo install ursa-cli\`. Or download the archive for your platform below. Each archive holds the \`ursa\` binary; check it against its \`.sha256\` file.
 
-          Changes: see [CHANGELOG.md](https://github.com/cldixon/ursa/blob/$TAG/CHANGELOG.md). Docs: https://cldixon.github.io/ursa/sql/"
+          Changes: see [CHANGELOG.md](https://github.com/cldixon/ursa/blob/$TAG/CHANGELOG.md). Docs: https://ursagraph.dev/docs/"

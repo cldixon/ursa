@@ -1,7 +1,7 @@
 # Install the `ursa` command-line tool (Ursa's SQL engine for graph analytics)
 # on Windows.
 #
-#   irm https://cldixon.github.io/ursa/install.ps1 | iex
+#   irm https://ursagraph.dev/install.ps1 | iex
 #
 # Downloads the prebuilt x86_64 Windows binary from the repository's GitHub
 # Releases, checks it against its published SHA-256 checksum, puts it in
@@ -16,7 +16,7 @@
 #            .github/workflows/nightly-cli.yml replaces on every merge. New
 #            features first, and they may change or break.
 #
-#   $env:URSA_CHANNEL = 'nightly'; irm https://cldixon.github.io/ursa/install.ps1 | iex
+#   $env:URSA_CHANNEL = 'nightly'; irm https://ursagraph.dev/install.ps1 | iex
 #
 # To go back to stable, run it again with URSA_CHANNEL unset
 # (`Remove-Item Env:URSA_CHANNEL`) or set to stable.
@@ -173,5 +173,5 @@
     Write-Host 'Try it:'
     Write-Host '  ursa -c "SELECT 42"'
     Write-Host ''
-    Write-Host 'Docs: https://cldixon.github.io/ursa/sql/'
+    Write-Host 'Docs: https://ursagraph.dev/docs/'
 }

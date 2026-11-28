@@ -7,26 +7,26 @@ description: Install the ursa command-line tool on Linux, macOS or Windows, from
 The newest release is `ursa-cli` 0.13.0. Features marked **New in 0.7** or **New in 0.8** need that version or later (`ursa --version` says which you have). The SQL surface may still change between minor versions, and the [changelog](https://github.com/cldixon/ursa/blob/main/CHANGELOG.md) records every change.
 :::
 
-Ursa is one binary, `ursa`, with no server and no dependencies. To try it without installing anything, use [Ursa Shell](https://ursa-shell.cl-dixon.workers.dev), which runs the same engine in your browser.
+Ursa is one binary, `ursa`, with no server and no dependencies. To try it without installing anything, use [Ursa Shell](https://shell.ursagraph.dev), which runs the same engine in your browser.
 
 ## Install script
 
 On Linux or macOS, run the install script:
 
 ```bash
-curl -fsSL https://cldixon.github.io/ursa/install.sh | sh
+curl -fsSL https://ursagraph.dev/install.sh | sh
 ```
 
 It downloads the newest `ursa` for your machine from the [releases page](https://github.com/cldixon/ursa/releases), checks it against its SHA-256 checksum, and puts it in `~/.local/bin`. It needs no `sudo`. If `~/.local/bin` is not on your `PATH`, it prints the line to add. To choose the version or the directory, set `URSA_VERSION` or `URSA_INSTALL_DIR` after the pipe:
 
 ```bash
-curl -fsSL https://cldixon.github.io/ursa/install.sh | URSA_VERSION=0.13.0 URSA_INSTALL_DIR=/opt/bin sh
+curl -fsSL https://ursagraph.dev/install.sh | URSA_VERSION=0.13.0 URSA_INSTALL_DIR=/opt/bin sh
 ```
 
 On Windows, in PowerShell. This installs to `%LOCALAPPDATA%\ursa\bin` and adds it to your user `PATH`:
 
 ```powershell
-irm https://cldixon.github.io/ursa/install.ps1 | iex
+irm https://ursagraph.dev/install.ps1 | iex
 ```
 
 ## Cargo
@@ -74,13 +74,13 @@ ursa 0.13.0
 The installers have two channels. **Stable**, the default, is the newest release, the same version as on crates.io. **Nightly** is the newest build of `main`, rebuilt on every merge. It has features before they are released, including ones these docs mark "New in" a version that isn't out yet. Those features may still change or break.
 
 ```bash
-curl -fsSL https://cldixon.github.io/ursa/install.sh | URSA_CHANNEL=nightly sh
+curl -fsSL https://ursagraph.dev/install.sh | URSA_CHANNEL=nightly sh
 ```
 
-or `curl -fsSL https://cldixon.github.io/ursa/install.sh | sh -s -- --nightly`. On Windows, in PowerShell:
+or `curl -fsSL https://ursagraph.dev/install.sh | sh -s -- --nightly`. On Windows, in PowerShell:
 
 ```powershell
-$env:URSA_CHANNEL = 'nightly'; irm https://cldixon.github.io/ursa/install.ps1 | iex
+$env:URSA_CHANNEL = 'nightly'; irm https://ursagraph.dev/install.ps1 | iex
 ```
 
 The download is checked against its SHA-256 checksum, as a stable one is. A nightly names its version, build date and commit:

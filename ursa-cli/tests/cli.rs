@@ -1571,7 +1571,7 @@ fn skill_prints_the_agent_skill() {
 fn help_points_onward() {
     let help = ok(ursa(&["--help"]));
     for needle in [
-        "https://cldixon.github.io/ursa/sql/",
+        "https://ursagraph.dev/docs/",
         "CREATE PROPERTY GRAPH g EDGE TABLES (ties SOURCE KEY (src) DESTINATION KEY (dst));",
         "SELECT * FROM ursa_functions()",
         "--format json",

@@ -39,7 +39,7 @@ jobs:
 
       - name: Install the released ursa
         run: |
-          curl -fsSL https://cldixon.github.io/ursa/install.sh | URSA_VERSION="$URSA_VERSION" sh
+          curl -fsSL https://ursagraph.dev/install.sh | URSA_VERSION="$URSA_VERSION" sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install uv
