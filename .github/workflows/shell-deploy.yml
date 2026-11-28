@@ -2,7 +2,7 @@ name: Ursa Shell deploy
 
 # Deploys the Ursa Web Shell (web/) to its Cloudflare Worker, `ursa-shell`, at
 # https://ursa-shell.cl-dixon.workers.dev, with the engine in the R2 bucket
-# `ursa-graph`.
+# `ursa-graph`. Pull requests get preview URLs instead (shell-preview.yml).
 #
 # When: after "Ursa Shell e2e" passes on a push to main, so only a commit
 # whose shell e2e is green is deployed, and exactly that commit (the run's
@@ -11,18 +11,16 @@ name: Ursa Shell deploy
 # deploy nothing. Or by hand (Actions > Ursa Shell deploy > Run workflow), from
 # main, optionally uploading the sample datasets too.
 #
-# The job runs in the `production` environment: give it required reviewers
-# (Settings > Environments > production) and every deploy waits for a click.
+# The job runs in the `production` environment (GitHub keeps its deployment
+# history); give it required reviewers to make each deploy wait for approval.
 #
 # Needs two secrets on the repository or the environment:
 #   CLOUDFLARE_API_TOKEN  Workers Scripts: Edit and Workers R2 Storage: Edit
 #   CLOUDFLARE_ACCOUNT_ID the account that owns ursa-shell and ursa-graph
 #
-# Steps, as web/README.md's "Build and deploy": build the engine (or restore
-# the e2e workflow's build of the same sources), upload it (content-hashed, so
-# a deploy switches engines atomically and open tabs keep theirs), build the
-# page, deploy the Worker with the cf CLI, then run the e2e suite against the
-# live site.
+# Steps, as web/README.md's "Build and deploy": build the engine and the page
+# and upload the engine (.github/actions/shell-build), deploy the Worker with
+# the cf CLI, then run the e2e suite against the live site.
 on:
   workflow_run:
     workflows: ["Ursa Shell e2e"]
@@ -77,60 +75,8 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
-      - name: Check the Cloudflare secrets are set
-        run: |
-          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::CLOUDFLARE_API_TOKEN is not set"; exit 1; }
-          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::CLOUDFLARE_ACCOUNT_ID is not set"; exit 1; }
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.97.0
-        with:
-          targets: wasm32-unknown-unknown
-
-      # The same key as the e2e workflow's worker leg: the same dependencies.
-      - name: Cache cargo build
-        uses: Swatinem/rust-cache@v2
-
-      - name: Read the wasm-bindgen version from Cargo.lock
-        id: wb
-        working-directory: .
-        run: |
-          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
-          test -n "$version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Install wasm-bindgen
-        uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-bindgen@${{ steps.wb.outputs.version }}
-
-      - uses: oven-sh/setup-bun@v2
-
-      # cf runs on Node 22.18 or later.
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install the page's dependencies
-        run: bun install --frozen-lockfile
-
-      # The e2e workflow's engine build of the same sources (the same key as
-      # shell-e2e.yml's), so a deploy after it usually builds nothing.
-      - name: Restore the engine build
-        id: engine
-        uses: actions/cache/restore@v4
-        with:
-          path: web/.engine
-          key: shell-engine-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'ursa-core/**', 'ursa-io/**', 'ursa-engine/**', 'ursa-sql/**', 'ursa-shell/**', 'ursa-wasm/**', 'web/scripts/engine.ts', 'web/scripts/common.ts') }}
-
-      - name: Build the engine
-        if: steps.engine.outputs.cache-hit != 'true'
-        run: bun run engine
-
-      # Before the page that names it. Content-hashed: uploading the same
-      # engine again rewrites the same object.
-      - name: Upload the engine
-        run: bun run upload:engine
+      - name: Build the shell and upload its engine
+        uses: ./.github/actions/shell-build
 
       - name: Restore the datasets
         if: inputs.datasets
@@ -150,9 +96,9 @@ jobs:
         if: inputs.datasets
         run: bun run upload:data
 
-      # dist/, with the graph view, then the Worker and its assets.
-      - name: Build and deploy
-        run: bun run deploy
+      # dist/ is built: deploy the Worker and its assets.
+      - name: Deploy
+        run: bunx cf deploy
 
       # The deployed site, end to end: the same suite the e2e workflow ran on
       # this commit, now against the live Worker and bucket.
