@@ -23,12 +23,16 @@
 //! weighted, `k_hop`), neighbour aggregation, and `random_walk`.
 
 pub mod algo;
+pub(crate) mod blocks;
 pub mod catalog;
 pub mod edge_ids;
 pub mod id_map;
 pub mod packed;
 pub(crate) mod parallel;
 pub mod topology;
+
+#[doc(hidden)]
+pub use blocks::set_block_count;
 
 pub use id_map::{EdgeInterner, IdError, IdMap, KeyRows};
 pub use topology::{
