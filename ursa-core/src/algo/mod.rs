@@ -40,6 +40,7 @@ pub mod quadtree;
 mod random_walk;
 mod rng;
 mod subrounds;
+pub mod trace;
 pub use rng::sample_indices;
 mod triangle;
 mod undirected;

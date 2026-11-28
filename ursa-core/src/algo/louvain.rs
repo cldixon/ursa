@@ -32,6 +32,7 @@ use crate::parallel::*;
 use super::linked::Linked;
 use super::rng::{shuffled_order, DEFAULT_SEED};
 use super::subrounds::{places, run_of, sub_rounds};
+use super::trace::{self, Stopwatch};
 use crate::topology::{Adjacency, EdgeMask, Topology};
 
 /// Run `$body` with `$w` bound to the slice (or vector) inside a [`Weights`],
@@ -132,7 +133,27 @@ fn louvain_over(
     pace: Pace,
 ) -> Vec<u32> {
     let seed = seed.unwrap_or(DEFAULT_SEED);
+    // Per-level statistics, said only to a host that asks (`trace`).
+    let tracing = trace::enabled();
+    let clock = Stopwatch::start();
     let mut graph = Graph::from_topology(topo, weights, mask, linked.as_ref());
+    if tracing {
+        trace::say(|| {
+            format!(
+                "louvain: working graph of {} nodes, {} edges built in {:.2} s",
+                graph.n(),
+                graph.targets.len() / 2,
+                clock.secs()
+            )
+        });
+    }
+    // The modularity of the partition so far (the current level's
+    // singletons), traced only.
+    let mut q = match tracing {
+        true => graph.modularity(None, resolution),
+        false => 0.0,
+    };
+    let mut depth = 0usize;
     let isolated = linked.as_ref().map_or(0, Linked::n_isolated);
     // Community of each *original* node, expressed in the current graph's node
     // space; updated (composed) at every level.
@@ -140,18 +161,35 @@ fn louvain_over(
     let mut level = linked.clone();
 
     loop {
-        let comm = if pace.parallel {
-            one_level_parallel(&graph, resolution, seed, level.as_ref(), pace)
+        let moving_clock = Stopwatch::start();
+        let (comm, moving) = if pace.parallel {
+            let comm = one_level_parallel(&graph, resolution, seed, level.as_ref(), pace);
+            (comm, None)
         } else {
-            one_level(&graph, resolution, seed, level.as_ref(), pace)
+            let (comm, moving) = one_level_counted(&graph, resolution, seed, level.as_ref(), pace);
+            (comm, Some(moving))
         };
         let c = comm.par_iter().copied().max().map_or(0, |m| m as usize + 1);
+        let mut traced = tracing.then(|| LevelTrace {
+            depth,
+            nodes: graph.n(),
+            edges: graph.targets.len() / 2,
+            moving_secs: moving_clock.secs(),
+            moving,
+            communities: c,
+            q,
+            q_next: q,
+            aggregation_secs: None,
+        });
         // Compose this level's assignment onto the original nodes.
         node_comm
             .par_iter_mut()
             .for_each(|label| *label = comm[*label as usize]);
         // No community merged (every super-node stayed distinct) → converged.
         if c == graph.n() {
+            if let Some(t) = traced {
+                t.say();
+            }
             break;
         }
         if let Some(l) = &level {
@@ -163,14 +201,81 @@ fn louvain_over(
             }
             level = Some(Linked::from_sorted(c + isolated, pos));
         }
+        if let Some(t) = &mut traced {
+            t.q_next = graph.modularity(Some(&comm), resolution);
+        }
+        let aggregation_clock = Stopwatch::start();
         graph = graph.aggregate_owned(&comm, c);
+        if let Some(mut t) = traced {
+            t.aggregation_secs = Some(aggregation_clock.secs());
+            t.say();
+            q = t.q_next;
+        }
+        depth += 1;
         if c + isolated == 1 {
             break;
         }
     }
+    if tracing {
+        trace::say(|| {
+            format!(
+                "louvain: {} levels, modularity {q:.6}, {:.2} s",
+                depth + 1,
+                clock.secs()
+            )
+        });
+    }
     match &linked {
         None => node_comm,
         Some(l) => first_appearance(l, &node_comm),
+    }
+}
+
+/// One level of a traced run (see [`trace`]), said as one line.
+struct LevelTrace {
+    depth: usize,
+    nodes: usize,
+    edges: usize,
+    moving_secs: f64,
+    /// The serial local moving's counts (none for parallel sub-rounds).
+    moving: Option<Moving>,
+    communities: usize,
+    /// Modularity before and after the level's local moving.
+    q: f64,
+    q_next: f64,
+    /// None for the last level, which merged nothing and is not aggregated.
+    aggregation_secs: Option<f64>,
+}
+
+impl LevelTrace {
+    fn say(&self) {
+        trace::say(|| {
+            let counts = match self.moving {
+                Some(m) => format!(
+                    " ({} visits, {} moves, {:.1} sweeps)",
+                    m.visits,
+                    m.moves,
+                    m.work as f64 / m.sweep.max(1) as f64
+                ),
+                None => String::new(),
+            };
+            let aggregation = match self.aggregation_secs {
+                Some(secs) => format!("; aggregation {secs:.2} s"),
+                None => String::new(),
+            };
+            format!(
+                "louvain level {}: {} nodes, {} edges; local moving {:.2} s{counts}; \
+                 {} communities, modularity {:.6} -> {:.6} ({:+.6}){aggregation}",
+                self.depth,
+                self.nodes,
+                self.edges,
+                self.moving_secs,
+                self.communities,
+                self.q,
+                self.q_next,
+                self.q_next - self.q
+            )
+        })
     }
 }
 
@@ -294,6 +399,7 @@ const MARK_CHUNK: usize = 256;
 /// work count, which decides when a level stops. So the compact level visits
 /// its own nodes in the order the permutation gives them and, before each,
 /// counts the isolated visits the full level makes there, all at once.
+#[cfg(test)]
 fn one_level(
     graph: &Graph,
     resolution: f64,
@@ -301,7 +407,28 @@ fn one_level(
     level: Option<&Linked>,
     pace: Pace,
 ) -> Vec<u32> {
+    one_level_counted(graph, resolution, seed, level, pace).0
+}
+
+/// [`one_level`], with what its local moving did (for [`trace`]).
+fn one_level_counted(
+    graph: &Graph,
+    resolution: f64,
+    seed: u64,
+    level: Option<&Linked>,
+    pace: Pace,
+) -> (Vec<u32>, Moving) {
     by_weights!(&graph.weights, ws => one_level_in(graph, ws, resolution, seed, level, pace))
+}
+
+/// What one level's serial local moving did: node visits, moves, and work in
+/// adjacency slots (a sweep is `sweep` of them), for [`trace`].
+#[derive(Debug, Clone, Copy, Default)]
+struct Moving {
+    visits: usize,
+    moves: usize,
+    work: usize,
+    sweep: usize,
 }
 
 /// [`one_level`] over the graph's weights `ws`, one copy per weight type.
@@ -312,9 +439,10 @@ fn one_level_in<W: Weight>(
     seed: u64,
     level: Option<&Linked>,
     pace: Pace,
-) -> Vec<u32> {
+) -> (Vec<u32>, Moving) {
     let n = graph.n();
     let n_full = level.map_or(n, Linked::n);
+    let mut moves = 0usize;
     let mut comm: Vec<u32> = (0..n as u32).collect();
     let mut tot: Vec<f64> = graph.k.clone(); // Σ weighted-degree of each community
                                              // The visit order, and with `level`, the isolated visits before each of its
@@ -325,6 +453,7 @@ fn one_level_in<W: Weight>(
     };
     let first_visits = order.len();
     let mut visits = 0usize;
+    let mut visits_done = 0usize;
     let mut queue: VecDeque<u32> = order.into();
     let mut queued = vec![true; n];
     // Weight from the current node into each neighbouring community, dense over
@@ -369,6 +498,7 @@ fn one_level_in<W: Weight>(
             work = end;
         }
         queued[u as usize] = false;
+        visits_done += 1;
         // The visit order is random, so each visit starts with cache misses:
         // ask for the next node's adjacency, and for the one after it its
         // place in the adjacency, community and degree (#268).
@@ -459,6 +589,7 @@ fn one_level_in<W: Weight>(
         comm[u as usize] = best_c;
         if best_c != ci {
             gain += best_gain - stay;
+            moves += 1;
             for &v in nbrs {
                 if !queued[v as usize] && comm[v as usize] != best_c {
                     queued[v as usize] = true;
@@ -477,7 +608,13 @@ fn one_level_in<W: Weight>(
     }
     // The scratch goes before renumbering allocates its own map.
     drop((tot, queue, queued, weight_to, seen));
-    renumber(&comm)
+    let moving = Moving {
+        visits: visits_done,
+        moves,
+        work,
+        sweep,
+    };
+    (renumber(&comm), moving)
 }
 
 /// How far ahead in a node's adjacency [`one_level`] asks for a neighbour's
@@ -1091,6 +1228,41 @@ fn each_slot(out: &Adjacency, ids: Option<&[u32]>, uo: u32, mut f: impl FnMut(u3
 impl Graph {
     fn n(&self) -> usize {
         self.self_loop.len()
+    }
+
+    /// The modularity of the partition `comm` (each node its own community
+    /// when `None`) at `resolution`. For [`trace`] only: summed in no fixed
+    /// order.
+    fn modularity(&self, comm: Option<&[u32]>, resolution: f64) -> f64 {
+        if self.m2 == 0.0 {
+            return 0.0;
+        }
+        let label = |u: usize| comm.map_or(u as u32, |c| c[u]);
+        let inside: f64 = by_weights!(&self.weights, ws => {
+            (0..self.n())
+                .into_par_iter()
+                .map(|u| {
+                    let (nbrs, wts) = self.neighbors(ws, u as u32);
+                    let cu = label(u);
+                    let within: f64 = nbrs
+                        .iter()
+                        .zip(wts.iter())
+                        .filter(|(&v, _)| label(v as usize) == cu)
+                        .map(|(_, w)| w.get())
+                        .sum();
+                    within + 2.0 * self.self_loop[u]
+                })
+                .sum()
+        });
+        let c = comm.map_or(self.n(), |c| {
+            c.iter().copied().max().map_or(0, |m| m as usize + 1)
+        });
+        let mut tot = vec![0.0f64; c];
+        for (u, &k) in self.k.iter().enumerate() {
+            tot[label(u) as usize] += k;
+        }
+        let spread: f64 = tot.iter().map(|t| (t / self.m2) * (t / self.m2)).sum();
+        inside / self.m2 - resolution * spread
     }
 
     /// Node `u`'s neighbours and their weights, read from `ws` (this graph's
@@ -1774,6 +1946,46 @@ mod tests {
             louvain(&t, None, 1.0, Some(5), false),
             louvain(&t, None, 1.0, Some(5), false)
         );
+    }
+
+    /// A traced run (`ursa.notices = 'all'`) says one line per level and
+    /// gives the same labels; the modularity it reports is the partition's.
+    #[test]
+    fn tracing_says_each_level_and_changes_nothing() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let (src, dst, _) = random_edges(300, 1500);
+        let t = Topology::build(300, src.clone(), dst.clone());
+        for parallel in [false, true] {
+            let plain = louvain(&t, None, 1.0, Some(3), parallel);
+            let said = Rc::new(RefCell::new(Vec::<String>::new()));
+            let kept = Rc::clone(&said);
+            let traced = super::trace::traced(
+                Box::new(move |l| kept.borrow_mut().push(l.to_string())),
+                || louvain(&t, None, 1.0, Some(3), parallel),
+            );
+            assert_eq!(plain, traced);
+            let said = said.borrow();
+            assert!(said[0].starts_with("louvain: working graph of 300 nodes"));
+            assert!(
+                said[1].starts_with("louvain level 0: 300 nodes"),
+                "{}",
+                said[1]
+            );
+            assert_eq!(said[1].contains(" moves, "), !parallel, "{}", said[1]);
+            let last = said.last().unwrap();
+            let q: f64 = last
+                .split("modularity ")
+                .nth(1)
+                .and_then(|r| r.split(',').next())
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(
+                (q - modularity(&src, &dst, None, &plain)).abs() < 1e-5,
+                "{last}"
+            );
+        }
     }
 
     #[test]
