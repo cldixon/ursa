@@ -6,8 +6,9 @@ name: Docs
 # - `site` builds the website on every pull request that touches it, so a
 #   broken page or a broken link between docs pages fails the check.
 #   site-deploy.yml deploys it from main.
-# - `sql-examples` runs the SQL on every docs page and checks the function
-#   reference against ursa_functions() (ursa-cli/tests/docs.rs). ci.yml skips
+# - `sql-examples` runs the SQL on every docs page and in the READMEs, and
+#   checks the function reference against ursa_functions()
+#   (ursa-cli/tests/docs.rs). ci.yml skips
 #   changes that touch only docs or Markdown, so this job covers them; a change
 #   to code and docs runs it in ci.yml too.
 # - `pages` (on main) keeps the old GitHub Pages site, cldixon.github.io/ursa,
@@ -21,11 +22,15 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "README.md"
+      - "ursa-cli/README.md"
       - "CHANGELOG.md"
       - ".github/workflows/docs.yml"
   pull_request:
     paths:
       - "site/**"
+      - "README.md"
+      - "ursa-cli/README.md"
       - "CHANGELOG.md"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
