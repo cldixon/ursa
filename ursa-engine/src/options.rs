@@ -421,6 +421,11 @@ extensions_options! {
         /// the same in either, but for the last bits of floating-point sums
         /// and the choice among equally short paths. Default plain.
         pub index_layout: IndexLayout, default = IndexLayout::Plain
+        /// Internal, for diagnosis: false builds a new graph index with its
+        /// nodes in first-seen order instead of relabelled by in-degree for
+        /// locality (#172), to compare the two. An index is cached and
+        /// stored under its order. Default true.
+        pub relabel: bool, default = true
     }
 }
 
@@ -480,6 +485,16 @@ pub fn index_layout(config: &SessionConfig) -> IndexLayout {
         .extensions
         .get::<UrsaOptions>()
         .map_or(IndexLayout::default(), |o| o.index_layout)
+}
+
+/// The session's `ursa.relabel`: whether a new graph index of enough edges
+/// numbers its nodes by in-degree (#172).
+pub fn relabel(config: &SessionConfig) -> bool {
+    config
+        .options()
+        .extensions
+        .get::<UrsaOptions>()
+        .is_none_or(|o| o.relabel)
 }
 
 /// The session's `ursa.build_read_ahead`, if it was `SET`; `None` when it
