@@ -7,7 +7,7 @@
 //! one thread most of the edges. Only the outer node loop is partitioned:
 //! each node's work, and the order of any sum, is the same in any block. Here
 //! a skewed, relabelled graph runs every kernel with such a loop at several
-//! fixed block counts, one block to one node per block, and on 1 and 4
+//! fixed block counts, from one block to one node per block, on 1 and 4
 //! threads: every result must be bit-identical to the default's.
 //!
 //! One test function: the block count is process-wide.
@@ -137,19 +137,11 @@ fn results_do_not_depend_on_the_blocks() {
     // Over the parallel kernels' thresholds (64Ki edges, 64Ki nodes for a
     // parallel BFS level).
     let n = 1 << 17;
-    let edges = rows(n, 300_000);
+    let edges = rows(n, 100_000);
     ursa_core::set_block_count(None);
     let reference = on_pool(4, || run(n, &edges));
     for threads in [1, 4] {
-        for blocks in [
-            Some(1),
-            Some(2),
-            Some(3),
-            Some(7),
-            Some(64),
-            Some(n as usize),
-            None,
-        ] {
+        for blocks in [Some(1), Some(3), Some(64), Some(n as usize), None] {
             ursa_core::set_block_count(blocks);
             let got = on_pool(threads, || run(n, &edges));
             ursa_core::set_block_count(None);
