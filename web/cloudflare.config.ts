@@ -18,6 +18,7 @@ export default defineConfig({
 		},
 		// For now the shell lives on the account's workers.dev URL; a domain comes
 		// later (#279). Uploaded versions also get preview URLs.
+		domains: ["shell.ursagraph.dev"],
 		workersDev: true,
 		previewUrls: true,
 	},

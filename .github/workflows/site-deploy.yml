@@ -1,0 +1,85 @@
+name: Site deploy
+
+# Deploys the website (site/: the landing page, the docs and the installers)
+# to its Cloudflare Worker, `ursa-site`, at https://ursagraph.dev.
+#
+# When: on a push to main that touches site/ (the installers are
+# site/public/install.sh and install.ps1), or by hand (Actions > Site deploy >
+# Run workflow), from main. Pull requests only build the site (docs.yml, job
+# `site`).
+#
+# `bun run deploy` builds the site first (astro build, which fails on a broken
+# link between docs pages), so a site that does not build is never deployed.
+# Then it packages dist/ and deploys it with the cf CLI, which also applies the
+# custom domain in cloudflare.config.ts. Last, a check that the live site
+# serves the landing page, the docs and the installers.
+#
+# The job runs in the `production` environment, as the shell's deploy does.
+# Needs two secrets on the repository or the environment:
+#   CLOUDFLARE_API_TOKEN  Workers Scripts: Edit (and Zone: Workers Routes for
+#                         the custom domain)
+#   CLOUDFLARE_ACCOUNT_ID the account that owns ursa-site
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - ".github/workflows/site-deploy.yml"
+  workflow_dispatch:
+
+# One deploy at a time, never cancelled half way: a newer one waits.
+concurrency:
+  group: site-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  SITE: https://ursagraph.dev
+
+jobs:
+  deploy:
+    name: Deploy the website
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: ${{ env.SITE }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: site
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      # Astro runs on Node 22.23 or later.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+
+      # astro build, cf-wrangler build, cf deploy --prebuilt (site/README.md).
+      - name: Build and deploy
+        run: bun run deploy
+
+      # The live site: the landing page, the docs, and the installers as text.
+      # A new version can take a few seconds to reach every edge, so retry.
+      - name: Check the live site
+        run: |
+          check() {
+            for i in 1 2 3 4 5 6; do
+              if curl -fsS -o /dev/null -w "%{http_code} %{content_type} $1\n" "$SITE$1"; then return 0; fi
+              sleep 10
+            done
+            echo "::error::$SITE$1 did not answer"; return 1
+          }
+          check /
+          check /docs/
+          check /install.sh
+          check /install.ps1
+          curl -fsS "$SITE/install.sh" | head -1 | grep -q '^#!/bin/sh'

@@ -3,9 +3,9 @@ name: Docs
 # The documentation site: Zensical builds docs/ into a static site, and GitHub
 # Pages serves it at https://cldixon.github.io/ursa/.
 #
-# The `site` job builds the new website in site/ (Astro and Starlight, for
-# https://ursa.cldixon.dev), so a broken page or link fails the check. It does
-# not deploy: site/README.md has the deploy steps.
+# The `site` job builds the website in site/ (Astro and Starlight, for
+# https://ursagraph.dev), so a broken page or link fails the check.
+# site-deploy.yml deploys it from main.
 #
 # Five jobs, with `site` and `sql-examples` (the SQL in the docs pages) above. `build` runs on every pull request that touches the docs and on every
 # push to main, in strict mode, so a broken link or a page missing from the nav
@@ -75,6 +75,11 @@ jobs:
 
       - name: Build (strict)
         run: uv run --no-sync zensical build --clean --strict
+
+      # The installers live in site/public/ and are served at
+      # https://ursagraph.dev/install.sh; the old URLs here keep working.
+      - name: Add the installers
+        run: cp site/public/install.sh site/public/install.ps1 zensical-site/
 
       - name: Upload the site
         if: github.event_name != 'pull_request'

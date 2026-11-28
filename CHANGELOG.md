@@ -10,6 +10,17 @@ The distribution is `ursa-graph`; the import name is `ursa`.
 
 ### Added
 
+- **Ursa has a home: https://ursagraph.dev.** The website (`site/`: the
+  landing page and the docs at `/docs/`) is served there, and Ursa Shell at
+  https://shell.ursagraph.dev. The installers moved to the site
+  (`site/public/install.sh`, `install.ps1`), so the one-liners are
+  `curl -fsSL https://ursagraph.dev/install.sh | sh` and
+  `irm https://ursagraph.dev/install.ps1 | iex`; the old
+  `cldixon.github.io/ursa` URLs still serve them. The site deploys from main
+  (`site-deploy.yml`). `ursa --help`, the shell's `.help` and the installers
+  link to https://ursagraph.dev/docs/, and the published crates name
+  https://ursagraph.dev as their homepage.
+
 - **Louvain diagnostics: `SET ursa.relabel = false` and per-level
   notices.** An internal switch builds a graph's index with its nodes in
   first-seen order instead of numbered by in-degree (#172), cached and
