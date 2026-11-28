@@ -1,0 +1,78 @@
+name: Build the Ursa Shell for Cloudflare
+description: >-
+  Builds the Ursa Web Shell (web/) and uploads its engine to the R2 bucket,
+  ready for `cf deploy` (production) or `cf workers versions create` (a
+  preview). Shared by shell-deploy.yml and shell-preview.yml so the two build
+  the same way. Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in the
+  environment.
+runs:
+  using: composite
+  steps:
+    - name: Check the Cloudflare secrets are set
+      shell: bash
+      run: |
+        test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::CLOUDFLARE_API_TOKEN is not set"; exit 1; }
+        test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::CLOUDFLARE_ACCOUNT_ID is not set"; exit 1; }
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@1.97.0
+      with:
+        targets: wasm32-unknown-unknown
+
+    # The same key as the e2e workflow's worker leg: the same dependencies.
+    - name: Cache cargo build
+      uses: Swatinem/rust-cache@v2
+
+    - name: Read the wasm-bindgen version from Cargo.lock
+      id: wb
+      shell: bash
+      run: |
+        version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+        test -n "$version"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    - name: Install wasm-bindgen
+      uses: taiki-e/install-action@v2
+      with:
+        tool: wasm-bindgen@${{ steps.wb.outputs.version }}
+
+    - uses: oven-sh/setup-bun@v2
+
+    # cf runs on Node 22.18 or later.
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+
+    - name: Install the page's dependencies
+      shell: bash
+      working-directory: web
+      run: bun install --frozen-lockfile
+
+    # The e2e workflow's engine build of the same sources (the same key as
+    # shell-e2e.yml's), so this usually builds nothing.
+    - name: Restore the engine build
+      id: engine
+      uses: actions/cache/restore@v4
+      with:
+        path: web/.engine
+        key: shell-engine-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'ursa-core/**', 'ursa-io/**', 'ursa-engine/**', 'ursa-sql/**', 'ursa-shell/**', 'ursa-wasm/**', 'web/scripts/engine.ts', 'web/scripts/common.ts') }}
+
+    - name: Build the engine
+      if: steps.engine.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: web
+      run: bun run engine
+
+    # Before the page that names it. Content-hashed (engine/<hash>.wasm.br):
+    # the same engine rewrites the same object, and a preview's engine never
+    # replaces production's.
+    - name: Upload the engine
+      shell: bash
+      working-directory: web
+      run: bun run upload:engine
+
+    # dist/, with the graph view.
+    - name: Build the page
+      shell: bash
+      working-directory: web
+      run: bun run build
