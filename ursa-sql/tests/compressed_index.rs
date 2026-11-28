@@ -232,6 +232,55 @@ async fn the_layout_is_part_of_the_index_key() {
     );
 }
 
+/// `SET ursa.relabel = false` (an internal switch, to A/B the in-degree
+/// relabel, #172) builds an index of its own, in first-seen order, with the
+/// same rows for everything but the communities a seed finds; and at
+/// `ursa.notices = 'all'` Louvain says each of its levels.
+#[tokio::test]
+async fn the_node_order_is_part_of_the_index_key() {
+    let ctx = session("plain").await;
+    let said = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = {
+        let said = Arc::clone(&said);
+        Arc::new(move |line: &str| said.lock().unwrap().push(line.to_string()))
+    };
+    ursa_engine::notices::set_sink(&ctx.state(), Some(sink));
+    let taken = || std::mem::take(&mut *said.lock().unwrap());
+    const COMPONENTS: &str = "SELECT * FROM connected_components(g) ORDER BY id";
+    const LOUVAIN: &str = "SELECT count(*) FROM louvain(g, seed => 1)";
+    let before = ursa_engine::graph::index_builds(&ctx);
+    let components = rows(&ctx, COMPONENTS).await;
+    // Louvain says nothing at the default level.
+    taken();
+    rows(&ctx, LOUVAIN).await;
+    assert!(taken().iter().all(|n| !n.contains("louvain")));
+    rows(&ctx, "SET ursa.relabel = false").await;
+    assert_eq!(rows(&ctx, COMPONENTS).await, components);
+    rows(&ctx, "SET ursa.relabel = true").await;
+    assert_eq!(rows(&ctx, COMPONENTS).await, components);
+    assert_eq!(ursa_engine::graph::index_builds(&ctx), before + 2);
+    rows(&ctx, "SET ursa.notices = 'all'").await;
+    taken();
+    rows(&ctx, LOUVAIN).await;
+    let said = taken();
+    assert!(
+        said.iter().any(|n| n.starts_with("louvain level 0: ")
+            && n.contains(" moves, ")
+            && n.contains("; aggregation ")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|n| n.starts_with("louvain: ") && n.contains(" levels, modularity ")),
+        "{said:?}"
+    );
+    rows(&ctx, "RESET ursa.relabel").await;
+    assert_eq!(
+        rows(&ctx, "SHOW ursa.relabel").await,
+        vec!["ursa.relabel|true"]
+    );
+}
+
 #[tokio::test]
 async fn an_unknown_layout_is_an_error() {
     let ctx = ursa_engine::new_session();

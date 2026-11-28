@@ -10,7 +10,11 @@
 //! 0.19, 0.19, 0.05; `edges / 16` node slots), from seeded streams. `--graph
 //! skewed` is the same edges with the node ids shuffled and the rows sorted by
 //! source, as an export of anonymised ids sorted by its first column is (the
-//! Bluesky follows graph, #172). Either way the endpoints are then numbered in
+//! Bluesky follows graph, #172). `--graph social` has planted communities
+//! of skewed sizes and power-law in-degrees (see `social`), shuffled and
+//! sorted by source as `skewed` is; `social-local` keeps its ids, a
+//! community's nodes next to each other, and sorts the rows by source: an
+//! export whose ids already have locality. Either way the endpoints are then numbered in
 //! first-seen order, as the SQL engine's index build numbers them.
 //!
 //! **Orders.** `first-seen` builds as the engine did before #172 (no relabel);
@@ -28,7 +32,8 @@
 //! (20 sweeps), `hop` (2 steps out from the hub), `bfs` (from 3 sources, both
 //! directions), `closeness` (exact, out-edges) and `bytes`, the size of the
 //! targets encoded as #173 proposes (sorted per node, delta + varint). `--parallel` takes the
-//! parallel form of Louvain and label propagation. The transpose (and, for
+//! parallel form of Louvain and label propagation; `--trace` prints Louvain's
+//! per-level statistics on stderr. The transpose (and, for
 //! triangles, the undirected view) is built before the clock starts, as a
 //! stored index has it.
 //!
@@ -80,6 +85,64 @@ fn rmat(edges: usize, scale: u32) -> (Vec<u32>, Vec<u32>) {
         })
         .collect();
     pairs.into_iter().flatten().unzip()
+}
+
+/// `edges` edges over `n` node slots with planted communities and skewed
+/// degrees, a social graph's shape: nodes are cut into `n / 200`
+/// communities of skewed sizes (contiguous slots); a source is drawn with a
+/// skew toward low slots, and its target, 70% of the time inside its own
+/// community and otherwise anywhere, with a strong skew toward the start of
+/// the range (its hubs: in-degrees fall off as a power law).
+fn social(edges: usize, n: usize) -> (Vec<u32>, Vec<u32>) {
+    use rayon::prelude::*;
+    const CHUNK: usize = 1 << 20;
+    let k = (n / 200).max(1);
+    // Community `c` holds slots `starts[c]..starts[c + 1]`, sizes skewed.
+    let mut sizes: Vec<f64> = (0..k).map(|c| 1.0 / (c as f64 + 10.0)).collect();
+    let total: f64 = sizes.iter().sum();
+    sizes.iter_mut().for_each(|x| *x *= n as f64 / total);
+    let mut starts = vec![0usize];
+    for x in &sizes {
+        let last = *starts.last().unwrap();
+        starts.push((last + (x.round() as usize).max(1)).min(n));
+    }
+    *starts.last_mut().unwrap() = n;
+    let mut of = vec![0u32; n];
+    for c in 0..k {
+        for slot in &mut of[starts[c]..starts[c + 1]] {
+            *slot = c as u32;
+        }
+    }
+    let pairs: Vec<Vec<(u32, u32)>> = (0..edges.div_ceil(CHUNK))
+        .into_par_iter()
+        .map(|ch| {
+            let mut st = 42 ^ (ch as u64).wrapping_mul(0xA24B_AED4_963E_E407);
+            let mut unit = || (next(&mut st) >> 11) as f64 / (1u64 << 53) as f64;
+            let len = CHUNK.min(edges - ch * CHUNK);
+            (0..len)
+                .map(|_| {
+                    let s = ((n as f64 * unit().powf(1.5)) as usize).min(n - 1);
+                    let d = if unit() < 0.7 {
+                        let c = of[s] as usize;
+                        let (lo, hi) = (starts[c], starts[c + 1]);
+                        lo + (((hi - lo) as f64 * unit().powi(3)) as usize).min(hi - lo - 1)
+                    } else {
+                        ((n as f64 * unit().powi(3)) as usize).min(n - 1)
+                    };
+                    (s as u32, d as u32)
+                })
+                .collect()
+        })
+        .collect();
+    pairs.into_iter().flatten().unzip()
+}
+
+/// Sort the rows by source (stable), keeping the ids.
+fn sort_by_source(src: &mut Vec<u32>, dst: &mut Vec<u32>) {
+    use rayon::prelude::*;
+    let mut rows: Vec<(u32, u32)> = src.iter().copied().zip(dst.iter().copied()).collect();
+    rows.par_sort_by_key(|&(s, _)| s);
+    (*src, *dst) = rows.into_iter().unzip();
 }
 
 /// Shuffle the ids of `src`/`dst` over `n` slots, then sort the rows by
@@ -257,13 +320,20 @@ fn main() {
     let edges = number("--edges").unwrap_or(16_000_000);
     let reps = number("--reps").unwrap_or(3);
     let parallel = args.iter().any(|a| a == "--parallel");
+    let trace = args.iter().any(|a| a == "--trace");
     let scale = ((edges / 16).max(2) as f64).log2().round() as u32;
 
-    let (mut src, mut dst) = rmat(edges, scale);
-    if graph == "skewed" {
-        skew(1 << scale, &mut src, &mut dst);
-    } else {
-        assert_eq!(graph, "rmat", "--graph is rmat or skewed");
+    let (mut src, mut dst) = match graph.as_str() {
+        "social" | "social-local" => social(edges, 1 << scale),
+        _ => rmat(edges, scale),
+    };
+    match graph.as_str() {
+        "skewed" | "social" => skew(1 << scale, &mut src, &mut dst),
+        "social-local" => sort_by_source(&mut src, &mut dst),
+        _ => assert_eq!(
+            graph, "rmat",
+            "--graph is rmat, skewed, social or social-local"
+        ),
     }
     let n = first_seen(&mut src, &mut dst, 1 << scale);
 
@@ -344,7 +414,12 @@ fn main() {
             "wcc" => partition(&t, &connected_components_weak(&t, None)),
             "scc" => partition(&t, &connected_components_strong(&t, None)),
             "louvain" => {
-                let labels = louvain(&t, None, 1.0, Some(1), parallel);
+                let run = || louvain(&t, None, 1.0, Some(1), parallel);
+                // `--trace`: Louvain's per-level lines, on stderr.
+                let labels = match trace {
+                    true => ursa_core::algo::trace::traced(Box::new(|l| eprintln!("{l}")), run),
+                    false => run(),
+                };
                 format!(
                     "{}, modularity {:.5}",
                     partition(&t, &labels),

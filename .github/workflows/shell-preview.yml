@@ -1,0 +1,111 @@
+name: Ursa Shell preview
+
+# A preview of the Ursa Web Shell for each pull request that changes it: the
+# PR's page and engine uploaded as a new version of the `ursa-shell` Worker,
+# not deployed, with a stable alias URL for the PR,
+#
+#   https://pr-<number>-ursa-shell.cl-dixon.workers.dev
+#
+# updated on every push to the PR. Production
+# (https://ursa-shell.cl-dixon.workers.dev) is untouched: a preview version
+# takes no production traffic. It reads the same R2 bucket: the datasets are
+# production's, and the PR's engine is uploaded beside production's under its
+# own content hash.
+#
+# The same paths as the shell's e2e workflow. Pull requests from forks get no
+# preview: they have no access to the Cloudflare secrets.
+on:
+  pull_request:
+    paths:
+      - "web/**"
+      - "ursa-wasm/**"
+      - "ursa-shell/**"
+      - "ursa-viz/**"
+      - "ursa-core/**"
+      - "ursa-io/**"
+      - "ursa-engine/**"
+      - "ursa-sql/**"
+      - "ursa-plan/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
+      - ".github/actions/shell-build/**"
+      - ".github/workflows/shell-preview.yml"
+      - ".github/workflows/shell-deploy.yml"
+
+# One preview per PR at a time; a newer push replaces an older run.
+concurrency:
+  group: shell-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  preview:
+    name: Ursa Shell (preview URL)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: preview
+      url: ${{ steps.upload.outputs.url }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: web
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      ALIAS: pr-${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the shell and upload its engine
+        uses: ./.github/actions/shell-build
+
+      # A new version of the Worker with the PR's alias; not deployed.
+      - name: Upload a preview version
+        id: upload
+        run: |
+          bunx cf workers versions create --preview-alias "$ALIAS" \
+            --message "PR #${{ github.event.pull_request.number }} at ${GITHUB_SHA::7}" 2>&1 | tee upload.log
+          url=$(grep -o 'https://[^ ]*' upload.log | grep -- "$ALIAS-" | head -1)
+          test -n "$url" || { echo "::error::no preview alias URL in cf's output"; exit 1; }
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      # The preview answers, with its engine and the datasets.
+      - name: Check the preview answers
+        env:
+          URL: ${{ steps.upload.outputs.url }}
+        run: |
+          for _ in $(seq 30); do
+            curl -sf -o /dev/null "$URL/" && break
+            sleep 2
+          done
+          curl -sf -o /dev/null "$URL/"
+          wasm=$(curl -sf "$URL/engine/engine.json" | sed -n 's/.*"wasm": *"\([^"]*\)".*/\1/p')
+          test -n "$wasm"
+          curl -sf -o /dev/null -H 'Accept-Encoding: br' "$URL$wasm"
+          curl -sf -o /dev/null "$URL/data/karate_edges.csv"
+
+      # One comment per PR, edited on each push.
+      - name: Comment the preview URL on the PR
+        uses: actions/github-script@v7
+        env:
+          URL: ${{ steps.upload.outputs.url }}
+        with:
+          script: |
+            const marker = "<!-- ursa-shell-preview -->";
+            const sha = context.payload.pull_request.head.sha.slice(0, 7);
+            const body = `${marker}\n**Ursa Shell preview:** ${process.env.URL}\n\nBuilt from ${sha}. It updates on every push to this PR; production is unchanged until merge.`;
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const mine = comments.find((c) => c.body?.includes(marker));
+            if (mine) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+            else await github.rest.issues.createComment({ owner, repo, issue_number, body });

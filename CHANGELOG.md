@@ -10,6 +10,22 @@ The distribution is `ursa-graph`; the import name is `ursa`.
 
 ### Added
 
+- **Louvain diagnostics: `SET ursa.relabel = false` and per-level
+  notices.** An internal switch builds a graph's index with its nodes in
+  first-seen order instead of numbered by in-degree (#172), cached and
+  stored under its own key, to A/B the relabel; and at `SET ursa.notices =
+  'all'`, `louvain` says, per level, its nodes and edges, the local moving's
+  visits, moves and sweeps, the modularity gained, and the time of local
+  moving and of aggregation. Default output is unchanged.
+
+- **The Ursa Shell deploys from GitHub Actions** (`shell-deploy.yml`). After
+  the shell's e2e passes on a push to main, that commit's engine is uploaded,
+  the Worker deployed with `cf`, and the e2e suite run against the live site;
+  or by hand, optionally with the datasets. Each pull request that changes
+  the shell gets a preview URL (`shell-preview.yml`): a preview version of the
+  Worker, not deployed, at `pr-<number>-ursa-shell.cl-dixon.workers.dev`,
+  linked in a comment on the PR.
+
 - **Ursa SQL 0.6: a SQL engine for graph analytics, and the `ursa`
   command-line tool** (crate `ursa-cli`, released as 0.6.0 on 2026-11-06;
   the engine crates are `ursa-engine` and `ursa-sql`). This is its first
@@ -1083,12 +1099,25 @@ The distribution is `ursa-graph`; the import name is `ursa`.
     calls, and DuckPGQ's PageRank values are on its known differences.
 
 - **The console's e2e suites run in CI** (URSA-18). `web/tests/console-all.ts`
-  (`bun run test:console-all`) runs the console, editor, panels and history
-  suites in turn, each with its own `ursa serve`, prints a summary and fails if any
+  (`bun run test:console-all`) runs the console, editor, panels, history
+  and inspector suites in turn, each with its own `ursa serve`, prints a summary and fails if any
   check does. `shell-e2e.yml` runs it in a third leg, "Ursa Console (browser
   e2e over ursa serve)", built as the shell's socket leg is and sharing its
   caches, on the same paths, and keeps the console's screenshots, light and
   dark, as the `console-e2e` artifact on every run.
+- **The console's Inspector panel** (URSA-23, `design/console.md` §6).
+  Selecting a node or an edge in a result's Graph view shows it in the
+  Inspector: its label, degree, the row or rows behind it, and the graph
+  inspector's buttons (expand, hide, pin, path from here), whose steps show
+  in History. It is the graph pane's own inspector, docked: `createPane`
+  takes an `inspector` element to put it in instead of floating it over the
+  view (the web shell passes none, so its inspector is unchanged).
+  Selecting a row of a result's table (click a cell, or move with the
+  keyboard) marks it and shows the whole row, one field per line, long
+  values in full. With nothing selected the panel says what to select.
+  It is reachable by the keyboard and announces what it shows politely.
+  `tests/console-inspector.ts` tests it, the fifth suite of
+  `test:console-all`.
 - **The console's History panel** (URSA-17, `design/console.md` §6, §9).
   History lists what ran in the session: each query, statement and graph
   step, with who ran it (`hello`'s `client`), when, how long it took, and
@@ -2810,6 +2839,16 @@ The distribution is `ursa-graph`; the import name is `ursa`.
 
 ### Security
 
+- **`ursa serve` keeps its token off the command line** (URSA-20,
+  `design/console.md` §5). It opened the browser with `open`, `xdg-open` or
+  `cmd /C start` and the link, token and all, so while that ran any user of
+  the machine could read the token in `ps`. It now writes a page that
+  redirects to the link, `open.html` in a new directory in the temporary
+  directory (mode 0700 and the file 0600 on Unix; `%TEMP%`, the user's own,
+  on Windows), opens that file instead, and removes it when the server
+  stops, as Jupyter does. The page still gets its cookie the first time it
+  is opened. The printed link keeps the token, for copying; `--no-open` is
+  unchanged.
 - **The browser shell is safer to open from a link.** A shared link
   (`#run=`) lists its commands and asks `Run N shared commands? [y/N]`; only
   `y` runs them, and a link's `.export` is skipped, so it cannot download

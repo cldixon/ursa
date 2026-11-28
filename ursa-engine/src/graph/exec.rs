@@ -901,16 +901,28 @@ impl ExecutionPlan for GraphAlgorithmExec {
             };
             // The kernels are CPU-bound and parallel (rayon): keep them off
             // the async workers (inline in the browser, which has none).
+            let notifier = Notifier::of(context.session_config());
             crate::run_blocking(move || {
                 let weights = weights.as_deref().map_or(&[][..], Vec::as_slice);
-                kernels::batch(
-                    &index,
-                    &shape.outputs,
-                    weights,
-                    values.as_ref(),
-                    shape.per_node,
-                    shape.schema,
-                )
+                let run = || {
+                    kernels::batch(
+                        &index,
+                        &shape.outputs,
+                        weights,
+                        values.as_ref(),
+                        shape.per_node,
+                        shape.schema,
+                    )
+                };
+                // A kernel's own statistics (Louvain's levels) at
+                // `ursa.notices = 'all'`.
+                match notifier.level() >= NoticeLevel::All {
+                    true => ursa_core::algo::trace::traced(
+                        Box::new(move |line| notifier.say(NoticeLevel::All, || line.into())),
+                        run,
+                    ),
+                    false => run(),
+                }
             })
             .await
             .map_err(|e| DataFusionError::Execution(format!("a graph kernel failed: {e}")))?
@@ -1523,11 +1535,46 @@ async fn index_key(
         IndexLayout::Plain => fingerprint,
         IndexLayout::Compressed => format!("{fingerprint}{COMPRESSED_KEY}"),
     };
+    // So is one built with its nodes in first-seen order
+    // (`ursa.relabel = false`), so the two orders never mix.
+    let fingerprint = match crate::options::relabel(context.session_config()) {
+        true => fingerprint,
+        false => format!("{fingerprint}{AS_GIVEN_KEY}"),
+    };
     Ok(Some((fingerprint, files)))
 }
 
 /// What a compressed index's key adds to the edge plan's fingerprint (#173).
 const COMPRESSED_KEY: &str = "\n-- index layout: compressed --";
+
+/// What an index built without the in-degree relabel (`ursa.relabel =
+/// false`) adds to its key.
+const AS_GIVEN_KEY: &str = "\n-- node order: as given --";
+
+/// How a new index is built: its layout (`ursa.index_layout`) and whether
+/// its nodes are relabelled by in-degree (`ursa.relabel`).
+#[derive(Debug, Clone, Copy)]
+struct IndexBuild {
+    layout: IndexLayout,
+    relabel: bool,
+}
+
+impl IndexBuild {
+    /// The default: the plain layout, relabelled.
+    #[cfg(test)]
+    const PLAIN: Self = Self {
+        layout: IndexLayout::Plain,
+        relabel: true,
+    };
+
+    /// The session's.
+    fn of(config: &datafusion::prelude::SessionConfig) -> Self {
+        Self {
+            layout: crate::options::index_layout(config),
+            relabel: crate::options::relabel(config),
+        }
+    }
+}
 
 /// The index of the graph the first algorithm in `plan` runs over, as the
 /// algorithm itself would find it: the session's cached one, or built (and
@@ -1889,7 +1936,7 @@ fn finish_index(
     mut interner: EdgeInterner,
     id_type: &DataType,
     notifier: &Notifier,
-    layout: IndexLayout,
+    build: IndexBuild,
 ) -> GraphIndex {
     let (n_dropped, kept) = (interner.n_dropped(), interner.kept_rows());
     let (ids, source, destination) = interner.finish();
@@ -1897,7 +1944,7 @@ fn finish_index(
         let (topology, ids) = ursa_io::topology::empty_topology(id_type);
         return GraphIndex::new(topology, ids).with_dropped(n_dropped, kept);
     }
-    let (topology, ids) = relabelled(ids, source, destination, notifier, layout);
+    let (topology, ids) = relabelled(ids, source, destination, notifier, build);
     GraphIndex::new(Arc::new(topology), Arc::new(ids)).with_dropped(n_dropped, kept)
 }
 
@@ -1952,7 +1999,8 @@ const RELABEL_MIN_EDGES: usize = 1 << 16;
 
 /// The topology of the edges `source -> destination` (dense ids of `ids`),
 /// its nodes relabelled for locality (#172) when it has
-/// [`RELABEL_MIN_EDGES`] edges or more, and `ids` renumbered with them.
+/// [`RELABEL_MIN_EDGES`] edges or more (unless `ursa.relabel = false`), and
+/// `ids` renumbered with them.
 ///
 /// In the compressed layout (`ursa.index_layout`, #173), the topology is
 /// then compressed, and its edge ids follow its sorted segments. They are
@@ -1963,13 +2011,13 @@ fn relabelled(
     source: Vec<u32>,
     destination: Vec<u32>,
     notifier: &Notifier,
-    layout: IndexLayout,
+    build: IndexBuild,
 ) -> (Topology, IdMap) {
-    let order = match source.len() >= RELABEL_MIN_EDGES {
+    let order = match build.relabel && source.len() >= RELABEL_MIN_EDGES {
         true => NodeOrder::InDegree,
         false => NodeOrder::AsGiven,
     };
-    let targets = match layout {
+    let targets = match build.layout {
         IndexLayout::Plain => None,
         IndexLayout::Compressed => spill(&destination, notifier),
     };
@@ -1977,7 +2025,7 @@ fn relabelled(
         Topology::build_with_rows(ids.len(), source, destination, order, &mut |sources| {
             spill(sources, notifier)
         });
-    let topology = match layout {
+    let topology = match build.layout {
         IndexLayout::Plain => topology,
         IndexLayout::Compressed => topology.compressed(targets),
     };
@@ -2083,7 +2131,7 @@ fn take_chunk(
     graph: &str,
     id_type: &DataType,
     unique: Option<&KeyNames>,
-    layout: IndexLayout,
+    build: IndexBuild,
 ) -> Result<Option<GraphIndex>> {
     match chunk {
         Chunk::Nodes(keys) => interner
@@ -2099,7 +2147,7 @@ fn take_chunk(
                 interner,
                 id_type,
                 &Notifier::silent(),
-                layout,
+                build,
             )));
         }
     }
@@ -2278,7 +2326,7 @@ fn intern_edges(
     graph: &str,
     id_type: &DataType,
     notifier: &Notifier,
-    layout: IndexLayout,
+    build: IndexBuild,
 ) -> Result<Option<GraphIndex>> {
     let error = |e| build_error(graph, e);
     let mut side = EdgeSide::new(nodes, hint);
@@ -2293,7 +2341,7 @@ fn intern_edges(
                     return Ok(None);
                 }
                 let interner = side.interner.take().expect("the node set is taken in");
-                return Ok(Some(finish_index(interner, id_type, notifier, layout)));
+                return Ok(Some(finish_index(interner, id_type, notifier, build)));
             }
             Chunk::Nodes(_) | Chunk::NodesDone => {
                 return Err(DataFusionError::Internal(format!(
@@ -2389,9 +2437,9 @@ async fn build_streamed_with(
         }
         let (graph, id_type) = (shape.graph.clone(), shape.id_type.clone());
         let notifier = Notifier::of(context.session_config());
-        let layout = crate::options::index_layout(context.session_config());
+        let build = IndexBuild::of(context.session_config());
         let interning = tokio::task::spawn_blocking(move || {
-            intern_edges(rx, nodes, hint, &graph, &id_type, &notifier, layout)
+            intern_edges(rx, nodes, hint, &graph, &id_type, &notifier, build)
         });
         // The reader owns the sender, so the interner sees the channel close
         // when the reader stops, on an error as at the end.
@@ -2419,7 +2467,7 @@ async fn build_streamed_with(
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Chunk>(2);
         let (graph, id_type) = (shape.graph.clone(), shape.id_type.clone());
         let unique = shape.vertices.as_ref().and_then(|v| v.unique.clone());
-        let layout = crate::options::index_layout(context.session_config());
+        let build = IndexBuild::of(context.session_config());
         let interning = async move {
             let mut interner = edge_interner(hint);
             while let Some(chunk) = rx.recv().await {
@@ -2429,7 +2477,7 @@ async fn build_streamed_with(
                     &graph,
                     &id_type,
                     unique.as_ref(),
-                    layout,
+                    build,
                 )? {
                     return Ok(Some(index));
                 }
@@ -2693,7 +2741,7 @@ mod tests {
             .map(|c| (c[0].as_ref(), c[1].as_ref()))
             .collect();
         let (ids, s, d) = IdMap::from_edge_batches(&rows).unwrap();
-        let (topology, ids) = relabelled(ids, s, d, &Notifier::silent(), IndexLayout::Plain);
+        let (topology, ids) = relabelled(ids, s, d, &Notifier::silent(), IndexBuild::PLAIN);
         let collected = GraphIndex::new(Arc::new(topology), Arc::new(ids));
         let expected = stored_bytes(&serial);
         assert_eq!(stored_bytes(&collected), expected);
@@ -2801,7 +2849,7 @@ mod tests {
                 interner,
                 &DataType::Int64,
                 &Notifier::silent(),
-                IndexLayout::Plain,
+                IndexBuild::PLAIN,
             );
             assert!(before.ids.len() > 45_000, "{file}: {}", before.ids.len());
             assert!(before.n_dropped() > 0, "{file}");
