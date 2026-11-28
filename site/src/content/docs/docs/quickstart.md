@@ -219,4 +219,4 @@ SELECT * FROM ursa_functions();
 - [Object storage](/docs/import-export/object-storage/): the same queries over files in S3, GCS or Azure.
 - The [function reference](/docs/reference/functions/) lists every function and exactly what it computes.
 - [The shell](/docs/cli/shell/) covers dot-commands, init files and history.
-- The [Python library](https://cldixon.github.io/ursa/) runs the same algorithms with a DataFrame API, and gives the same values.
+- [Coming from DuckDB](/docs/duckdb/): what carries over from DuckDB, and what does not.

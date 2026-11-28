@@ -3,10 +3,6 @@ title: "Pattern matching"
 description: "Find patterns of nodes and edges, and paths of any length, with SQL/PGQ's GRAPH_TABLE."
 ---
 
-:::note[New in 0.7]
-`GRAPH_TABLE` is new in `ursa-cli` 0.7; 0.6.0 does not have it. Check with `ursa --version`, and upgrade by running the installer again.
-:::
-
 `GRAPH_TABLE` finds patterns of nodes and edges in a graph and returns them as a table. It is SQL/PGQ's pattern matching, the part of the SQL standard for property graphs, so a `GRAPH_TABLE` query written for another SQL/PGQ engine, such as DuckPGQ, runs here too.
 
 The examples on this page share one session. They use the karate club graph from the [Quickstart](/docs/quickstart/):
@@ -308,7 +304,7 @@ A path search holds its paths in memory, and stops with an error once it holds m
 
 ### How it runs
 
-A quantified edge is not a chain of joins. It is a breadth-first search on the graph's index, the one `hop` and `shortest_path` use, starting from the nodes that the first node's conditions keep. Its nodes are the vertex table's keys, as the algorithms' are: a node on no edge has its path of no edges (`{0,…}`), and an edge to or from a value that is no key is not followed, as a fixed-length edge's join leaves it out. A condition on the first node makes the search small. A quantified edge can sit between fixed ones, as in `(s:school)<-[:studyat]-(a)-[:knows]->{1,3}(b)`.
+A quantified edge is not a chain of joins. It is a breadth-first search on the graph's index, the one `hop` and `shortest_path` use, starting from the nodes that the first node's conditions keep. Its nodes are the vertex table's keys, as the algorithms' are: a node on no edge has its path of no edges (`{0,…}`), and an edge to or from a value that is no key is not followed, as a fixed-length edge's join leaves it out. A condition on the first node makes the search small. From several start nodes, the searches run in parallel, one per core; the rows, their order, and whether `ursa.max_paths` stops the query are the same as one search after another would give. A quantified edge can sit between fixed ones, as in `(s:school)<-[:studyat]-(a)-[:knows]->{1,3}(b)`.
 
 ## What is fast
 

@@ -1,16 +1,17 @@
-//! The SQL docs and the agent skill, checked against the `ursa` binary.
+//! The docs and the agent skill, checked against the `ursa` binary.
 //!
-//! Three checks:
+//! Four checks:
 //!
-//! - **`sql_docs_run`**: the SQL on every page under `docs/sql/`, and on the
-//!   landing page (`docs/index.md`), runs and prints what the page shows.
-//! - **`site_docs_run`**: the same for the new website's docs, the Markdown
-//!   and MDX pages under `site/src/content/docs/`.
+//! - **`site_docs_run`**: the SQL on every page of the docs (the website's
+//!   Markdown and MDX pages under `site/src/content/docs/`) runs and prints
+//!   what the page shows.
+//! - **`readme_examples_run`**: the same for `README.md` and
+//!   `ursa-cli/README.md`.
 //! - **`skill_examples_run`**: the same for `skills/ursa-sql/SKILL.md`.
-//! - **`function_reference_is_current`**: `docs/sql/reference/functions.md`,
-//!   and the website's copy, `site/src/content/docs/docs/reference/functions.md`
-//!   (the same page with Starlight's frontmatter for a title), are what
-//!   `SELECT * FROM ursa_functions()` generates. To regenerate both, run
+//! - **`function_reference_is_current`**:
+//!   `site/src/content/docs/docs/reference/functions.md` is what
+//!   `SELECT * FROM ursa_functions()` generates, with Starlight's frontmatter
+//!   for a title. To regenerate it, run
 //!
 //!   ```text
 //!   URSA_BLESS=1 cargo test -p ursa-cli --test docs function_reference
@@ -293,23 +294,21 @@ fn check(pages: &[PathBuf]) {
     );
 }
 
-#[test]
-fn sql_docs_run() {
-    let mut pages = Vec::new();
-    markdown_files(&workspace().join("docs/sql"), &mut pages);
-    // The landing page leads with SQL too (N42).
-    pages.push(workspace().join("docs/index.md"));
-    check(&pages);
-}
-
-/// The new website's docs (site/): copies of the `docs/sql/` pages,
-/// regrouped, under the same convention. Until the cutover removes
-/// `docs/sql/`, both are checked.
+/// The docs: the website's pages (site/).
 #[test]
 fn site_docs_run() {
     let mut pages = Vec::new();
     markdown_files(&workspace().join("site/src/content/docs"), &mut pages);
     check(&pages);
+}
+
+/// The READMEs: the repository's (GitHub) and ursa-cli's (crates.io).
+#[test]
+fn readme_examples_run() {
+    check(&[
+        workspace().join("README.md"),
+        workspace().join("ursa-cli/README.md"),
+    ]);
 }
 
 #[test]
@@ -346,11 +345,6 @@ fn the_site_convention_is_parsed() {
 // The function reference.
 
 /// Where the generated reference lives.
-fn reference_path() -> PathBuf {
-    workspace().join("docs/sql/reference/functions.md")
-}
-
-/// The website's copy of the reference.
 fn site_reference_path() -> PathBuf {
     workspace().join("site/src/content/docs/docs/reference/functions.md")
 }
@@ -382,7 +376,7 @@ fn function_reference_is_current() {
     let rows: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
     let generated = reference(&rows);
     let site = site_reference(&generated);
-    let pages = [(reference_path(), generated), (site_reference_path(), site)];
+    let pages = [(site_reference_path(), site)];
     if std::env::var_os("URSA_BLESS").is_some() {
         for (path, text) in &pages {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

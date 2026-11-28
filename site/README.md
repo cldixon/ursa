@@ -8,8 +8,7 @@ static assets, as the web shell (`web/`) is.
 
 The web shell, [Ursa Shell](https://shell.ursagraph.dev), is a
 separate app; the site links to it. The site also serves the one-line
-installers (see [The installers](#the-installers)). The Python library's docs stay on the
-Zensical site, https://cldixon.github.io/ursa/.
+installers (see [The installers](#the-installers)).
 
 ## Layout
 
@@ -31,18 +30,18 @@ Zensical site, https://cldixon.github.io/ursa/.
 
 ## The docs and the tests
 
-The docs pages are copies of `docs/sql/`, regrouped. Until the cutover removes
-`docs/sql/`, both exist, and `ursa-cli`'s docs test checks both:
+The docs pages here are the only copy of Ursa's docs (the old Zensical site's
+`docs/sql/` pages were merged into them and removed). `ursa-cli`'s docs test
+checks them:
 
 - `site_docs_run` runs every ```` ```sql ```` block on every page under
   `src/content/docs/` and compares its output with the ```` ```text ```` block
-  after it, as `sql_docs_run` does for `docs/sql/`. The convention is at the
-  top of `ursa-cli/tests/docs.rs`; in an `.mdx` page, skip a block with
-  `{/* skip */}` on the line before it.
+  after it. The convention is at the top of `ursa-cli/tests/docs.rs`; in an
+  `.mdx` page, skip a block with `{/* skip */}` on the line before it.
 - `src/content/docs/docs/reference/functions.md` is generated from
-  `SELECT * FROM ursa_functions()`, with `docs/sql/reference/functions.md`.
-  Do not edit it by hand. `function_reference_is_current` checks both; to
-  regenerate them, run from the repository root:
+  `SELECT * FROM ursa_functions()`. Do not edit it by hand.
+  `function_reference_is_current` checks it; to regenerate it, run from the
+  repository root:
 
   ```sh
   URSA_BLESS=1 cargo test -p ursa-cli --test docs function_reference
@@ -51,6 +50,10 @@ The docs pages are copies of `docs/sql/`, regrouped. Until the cutover removes
 ```sh
 cargo test -p ursa-cli --test docs     # all the docs checks
 ```
+
+The Docs workflow (`.github/workflows/docs.yml`, job `sql-examples`) runs
+them on every pull request that touches `site/`. `ursa-sql`'s provenance test
+also reads the GRAPH_TABLE examples of `graphs/pattern-matching.md`.
 
 A link between docs pages that does not resolve, to a page or a heading,
 fails the build (`starlight-links-validator`). Write links as absolute paths

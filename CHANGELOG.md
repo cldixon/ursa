@@ -10,6 +10,19 @@ The distribution is `ursa-graph`; the import name is `ursa`.
 
 ### Added
 
+- **SQL first: a new README, landing page and one docs site.** The README
+  and `ursa-cli`'s crates.io README lead with the `ursa` binary: the install
+  one-liners, a first query whose output is checked by the docs test (which
+  now covers both READMEs), what Ursa does, and its status. The landing page
+  at https://ursagraph.dev adds the Windows installer and the project's
+  status. The docs at https://ursagraph.dev/docs/ are now the only copy:
+  what `docs/sql/` had that the site lacked (`ursa serve`, memory-mapped
+  index loading, `ursa.relabel`, parallel path search) was ported, and
+  `docs/sql/`, the Python docs and the Zensical build were removed.
+  `cldixon.github.io/ursa` now serves only the installers and a redirect.
+  The Python library, `ursa-graph`, is on hold; its README is
+  `python/README.md`.
+
 - **Ursa has a home: https://ursagraph.dev.** The website (`site/`: the
   landing page and the docs at `/docs/`) is served there, and Ursa Shell at
   https://shell.ursagraph.dev. The installers moved to the site

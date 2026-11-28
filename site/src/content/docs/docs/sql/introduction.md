@@ -1,6 +1,6 @@
 ---
 title: "Introduction"
-description: "What Ursa SQL is, how it works like DuckDB, and how it relates to the Python library."
+description: "What Ursa SQL is, and how it works like DuckDB."
 ---
 
 :::note[Versions]
@@ -41,26 +41,9 @@ LIMIT 3;
 
 The engine is built on [Apache DataFusion](https://datafusion.apache.org/), so the rest of SQL works as DataFusion runs it: joins, aggregates, window functions, `COPY … TO`.
 
-## How it relates to the Python library
+## The Python library
 
-Ursa has two front ends over one Rust core.
-
-| | Python library | SQL engine |
-| --- | --- | --- |
-| Package | [`ursa-graph`](https://pypi.org/project/ursa-graph/) on PyPI | [`ursa-cli`](/docs/installation/): an install script, prebuilt binaries, and crates.io |
-| You write | Python, with a Polars-shaped DataFrame API | SQL, in the `ursa` shell or with `ursa -c` |
-| Graph | `ur.read_edges(...)` | `CREATE PROPERTY GRAPH` |
-| Algorithm | `ur.pagerank(edges)` | `SELECT * FROM pagerank(g)` |
-
-Both run the same kernels, from one catalog of algorithms. The same graph and the same parameters give the same values, and every algorithm matches the NetworkX function it names. The parameter names and defaults are the same in both.
-
-A few things differ:
-
-- **Row order.** A SQL result has no order unless you write `ORDER BY`. The Python library returns rows in a fixed order.
-- **Subgraph nodes** (new in 0.7). A filtered edge frame in Python keeps the parent's nodes. A SQL graph's nodes are its vertex table's keys, as SQL/PGQ defines them, so a subgraph over a filtered view with the parent's vertex table keeps them too, and gives the same results as the Python frame when the vertex table lists the nodes in the parent's order (a graph numbers its nodes in its vertex table's order; see [edge order](/docs/sql/statements/)). Without a vertex table, a SQL graph's nodes are the endpoints of the edges it keeps. In both, `describe(g, nodes => 'touched')` describes only the nodes at an end of a kept edge.
-- **Edges to no node.** A SQL edge whose source or destination is NULL, or not a key of the vertex table, is left out of the graph, as in DuckPGQ; `describe` counts them in `n_dropped_edges`, a column the Python library's `describe` does not have. The Python library refuses a NULL endpoint unless the edges are read with `on_null="drop"`.
-- **Layouts.** These are in the Python library only, for now.
-- **Neighbour aggregation.** Python aggregates a column of a node frame: `ur.neighbors(edges).agg(ur.col("age").mean())`. SQL takes the values as a query, or as a column of the graph's node table: `neighbors_agg(g, values => (SELECT id, age FROM people), agg => 'mean')`.
+Ursa began as a Python library, [`ursa-graph`](https://pypi.org/project/ursa-graph/) on PyPI, with a Polars-shaped DataFrame API over the same Rust core. It is on hold: Ursa is developed as a SQL engine now, and the library may not be maintained. Its algorithms are the same kernels and give the same values. See [its README](https://github.com/cldixon/ursa/tree/main/python).
 
 ## Where to go next
 
@@ -69,6 +52,7 @@ A few things differ:
 - [The shell](/docs/cli/shell/): dot-commands, init files and history.
 - [Statements](/docs/sql/statements/): reading and writing files, `CREATE PROPERTY GRAPH`, `SHOW GRAPHS`, `DESCRIBE GRAPH`, `ATTACH` and the settings, and the pages that cover each.
 - [Differences from DuckDB](/docs/duckdb/): what carries over from DuckDB, and what does not.
+- [Coming from SQL/PGQ or DuckPGQ](/docs/duckpgq/): what runs unchanged, what differs, and Ursa's extensions.
 - [Function reference](/docs/reference/functions/): every graph function, its parameters and its output.
 - [Result metadata](/docs/reference/metadata/): how a result says what its columns are (a node, a metric, a path), for programs that read one.
 - [The agent skill](https://github.com/cldixon/ursa/tree/main/skills): teach a coding agent to write Ursa SQL.

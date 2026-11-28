@@ -1,9 +1,11 @@
 ---
 // The landing page: an ordinary Astro page, not a Starlight one, in the docs'
-// fonts and colours. The example is the "First query" of docs/index.md.
+// fonts and colours. In order: what Ursa is, the install one-liner, a short
+// example (its output is real: run it with `ursa` on karate_edges.csv), Ursa
+// Shell, the capabilities, and links to the docs and GitHub.
 import { Code } from "astro:components";
 import Logo from "../components/Logo.astro";
-import { GITHUB_URL, INSTALL, SHELL_URL, TOUR_URL } from "../consts";
+import { GITHUB_URL, INSTALL, INSTALL_WINDOWS, SHELL_URL, TOUR_URL } from "../consts";
 import "../styles/fonts.css";
 import "../styles/landing.css";
 
@@ -53,7 +55,7 @@ const features = [
 	},
 	{
 		title: "Like DuckDB",
-		text: "One binary, no server, a familiar shell and dot-commands, and a database file that keeps your work and graph indexes.",
+		text: "One binary, no server, a familiar shell and dot-commands, and a .ursa database file that keeps your work and graph indexes. ursa serve opens the shell in a browser tab.",
 		href: "/docs/duckdb/",
 	},
 	{
@@ -144,15 +146,16 @@ const features = [
 					</button>
 				</div>
 				<p class="install-note">
-					On Linux or macOS. For Windows and other ways to install, see <a href="/docs/installation/">Installation</a>.
+					On Linux or macOS. On Windows, in PowerShell: <code>{INSTALL_WINDOWS}</code>.
+					Or <code>cargo install ursa-cli</code>; see <a href="/docs/installation/">Installation</a>.
 				</p>
 				<div class="actions">
 					<a class="button primary" href="/docs/">Read the docs</a>
-					<a class="button" href={TOUR_URL}>Take the tour in your browser</a>
+					<a class="button" href={TOUR_URL}>Try it in your browser</a>
 				</div>
 				<p class="shell-note">
 					<a href={SHELL_URL}>Ursa Shell</a> is the <code>ursa</code> shell in a web page: the same engine, compiled to
-					WebAssembly, runs in your browser, with nothing to install.
+					WebAssembly, runs in your browser, with nothing to install. The button starts its five-step tour.
 				</p>
 			</section>
 
@@ -169,8 +172,8 @@ const features = [
 					</figure>
 				</div>
 				<p class="example-note">
-					Zachary's karate club: 78 friendships between 34 members. <a href={queryLive}>Try this query live</a> in Ursa
-					Shell, or go on from here with the <a href="/docs/quickstart/">Quickstart</a>.
+					Zachary's karate club: 78 friendships between 34 members (the <a href="/docs/quickstart/">Quickstart</a> downloads <code>karate_edges.csv</code>). <a href={queryLive}>Try this query live</a> in Ursa Shell, or go on from here
+					with the Quickstart.
 				</p>
 			</section>
 
@@ -187,15 +190,17 @@ const features = [
 
 			<section class="python">
 				<p>
-					The same engine is also a Python library with a Polars-shaped API: <code>pip install ursa-graph</code>. Its
-					documentation is at <a href="https://cldixon.github.io/ursa/">cldixon.github.io/ursa</a>.
+					Ursa is pre-1.0: the SQL may still change between minor versions, and the <a href={`${GITHUB_URL}/blob/main/CHANGELOG.md`}>changelog</a> records every change.
+					The Python library, <code>ursa-graph</code>, is on hold; see <a href={`${GITHUB_URL}/tree/main/python`}>its README</a>.
 				</p>
 			</section>
 		</main>
 
 		<footer>
 			<span>Ursa is open source, MIT or Apache-2.0.</span>
-			<span><a href="/docs/">Docs</a> · <a href={SHELL_URL}>Ursa Shell</a> · <a href={GITHUB_URL}>GitHub</a></span>
+			<span>
+				<a href="/docs/">Docs</a> · <a href="/docs/installation/">Install</a> · <a href={SHELL_URL}>Ursa Shell</a> · <a href={GITHUB_URL}>GitHub</a> · <a href={`${GITHUB_URL}/releases`}>Releases</a>
+			</span>
 		</footer>
 
 		<script>

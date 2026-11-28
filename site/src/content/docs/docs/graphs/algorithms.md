@@ -240,7 +240,7 @@ FROM connected_components(lesmis_strong);
 
 Without a node table, the nodes of a subgraph are the endpoints of the edges it keeps. A character whose every tie is weaker than 3 is not in `lesmis_strong`.
 
-With a node table (**new in 0.7**), the node table defines the nodes, so a subgraph keeps every one of them, as a filtered edge frame in Python keeps its parent's nodes. This subgraph of the karate club keeps the ties from members 5 and up. Ten members, 0 to 4 among them, have no ties left, and are still nodes:
+With a node table (**new in 0.7**), the node table defines the nodes, so a subgraph keeps every one of them. This subgraph of the karate club keeps the ties from members 5 and up. Ten members, 0 to 4 among them, have no ties left, and are still nodes:
 
 ```sql
 CREATE VIEW late_ties AS SELECT * FROM ties WHERE src >= 5;

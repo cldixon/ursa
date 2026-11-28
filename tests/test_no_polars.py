@@ -2,9 +2,9 @@
 
 ``polars`` is an optional extra (``ursa-graph[polars]``), so an example that ends in
 ``.to_polars()`` fails with ``ModuleNotFoundError`` for anyone who installed only
-the base package. These run each first-contact example — the README's `## Try it`,
-the ``ursa`` and ``ursa.datasets`` module docstrings (what ``help()`` shows), the
-docs landing page and quickstart, and ``examples/quickstart.py`` — in a fresh
+the base package. These run each first-contact example — the package README's
+`## Try it` (python/README.md), the ``ursa`` and ``ursa.datasets`` module
+docstrings (what ``help()`` shows), and ``examples/quickstart.py`` — in a fresh
 interpreter where ``import polars`` and ``import pandas`` are blocked.
 
 A subprocess, not a monkeypatched ``sys.modules``: pyarrow caches whether pandas
@@ -80,7 +80,7 @@ def _markdown_blocks(path: Path) -> str:
 
 
 def _readme_try_it() -> str:
-    section = (ROOT / "README.md").read_text(encoding="utf-8").split("## Try it", 1)[1]
+    section = (ROOT / "python" / "README.md").read_text(encoding="utf-8").split("## Try it", 1)[1]
     match = re.search(r"```python\n(.*?)```", section, re.DOTALL)
     assert match
     return match.group(1)
@@ -99,25 +99,14 @@ def test_module_docstring_example_runs_without_polars(module, tmp_path):
     _run_bare(example, tmp_path)
 
 
-@pytest.mark.parametrize("page", ["index.md", "quickstart.md"])
-def test_first_contact_docs_run_without_polars(page, tmp_path):
-    _run_bare(_markdown_blocks(ROOT / "docs" / page), tmp_path)
-
-
 def test_example_script_runs_without_polars(tmp_path):
     script = ROOT / "examples" / "quickstart.py"
     out = _run_bare(f"import runpy; runpy.run_path({str(script)!r}, run_name='__main__')", tmp_path)
     assert "== expression dialect ==" in out
 
 
-# The one labelled interop example. Everywhere else in the docs, README and examples
-# uses polars-free egress, so nothing implies `.to_polars()` works on a bare install.
-_POLARS_EXAMPLE_PAGE = "docs/guides/output.md"
-
-
-def test_to_polars_appears_in_exactly_one_docs_example():
-    pages = [*sorted((ROOT / "docs").rglob("*.md")), ROOT / "README.md"]
-    using = sorted(str(p.relative_to(ROOT)) for p in pages if ".to_polars()" in _markdown_blocks(p))
-    assert using == [_POLARS_EXAMPLE_PAGE], using
-    assert "ursa-graph[polars]" in (ROOT / _POLARS_EXAMPLE_PAGE).read_text(encoding="utf-8")
+def test_no_first_contact_example_uses_to_polars():
+    """The README and the example script use polars-free egress, so nothing implies
+    `.to_polars()` works on a bare install."""
+    assert ".to_polars()" not in _markdown_blocks(ROOT / "python" / "README.md")
     assert ".to_polars()" not in (ROOT / "examples" / "quickstart.py").read_text(encoding="utf-8")

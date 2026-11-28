@@ -1,5 +1,5 @@
-"""The README is the first thing a new user reads, and the only page GitHub and
-PyPI both render. These guard the two things that made it unusable before (#121):
+"""The Python package's README (python/README.md) is the first thing a new user of
+the package reads. These guard the two things that made it unusable before (#121):
 the install instructions naming the real distribution, and a first example that
 actually runs.
 """
@@ -11,7 +11,7 @@ import pytest
 
 import ursa as ur
 
-README = Path(__file__).resolve().parent.parent / "README.md"
+README = Path(__file__).resolve().parent.parent / "python" / "README.md"
 
 
 def test_readme_names_the_distribution_and_import_name():

@@ -83,4 +83,4 @@ l,m
 
 The table writes nested values the same way. This text is for reading: JSON is the lossless format for nested results, since it keeps each value's type, so read lists, structs and maps (such as `vertices(p)` on a graph with string ids) as `json` or `ndjson`.
 
-`csv`, `tsv`, `json`, `ndjson` and `arrow` write every row and never cut a value. A `table` shows at most 40 rows (see [Long results](/docs/cli/shell/#long-results)).
+`csv`, `tsv`, `json`, `ndjson`, `markdown`, `line` and `arrow` write every row and never cut a value. A `table` shows at most 40 rows (see [Long results](/docs/cli/shell/#long-results)).

@@ -529,7 +529,7 @@ async fn the_pattern_matching_page_examples() {
         format!("steps:\n{search}"),
     ];
     let mut expected = expected.iter();
-    for block in sql_blocks("docs/sql/pattern-matching.md") {
+    for block in sql_blocks("site/src/content/docs/docs/graphs/pattern-matching.md") {
         let sql = ["karate_nodes.csv", "karate_edges.csv"]
             .iter()
             .fold(block, |sql, file| {
