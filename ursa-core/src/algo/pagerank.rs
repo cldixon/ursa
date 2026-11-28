@@ -20,6 +20,7 @@
 use crate::parallel::*;
 
 use super::linked::{add_repeated, Linked};
+use crate::blocks::Blocks;
 use crate::topology::{Adjacency, EdgeMask, Topology};
 
 /// PageRank parameters, mirroring `ur.pagerank(...)`.
@@ -185,9 +186,15 @@ impl<'a> Isolated<'a> {
 /// node, and the isolated ones are carried as one value (see [`Isolated`]).
 /// The result is per node, the isolated ones filled in, and bit for bit the
 /// full computation's.
+///
+/// `blocks` cuts the (compact) nodes by in-degree for the pull: after the
+/// in-degree relabel (#541) the heavy nodes are contiguous, and a split by
+/// node count gave one thread most of the edges. Each node's sum is the
+/// same in any block.
 fn power_iterate(
     n: usize,
     linked: Option<&Linked>,
+    blocks: &Blocks,
     params: PageRankParams,
     dangling: &[usize],
     split_by: Option<&[u32]>,
@@ -230,8 +237,10 @@ fn power_iterate(
             }
             None => &rank,
         };
-        next.par_iter_mut().enumerate().for_each(|(u, slot)| {
-            *slot = base + d * contrib(u, pulled);
+        blocks.for_each_mut(&mut next, |nodes, slots| {
+            for (u, slot) in nodes.zip(slots) {
+                *slot = base + d * contrib(u, pulled);
+            }
         });
         // An isolated node pulls nothing: its accumulator stays at 0.0.
         let iso_next = base + d * 0.0;
@@ -261,6 +270,23 @@ fn linked_nodes(topo: &Topology, mask: Option<&EdgeMask>) -> Option<Linked> {
     topo.incoming();
     let linked = Linked::of(topo, mask);
     linked.worth_it().then_some(linked)
+}
+
+/// [`power_iterate`]'s blocks: the (compact) nodes by in-degree, read off
+/// the transpose's offsets (a compact node's slots start where its node's
+/// do, and a node's slots are pulled whether or not the mask keeps them).
+fn pull_blocks(topo: &Topology, linked: Option<&Linked>) -> Blocks {
+    let offsets = &topo.incoming().offsets;
+    match linked {
+        None => Blocks::of_offsets(offsets),
+        Some(l) => {
+            let nodes = l.nodes();
+            let end = offsets[topo.n_nodes()];
+            Blocks::new(nodes.len(), |c| {
+                nodes.get(c).map_or(end, |&v| offsets[v as usize])
+            })
+        }
+    }
 }
 
 /// Whether a compact run over `linked` reads its in-neighbours from a copy of
@@ -401,6 +427,7 @@ fn pagerank_over(
     };
     let inc = topo.incoming();
     let sources = linked.filter(|_| copy).map(|l| Sources::new(inc, l));
+    let blocks = pull_blocks(topo, linked);
     // In-neighbours of node `u` as indexes into the per-node vectors, and
     // whether they already are (no lookup needed).
     let direct = linked.is_none() || sources.is_some();
@@ -418,6 +445,7 @@ fn pagerank_over(
         return power_iterate(
             n,
             linked,
+            &blocks,
             params,
             &dangling_nodes,
             Some(&out_deg),
@@ -427,6 +455,7 @@ fn pagerank_over(
     power_iterate(
         n,
         linked,
+        &blocks,
         params,
         &dangling_nodes,
         Some(&out_deg),
@@ -517,37 +546,54 @@ fn pagerank_weighted_over(
         .collect();
     let inc = topo.incoming();
     let sources = linked.filter(|_| copy).map(|l| Sources::new(inc, l));
+    let blocks = pull_blocks(topo, linked);
     let direct = linked.is_none() || sources.is_some();
 
     // Dangling nodes (zero out-strength), listed once — see the unweighted kernel.
     let dangling_nodes: Vec<usize> = (0..width).filter(|&u| out_str[u] <= 0.0).collect();
 
     if inc.is_packed() {
-        return power_iterate(n, linked, params, &dangling_nodes, None, |c, rank| {
-            pull_packed_weighted(inc, node(c), mask, |v, e| {
-                let v = at(v);
-                let os = out_str[v];
-                (os > 0.0).then(|| weights[e as usize] * rank[v] / os)
-            })
-        });
+        return power_iterate(
+            n,
+            linked,
+            &blocks,
+            params,
+            &dangling_nodes,
+            None,
+            |c, rank| {
+                pull_packed_weighted(inc, node(c), mask, |v, e| {
+                    let v = at(v);
+                    let os = out_str[v];
+                    (os > 0.0).then(|| weights[e as usize] * rank[v] / os)
+                })
+            },
+        );
     }
-    power_iterate(n, linked, params, &dangling_nodes, None, |c, rank| {
-        let u = node(c);
-        let mut acc = 0.0;
-        // In-neighbours and their edge rows are aligned element-for-element.
-        let (nbrs, edges) = pulled_from(inc, sources.as_ref(), c, u, true);
-        for (&v, &e) in nbrs.iter().zip(edges) {
-            if !mask.is_none_or(|m| m.keep(e)) {
-                continue;
+    power_iterate(
+        n,
+        linked,
+        &blocks,
+        params,
+        &dangling_nodes,
+        None,
+        |c, rank| {
+            let u = node(c);
+            let mut acc = 0.0;
+            // In-neighbours and their edge rows are aligned element-for-element.
+            let (nbrs, edges) = pulled_from(inc, sources.as_ref(), c, u, true);
+            for (&v, &e) in nbrs.iter().zip(edges) {
+                if !mask.is_none_or(|m| m.keep(e)) {
+                    continue;
+                }
+                let v = if direct { v as usize } else { at(v) };
+                let os = out_str[v];
+                if os > 0.0 {
+                    acc += weights[e as usize] * rank[v] / os;
+                }
             }
-            let v = if direct { v as usize } else { at(v) };
-            let os = out_str[v];
-            if os > 0.0 {
-                acc += weights[e as usize] * rank[v] / os;
-            }
-        }
-        acc
-    })
+            acc
+        },
+    )
 }
 
 #[cfg(test)]

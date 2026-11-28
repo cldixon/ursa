@@ -158,15 +158,15 @@ pub fn describe(
         endpoints_per_edge * n_edges as f64 / n_nodes as f64
     };
     let n_components = full.then(|| {
-        // Labels are dense node ids, so a seen-bitmap counts them without hashing.
+        // A component's label is the least original id among its nodes, so
+        // exactly one node of each holds its own original id as its label:
+        // counting those counts the components, in parallel.
         let labels = connected_components_weak(topo, mask);
-        let mut seen = vec![false; labels.len()];
-        let mut distinct = 0i64;
-        for &l in &labels {
-            if !std::mem::replace(&mut seen[l as usize], true) {
-                distinct += 1;
-            }
-        }
+        let distinct = labels
+            .par_iter()
+            .enumerate()
+            .filter(|&(v, &l)| l == topo.original_id(v as u32))
+            .count() as i64;
         // The untouched nodes are each a component of their own in the view.
         distinct - (all_nodes - n) as i64
     });

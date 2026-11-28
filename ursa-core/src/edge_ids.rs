@@ -548,7 +548,8 @@ pub(crate) fn sort_rows_by(offsets: &[u64], ids: &mut [u32], keys: &[u32], node:
     if ids.len() < (1 << 16) || current_num_threads() <= 1 || in_worker() {
         (0..n).for_each(sort);
     } else {
-        (0..n).into_par_iter().for_each(sort);
+        // Blocks of about equal degree (see `Blocks`).
+        crate::blocks::Blocks::of_offsets(offsets).for_each(|nodes| nodes.for_each(sort));
     }
 }
 

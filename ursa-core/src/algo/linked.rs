@@ -24,6 +24,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::blocks::Blocks;
 use crate::parallel::*;
 use crate::topology::{EdgeMask, Topology};
 
@@ -71,24 +72,28 @@ impl Linked {
                 word.fetch_or(bit, Ordering::Relaxed);
             }
         };
-        (0..n as u32).into_par_iter().for_each(|u| {
-            let mut any = false;
-            match mask {
-                // No edge ids to read without a mask (#170).
-                None => out.for_each_neighbor(u, |v| {
-                    any = true;
-                    set(v);
-                }),
-                Some(m) => out.for_each_neighbor_row(u, |v, e| {
-                    if m.keep(e) {
+        // Blocks of about equal out-degree (see `Blocks`).
+        Blocks::of_offsets(&out.offsets).for_each(|nodes| {
+            nodes.for_each(|u| {
+                let u = u as u32;
+                let mut any = false;
+                match mask {
+                    // No edge ids to read without a mask (#170).
+                    None => out.for_each_neighbor(u, |v| {
                         any = true;
                         set(v);
-                    }
-                }),
-            }
-            if any {
-                set(u);
-            }
+                    }),
+                    Some(m) => out.for_each_neighbor_row(u, |v, e| {
+                        if m.keep(e) {
+                            any = true;
+                            set(v);
+                        }
+                    }),
+                }
+                if any {
+                    set(u);
+                }
+            })
         });
         let words: Vec<u64> = words.into_iter().map(AtomicU64::into_inner).collect();
         Linked::from_words(n, words)

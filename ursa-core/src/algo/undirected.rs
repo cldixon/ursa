@@ -16,7 +16,7 @@
 //! way it is taken straight from the sorted undirected CSR, with no counting sort,
 //! and is its own transpose (see [`Topology::from_undirected`]).
 
-use crate::parallel::*;
+use crate::blocks::Blocks;
 
 use super::triangle::{undirected_view, UndirectedView};
 use crate::topology::{EdgeMask, Topology};
@@ -72,9 +72,12 @@ pub fn symmetric_view_weighted(
     let mut targets = vec![0u32; cap];
     let mut wts = vec![0f64; cap];
     let (t_addr, w_addr) = (targets.as_mut_ptr() as usize, wts.as_mut_ptr() as usize);
-    let lens: Vec<u32> = (0..n as u32)
-        .into_par_iter()
-        .map_init(Vec::new, |nb: &mut Vec<(u32, f64)>, u| {
+    // Blocks of about equal degree (see `Blocks`).
+    let mut lens = vec![0u32; n];
+    Blocks::of_offsets(&bound).for_each_mut(&mut lens, |nodes, lens| {
+        let mut nb: Vec<(u32, f64)> = Vec::new();
+        for (u, len) in nodes.zip(lens) {
+            let u = u as u32;
             nb.clear();
             for adj in [out, inc] {
                 adj.for_each_neighbor_row(u, |w, e| {
@@ -99,9 +102,9 @@ pub fn symmetric_view_weighted(
                     *w.add(i) = x;
                 }
             }
-            nb.len() as u32
-        })
-        .collect();
+            *len = nb.len() as u32;
+        }
+    });
 
     // Compact: each segment's kept prefix moves left (never right), in order.
     let mut offsets = vec![0u64; n + 1];

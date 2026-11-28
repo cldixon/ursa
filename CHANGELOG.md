@@ -2452,6 +2452,21 @@ The distribution is `ursa-graph`; the import name is `ursa`.
 
 ### Fixed
 
+- **Parallel kernels use every core again after the in-degree relabel**
+  (round 6, R1 and R4). #541 numbers the nodes by in-degree, so the heavy
+  nodes sit together at the low ids, and per-node loops that rayon split by
+  node count gave one or two threads most of the edges (PageRank on the
+  full Bluesky graph: 101.9 s at 8.9 cores became 329 s at 2.1). Those
+  loops now run over blocks of nodes of about equal degree, several per
+  thread: PageRank (plain, weighted, compressed and compact), strong and
+  weak components, the parallel BFS level, neighbour aggregates, the
+  symmetric views, triangles' forward lists, the transpose's segment sort
+  and the scan for linked nodes. The canonical component labels and
+  `describe`'s component count, serial passes over every node, are
+  parallel. Results are bit for bit the same. On a 32M-edge R-MAT graph,
+  relabelled, 4 threads: PageRank 6.0 s at 1.4 cores to 2.3 s at 3.6,
+  strong components 1.6 s to 0.76 s.
+
 - **Web shell: bold and italic text is spaced as the rest, wherever the
   fonts load late** (URSA-18). The page waited for IBM Plex Mono's regular
   face before opening the terminal, but not its bold or italic. xterm's DOM
