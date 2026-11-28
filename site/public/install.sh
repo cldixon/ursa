@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install the `ursa` command-line tool (Ursa's SQL engine for graph analytics).
 #
-#   curl -fsSL https://cldixon.github.io/ursa/install.sh | sh
+#   curl -fsSL https://ursagraph.dev/install.sh | sh
 #
 # Downloads the prebuilt binary for this machine from the repository's GitHub
 # Releases, checks it against its published SHA-256 checksum, and puts it in
@@ -15,8 +15,8 @@
 #            .github/workflows/nightly-cli.yml replaces on every merge. New
 #            features first, and they may change or break.
 #
-#   curl -fsSL https://cldixon.github.io/ursa/install.sh | URSA_CHANNEL=nightly sh
-#   curl -fsSL https://cldixon.github.io/ursa/install.sh | sh -s -- --nightly
+#   curl -fsSL https://ursagraph.dev/install.sh | URSA_CHANNEL=nightly sh
+#   curl -fsSL https://ursagraph.dev/install.sh | sh -s -- --nightly
 #
 # Running it again without the option goes back to stable.
 #
@@ -46,7 +46,7 @@
 set -eu
 
 REPO="cldixon/ursa"
-DOCS_URL="https://cldixon.github.io/ursa/sql/"
+DOCS_URL="https://ursagraph.dev/docs/"
 
 say() {
     printf '%s\n' "$*"
@@ -97,7 +97,7 @@ detect_target() {
             target="$arch-apple-darwin"
             ;;
         MINGW* | MSYS* | CYGWIN* | Windows_NT)
-            err "this is Windows; in PowerShell, run: irm https://cldixon.github.io/ursa/install.ps1 | iex"
+            err "this is Windows; in PowerShell, run: irm https://ursagraph.dev/install.ps1 | iex"
             ;;
         *) unsupported "$os $arch" ;;
     esac
@@ -107,8 +107,8 @@ detect_target() {
 usage() {
     say "Install the ursa command-line tool."
     say ""
-    say "  curl -fsSL https://cldixon.github.io/ursa/install.sh | sh"
-    say "  curl -fsSL https://cldixon.github.io/ursa/install.sh | sh -s -- --nightly"
+    say "  curl -fsSL https://ursagraph.dev/install.sh | sh"
+    say "  curl -fsSL https://ursagraph.dev/install.sh | sh -s -- --nightly"
     say ""
     say "Options:"
     say "  --stable   the newest stable release (the default)"

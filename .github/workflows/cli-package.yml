@@ -4,8 +4,8 @@ name: CLI package
 # the SQL engine's crates or their packaging: a release build for Linux
 # x86_64 (the same command cli-build.yml runs per platform), `ursa
 # --version`, one query, and a crates.io dry run of ursa-cli and the crates it
-# needs (ursa-server, behind its `serve` feature, among them). Publishes nothing. Also tests the one-line installers (docs/install.sh
-# and docs/install.ps1) against that binary, packaged as a release and served
+# needs (ursa-server, behind its `serve` feature, among them). Publishes nothing. Also tests the one-line installers (site/public/install.sh
+# and site/public/install.ps1) against that binary, packaged as a release and served
 # locally.
 
 on:
@@ -25,8 +25,8 @@ on:
       - ".github/workflows/cli-build.yml"
       - ".github/workflows/release-cli.yml"
       - ".github/workflows/nightly-cli.yml"
-      - "docs/install.sh"
-      - "docs/install.ps1"
+      - "site/public/install.sh"
+      - "site/public/install.ps1"
   workflow_dispatch:
 
 concurrency:

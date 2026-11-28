@@ -27,20 +27,20 @@ LIMIT 3;
 └───────┴─────────────────────┘
 ```
 
-**[Try it live](https://ursa-shell.cl-dixon.workers.dev/#run=WyJDUkVBVEUgVklFVyB0aWVzIEFTIFNFTEVDVCAqIEZST00gJ2thcmF0ZV9lZGdlcy5jc3YnOyIsIkNSRUFURSBQUk9QRVJUWSBHUkFQSCBjbHViXG4gIEVER0UgVEFCTEVTICh0aWVzIFNPVVJDRSBLRVkgKHNyYykgREVTVElOQVRJT04gS0VZIChkc3QpKTsiLCJTRUxFQ1QgKiBGUk9NIHBhZ2VyYW5rKGNsdWIsIGRpcmVjdGlvbiA9PiAnYm90aCcpXG5PUkRFUiBCWSBwYWdlcmFuayBERVNDXG5MSU1JVCAzOyJd)** in Ursa Shell, the same engine in your browser, with nothing to install: the link shows the three statements and runs them when you answer `y`. Or take the [tour](https://ursa-shell.cl-dixon.workers.dev/?dataset=tour), five steps on the karate club from PageRank to a drawing of the graph.
+**[Try it live](https://shell.ursagraph.dev/#run=WyJDUkVBVEUgVklFVyB0aWVzIEFTIFNFTEVDVCAqIEZST00gJ2thcmF0ZV9lZGdlcy5jc3YnOyIsIkNSRUFURSBQUk9QRVJUWSBHUkFQSCBjbHViXG4gIEVER0UgVEFCTEVTICh0aWVzIFNPVVJDRSBLRVkgKHNyYykgREVTVElOQVRJT04gS0VZIChkc3QpKTsiLCJTRUxFQ1QgKiBGUk9NIHBhZ2VyYW5rKGNsdWIsIGRpcmVjdGlvbiA9PiAnYm90aCcpXG5PUkRFUiBCWSBwYWdlcmFuayBERVNDXG5MSU1JVCAzOyJd)** in Ursa Shell, the same engine in your browser, with nothing to install: the link shows the three statements and runs them when you answer `y`. Or take the [tour](https://shell.ursagraph.dev/?dataset=tour), five steps on the karate club from PageRank to a drawing of the graph.
 
 ## Install
 
 On Linux or macOS:
 
 ```bash
-curl -fsSL https://cldixon.github.io/ursa/install.sh | sh
+curl -fsSL https://ursagraph.dev/install.sh | sh
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-irm https://cldixon.github.io/ursa/install.ps1 | iex
+irm https://ursagraph.dev/install.ps1 | iex
 ```
 
 Or `cargo install ursa-cli`, or a prebuilt binary from the [releases page](https://github.com/cldixon/ursa/releases). [Getting started](getting-started.md#install) has the details.

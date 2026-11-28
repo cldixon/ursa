@@ -6,7 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage = "https://cldixon.github.io/ursa/"
+homepage = "https://ursagraph.dev"
+documentation = "https://ursagraph.dev/docs/"
 keywords = ["graph", "visualization", "wgpu", "layout"]
 categories = ["visualization", "graphics"]
 # Published with the SQL engine's crates: `ursa-engine` depends on the model

@@ -6,7 +6,7 @@ import { defineConfig } from "astro/config";
 import starlightLinksValidator from "starlight-links-validator";
 
 export default defineConfig({
-	site: "https://ursa.cldixon.dev",
+	site: "https://ursagraph.dev",
 	trailingSlash: "always",
 	integrations: [
 		starlight({

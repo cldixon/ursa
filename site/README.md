@@ -1,13 +1,14 @@
 # Ursa website
 
-The website for Ursa SQL, to be served at **https://ursa.cldixon.dev**: the
+The website for Ursa, served at **https://ursagraph.dev**: the
 landing page at `/` and the docs at `/docs/`, one site, as duckdb.org and
 duckdb.org/docs are. It is built with [Astro](https://astro.build) and
 [Starlight](https://starlight.astro.build), and served as Cloudflare Workers
 static assets, as the web shell (`web/`) is.
 
-The web shell, [Ursa Shell](https://ursa-shell.cl-dixon.workers.dev), is a
-separate app; the site links to it. The Python library's docs stay on the
+The web shell, [Ursa Shell](https://shell.ursagraph.dev), is a
+separate app; the site links to it. The site also serves the one-line
+installers (see [The installers](#the-installers)). The Python library's docs stay on the
 Zensical site, https://cldixon.github.io/ursa/.
 
 ## Layout
@@ -71,9 +72,21 @@ The Docs workflow (`.github/workflows/docs.yml`, job `site`) runs
 
 ## Deploy
 
-Deployed at https://ursa-site.cl-dixon.workers.dev. To deploy, with
-`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` set for the account (or
-after `bunx cf auth login`):
+The site is at https://ursagraph.dev, the Worker `ursa-site` with the custom
+domain `ursagraph.dev`. It is also on the account's workers.dev URL,
+`https://ursa-site.<account subdomain>.workers.dev`.
+
+**From main:** the Site deploy workflow (`.github/workflows/site-deploy.yml`)
+deploys the site on every push to main that touches `site/`, the installers
+included, and can be run by hand (Actions > Site deploy > Run workflow). It
+builds first, so a site that fails to build (a broken link, say) is never
+deployed, and then checks that the live site serves `/`, `/docs/`,
+`/install.sh` and `/install.ps1`. It uses the repository's (or the
+`production` environment's) `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID` secrets, as the shell's deploy does.
+
+**By hand**, with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` set for
+the account (or after `bunx cf auth login`):
 
 ```sh
 bun install
@@ -85,27 +98,32 @@ Cloudflare adapter's output, which a static site does not have. So the deploy
 script packages `dist/` with `cf-wrangler build` (the bundler `cf` delegates
 to for static projects; it reads `wrangler.config.ts`) and deploys that with
 `cf deploy --prebuilt`, which uploads `dist/` as the static assets of the
-Worker `ursa-site` and deploys it, at `https://ursa-site.<account subdomain>.workers.dev`. There is
-no Worker code: `htmlHandling: "force-trailing-slash"` matches Astro's
+Worker `ursa-site` and deploys it. There is no Worker code:
+`htmlHandling: "force-trailing-slash"` matches Astro's
 `trailingSlash: "always"`, and Starlight's `404.html` answers any other path.
 
 ### The custom domain
 
-The site's home is `ursa.cldixon.dev`. The `cldixon.dev` zone must be on the
-same Cloudflare account. After the first deploy:
+`domains: ["ursagraph.dev"]` in `cloudflare.config.ts` has every deploy apply
+the custom domain (it is already attached; the `ursagraph.dev` zone is on the
+same Cloudflare account). The shell's Worker, `ursa-shell`, has
+`shell.ursagraph.dev` the same way, in `web/cloudflare.config.ts`.
 
-1. In the Cloudflare dashboard, go to **Workers & Pages** and open
-   **ursa-site**.
-2. Open **Settings**, then **Domains & Routes**, and choose **Add** and
-   **Custom domain**.
-3. Enter `ursa.cldixon.dev` and choose **Add domain**. Cloudflare creates
-   the DNS record and the certificate; it can take a few minutes to go live.
-   If a DNS record for `ursa` already exists, delete it first.
-4. Open https://ursa.cldixon.dev/ and https://ursa.cldixon.dev/docs/.
+### The installers
 
-Or let deploys apply it: add `domains: ["ursa.cldixon.dev"]` to the worker in
-`cloudflare.config.ts` (it is commented there) and deploy again. Once the
-domain serves the site, `workersDev` can be set to `false`.
+`public/install.sh` and `public/install.ps1` are the one-line installers, and
+the only copies of them:
 
-After the cutover, the Zensical site's SQL pages (`docs/sql/`) can be removed
-and their URLs pointed here.
+```sh
+curl -fsSL https://ursagraph.dev/install.sh | sh
+```
+
+```powershell
+irm https://ursagraph.dev/install.ps1 | iex
+```
+
+`public/_headers` serves them as `text/plain`. `ursa-cli/tests/installers.sh`
+tests them against a local copy of a release (CI runs it in the CLI package
+workflow). The old URLs, `https://cldixon.github.io/ursa/install.sh` and
+`install.ps1`, which 0.13.0's crates.io README shows, still work: the Docs
+workflow publishes the same two files to GitHub Pages.

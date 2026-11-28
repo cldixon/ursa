@@ -9,8 +9,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-homepage = "https://cldixon.github.io/ursa/sql/"
-documentation = "https://cldixon.github.io/ursa/sql/"
+homepage = "https://ursagraph.dev"
+documentation = "https://ursagraph.dev/docs/"
 keywords = ["sql", "graph", "cli", "parquet", "datafusion"]
 categories = ["command-line-utilities", "database", "algorithms"]
 

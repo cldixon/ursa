@@ -64,7 +64,7 @@ const FUNCTIONS: &str = "SELECT name, family, \
      FROM ursa_functions();";
 
 /// The docs, which `.help` and `ursa --help` point to.
-pub const DOCS_URL: &str = "https://cldixon.github.io/ursa/sql/";
+pub const DOCS_URL: &str = "https://ursagraph.dev/docs/";
 
 /// One step of a script: a dot-command, or SQL that ends with a `;` (or ends
 /// the script).

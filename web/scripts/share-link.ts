@@ -12,7 +12,7 @@
 // and `--` comment lines go with the command after them. Blank lines between
 // commands are dropped.
 
-export const SHELL_URL = "https://ursa-shell.cl-dixon.workers.dev";
+export const SHELL_URL = "https://shell.ursagraph.dev";
 
 /** The commands in `text`, one per statement or dot-command. */
 export function splitCommands(text: string): string[] {

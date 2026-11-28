@@ -53,7 +53,7 @@ const AFTER_HELP: &str = concat!(
     "\n",
     "SELECT * FROM ursa_functions() lists the graph functions and their parameters.\n",
     "ursa --skill prints a guide to writing Ursa SQL, for coding agents.\n",
-    "Docs: https://cldixon.github.io/ursa/sql/",
+    "Docs: https://ursagraph.dev/docs/",
 );
 
 #[derive(Debug, Parser)]

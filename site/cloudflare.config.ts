@@ -13,11 +13,10 @@ export default defineConfig({
 			// Starlight's 404 page, dist/404.html.
 			notFoundHandling: "404-page",
 		},
-		// The site's home is https://ursa.cldixon.dev. Attach the domain in the
-		// Cloudflare dashboard (see README.md), or list it here to have deploys
-		// apply it: domains: ["ursa.cldixon.dev"].
-		// Until then, the site is on the account's workers.dev URL; uploaded
-		// versions also get preview URLs.
+		// The site's home: deploys apply the custom domain (already attached in
+		// the dashboard, so this keeps it). The workers.dev URL stays as a
+		// fallback; uploaded versions also get preview URLs.
+		domains: ["ursagraph.dev"],
 		workersDev: true,
 		previewUrls: true,
 	},

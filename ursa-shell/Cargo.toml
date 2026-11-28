@@ -6,7 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage = "https://cldixon.github.io/ursa/"
+homepage = "https://ursagraph.dev"
+documentation = "https://ursagraph.dev/docs/"
 keywords = ["sql", "graph", "shell", "cli"]
 categories = ["command-line-utilities", "database-implementations"]
 

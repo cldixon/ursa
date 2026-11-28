@@ -1,7 +1,7 @@
 name: Ursa Shell deploy
 
 # Deploys the Ursa Web Shell (web/) to its Cloudflare Worker, `ursa-shell`, at
-# https://ursa-shell.cl-dixon.workers.dev, with the engine in the R2 bucket
+# https://shell.ursagraph.dev, with the engine in the R2 bucket
 # `ursa-graph`. Pull requests get preview URLs instead (shell-preview.yml).
 #
 # When: after "Ursa Shell e2e" passes on a push to main, so only a commit
@@ -45,7 +45,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   PLAYWRIGHT_VERSION: "1.63.0"
-  SITE: https://ursa-shell.cl-dixon.workers.dev
+  SITE: https://shell.ursagraph.dev
 
 jobs:
   deploy:

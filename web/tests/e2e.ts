@@ -3474,9 +3474,9 @@ for (const phone of [false, true]) {
   const { linkCommands } = await import("../scripts/share-link.ts");
   const root = `${import.meta.dir}/../..`;
   const links = new Set<string>();
-  for (const file of ["README.md", "docs/sql/index.md", "site/src/content/docs/docs/sql/introduction.md", "site/src/content/docs/docs/index.mdx", "site/src/content/docs/docs/quickstart.md", "site/src/pages/index.astro", "site/src/consts.ts"]) {
+  for (const file of ["README.md", "site/src/content/docs/docs/sql/introduction.md", "site/src/content/docs/docs/index.mdx", "site/src/content/docs/docs/quickstart.md", "site/src/pages/index.astro", "site/src/consts.ts"]) {
     const text = await Bun.file(`${root}/${file}`).text();
-    for (const m of text.matchAll(/https:\/\/ursa-shell\.cl-dixon\.workers\.dev\/(#run=[A-Za-z0-9_-]+|\?dataset=\w+)/g)) links.add(m[1]);
+    for (const m of text.matchAll(/https:\/\/shell\.ursagraph\.dev\/(#run=[A-Za-z0-9_-]+|\?dataset=\w+)/g)) links.add(m[1]);
   }
   for (const m of (await Bun.file(`${root}/site/src/consts.ts`).text()).matchAll(/\$\{SHELL_URL\}\/(\?dataset=\w+)/g)) links.add(m[1]);
   check([...links].some((l) => l.startsWith("#run=")) && links.has("?dataset=tour"), "the docs link to the shell", [...links].map((l) => l.slice(0, 20)).join(", "));

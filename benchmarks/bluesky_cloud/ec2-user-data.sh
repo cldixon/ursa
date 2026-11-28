@@ -14,7 +14,7 @@ aws s3 cp --region @REGION@ --recursive s3://@BUCKET@/data/ /work/data/
 aws ecr get-login-password --region @REGION@ | docker login --username AWS --password-stdin "$(echo @REPO@ | cut -d/ -f1)"
 docker pull "@REPO@:ursa-@VERSION@" || echo "image @REPO@:ursa-@VERSION@ not pushed yet"
 
-curl -fsSL https://cldixon.github.io/ursa/install.sh | URSA_VERSION=@VERSION@ URSA_INSTALL_DIR=/usr/local/bin sh
+curl -fsSL https://ursagraph.dev/install.sh | URSA_VERSION=@VERSION@ URSA_INSTALL_DIR=/usr/local/bin sh
 
 cat > /etc/motd <<'EOF'
 Ursa Bluesky benchmark instance. Data: /work/data. This instance costs money
