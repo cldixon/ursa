@@ -10,6 +10,14 @@ The distribution is `ursa-graph`; the import name is `ursa`.
 
 ### Added
 
+- **Louvain diagnostics: `SET ursa.relabel = false` and per-level
+  notices.** An internal switch builds a graph's index with its nodes in
+  first-seen order instead of numbered by in-degree (#172), cached and
+  stored under its own key, to A/B the relabel; and at `SET ursa.notices =
+  'all'`, `louvain` says, per level, its nodes and edges, the local moving's
+  visits, moves and sweeps, the modularity gained, and the time of local
+  moving and of aggregation. Default output is unchanged.
+
 - **The Ursa Shell deploys from GitHub Actions** (`shell-deploy.yml`). After
   the shell's e2e passes on a push to main, that commit's engine is uploaded,
   the Worker deployed with `cf`, and the e2e suite run against the live site;
