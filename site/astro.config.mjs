@@ -4,6 +4,40 @@
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 import starlightLinksValidator from "starlight-links-validator";
+import { palettes } from "ursa-design/tokens.js";
+
+// An Expressive Code theme from the Night palette, after ursa-design's
+// --ursa-code-* roles, one per mode. Expressive Code needs literal colours at
+// build time (it checks syntax contrast), so it reads them from tokens.js.
+function ursaCodeTheme(type) {
+	const p = palettes.night;
+	const dark = type === "dark";
+	const fg = dark ? p.onGround : p.ink;
+	return {
+		name: `ursa-night-${type}`,
+		type,
+		colors: {
+			"editor.background": dark ? p.panel : p.tile,
+			"editor.foreground": fg,
+		},
+		tokenColors: [
+			{ settings: { foreground: fg } },
+			{
+				scope: ["comment", "punctuation.definition.comment"],
+				settings: { foreground: dark ? p.onGroundMuted : p.muted },
+			},
+			{
+				scope: ["string", "punctuation.definition.string"],
+				settings: { foreground: dark ? p.accentOnGround : p.accent },
+			},
+			{
+				scope: ["keyword", "storage.type", "storage.modifier"],
+				settings: { foreground: fg, fontStyle: "bold" },
+			},
+			{ scope: ["keyword.operator"], settings: { foreground: fg, fontStyle: "" } },
+		],
+	};
+}
 
 export default defineConfig({
 	site: "https://ursagraph.dev",
@@ -27,22 +61,24 @@ export default defineConfig({
 				baseUrl: "https://github.com/cldixon/ursa/edit/main/site/",
 			},
 			expressiveCode: {
-				themes: ["github-dark", "github-light"],
+				// Code in the design system's colours: the surface tile, keywords
+				// in the text colour set bold, strings in the accent, comments
+				// muted, everything else in the text colour.
+				themes: [ursaCodeTheme("dark"), ursaCodeTheme("light")],
 				// Plain frames for shell snippets too: no terminal window chrome.
 				defaultProps: { frame: "code" },
 				styleOverrides: {
-					borderRadius: "0.5rem",
-					// The page's own warm greys (docs.css: --sl-color-gray-6 dark,
-					// --sl-color-gray-7 light), not GitHub's cooler backgrounds.
-					codeBackground: ({ theme }) => (theme.type === "dark" ? "#1c1c19" : "#f8f7f4"),
-					borderColor: ({ theme }) => (theme.type === "dark" ? "#34332f" : "#dcd9d2"),
+					borderRadius: "12px",
+					borderWidth: "0px",
 					codeFontFamily: "var(--ursa-font-mono)",
-					codeFontSize: "0.86rem",
-					codeLineHeight: "1.55",
+					codeFontSize: "0.875rem",
+					codeLineHeight: "1.6",
 					frames: { frameBoxShadowCssValue: "none" },
 				},
 			},
-			customCss: ["./src/styles/fonts.css", "./src/styles/docs.css"],
+			// Geist, Geist Mono, the tokens and the Shell beacon (ursa-design),
+			// then the docs' mapping of Starlight onto them.
+			customCss: ["ursa-design", "./src/styles/docs.css"],
 			components: {
 				Header: "./src/components/DocsHeader.astro",
 				SiteTitle: "./src/components/SiteTitle.astro",

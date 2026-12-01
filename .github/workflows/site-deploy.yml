@@ -24,6 +24,7 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "ursa-design/**"
       - ".github/workflows/site-deploy.yml"
   workflow_dispatch:
 
