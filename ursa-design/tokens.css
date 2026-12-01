@@ -1,0 +1,209 @@
+/* Generated from src/tokens.js by `bun run build`. Do not edit by hand. */
+
+/* Palette: data-palette="night" (default) | "borealis" on <html>.
+   Mode: data-theme="light" | "dark" on <html>; without it, the system's
+   prefers-color-scheme. Components use the --ursa-<role> tokens only. */
+
+:root {
+  --ursa-shared-error: #C0262D;
+  --ursa-shared-error-on-ground: #FF8A80;
+  --ursa-night-page: #FFFFFF;
+  --ursa-night-tile: #F5F3FF;
+  --ursa-night-rule: #E7E4F0;
+  --ursa-night-ink: #120E1F;
+  --ursa-night-muted: #5B566B;
+  --ursa-night-ground: #160F2E;
+  --ursa-night-panel: #2A2340;
+  --ursa-night-on-ground: #F5F3FF;
+  --ursa-night-on-ground-muted: #A39DBF;
+  --ursa-night-primary: #6A4CF0;
+  --ursa-night-on-primary: #FFFFFF;
+  --ursa-night-link: #6A4CF0;
+  --ursa-night-link-on-ground: #9B85FF;
+  --ursa-night-accent: #6A4CF0;
+  --ursa-night-accent-on-ground: #C9B8FF;
+  --ursa-borealis-page: #FFFFFF;
+  --ursa-borealis-tile: #F1F6FA;
+  --ursa-borealis-rule: #DCE6EE;
+  --ursa-borealis-ink: #061A3A;
+  --ursa-borealis-muted: #4D6178;
+  --ursa-borealis-ground: #062A66;
+  --ursa-borealis-panel: #0F3A7A;
+  --ursa-borealis-on-ground: #F4F8FB;
+  --ursa-borealis-on-ground-muted: #9FB3C8;
+  --ursa-borealis-primary: #34D6A6;
+  --ursa-borealis-on-primary: #062A66;
+  --ursa-borealis-link: #1450B4;
+  --ursa-borealis-link-on-ground: #34D6A6;
+  --ursa-borealis-accent: #1450B4;
+  --ursa-borealis-accent-on-ground: #7FC4F2;
+  --ursa-font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --ursa-font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --ursa-text-display: 4.5rem;
+  --ursa-leading-display: 1;
+  --ursa-tracking-display: -0.045em;
+  --ursa-weight-display: 600;
+  --ursa-text-h1: 2.75rem;
+  --ursa-leading-h1: 1.1;
+  --ursa-tracking-h1: -0.035em;
+  --ursa-weight-h1: 600;
+  --ursa-text-h2: 1.75rem;
+  --ursa-leading-h2: 1.2;
+  --ursa-tracking-h2: -0.025em;
+  --ursa-weight-h2: 600;
+  --ursa-text-h3: 1.25rem;
+  --ursa-leading-h3: 1.4;
+  --ursa-tracking-h3: -0.01em;
+  --ursa-weight-h3: 500;
+  --ursa-text-body: 1rem;
+  --ursa-leading-body: 1.6;
+  --ursa-tracking-body: 0;
+  --ursa-weight-body: 400;
+  --ursa-text-small: 0.875rem;
+  --ursa-leading-small: 1.45;
+  --ursa-tracking-small: 0;
+  --ursa-weight-small: 400;
+  --ursa-text-label: 0.75rem;
+  --ursa-leading-label: 1.4;
+  --ursa-tracking-label: 0.06em;
+  --ursa-weight-label: 500;
+  --ursa-text-code: 0.875rem;
+  --ursa-leading-code: 1.6;
+  --ursa-tracking-code: 0;
+  --ursa-weight-code: 400;
+  --ursa-space-1: 4px;
+  --ursa-space-2: 8px;
+  --ursa-space-3: 12px;
+  --ursa-space-4: 16px;
+  --ursa-space-6: 24px;
+  --ursa-space-8: 32px;
+  --ursa-space-12: 48px;
+  --ursa-space-16: 64px;
+  --ursa-space-24: 96px;
+  --ursa-radius-sm: 8px;
+  --ursa-radius-md: 12px;
+  --ursa-radius-lg: 20px;
+  --ursa-radius-full: 999px;
+}
+
+/* The active palette's slots. */
+
+:root,
+:root[data-palette="night"] {
+  --ursa-p-page: #FFFFFF;
+  --ursa-p-tile: #F5F3FF;
+  --ursa-p-rule: #E7E4F0;
+  --ursa-p-ink: #120E1F;
+  --ursa-p-muted: #5B566B;
+  --ursa-p-ground: #160F2E;
+  --ursa-p-panel: #2A2340;
+  --ursa-p-on-ground: #F5F3FF;
+  --ursa-p-on-ground-muted: #A39DBF;
+  --ursa-p-primary: #6A4CF0;
+  --ursa-p-on-primary: #FFFFFF;
+  --ursa-p-link: #6A4CF0;
+  --ursa-p-link-on-ground: #9B85FF;
+  --ursa-p-accent: #6A4CF0;
+  --ursa-p-accent-on-ground: #C9B8FF;
+}
+
+:root[data-palette="borealis"] {
+  --ursa-p-page: #FFFFFF;
+  --ursa-p-tile: #F1F6FA;
+  --ursa-p-rule: #DCE6EE;
+  --ursa-p-ink: #061A3A;
+  --ursa-p-muted: #4D6178;
+  --ursa-p-ground: #062A66;
+  --ursa-p-panel: #0F3A7A;
+  --ursa-p-on-ground: #F4F8FB;
+  --ursa-p-on-ground-muted: #9FB3C8;
+  --ursa-p-primary: #34D6A6;
+  --ursa-p-on-primary: #062A66;
+  --ursa-p-link: #1450B4;
+  --ursa-p-link-on-ground: #34D6A6;
+  --ursa-p-accent: #1450B4;
+  --ursa-p-accent-on-ground: #7FC4F2;
+}
+
+/* Roles, light mode (the default). */
+
+:root {
+  --ursa-bg: var(--ursa-p-page);
+  --ursa-surface: var(--ursa-p-tile);
+  --ursa-rule: var(--ursa-p-rule);
+  --ursa-fg: var(--ursa-p-ink);
+  --ursa-muted: var(--ursa-p-muted);
+  --ursa-primary: var(--ursa-p-primary);
+  --ursa-on-primary: var(--ursa-p-on-primary);
+  --ursa-link: var(--ursa-p-link);
+  --ursa-accent: var(--ursa-p-accent);
+  --ursa-error: var(--ursa-shared-error);
+  --ursa-code-bg: var(--ursa-surface);
+  --ursa-code-fg: var(--ursa-fg);
+  --ursa-code-prompt: var(--ursa-link);
+  --ursa-code-keyword: var(--ursa-fg);
+  --ursa-code-string: var(--ursa-accent);
+  --ursa-code-comment: var(--ursa-muted);
+  --ursa-code-command: var(--ursa-link);
+  --ursa-code-error: var(--ursa-error);
+  color-scheme: light;
+}
+
+/* Roles, dark mode: by the system unless the page says light, or when
+   the page says dark. .ursa-ground puts one section (a hero, the shell's
+   window) on the dark ground in either mode. */
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ursa-bg: var(--ursa-p-ground);
+    --ursa-surface: var(--ursa-p-panel);
+    --ursa-rule: var(--ursa-p-panel);
+    --ursa-fg: var(--ursa-p-on-ground);
+    --ursa-muted: var(--ursa-p-on-ground-muted);
+    --ursa-primary: var(--ursa-p-primary);
+    --ursa-on-primary: var(--ursa-p-on-primary);
+    --ursa-link: var(--ursa-p-link-on-ground);
+    --ursa-accent: var(--ursa-p-accent-on-ground);
+    --ursa-error: var(--ursa-shared-error-on-ground);
+    --ursa-code-bg: var(--ursa-surface);
+    --ursa-code-fg: var(--ursa-fg);
+    --ursa-code-prompt: var(--ursa-link);
+    --ursa-code-keyword: var(--ursa-fg);
+    --ursa-code-string: var(--ursa-accent);
+    --ursa-code-comment: var(--ursa-muted);
+    --ursa-code-command: var(--ursa-link);
+    --ursa-code-error: var(--ursa-error);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"],
+.ursa-ground {
+  --ursa-bg: var(--ursa-p-ground);
+  --ursa-surface: var(--ursa-p-panel);
+  --ursa-rule: var(--ursa-p-panel);
+  --ursa-fg: var(--ursa-p-on-ground);
+  --ursa-muted: var(--ursa-p-on-ground-muted);
+  --ursa-primary: var(--ursa-p-primary);
+  --ursa-on-primary: var(--ursa-p-on-primary);
+  --ursa-link: var(--ursa-p-link-on-ground);
+  --ursa-accent: var(--ursa-p-accent-on-ground);
+  --ursa-error: var(--ursa-shared-error-on-ground);
+  --ursa-code-bg: var(--ursa-surface);
+  --ursa-code-fg: var(--ursa-fg);
+  --ursa-code-prompt: var(--ursa-link);
+  --ursa-code-keyword: var(--ursa-fg);
+  --ursa-code-string: var(--ursa-accent);
+  --ursa-code-comment: var(--ursa-muted);
+  --ursa-code-command: var(--ursa-link);
+  --ursa-code-error: var(--ursa-error);
+  color-scheme: dark;
+}
+
+/* A ground section's own text and background: its children inherit the
+   colour computed here, not the page's. */
+
+.ursa-ground {
+  background-color: var(--ursa-bg);
+  color: var(--ursa-fg);
+}

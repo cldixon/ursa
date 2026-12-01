@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en" data-palette="night">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ursa design system</title>
+    <link rel="stylesheet" href="./index.css" />
+    <style>
+      /* The preview's own layout, written only in the system's tokens. */
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--ursa-bg);
+        color: var(--ursa-fg);
+        font-family: var(--ursa-font-sans);
+        font-size: var(--ursa-text-body);
+        line-height: var(--ursa-leading-body);
+        -webkit-font-smoothing: antialiased;
+      }
+      .wrap { max-width: 1200px; margin: 0 auto; padding: 0 var(--ursa-space-6); }
+      .hero { position: relative; overflow: hidden; background: var(--ursa-bg); }
+      .hero canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+      .hero .wrap { position: relative; min-height: 620px; display: flex; flex-direction: column; }
+      nav { display: flex; align-items: center; justify-content: space-between; height: 80px; }
+      nav .name { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+      nav .links { display: flex; gap: 36px; color: var(--ursa-muted); font-size: 15px; }
+      nav a { color: inherit; text-decoration: none; }
+      .copy { margin-top: 120px; max-width: 600px; display: flex; flex-direction: column; gap: 28px; }
+      h1 {
+        margin: 0;
+        font-size: clamp(3rem, 6vw, var(--ursa-text-display));
+        line-height: var(--ursa-leading-display);
+        letter-spacing: var(--ursa-tracking-display);
+        font-weight: var(--ursa-weight-display);
+      }
+      .lede { margin: 0; font-size: 20px; line-height: 1.55; color: var(--ursa-muted); }
+      .buttons { display: flex; gap: 12px; flex-wrap: wrap; }
+      .button {
+        display: inline-flex; align-items: center; height: 48px; padding: 0 24px;
+        border-radius: var(--ursa-radius-full); font-weight: 500; text-decoration: none;
+      }
+      .button.primary { background: var(--ursa-primary); color: var(--ursa-on-primary); }
+      .button.secondary { border: 1px solid var(--ursa-rule); color: var(--ursa-fg); }
+      .button:focus-visible { outline: 2px solid var(--ursa-primary); outline-offset: 3px; }
+      .install {
+        width: fit-content; padding: 10px 16px; border-radius: var(--ursa-radius-md);
+        background: var(--ursa-surface); font-family: var(--ursa-font-mono); font-size: 14px;
+      }
+      .install span { color: var(--ursa-muted); margin-right: 10px; }
+      section { padding: var(--ursa-space-16) 0; border-top: 1px solid var(--ursa-rule); }
+      .label {
+        font-family: var(--ursa-font-mono); font-size: var(--ursa-text-label);
+        letter-spacing: var(--ursa-tracking-label); text-transform: uppercase; color: var(--ursa-link);
+      }
+      h2 { margin: 8px 0 24px; font-size: var(--ursa-text-h1); line-height: var(--ursa-leading-h1); letter-spacing: var(--ursa-tracking-h1); font-weight: 600; }
+      .roles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+      .role { border: 1px solid var(--ursa-rule); border-radius: var(--ursa-radius-md); overflow: hidden; font-size: 13px; }
+      .role div { height: 56px; }
+      .role p { margin: 0; padding: 8px 10px; font-family: var(--ursa-font-mono); }
+      pre {
+        margin: 0; padding: 20px 22px; border-radius: var(--ursa-radius-lg);
+        background: var(--ursa-code-bg); color: var(--ursa-code-fg);
+        font-family: var(--ursa-font-mono); font-size: var(--ursa-text-code); line-height: 1.3;
+        overflow-x: auto;
+      }
+      pre .p { color: var(--ursa-code-prompt); font-weight: 600; }
+      pre .k { font-weight: 600; }
+      pre .s { color: var(--ursa-code-string); }
+      pre .c { color: var(--ursa-code-comment); }
+      pre .d { color: var(--ursa-code-command); }
+      pre .e { color: var(--ursa-code-error); }
+      .scale p { margin: 0 0 12px; }
+      .controls {
+        position: fixed; right: 16px; bottom: 16px; display: flex; gap: 8px; padding: 8px;
+        border-radius: var(--ursa-radius-md); background: var(--ursa-surface); border: 1px solid var(--ursa-rule);
+        font-size: 13px; z-index: 1;
+      }
+      .controls button {
+        font: inherit; color: var(--ursa-fg); background: none; border: 1px solid var(--ursa-rule);
+        border-radius: var(--ursa-radius-sm); padding: 4px 10px; cursor: pointer;
+      }
+      @media (max-width: 640px) {
+        nav .links { gap: 20px; }
+        .copy { margin-top: 64px; }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="hero ursa-ground">
+      <canvas id="halftone" aria-hidden="true"></canvas>
+      <div class="wrap">
+        <nav>
+          <span class="name">Ursa</span>
+          <div class="links">
+            <a href="#">Docs</a>
+            <a class="ursa-beacon" href="#">Shell</a>
+            <a href="#">GitHub</a>
+          </div>
+        </nav>
+        <div class="copy">
+          <h1>Graph analytics,<br />in SQL.</h1>
+          <p class="lede">A graph engine in a single binary. Point it at edges in Parquet or CSV and query them in SQL.</p>
+          <div class="buttons">
+            <a class="button primary" href="#">Try it in your browser</a>
+            <a class="button secondary" href="#">Read the docs</a>
+          </div>
+          <div class="install"><span>$</span>curl -fsSL https://ursagraph.dev/install.sh | sh</div>
+        </div>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <section>
+        <div class="label">Roles</div>
+        <h2>What components use</h2>
+        <div class="roles" id="roles"></div>
+      </section>
+
+      <section>
+        <div class="label">Code and the shell</div>
+        <h2>Syntax</h2>
+<pre><span class="p">ursa&gt;</span> <span class="k">SELECT</span> id, round(pagerank, 4) <span class="k">AS</span> pagerank
+<span class="c">  ...&gt;</span> <span class="k">FROM</span> pagerank(karate, direction =&gt; <span class="s">'both'</span>)
+<span class="c">  ...&gt;</span> <span class="k">ORDER BY</span> pagerank <span class="k">DESC LIMIT</span> 3;
+┌───────┬──────────┐
+│  id   │ pagerank │
+│ Int64 │ Float64  │
+├───────┼──────────┤
+│    33 │   0.1009 │
+│     0 │    0.097 │
+│    32 │   0.0717 │
+└───────┴──────────┘
+<span class="p">ursa&gt;</span> <span class="d">.graph</span> karte
+<span class="e">Error: no property graph named karte. Did you mean karate?</span></pre>
+      </section>
+
+      <section class="scale">
+        <div class="label">Type</div>
+        <h2>Geist and Geist Mono</h2>
+        <p style="font-size: var(--ursa-text-h2); font-weight: 600; letter-spacing: var(--ursa-tracking-h2);">Pattern matching</p>
+        <p style="font-size: var(--ursa-text-h3); font-weight: 500;">Shortest paths</p>
+        <p>Ursa reads edges from Parquet and CSV, builds the graph once, and runs PageRank, communities and paths as table functions you can join to anything.</p>
+        <p style="font-size: var(--ursa-text-small); color: var(--ursa-muted);">Captions, table headers, the shell's status bar.</p>
+        <p class="label" style="color: var(--ursa-muted);">In this section</p>
+      </section>
+    </main>
+
+    <div class="controls">
+      <button id="palette" type="button">Palette: night</button>
+      <button id="mode" type="button">Mode: system</button>
+    </div>
+
+    <script type="module">
+      import { drawHalftone } from "./src/halftone.js";
+      const html = document.documentElement;
+      // ?palette=borealis&theme=dark sets the starting state, for links and captures.
+      const query = new URLSearchParams(location.search);
+      if (query.get("palette")) html.dataset.palette = query.get("palette");
+      if (query.get("theme")) html.dataset.theme = query.get("theme");
+      document.getElementById("palette").textContent = `Palette: ${html.dataset.palette}`;
+      document.getElementById("mode").textContent = `Mode: ${html.dataset.theme ?? "system"}`;
+      const canvas = document.getElementById("halftone");
+      const draw = () => drawHalftone(canvas, { palette: html.dataset.palette });
+      draw();
+      addEventListener("resize", draw);
+
+      const roles = ["bg", "surface", "rule", "fg", "muted", "primary", "on-primary", "link", "accent", "error"];
+      const grid = document.getElementById("roles");
+      const paint = () => {
+        grid.innerHTML = roles
+          .map((r) => `<div class="role"><div style="background: var(--ursa-${r})"></div><p>--ursa-${r}</p></div>`)
+          .join("");
+      };
+      paint();
+
+      document.getElementById("palette").onclick = (e) => {
+        html.dataset.palette = html.dataset.palette === "night" ? "borealis" : "night";
+        e.target.textContent = `Palette: ${html.dataset.palette}`;
+        draw();
+      };
+      const modes = ["system", "light", "dark"];
+      document.getElementById("mode").onclick = (e) => {
+        const next = modes[(modes.indexOf(html.dataset.theme ?? "system") + 1) % modes.length];
+        if (next === "system") delete html.dataset.theme;
+        else html.dataset.theme = next;
+        e.target.textContent = `Mode: ${next}`;
+      };
+    </script>
+  </body>
+</html>

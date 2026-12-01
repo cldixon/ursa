@@ -1,0 +1,5 @@
+/* Everything: the fonts, the tokens and the beacon. A page that wants only
+   the tokens imports tokens.css. */
+@import "./fonts.css";
+@import "./tokens.css";
+@import "./beacon.css";
