@@ -51,38 +51,48 @@ function engine(op, args = {}, parts = []) {
 
 // ---------------------------------------------------------------- theme
 
-// The terminal's colours: the page's, with the ANSI colours the shell uses
-// (yellow strings, blue dot-commands, grey types and nulls, red errors, and
-// 256-colour 208 for the prompt) taken from the star-temperature ramp.
-const THEMES = {
-  light: {
-    background: "#ffffff", foreground: "#12120f", cursor: "#12120f", cursorAccent: "#ffffff",
-    selectionBackground: "#1f3e8c33", selectionInactiveBackground: "#1f3e8c22",
-    black: "#12120f", red: "#c0262d", green: "#3f7f3f", yellow: "#a8650f", blue: "#1f3e8c",
-    magenta: "#7a3e8c", cyan: "#2f6f7f", white: "#5a5852",
-    brightBlack: "#6b6963", brightRed: "#c4491b", brightGreen: "#3f7f3f", brightYellow: "#b07728",
-    brightBlue: "#4b6cb0", brightMagenta: "#7a3e8c", brightCyan: "#2f6f7f", brightWhite: "#12120f",
-    scrollbarSliderBackground: "#12120f26", scrollbarSliderHoverBackground: "#12120f4d", scrollbarSliderActiveBackground: "#12120f66",
-    prompt: "#c4491b",
-  },
-  dark: {
-    background: "#0b0b0a", foreground: "#f4f1ea", cursor: "#f4f1ea", cursorAccent: "#0b0b0a",
-    selectionBackground: "#aabfff40", selectionInactiveBackground: "#aabfff26",
-    black: "#0b0b0a", red: "#ff6b6b", green: "#8fd18f", yellow: "#ffd2a1", blue: "#aabfff",
-    magenta: "#d6a8ff", cyan: "#9fd8e0", white: "#f4f1ea",
-    brightBlack: "#8a877f", brightRed: "#ff9f51", brightGreen: "#8fd18f", brightYellow: "#ffd2a1",
-    brightBlue: "#c8d6ff", brightMagenta: "#d6a8ff", brightCyan: "#9fd8e0", brightWhite: "#ffffff",
-    scrollbarSliderBackground: "#f4f1ea26", scrollbarSliderHoverBackground: "#f4f1ea4d", scrollbarSliderActiveBackground: "#f4f1ea66",
-    prompt: "#ff9f51",
-  },
-};
+// The terminal's colours: the design system's code tokens (--ursa-code-*,
+// tokens.css), read from the page as the theme is now, so the terminal
+// follows data-theme with the rest of the page. The ANSI colours the shell
+// uses (ursa-shell/src/highlight.rs and table.rs) map onto them: 256-colour
+// 208 for the prompt, yellow strings, blue dot-commands (bold, so xterm draws
+// them in bright blue: both are set), bright black for comments, types and
+// nulls, and red errors. The colours it never sends take the nearest role.
 
-function xtermTheme(name) {
-  const { prompt, ...theme } = THEMES[name];
+/** A CSS colour as #rrggbb, by the browser's own parsing. */
+const toHex = (() => {
+  const ctx = document.createElement("canvas").getContext("2d");
+  return (color) => {
+    ctx.fillStyle = "#000";
+    ctx.fillStyle = color;
+    return ctx.fillStyle; // #rrggbb for an opaque colour
+  };
+})();
+
+function xtermTheme() {
+  const css = getComputedStyle(document.documentElement);
+  const token = (name) => toHex(css.getPropertyValue(`--ursa-${name}`).trim());
+  const bg = token("bg");
+  const fg = token("code-fg");
+  const prompt = token("code-prompt");
+  const string = token("code-string");
+  const command = token("code-command");
+  const muted = token("code-comment");
+  const error = token("code-error");
+  const accent = token("accent");
   // 256-colour 208 (the prompt's) is extendedAnsi[208 - 16].
   const extendedAnsi = [];
   extendedAnsi[208 - 16] = prompt;
-  return { ...theme, extendedAnsi };
+  return {
+    background: bg, foreground: fg, cursor: fg, cursorAccent: bg,
+    selectionBackground: `${prompt}40`, selectionInactiveBackground: `${prompt}26`,
+    black: fg, red: error, green: accent, yellow: string, blue: command,
+    magenta: accent, cyan: accent, white: muted,
+    brightBlack: muted, brightRed: error, brightGreen: accent, brightYellow: string,
+    brightBlue: command, brightMagenta: accent, brightCyan: accent, brightWhite: fg,
+    scrollbarSliderBackground: `${fg}26`, scrollbarSliderHoverBackground: `${fg}4d`, scrollbarSliderActiveBackground: `${fg}66`,
+    extendedAnsi,
+  };
 }
 
 function currentTheme() {
@@ -100,37 +110,38 @@ $("theme").onclick = (e) => {
   try {
     localStorage.setItem("ursa-theme", next);
   } catch {}
-  term.options.theme = xtermTheme(next);
+  term.options.theme = xtermTheme();
   if (byPointer(e)) term.focus();
 };
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-  term.options.theme = xtermTheme(currentTheme());
+  term.options.theme = xtermTheme();
 });
 
 // ---------------------------------------------------------------- terminal
 
 // xterm measures the font when it opens: have it loaded first. Its DOM
 // renderer draws the text with the browser's own text rendering (and
-// selection). Box drawing comes from "Ursa Box" (style.css), whose lines run
-// past each row, so a table's borders join.
+// selection). The font is Geist Mono (fonts.css), variable, one file for
+// every weight; box drawing is in a subset of its own, whose strokes span
+// 1.31em, so a table's lines join in xterm's cell.
 //
-// The bold face (the prompt, keywords, commands) and the italic (comments)
-// too: the DOM renderer measures each character's width once per face and
-// keeps it, to space it to its cell. A face still loading when its first
-// text is drawn (the bold prompt) is measured in a fallback font, and those
-// widths stay after it loads: the characters measured then are spaced apart
-// from the rest, each in a span of its own, misaligned.
+// The bold face (the prompt, keywords, commands), the italic (comments) and
+// the box drawing too: the DOM renderer measures each character's width once
+// per face and keeps it, to space it to its cell. A face still loading when
+// its first text is drawn (the bold prompt) is measured in a fallback font,
+// and those widths stay after it loads: the characters measured then are
+// spaced apart from the rest, each in a span of its own, misaligned.
 await Promise.all([
-  document.fonts.load('13px "IBM Plex Mono"'),
-  document.fonts.load('bold 13px "IBM Plex Mono"'),
-  document.fonts.load('italic 13px "IBM Plex Mono"'),
-  document.fonts.load('13px "Ursa Box"', "\u2502"),
+  document.fonts.load('14px "Geist Mono"'),
+  document.fonts.load('bold 14px "Geist Mono"'),
+  document.fonts.load('italic 14px "Geist Mono"'),
+  document.fonts.load('14px "Geist Mono"', "\u2502"),
 ]).catch(() => {});
 const term = new Terminal({
-  fontFamily: '"Ursa Box", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-  fontSize: 13,
+  fontFamily: '"Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+  fontSize: 14,
   lineHeight: 1,
-  theme: xtermTheme(currentTheme()),
+  theme: xtermTheme(),
   convertEol: true,
   cursorBlink: true,
   scrollback: 10_000,
@@ -280,6 +291,9 @@ term.attachCustomKeyEventHandler((e) => {
 });
 
 const write = (s) => new Promise((resolve) => term.write(s, resolve));
+// What the shell printed, with its tables' lines (box drawing) in bright
+// black, the theme's muted colour: the values stand out from the grid.
+const output = (s) => write(s.replace(/[\u2500-\u257f]+/g, "\x1b[90m$&\x1b[39m"));
 
 // ---------------------------------------------------------------- the line editor
 
@@ -840,7 +854,7 @@ async function feed(line, { echo, from = "" }) {
   } else {
     // A plain .help starts with the tour and .graph, before the list.
     if (!r.err && /^\s*\.help\s*;?\s*$/.test(line)) await write(HELP_FIRST.flatMap((l) => wrapWords(l, term.cols - 1)).join("\r\n") + "\r\n\r\n");
-    await write(r.out + r.err);
+    await output(r.out + r.err);
     if (r.flow === "exit") await write("This shell lives in the page: New starts a fresh session.\r\n");
     if (!r.pending) {
       const done = statement.join("\n");
@@ -982,7 +996,7 @@ const graphOpen = () => pane.isOpen();
  */
 async function graphCommand(line) {
   const r = await pane.exec(line);
-  if (!unechoed || r.err) await write(r.out + r.err);
+  if (!unechoed || r.err) await output(r.out + r.err);
   if (r.replay) ran.push(r.replay);
   return r.error ? errorLine(r.error) : r.ok;
 }
@@ -1042,7 +1056,7 @@ $("graph").onclick = (e) => {
 /** Run `sql` in the shell for a listing the page makes; not recorded. */
 async function quiet(sql) {
   const r = await engine("feed", { line: sql });
-  await write(r.out + r.err);
+  await output(r.out + r.err);
   return !r.err;
 }
 

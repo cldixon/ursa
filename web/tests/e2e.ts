@@ -3636,7 +3636,7 @@ for (const path of [
     "/graph-worker.js",
     "/graph.js",
     "/style.css",
-    "/fonts/ursa-box.woff2",
+    "/fonts/geist-mono-latin-wght-normal.woff2",
     "/favicon.svg",
     "/engine/engine.json",
     engine.wasm,

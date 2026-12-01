@@ -1,9 +1,10 @@
 // Assemble dist/, the static assets: public/, and the engine's JS glue and
 // engine.json from .engine/ (run `bun run engine` first), the graph view
 // (ursa-viz, built here by scripts/viz.ts into dist/viz/) and its reader of
-// the engine's graphs (ursa-viz/ui/ugr.js, as dist/ugr.js), and the terminal's
-// font, IBM Plex Mono (SIL OFL 1.1), and xterm.js (MIT), the terminal, served
-// from the Worker with the page. Then the console, `ursa serve`'s page, into
+// the engine's graphs (ursa-viz/ui/ugr.js, as dist/ugr.js), the design
+// system's tokens and fonts (ursa-design: tokens.css, fonts.css and Geist and
+// Geist Mono, SIL OFL 1.1), the console's font, IBM Plex Mono (SIL OFL 1.1),
+// and xterm.js (MIT), the terminal, served from the Worker with the page. Then the console, `ursa serve`'s page, into
 // dist-console/ (scripts/console.ts).
 //
 //   bun scripts/build.ts [--no-engine]
@@ -11,7 +12,7 @@
 // --no-engine leaves the wasm engine out (no `bun run engine` needed): the
 // page `ursa serve` embeds (`ursa-cli`'s `serve-embed`), which talks to the
 // native engine and never loads the wasm one. The release builds use it.
-import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ENGINE_DIR, REPO, VIZ_DIR, WEB } from "./common";
 import { buildConsole } from "./console";
@@ -37,9 +38,20 @@ cpSync(VIZ_DIR, join(dist, "viz"), { recursive: true });
 // so the page and every other front end read it with the same code.
 cpSync(join(REPO, "ursa-viz", "ui", "ugr.js"), join(dist, "ugr.js"));
 
-// The weights and styles style.css uses, in the Latin and Latin Extended subsets.
-const FONT = join(WEB, "node_modules", "@fontsource", "ibm-plex-mono");
+// The design system (ursa-design): its tokens, and Geist and Geist Mono, the
+// bar's and the terminal's fonts. fonts.css points at ./fonts/ beside itself,
+// so the faces go into dist/fonts/ with the others.
+const DESIGN = join(REPO, "ursa-design");
 mkdirSync(join(dist, "fonts"), { recursive: true });
+cpSync(join(DESIGN, "tokens.css"), join(dist, "tokens.css"));
+cpSync(join(DESIGN, "fonts.css"), join(dist, "fonts.css"));
+for (const file of readdirSync(join(DESIGN, "fonts")))
+  if (file.endsWith(".woff2")) cpSync(join(DESIGN, "fonts", file), join(dist, "fonts", file));
+cpSync(join(DESIGN, "fonts", "LICENSE-OFL.txt"), join(dist, "fonts", "LICENSE-geist.txt"));
+
+// The console's monospace font (its editor, results and panels: style.css
+// declares it), in the weights and styles it uses, Latin and Latin Extended.
+const FONT = join(WEB, "node_modules", "@fontsource", "ibm-plex-mono");
 for (const subset of ["latin", "latin-ext"])
   for (const face of ["400-normal", "500-normal", "600-normal", "400-italic"]) {
     const file = `ibm-plex-mono-${subset}-${face}.woff2`;

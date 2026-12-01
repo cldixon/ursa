@@ -34,7 +34,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: var(--ursa-font-mono);
 }
 /* The legend: what sizes the nodes, and each colour named, in text. */
 .graph-legend {
@@ -44,7 +44,7 @@
   gap: 4px 14px;
   padding: 6px 14px 7px;
   border-bottom: 1px solid var(--border);
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: var(--ursa-font-mono);
   font-size: 12px;
   color: var(--muted);
 }
@@ -110,7 +110,7 @@
   background: var(--bg);
   color: var(--fg);
   font: inherit;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: var(--ursa-font-mono);
 }
 .graph-search input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 .graph-found {
@@ -120,7 +120,7 @@
   gap: 4px 10px;
   padding: 6px 6px 7px 14px;
   border-bottom: 1px solid var(--border);
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: var(--ursa-font-mono);
   font-size: 12px;
   color: var(--muted);
 }
@@ -162,7 +162,7 @@
   border-radius: 6px;
   background: var(--bg);
   color: var(--fg);
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: var(--ursa-font-mono);
   font-size: 12px;
   line-height: 1.45;
   white-space: nowrap;
@@ -184,7 +184,7 @@
   border-radius: 8px;
   background: color-mix(in srgb, var(--bg) 78%, transparent);
   color: var(--fg);
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: var(--ursa-font-mono);
   font-size: 11px;
   line-height: 16px;
   white-space: nowrap;

@@ -1,37 +1,34 @@
-/* The Ursa Web Shell: a header bar and a terminal, in light and dark.
-   Ink on white by day, starlight on a night sky by night. Colour is kept
-   for the prompt and a few syntax notes, from the star-temperature ramp. */
+/* The Ursa Web Shell: a header bar and a terminal, in light and dark, on the
+   design system's tokens and fonts (ursa-design: tokens.css and fonts.css,
+   linked before this file). Its roles (--ursa-bg, --ursa-fg, --ursa-code-*
+   and the rest) flip with data-theme by themselves; the terminal's colours
+   are read from them by app.js. */
 
+/* The names the console (web/console) and the graph view's styles use, kept
+   as aliases of the roles so they follow the theme with them. */
 :root {
-  --bg: #ffffff;
-  --bar-bg: #ffffff;
-  --fg: #12120f;
-  --muted: #6b6963;
-  --faint: #b3afa5;
-  --border: #e8e6e1;
-  --table-border: #b3afa5;
-  --menu-bg: #ffffff;
-  --menu-hover: #f4f3f0;
-  --accent: #c4491b;       /* the hottest star on the ramp: focus rings only */
-  --logo-ink: #12120f;
-  --prompt: #c4491b;
-  --keyword: #12120f;
-  --string: #b07728;
-  --number: #12120f;
-  --comment: #6b6963;
-  --dot: #1f3e8c;
-  --error: #c0262d;
-  --ok: #1f3e8c;
-  --selection: #1f3e8c24;
-  --scrollbar: #c9c6be;
-  --scrollbar-hover: #a19e95;
-  /* The graph view's colours (graph.js hands them to ursa-viz): its ground,
-     edge ink and plain nodes, and the categories COLOR BY colours, eight hues
-     in a fixed order told apart with colour-vision deficiencies too, then
-     "other". By night the same hues, stepped for the sky. */
-  --graph-bg: #ffffff;
+  --bg: var(--ursa-bg);
+  --fg: var(--ursa-fg);
+  --muted: var(--ursa-muted);
+  --faint: color-mix(in srgb, var(--ursa-muted) 55%, var(--ursa-bg));
+  --border: var(--ursa-rule);
+  --menu-bg: var(--ursa-bg);
+  --menu-hover: var(--ursa-surface);
+  --accent: var(--ursa-link);
+  --prompt: var(--ursa-code-prompt);
+  --dot: var(--ursa-code-command);
+  --error: var(--ursa-error);
+  --selection: color-mix(in srgb, var(--ursa-link) 22%, transparent);
+  --scrollbar: color-mix(in srgb, var(--ursa-muted) 40%, var(--ursa-bg));
+  --scrollbar-hover: color-mix(in srgb, var(--ursa-muted) 70%, var(--ursa-bg));
+  /* The graph view's colours (graph.js hands them to ursa-viz, as hex): its
+     ground and plain nodes from the roles, its edge ink, and the categories
+     COLOR BY colours, eight hues in a fixed order told apart with
+     colour-vision deficiencies too, then "other". By night the same hues,
+     stepped for the sky. */
+  --graph-bg: var(--ursa-bg);
+  --graph-node: var(--ursa-fg);
   --graph-edge: #595966;
-  --graph-node: #2a2a2a;
   --graph-c0: #2a78d6;
   --graph-c1: #eb6834;
   --graph-c2: #1baf7a;
@@ -46,36 +43,11 @@
   --graph-highlight: #d9480f;
   --graph-selection: #0b63ce;
   --graph-pin: #7a3fc0;
-  color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0b0b0a;
-    --bar-bg: #0b0b0a;
-    --fg: #f4f1ea;
-    --muted: #8a877f;
-    --faint: #5a5852;
-    --border: #2a2a26;
-    --table-border: #4a4842;
-    --menu-bg: #141412;
-    --menu-hover: #1e1e1b;
-    --accent: #ff9f51;
-    --logo-ink: #f4f1ea;
-    --prompt: #ff9f51;
-    --keyword: #f4f1ea;
-    --string: #ffd2a1;
-    --number: #f4f1ea;
-    --comment: #8a877f;
-    --dot: #aabfff;
-    --error: #ff6b6b;
-    --ok: #aabfff;
-    --selection: #aabfff33;
-    --scrollbar: #3a3935;
-    --scrollbar-hover: #5a5852;
-    --graph-bg: #0b0b0a;
     --graph-edge: #b4b8c8;
-    --graph-node: #e8e4dc;
     --graph-c0: #3987e5;
     --graph-c1: #d95926;
     --graph-c2: #199e70;
@@ -88,36 +60,11 @@
     --graph-highlight: #ffa94d;
     --graph-selection: #6cb2ff;
     --graph-pin: #c9a3ff;
-    color-scheme: dark;
   }
 }
 
 :root[data-theme="dark"] {
-  --bg: #0b0b0a;
-  --bar-bg: #0b0b0a;
-  --fg: #f4f1ea;
-  --muted: #8a877f;
-  --faint: #5a5852;
-  --border: #2a2a26;
-  --table-border: #4a4842;
-  --menu-bg: #141412;
-  --menu-hover: #1e1e1b;
-  --accent: #ff9f51;
-  --logo-ink: #f4f1ea;
-  --prompt: #ff9f51;
-  --keyword: #f4f1ea;
-  --string: #ffd2a1;
-  --number: #f4f1ea;
-  --comment: #8a877f;
-  --dot: #aabfff;
-  --error: #ff6b6b;
-  --ok: #aabfff;
-  --selection: #aabfff33;
-  --scrollbar: #3a3935;
-  --scrollbar-hover: #5a5852;
-  --graph-bg: #0b0b0a;
   --graph-edge: #b4b8c8;
-  --graph-node: #e8e4dc;
   --graph-c0: #3987e5;
   --graph-c1: #d95926;
   --graph-c2: #199e70;
@@ -130,22 +77,11 @@
   --graph-highlight: #ffa94d;
   --graph-selection: #6cb2ff;
   --graph-pin: #c9a3ff;
-  color-scheme: dark;
 }
 
-/* The terminal's font, IBM Plex Mono (SIL OFL 1.1), served with the page:
-   see scripts/build.ts. */
-/* Box drawing (U+2500-257F), which the Plex Mono web fonts lack: our own
-   strokes on Plex Mono's metrics that run past each row, so a table's lines
-   join whatever the line height (scripts/box-font.py makes the font). */
-@font-face {
-  font-family: "Ursa Box";
-  font-style: normal;
-  font-weight: 400;
-  font-display: block;
-  src: url("/fonts/ursa-box.woff2") format("woff2");
-  unicode-range: U+2500-257F;
-}
+/* The bar's font is Geist and the terminal's Geist Mono, from fonts.css.
+   IBM Plex Mono (SIL OFL 1.1), below, is the console's monospace font (its
+   editor, results and panels), served with the page: see scripts/build.ts. */
 @font-face {
   font-family: "IBM Plex Mono";
   font-style: normal;
@@ -216,9 +152,9 @@
 html, body { height: 100%; margin: 0; }
 
 body {
-  background: var(--bg);
-  color: var(--fg);
-  font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+  background: var(--ursa-bg);
+  color: var(--ursa-fg);
+  font: 15px/1.4 var(--ursa-font-sans);
   display: flex;
   flex-direction: column;
 }
@@ -226,7 +162,7 @@ body {
 ::selection { background: var(--selection); }
 
 /* Scrollbars in the theme's colours: thin, on no track. The terminal draws
-   its own (xterm.js), coloured from app.js (THEMES) and shaped below. */
+   its own (xterm.js), coloured from app.js (xtermTheme) and shaped below. */
 html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transparent; }
 ::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--scrollbar); border: 2px solid transparent; border-radius: 5px; background-clip: padding-box; }
@@ -244,9 +180,9 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
   align-items: center;
   column-gap: 16px;
   height: 52px;
-  padding: 0 16px;
-  background: var(--bar-bg);
-  border-bottom: 1px solid var(--border);
+  padding: 0 20px;
+  background: var(--ursa-bg);
+  border-bottom: 1px solid var(--ursa-rule);
 }
 
 .menu { display: flex; align-items: center; gap: 4px; }
@@ -254,17 +190,19 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
 .menu button,
 .theme {
   font: inherit;
-  color: var(--fg);
+  font-size: 14px;
+  line-height: 18px;
+  color: var(--ursa-fg);
   background: none;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--ursa-radius-sm);
   padding: 6px 10px;
   cursor: pointer;
   white-space: nowrap;
 }
-.menu button:hover, .menu button[aria-expanded="true"] { color: var(--prompt); }
+.menu button:hover, .menu button[aria-expanded="true"] { color: var(--ursa-link); }
 .menu button:focus-visible, .theme:focus-visible, .dropdown-menu button:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--ursa-primary);
   outline-offset: 1px;
 }
 
@@ -279,9 +217,9 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
   left: 0;
   min-width: 260px;
   padding: 8px 0;
-  background: var(--menu-bg);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background: var(--ursa-bg);
+  border: 1px solid var(--ursa-rule);
+  border-radius: var(--ursa-radius-md);
   box-shadow: 0 8px 24px #0000001f;
 }
 .dropdown-menu button {
@@ -290,37 +228,38 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
   text-align: left;
   font: inherit;
   font-size: 14px;
-  color: var(--fg);
+  color: var(--ursa-fg);
   background: none;
   border: 0;
   padding: 8px 18px;
   cursor: pointer;
 }
-.dropdown-menu button:hover { background: var(--menu-hover); }
+.dropdown-menu button:hover { background: var(--ursa-surface); }
 
 .brand {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--fg);
+  color: var(--ursa-muted);
   text-decoration: none;
   font-size: 15px;
+  line-height: 18px;
 }
-.brand b { font-weight: 650; }
+.brand b { font-weight: 600; color: var(--ursa-fg); }
 .logo { width: 45px; height: 19px; flex: none; }
-.logo-line { fill: none; stroke: var(--logo-ink); stroke-width: 0.7; stroke-linejoin: round; opacity: 0.5; }
-.logo-star { fill: var(--logo-ink); }
+.logo-line { fill: none; stroke: var(--ursa-fg); stroke-width: 0.7; stroke-linejoin: round; opacity: 0.5; }
+.logo-star { fill: var(--ursa-fg); }
 
 .right { display: flex; justify-content: flex-end; }
 .theme {
-  width: 34px;
-  height: 34px;
-  padding: 7px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  color: var(--fg);
+  width: 30px;
+  height: 30px;
+  padding: 6px;
+  border: 1px solid var(--ursa-rule);
+  border-radius: var(--ursa-radius-sm);
+  color: var(--ursa-accent);
 }
-.theme svg { width: 18px; height: 18px; display: block; }
+.theme svg { width: 16px; height: 16px; display: block; }
 .theme .sun { display: none; }
 :root[data-theme="dark"] .theme .sun { display: block; }
 :root[data-theme="dark"] .theme .moon { display: none; }
@@ -340,16 +279,17 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
 /* Half each, whatever their padding. */
 .workspace > .terminal { flex: 1 1 50%; min-width: 0; }
 
-/* xterm.js draws the terminal; this is the room it fills. Its colours are set
-   from app.js (THEMES), to match these tokens. */
+/* xterm.js draws the terminal; this is the room it fills. Its colours are
+   read by app.js (xtermTheme) from the --ursa-code-* tokens. On the page's
+   ground, as the bar, so the window is one surface. */
 .terminal {
   flex: 1;
   min-height: 0;
-  padding: 16px 18px 8px;
-  background: var(--bg);
+  padding: 18px 22px 8px;
+  background: var(--ursa-bg);
 }
 .terminal .xterm { height: 100%; }
-.terminal .xterm-viewport { background: var(--bg) !important; }
+.terminal .xterm-viewport { background: var(--ursa-bg) !important; }
 /* The hidden textarea xterm.js types into: at under 16px, iOS zooms the page
    in when it takes the focus. Nothing shows it, so its size changes nothing. */
 .terminal .xterm .xterm-helper-textarea { font-size: 16px; }
