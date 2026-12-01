@@ -104,6 +104,15 @@ impl SourceMap {
         self.steps.iter().any(|s| !s.edits.is_empty())
     }
 
+    /// The user's byte for byte `at` of the rewritten text.
+    pub(crate) fn original_offset(&self, at: usize) -> usize {
+        let mut offset = at;
+        for step in self.steps.iter().rev() {
+            offset = step.input_offset(offset);
+        }
+        offset.min(self.original.len())
+    }
+
     /// The user's location for `at`, a location in the rewritten text.
     fn location(&self, at: Location) -> Option<Location> {
         let mut offset = byte_offset(self.text(), at)?;

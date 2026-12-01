@@ -176,7 +176,12 @@ pub(crate) fn explain(
         .or_else(|| unknown_setting(statement, &message))
         .or_else(|| order_by_all(statement, &err));
     match hint {
-        Some(hint) => DataFusionError::Plan(hint),
+        // DataFusion's diagnostic stays, so the error still says where in
+        // the statement it is (`span::locate`).
+        Some(hint) => match err.diagnostic() {
+            Some(diagnostic) => DataFusionError::Plan(hint).with_diagnostic(diagnostic.clone()),
+            None => DataFusionError::Plan(hint),
+        },
         None => err,
     }
 }

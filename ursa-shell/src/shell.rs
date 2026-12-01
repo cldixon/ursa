@@ -66,6 +66,23 @@ const FUNCTIONS: &str = "SELECT name, family, \
 /// The docs, which `.help` and `ursa --help` point to.
 pub const DOCS_URL: &str = "https://ursagraph.dev/docs/";
 
+/// The text being run, as an error names it ([`Shell::run_named`]).
+#[derive(Debug, Clone)]
+struct Source {
+    name: String,
+    text: Option<Rc<str>>,
+}
+
+impl Default for Source {
+    /// A statement typed at the prompt, or given to [`Shell::run_text`].
+    fn default() -> Self {
+        Source {
+            name: "<shell>".to_string(),
+            text: None,
+        }
+    }
+}
+
 /// One step of a script: a dot-command, or SQL that ends with a `;` (or ends
 /// the script).
 #[derive(Debug, PartialEq, Eq)]
@@ -233,6 +250,10 @@ pub struct Shell<O: Write, E: Write> {
     /// one, so a `.read` cancelled with Ctrl-C (its future dropped) counts
     /// itself out.
     depth: Rc<Cell<usize>>,
+    /// What the text being run is called, as an error says where it is
+    /// (`<command>`, a file's path), and the text, if it is a whole script;
+    /// without it, an error's place is in its statement.
+    source: Source,
     /// A script: the first error ends the session.
     stop_on_error: bool,
     /// A script's error has ended the session.
@@ -268,6 +289,7 @@ impl<O: Write, E: Write> Shell<O, E> {
             buffer: String::new(),
             buffer_state: highlight::State::Start,
             depth: Rc::new(Cell::new(0)),
+            source: Source::default(),
             stop_on_error: false,
             failed: false,
             closed: false,
@@ -653,7 +675,7 @@ impl<O: Write, E: Write> Shell<O, E> {
             for step in &steps {
                 if let Step::Sql(sql, offset) = step {
                     if let Err(e) = ursa_sql::parse_sql_with_text_for(&self.ctx, sql) {
-                        self.error(&shift_lines(&ursa_engine::user_message(&e), *offset));
+                        self.sql_error(&e, sql, *offset, None);
                         return Flow::Exit;
                     }
                 }
@@ -665,6 +687,22 @@ impl<O: Write, E: Write> Shell<O, E> {
             }
         }
         Flow::Continue
+    }
+
+    /// [`Self::run_text`], for text called `name`: an error in its SQL says
+    /// where it is as `name:line:column` (`<command>` for `ursa -c`, a
+    /// file's path).
+    pub async fn run_named(&mut self, text: &str, name: &str) -> Flow {
+        let outer = std::mem::replace(
+            &mut self.source,
+            Source {
+                name: name.to_string(),
+                text: Some(Rc::from(text)),
+            },
+        );
+        let flow = Box::pin(self.run_text(text)).await;
+        self.source = outer;
+        flow
     }
 
     /// Run a file of SQL and dot-commands, as `.read` does (see
@@ -687,7 +725,7 @@ impl<O: Write, E: Write> Shell<O, E> {
         // The file's statements are its own: whatever was being typed waits
         // (run_text does not touch the buffer).
         let _nested = Nested::enter(&self.depth);
-        Box::pin(self.run_text(&text)).await
+        Box::pin(self.run_named(&text, &path.display().to_string())).await
     }
 
     /// The session's SQL dialect, for telling where statements end.
@@ -697,7 +735,50 @@ impl<O: Write, E: Write> Shell<O, E> {
     }
 
     fn error(&mut self, message: &str) {
-        let _ = if self.error_color {
+        self.report(message, None);
+    }
+
+    /// Say the error `e` of `sql`, a step of SQL with `offset` lines of its
+    /// script before it, drawn where it is when that is known (URSA-24).
+    /// `statement` is the bytes of `sql` of the statement that failed, for
+    /// an error that is not a syntax error.
+    fn sql_error(
+        &mut self,
+        e: &DataFusionError,
+        sql: &str,
+        offset: usize,
+        statement: Option<std::ops::Range<usize>>,
+    ) {
+        let message = ursa_engine::user_message(e);
+        let dialect = self.dialect();
+        let within = statement.unwrap_or(0..sql.len());
+        let Some(span) = ursa_sql::span::locate(sql, within, e, dialect.as_ref()) else {
+            self.report(&shift_lines(&message, offset), None);
+            return;
+        };
+        let message = ursa_sql::span::without_location(&message);
+        // Where it is in the script, or in the statement typed.
+        let text = self.source.text.clone();
+        let (text, span) = match text.and_then(|t| Some((span.below(&t, offset)?, t))) {
+            Some((moved, text)) => (text, moved),
+            None => (Rc::from(sql), span),
+        };
+        self.report(&message, Some((&text, &span)));
+    }
+
+    /// Say an error: drawn at `at` (a span of a text) when given, as JSON
+    /// when a script writes JSON (`--format json`), else as `Error: …`.
+    fn report(&mut self, message: &str, at: Option<(&str, &ursa_sql::span::SourceSpan)>) {
+        let name = self.source.name.clone();
+        let json_errors =
+            self.stop_on_error && matches!(self.mode, OutputFormat::Json | OutputFormat::Ndjson);
+        let _ = if json_errors {
+            let located = at.map(|(_, span)| (name.as_str(), span));
+            writeln!(self.err, "{}", crate::diagnostic::json(message, located))
+        } else if let Some((text, span)) = at {
+            let drawn = crate::diagnostic::render(message, &name, text, span, self.error_color);
+            write!(self.err, "{drawn}")
+        } else if self.error_color {
             writeln!(self.err, "{ERROR}Error: {message}{RESET}")
         } else {
             writeln!(self.err, "Error: {message}")
@@ -809,50 +890,67 @@ impl<O: Write, E: Write> Shell<O, E> {
         match Box::pin(self.try_run_sql(sql)).await {
             Ok(()) => {}
             // A reader that stops early (`ursa … | head`) is not an error.
-            Err(e) if is_broken_pipe(&e) => self.closed = true,
-            Err(e) => self.error(&shift_lines(&ursa_engine::user_message(&e), offset)),
+            Err((e, _)) if is_broken_pipe(&e) => self.closed = true,
+            Err((e, statement)) => self.sql_error(&e, sql, offset, statement),
         }
     }
 
     /// Run `sql`'s statements. A statement that returns columns prints a
     /// result, with its header even when there are no rows; one that returns
     /// none (DDL, `SET`) prints nothing, as in DuckDB.
-    async fn try_run_sql(&mut self, sql: &str) -> Result<()> {
-        let statements = ursa_sql::parse_sql_with_text_for(&self.ctx, sql)?;
-        for (statement, text) in statements {
-            let start = Timer::start();
-            let frame = ursa_sql::execute_with_text(&self.ctx, statement, &text).await?;
-            let stream = frame.execute_stream().await?;
-            if has_columns(&stream.schema()) {
-                if self.mode == OutputFormat::Arrow && self.results > 0 {
-                    return Err(DataFusionError::Plan(
-                        "--format arrow writes a single result; run one query that returns rows"
-                            .into(),
-                    ));
-                }
-                let config = self.ctx.state().config().options().format.clone();
-                let options = (&config).try_into()?;
-                let table = self.table_style();
-                let mode = self.mode;
-                let stream = if self.keep_last {
-                    // Every row, for the host to write out later (`.export`).
-                    let schema = stream.schema();
-                    let batches: Vec<RecordBatch> = stream.try_collect().await?;
-                    self.last = Some((Arc::clone(&schema), batches.clone()));
-                    Box::pin(RecordBatchStreamAdapter::new(
-                        schema,
-                        futures::stream::iter(batches.into_iter().map(Ok)),
-                    ))
-                } else {
-                    stream
-                };
-                let mut out = self.output();
-                write_stream(mode, stream, &mut out, &options, table).await?;
-                self.results += 1;
+    ///
+    /// An error comes with the bytes of `sql` of the statement that failed,
+    /// or none for a syntax error.
+    async fn try_run_sql(
+        &mut self,
+        sql: &str,
+    ) -> std::result::Result<(), (DataFusionError, Option<std::ops::Range<usize>>)> {
+        let statements = ursa_sql::parse_sql_located_for(&self.ctx, sql).map_err(|e| (e, None))?;
+        for parsed in statements {
+            let range = parsed.range.clone();
+            self.run_statement(parsed)
+                .await
+                .map_err(|e| (e, Some(range)))?;
+        }
+        Ok(())
+    }
+
+    /// Run one statement of [`Self::try_run_sql`].
+    async fn run_statement(&mut self, parsed: ursa_sql::Parsed) -> Result<()> {
+        let ursa_sql::Parsed {
+            statement, text, ..
+        } = parsed;
+        let start = Timer::start();
+        let frame = ursa_sql::execute_with_text(&self.ctx, statement, &text).await?;
+        let stream = frame.execute_stream().await?;
+        if has_columns(&stream.schema()) {
+            if self.mode == OutputFormat::Arrow && self.results > 0 {
+                return Err(DataFusionError::Plan(
+                    "--format arrow writes a single result; run one query that returns rows".into(),
+                ));
             }
-            if self.timer {
-                self.say(&start.report());
-            }
+            let config = self.ctx.state().config().options().format.clone();
+            let options = (&config).try_into()?;
+            let table = self.table_style();
+            let mode = self.mode;
+            let stream = if self.keep_last {
+                // Every row, for the host to write out later (`.export`).
+                let schema = stream.schema();
+                let batches: Vec<RecordBatch> = stream.try_collect().await?;
+                self.last = Some((Arc::clone(&schema), batches.clone()));
+                Box::pin(RecordBatchStreamAdapter::new(
+                    schema,
+                    futures::stream::iter(batches.into_iter().map(Ok)),
+                ))
+            } else {
+                stream
+            };
+            let mut out = self.output();
+            write_stream(mode, stream, &mut out, &options, table).await?;
+            self.results += 1;
+        }
+        if self.timer {
+            self.say(&start.report());
         }
         Ok(())
     }
@@ -1230,7 +1328,7 @@ impl<O: Write, E: Write> Shell<O, E> {
         let sql = format!("ATTACH {};", quote_literal(&shown));
         match Box::pin(self.try_run_sql(&sql)).await {
             Ok(()) => self.say(&format!("Opened {shown}.")),
-            Err(e) => self.error(&ursa_engine::user_message(&e)),
+            Err((e, _)) => self.error(&ursa_engine::user_message(&e)),
         }
     }
 

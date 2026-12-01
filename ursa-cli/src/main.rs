@@ -432,18 +432,23 @@ async fn run_session(
 
     shell.stop_on_error();
     for source in sources {
-        let text = match source {
-            Source::Command(sql) | Source::Stdin(sql) => sql,
-            Source::File(path) => std::fs::read_to_string(&path).map_err(|e| {
-                DataFusionError::Execution(format!(
-                    "cannot read '{}': {e}{}",
-                    path.display(),
-                    format_hint(&path)
-                ))
-            })?,
+        // An error says where it is by these names (URSA-24).
+        let (text, name) = match source {
+            Source::Command(sql) => (sql, "<command>".to_string()),
+            Source::Stdin(sql) => (sql, "<stdin>".to_string()),
+            Source::File(path) => (
+                std::fs::read_to_string(&path).map_err(|e| {
+                    DataFusionError::Execution(format!(
+                        "cannot read '{}': {e}{}",
+                        path.display(),
+                        format_hint(&path)
+                    ))
+                })?,
+                path.display().to_string(),
+            ),
         };
         // `.quit` or `.exit` in a script ends it, and the run, without error.
-        if shell.run_text(&text).await == Flow::Exit {
+        if shell.run_named(&text, &name).await == Flow::Exit {
             break;
         }
     }

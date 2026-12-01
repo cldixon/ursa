@@ -21,6 +21,19 @@ use crate::source_map::SourceMap;
 /// Same as sqlparser's and DataFusion's default.
 pub const DEFAULT_RECURSION_LIMIT: usize = 50;
 
+/// A statement, with its text as written and where it is in the text parsed
+/// ([`UrsaParser::parse_statements_located`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Parsed {
+    pub statement: UrsaStatement,
+    /// The statement's text as the parser read it (see
+    /// [`UrsaParser::parse_statements_with_text`]).
+    pub text: String,
+    /// The statement's bytes in the text the user wrote, from its first
+    /// token to its last.
+    pub range: std::ops::Range<usize>,
+}
+
 /// One statement of Ursa SQL.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UrsaStatement {
@@ -179,6 +192,16 @@ impl<'a> UrsaParser<'a> {
     /// (from its first token to its last, without the `;`). A database file
     /// stores this text when a statement's `Display` does not round-trip.
     pub fn parse_statements_with_text(&mut self) -> Result<Vec<(UrsaStatement, String)>> {
+        Ok(self
+            .parse_statements_located()?
+            .into_iter()
+            .map(|p| (p.statement, p.text))
+            .collect())
+    }
+
+    /// [`Self::parse_statements_with_text`], with where each statement is
+    /// in the user's text.
+    pub fn parse_statements_located(&mut self) -> Result<Vec<Parsed>> {
         let statements = self.parse_all().map_err(|e| match e {
             // A syntax error in a statement that uses DuckDB's `USING SAMPLE`
             // says what to write instead.
@@ -210,7 +233,7 @@ impl<'a> UrsaParser<'a> {
         })
     }
 
-    fn parse_all(&mut self) -> Result<Vec<(UrsaStatement, String)>> {
+    fn parse_all(&mut self) -> Result<Vec<Parsed>> {
         let mut statements = Vec::new();
         let mut expecting_delimiter = false;
         loop {
@@ -232,7 +255,17 @@ impl<'a> UrsaParser<'a> {
             let statement = self.parse_statement()?;
             let end = self.df.parser.get_current_token().span.end;
             let text = source_text(&self.sql, start, end).unwrap_or_else(|| statement.to_string());
-            statements.push((statement, text));
+            let range = match (byte_offset(&self.sql, start), byte_offset(&self.sql, end)) {
+                (Some(from), Some(to)) => {
+                    self.map.original_offset(from)..self.map.original_offset(to)
+                }
+                _ => 0..self.map.original().len(),
+            };
+            statements.push(Parsed {
+                statement,
+                text,
+                range,
+            });
             expecting_delimiter = true;
         }
         Ok(statements)
