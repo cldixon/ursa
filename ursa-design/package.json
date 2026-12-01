@@ -1,0 +1,24 @@
+{
+  "name": "ursa-design",
+  "version": "0.1.0",
+  "description": "Ursa's design system: tokens, fonts and the shared pieces of ursagraph.dev and Ursa Shell.",
+  "type": "module",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "exports": {
+    ".": "./index.css",
+    "./index.css": "./index.css",
+    "./tokens.css": "./tokens.css",
+    "./fonts.css": "./fonts.css",
+    "./beacon.css": "./beacon.css",
+    "./tokens.js": "./src/tokens.js",
+    "./halftone.js": "./src/halftone.js",
+    "./fonts/*": "./fonts/*"
+  },
+  "files": ["index.css", "tokens.css", "fonts.css", "beacon.css", "src", "fonts"],
+  "scripts": {
+    "build": "bun scripts/build.js",
+    "test": "bun test",
+    "preview": "bun scripts/preview.js"
+  }
+}

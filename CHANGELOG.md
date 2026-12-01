@@ -10,6 +10,21 @@ The distribution is `ursa-graph`; the import name is `ursa`.
 
 ### Added
 
+- **A design system: `ursa-design/`.** The colours, type and shared pieces
+  for https://ursagraph.dev, its docs and Ursa Shell, as a package the site
+  and the shell can take as a local dependency. Two palettes on their own
+  axis, `data-palette="night"` (purple, the default) and `"borealis"`
+  (navy, mint and sky), each in light and dark mode through the existing
+  `data-theme`; components use role tokens (`--ursa-bg`, `--ursa-primary`,
+  `--ursa-link`, ...) and work in all four. Geist and Geist Mono are
+  self-hosted, and Geist Mono's own box-drawing glyphs line up result
+  tables. Also the landing page's Shell beacon (a sweep and a twinkling
+  star, still under reduced motion) and the halftone sweep motif on a
+  canvas. `tokens.css` is generated from `src/tokens.js`, and `bun test`
+  checks that it is current and that every text role meets WCAG AA in every
+  palette and mode (`design.yml`). Nothing uses it yet; the pages adopt it
+  next.
+
 - **SQL first: a new README, landing page and one docs site.** The README
   and `ursa-cli`'s crates.io README lead with the `ursa` binary: the install
   one-liners, a first query whose output is checked by the docs test (which

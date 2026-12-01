@@ -1,0 +1,40 @@
+name: Design system
+
+# ursa-design/ is the design system: tokens, fonts, the beacon and the
+# halftone motif, shared by the website and Ursa Shell. Its tests check that
+# tokens.css is generated from src/tokens.js (run `bun run build` after an
+# edit), that no token refers to itself, that both palettes have the same
+# slots, and that every role meets its WCAG contrast floor in every palette
+# and mode.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ursa-design/**"
+      - ".github/workflows/design.yml"
+  pull_request:
+    paths:
+      - "ursa-design/**"
+      - ".github/workflows/design.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: design-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tokens, contrast and the motif
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: ursa-design
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun test
