@@ -12,8 +12,13 @@ installers (see [The installers](#the-installers)).
 
 ## Layout
 
-- `src/pages/index.astro`: the landing page, an ordinary Astro page in the
-  docs' fonts and colours (`src/styles/landing.css`).
+- `src/pages/index.astro`: the landing page, an ordinary Astro page on the
+  design system, `ursa-design` (a local dependency, `file:../ursa-design`):
+  its Night palette, Geist, the Shell beacon and the halftone sweep
+  (`src/styles/landing.css` imports `ursa-design`). The version in the hero's
+  strip is read from `ursa-cli/Cargo.toml` at build time. bun copies a
+  `file:` dependency into `node_modules` rather than linking it: if a change
+  to `ursa-design/` does not show, run `bun install` here again.
 - `src/content/docs/docs/`: the docs. Starlight serves only this tree: its
   pages are under `docs/` in the collection, so each one's URL starts with
   `/docs/`. `index.mdx` is the overview, `/docs/`.
@@ -21,9 +26,9 @@ installers (see [The installers](#the-installers)).
   then "Topics" and its groups).
 - `src/components/`: the docs header (with the Ursa Shell link), the site
   title, the logo (the web shell's Big Dipper) and the overview's cards.
-- `src/styles/`: `fonts.css` (Inter, IBM Plex Mono and Ursa Box, the web
-  shell's box-drawing font, so result tables join up), `docs.css` (the docs'
-  colours and layout) and `landing.css`.
+- `src/styles/`: `fonts.css` (the docs' fonts: Inter, IBM Plex Mono and Ursa
+  Box, the web shell's box-drawing font, so result tables join up), `docs.css`
+  (the docs' colours and layout) and `landing.css` (the landing page's).
 - `cloudflare.config.ts`: the Worker, `ursa-site`, static assets only.
   `wrangler.config.ts` is the setting for the asset bundler `cf build` uses
   internally (the assets are `dist/`).
