@@ -4,9 +4,37 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-The distribution is `ursa-graph`; the import name is `ursa`.
+Two packages are recorded here, versioned apart. The `ursa` command-line
+tool is the crate `ursa-cli`; its releases, 0.6.0 onward, come first. The
+Python package `ursa-graph` (import name `ursa`) is on hold and has its own
+versions, 0.1.0 to 0.5.0, listed at the bottom under
+[Python package `ursa-graph`](#python-package-ursa-graph).
 
 ## [Unreleased]
+
+## [0.14.0] — 2026-12-02
+
+### Highlights
+
+- **The parallel kernels use every core again** (#574). 0.13.0's in-degree
+  relabel left one or two threads with most of the edges (PageRank on the
+  full Bluesky graph: 101.9 s became 329 s). On a 32M-edge R-MAT graph with
+  4 threads, PageRank now takes 2.3 s instead of 6.0 s and strong
+  components 0.76 s instead of 1.6 s, with the same results.
+- **An opt-in compressed index: `SET ursa.index_layout = 'compressed'`**
+  (#567). Each node's neighbours are stored as varint gaps: a 64M-edge
+  R-MAT index takes 337 MiB instead of 552, with the same results. The
+  plain layout stays the default.
+- **The Ursa Console in `ursa serve`** (URSA-1 to URSA-23). 0.13.0's SQL
+  editor, Catalog and Sources panels are joined by result tabs (table,
+  Graph view, plan, export), History and the Inspector.
+- **Ursa's home is https://ursagraph.dev** (#575, #576): install with
+  `curl -fsSL https://ursagraph.dev/install.sh | sh` (or
+  `irm https://ursagraph.dev/install.ps1 | iex` on Windows), and read the
+  one docs site at https://ursagraph.dev/docs/.
+- **Louvain diagnostics** (#573): `SET ursa.relabel = false` builds an index
+  without the in-degree relabel, to compare the two, and at
+  `SET ursa.notices = 'all'` `louvain` reports each level's work and time.
 
 ### Added
 
@@ -50,76 +78,988 @@ The distribution is `ursa-graph`; the import name is `ursa`.
   Worker, not deployed, at `pr-<number>-ursa-shell.cl-dixon.workers.dev`,
   linked in a comment on the PR.
 
-- **Ursa SQL 0.6: a SQL engine for graph analytics, and the `ursa`
-  command-line tool** (crate `ursa-cli`, released as 0.6.0 on 2026-11-06;
-  the engine crates are `ursa-engine` and `ursa-sql`). This is its first
-  release. It is versioned apart from the Python package. Changes on `main`
-  since then are released as `ursa-cli` 0.7.0 (2026-11-06), 0.8.0
-  (2026-11-07), 0.9.0 (2026-11-10), 0.10.0 (2026-11-17), 0.11.0
-  (2026-11-18), 0.12.0 (2026-11-24) and 0.13.0 (2026-11-25).
-  - Any Parquet or CSV file is a table: `SELECT * FROM 'edges.parquet'`,
-    with globs, directories, compressed CSV, and `s3://`, `gs://`, `az://`
-    and `https://` URLs. Built on DataFusion 55.2. DuckDB's FROM-first
-    queries work: `FROM t [WHERE …]` is `SELECT * FROM t …` (#306).
-  - Graphs are defined with SQL/PGQ `CREATE PROPERTY GRAPH`: any number of
-    vertex and edge tables, `AS` names, `LABEL`, `PROPERTIES`, and a vertex
-    `KEY` that may be left out (the primary key, or the column the edges
-    `REFERENCES`, as DuckPGQ infers it), so DuckPGQ graph definitions run as
-    written (#295), DuckPGQ's `PROPERTIES (…) LABEL x` order included
-    (#307). Ursa adds optional vertex tables. A graph of one edge
-    table is a schema: `g.edges` and `g.nodes`. An algorithm runs on one
-    vertex table and one edge table, named as DuckPGQ names them when a graph
-    has several: `pagerank(g, person, knows)`. `DROP PROPERTY GRAPH`,
-    `SHOW GRAPHS` and `DESCRIBE [PROPERTY] GRAPH` manage them.
-  - SQL/PGQ pattern matching: `GRAPH_TABLE (g MATCH (a)-[e]->(b) WHERE …
-    COLUMNS (…))` with labels, every edge direction, element and pattern
-    conditions, and several paths sharing variables, planned as joins
-    (#296). Quantified edges (`-[e]->{1,3}`, `->*`, `+`, `?`), path
-    variables, `ANY SHORTEST`, `ALL SHORTEST`, `SHORTEST k`, the path modes
-    `TRAIL`, `SIMPLE` and `ACYCLIC`, and `path_length(p)`, `vertices(p)`,
-    `edges(p)` and `element_id(p)`, searched breadth-first on the graph
-    index rather than joined; among equally short paths, the one whose edges
-    come first in the edge table (#297).
-  - Every algorithm and statistic of the Python library (not the layouts or
-    the neighbour aggregations) is a table function with named parameters
-    (`pagerank(g, damping => 0.9)`), with the same names, defaults and
-    values. `algorithms(g, …)` runs
-    several over one index in one call. `hop`, `random_walk` and
-    `shortest_path` are traversals, with seeds from a list or a subquery.
-    `weight =>` takes any expression over the edge columns.
-  - `SELECT * FROM ursa_functions()` lists every graph function with its
-    parameters, defaults, accepted values, outputs and NetworkX equivalent.
-  - A `.ursa` database file keeps views, external tables and graphs, and
-    stores the graph indexes it builds, so a later process does not rebuild
-    them. A changed source file is noticed and its index rebuilt. `ATTACH`,
-    `--readonly`, and `SET`/`SHOW ursa.index_storage_limit`.
-  - An interactive shell with DuckDB-style dot-commands, `-init` files,
-    `~/.ursarc` and history; output as table, CSV, TSV, JSON, NDJSON or
-    Arrow (`--format`); `-c`, `-f`/`--file` and stdin run SQL and exit,
-    as in DuckDB; `ursa --version`.
-  - Docs: a new SQL section on the docs site, with a function reference
-    generated from `ursa_functions()`. Every SQL example in it runs in CI.
-  - An agent skill for writing Ursa SQL, in `skills/ursa-sql/`.
-  - Prebuilt binaries for Linux (x86_64, aarch64), macOS (x86_64, Apple
-    silicon) and Windows (x64) on the GitHub Releases page, and a one-line
-    installer for them that checks each download's SHA-256 checksum:
-    `curl -fsSL https://cldixon.github.io/ursa/install.sh | sh`, or
-    `irm https://cldixon.github.io/ursa/install.ps1 | iex` on Windows.
-- **Ursa SQL: DuckDB familiarity** (#313).
-  - `.jsonl` and `.ndjson` files, and compressed ones (`.jsonl.gz`,
-    `.ndjson.zst`, `.bz2`, `.xz`), are read as newline-delimited JSON, as
-    `.json` is, by path, glob, directory or URL. `COPY … TO 'out.jsonl'`
-    writes them.
-  - `read_parquet(path)`, `read_csv(path, header =>, delim =>, quote =>,
-    compression =>)` and `read_json(path, compression =>, format =>
-    'array')` read a file in the format they name, whatever its extension.
-    The path may be a glob, a directory, a URL or a list of paths; options
-    are named with `=>` or DuckDB's `=`. `read_csv_auto`, `read_json_auto`
-    and `read_ndjson` are other names. A view over one, in a database,
-    keeps its paths relative to the database file.
-  - `SHOW TABLES` leaves out `information_schema`'s own views.
-  - Docs: a "Differences from DuckDB" page, the file formats and `read_*`
-    functions in the statements page, and `COPY`'s row count.
+- **The console's e2e suites run in CI** (URSA-18). `web/tests/console-all.ts`
+  (`bun run test:console-all`) runs the console, editor, panels, history
+  and inspector suites in turn, each with its own `ursa serve`, prints a summary and fails if any
+  check does. `shell-e2e.yml` runs it in a third leg, "Ursa Console (browser
+  e2e over ursa serve)", built as the shell's socket leg is and sharing its
+  caches, on the same paths, and keeps the console's screenshots, light and
+  dark, as the `console-e2e` artifact on every run.
+- **The console's Inspector panel** (URSA-23, `design/console.md` §6).
+  Selecting a node or an edge in a result's Graph view shows it in the
+  Inspector: its label, degree, the row or rows behind it, and the graph
+  inspector's buttons (expand, hide, pin, path from here), whose steps show
+  in History. It is the graph pane's own inspector, docked: `createPane`
+  takes an `inspector` element to put it in instead of floating it over the
+  view (the web shell passes none, so its inspector is unchanged).
+  Selecting a row of a result's table (click a cell, or move with the
+  keyboard) marks it and shows the whole row, one field per line, long
+  values in full. With nothing selected the panel says what to select.
+  It is reachable by the keyboard and announces what it shows politely.
+  `tests/console-inspector.ts` tests it, the fifth suite of
+  `test:console-all`.
+- **The console's History panel** (URSA-17, `design/console.md` §6, §9).
+  History lists what ran in the session: each query, statement and graph
+  step, with who ran it (`hello`'s `client`), when, how long it took, and
+  its rows, nodes or error. Graph steps (a double-click's `.expand 33`) show
+  as they happen, grouped under their drawing, and a drawing under the
+  query it drew. Choosing an entry shows its result's tab again (a step's:
+  its Graph view), or offers to run it again or put it in the editor; Copy
+  as SQL copies the history as a script the shell replays, as its share link
+  keeps one. The list is the session's, so a second tab on the shared
+  session, and later an agent (paired mode), sees the same entries, live.
+  It is a labelled list with one Tab stop and the arrow keys, and new
+  entries are announced politely. The graph pane's commands now go to
+  History; the Results panel's Steps list under the graph shows only
+  without it. `tests/console-history.ts` tests it over `ursa serve`.
+- **Session protocol: the `activity` event and the `history` op**
+  (URSA-17). After each request that runs something (`query`, a statement
+  `feed` completes, `sources.attach`, `graph.open`, `graph.explore`,
+  `graph.find`), the session sends every client attached to it `{"event":
+  "activity", id, at, client, op, summary, ms, result?, rows?, drawing?,
+  nodes?, edges?, error?}`, cancelled requests included, and keeps the
+  last 500 entries for `history {limit?}`, which a client that joins late
+  reads. `drawing` numbers the drawings, so a client can group graph steps
+  under theirs. On `ursa serve`'s shared session each request is named by
+  its own connection's client (`Session::set_client`). The browser demo's
+  worker sends them too.
+- **The console's result tabs** (URSA-14, `design/console.md` §6). Each
+  result the console runs opens in a tab of its own, labelled with its
+  statement and row count (the ARIA tabs pattern; Delete or × closes it and
+  frees the result with `close`). A tab shows its result as a table: Arrow
+  decoded in the page, paged with `fetch` and drawn a screenful at a time,
+  so 100,000 rows scroll smoothly; each header names its column's type and
+  `ursa.*` role; numbers right-aligned, NULL dimmed as the shell shows it,
+  long text cut short with its whole value on hover and focus; a header
+  sorts the loaded rows (and says so); a cell or a range copies as
+  tab-separated text. A result whose columns make a graph has a Graph view,
+  drawn with `graph.open {result}` in the page's one graph pane, whose
+  commands (a double-click's `.expand 33`) go to a sink History will take
+  (`results.setCommandsSink`), listed under the graph until then. A Plan
+  view shows `explain`, and Export downloads CSV, Parquet, JSON or Arrow. A
+  result the session has dropped (`not_found`) offers Run again. A
+  statement with no columns says its notices instead of opening a tab.
+  `ursaConsole.run(sql)` runs SQL into the panel; the editor (URSA-13)
+  calls it.
+- **Session protocol: `query` says how its result is a graph, and
+  `explain {sql}`** (URSA-14). `query`'s reply has `graph`, the rule
+  `graph.open` would draw the result by (`nodes`, `edges`, `path`, `rings`,
+  `pattern`), read from its columns (`ursa_engine::graph::view::rules::rule_of`),
+  or `null`. `explain` gives the plan of the last statement, logical then
+  physical, as text, and runs nothing.
+
+- **Opt-in compressed adjacency: `SET ursa.index_layout = 'compressed'`**
+  (#173, part of #155). A graph index can now be built in a compressed
+  layout: each node's neighbours sorted and stored as the gaps between them,
+  each gap a byte-aligned varint (`ursa_core::packed`). The plain layout
+  stays the default and is unchanged. In `ursa-core` the layout sits behind
+  the `Adjacency` seam (`Adjacency::packed`, `Topology::compressed`): every
+  kernel and the engine read neighbours through `for_each_neighbor`,
+  `for_each_neighbor_row`, `any_neighbor`, a `NeighborCursor` (the
+  depth-first searches) or `neighbors_in` (a per-thread decode into a
+  scratch buffer), so nothing reads `targets` directly any more. The slot
+  offsets are kept beside the byte offsets, so a node's degree and its edge
+  ids are read without decoding. The plain layout's loops are the same code
+  as before; a compressed segment is decoded out of line.
+  - **Edge ids** follow the sorted order: within a segment, the rows by
+    `(target, row)`, and `(source, row)` in the in-adjacency. They are still
+    built only when a query reads them (#170): the engine spills the rows'
+    targets as well as their sources (4 B an edge more on disk), and the ids
+    are rebuilt from both (`EdgeIds`' new sorted rebuild), or, in the
+    in-adjacency, transposed from the out-adjacency's.
+  - **The in-adjacency** is transposed compressed, straight from the
+    compressed out-adjacency: reading the out-segments in node order leaves
+    each in-segment sorted already. The undirected view (triangles,
+    clustering, `direction => 'both'`) stays plain, as before.
+  - **A path search** (`GRAPH_TABLE` with a quantifier) puts each node's
+    steps back in edge-row order, so it finds the same paths, in the same
+    order, on either layout.
+  - **The cache and the store key an index by its layout**, so after a `SET`
+    the next query builds (or loads) the other layout, and the first stays
+    cached. A build notice says `built the compressed index for g …`.
+  - **Stored index format version 6.** A compressed index stores its byte
+    offsets and bytes (sections 14 and 15; 16 and 17 in the in-adjacency's
+    chunk) in place of its targets. Edge ids that are the identity (rows
+    grouped by source, #155) are left out of every version 6 file, plain or
+    compressed, and read back as the identity: an index of karate stores in
+    2.7 KiB instead of 3.0. Versions 2 to 5 are still read; a writable
+    database rewrites them as version 6.
+
+  **Results are the same on both layouts.**
+  `ursa-core/tests/compressed_layout.rs` runs 44 kernel calls (PageRank,
+  weak and strong components, BFS, `hop`, shortest paths, triangles,
+  clustering, Louvain, label propagation, closeness, betweenness, degree,
+  neighbour aggregates, random walks, induced edges, the weighted symmetric
+  view; plain, weighted and masked) on 1 and 4 threads, over unsorted and
+  sorted rows, both node orders and sizes on both sides of the parallel
+  thresholds:
+  - bit for bit against the plain layout with its segments sorted the same
+    way (`Topology::with_sorted_segments`), with the edge ids built eagerly
+    and late;
+  - against the default plain layout, bit for bit wherever the result does
+    not depend on the order of a node's neighbours (all of the above but
+    what follows; `hop`'s rows compared in node order). PageRank and
+    betweenness sum in neighbour order, so they are checked within a
+    relative 1e-9; a shortest path is checked to be one of the same length
+    and ends; a random walk, which picks a neighbour by its place, only
+    against the sorted layout.
+  - `ursa-sql/tests/compressed_index.rs` runs the same through SQL on two
+    sessions, plain and compressed, on a 100,000-edge graph (relabelled and
+    spilled) and two small ones: components, `hop`, triangles, Louvain and
+    label propagation (serial, parallel, weighted), closeness, degree,
+    shortest-path lengths and costs, and `GRAPH_TABLE` (`ANY SHORTEST`,
+    `ALL SHORTEST`, `SHORTEST 3`, quantified edges) give the same rows,
+    `element_id(p)` paths included; PageRank and betweenness within 1e-9.
+
+  **Measured** with `ursa-core/examples/compressed_layout.rs`: the index
+  built as the engine builds it (in-degree relabel, edge rows spilled), on
+  a 4-core machine shared with other builds, best of two runs. "R-MAT" is
+  Graph500 R-MAT with `edges / 16` node slots; "sorted" is the same edges
+  with node ids shuffled and rows sorted by source (the shape of an
+  anonymised export). Bytes per edge, each direction:
+
+  | graph | targets | adjacency with offsets | index, both directions |
+  |---|---:|---:|---:|
+  | R-MAT / sorted 16M | 4 → 1.56 | 4.52 → 2.61 | 138 → 80 MiB |
+  | R-MAT / sorted 64M | 4 → 1.71 | 4.52 → 2.76 | 552 → 337 MiB |
+
+  The offsets cost 16 B a node in the compressed layout (slot and byte
+  offsets) against 8. Peak resident memory (process, input edge list
+  included) after the transpose at 64M: 990 → 708 MiB (R-MAT), 990 → 773
+  MiB (sorted); during each kernel, 90 to 215 MiB less at 64M. The build
+  peak is unchanged (865 / 944 MiB at 64M: the edge list and the plain CSR,
+  which is encoded in place). Build time: 0.51 → 1.35 s (R-MAT 64M), 0.40
+  → 1.30 s (sorted 64M), 0.12 → 0.35 s at 16M.
+
+  Kernel wall time, plain → compressed (s), 4 threads:
+
+  | kernel | R-MAT 16M | sorted 16M | R-MAT 64M | sorted 64M |
+  |---|---|---|---|---|
+  | transpose | 0.20 → 0.15 | 0.12 → 0.14 | 1.13 → 0.80 | 0.59 → 0.80 |
+  | PageRank (20 iterations) | 1.23 → 1.32 | 1.18 → 1.31 | 7.25 → 7.51 | 7.07 → 7.39 |
+  | weak components | 0.13 → 0.21 | 0.14 → 0.23 | 0.63 → 0.96 | 0.66 → 1.03 |
+  | strong components | 0.30 → 0.27 | 0.31 → 0.29 | 1.61 → 1.35 | 1.63 → 1.51 |
+  | `hop` (2, from the hub) | 0.029 → 0.024 | 0.025 → 0.025 | 0.10 → 0.11 | 0.12 → 0.11 |
+  | BFS (both directions) | 0.018 → 0.017 | 0.017 → 0.018 | 0.072 → 0.063 | 0.075 → 0.078 |
+  | triangles | 2.92 → 2.92 | 2.90 → 2.93 | 16.4 → 16.5 | 17.0 → 16.8 |
+  | Louvain (serial) | 2.76 → 2.82 | 2.82 → 2.88 | 14.1 → 13.8 | 14.0 → 14.0 |
+  | label propagation | 1.17 → 1.39 | 1.14 → 1.30 | 6.18 → 6.35 | 6.21 → 6.32 |
+  | betweenness (32 sources) | 2.54 → 2.46 | 2.10 → 2.24 | 11.0 → 10.8 | 12.9 → 13.0 |
+
+  Closeness at 1M edges: 3.96 → 4.69 s (R-MAT), 3.90 → 4.77 s (sorted). So
+  the decode costs weak components about 1.5 times the time (union-find
+  over every edge, little work per neighbour), label propagation and
+  closeness up to 1.2 times, PageRank 4 to 11%, and the rest nothing
+  measurable; the compressed transpose is faster on R-MAT and slower on the
+  sorted graph. The default layout is not slower: against `main` the plain
+  layout's times are within the machine's noise (a few percent either way,
+  the same result hashes).
+
+  Follow-ups: the undirected view and the symmetric view (`direction =>
+  'both'`) are still plain; the compressed build could encode from the
+  counting sort's chunks without the plain copy; and the Python library
+  (on hold) builds plain indexes only.
+
+### Changed
+
+- **SQL: an edge with a NULL source or destination is not part of the graph,
+  on every path** (behaviour change, #336). One rule now holds with or
+  without a vertex table, as DuckPGQ's inner join and #311's vertex keys
+  have it: such an edge is dropped and counted in `describe`'s
+  `n_dropped_edges`, with the edges to no vertex key, and neither of its
+  ends is a node by it. The index build drops it in one place
+  (`ursa_core::EdgeInterner::dropping_nulls`, used by every SQL build), and
+  `g.nodes` leaves out the ends of such edges, so the algorithms, `hop`,
+  `shortest_path`, path searches and `GRAPH_TABLE` through the index or as
+  joins all see the same edges and nodes. `ursa-sql/tests/null_endpoints.rs`
+  runs every path on one graph (integer and string keys, with and without
+  a vertex table), and `tests/conformance/sqlpgq/null_endpoints.slt` holds
+  the standard's cases. The Python library is unchanged: a NULL endpoint is
+  still an error unless `on_null="drop"`. What changes, on a graph **without
+  a vertex table** whose edge table has a NULL endpoint:
+  - **The algorithms, `hop`, `shortest_path`, `describe`, `GRAPH_TABLE` with
+    a bound node and `GRAPH_TABLE` path searches no longer fail** with
+    "graph 'g': an edge has a null source or destination; filter those rows
+    out …". They leave the edge out, and `describe(g)`'s `n_dropped_edges`
+    counts it (it was always 0 without a vertex table).
+  - **`g.nodes` and `GRAPH_TABLE (g MATCH (x) …)` no longer list a value
+    that is only the other end of a NULL-ended edge** (wrong answer: they
+    listed it as a node, while no edge pattern could reach it and the
+    algorithms refused the graph). `hop(g, seeds => [x])` from such a value
+    is refused as it is for any value that is no node.
+  - `GRAPH_TABLE` planned as joins (`(a)-[e]->(b)`, `-[e]-`) already left
+    the edge out, and a graph with a vertex table already dropped and
+    counted it: their answers do not change. A NULL vertex key is still
+    refused by every path (#411).
+
+### Fixed
+
+- **Parallel kernels use every core again after the in-degree relabel**
+  (round 6, R1 and R4). #541 numbers the nodes by in-degree, so the heavy
+  nodes sit together at the low ids, and per-node loops that rayon split by
+  node count gave one or two threads most of the edges (PageRank on the
+  full Bluesky graph: 101.9 s at 8.9 cores became 329 s at 2.1). Those
+  loops now run over blocks of nodes of about equal degree, several per
+  thread: PageRank (plain, weighted, compressed and compact), strong and
+  weak components, the parallel BFS level, neighbour aggregates, the
+  symmetric views, triangles' forward lists, the transpose's segment sort
+  and the scan for linked nodes. The canonical component labels and
+  `describe`'s component count, serial passes over every node, are
+  parallel. Results are bit for bit the same. On a 32M-edge R-MAT graph,
+  relabelled, 4 threads: PageRank 6.0 s at 1.4 cores to 2.3 s at 3.6,
+  strong components 1.6 s to 0.76 s.
+
+- **Web shell: bold and italic text is spaced as the rest, wherever the
+  fonts load late** (URSA-18). The page waited for IBM Plex Mono's regular
+  face before opening the terminal, but not its bold or italic. xterm's DOM
+  renderer measures each character once per face and keeps the width, so a
+  bold character first drawn while the bold face was still loading (the
+  prompt's `memory U`) kept a fallback font's width after it loaded: on a
+  machine whose fallback measures differently, those characters were drawn
+  in spans of their own with letter-spacing, out of line, and a later
+  `.tables` broke apart at its `e`. That is how the console's editor suite
+  failed on CI ("each kind looks as the shell's terminal draws it": no
+  `command`), and it reproduces locally with a fallback font of another
+  width. The page now loads the bold and italic faces first too.
+  `tests/console-editor.ts` reads the shell's colours once its highlighter
+  has answered and the terminal has drawn them, not after a fixed 200 ms;
+  `tests/console-results.ts` reads the PageRank grid once its first rows are
+  drawn (a frame after its tab), not as the tab appears.
+- **Console: the editor's Tab takes a completion list just opened, and a
+  dot-command inserted as a statement gets no `;`** (URSA-21). CodeMirror's
+  `acceptCompletion` declines for 75 ms after the list opens (its
+  `interactionDelay`, so that Enter pressed as a list appears makes a new
+  line), and a Tab pressed in that window fell through to indenting the
+  line: `tests/console-editor.ts` failed at "Tab accepts it" whenever it
+  pressed Tab that soon. Tab now takes the list whenever it is shown, as
+  soon as CodeMirror allows, unless the text, the cursor or the list changes
+  first. `ursaConsole.editor.insert(".graph karate", {statement: true})`
+  gave `.graph karate;`; a dot-command now gets no `;` (the Catalog panel's
+  graphs).
+- **`ursa serve`: `cancel`'s reply always comes before its target's
+  `cancelled`.** The server told the target to stop before handing `cancel`'s
+  own reply to the writer, so the target's `cancelled` could be written first
+  (`ursa-server/tests/protocol.rs`, `cancel_stops_a_running_request`, failed in
+  CI). The reply is now queued first, as the protocol says.
+- **`ursa serve` no longer panics on Ctrl+C** (URSA-22). It sometimes
+  exited 101 (a panic: `JoinHandle polled after completion`) instead of
+  stopping with "Stopping.": when a listener ended between the two polls of
+  the shutdown's `select!`, which raced "asked to stop" against "a
+  listener ended", the listener's task was then awaited a second time.
+  `ursa-server` now keeps its listeners in a `JoinSet`, which hands each
+  result over once. `ursa serve` also installs its Ctrl+C handler first, so
+  a Ctrl+C while it starts stops it as soon as it listens rather than
+  ending it by SIGINT's default, and its own messages no longer panic on a
+  closed stdout (which left the server running after Ctrl+C). The test of
+  Ctrl+C now shows the server's stderr when it fails, and new tests stop
+  the server 50 times each right after its link and during a running
+  request, and 100 times in process (`ursa-server/tests/protocol.rs`).
+
+### Security
+
+- **`ursa serve` keeps its token off the command line** (URSA-20,
+  `design/console.md` §5). It opened the browser with `open`, `xdg-open` or
+  `cmd /C start` and the link, token and all, so while that ran any user of
+  the machine could read the token in `ps`. It now writes a page that
+  redirects to the link, `open.html` in a new directory in the temporary
+  directory (mode 0700 and the file 0600 on Unix; `%TEMP%`, the user's own,
+  on Windows), opens that file instead, and removes it when the server
+  stops, as Jupyter does. The page still gets its cookie the first time it
+  is opened. The printed link keeps the token, for copying; `--no-open` is
+  unchanged.
+
+## [0.13.0] — 2026-11-26
+
+### Added
+
+- **A spike: the graph view's layout on threads in the browser** (#503).
+  Nothing in the release changes. `spikes/viz-threads` builds `ursa-viz`'s
+  layout twice from one source, unthreaded on stable and threaded on a
+  pinned nightly (`+atomics`, a rebuilt `std`), and runs the threaded one on a
+  pool of Web Workers over one shared `WebAssembly.Memory`. On four cores in
+  Chromium the layout is 2.0 to 2.3 times faster, with the same bits as the
+  unthreaded build at every thread count, for 33 KB more gzipped and about
+  25 ms more start-up. The report and its recommendation (yes, as an
+  optional build) are `design/threaded-layout-spike.md`. A CI job of its
+  own, `Threaded layout spike`, runs the determinism check when the spike
+  changes.
+- **Web shell: `GROUP BY` draws a graph as its groups, and a group opens in
+  place** (#499). `.graph karate GROUP BY club` draws a disc for each club
+  and the ties between the clubs, counted; `.graph rmat GROUP BY louvain`
+  draws a million edges as their communities, within a quarter of a second
+  of the algorithm's result. What groups the nodes is a column of `NODES
+  (query)`, of the result's rows or of the graph's vertex tables, `degree`,
+  or an algorithm, found as `COLOR BY` finds it. A disc's area is its share
+  of the nodes, an edge's width its count, and each says its number; more
+  than 2,000 groups are the 2,000 largest and one "other". A double-click on
+  a disc (or `.expand group:N`) adds the group's members and the edges among
+  the members of the open groups (`induced_edges`), laid out inside the
+  disc; `.collapse group:N` closes it, and `.undo` takes the members away.
+  After a query, `GROUP BY` is the clause when the query is in parentheses.
+  `ursa_engine::graph::view` has a `groups` module, `Style::group`,
+  `GraphView::groups` and `Session::grouped`; `ursa-viz`'s level scene draws
+  open discs and points (`LevelScene::set_kinds`), and a view's fit can
+  leave room for discs (`View::set_fit_padding`).
+- **`ursa serve [DIR]`: the shell in a browser tab, over a local WebSocket
+  to the native engine** (URSA-3, `design/console.md` §5; ursa-cli's
+  non-default `serve` feature, over the new crate `ursa-server`). It prints
+  a link with a one-time token and serves the shell's page, which talks to a
+  native session (`web/public/socket-transport.js`) with the same protocol
+  the browser demo speaks to its wasm worker. Each tab gets a session of its
+  own (`hello {session: "new"}`, as the shell asks), or attaches to the
+  server's one shared session (`"shared"`, the default). `cancel {target}` stops a running request with
+  DataFusion's cancellation, and a closed tab cancels its own; Ctrl+C stops
+  the server gracefully. It listens on `127.0.0.1` and `::1` only; the token
+  becomes an `HttpOnly`, `SameSite=Strict` cookie, which the WebSocket and
+  the served directory's files (`/data/`, with byte ranges read from the
+  file) need; every request's `Host`, and every WebSocket's `Origin`, must
+  be the server's own; and every response has the deploy's security
+  headers. The page's files come from `--assets DIR` (a `web/dist`), or are
+  built in with `rust-embed` (`serve-embed`, from a checkout). `ursa-server`
+  is published with the other crates, before `ursa-cli`. Release binaries
+  do not have `serve` yet.
+- **The shell's e2e suite runs in CI over both transports** (URSA-5).
+  `.github/workflows/shell-e2e.yml` runs a second leg, "Ursa Shell (browser
+  e2e over ursa serve)", beside the worker one: it builds `ursa-cli
+  --features serve` (debug) and runs `web/scripts/e2e-serve.ts`, on the same
+  triggers plus changes to `ursa-server` and `ursa-cli/src/serve.rs`. The
+  socket run skips exactly the suite's 6 browser-only checks, which the suite
+  now lists and holds it to: a run that skips any other check fails.
+- **SQL: DuckPGQ's algorithm names, and errors that point to the standard
+  form** (#298, #300). Each was an error before, so no query that ran
+  changes.
+  - `weakly_connected_component(pg, Student, know)` runs
+    `connected_components(mode => 'weak')` and returns DuckPGQ's column,
+    `componentid` (unquoted names fold to lower case, so DuckPGQ's
+    `componentId` finds it); `local_clustering_coefficient(pg, Student,
+    know)` runs `clustering_coefficient` and returns
+    `local_clustering_coefficient`. They take DuckPGQ's positional (graph,
+    vertex table, edge table) form, the implied pair on a graph of one edge
+    table, the named parameters of the function they run (not `mode`, which
+    the name fixes), and work inside `algorithms()`. Values stay NetworkX's.
+  - `ursa_functions()` lists them as rows of their own, after `algorithms`,
+    and has two new columns: `same_as`, the Ursa function a DuckPGQ name
+    runs, and `duckpgq`, true for the three functions DuckPGQ has by name
+    (`pagerank` too). They are other systems' spellings; Ursa keeps no old
+    names of its own. The function reference shows them.
+  - DuckPGQ's scalar path functions (`iterativelength`, `shortestpath`,
+    `reachability`, `cheapest_path_length`) say to use `GRAPH_TABLE … ANY
+    SHORTEST` or `shortest_path()`.
+  - A statement that starts with `MATCH` (Cypher, GQL) says to write
+    `SELECT * FROM GRAPH_TABLE (g MATCH … COLUMNS (…))`. `FROM g`, a graph
+    read as a table, says to read `g.nodes` or `g.edges` (or the vertex and
+    edge tables, on a graph of several), use `GRAPH_TABLE`, or call a graph
+    function; `FROM g.nodes` on a graph of several vertex tables says why
+    there is none. A graph function named as a column of a vertex table
+    (`SELECT id, pagerank FROM Student`) names the pair in the join it
+    suggests: `JOIN pagerank(pg, student, know) USING (id)`.
+    `pagerank(pg, vertex => Student, edge => know)` says the pair is
+    positional.
+  - Docs: a "Coming from SQL/PGQ or DuckPGQ" page (what runs unchanged,
+    what differs, Ursa's extensions, the numeric differences from DuckPGQ,
+    and how to translate), and a section in the agent skill. The
+    conformance suite has a `duckpgq/` directory for DuckPGQ's algorithm
+    calls, and DuckPGQ's PageRank values are on its known differences.
+
+- **The console's Catalog and Sources panels** (URSA-15, URSA-16,
+  `design/console.md` §6). The Catalog is a tree of the session's
+  databases, schemas, tables and views (marked by kind) and their columns
+  with types, and a section for property graphs with their vertex and edge
+  tables. It follows the session as it changes, from any tab or agent on
+  it, keeping what was open and the scroll; it has a filter and the ARIA
+  tree's keys. Choosing a table puts `SELECT * FROM … LIMIT 100` in the
+  editor; a graph, `.graph <name>`. Sources lists the session's root (`ursa
+  serve DIR`) with each file's format and size, browses into folders, and
+  browses buckets added by their `s3://`, `gs://` or `az://` prefix (kept
+  per server). Choosing a file puts its query in the editor and runs it; a
+  `.ursa` file can be attached. Errors, such as a bucket's missing
+  credentials, show in the panel. Without the `sources` capability (the
+  browser demo) the panel says so. `tests/console-panels.ts` tests both
+  over `ursa serve`. The console's `session.onEvent` now also reaches the
+  connection being opened, so a panel that listens while the page connects
+  hears its first events.
+
+- **The console's SQL editor** (URSA-13, `design/console.md` §6):
+  CodeMirror 6 in the Editor panel. Its SQL is coloured by the session's
+  `highlight`, so it looks exactly as the shell's terminal colours it, in
+  light and dark, and completed by its `complete`: tables, views, columns
+  (after `t.` too), graphs, functions, keywords and dot-commands, each with
+  its kind and detail. Ctrl/Cmd+Enter runs the statement at the cursor, or
+  the selection; Shift+Ctrl/Cmd+Enter runs every statement in turn and stops
+  at the first error. The statement running is marked, and the status bar's
+  Cancel stops it. An error shows at its statement: a squiggle under what it
+  names (or where the parser stopped) and the message with the engine's hint.
+  Dot-commands run through `feed`, as the shell's do. The text is kept across
+  a reload, per server port. Tab indents and accepts a completion; Esc then
+  Tab leaves the editor. Other panels put SQL in it with
+  `ursaConsole.editor.insert(text, {statement, run})`. CodeMirror's packages
+  (MIT) are pinned and bundled into `vendor/codemirror.mjs`, with their
+  licences; the build refuses one that isn't MIT. `tests/console-editor.ts`
+  tests it over `ursa serve`.
+
+- **The Ursa Console's page: `ursa serve`'s link opens it** (URSA-12,
+  `design/console.md` §6). At `/console/`, with the shell still at `/`: a
+  sources and catalog column, the editor over the result tabs, and the
+  inspector over History, each panel an empty mount point labelled with the
+  issue that fills it. The columns and panels resize (drag a splitter, or
+  focus it and use the arrow keys), fold, and become drawers under 1024px;
+  skip links, F6 between panels and a visible focus ring keep it keyboard
+  reachable; light and dark come from the shell's tokens. The status bar
+  shows the connection (to the shared session, reconnecting when the server
+  goes, and saying when it was restarted with a new link), the engine's
+  version, the session's root, and the request running with a Cancel button
+  (`cancel {target}`, through `engine-client.js`'s new `cancel(reply)`).
+  `bun run build` builds it into `web/dist-console/`, never into the
+  deployed `web/dist/`; `ursa serve` serves both (`--assets` may be
+  repeated) and builds both in with `serve-embed`. The graph pane's styles
+  move from `style.css` into `graph-pane.css`, which the shell links; the
+  shell looks and behaves as before.
+- **`ursa serve` in the release binaries, with a database file,
+  `--read-only` and `--no-open`** (URSA-4, `design/console.md` §5). The
+  release and nightly binaries have `ursa serve` with its page built in
+  (`serve-embed`: `cli-build.yml` builds the page once, with `bun
+  scripts/build.ts --no-engine`, and every platform embeds it); the crates
+  on crates.io still have no page. `ursa serve club.ursa` opens the
+  database in every session as `ursa club.ursa` does, rooted in its
+  directory; `ursa serve DIR` roots the sessions in DIR (relative paths,
+  `.read`, `ATTACH` and writes resolve under it), and with neither the
+  session is in memory, in the current directory: the server no longer
+  changes the process's working directory. It opens its link in the
+  default browser unless `--no-open`, on port 4280 or the next free one.
+  `--read-only` writes no files, for pairing with an agent: `COPY … TO`,
+  `INSERT INTO` a table of files, `.output`, `.once`, `ATTACH` of a
+  database that does not exist, and what changes the database (opened
+  read-only) are refused by the engine (`ursa_engine::paths::set_read_only`,
+  `ursa_shell::session::Options::read_only`). The shell's page keeps
+  `COPY … TO 'name'` in memory, as in the browser demo; the shared session
+  (the console's) writes it to disk under the root. `web/scripts/build.ts
+  --no-engine` builds the page without the wasm engine. The Linux x86_64
+  release binary grows from 147.2 MB to 169.6 MB (115 to 132 MB stripped;
+  its archive from 40.9 to 47.0 MB): 18.7 MB for the server, 3.7 MB for the
+  page.
+
+### Changed
+
+- **Edge ids are built only when a query reads them** (#170, part of
+  #155). `edge_ids`, the original row of each CSR slot, is 4 B an edge in
+  each built direction, and only a weight, an edge mask or an edge's row
+  reads it. It is now an `ursa_core::EdgeIds`, which builds itself on first
+  read and keeps what it built: from the identity when the rows are already
+  grouped by source (no source needed, #155), or from the rows' sources read
+  back (`RowSource`; the SQL engine writes them to an unlinked temporary
+  file in `TMPDIR`, `SpilledRows`, 4 B an edge, for an index of 65,536 edges
+  or more). Kernels branch once per call: PageRank, components, BFS/`hop`,
+  Louvain, label propagation, triangles, closeness, betweenness and degree
+  without a mask or weight read neighbours alone.
+
+  The in-adjacency is built without any edge ids: the first in-direction
+  kernel streams the spilled sources once and reads each row's target off
+  the out-adjacency, then a stable counting sort by target leaves every
+  in-segment in row order, as before (`transpose_rows`). Its own ids are
+  built the same way when first read. The undirected view (triangles,
+  clustering) transposes in slot order for its build alone, as only the set
+  of neighbours matters there: it reads no spill and keeps no in-adjacency.
+  Storing an index writes the ids without keeping them, and stored files are
+  unchanged (still version 5).
+
+  When the spill cannot be written (no temporary directory, or no room in
+  it), the index keeps its ids in memory, as before, and the session gets a
+  notice (`could not write the index's edge rows to …; its edge ids are kept
+  in memory (…)`); the query goes on. What a failed write wrote is freed at
+  once, as the file is unlinked when it is created.
+
+  Results are byte-identical: `ursa-core/tests/lazy_edge_ids.rs` runs every
+  kernel, plain, weighted and masked, over eager, in-memory and spilled ids
+  (sorted and unsorted rows, both node orders), checks that no plain kernel
+  builds them in either direction, and counts the spill's reads: none for
+  out-direction kernels and the undirected view, one stream for the first
+  transpose. R-MAT, built as the engine builds it (in-degree relabel), 4
+  threads, `ursa-core/examples/edge_ids_memory.rs`, eager → late; resident
+  memory after the kernel and peak RSS both include the 8 B/edge edge list
+  the build is given:
+
+  | R-MAT 64M | resident after | peak RSS | build + kernel |
+  |---|---|---|---|
+  | index only | 569 → 325 MiB | 1108 → 865 MiB | 1.4 → 1.0 s |
+  | PageRank (20 iterations) | 1165 → 614 MiB | 1254 → 975 MiB | 1.4 + 12.0 → 1.0 + 11.3 s |
+  | BFS (both directions) | 1174 → 624 MiB | 1177 → 992 MiB | 1.0 + 1.4 → 0.7 + 2.1 s |
+  | components (weak) | 610 → 369 MiB | 1106 → 863 MiB | 1.1 + 1.0 → 0.8 + 1.0 s |
+  | `hop` (2, from the hub) | 588 → 344 MiB | 1106 → 863 MiB | 1.1 + 0.22 → 0.8 + 0.23 s |
+  | Louvain (serial) | 615 → 369 MiB | 1335 → 1096 MiB | 1.1 + 13.9 → 0.8 + 14.2 s |
+  | weighted PageRank | 1156 → 1185 MiB | 1733 → 1733 MiB | ids and transpose 1.4–1.7 → 2.3–2.7 s |
+
+  At 16M edges: index 143 → 82 MiB, PageRank 292 → 155 MiB and BFS 289 →
+  158 MiB resident; peaks 279 → 219 MiB (index, components, `hop`), 317 →
+  248 MiB (PageRank), 297 → 252 MiB (BFS) and 338 → 278 MiB (Louvain). The
+  build is faster (it writes the sources once instead of scattering the
+  ids). The transpose alone takes 1.8–2.1 s at 64M streamed against
+  1.3–1.6 s eager, with a 4 B/edge transient target column; a weighted or
+  masked query rebuilds the ids once (about 1 s more at 64M, the weighted
+  iterations themselves unchanged), and in-ids read late take 1.8–2.1 s.
+
+- **`ursa serve`: the page holds its WebSocket in a worker, and a large part
+  is not copied on the page** (URSA-7). `web/public/socket-transport.js`
+  opens the socket in `socket-worker.js`, which assembles each reply and
+  posts it to the page with its parts' buffers transferred, as the wasm
+  engine's worker does. A part is no longer copied out of its frame
+  (`data.slice(8)`): it is the frame's buffer at `offset` 8, which
+  `engine-client.js`'s header now allows a part to carry. `.graph rmat`'s
+  8.4 MB of UGR took 100 to 120 ms of the page's thread in long tasks
+  before the reply was complete; it now takes none. Its first frame is
+  where the worker's is, within noise: medians of 24 runs each, at a load
+  average of 3 to 19 on 4 cores, 1,592 ms over the worker and 1,625 ms
+  over the socket (1,609 ms before this change). `web/tests/graph-timing.ts`
+  runs against `ursa serve` with `URSA_SERVE_TOKEN`, and stops at the first
+  frame with `FIRST_ONLY=1`.
+
+- **SQL: an index of 65,536 edges or more numbers its nodes by in-degree**
+  (behaviour change: `louvain` and `label_propagation` communities, the
+  last bits of floats and the order of unordered rows, #172). Dense node ids
+  were first-seen order, which for anonymised ids sorted by source (the
+  Bluesky export) carries no locality: every rank a pull PageRank reads is
+  close to a random access. The build now numbers the nodes by in-degree,
+  highest first, ties in first-seen order, and renumbers the id map with
+  them (`ursa_core::NodeOrder`, `Topology::build_ordered`). The relabel is
+  fused into the counting sort: its first pass counts the in-degrees too
+  (from 4,194,304 edges, on one block of rows in eight: the order is a
+  heuristic for the hubs), a counting sort orders the nodes, and one
+  streaming pass renames the targets. Each node keeps its first-seen id
+  (`Topology::original_ids`, stored with the index), and what must not
+  depend on the numbering is defined on it: component labels (below), the
+  sampled sources of `betweenness`, `avg_path_length` and `diameter`, the
+  ties of a weighted shortest path, and the layouts. Per-node rows still
+  come out in first-seen order, and label propagation's labels are
+  first-seen ids. Partitions of components, counts, distances, reached sets
+  and user ids do not change; `ursa-core/tests/relabel.rs` and
+  `ursa-engine/tests/locality.rs` check every kernel against a first-seen
+  build. A smaller graph keeps its first-seen numbering (its arrays fit in
+  cache in any order), and the Python library does not relabel.
+
+  **Behaviour change: `louvain` and `label_propagation`** visit the nodes,
+  break ties and (Louvain) aggregate in node order, so on a relabelled index
+  a seed gives other communities than before, of the same quality. They are
+  still the same for a seed on any thread count (pinned in
+  `tests/louvain_pinned.rs` and `tests/determinism_threads.rs`). They run on
+  the relabelled graph itself: renumbering it back for them would cost 8
+  bytes an edge (Louvain) or 16 (label propagation) on every call, about 19
+  and 39 GB on the full 2.4B-edge Bluesky graph. Seed 1, community count
+  and modularity, first-seen → in-degree:
+
+  | graph | `louvain` | `louvain(parallel)` | `label_propagation` |
+  |---|---|---|---|
+  | R-MAT 16M | 223, 0.0682 → 222, 0.0683 | 222, 0.0680 → 223, 0.0677 | 205 → 201 |
+  | R-MAT 64M | 843, 0.0622 → 839, 0.0624 | 842, 0.0619 → 840, 0.0617 | 827 → 817 |
+  | sorted 64M | 839, 0.0624 → 841, 0.0624 | 840, 0.0617 → 839, 0.0621 | 836 → 817 |
+
+  (Label propagation finds no structure in R-MAT: modularity 0.00003 in
+  either order.) Serial Louvain is 9–15% faster on the relabelled 64M-edge
+  graphs. `benchmarks/bluesky_cloud/run.py`'s `check_louvain_ge` now
+  accepts 3,624 communities ±5%, until the next round re-records it.
+
+  Measured with `ursa-core/examples/locality_order.rs` on a 4-core Xeon
+  (504 MB L3) shared with other builds, best of 3, CPU seconds. On R-MAT
+  64M edges with anonymised ids sorted by source ("sorted"), one thread:
+  PageRank 0.30 → 0.19 s per iteration (-37%), BFS 0.32 → 0.26 s, weak
+  components 0.44 → 0.37 s. On plain R-MAT, whose first-seen order already
+  puts the hubs first, nothing measurable moves (16M and 64M edges:
+  PageRank, weak and strong components, `hop`, BFS, triangles and closeness
+  within the run-to-run noise). The relabel adds to a 64M-edge build
+  (after #544, median of 5): R-MAT 0.79 → 0.92 s (+15%), sorted 0.35 → 0.45
+  s (+27%; its first-seen build scatters in order, which no relabel can);
+  peak memory +41 MB (the node order). Breadth-first and reverse
+  Cuthill–McKee orders were measured too: no faster than in-degree, and 5 to
+  8 times its build cost. An index stored by 0.12 (format version 4) is read
+  with its numbering kept; a relabelled one is stored as version 5, with its
+  original ids.
+- **Component labels are canonical** (behaviour change, #150).
+  `connected_components` labelled a component by its union-find root (weak)
+  or Tarjan root (strong), which depend on the order the work is done in. A
+  component's label is now the first-seen id of its first node to appear
+  (its smallest dense id when nothing is relabelled): the same for the
+  serial and parallel kernels, and unchanged by the relabel above. The
+  partition is the same. Python's `ur.connected_components` gives the same
+  labels.
+
+- **The web shell talks to its engine through the session protocol**
+  (#536, `design/console.md` §4). The per-operation glue of `ursa-wasm`'s
+  `WebShell` (output capture, UGR encoding, inspect's JSON, uploads,
+  export) is `ursa_shell::session::Session`, with every operation behind
+  `Session::handle(op, args, parts)`; `WebShell` is wasm-bindgen glue over
+  it, with one method, `handle`. The page calls the engine through
+  `web/public/engine-client.js` (`connect(WorkerTransport)`), and the
+  operations take their protocol names (`graph.open`, `graph.explore`,
+  `cancelInput`, `highlightAnsi`, …). Nothing a user sees changes.
+
+- **The session protocol is version 1** (URSA-2), with the spike's changes
+  to `design/console.md` §4. The first request must be `hello`, with
+  `protocol: 1` and `session: "new" | "shared"`; the session refuses any
+  other request before it and any other version, with kind `protocol`. The
+  session gains `cancel`, `memory` (`{bytes, kind: "wasm" | "rss"}`, which
+  the worker answered itself before) and the console's `query` (typed
+  columns, the schema's metadata such as `ursa.pattern`, and the first rows
+  as an Arrow IPC part). `ursa_shell::session::OPS` lists the operations;
+  the new reference page, `docs/reference/protocol.md`, is
+  generated from it and tested against it.
+
+- **The session keeps results, by id** (URSA-9). `query` gives its result
+  an id (`"r4"`) and keeps it: `fetch {result, offset, rows}` pages through
+  it as Arrow IPC, `export {result}` writes it, `graph.open {result}` draws
+  it, and `close {result}` drops it, so the console can keep several
+  results open. A session keeps its last 16 results within 256 MB, the
+  oldest dropped first; a result over 256 MB on its own keeps only its
+  first rows. A result that has gone, or rows past those kept, fail with
+  `not_found` and a message to run the query again. The shell's last result
+  (`.graph`, `.export`) is unchanged.
+
+- **The graph pane is a module any page can embed** (URSA-8,
+  `design/console.md` §3). `web/public/graph-pane.js`'s `createPane({container,
+  engine, commands, status})` makes the Graph view's pane: its markup, the
+  `/` search and `.find`, the not-shown counts, Esc, the theme, and the graph
+  commands (`.graph`, `.find`, `.expand`, `.collapse`, `.hide`, `.show`,
+  `.undo`, `.redo`), run through the engine client. What the view asks to run
+  (a double-click's `.expand 33`, the inspector's and the search's buttons)
+  goes to the host's `commands` sink: the web shell's is its terminal, as
+  before, and the console's will be its History panel. `app.js` loses about
+  250 lines of graph glue; the graph view behaves as before. A second host,
+  `web/tests/pane-host/` (never deployed), proves it in the e2e test.
+
+- **The session sends events, and the console's catalog, sources,
+  completion and highlight operations** (URSA-13, URSA-15, URSA-16, the
+  protocol's part; `design/console.md` §4). `catalog` lists the session's
+  databases, schemas, tables (`table`, `view` or `external`) with their
+  columns, and its property graphs with their vertex and edge tables. After
+  any request that changes it (`CREATE`, `DROP`, `ATTACH`, `CREATE PROPERTY
+  GRAPH`, `.open`, a dataset load), the session sends `{"event":
+  "catalog"}`, found by comparing a fingerprint of the catalog before and
+  after: `ursa serve` sends it to every connection on the session, the
+  browser demo's worker posts it, both before the request's reply, and
+  `engine-client.js`'s `on("catalog", fn)` hears it. `sources.list {url}`
+  lists a directory under the session's root (symbolic links resolved, a
+  path outside refused, hidden files left out) or a bucket prefix (`s3://`,
+  `gs://`, `az://`, through `object_store`'s `list_with_delimiter` and the
+  CLI's credential chain), with each entry's format and size, never a
+  credential; `sources.attach {url, as}` is `ATTACH`. Both need capability
+  `sources`, which a session with a directory root reports in `hello`.
+  `complete {sql, cursor}` offers tables, columns (qualified after `t.`, an
+  alias's too), functions, graphs, keywords and dot-commands, without
+  running a query; `highlight {sql}` gives the shell's colouring as spans.
+  Their offsets are UTF-16 code units, as JavaScript's. The protocol
+  document gains an Events section, generated from
+  `ursa_shell::session::EVENTS`.
+
+- **A root per session, and `COPY … TO` to disk under it** (URSA-6,
+  `design/console.md` §5). Relative paths resolve against the session's
+  root (`ursa_engine::paths::Root`), which travels with the session's
+  config, in place of a base URL global to the process: a directory
+  natively, a URL in the browser. Two sessions in one process each read
+  their own files. A session with no root is the CLI's: relative to the
+  working directory, as before. The root covers `FROM 'x.csv'`,
+  `read_*()`, `CREATE EXTERNAL TABLE … LOCATION`, `COPY … TO`, `ATTACH`
+  (and `.open`), `.read`, `.output` and `.once`. A session with a directory
+  root reads anything (an absolute path, `~/…` or a URL reads what it
+  names), but writes only under the root: a `COPY … TO`, `.output` or
+  `.once` target must be a relative path with no `..`, and no symbolic link
+  in it may lead out; an `INSERT INTO` a table of files must be into files
+  under the root. `ursa_shell::session::Options` gains `root` and
+  `copy_to_disk`: a native session can keep `memory://uploads` for the
+  files a page adds and write its copies to disk, as `ursa serve` will.
+  The browser demo is unchanged: `WebShell.setBaseUrl` sets the page's
+  root, which each session takes when it is made.
+
+- **Default (serial) Louvain is about a third faster, with the same
+  communities** (#268). Local moving, the serial core of `louvain(g)`, took
+  70% of a run. Each node visit sorted every neighbouring community by id
+  before scanning them for the best move; it now keeps only the communities
+  whose gain beats staying (usually none, or one or two) and sorts those.
+  The others could never be chosen, so the choice is the same. Local moving
+  also prefetches the next node's adjacency, each neighbour's community and
+  its accumulator entry a few slots ahead, and each community's total. The
+  visit order, the tie rule and the order of every floating-point sum are
+  unchanged: labels are the same bit for bit, for every seed, on any thread
+  count. A new test, `tests/louvain_pinned.rs`, pins them with golden hashes
+  recorded before the change (karate, R-MAT, isolated nodes, weighted and
+  masked graphs, serial and `parallel => true`) on 1, 2, 4 and 8 threads and
+  without `rayon`. R-MAT, `seed => 1`, 4 shared cores, best of 3
+  interleaved runs:
+
+  | edges | before | after | peak RSS |
+  |---|---|---|---|
+  | 16M (2^20 slots) | 6.44 s, 5.14 CPU-s | 4.72 s, 3.77 CPU-s | 480 → 476 MB |
+  | 64M (2^22 slots) | 43.1 s, 32.5 CPU-s | 27.4 s, 21.1 CPU-s | 1,909 → 1,897 MB |
+
+  At 64M edges, local moving went from 21.7 to 11.6 CPU-s (70% of the run
+  to 50%). It stays serial, as its result depends on the visit order; the
+  graph build (now a third of the run) and the aggregation (a sixth) were
+  already parallel. `examples/rmat_kernel.rs` gains
+  `--kernel louvain`.
+- **Benchmarks: memory is the process's footprint, with peak RSS beside it**
+  (#533). `benchmarks/bluesky_cloud/run.py` recorded each step's peak
+  memory as `ru_maxrss`, which since #382 counts the pages of the
+  memory-mapped stored index a step reads, so round 5 (#388) flagged
+  PageRank and the components as memory regressions when they use less. The
+  main figure (`peak_footprint_bytes`, the **Memory** column of
+  `summary.md`) is now the process's own memory without those clean file
+  pages: on macOS the lifetime peak `phys_footprint` (`proc_pid_rusage`,
+  `RUSAGE_INFO_V4`, read before the child is reaped), on Linux the peak of
+  `RssAnon + RssShmem` sampled from `/proc/<pid>/status` every 20 ms.
+  `peak_rss_bytes` stays as a second column, and `meta.memory_measure`
+  says how the footprint was taken. `benchmarks/sql_scale` records both the
+  same way (`peak_mem_mb`, `peak_rss_mb`), and its `--mem-limit-gb` applies
+  to the footprint. Still standard library only.
+
+- **The graph view's inspector shows an edge's row in 20 to 40 ms on a
+  million edges, not 90 to 160** (#489). An edge's rows were found by a
+  scan of the edge table for its two ends. They are now found through the
+  graph's index (`induced_edges` of the two ends gives their row numbers)
+  and read by number: from a Parquet file with a row selection, which
+  skips the pages before the row, with the bytes read kept for the
+  session (`ursa_engine::graph::view::rows`, 64 MiB at most); from any
+  other table by passing over the rows before. A table of the two key
+  columns alone, such as rmat's, is not read at all, and the drawing's
+  row number picks one of parallel edges among the rows found. The rows
+  are the ones the query by the two ends gives, in the same order, and
+  the scan remains for what the index cannot say: a graph of several edge
+  tables, or a table read as several partitions. `WebShell.inspectEdge`'s
+  JSON says `indexed`. On rmat in headless Chromium (medians of four
+  sessions of 5 to 7 runs, under a load of 2 to 7 on 4 cores) an edge's
+  row comes 21 to 41 ms after the click, 13 to 31 ms of it in the engine;
+  the first click of a page takes 54 to 83 ms, of which the engine's part
+  is 17 to 41 ms and the rest the page's first panel. Where the row is
+  read (a view of rmat with a third column) it is 31 to 43 ms, and 77 to
+  112 ms on the first click, which fetches the file's column chunks (see
+  `web/tests/inspector-timing.ts`). `inspect` takes a `RunSql`.
+- **The graph view keeps clear of its inspector** (#493). The inspector's
+  panel is drawn over the web shell's Graph view, and the nodes under it
+  could not be clicked, double-clicked or expanded. Now the camera makes
+  room: 450 ms after a selection opens the panel (once a second click or
+  tap would no longer be a double one), what was in sight moves into the
+  part of the view the panel leaves clear, over 200 ms, or in one step
+  under `prefers-reduced-motion`. Closing the panel puts the view back.
+  While the panel is open, `0`, `f` and a double-click on empty space fit
+  into the clear part, and a camera that follows the layout follows it
+  there. The panel opens at once after a tap too (it waited 350 ms): on a
+  phone, where it is a sheet across the bottom, it opens across the top
+  when the node tapped is drawn low, as it opens on the left on a desktop
+  when the node is on the right. The sheet is at most 45% of the view's
+  height (it was 55%). `ursa-viz`: `GraphView.setFitInset(left, top,
+  right, bottom)` keeps part of the canvas clear when the camera fits,
+  and `following()` says whether the camera follows the layout.
+- **SQL: a `GRAPH_TABLE` variable can be a row of several element tables**
+  (#412). Each form was an error before, so no query that ran changes,
+  except one that returned wrong rows (below).
+  - A variable without a label is any table of its kind that its edges'
+    `REFERENCES` allow: on DuckPGQ's `pg`, `MATCH (a)` is every student and
+    school, and `(a:Person)-[e]->(b)` follows both `know` and `studyAt`.
+  - A label on several vertex or edge tables (LDBC's `Message` on `Post`
+    and `Comment`) matches all of them.
+  - Label disjunctions, `(a:Person|School)`, and `%`, any label;
+    `x IS LABELED a|b` too. `&`, `!` and parentheses are still refused, with
+    a message.
+  - The pattern is planned once per combination of tables, and the plans
+    are combined with `UNION ALL`; combinations the edges rule out are left
+    out. When every variable has one table, the plan is the same as before.
+    More than 64 combinations is refused with a request for labels.
+  - A property of a variable over several tables reads as NULL in the rows
+    of the tables that lack it, as in SQL/PGQ and GQL: `MATCH (a) COLUMNS
+    (a.name)` gives the students' names and NULL for the schools. A property
+    no table has is an error that names the tables (so a typo is caught),
+    and so are tables that have it with types that do not mix (numbers mix
+    with numbers, text with text). `a.*` and `COLUMNS (*)` return only the
+    properties every table has; name the others to get them.
+    `element_id(a)`, `SAME` and `IS LABELED` work per table.
+  - A quantified edge, or the edge of a searched path, that can be a row of
+    several edge tables is refused: label it.
+  - Fixed: an undirected edge between two different vertex tables,
+    `(a:Person)-[s:studyAt]-(b:School)`, also joined the reverse
+    orientation on key values that happened to be equal, and returned rows
+    for edges that are not in the graph. It now follows the one way its edge
+    table goes.
+
+### Fixed
+
+- **Web Shell: the aggregated view's e2e checks wait for the cut's frame**
+  (URSA-19). A cut through the layout's hierarchy (#498) is drawn, and its
+  largest groups labelled, by the frame after the layout worker's answer;
+  but the view's test hook said it waited for nothing as soon as the answer
+  was in, so a check that read the labels then, under load before that
+  frame, found none (`a big graph: its largest groups are labelled with
+  their node counts: []`, seen over `ursa serve`). The hook's `cuts.waiting`
+  now also covers a cut, or the graph in place of one, that no frame has
+  drawn yet; and a new check holds the animation frames to see it wait.
+  The zoom into rmat also starts once the camera has given back the room
+  it made for the inspector's panel (#493): under load the first zoom's
+  cut was of a camera still moving (76 groups for the fitted 92).
+
+- **Web Shell: a `.graph` that fails downloads none of the graph view**
+  (URSA-11). The pane opens with "Loading graph view…" once the engine has
+  taken 150 ms, and it began downloading `graph.js` and `ursa-viz` then; so
+  an error that took longer to say, as on a busy machine, downloaded a few
+  MB for nothing. The view's code is now first downloaded once the engine
+  has the graph; the pane still opens at 150 ms, and once the code is here
+  it starts a layout worker then, as before. And the e2e checks of the
+  graph view no longer depend on the machine's speed: `.graph`'s errors
+  download no view (as above); `graphSettled` waits for the layout's last
+  positions to be drawn, not just its "done", for every check that uses it
+  (URSA-10 did so for GROUP BY alone); and the checks that click or probe
+  a node or an edge after a selection does so where it is once the camera
+  has made room for the inspector's panel, or given it back (#493), not
+  where it was 450 ms before: the edge pick within 4 px (under load the
+  room was made first, and both picks missed), Shift+click, the drag that
+  pans, several nodes' WHERE clause, the panel's side for the rightmost
+  node, and colour by.
+
+- **A graph with a vertex table builds its index as fast as in 0.10 again,
+  and faster** (#532). Since 0.12 the edges read while the vertex keys are
+  still being numbered are interned provisionally, then renumbered (#385).
+  That provisional interner gave its direct table of integer ids a slot
+  per edge row, as the final one does, so with keys that are compact
+  integers (Bluesky's) the few distinct ids of the early edges, spread over
+  the keys' whole range, grew the table to about one slot per edge, and it
+  grew one full copy at a time, on the edges' thread. It now keeps a direct
+  table only while that is dense in its own ids (4 slots per id), else a
+  hash map, and the index is the same. Four more passes of the build no
+  longer run on one core: settling a chunk of edges (keeping the rows
+  between two nodes) checks in parallel and copies nothing when no row is
+  dropped; interning new ids visits only the 4,096-row blocks that have
+  one; the CSR's per-node passes over the chunk histograms run over ranges
+  of nodes in parallel; and the stored id lookup table (#421) is filled by
+  every thread at once, giving the same table as filling it in id order
+  (linear probing with priority to the lower id is history independent).
+  On a synthetic Bluesky-shaped graph (a Parquet vertex table of 40M
+  compact integer keys, 100M edges between 2.5M of them; 4 cores, `--readonly`
+  `describe(g, full => true)`, three interleaved runs, build time from the
+  notice): 0.10.0 7.8–8.6 s, `main` before this 9.9–10.5 s, now 7.9–8.8 s,
+  with system time back from 5.6–5.8 s to 3.7–3.9 s (page faults halved:
+  1.63M to 0.82M on one thread). With a `.csv.gz` vertex table: 0.10.0
+  10.3–10.6 s, before 10.4–10.6 s, now 8.7–8.8 s. Edges only: 7.6–7.8 s,
+  7.9–8.8 s, 7.6–7.8 s. With 40M sparse integer keys: 16.5–18.4 s,
+  11.9–14.0 s, 11.9–13.0 s. Stored (a writable database), the whole
+  process: 14.0–14.8 s, 17.9–18.0 s, 15.1–15.5 s; the rest is the 0.24 GB
+  larger v4 file. The stored index files are byte-identical before and
+  after (compact, sparse and string keys, and the `.csv.gz` table), and a
+  test pins a hash of the stored index of a graph with a vertex table, for
+  integer and string keys, recorded before the change.
+
+- **SQL: a query that fails writes nothing to stdout, not even its header**
+  (#388). `ursa --format csv -c "SELECT count(*) …"` wrote the header
+  (`count(*)`), then the error, and exited 1, so a script read a header
+  with no rows. Every output format now waits for the first row, or for the
+  end of a result with none, before it writes anything; an empty result
+  that succeeds still writes its header, as before and as in DuckDB. (Rows
+  are written as they arrive, so a query that fails after its first rows
+  were written has written them.)
+- **SQL: `COLUMNS (p)` says a path cannot be a column** (#388). A path
+  variable alone in `COLUMNS` said `'p' needs its variable, as a.p`. It now
+  says `'p' is a path variable, and a path cannot be a column; use
+  path_length(p), vertices(p), edges(p) or element_id(p)`. A node or edge
+  variable alone says the same of a node or an edge, and names one of its
+  properties and `element_id`.
+- **SQL: `SET ursa.max_paths` with a bad value says what it takes** (#388).
+  `SET ursa.max_paths = -5` (or `'lots'`) printed `Error parsing '-5' as
+  usize: invalid digit found in string`; it now says `ursa.max_paths must
+  be a non-negative integer (0 for no limit); got -5`, as the other
+  settings name theirs. `ursa.graph_max_edges` too. And a `ursa.max_paths`
+  below the floor an `ANY SHORTEST` search keeps to (one path per node of
+  the graph; `k` per node for `SHORTEST k`) is said in a notice on stderr,
+  `ursa: ursa.max_paths 1000 is below the node count; ANY SHORTEST keeps up
+  to 39650447 paths`, where it was silent. Results are unchanged.
+- **A large graph's first frame comes sooner** (#525). On `.graph rmat`
+  (1M edges) in the Web Shell it is shown 0.69 to 0.84 s after Enter
+  where it was 1.0 to 1.3 s, on a machine busy with other builds
+  (`ursa-viz/BENCH.md`, "The first frame"; the 0.6 s the issue asks for
+  is not reached, and the section says what it would take). The final
+  layout is the same, bit for bit.
+  - `.graph NAME` of a property graph that is one edge table (no vertex
+    table, endpoint columns of one integer or string type) is drawn from
+    the session's index of the graph, the one its algorithms run over,
+    and not from its rows: with the index cached nothing is scanned. The
+    drawing is the one the rows give (the same nodes and edges in the
+    same order); a graph the index cannot answer for (a NULL endpoint, a
+    vertex table, more edges than `ursa.graph_max_edges`) is read from
+    its rows as before. The first `.graph` of such a graph builds the
+    index if no algorithm has, and a session with a database stores it,
+    as an algorithm would. In the browser the engine answers in 0.14 to
+    0.23 s where it took 0.36 to 0.54 s, and holds 6 to 14 MiB less: the
+    result is not copied before its bytes are written.
+  - `ursa-core`: a layout's hierarchy no longer sorts the rows of its
+    coarse levels (`Fa2Multilevel`: a row's targets are read off a
+    bitmap), nor `UndirectedCsr::from_edges` the long runs of an
+    adjacency: 140 to 150 ms where it was 200, and 28 ms where it was 39,
+    natively for a 1M-edge R-MAT graph on one core. Both are checked
+    against a sort of every edge.
+  - `ursa-viz`: a view made in pieces gives the event loop its turns as
+    messages, not timers, which a browser makes wait 4 ms each once they
+    nest (`pace`); the turns that wait for the GPU are timers still.
+  - The shell's layout worker lays out a small random graph a few times
+    before the graph comes, so that the browser has compiled the
+    layout's code well by then (`graph-worker.js`).
+
+- **Making the graph view of a large graph no longer holds the page for
+  over 60 ms** (#520). On `.graph rmat` in the Web Shell
+  `tests/graph-timing.ts` saw one task of 51 to 80 ms while the view was
+  made, in four runs of five over its limit of 60 ms. It was the last task
+  of `createViewFromResult`: the shader, the two pipelines and the first
+  draw of the coarse levels (#514), 43 to 46 ms in one go, and then,
+  with no turn of the event loop between, the page's own work with the
+  view it was handed, 12 to 27 ms. Each is now a piece, paced as the rest
+  of the view is (#426): `View::warm_levels_paced` and
+  `LevelRenderer::new_paced` in `ursa-viz`; `createView` and
+  `createViewFromResult` give the event loop a turn before they resolve,
+  and one between making the canvas's context and asking for the device;
+  and the shell counts the degrees in a task of its own. Six runs of six
+  have no task over 50 ms (`ursa-viz/BENCH.md` has the spread); making
+  the view takes up to six turns of the event loop longer, about 4 ms
+  each. What is drawn is the same.
+
+- **Web shell: `COPY … TO` writes a file in the session, and no longer ends
+  the engine** (#517). A browser has no disk, so `COPY … TO 'pos.parquet'`
+  (or `.csv`, `.json`, `.arrow`; `'memory://uploads/pos.parquet'` is the
+  same file) keeps the file in memory beside the imported ones:
+  `FROM 'pos.parquet'` reads it, a session file being found by its name
+  before the datasets' files, and `.files` lists it as `written here`. So a
+  layout is saved as the CLI saves it: `COPY (SELECT * FROM layout_fa2(g))
+  TO 'pos.parquet'`, then `.graph g POSITIONS (SELECT * FROM
+  'pos.parquet')`, which the terminal's hint for a large graph now gives
+  first. Before, a relative path failed with "relative URL without a base",
+  and a `memory://uploads/…` target ended the engine: DataFusion's file
+  sinks start tokio tasks, and the browser has no tokio runtime to start
+  them on. The engine now writes the file itself in such a session
+  (`ursa_engine::session_files`), with the serializers and options
+  DataFusion's sinks use. What it cannot write is refused with a message
+  that says what works: a name with a folder or other characters than ASCII
+  letters, digits, `.`, `_` and `-`; a URL elsewhere; `PARTITIONED BY`;
+  compressed CSV or JSON; and `INSERT INTO` a table of files or `EXPLAIN
+  ANALYZE` of a `COPY`, which ran the same sinks. An `.arrow` file is
+  written uncompressed. `WebShell.files()` lists the session's files. The
+  CLI's `COPY` is unchanged.
+
+- **Graph view: a snapshot of a level, a cut or a grouped drawing is of the
+  view as it is** (#499). `GraphView.snapshot()` drew the discs the last
+  frame had given the GPU, so a read-back taken before the next frame
+  still showed a selection ring that had been cleared.
+  `GraphView.refreshLevel()` gives the GPU the discs as they are now, and
+  the page's read-back calls it first. On screen nothing changes: a frame
+  always did. The snapshot borrows the view shared, as it did before (it
+  borrowed it to change it for a day, and every call made during a read-back
+  then threw and left the view unable to be freed, so the next `.graph`
+  failed to start); the pane's hover waits for a read-back, and a pane
+  closed or drawn again during one frees its view when the pixels have come.
+  A read-back also gives the view the layout's newest positions first
+  (URSA-10): a small grouped layout's last positions can come with its
+  "done", before the frame that draws them, and a read-back then drew the
+  discs where the frame before had them (the flaky e2e check `GROUP BY:
+  .undo restores the closed drawing`, at 28409 px for 28729). And where the
+  page gives the view those positions ahead of a frame (a test hook's
+  lookup, a fit to the selection), a grouped drawing's discs move with
+  them; they stayed where they were until the layout's next positions.
+  The check itself now clears the selection, and waits for the camera to
+  give back the room it made for the inspector's panel, before `.undo`:
+  under more load the panel's room was in the read-back.
+
+## [0.12.0] — 2026-11-24
+
+### Added
+
 - **Ursa SQL: more DuckDB and DuckPGQ habits** (#417). Each of these failed
   with a parser error or a message that did not name the fix.
   - `COPY … TO 'f' (FORMAT parquet, HEADER, DELIMITER '|', COMPRESSION
@@ -147,120 +1087,6 @@ The distribution is `ursa-graph`; the import name is `ursa`.
     (`first_value … ORDER BY`, skipping NULLs).
   - Tests: `DESCRIBE FROM`, `EXPLAIN FROM`, `CREATE VIEW v AS FROM` and
     `COPY (FROM t) TO` together, on DuckPGQ's graph.
-- **`ursa` for agents and scripts** (#312):
-  - `-f` files, `-c` and SQL on stdin take dot-commands, as `-init` files
-    and `.read` do, and as in DuckDB: `.timer on`, `.mode csv`, `.read`. In
-    a script, `.quit` and `.exit` end the run with status 0, and an unknown
-    dot-command is an error. With `--format arrow`, a dot-command's text
-    (the timer's, say) goes to stderr, so stdout stays one Arrow stream.
-  - `ursa --skill` prints the agent skill (`skills/ursa-sql/SKILL.md`),
-    built into the binary. `--help` ends with examples, a
-    `CREATE PROPERTY GRAPH` line, `ursa_functions()`, `--format json`,
-    `--skill` and the docs URL; the shell's `.help` and the installers point
-    to the docs too.
-  - `.functions NAME` shows one function's summary, its parameters one a
-    line (type, default, what it does, the values it takes) and its output
-    columns. A name that is not a function gets a suggestion.
-  - DuckDB statements Ursa does not have (`SUMMARIZE`, `PIVOT`, `UNPIVOT`,
-    `INSTALL`, `LOAD`, `PRAGMA`) and the `USING SAMPLE` clause are refused
-    with what to write instead, not with a parser error.
-  - `TABLESAMPLE` is refused. DataFusion parsed it but read every row, so a
-    sample silently returned the whole table.
-- **`ursa`: CLI and semantics polish** (#328).
-  - A table shows at most 40 rows, as DuckDB's does: a longer result shows
-    its first 20 and last 20 rows, three rows of `·` between them, and a
-    footer, `39,650,447 rows (40 shown)`. `.maxrows N` (in the shell, a
-    script or an init file) and `--max-rows N` change it, with 0 for every
-    row; `--max-rows` wins over an init file's `.maxrows`. CSV, TSV, JSON,
-    NDJSON and Arrow still write every row. Before, `FROM degree(g)` on a
-    39.65M-node graph printed 39.65M lines.
-  - SIGINT (Ctrl-C) cancels a `-c`, `-f` or stdin run: `Error: interrupted`
-    on stderr, nothing more on stdout, exit status 130, and the database's
-    lock released. Before, a `louvain` sent SIGINT ran to completion,
-    printed its result and exited 0. In the shell, Ctrl-C still cancels the
-    running statement and returns to the prompt, now also for an algorithm,
-    and the shell exits at once afterwards.
-  - `.timer` reports `Run Time (s): real … user … sys …`, as DuckDB does:
-    CPU time in user code and in the kernel, over all threads, as well as
-    wall time.
-  - A syntax error names a place in the text you wrote. Before, its line and
-    column pointed into the text the `GRAPH_TABLE` and FROM-first rewrites
-    made of it. A reserved word used as a name says to quote it
-    (`` `from` is a reserved word; to use it as a name, quote it: "from" ``).
-  - `SOURCE KEY (from) DESTINATION KEY (to)` works: the FROM-first rewrite
-    no longer reads `(from)` as a query, which gave "Expected: ), found: *".
-  - An unknown column that is part of a name with a `-` in it (`date` from an
-    unquoted `date-created`) says to quote the name.
-  - A date out of a nanosecond timestamp's range in `date_trunc` (or another
-    timestamp function) says to filter the dates or use `extract(year FROM
-    …)`, after arrow's cast error.
-  - Docs: `degree` counts each parallel edge, and its reference shows how to
-    count distinct neighbours; integer division and decimals in "Differences
-    from DuckDB"; convert large vertex CSV files to Parquet once, in the
-    database and statements pages.
-- **`ursa`: tables and prompt as DuckDB's.** A table is a box drawn with
-  line characters, each column's type under its name (Arrow's name for it,
-  as `DESCRIBE` and `arrow_typeof()` give it), numbers aligned right and
-  `NULL` for a null. In a terminal it fits the terminal's width:
-  long values are cut short and middle columns left out, with a `…` column
-  and a footer, `17 columns (10 shown)`; `.maxwidth N` sets the width. Types
-  and nulls are dimmed unless `NO_COLOR` is set. The prompt names the
-  database, `memory U` or `club U` for `club.ursa`, and a statement's next
-  lines are indented to line up with it instead of starting ` ...>`, so a
-  statement copied from the terminal is still SQL. The browser shell draws
-  tables with the same code, the new crate `ursa-shell`.
-- **`ursa`: the shell is a library, and the browser runs it.** The shell
-  (dot-commands, SQL a line at a time, output formats) moves from `ursa-cli`
-  to `ursa-shell`, and `ursa-wasm`'s `WebShell` is that shell for a page's
-  terminal, as DuckDB's web shell is DuckDB's CLI: fed the Getting Started
-  script a line at a time it prints what `ursa` prints. `.help` lists the
-  commands as DuckDB does, `.help PATTERN` the matching ones, `.help graph`
-  is a page on the graph SQL and `.help shortcuts` the keys. New `.version`
-  and `.print`. In a colour terminal what is typed is highlighted (keywords,
-  strings, comments, dot-commands), the prompt is orange, and errors are red.
-- **Ursa Web Shell: a guided tour, and "Try it live" links from the docs**
-  (#391, and the discoverability half of #390). The Datasets menu's first
-  item, `Tour: the karate club` (also `.tour`, or `?dataset=tour` in the
-  URL), tells one story in five steps, each with a comment for a newcomer:
-  the club's data and its property graph, PageRank (the two leaders come out
-  on top), Louvain (its two factions match the club's real split for 33 of
-  34 members), a drawing of the club, and every shortest path between the
-  two leaders with `GRAPH_TABLE … ALL SHORTEST`. Its tables fit a phone. The
-  karate dataset stays as it was, next to it. Each dataset now ends with a
-  comment that says how to draw it (`.graph lesmis`; for rmat, that the
-  layout takes a few seconds), and `.help` starts with `.tour` and `.graph`.
-  The README, the SQL docs' landing page and the website (its landing page,
-  the docs' overview, Introduction and Quickstart) link to the shell with
-  their example preloaded, as a Share link that shows its statements and
-  runs them on `y`, or with `?dataset=`. `web/scripts/share-link.ts` makes
-  such links, encoded as the shell's Share does. The e2e test runs the tour
-  on a phone and replays every docs link.
-- **Ursa Web Shell: a start hint.** Under the banner, one line points to the
-  sample graphs: `Pick a sample graph from the Datasets menu, or type
-  .dataset karate` (broken between words on a narrow screen).
-- **Ursa Web Shell: the browser e2e suite runs in CI** (#392). The "Ursa
-  Shell (browser e2e)" job builds the engine and the page, stages the sample
-  datasets locally, serves them as the Worker does and runs `web/tests/e2e.ts`
-  in headless Chromium, on pull requests that touch the shell or the crates
-  in it; screenshots and logs are uploaded when it fails.
-- **Ursa Web Shell: the Graph view.** `.graph` draws the last result as a
-  graph in a pane beside the terminal (under it on a phone), and so does
-  the new Graph button: each row is an edge from its `src` column to its
-  `dst` column, or else from its first column to its second, with ids of
-  any type. `.graph QUERY` draws a query's result and `.graph NAME` a
-  property graph (every edge table, and every vertex, edges or not) or a
-  table. The shell says what it draws, `Drawing 78 edges, 34 nodes (Esc
-  closes)`, and keeps the keys: queries can be typed while the graph shows,
-  and the terminal refits to its half. The drawing is `ursa-viz`'s (WebGPU,
-  or else WebGL2), its ForceAtlas2 layout converging live in a worker,
-  nodes sized by degree: drag or the arrow keys pan, the wheel or `+` and
-  `-` zoom, a double-click or `0` fits, and a click names a node. It is
-  ink on white by day and starlight by night. Esc or the close button
-  closes it; New and the Datasets menu do too. It is loaded on the first
-  `.graph` only (about 1 MB gzipped), and draws at most 2,000,000 edges.
-  `WebShell.graph(text)` gives the page the graph: node ids mapped to
-  dense indexes in the order they are first seen, with clear errors when
-  there is nothing to draw.
 - **Ursa Web Shell: pinch to zoom the Graph view** (#428). A phone had no
   way to zoom: one finger panned, and the wheel and `+`/`-` need a mouse or
   a keyboard. Two fingers now pinch: the view zooms by the change in their
@@ -271,31 +1097,6 @@ The distribution is `ursa-graph`; the import name is `ursa`.
   draws at most 2 pixels for each CSS pixel, so a phone with a ratio of 3
   fills under half the pixels each frame. The mouse, the wheel and the keys
   are as before.
-- **Ursa Web Shell: sizes, colours and a legend for the Graph view**
-  (#389). `.graph [SOURCE] [NODES (query)] [SIZE BY x] [COLOR BY y]`:
-  `.graph karate SIZE BY pagerank COLOR BY louvain` sizes nodes by PageRank
-  and colours them by Louvain community. x and y name a column of `NODES
-  (SELECT id, … FROM …)`, a vertex column of the property graph, `degree`,
-  or a per-node algorithm, run on the graph with defaults through
-  `algorithms(G, …)` and joined on id. A query or the last result takes
-  `NODES` and `degree` only. Errors say what fits: an unknown name lists the
-  graph's columns and the algorithms, `SIZE BY` text suggests `COLOR BY`,
-  and too many categories suggests `SIZE BY`. `COLOR BY` colours the eight
-  largest categories and draws the rest as "other"; the pane's legend names
-  what sizes the nodes and each colour's category and count. The engine does
-  it all (`WebShell.graph` returns `size`, `color` and the legend; with no
-  clause, the graph as before).
-- **A spike: the graph view's layout on threads in the browser** (#503).
-  Nothing in the release changes. `spikes/viz-threads` builds `ursa-viz`'s
-  layout twice from one source, unthreaded on stable and threaded on a
-  pinned nightly (`+atomics`, a rebuilt `std`), and runs the threaded one on a
-  pool of Web Workers over one shared `WebAssembly.Memory`. On four cores in
-  Chromium the layout is 2.0 to 2.3 times faster, with the same bits as the
-  unthreaded build at every thread count, for 33 KB more gzipped and about
-  25 ms more start-up. The report and its recommendation (yes, as an
-  optional build) are `design/threaded-layout-spike.md`. A CI job of its
-  own, `Threaded layout spike`, runs the determinism check when the spike
-  changes.
 - **Ursa Web Shell: the page runs cross-origin isolated** (#429). Every
   response, from the Worker and the local preview alike, carries
   `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy:
@@ -306,23 +1107,6 @@ The distribution is `ursa-graph`; the import name is `ursa`.
   with shared memory would need. Every resource was same-origin already, so
   datasets (by range), Import, downloads, Share links, fonts and the Graph
   view work as before.
-- **Web shell: `GROUP BY` draws a graph as its groups, and a group opens in
-  place** (#499). `.graph karate GROUP BY club` draws a disc for each club
-  and the ties between the clubs, counted; `.graph rmat GROUP BY louvain`
-  draws a million edges as their communities, within a quarter of a second
-  of the algorithm's result. What groups the nodes is a column of `NODES
-  (query)`, of the result's rows or of the graph's vertex tables, `degree`,
-  or an algorithm, found as `COLOR BY` finds it. A disc's area is its share
-  of the nodes, an edge's width its count, and each says its number; more
-  than 2,000 groups are the 2,000 largest and one "other". A double-click on
-  a disc (or `.expand group:N`) adds the group's members and the edges among
-  the members of the open groups (`induced_edges`), laid out inside the
-  disc; `.collapse group:N` closes it, and `.undo` takes the members away.
-  After a query, `GROUP BY` is the clause when the query is in parentheses.
-  `ursa_engine::graph::view` has a `groups` module, `Style::group`,
-  `GraphView::groups` and `Session::grouped`; `ursa-viz`'s level scene draws
-  open discs and points (`LevelScene::set_kinds`), and a view's fit can
-  leave room for discs (`View::set_fit_padding`).
 - **Web shell: a graph is drawn from saved positions, and the edge cap is a
   setting, 5,000,000 by default** (#502). `.graph … POSITIONS (SELECT id, x,
   y …)` draws each node where the query puts it and runs no layout, so a
@@ -471,109 +1255,6 @@ The distribution is `ursa-graph`; the import name is `ursa`.
   three clock reads, a timer and two writes into arrays made once.
   `web/tests/graph-timing.ts` prints them, with the frame times of a
   scripted wheel zoom on `.graph rmat`.
-- **Ursa Web Shell: the Graph view in each theme's own colours.** The view
-  draws on the theme's background with its own edge ink and a categorical
-  palette stepped for white and for the dark sky, so the CSS inversion is
-  gone; switching the theme recolours an open view. `ursa-viz` has
-  `setTheme({background, edge, node, palette})` and a `Theme` in Rust, and
-  its `Layout` a `levels` getter.
-- **Ursa Web Shell: the Graph view says how far it is, and draws sooner**
-  (#390). The pane shows "Loading graph view…" within a moment of Enter,
-  then "Laying out · level k of n", then the counts and "Done". `ursa-viz`
-  and the layout worker start loading while the engine runs the query, the
-  layout gets the graph before the view is built, and nothing is drawn
-  before its first positions: `.graph rmat` (1M edges) first draws 0.95 s
-  after Enter in headless Chromium, from 4.6 s, and finishes its layout at
-  6.0 s, from 12.1 s.
-- **`ursa`: shell fixes.**
-  - A null in a column of type `Null` (`SELECT NULL AS n`) shows `NULL`, as
-    other nulls do; it was a blank cell. So does a dictionary's null value.
-  - A table too wide for the screen is narrowed only as much as it needs:
-    its widest values are cut first, and no shorter than the column's name,
-    before any column is left out. Before, every long value was cut to 20
-    characters even when two would do. When columns are left out, a column
-    too wide to fit no longer stops the others: the columns after it on the
-    other side are still shown.
-  - The footer stays as wide as the table: the column count goes on a line
-    of its own when the two counts do not fit on one, and is left out when
-    nothing was left out. The space between the counts is at least two.
-  - `--max-width N` sets the table width from the command line, as
-    `.maxwidth N` does, and wins over an init file's `.maxwidth`.
-  - Values are drawn as they are: bidirectional overrides, zero-width
-    spaces, line and paragraph separators and byte order marks are written
-    as escapes (`\u{202e}`), as control characters were, and so are a
-    column name's. Zero-width joiners are not: emoji sequences and the
-    scripts that use them stay as they are.
-  - A dot-command may end with `;` (`.tables;`, `.mode csv;`), as
-    `.describe` could. The start of a command (`.q`, `.tab`) gets a
-    suggestion, `did you mean '.quit'?`, and is not run.
-  - `.describe NAME` finds a table or view in any case, as it found graphs
-    (`.describe Mixed` for a table created as `"Mixed"`), and reads NAME as
-    a name: `.describe v; SELECT 99` is an error instead of two statements.
-  - What is typed is coloured as part of the statement typed so far, in the
-    terminal and the browser: a string or comment left open on one line
-    goes on in the next, and a next line starting `.5` is SQL, not a
-    command. `E'…'` strings, `$$…$$` and `$tag$…$tag$` strings and nested
-    `/* /* */ */` comments are coloured as they are read.
-  - Ctrl-C during a `.read` no longer counts it as still running; after 16,
-    every `.read` failed as nested too deep.
-  - `--format arrow` with no query that returns a result is an error, not an
-    empty output that exits 0, and `.mode arrow` says to give
-    `--format arrow` on the command line, in the shell and in a script.
-- **`GRAPH_TABLE` through the graph index** (#325). The results are the
-  same; what changes is how a match runs.
-  - A node is *bound* when a condition on it alone names its keys:
-    `a.id = 7`, `a.id IN (1, 2)` or `a.id IN (SELECT …)`. From a bound node,
-    the fixed-length edges of its path are followed on the graph index, the
-    one `hop` uses, each from the nodes the one before reached, rather than
-    joined to the whole edge table: `MATCH (a WHERE a.id = 7)-[]->(b)-[]->(c)`
-    reads only the edges at the nodes it reaches. On a 20M-edge R-MAT graph
-    with a stored index, one edge from a bound node takes about as long as
-    `hop` (see the PR for the numbers).
-  - A node the query reads only the key of is not joined to its vertex
-    table: its key comes from the index. A vertex table is scanned only for
-    the properties the query reads.
-  - A path search whose last node is bound (`(b WHERE b.id = 9)`) stops once
-    it has that node's paths: `ANY SHORTEST` from one node to another takes
-    about as long as `shortest_path`.
-  - `EXPLAIN` shows each edge followed on the index as a `PathSearchExec`
-    of one edge (`-[]->{1,1}`), and `, targets` on a search that stops at
-    its last node; `EXPLAIN ANALYZE` counts the path prefixes each search
-    extended (`expanded`).
-  - Edges are still joined when no node is bound, when the query reads an
-    edge's columns, and when the edge table or its vertex tables are not
-    files or views over files (an in-memory table's index is not kept).
-  - A missing property is named in the pattern's terms: "node 'a' has no
-    property 's'; its properties are club, id", with a hint to name an edge
-    to read its columns, where DataFusion named an internal relation
-    (`__ursa_1.s`).
-- **A new website for Ursa SQL, in `site/`**, to be served at
-  `https://ursa.cldixon.dev`: a landing page at `/` and the docs at `/docs/`,
-  built with Astro and Starlight and laid out after duckdb.org's docs, ready
-  to deploy as Workers static assets (worker `ursa-site`; not deployed yet).
-  The docs are the eight `docs/sql/` pages, regrouped under Get started and
-  Topics. `docs/sql/` stays, served by the Zensical site, until the cutover.
-  - `ursa-cli`'s docs test runs the SQL on the new pages too
-    (`site_docs_run`, with `{/* skip */}` for MDX), and
-    `function_reference_is_current` checks the site's copy of the function
-    reference as well. CI builds the site.
-  - Zensical builds into `zensical-site/` instead of `site/`, which is now
-    the new website's source.
-- **Coarse-to-fine ForceAtlas2, and the graph view lays out with it.**
-  `ursa_core::algo::layout_fa2_multilevel` and its incremental form
-  `Fa2Multilevel` coarsen the graph (heavy-edge matching, with a hub's
-  leftover leaves joining it, and isolated nodes set aside on a ring), lay
-  out its 50-node top level, then refine each finer level in a few
-  iterations. The output is the same bits on any thread count, and however
-  the work is split into steps. On one core a 10,000-node grid comes out as
-  a flat sheet in 2 s, where flat ForceAtlas2 leaves it folded after 1,500
-  iterations; a 16K-node R-MAT graph is as good in 3.5 s as flat after 17 s;
-  clustered graphs separate as well as flat. The `ursa-viz` worker uses it by
-  default (`&multilevel=0` in the demo for flat), drawing every node from the
-  first frame: a 1M-edge R-MAT graph takes shape in about 8 s in the browser,
-  where flat needs minutes. `Fa2State` gains `step_weighted` (an attraction
-  weight per edge) and `from_positions` (start positions and masses);
-  `layout_fa2` and `layout_fr` give the same bits as before.
 - **ForceAtlas2 with fixed nodes and a warm start, for a layout that
   grows** (#442). `Fa2State` gains `set_fixed` (a per-node mask: a fixed
   node is not displaced by a bit, and still repels and attracts),
@@ -1061,661 +1742,8 @@ The distribution is `ursa-graph`; the import name is `ursa`.
   8 MB more for the parallel run. Without a mask, a vote no longer reads
   the edge ids.
 
-- **`ursa serve [DIR]`: the shell in a browser tab, over a local WebSocket
-  to the native engine** (URSA-3, `design/console.md` §5; ursa-cli's
-  non-default `serve` feature, over the new crate `ursa-server`). It prints
-  a link with a one-time token and serves the shell's page, which talks to a
-  native session (`web/public/socket-transport.js`) with the same protocol
-  the browser demo speaks to its wasm worker. Each tab gets a session of its
-  own (`hello {session: "new"}`, as the shell asks), or attaches to the
-  server's one shared session (`"shared"`, the default). `cancel {target}` stops a running request with
-  DataFusion's cancellation, and a closed tab cancels its own; Ctrl+C stops
-  the server gracefully. It listens on `127.0.0.1` and `::1` only; the token
-  becomes an `HttpOnly`, `SameSite=Strict` cookie, which the WebSocket and
-  the served directory's files (`/data/`, with byte ranges read from the
-  file) need; every request's `Host`, and every WebSocket's `Origin`, must
-  be the server's own; and every response has the deploy's security
-  headers. The page's files come from `--assets DIR` (a `web/dist`), or are
-  built in with `rust-embed` (`serve-embed`, from a checkout). `ursa-server`
-  is published with the other crates, before `ursa-cli`. Release binaries
-  do not have `serve` yet.
-- **The shell's e2e suite runs in CI over both transports** (URSA-5).
-  `.github/workflows/shell-e2e.yml` runs a second leg, "Ursa Shell (browser
-  e2e over ursa serve)", beside the worker one: it builds `ursa-cli
-  --features serve` (debug) and runs `web/scripts/e2e-serve.ts`, on the same
-  triggers plus changes to `ursa-server` and `ursa-cli/src/serve.rs`. The
-  socket run skips exactly the suite's 6 browser-only checks, which the suite
-  now lists and holds it to: a run that skips any other check fails.
-- **SQL: DuckPGQ's algorithm names, and errors that point to the standard
-  form** (#298, #300). Each was an error before, so no query that ran
-  changes.
-  - `weakly_connected_component(pg, Student, know)` runs
-    `connected_components(mode => 'weak')` and returns DuckPGQ's column,
-    `componentid` (unquoted names fold to lower case, so DuckPGQ's
-    `componentId` finds it); `local_clustering_coefficient(pg, Student,
-    know)` runs `clustering_coefficient` and returns
-    `local_clustering_coefficient`. They take DuckPGQ's positional (graph,
-    vertex table, edge table) form, the implied pair on a graph of one edge
-    table, the named parameters of the function they run (not `mode`, which
-    the name fixes), and work inside `algorithms()`. Values stay NetworkX's.
-  - `ursa_functions()` lists them as rows of their own, after `algorithms`,
-    and has two new columns: `same_as`, the Ursa function a DuckPGQ name
-    runs, and `duckpgq`, true for the three functions DuckPGQ has by name
-    (`pagerank` too). They are other systems' spellings; Ursa keeps no old
-    names of its own. The function reference shows them.
-  - DuckPGQ's scalar path functions (`iterativelength`, `shortestpath`,
-    `reachability`, `cheapest_path_length`) say to use `GRAPH_TABLE … ANY
-    SHORTEST` or `shortest_path()`.
-  - A statement that starts with `MATCH` (Cypher, GQL) says to write
-    `SELECT * FROM GRAPH_TABLE (g MATCH … COLUMNS (…))`. `FROM g`, a graph
-    read as a table, says to read `g.nodes` or `g.edges` (or the vertex and
-    edge tables, on a graph of several), use `GRAPH_TABLE`, or call a graph
-    function; `FROM g.nodes` on a graph of several vertex tables says why
-    there is none. A graph function named as a column of a vertex table
-    (`SELECT id, pagerank FROM Student`) names the pair in the join it
-    suggests: `JOIN pagerank(pg, student, know) USING (id)`.
-    `pagerank(pg, vertex => Student, edge => know)` says the pair is
-    positional.
-  - Docs: a "Coming from SQL/PGQ or DuckPGQ" page (what runs unchanged,
-    what differs, Ursa's extensions, the numeric differences from DuckPGQ,
-    and how to translate), and a section in the agent skill. The
-    conformance suite has a `duckpgq/` directory for DuckPGQ's algorithm
-    calls, and DuckPGQ's PageRank values are on its known differences.
-
-- **The console's e2e suites run in CI** (URSA-18). `web/tests/console-all.ts`
-  (`bun run test:console-all`) runs the console, editor, panels, history
-  and inspector suites in turn, each with its own `ursa serve`, prints a summary and fails if any
-  check does. `shell-e2e.yml` runs it in a third leg, "Ursa Console (browser
-  e2e over ursa serve)", built as the shell's socket leg is and sharing its
-  caches, on the same paths, and keeps the console's screenshots, light and
-  dark, as the `console-e2e` artifact on every run.
-- **The console's Inspector panel** (URSA-23, `design/console.md` §6).
-  Selecting a node or an edge in a result's Graph view shows it in the
-  Inspector: its label, degree, the row or rows behind it, and the graph
-  inspector's buttons (expand, hide, pin, path from here), whose steps show
-  in History. It is the graph pane's own inspector, docked: `createPane`
-  takes an `inspector` element to put it in instead of floating it over the
-  view (the web shell passes none, so its inspector is unchanged).
-  Selecting a row of a result's table (click a cell, or move with the
-  keyboard) marks it and shows the whole row, one field per line, long
-  values in full. With nothing selected the panel says what to select.
-  It is reachable by the keyboard and announces what it shows politely.
-  `tests/console-inspector.ts` tests it, the fifth suite of
-  `test:console-all`.
-- **The console's History panel** (URSA-17, `design/console.md` §6, §9).
-  History lists what ran in the session: each query, statement and graph
-  step, with who ran it (`hello`'s `client`), when, how long it took, and
-  its rows, nodes or error. Graph steps (a double-click's `.expand 33`) show
-  as they happen, grouped under their drawing, and a drawing under the
-  query it drew. Choosing an entry shows its result's tab again (a step's:
-  its Graph view), or offers to run it again or put it in the editor; Copy
-  as SQL copies the history as a script the shell replays, as its share link
-  keeps one. The list is the session's, so a second tab on the shared
-  session, and later an agent (paired mode), sees the same entries, live.
-  It is a labelled list with one Tab stop and the arrow keys, and new
-  entries are announced politely. The graph pane's commands now go to
-  History; the Results panel's Steps list under the graph shows only
-  without it. `tests/console-history.ts` tests it over `ursa serve`.
-- **Session protocol: the `activity` event and the `history` op**
-  (URSA-17). After each request that runs something (`query`, a statement
-  `feed` completes, `sources.attach`, `graph.open`, `graph.explore`,
-  `graph.find`), the session sends every client attached to it `{"event":
-  "activity", id, at, client, op, summary, ms, result?, rows?, drawing?,
-  nodes?, edges?, error?}`, cancelled requests included, and keeps the
-  last 500 entries for `history {limit?}`, which a client that joins late
-  reads. `drawing` numbers the drawings, so a client can group graph steps
-  under theirs. On `ursa serve`'s shared session each request is named by
-  its own connection's client (`Session::set_client`). The browser demo's
-  worker sends them too.
-- **The console's result tabs** (URSA-14, `design/console.md` §6). Each
-  result the console runs opens in a tab of its own, labelled with its
-  statement and row count (the ARIA tabs pattern; Delete or × closes it and
-  frees the result with `close`). A tab shows its result as a table: Arrow
-  decoded in the page, paged with `fetch` and drawn a screenful at a time,
-  so 100,000 rows scroll smoothly; each header names its column's type and
-  `ursa.*` role; numbers right-aligned, NULL dimmed as the shell shows it,
-  long text cut short with its whole value on hover and focus; a header
-  sorts the loaded rows (and says so); a cell or a range copies as
-  tab-separated text. A result whose columns make a graph has a Graph view,
-  drawn with `graph.open {result}` in the page's one graph pane, whose
-  commands (a double-click's `.expand 33`) go to a sink History will take
-  (`results.setCommandsSink`), listed under the graph until then. A Plan
-  view shows `explain`, and Export downloads CSV, Parquet, JSON or Arrow. A
-  result the session has dropped (`not_found`) offers Run again. A
-  statement with no columns says its notices instead of opening a tab.
-  `ursaConsole.run(sql)` runs SQL into the panel; the editor (URSA-13)
-  calls it.
-- **Session protocol: `query` says how its result is a graph, and
-  `explain {sql}`** (URSA-14). `query`'s reply has `graph`, the rule
-  `graph.open` would draw the result by (`nodes`, `edges`, `path`, `rings`,
-  `pattern`), read from its columns (`ursa_engine::graph::view::rules::rule_of`),
-  or `null`. `explain` gives the plan of the last statement, logical then
-  physical, as text, and runs nothing.
-
-- **The console's Catalog and Sources panels** (URSA-15, URSA-16,
-  `design/console.md` §6). The Catalog is a tree of the session's
-  databases, schemas, tables and views (marked by kind) and their columns
-  with types, and a section for property graphs with their vertex and edge
-  tables. It follows the session as it changes, from any tab or agent on
-  it, keeping what was open and the scroll; it has a filter and the ARIA
-  tree's keys. Choosing a table puts `SELECT * FROM … LIMIT 100` in the
-  editor; a graph, `.graph <name>`. Sources lists the session's root (`ursa
-  serve DIR`) with each file's format and size, browses into folders, and
-  browses buckets added by their `s3://`, `gs://` or `az://` prefix (kept
-  per server). Choosing a file puts its query in the editor and runs it; a
-  `.ursa` file can be attached. Errors, such as a bucket's missing
-  credentials, show in the panel. Without the `sources` capability (the
-  browser demo) the panel says so. `tests/console-panels.ts` tests both
-  over `ursa serve`. The console's `session.onEvent` now also reaches the
-  connection being opened, so a panel that listens while the page connects
-  hears its first events.
-
-- **The console's SQL editor** (URSA-13, `design/console.md` §6):
-  CodeMirror 6 in the Editor panel. Its SQL is coloured by the session's
-  `highlight`, so it looks exactly as the shell's terminal colours it, in
-  light and dark, and completed by its `complete`: tables, views, columns
-  (after `t.` too), graphs, functions, keywords and dot-commands, each with
-  its kind and detail. Ctrl/Cmd+Enter runs the statement at the cursor, or
-  the selection; Shift+Ctrl/Cmd+Enter runs every statement in turn and stops
-  at the first error. The statement running is marked, and the status bar's
-  Cancel stops it. An error shows at its statement: a squiggle under what it
-  names (or where the parser stopped) and the message with the engine's hint.
-  Dot-commands run through `feed`, as the shell's do. The text is kept across
-  a reload, per server port. Tab indents and accepts a completion; Esc then
-  Tab leaves the editor. Other panels put SQL in it with
-  `ursaConsole.editor.insert(text, {statement, run})`. CodeMirror's packages
-  (MIT) are pinned and bundled into `vendor/codemirror.mjs`, with their
-  licences; the build refuses one that isn't MIT. `tests/console-editor.ts`
-  tests it over `ursa serve`.
-
-- **The Ursa Console's page: `ursa serve`'s link opens it** (URSA-12,
-  `design/console.md` §6). At `/console/`, with the shell still at `/`: a
-  sources and catalog column, the editor over the result tabs, and the
-  inspector over History, each panel an empty mount point labelled with the
-  issue that fills it. The columns and panels resize (drag a splitter, or
-  focus it and use the arrow keys), fold, and become drawers under 1024px;
-  skip links, F6 between panels and a visible focus ring keep it keyboard
-  reachable; light and dark come from the shell's tokens. The status bar
-  shows the connection (to the shared session, reconnecting when the server
-  goes, and saying when it was restarted with a new link), the engine's
-  version, the session's root, and the request running with a Cancel button
-  (`cancel {target}`, through `engine-client.js`'s new `cancel(reply)`).
-  `bun run build` builds it into `web/dist-console/`, never into the
-  deployed `web/dist/`; `ursa serve` serves both (`--assets` may be
-  repeated) and builds both in with `serve-embed`. The graph pane's styles
-  move from `style.css` into `graph-pane.css`, which the shell links; the
-  shell looks and behaves as before.
-- **`ursa serve` in the release binaries, with a database file,
-  `--read-only` and `--no-open`** (URSA-4, `design/console.md` §5). The
-  release and nightly binaries have `ursa serve` with its page built in
-  (`serve-embed`: `cli-build.yml` builds the page once, with `bun
-  scripts/build.ts --no-engine`, and every platform embeds it); the crates
-  on crates.io still have no page. `ursa serve club.ursa` opens the
-  database in every session as `ursa club.ursa` does, rooted in its
-  directory; `ursa serve DIR` roots the sessions in DIR (relative paths,
-  `.read`, `ATTACH` and writes resolve under it), and with neither the
-  session is in memory, in the current directory: the server no longer
-  changes the process's working directory. It opens its link in the
-  default browser unless `--no-open`, on port 4280 or the next free one.
-  `--read-only` writes no files, for pairing with an agent: `COPY … TO`,
-  `INSERT INTO` a table of files, `.output`, `.once`, `ATTACH` of a
-  database that does not exist, and what changes the database (opened
-  read-only) are refused by the engine (`ursa_engine::paths::set_read_only`,
-  `ursa_shell::session::Options::read_only`). The shell's page keeps
-  `COPY … TO 'name'` in memory, as in the browser demo; the shared session
-  (the console's) writes it to disk under the root. `web/scripts/build.ts
-  --no-engine` builds the page without the wasm engine. The Linux x86_64
-  release binary grows from 147.2 MB to 169.6 MB (115 to 132 MB stripped;
-  its archive from 40.9 to 47.0 MB): 18.7 MB for the server, 3.7 MB for the
-  page.
-
-- **Opt-in compressed adjacency: `SET ursa.index_layout = 'compressed'`**
-  (#173, part of #155). A graph index can now be built in a compressed
-  layout: each node's neighbours sorted and stored as the gaps between them,
-  each gap a byte-aligned varint (`ursa_core::packed`). The plain layout
-  stays the default and is unchanged. In `ursa-core` the layout sits behind
-  the `Adjacency` seam (`Adjacency::packed`, `Topology::compressed`): every
-  kernel and the engine read neighbours through `for_each_neighbor`,
-  `for_each_neighbor_row`, `any_neighbor`, a `NeighborCursor` (the
-  depth-first searches) or `neighbors_in` (a per-thread decode into a
-  scratch buffer), so nothing reads `targets` directly any more. The slot
-  offsets are kept beside the byte offsets, so a node's degree and its edge
-  ids are read without decoding. The plain layout's loops are the same code
-  as before; a compressed segment is decoded out of line.
-  - **Edge ids** follow the sorted order: within a segment, the rows by
-    `(target, row)`, and `(source, row)` in the in-adjacency. They are still
-    built only when a query reads them (#170): the engine spills the rows'
-    targets as well as their sources (4 B an edge more on disk), and the ids
-    are rebuilt from both (`EdgeIds`' new sorted rebuild), or, in the
-    in-adjacency, transposed from the out-adjacency's.
-  - **The in-adjacency** is transposed compressed, straight from the
-    compressed out-adjacency: reading the out-segments in node order leaves
-    each in-segment sorted already. The undirected view (triangles,
-    clustering, `direction => 'both'`) stays plain, as before.
-  - **A path search** (`GRAPH_TABLE` with a quantifier) puts each node's
-    steps back in edge-row order, so it finds the same paths, in the same
-    order, on either layout.
-  - **The cache and the store key an index by its layout**, so after a `SET`
-    the next query builds (or loads) the other layout, and the first stays
-    cached. A build notice says `built the compressed index for g …`.
-  - **Stored index format version 6.** A compressed index stores its byte
-    offsets and bytes (sections 14 and 15; 16 and 17 in the in-adjacency's
-    chunk) in place of its targets. Edge ids that are the identity (rows
-    grouped by source, #155) are left out of every version 6 file, plain or
-    compressed, and read back as the identity: an index of karate stores in
-    2.7 KiB instead of 3.0. Versions 2 to 5 are still read; a writable
-    database rewrites them as version 6.
-
-  **Results are the same on both layouts.**
-  `ursa-core/tests/compressed_layout.rs` runs 44 kernel calls (PageRank,
-  weak and strong components, BFS, `hop`, shortest paths, triangles,
-  clustering, Louvain, label propagation, closeness, betweenness, degree,
-  neighbour aggregates, random walks, induced edges, the weighted symmetric
-  view; plain, weighted and masked) on 1 and 4 threads, over unsorted and
-  sorted rows, both node orders and sizes on both sides of the parallel
-  thresholds:
-  - bit for bit against the plain layout with its segments sorted the same
-    way (`Topology::with_sorted_segments`), with the edge ids built eagerly
-    and late;
-  - against the default plain layout, bit for bit wherever the result does
-    not depend on the order of a node's neighbours (all of the above but
-    what follows; `hop`'s rows compared in node order). PageRank and
-    betweenness sum in neighbour order, so they are checked within a
-    relative 1e-9; a shortest path is checked to be one of the same length
-    and ends; a random walk, which picks a neighbour by its place, only
-    against the sorted layout.
-  - `ursa-sql/tests/compressed_index.rs` runs the same through SQL on two
-    sessions, plain and compressed, on a 100,000-edge graph (relabelled and
-    spilled) and two small ones: components, `hop`, triangles, Louvain and
-    label propagation (serial, parallel, weighted), closeness, degree,
-    shortest-path lengths and costs, and `GRAPH_TABLE` (`ANY SHORTEST`,
-    `ALL SHORTEST`, `SHORTEST 3`, quantified edges) give the same rows,
-    `element_id(p)` paths included; PageRank and betweenness within 1e-9.
-
-  **Measured** with `ursa-core/examples/compressed_layout.rs`: the index
-  built as the engine builds it (in-degree relabel, edge rows spilled), on
-  a 4-core machine shared with other builds, best of two runs. "R-MAT" is
-  Graph500 R-MAT with `edges / 16` node slots; "sorted" is the same edges
-  with node ids shuffled and rows sorted by source (the shape of an
-  anonymised export). Bytes per edge, each direction:
-
-  | graph | targets | adjacency with offsets | index, both directions |
-  |---|---:|---:|---:|
-  | R-MAT / sorted 16M | 4 → 1.56 | 4.52 → 2.61 | 138 → 80 MiB |
-  | R-MAT / sorted 64M | 4 → 1.71 | 4.52 → 2.76 | 552 → 337 MiB |
-
-  The offsets cost 16 B a node in the compressed layout (slot and byte
-  offsets) against 8. Peak resident memory (process, input edge list
-  included) after the transpose at 64M: 990 → 708 MiB (R-MAT), 990 → 773
-  MiB (sorted); during each kernel, 90 to 215 MiB less at 64M. The build
-  peak is unchanged (865 / 944 MiB at 64M: the edge list and the plain CSR,
-  which is encoded in place). Build time: 0.51 → 1.35 s (R-MAT 64M), 0.40
-  → 1.30 s (sorted 64M), 0.12 → 0.35 s at 16M.
-
-  Kernel wall time, plain → compressed (s), 4 threads:
-
-  | kernel | R-MAT 16M | sorted 16M | R-MAT 64M | sorted 64M |
-  |---|---|---|---|---|
-  | transpose | 0.20 → 0.15 | 0.12 → 0.14 | 1.13 → 0.80 | 0.59 → 0.80 |
-  | PageRank (20 iterations) | 1.23 → 1.32 | 1.18 → 1.31 | 7.25 → 7.51 | 7.07 → 7.39 |
-  | weak components | 0.13 → 0.21 | 0.14 → 0.23 | 0.63 → 0.96 | 0.66 → 1.03 |
-  | strong components | 0.30 → 0.27 | 0.31 → 0.29 | 1.61 → 1.35 | 1.63 → 1.51 |
-  | `hop` (2, from the hub) | 0.029 → 0.024 | 0.025 → 0.025 | 0.10 → 0.11 | 0.12 → 0.11 |
-  | BFS (both directions) | 0.018 → 0.017 | 0.017 → 0.018 | 0.072 → 0.063 | 0.075 → 0.078 |
-  | triangles | 2.92 → 2.92 | 2.90 → 2.93 | 16.4 → 16.5 | 17.0 → 16.8 |
-  | Louvain (serial) | 2.76 → 2.82 | 2.82 → 2.88 | 14.1 → 13.8 | 14.0 → 14.0 |
-  | label propagation | 1.17 → 1.39 | 1.14 → 1.30 | 6.18 → 6.35 | 6.21 → 6.32 |
-  | betweenness (32 sources) | 2.54 → 2.46 | 2.10 → 2.24 | 11.0 → 10.8 | 12.9 → 13.0 |
-
-  Closeness at 1M edges: 3.96 → 4.69 s (R-MAT), 3.90 → 4.77 s (sorted). So
-  the decode costs weak components about 1.5 times the time (union-find
-  over every edge, little work per neighbour), label propagation and
-  closeness up to 1.2 times, PageRank 4 to 11%, and the rest nothing
-  measurable; the compressed transpose is faster on R-MAT and slower on the
-  sorted graph. The default layout is not slower: against `main` the plain
-  layout's times are within the machine's noise (a few percent either way,
-  the same result hashes).
-
-  Follow-ups: the undirected view and the symmetric view (`direction =>
-  'both'`) are still plain; the compressed build could encode from the
-  counting sort's chunks without the plain copy; and the Python library
-  (on hold) builds plain indexes only.
-
 ### Changed
 
-- **SQL: an edge with a NULL source or destination is not part of the graph,
-  on every path** (behaviour change, #336). One rule now holds with or
-  without a vertex table, as DuckPGQ's inner join and #311's vertex keys
-  have it: such an edge is dropped and counted in `describe`'s
-  `n_dropped_edges`, with the edges to no vertex key, and neither of its
-  ends is a node by it. The index build drops it in one place
-  (`ursa_core::EdgeInterner::dropping_nulls`, used by every SQL build), and
-  `g.nodes` leaves out the ends of such edges, so the algorithms, `hop`,
-  `shortest_path`, path searches and `GRAPH_TABLE` through the index or as
-  joins all see the same edges and nodes. `ursa-sql/tests/null_endpoints.rs`
-  runs every path on one graph (integer and string keys, with and without
-  a vertex table), and `tests/conformance/sqlpgq/null_endpoints.slt` holds
-  the standard's cases. The Python library is unchanged: a NULL endpoint is
-  still an error unless `on_null="drop"`. What changes, on a graph **without
-  a vertex table** whose edge table has a NULL endpoint:
-  - **The algorithms, `hop`, `shortest_path`, `describe`, `GRAPH_TABLE` with
-    a bound node and `GRAPH_TABLE` path searches no longer fail** with
-    "graph 'g': an edge has a null source or destination; filter those rows
-    out …". They leave the edge out, and `describe(g)`'s `n_dropped_edges`
-    counts it (it was always 0 without a vertex table).
-  - **`g.nodes` and `GRAPH_TABLE (g MATCH (x) …)` no longer list a value
-    that is only the other end of a NULL-ended edge** (wrong answer: they
-    listed it as a node, while no edge pattern could reach it and the
-    algorithms refused the graph). `hop(g, seeds => [x])` from such a value
-    is refused as it is for any value that is no node.
-  - `GRAPH_TABLE` planned as joins (`(a)-[e]->(b)`, `-[e]-`) already left
-    the edge out, and a graph with a vertex table already dropped and
-    counted it: their answers do not change. A NULL vertex key is still
-    refused by every path (#411).
-- **Edge ids are built only when a query reads them** (#170, part of
-  #155). `edge_ids`, the original row of each CSR slot, is 4 B an edge in
-  each built direction, and only a weight, an edge mask or an edge's row
-  reads it. It is now an `ursa_core::EdgeIds`, which builds itself on first
-  read and keeps what it built: from the identity when the rows are already
-  grouped by source (no source needed, #155), or from the rows' sources read
-  back (`RowSource`; the SQL engine writes them to an unlinked temporary
-  file in `TMPDIR`, `SpilledRows`, 4 B an edge, for an index of 65,536 edges
-  or more). Kernels branch once per call: PageRank, components, BFS/`hop`,
-  Louvain, label propagation, triangles, closeness, betweenness and degree
-  without a mask or weight read neighbours alone.
-
-  The in-adjacency is built without any edge ids: the first in-direction
-  kernel streams the spilled sources once and reads each row's target off
-  the out-adjacency, then a stable counting sort by target leaves every
-  in-segment in row order, as before (`transpose_rows`). Its own ids are
-  built the same way when first read. The undirected view (triangles,
-  clustering) transposes in slot order for its build alone, as only the set
-  of neighbours matters there: it reads no spill and keeps no in-adjacency.
-  Storing an index writes the ids without keeping them, and stored files are
-  unchanged (still version 5).
-
-  When the spill cannot be written (no temporary directory, or no room in
-  it), the index keeps its ids in memory, as before, and the session gets a
-  notice (`could not write the index's edge rows to …; its edge ids are kept
-  in memory (…)`); the query goes on. What a failed write wrote is freed at
-  once, as the file is unlinked when it is created.
-
-  Results are byte-identical: `ursa-core/tests/lazy_edge_ids.rs` runs every
-  kernel, plain, weighted and masked, over eager, in-memory and spilled ids
-  (sorted and unsorted rows, both node orders), checks that no plain kernel
-  builds them in either direction, and counts the spill's reads: none for
-  out-direction kernels and the undirected view, one stream for the first
-  transpose. R-MAT, built as the engine builds it (in-degree relabel), 4
-  threads, `ursa-core/examples/edge_ids_memory.rs`, eager → late; resident
-  memory after the kernel and peak RSS both include the 8 B/edge edge list
-  the build is given:
-
-  | R-MAT 64M | resident after | peak RSS | build + kernel |
-  |---|---|---|---|
-  | index only | 569 → 325 MiB | 1108 → 865 MiB | 1.4 → 1.0 s |
-  | PageRank (20 iterations) | 1165 → 614 MiB | 1254 → 975 MiB | 1.4 + 12.0 → 1.0 + 11.3 s |
-  | BFS (both directions) | 1174 → 624 MiB | 1177 → 992 MiB | 1.0 + 1.4 → 0.7 + 2.1 s |
-  | components (weak) | 610 → 369 MiB | 1106 → 863 MiB | 1.1 + 1.0 → 0.8 + 1.0 s |
-  | `hop` (2, from the hub) | 588 → 344 MiB | 1106 → 863 MiB | 1.1 + 0.22 → 0.8 + 0.23 s |
-  | Louvain (serial) | 615 → 369 MiB | 1335 → 1096 MiB | 1.1 + 13.9 → 0.8 + 14.2 s |
-  | weighted PageRank | 1156 → 1185 MiB | 1733 → 1733 MiB | ids and transpose 1.4–1.7 → 2.3–2.7 s |
-
-  At 16M edges: index 143 → 82 MiB, PageRank 292 → 155 MiB and BFS 289 →
-  158 MiB resident; peaks 279 → 219 MiB (index, components, `hop`), 317 →
-  248 MiB (PageRank), 297 → 252 MiB (BFS) and 338 → 278 MiB (Louvain). The
-  build is faster (it writes the sources once instead of scattering the
-  ids). The transpose alone takes 1.8–2.1 s at 64M streamed against
-  1.3–1.6 s eager, with a 4 B/edge transient target column; a weighted or
-  masked query rebuilds the ids once (about 1 s more at 64M, the weighted
-  iterations themselves unchanged), and in-ids read late take 1.8–2.1 s.
-
-- **`ursa serve`: the page holds its WebSocket in a worker, and a large part
-  is not copied on the page** (URSA-7). `web/public/socket-transport.js`
-  opens the socket in `socket-worker.js`, which assembles each reply and
-  posts it to the page with its parts' buffers transferred, as the wasm
-  engine's worker does. A part is no longer copied out of its frame
-  (`data.slice(8)`): it is the frame's buffer at `offset` 8, which
-  `engine-client.js`'s header now allows a part to carry. `.graph rmat`'s
-  8.4 MB of UGR took 100 to 120 ms of the page's thread in long tasks
-  before the reply was complete; it now takes none. Its first frame is
-  where the worker's is, within noise: medians of 24 runs each, at a load
-  average of 3 to 19 on 4 cores, 1,592 ms over the worker and 1,625 ms
-  over the socket (1,609 ms before this change). `web/tests/graph-timing.ts`
-  runs against `ursa serve` with `URSA_SERVE_TOKEN`, and stops at the first
-  frame with `FIRST_ONLY=1`.
-
-- **SQL: an index of 65,536 edges or more numbers its nodes by in-degree**
-  (behaviour change: `louvain` and `label_propagation` communities, the
-  last bits of floats and the order of unordered rows, #172). Dense node ids
-  were first-seen order, which for anonymised ids sorted by source (the
-  Bluesky export) carries no locality: every rank a pull PageRank reads is
-  close to a random access. The build now numbers the nodes by in-degree,
-  highest first, ties in first-seen order, and renumbers the id map with
-  them (`ursa_core::NodeOrder`, `Topology::build_ordered`). The relabel is
-  fused into the counting sort: its first pass counts the in-degrees too
-  (from 4,194,304 edges, on one block of rows in eight: the order is a
-  heuristic for the hubs), a counting sort orders the nodes, and one
-  streaming pass renames the targets. Each node keeps its first-seen id
-  (`Topology::original_ids`, stored with the index), and what must not
-  depend on the numbering is defined on it: component labels (below), the
-  sampled sources of `betweenness`, `avg_path_length` and `diameter`, the
-  ties of a weighted shortest path, and the layouts. Per-node rows still
-  come out in first-seen order, and label propagation's labels are
-  first-seen ids. Partitions of components, counts, distances, reached sets
-  and user ids do not change; `ursa-core/tests/relabel.rs` and
-  `ursa-engine/tests/locality.rs` check every kernel against a first-seen
-  build. A smaller graph keeps its first-seen numbering (its arrays fit in
-  cache in any order), and the Python library does not relabel.
-
-  **Behaviour change: `louvain` and `label_propagation`** visit the nodes,
-  break ties and (Louvain) aggregate in node order, so on a relabelled index
-  a seed gives other communities than before, of the same quality. They are
-  still the same for a seed on any thread count (pinned in
-  `tests/louvain_pinned.rs` and `tests/determinism_threads.rs`). They run on
-  the relabelled graph itself: renumbering it back for them would cost 8
-  bytes an edge (Louvain) or 16 (label propagation) on every call, about 19
-  and 39 GB on the full 2.4B-edge Bluesky graph. Seed 1, community count
-  and modularity, first-seen → in-degree:
-
-  | graph | `louvain` | `louvain(parallel)` | `label_propagation` |
-  |---|---|---|---|
-  | R-MAT 16M | 223, 0.0682 → 222, 0.0683 | 222, 0.0680 → 223, 0.0677 | 205 → 201 |
-  | R-MAT 64M | 843, 0.0622 → 839, 0.0624 | 842, 0.0619 → 840, 0.0617 | 827 → 817 |
-  | sorted 64M | 839, 0.0624 → 841, 0.0624 | 840, 0.0617 → 839, 0.0621 | 836 → 817 |
-
-  (Label propagation finds no structure in R-MAT: modularity 0.00003 in
-  either order.) Serial Louvain is 9–15% faster on the relabelled 64M-edge
-  graphs. `benchmarks/bluesky_cloud/run.py`'s `check_louvain_ge` now
-  accepts 3,624 communities ±5%, until the next round re-records it.
-
-  Measured with `ursa-core/examples/locality_order.rs` on a 4-core Xeon
-  (504 MB L3) shared with other builds, best of 3, CPU seconds. On R-MAT
-  64M edges with anonymised ids sorted by source ("sorted"), one thread:
-  PageRank 0.30 → 0.19 s per iteration (-37%), BFS 0.32 → 0.26 s, weak
-  components 0.44 → 0.37 s. On plain R-MAT, whose first-seen order already
-  puts the hubs first, nothing measurable moves (16M and 64M edges:
-  PageRank, weak and strong components, `hop`, BFS, triangles and closeness
-  within the run-to-run noise). The relabel adds to a 64M-edge build
-  (after #544, median of 5): R-MAT 0.79 → 0.92 s (+15%), sorted 0.35 → 0.45
-  s (+27%; its first-seen build scatters in order, which no relabel can);
-  peak memory +41 MB (the node order). Breadth-first and reverse
-  Cuthill–McKee orders were measured too: no faster than in-degree, and 5 to
-  8 times its build cost. An index stored by 0.12 (format version 4) is read
-  with its numbering kept; a relabelled one is stored as version 5, with its
-  original ids.
-- **Component labels are canonical** (behaviour change, #150).
-  `connected_components` labelled a component by its union-find root (weak)
-  or Tarjan root (strong), which depend on the order the work is done in. A
-  component's label is now the first-seen id of its first node to appear
-  (its smallest dense id when nothing is relabelled): the same for the
-  serial and parallel kernels, and unchanged by the relabel above. The
-  partition is the same. Python's `ur.connected_components` gives the same
-  labels.
-
-- **The web shell talks to its engine through the session protocol**
-  (#536, `design/console.md` §4). The per-operation glue of `ursa-wasm`'s
-  `WebShell` (output capture, UGR encoding, inspect's JSON, uploads,
-  export) is `ursa_shell::session::Session`, with every operation behind
-  `Session::handle(op, args, parts)`; `WebShell` is wasm-bindgen glue over
-  it, with one method, `handle`. The page calls the engine through
-  `web/public/engine-client.js` (`connect(WorkerTransport)`), and the
-  operations take their protocol names (`graph.open`, `graph.explore`,
-  `cancelInput`, `highlightAnsi`, …). Nothing a user sees changes.
-
-- **The session protocol is version 1** (URSA-2), with the spike's changes
-  to `design/console.md` §4. The first request must be `hello`, with
-  `protocol: 1` and `session: "new" | "shared"`; the session refuses any
-  other request before it and any other version, with kind `protocol`. The
-  session gains `cancel`, `memory` (`{bytes, kind: "wasm" | "rss"}`, which
-  the worker answered itself before) and the console's `query` (typed
-  columns, the schema's metadata such as `ursa.pattern`, and the first rows
-  as an Arrow IPC part). `ursa_shell::session::OPS` lists the operations;
-  the new reference page, `docs/reference/protocol.md`, is
-  generated from it and tested against it.
-
-- **The session keeps results, by id** (URSA-9). `query` gives its result
-  an id (`"r4"`) and keeps it: `fetch {result, offset, rows}` pages through
-  it as Arrow IPC, `export {result}` writes it, `graph.open {result}` draws
-  it, and `close {result}` drops it, so the console can keep several
-  results open. A session keeps its last 16 results within 256 MB, the
-  oldest dropped first; a result over 256 MB on its own keeps only its
-  first rows. A result that has gone, or rows past those kept, fail with
-  `not_found` and a message to run the query again. The shell's last result
-  (`.graph`, `.export`) is unchanged.
-
-- **The graph pane is a module any page can embed** (URSA-8,
-  `design/console.md` §3). `web/public/graph-pane.js`'s `createPane({container,
-  engine, commands, status})` makes the Graph view's pane: its markup, the
-  `/` search and `.find`, the not-shown counts, Esc, the theme, and the graph
-  commands (`.graph`, `.find`, `.expand`, `.collapse`, `.hide`, `.show`,
-  `.undo`, `.redo`), run through the engine client. What the view asks to run
-  (a double-click's `.expand 33`, the inspector's and the search's buttons)
-  goes to the host's `commands` sink: the web shell's is its terminal, as
-  before, and the console's will be its History panel. `app.js` loses about
-  250 lines of graph glue; the graph view behaves as before. A second host,
-  `web/tests/pane-host/` (never deployed), proves it in the e2e test.
-
-- **The session sends events, and the console's catalog, sources,
-  completion and highlight operations** (URSA-13, URSA-15, URSA-16, the
-  protocol's part; `design/console.md` §4). `catalog` lists the session's
-  databases, schemas, tables (`table`, `view` or `external`) with their
-  columns, and its property graphs with their vertex and edge tables. After
-  any request that changes it (`CREATE`, `DROP`, `ATTACH`, `CREATE PROPERTY
-  GRAPH`, `.open`, a dataset load), the session sends `{"event":
-  "catalog"}`, found by comparing a fingerprint of the catalog before and
-  after: `ursa serve` sends it to every connection on the session, the
-  browser demo's worker posts it, both before the request's reply, and
-  `engine-client.js`'s `on("catalog", fn)` hears it. `sources.list {url}`
-  lists a directory under the session's root (symbolic links resolved, a
-  path outside refused, hidden files left out) or a bucket prefix (`s3://`,
-  `gs://`, `az://`, through `object_store`'s `list_with_delimiter` and the
-  CLI's credential chain), with each entry's format and size, never a
-  credential; `sources.attach {url, as}` is `ATTACH`. Both need capability
-  `sources`, which a session with a directory root reports in `hello`.
-  `complete {sql, cursor}` offers tables, columns (qualified after `t.`, an
-  alias's too), functions, graphs, keywords and dot-commands, without
-  running a query; `highlight {sql}` gives the shell's colouring as spans.
-  Their offsets are UTF-16 code units, as JavaScript's. The protocol
-  document gains an Events section, generated from
-  `ursa_shell::session::EVENTS`.
-
-- **A root per session, and `COPY … TO` to disk under it** (URSA-6,
-  `design/console.md` §5). Relative paths resolve against the session's
-  root (`ursa_engine::paths::Root`), which travels with the session's
-  config, in place of a base URL global to the process: a directory
-  natively, a URL in the browser. Two sessions in one process each read
-  their own files. A session with no root is the CLI's: relative to the
-  working directory, as before. The root covers `FROM 'x.csv'`,
-  `read_*()`, `CREATE EXTERNAL TABLE … LOCATION`, `COPY … TO`, `ATTACH`
-  (and `.open`), `.read`, `.output` and `.once`. A session with a directory
-  root reads anything (an absolute path, `~/…` or a URL reads what it
-  names), but writes only under the root: a `COPY … TO`, `.output` or
-  `.once` target must be a relative path with no `..`, and no symbolic link
-  in it may lead out; an `INSERT INTO` a table of files must be into files
-  under the root. `ursa_shell::session::Options` gains `root` and
-  `copy_to_disk`: a native session can keep `memory://uploads` for the
-  files a page adds and write its copies to disk, as `ursa serve` will.
-  The browser demo is unchanged: `WebShell.setBaseUrl` sets the page's
-  root, which each session takes when it is made.
-
-- **Default (serial) Louvain is about a third faster, with the same
-  communities** (#268). Local moving, the serial core of `louvain(g)`, took
-  70% of a run. Each node visit sorted every neighbouring community by id
-  before scanning them for the best move; it now keeps only the communities
-  whose gain beats staying (usually none, or one or two) and sorts those.
-  The others could never be chosen, so the choice is the same. Local moving
-  also prefetches the next node's adjacency, each neighbour's community and
-  its accumulator entry a few slots ahead, and each community's total. The
-  visit order, the tie rule and the order of every floating-point sum are
-  unchanged: labels are the same bit for bit, for every seed, on any thread
-  count. A new test, `tests/louvain_pinned.rs`, pins them with golden hashes
-  recorded before the change (karate, R-MAT, isolated nodes, weighted and
-  masked graphs, serial and `parallel => true`) on 1, 2, 4 and 8 threads and
-  without `rayon`. R-MAT, `seed => 1`, 4 shared cores, best of 3
-  interleaved runs:
-
-  | edges | before | after | peak RSS |
-  |---|---|---|---|
-  | 16M (2^20 slots) | 6.44 s, 5.14 CPU-s | 4.72 s, 3.77 CPU-s | 480 → 476 MB |
-  | 64M (2^22 slots) | 43.1 s, 32.5 CPU-s | 27.4 s, 21.1 CPU-s | 1,909 → 1,897 MB |
-
-  At 64M edges, local moving went from 21.7 to 11.6 CPU-s (70% of the run
-  to 50%). It stays serial, as its result depends on the visit order; the
-  graph build (now a third of the run) and the aggregation (a sixth) were
-  already parallel. `examples/rmat_kernel.rs` gains
-  `--kernel louvain`.
-- **Benchmarks: memory is the process's footprint, with peak RSS beside it**
-  (#533). `benchmarks/bluesky_cloud/run.py` recorded each step's peak
-  memory as `ru_maxrss`, which since #382 counts the pages of the
-  memory-mapped stored index a step reads, so round 5 (#388) flagged
-  PageRank and the components as memory regressions when they use less. The
-  main figure (`peak_footprint_bytes`, the **Memory** column of
-  `summary.md`) is now the process's own memory without those clean file
-  pages: on macOS the lifetime peak `phys_footprint` (`proc_pid_rusage`,
-  `RUSAGE_INFO_V4`, read before the child is reaped), on Linux the peak of
-  `RssAnon + RssShmem` sampled from `/proc/<pid>/status` every 20 ms.
-  `peak_rss_bytes` stays as a second column, and `meta.memory_measure`
-  says how the footprint was taken. `benchmarks/sql_scale` records both the
-  same way (`peak_mem_mb`, `peak_rss_mb`), and its `--mem-limit-gb` applies
-  to the footprint. Still standard library only.
-
-- **The graph view's inspector shows an edge's row in 20 to 40 ms on a
-  million edges, not 90 to 160** (#489). An edge's rows were found by a
-  scan of the edge table for its two ends. They are now found through the
-  graph's index (`induced_edges` of the two ends gives their row numbers)
-  and read by number: from a Parquet file with a row selection, which
-  skips the pages before the row, with the bytes read kept for the
-  session (`ursa_engine::graph::view::rows`, 64 MiB at most); from any
-  other table by passing over the rows before. A table of the two key
-  columns alone, such as rmat's, is not read at all, and the drawing's
-  row number picks one of parallel edges among the rows found. The rows
-  are the ones the query by the two ends gives, in the same order, and
-  the scan remains for what the index cannot say: a graph of several edge
-  tables, or a table read as several partitions. `WebShell.inspectEdge`'s
-  JSON says `indexed`. On rmat in headless Chromium (medians of four
-  sessions of 5 to 7 runs, under a load of 2 to 7 on 4 cores) an edge's
-  row comes 21 to 41 ms after the click, 13 to 31 ms of it in the engine;
-  the first click of a page takes 54 to 83 ms, of which the engine's part
-  is 17 to 41 ms and the rest the page's first panel. Where the row is
-  read (a view of rmat with a third column) it is 31 to 43 ms, and 77 to
-  112 ms on the first click, which fetches the file's column chunks (see
-  `web/tests/inspector-timing.ts`). `inspect` takes a `RunSql`.
-- **The graph view keeps clear of its inspector** (#493). The inspector's
-  panel is drawn over the web shell's Graph view, and the nodes under it
-  could not be clicked, double-clicked or expanded. Now the camera makes
-  room: 450 ms after a selection opens the panel (once a second click or
-  tap would no longer be a double one), what was in sight moves into the
-  part of the view the panel leaves clear, over 200 ms, or in one step
-  under `prefers-reduced-motion`. Closing the panel puts the view back.
-  While the panel is open, `0`, `f` and a double-click on empty space fit
-  into the clear part, and a camera that follows the layout follows it
-  there. The panel opens at once after a tap too (it waited 350 ms): on a
-  phone, where it is a sheet across the bottom, it opens across the top
-  when the node tapped is drawn low, as it opens on the left on a desktop
-  when the node is on the right. The sheet is at most 45% of the view's
-  height (it was 55%). `ursa-viz`: `GraphView.setFitInset(left, top,
-  right, bottom)` keeps part of the canvas clear when the camera fits,
-  and `following()` says whether the camera follows the layout.
 - **SQL: graph function parameters and columns renamed, one name per role**
   (breaking, #415). The old names are not accepted. Each one gets a "did
   you mean" with its new name, and so do `k`, `max_hops` and `depth`:
@@ -1911,37 +1939,6 @@ The distribution is `ursa-graph`; the import name is `ursa`.
   - A SQL/PGQ and DuckPGQ conformance suite (#299), `tests/conformance/`,
     in sqllogictest's format, with a reviewed list of known differences;
     `cargo test -p ursa-sql --test conformance` runs it.
-- **SQL: a `GRAPH_TABLE` variable can be a row of several element tables**
-  (#412). Each form was an error before, so no query that ran changes,
-  except one that returned wrong rows (below).
-  - A variable without a label is any table of its kind that its edges'
-    `REFERENCES` allow: on DuckPGQ's `pg`, `MATCH (a)` is every student and
-    school, and `(a:Person)-[e]->(b)` follows both `know` and `studyAt`.
-  - A label on several vertex or edge tables (LDBC's `Message` on `Post`
-    and `Comment`) matches all of them.
-  - Label disjunctions, `(a:Person|School)`, and `%`, any label;
-    `x IS LABELED a|b` too. `&`, `!` and parentheses are still refused, with
-    a message.
-  - The pattern is planned once per combination of tables, and the plans
-    are combined with `UNION ALL`; combinations the edges rule out are left
-    out. When every variable has one table, the plan is the same as before.
-    More than 64 combinations is refused with a request for labels.
-  - A property of a variable over several tables reads as NULL in the rows
-    of the tables that lack it, as in SQL/PGQ and GQL: `MATCH (a) COLUMNS
-    (a.name)` gives the students' names and NULL for the schools. A property
-    no table has is an error that names the tables (so a typo is caught),
-    and so are tables that have it with types that do not mix (numbers mix
-    with numbers, text with text). `a.*` and `COLUMNS (*)` return only the
-    properties every table has; name the others to get them.
-    `element_id(a)`, `SAME` and `IS LABELED` work per table.
-  - A quantified edge, or the edge of a searched path, that can be a row of
-    several edge tables is refused: label it.
-  - Fixed: an undirected edge between two different vertex tables,
-    `(a:Person)-[s:studyAt]-(b:School)`, also joined the reverse
-    orientation on key values that happened to be equal, and returned rows
-    for edges that are not in the graph. It now follows the one way its edge
-    table goes.
-
 - **Triangle counting uses about a third of the CPU, with the same counts**
   (#420). `triangle_count`, and so `clustering_coefficient` and the SQL
   functions over them, was the slowest step on the full Bluesky graph (1,828 s
@@ -2006,35 +2003,6 @@ The distribution is `ursa-graph`; the import name is `ursa`.
   heap went from 488 to 227 MB at 20M edges and from 1,295 to 630 MB at 50M
   (peak RSS 1.72 → 1.11 GB), serial or parallel, at the same speed or
   slightly faster; weighted runs are unchanged.
-- **SQL: a stored graph index is memory-mapped, not read whole** (#382).
-  Loading one read the whole file on one core, so at full scale (2.42B
-  edges, an 18.6 GiB index) every query in a new process paid 15 s, even a
-  `hop` that touches a few thousand edges. Now the index file is mapped
-  (Linux, macOS): a traversal or path search reads only the adjacency lists
-  it visits, and an algorithm over the whole graph reads the file at the file
-  cache's speed, on all cores. On a 250M-edge graph (a 1.9 GiB index), a
-  1-step `hop` in a new process takes 0.16 s (was 6.6 s) and 0.2 GB of
-  memory (was 2.4 GB); `degree` 0.33 s (was 6.7 s); PageRank 2.8 s (was
-  18 s). Results and node numbering are unchanged. On Windows, which cannot
-  replace a mapped file, the index is read whole as before, but on all
-  cores.
-  - **Index file format version 3.** The layout is version 2's (raw
-    little-endian arrays at 64-byte-aligned offsets); each section now has
-    its own CRC-32 in the section table, and the trailer's CRC covers the
-    header, key and table. Loading checks those and the per-node sections
-    (offsets, node ids) at once; the edge arrays' CRCs are checked, in
-    parallel, before a whole-graph algorithm runs, and a mismatch drops the
-    stored index and builds it again, with a notice. A traversal relies on the
-    checked offsets and the kernels' bounds checks instead.
-  - **Indexes stored by 0.10 keep loading** (read whole and checked, as
-    before), and the first writer to load one rewrites it as version 3, with
-    a notice (`rewriting the stored index for g in club.ursa (…) in the
-    current format: …`). Version 1 files are still built again.
-  - A stored index is still never changed in place (a new one is renamed
-    over it, an eviction removes it, a chunk is only appended), so a process
-    keeps reading the index it mapped while another process replaces it.
-    Mapped pages count in a process's RSS once read, as shared, reclaimable
-    file cache.
 - **SQL: a new process no longer hashes every node id of a stored index
   before its first query** (#421). Loading a stored index rebuilt the
   id-to-node hash table from the stored ids, one id at a time on one core:
@@ -2095,185 +2063,6 @@ The distribution is `ursa-graph`; the import name is `ursa`.
   0.10 → 0.03 s with 30-byte string ids; from 16 start nodes, `{1,3}`, 16.4M
   paths, 12.7 → 2.2 s (12.7 → 5.5 CPU-s); 64 starts that reach the limit
   fail after 7.6 → 1.1 s. Peak memory is about the same.
-- **SQL: an index build interns a vertex table's keys while it interns the
-  edges, not before them** (#385, N49). With the edge scan parallel (#351),
-  reading the keys first was the serial part of a build with a vertex table:
-  a `.csv.gz` decompresses on one core, and the edges waited for it. Now the
-  keys and the edges are read and interned at once, on threads of their
-  own: the edges with a provisional numbering, until the last key is in;
-  then those are renumbered into the keys' numbering (one lookup per
-  distinct endpoint, then in place, in parallel) and the rest go straight
-  into it. The node numbering, the edges kept and the stored index are byte
-  for byte the ones interning the keys first gives, wherever the switch
-  falls; a test checks it with the keys in CSV, gzipped CSV and Parquet. On
-  4 cores, 96M edges behind a filter over 160M rows of zstd Parquet and a
-  40M-key vertex table: 19.8 s → 18.6 s with the keys in a 1.1 GiB
-  `.csv.gz` of three columns (its single-core decompression, about 14 s, is
-  now most of the build); a small `.csv.gz` or Parquet of the keys is as
-  before, within noise. The browser still reads the keys first.
-- **SQL: the build's read-ahead is a setting, scaled and capped**
-  (#385, N45). The partitions an index build decodes ahead of the one it is
-  interning held up to a fixed 1 GiB, which raised a build's peak memory by
-  about 0.7 GB. It is now `ursa.build_read_ahead`: `auto` by default, 256 MiB
-  per partition of the source (so 1 GiB from 4 partitions up, as before), at
-  most an eighth of the memory available to the process (`MemAvailable`, or
-  the cgroup's limit if lower), or a size `SET` for the session; `0` reads
-  the partitions one after another. A smaller read-ahead costs time: on the
-  96M-edge build above (4 cores), 1 GiB took 8.6 s at 4.2 GB peak RSS, 512
-  MiB 9.5 s at 3.8 GB, 256 MiB 9.7 s at 3.4 GB, and `0` 10.4 s at 3.1 GB.
-  The index is the same under any value.
-- **Weak and strong connected components run in parallel, with the same
-  labels** (#383). Both kernels ran on about one core (63 s and 82 s on the
-  full Bluesky graph, on 16 cores). Weak components now find, per thread and
-  range of edges, the edges that join two union-find sets, and replay only
-  those through the serial union-find, so every root is the one the serial
-  kernel picks. Strong components are found in parallel by trimming and
-  colouring rounds, over out-edges only (no transpose), and a serial DFS in
-  Tarjan's order, testing one bit per edge, then names each by Tarjan's root.
-  Labels are bit for bit the serial kernels', which tests pin per node and
-  compare at several pool sizes. On a 256M-edge R-MAT graph on a shared
-  4-core machine: weak 10.4 s to 6.3 s, strong 21.1 s to 13.8 s (the strong
-  kernel's serial DFS takes 0.25 s of it), with 120 MiB more heap at most
-  for weak and 70 MiB less for strong, on a 2 GiB graph. The serial kernels
-  still run on one thread, below 65,536 edges, and without the `rayon`
-  feature. `Linked::of`, run before every compact kernel, also no longer
-  makes an atomic update per edge.
-- **SQL: a database always opens** (#381, N44). A catalog statement that
-  fails when the database opens, such as a view over a data file that was
-  moved, renamed or deleted, or a database copied without its files, no
-  longer makes the database unopenable (`cannot open m.ursa: statement 1 of
-  its catalog failed`), with every statement, `DROP` included, failing the
-  same way. The object it defines is unavailable instead, and one notice
-  says why: `ursa: view v is unavailable: no file found at '…/t.csv'; DROP
-  VIEW v or restore the file`. Everything else works, in a writable or a
-  read-only open; `SHOW TABLES` and `.tables` still list it, and using it
-  fails with that message, as a broken view does in DuckDB. A view or graph
-  that uses an unavailable object is unavailable too, with its own notice.
-  `DROP` (with or without `IF EXISTS`) and `CREATE OR REPLACE` repair it.
-  Its statement stays in the catalog as it was, so restoring the file and
-  opening the database again brings it back.
-- **SQL: `SHOW ursa.index_storage_limit` shows just the value** (behaviour
-  change, #381, N46), `21GiB` or `8GiB`, like every other setting, not
-  `21GiB (the default: …)`. Where it comes from starts its description,
-  which `SHOW ursa.index_storage_limit VERBOSE` and `SHOW ALL VERBOSE` show.
-  The default limit is rounded down to a multiple of 4 GiB (it was a whole
-  GiB), so it no longer moves between runs as the free space changes a
-  little.
-- **SQL: storing an index's reverse adjacency is said** (#381, N47). When
-  the database closes and appends the reverse adjacency (or evaluated
-  weights) to a stored index, `ursa.notices = 'all'` says `stored the
-  reverse adjacency of g in club.ursa (+1.0 GiB, 2.3 GiB in all)`, and
-  `'on'` says it too when it brings the stored indexes to 90% of
-  `ursa.index_storage_limit` or more. A chunk that cannot be written is
-  said at `'on'`.
-- **`ursa`: JSON and NDJSON write `null` for a null** (behaviour change,
-  #350). Every row object has every column, in column order, as DuckDB
-  writes them: `SELECT NULL AS a, '' AS b` is `[{"a":null,"b":""}]`, which
-  was `[{"b":""}]`, so a missing key no longer stands for a null. The
-  browser shell's JSON export does the same.
-- **`ursa`: CSV and TSV write an empty string as `""`** (behaviour change,
-  #350), as DuckDB does, so it can be told from a null, which is still an
-  empty field: `SELECT NULL AS a, '' AS b` is `,""`, which was `,`. The
-  browser shell's CSV export does the same.
-- **`ursa`: a string inside a list, struct or map is quoted in its text**
-  (behaviour change, #386), as in DuckDB, so different values print
-  differently in CSV, TSV and the table: `['a, b', 'c']` is `['a, b', c]`
-  and `['a', 'b', 'c']` is `[a, b, c]`, which both were `[a, b, c]`, and
-  `['x]', NULL, 'NULL']` is `['x]', NULL, 'NULL']`, which was
-  `[x], NULL, NULL]`. A string is quoted when it is empty, is `NULL` in any
-  case, starts or ends with whitespace, or holds any of
-  `' " \ , : = [ ] { } ( )`; a `'` or `\` in it is escaped with `\`. Struct
-  field names and map keys follow the same rule, and a null inside a nested
-  value is `NULL` in the table too. The browser shell's table and CSV export
-  do the same. JSON stays the lossless format for nested results.
-- **SQL: an index build decodes its source's partitions in parallel**
-  (#351, N30). The build read its edge plan one partition at a time to keep
-  the order that numbers the nodes, so a filtered view over a large Parquet
-  file spent its build in zstd decompression on one core while the other
-  scan workers waited. Each partition now runs as its own task, and its
-  batches are interned in partition order, so the node numbering, the CSR and
-  the stored index are byte for byte the ones a serial read gives (a test
-  checks it over a multi-partition, multi-row-group source). Partitions ahead
-  of the one being interned hold at most 1 GiB of decoded batches between
-  them. The vertex keys, and the weights read beside an index, are read the
-  same way. On a synthetic 120M-row zstd Parquet (1M-row row groups) behind a
-  filter no statistics prune (`t < 5000`, 5% kept, 6M edges), on 4 cores:
-  3.66 s → 1.55 s, against 1.2 s for the parallel SQL scan of the same view.
-  `cargo run --release -p ursa-engine --example filtered_build` measures it.
-- **SQL: the build notice no longer guesses at a filtered view's edges**
-  (#351, N29). Over a filter the statistics cannot settle, DataFusion's
-  estimate is its default 20% selectivity, so a view keeping 1K of 1M rows
-  was announced as `about 200.0K edges`, and Bluesky's 95.7M-edge view as
-  2.4B. Such a build now says what it reads: `reading about 1.0M rows to
-  build the index for g2…`; an edge count is given only when the statistics
-  have one, exact or unfiltered. The `built` notice gives the real count, as
-  before. `ursa_engine::graph::BuildInfo` holds a `BuildSize` in place of
-  its `edges` pair.
-- **SQL: `EXPLAIN` marks a path search over a held index** (#351, N38).
-  `PathSearchExec: graph=g, search=…, index=stored (sources not read)` (or
-  `index=cached`, for one already in the session) says that the edge and
-  vertex scans drawn under it will not run, where the plan read as if the
-  index were not used.
-- **SQL: `EXPLAIN` no longer draws the scans a held index skips** (#384,
-  N48). Under a path search whose index the session holds, the edge and
-  vertex scans are now counted on its line rather than drawn as its
-  children: `PathSearchExec: graph=g, search=…, index=stored, sources: 2
-  files, not read`. A path search over an index not held, and `EXPLAIN
-  ANALYZE`, are as before.
-- **SQL: `ANY SHORTEST` counts the paths it keeps, and the path limit is a
-  setting, `ursa.max_paths`** (#384, N50). A path search stopped at a fixed
-  10M paths, counting every partial path it held, and told an `ANY
-  SHORTEST` query to use `ANY SHORTEST`: from one well-followed Bluesky
-  account, the `{1,3}` histogram failed, where `hop` answers at once. Under
-  `ANY SHORTEST` (and `SHORTEST k`), whose search holds at most one (`k`)
-  partial path per node, the limit now counts the paths kept, never fewer
-  than one (`k`) per node of the graph, so one start node is never refused.
-  The limit is `SET ursa.max_paths = …` (default 10000000; 0 for none), and
-  the error names it, with the remedy that fits the query: a lower upper
-  bound or `ANY SHORTEST` without a selector, `hop(…)` with one.
-- **Isolated vertices cost the algorithms next to nothing** (#326). A vertex
-  table's keys with no edges are nodes, and on real data they can be most of
-  them (37.2M of the Bluesky follows graph's 39.65M). `pagerank`, `louvain`,
-  `label_propagation`, `connected_components` (weak and strong) and the
-  triangle pass behind `triangle_count` and `clustering_coefficient` now run
-  on the nodes with at least one edge, and fill in each isolated node's
-  result, which is closed-form: its own component or community, no
-  triangles, and for PageRank its share of the teleport and of the dangling
-  score (an isolated node is dangling too). Results are unchanged, bit for
-  bit, label values and order included: PageRank carries every isolated node
-  as one value and adds it into its sums where a run over every node does,
-  and the community kernels visit the other nodes in the order their seeded
-  permutation of every node gives. The Python library shares the kernels, so
-  a subgraph (a filtered edge frame) whose nodes lose every edge gains too.
-  On an R-MAT graph of 5M edges with its 180K nodes spread among 20M (99%
-  isolated), the kernels' time and peak memory, before → after: PageRank
-  4.84 s / 828 MB → 0.44 s / 194 MB, Louvain 18.1 s / 2,342 MB → 2.6 s /
-  283 MB, label propagation 4.8 s / 240 MB → 1.3 s / 169 MB, weak
-  components 180 MB → 88 MB, triangle count 258 MB → 105 MB; the memory left
-  is mostly the result, one value per node (0.06 s / 5 MB and 1.3 s /
-  276 MB for PageRank and Louvain without the isolated nodes). What remains
-  per isolated node is the result and, for the community kernels, the seeded
-  permutation of every node, whose order they keep. `cargo run --release -p
-  ursa-core --example isolated_vertices` measures the kernels, and
-  `benchmarks/sql_scale/isolated.py` the `ursa` binary end to end. The function
-  reference says what isolated nodes still change: PageRank's scores sum to
-  1 over every node, so more keys give lower scores, and each isolated node
-  is a community, so `count(DISTINCT louvain)` counts them; count
-  communities of more than one member with `GROUP BY louvain HAVING
-  count(*) > 1`.
-- **Louvain builds its working graph in less memory** (#352). The graph was
-  scattered into padded `(u32, f64)` pairs, 16 bytes an entry, and copied
-  out while they were still held, so building it peaked at about the sum of
-  two copies of the adjacency (5.9 GB on the Bluesky follows graph, 95.7M
-  edges). Now the scatter buffers become the final arrays, compacted in
-  place; targets and weights are separate arrays (12 bytes an entry); and an
-  unweighted run scatters 4-byte targets and counts its parallel edges for
-  their weights. Results are unchanged, bit for bit. On an R-MAT graph of
-  100M edges (4.3M nodes), Louvain's peak heap went from 5,734 MB to
-  3,704 MB unweighted and to 4,928 MB weighted (peak RSS 6.50 → 4.08 GB and
-  7.28 → 5.57 GB); the building step itself fell from about 5.5 GB to about
-  2.4 GB, and the peak is now aggregating the first level. `cargo run
-  --release -p ursa-core --example louvain_memory` measures it.
 - **Louvain aggregates its first level in less memory** (#359). Collapsing
   each community into a super-node ran while the level-0 graph was held, and
   grew its output in per-block vectors that were then concatenated. It now
@@ -2291,430 +2080,8 @@ The distribution is `ursa-graph`; the import name is `ursa`.
   less than the heap.) Unweighted, the peak is now local moving on the
   level-0 graph; weighted with inexact weights, it is still the first
   aggregation, now holding just the level-0 and level-1 graphs.
-- **SQL: `hop` returns `(seed, id, distance)`** (breaking, #328). It
-  returned `(src, dst)`, but its rows are nodes reached from a seed, not
-  edges: `seed` is the seed, `id` a node reached and `distance` (Int64) the
-  fewest steps from the seed to it. Rename `src` to `seed` and `dst` to `id`
-  in queries over `hop`. The Python library's `ur.hop` is unchanged: it still
-  returns an `EdgeFrame` of `(src, dst)`.
-- **SQL: notices about stored indexes and slow builds** (#327). The engine
-  says, one line each, what it does on its own that a user waits for or
-  loses; `ursa` prints them on stderr as `ursa: …`, so stdout holds only
-  results. At `ursa.notices = 'on'` (the default): an index build that runs
-  for more than a second (`building the index for g (95.7M edges)…`, then
-  `built … in 30.7 s; stored in club.ursa (1.4 GiB)`), and every index not
-  stored (larger than `ursa.index_storage_limit`, with the `SET` that keeps
-  it; or the database is read-only), evicted, or whose write failed. `'all'`
-  adds every build, load and store; `'off'` and `ursa --quiet` (`-q`) print
-  none.
-- **SQL: the lock error names the other process** and suggests
-  `ursa --readonly` to query meanwhile (#327).
-
-### Changed
-
-- **SQL: `SET` lasts for the session** (behaviour change, #353; reverses
-  #327's persistence). `SET` and `RESET` change only the current session, in
-  any database, writable or read-only, as in DuckDB, Postgres and
-  DataFusion: nothing is written to the catalog. Since 0.8, `SET
-  ursa.index_storage_limit = '50MiB'` in a writable database was saved for
-  good, and a limit tried "for now" evicted gigabytes of indexes at the next
-  build. To keep a setting, put the `SET` in `~/.ursarc` (the shell) or an
-  `-init` file (scripts too). A limit 0.8 or 0.9 saved is no longer applied:
-  opening the database says so once (`ursa: club.ursa has a saved
-  ursa.index_storage_limit = 50MiB, which is no longer applied; …`), and a
-  writable open removes it from the catalog.
-  - **Lowering the limit never removes a stored index.** A limit decides
-    only whether a new index is stored; eviction makes room for a new index
-    under the session's limit, least recently used first, never more than it
-    needs. If the stored indexes already take more than a lower limit, no new
-    index is stored and nothing is evicted, and the `SET` says so (`ursa:
-    3.8 GiB of indexes are stored in club.ursa, more than the 50MiB limit;
-    they are kept, and new indexes won't be stored`).
-  - **The default limit follows the disk** (N32): 25% of the free space on
-    the database's disk, counting the indexes it stores, in whole GiB, at
-    least 4 GiB (the old default) and at most 64 GiB. At 4 GiB, three graphs
-    over the same 95.7M edges evicted each other, each eviction costing a
-    30 s rebuild later. The setting's value is `auto` until `SET`, and
-    `SHOW ursa.index_storage_limit` says the limit in effect and where it
-    comes from (`8GiB (SET for this session)`, or `25GiB (the default: 25%
-    of 100.2 GiB: …)`).
-  - The `stored` notice says how the index grows once an algorithm adds its
-    reverse adjacency (about 1.75×): `stored in club.ursa (768.0 MiB; about
-    1.5 GiB once an algorithm adds the reverse adjacency)`, or `(…, with its
-    reverse adjacency)` when it is already in it.
-- **SQL: `ursa.index_storage_limit` belongs to the database** (behaviour
-  change, #327; its persistence is reversed by #353 above, and `SET` now
-  lasts for the session). `SET` in a writable database is stored in the catalog
-  (a new `settings` object; older versions ignore it), applied when the
-  database is opened and shown by `SHOW`; `RESET` goes back to the default.
-  Stored indexes obey only the stored limit or the default: a read-only or
-  in-memory session's `SET` lasts for that session and never evicts, so a
-  temporary small limit can no longer delete a large stored index. Eviction
-  runs only to make room for an index being stored, least recently used
-  first, evicting no more than it must and never an index a running query
-  uses; if those leave no room, nothing is evicted and the new index is not
-  stored.
-- **SQL: a portable stored-index key** (#327). Paths inside the database's
-  directory are part of the key relative to it, so a database moved with its
-  data keeps its stored indexes; a file named in `FROM` is keyed by what it
-  reads rather than the name it was written as, so a view defined in this
-  process and the same view replayed later share an index; and only the file
-  options that change what is read are in it, not DataFusion's `Debug` text
-  of every listing option, so an unrelated setting or a DataFusion upgrade no
-  longer invalidates every index. The manifest is version 2: indexes stored
-  by earlier versions are removed once by the first writer (with a notice)
-  and built again when first used, never read under the old key.
-
-- **SQL: a vertex table defines the graph's node set** (behaviour change,
-  #311). With `VERTEX TABLES`, every algorithm, statistic, traversal,
-  `neighbors_agg` and `GRAPH_TABLE` path search runs on the vertex table's
-  keys, as SQL/PGQ and DuckPGQ do: a node on no edge is a node (degree 0, a
-  row in every result, a seed that reaches nothing), and a subgraph over a
-  filtered edge view keeps every vertex, as a filtered edge frame in Python
-  keeps its parent's nodes (parity tests cover it). Before, the algorithms saw
-  only the edges' endpoints, so isolated vertices were missing and
-  `describe(g, nodes => 'all')` and `'touched'` agreed. An edge whose source or
-  destination is not a key is now left out, as DuckPGQ's inner join leaves it
-  out; `describe` reports how many in a new column, `n_dropped_edges` (0
-  without a vertex table). `g.nodes` lists the vertex table's rows only (it
-  used to add such endpoints with NULL attributes); `g.edges` is still every
-  row. Graphs without a vertex table are unchanged. The vertex keys are read
-  as one column, streamed and interned before the edges, and are part of a
-  stored index's key, so changing the vertex table rebuilds the index;
-  indexes stored before this change stay valid for graphs without a vertex
-  table.
-- **Behaviour change (SQL):** `neighbors_agg`'s `count` and `n_unique`
-  return `UInt32`, as `degree` does, not `Float64`. `min` and `max` take
-  strings, dates, times and timestamps too, and return a value of the same
-  type (#313). The Python library is unchanged.
-- **The crates `ursa-cli` installs from crates.io** (`ursa-core`,
-  `ursa-io`, `ursa-engine`, `ursa-sql`, `ursa-cli`, and since 0.9.0
-  `ursa-shell`) are released together at one version, since 0.7.0.
-  `ursa-core` and `ursa-io` no longer follow the Python package's version,
-  and the release workflow refuses a tag where any of them differ. A
-  development build's `ursa --version` names its commit, for example
-  `ursa 0.7.0-dev (a1b2c3d4e)`. Releases publish to crates.io by
-  Trusted Publishing, with no stored API token.
-- `ursa-cli` releases can start from GitHub: Actions -> Release ursa-cli ->
-  Run workflow on `main`, with `release` and the version. The run builds and
-  tests every target, then tags the commit it built; publishing still waits
-  for the maintainer's approval. Pushing a tag works as before.
-- **Stable and nightly channels for `ursa-cli`** (#323, after 0.8.0). A stable release now
-  starts by itself when a release PR is merged: the merge to `main` that sets
-  a new release version builds every target, tags the commit, publishes to
-  crates.io with no approval step, and makes the GitHub Release. Every merge
-  to `main` at a `-dev` version also refreshes one rolling GitHub prerelease,
-  `nightly`, with binaries only (nothing on crates.io). Install it with
-  `curl -fsSL https://cldixon.github.io/ursa/install.sh | URSA_CHANNEL=nightly sh`
-  (or `sh -s -- --nightly`), or `$env:URSA_CHANNEL = 'nightly'` before the
-  PowerShell installer. The default stays stable. A nightly's
-  `ursa --version` names its version, date and commit, for example
-  `ursa 0.9.0-nightly.20261107 (a1b2c3d4e)`.
-- **Behaviour change:** `.functions` lists each graph function's name,
-  family and the first sentence of its summary; before, it printed every
-  column of `ursa_functions()`, too wide to read. A statement that returns
-  rows prints its
-  header even with no rows, and DDL and `SET` print nothing; a test now
-  holds every kind of statement to that (#312).
-- `CREATE PROPERTY GRAPH` errors put their hint after the main clause:
-  "multi-column keys are not supported yet at Line: 2, Column: 36; KEY,
-  SOURCE KEY, DESTINATION KEY and REFERENCES take one column". Before, the
-  hint sat in parentheses in the middle of the sentence (#312).
-- A weighted algorithm over `scan_edges` reads the file as a stream. It
-  builds the index and evaluates the weights one batch at a time, so the
-  rows are never all held in memory. Before, it collected every row first.
-  Weighted PageRank on a 20M-edge R-MAT graph now peaks at 615 MB, down
-  from about 1,040 MB; the SQL engine peaks at 589 MB. Results are
-  bit-identical (#267).
-- The node-id rules for an in-memory table now run in Rust, in
-  `ursa_io::ids`, the same code a scan and the SQL engine use. These rules
-  are: which column types hold ids and what they canonicalize to,
-  `string_view` columns read as strings, and the rows `on_null="drop"`
-  removes. Before, `python/ursa/_io.py` held its own copy. Errors, warnings
-  and drop counts are unchanged. With `on_null="drop"` and no null
-  endpoints, the table's columns are no longer copied (#269).
-- Source reading moved out of the `ursa-plan` crate into a new workspace
-  crate, `ursa-io`: Parquet and CSV scans, the CSV options and type
-  inference, the Parquet statistics guard, object-store and URL handling, and
-  building a topology from a scan. It does not depend on `ursa-plan`, so any
-  engine built on Ursa reads files as the DataFrame library does.
-  `ursa-plan` depends on it and re-exports what it used, so nothing else
-  changes: the Python API, results and error messages are the same (#233).
-- The graph functions' specs and dispatch moved into `ursa-core`, as
-  `ursa_core::catalog`: each algorithm's, layout's, neighbour aggregation's
-  and statistic's parameters, defaults, accepted values, directions, output
-  columns and NetworkX equivalent, the validation of a call's arguments, and
-  the kernel dispatch (with the work sharing between `triangle_count` and
-  `clustering_coefficient`, the symmetric views and a layout's two columns).
-  `ursa-plan` resolves and runs every graph column through it, so the
-  DataFrame library and the SQL engine share one implementation. The Python
-  API, results, row order and error messages are unchanged (#236).
-- Upgraded DataFusion 54 → 55.2, arrow, `arrow-pyarrow` and parquet 58 → 59.3
-  and pyo3 0.28 → 0.29 (object_store stays on 0.13, the line DataFusion 55
-  uses). Results, row order and error messages are unchanged. Building from
-  source now needs Rust 1.94 or later (DataFusion 55's minimum; was 1.88).
-- **Behaviour change:** `shortest_path` takes one node id for `source` and
-  one for `target`. A list, tuple, array or other sequence of several ids (or
-  of none) raises `ValueError` where `shortest_path` is called, naming the
-  parameter and how many ids it got: `shortest_path(source=) must be one node
-  id; got 2 ids. …`. It raised `NotImplementedError: seed ids must be all
-  integers or all strings.` at `collect()`. A sequence of exactly one id is
-  that id, as the SQL engine reads it; it raised the same
-  `NotImplementedError` (#252).
-- **Behaviour change:** a traversal's node ids (`hop(...).from_()`,
-  `random_walk(start=)`, `shortest_path(source=, target=)`) are integers or
-  strings, as in SQL. A float, a bool, a date or any other value raises
-  `TypeError` where the traversal is called (`hop(...).from_() must be node
-  ids, integers or strings; got 1.5`); it was converted with `int()`, so `1.5`
-  ran as `1` and `True` as `1`. Ids are fitted to the graph's id type when the
-  plan runs: on a graph of integer ids, a string that spells an integer
-  (`'7'`) is that integer, where a list of only strings raised; on a graph of
-  string ids, an integer is its string, where it raised. A string that is not
-  an integer, on a graph of integer ids, raises `ComputeError: the node id
-  'a' is not an integer, but the graph's node ids are int64; …`, which said
-  `the node ids given are string but the graph's node ids are int64; …` (#271).
 
 ### Fixed
-
-- **Parallel kernels use every core again after the in-degree relabel**
-  (round 6, R1 and R4). #541 numbers the nodes by in-degree, so the heavy
-  nodes sit together at the low ids, and per-node loops that rayon split by
-  node count gave one or two threads most of the edges (PageRank on the
-  full Bluesky graph: 101.9 s at 8.9 cores became 329 s at 2.1). Those
-  loops now run over blocks of nodes of about equal degree, several per
-  thread: PageRank (plain, weighted, compressed and compact), strong and
-  weak components, the parallel BFS level, neighbour aggregates, the
-  symmetric views, triangles' forward lists, the transpose's segment sort
-  and the scan for linked nodes. The canonical component labels and
-  `describe`'s component count, serial passes over every node, are
-  parallel. Results are bit for bit the same. On a 32M-edge R-MAT graph,
-  relabelled, 4 threads: PageRank 6.0 s at 1.4 cores to 2.3 s at 3.6,
-  strong components 1.6 s to 0.76 s.
-
-- **Web shell: bold and italic text is spaced as the rest, wherever the
-  fonts load late** (URSA-18). The page waited for IBM Plex Mono's regular
-  face before opening the terminal, but not its bold or italic. xterm's DOM
-  renderer measures each character once per face and keeps the width, so a
-  bold character first drawn while the bold face was still loading (the
-  prompt's `memory U`) kept a fallback font's width after it loaded: on a
-  machine whose fallback measures differently, those characters were drawn
-  in spans of their own with letter-spacing, out of line, and a later
-  `.tables` broke apart at its `e`. That is how the console's editor suite
-  failed on CI ("each kind looks as the shell's terminal draws it": no
-  `command`), and it reproduces locally with a fallback font of another
-  width. The page now loads the bold and italic faces first too.
-  `tests/console-editor.ts` reads the shell's colours once its highlighter
-  has answered and the terminal has drawn them, not after a fixed 200 ms;
-  `tests/console-results.ts` reads the PageRank grid once its first rows are
-  drawn (a frame after its tab), not as the tab appears.
-- **Console: the editor's Tab takes a completion list just opened, and a
-  dot-command inserted as a statement gets no `;`** (URSA-21). CodeMirror's
-  `acceptCompletion` declines for 75 ms after the list opens (its
-  `interactionDelay`, so that Enter pressed as a list appears makes a new
-  line), and a Tab pressed in that window fell through to indenting the
-  line: `tests/console-editor.ts` failed at "Tab accepts it" whenever it
-  pressed Tab that soon. Tab now takes the list whenever it is shown, as
-  soon as CodeMirror allows, unless the text, the cursor or the list changes
-  first. `ursaConsole.editor.insert(".graph karate", {statement: true})`
-  gave `.graph karate;`; a dot-command now gets no `;` (the Catalog panel's
-  graphs).
-- **`ursa serve`: `cancel`'s reply always comes before its target's
-  `cancelled`.** The server told the target to stop before handing `cancel`'s
-  own reply to the writer, so the target's `cancelled` could be written first
-  (`ursa-server/tests/protocol.rs`, `cancel_stops_a_running_request`, failed in
-  CI). The reply is now queued first, as the protocol says.
-- **`ursa serve` no longer panics on Ctrl+C** (URSA-22). It sometimes
-  exited 101 (a panic: `JoinHandle polled after completion`) instead of
-  stopping with "Stopping.": when a listener ended between the two polls of
-  the shutdown's `select!`, which raced "asked to stop" against "a
-  listener ended", the listener's task was then awaited a second time.
-  `ursa-server` now keeps its listeners in a `JoinSet`, which hands each
-  result over once. `ursa serve` also installs its Ctrl+C handler first, so
-  a Ctrl+C while it starts stops it as soon as it listens rather than
-  ending it by SIGINT's default, and its own messages no longer panic on a
-  closed stdout (which left the server running after Ctrl+C). The test of
-  Ctrl+C now shows the server's stderr when it fails, and new tests stop
-  the server 50 times each right after its link and during a running
-  request, and 100 times in process (`ursa-server/tests/protocol.rs`).
-
-- **Web Shell: the aggregated view's e2e checks wait for the cut's frame**
-  (URSA-19). A cut through the layout's hierarchy (#498) is drawn, and its
-  largest groups labelled, by the frame after the layout worker's answer;
-  but the view's test hook said it waited for nothing as soon as the answer
-  was in, so a check that read the labels then, under load before that
-  frame, found none (`a big graph: its largest groups are labelled with
-  their node counts: []`, seen over `ursa serve`). The hook's `cuts.waiting`
-  now also covers a cut, or the graph in place of one, that no frame has
-  drawn yet; and a new check holds the animation frames to see it wait.
-  The zoom into rmat also starts once the camera has given back the room
-  it made for the inspector's panel (#493): under load the first zoom's
-  cut was of a camera still moving (76 groups for the fitted 92).
-
-- **Web Shell: a `.graph` that fails downloads none of the graph view**
-  (URSA-11). The pane opens with "Loading graph view…" once the engine has
-  taken 150 ms, and it began downloading `graph.js` and `ursa-viz` then; so
-  an error that took longer to say, as on a busy machine, downloaded a few
-  MB for nothing. The view's code is now first downloaded once the engine
-  has the graph; the pane still opens at 150 ms, and once the code is here
-  it starts a layout worker then, as before. And the e2e checks of the
-  graph view no longer depend on the machine's speed: `.graph`'s errors
-  download no view (as above); `graphSettled` waits for the layout's last
-  positions to be drawn, not just its "done", for every check that uses it
-  (URSA-10 did so for GROUP BY alone); and the checks that click or probe
-  a node or an edge after a selection does so where it is once the camera
-  has made room for the inspector's panel, or given it back (#493), not
-  where it was 450 ms before: the edge pick within 4 px (under load the
-  room was made first, and both picks missed), Shift+click, the drag that
-  pans, several nodes' WHERE clause, the panel's side for the rightmost
-  node, and colour by.
-
-- **A graph with a vertex table builds its index as fast as in 0.10 again,
-  and faster** (#532). Since 0.12 the edges read while the vertex keys are
-  still being numbered are interned provisionally, then renumbered (#385).
-  That provisional interner gave its direct table of integer ids a slot
-  per edge row, as the final one does, so with keys that are compact
-  integers (Bluesky's) the few distinct ids of the early edges, spread over
-  the keys' whole range, grew the table to about one slot per edge, and it
-  grew one full copy at a time, on the edges' thread. It now keeps a direct
-  table only while that is dense in its own ids (4 slots per id), else a
-  hash map, and the index is the same. Four more passes of the build no
-  longer run on one core: settling a chunk of edges (keeping the rows
-  between two nodes) checks in parallel and copies nothing when no row is
-  dropped; interning new ids visits only the 4,096-row blocks that have
-  one; the CSR's per-node passes over the chunk histograms run over ranges
-  of nodes in parallel; and the stored id lookup table (#421) is filled by
-  every thread at once, giving the same table as filling it in id order
-  (linear probing with priority to the lower id is history independent).
-  On a synthetic Bluesky-shaped graph (a Parquet vertex table of 40M
-  compact integer keys, 100M edges between 2.5M of them; 4 cores, `--readonly`
-  `describe(g, full => true)`, three interleaved runs, build time from the
-  notice): 0.10.0 7.8–8.6 s, `main` before this 9.9–10.5 s, now 7.9–8.8 s,
-  with system time back from 5.6–5.8 s to 3.7–3.9 s (page faults halved:
-  1.63M to 0.82M on one thread). With a `.csv.gz` vertex table: 0.10.0
-  10.3–10.6 s, before 10.4–10.6 s, now 8.7–8.8 s. Edges only: 7.6–7.8 s,
-  7.9–8.8 s, 7.6–7.8 s. With 40M sparse integer keys: 16.5–18.4 s,
-  11.9–14.0 s, 11.9–13.0 s. Stored (a writable database), the whole
-  process: 14.0–14.8 s, 17.9–18.0 s, 15.1–15.5 s; the rest is the 0.24 GB
-  larger v4 file. The stored index files are byte-identical before and
-  after (compact, sparse and string keys, and the `.csv.gz` table), and a
-  test pins a hash of the stored index of a graph with a vertex table, for
-  integer and string keys, recorded before the change.
-
-- **SQL: a query that fails writes nothing to stdout, not even its header**
-  (#388). `ursa --format csv -c "SELECT count(*) …"` wrote the header
-  (`count(*)`), then the error, and exited 1, so a script read a header
-  with no rows. Every output format now waits for the first row, or for the
-  end of a result with none, before it writes anything; an empty result
-  that succeeds still writes its header, as before and as in DuckDB. (Rows
-  are written as they arrive, so a query that fails after its first rows
-  were written has written them.)
-- **SQL: `COLUMNS (p)` says a path cannot be a column** (#388). A path
-  variable alone in `COLUMNS` said `'p' needs its variable, as a.p`. It now
-  says `'p' is a path variable, and a path cannot be a column; use
-  path_length(p), vertices(p), edges(p) or element_id(p)`. A node or edge
-  variable alone says the same of a node or an edge, and names one of its
-  properties and `element_id`.
-- **SQL: `SET ursa.max_paths` with a bad value says what it takes** (#388).
-  `SET ursa.max_paths = -5` (or `'lots'`) printed `Error parsing '-5' as
-  usize: invalid digit found in string`; it now says `ursa.max_paths must
-  be a non-negative integer (0 for no limit); got -5`, as the other
-  settings name theirs. `ursa.graph_max_edges` too. And a `ursa.max_paths`
-  below the floor an `ANY SHORTEST` search keeps to (one path per node of
-  the graph; `k` per node for `SHORTEST k`) is said in a notice on stderr,
-  `ursa: ursa.max_paths 1000 is below the node count; ANY SHORTEST keeps up
-  to 39650447 paths`, where it was silent. Results are unchanged.
-- **A large graph's first frame comes sooner** (#525). On `.graph rmat`
-  (1M edges) in the Web Shell it is shown 0.69 to 0.84 s after Enter
-  where it was 1.0 to 1.3 s, on a machine busy with other builds
-  (`ursa-viz/BENCH.md`, "The first frame"; the 0.6 s the issue asks for
-  is not reached, and the section says what it would take). The final
-  layout is the same, bit for bit.
-  - `.graph NAME` of a property graph that is one edge table (no vertex
-    table, endpoint columns of one integer or string type) is drawn from
-    the session's index of the graph, the one its algorithms run over,
-    and not from its rows: with the index cached nothing is scanned. The
-    drawing is the one the rows give (the same nodes and edges in the
-    same order); a graph the index cannot answer for (a NULL endpoint, a
-    vertex table, more edges than `ursa.graph_max_edges`) is read from
-    its rows as before. The first `.graph` of such a graph builds the
-    index if no algorithm has, and a session with a database stores it,
-    as an algorithm would. In the browser the engine answers in 0.14 to
-    0.23 s where it took 0.36 to 0.54 s, and holds 6 to 14 MiB less: the
-    result is not copied before its bytes are written.
-  - `ursa-core`: a layout's hierarchy no longer sorts the rows of its
-    coarse levels (`Fa2Multilevel`: a row's targets are read off a
-    bitmap), nor `UndirectedCsr::from_edges` the long runs of an
-    adjacency: 140 to 150 ms where it was 200, and 28 ms where it was 39,
-    natively for a 1M-edge R-MAT graph on one core. Both are checked
-    against a sort of every edge.
-  - `ursa-viz`: a view made in pieces gives the event loop its turns as
-    messages, not timers, which a browser makes wait 4 ms each once they
-    nest (`pace`); the turns that wait for the GPU are timers still.
-  - The shell's layout worker lays out a small random graph a few times
-    before the graph comes, so that the browser has compiled the
-    layout's code well by then (`graph-worker.js`).
-
-- **Making the graph view of a large graph no longer holds the page for
-  over 60 ms** (#520). On `.graph rmat` in the Web Shell
-  `tests/graph-timing.ts` saw one task of 51 to 80 ms while the view was
-  made, in four runs of five over its limit of 60 ms. It was the last task
-  of `createViewFromResult`: the shader, the two pipelines and the first
-  draw of the coarse levels (#514), 43 to 46 ms in one go, and then,
-  with no turn of the event loop between, the page's own work with the
-  view it was handed, 12 to 27 ms. Each is now a piece, paced as the rest
-  of the view is (#426): `View::warm_levels_paced` and
-  `LevelRenderer::new_paced` in `ursa-viz`; `createView` and
-  `createViewFromResult` give the event loop a turn before they resolve,
-  and one between making the canvas's context and asking for the device;
-  and the shell counts the degrees in a task of its own. Six runs of six
-  have no task over 50 ms (`ursa-viz/BENCH.md` has the spread); making
-  the view takes up to six turns of the event loop longer, about 4 ms
-  each. What is drawn is the same.
-
-- **Web shell: `COPY … TO` writes a file in the session, and no longer ends
-  the engine** (#517). A browser has no disk, so `COPY … TO 'pos.parquet'`
-  (or `.csv`, `.json`, `.arrow`; `'memory://uploads/pos.parquet'` is the
-  same file) keeps the file in memory beside the imported ones:
-  `FROM 'pos.parquet'` reads it, a session file being found by its name
-  before the datasets' files, and `.files` lists it as `written here`. So a
-  layout is saved as the CLI saves it: `COPY (SELECT * FROM layout_fa2(g))
-  TO 'pos.parquet'`, then `.graph g POSITIONS (SELECT * FROM
-  'pos.parquet')`, which the terminal's hint for a large graph now gives
-  first. Before, a relative path failed with "relative URL without a base",
-  and a `memory://uploads/…` target ended the engine: DataFusion's file
-  sinks start tokio tasks, and the browser has no tokio runtime to start
-  them on. The engine now writes the file itself in such a session
-  (`ursa_engine::session_files`), with the serializers and options
-  DataFusion's sinks use. What it cannot write is refused with a message
-  that says what works: a name with a folder or other characters than ASCII
-  letters, digits, `.`, `_` and `-`; a URL elsewhere; `PARTITIONED BY`;
-  compressed CSV or JSON; and `INSERT INTO` a table of files or `EXPLAIN
-  ANALYZE` of a `COPY`, which ran the same sinks. An `.arrow` file is
-  written uncompressed. `WebShell.files()` lists the session's files. The
-  CLI's `COPY` is unchanged.
-
-- **Graph view: a snapshot of a level, a cut or a grouped drawing is of the
-  view as it is** (#499). `GraphView.snapshot()` drew the discs the last
-  frame had given the GPU, so a read-back taken before the next frame
-  still showed a selection ring that had been cleared.
-  `GraphView.refreshLevel()` gives the GPU the discs as they are now, and
-  the page's read-back calls it first. On screen nothing changes: a frame
-  always did. The snapshot borrows the view shared, as it did before (it
-  borrowed it to change it for a day, and every call made during a read-back
-  then threw and left the view unable to be freed, so the next `.graph`
-  failed to start); the pane's hover waits for a read-back, and a pane
-  closed or drawn again during one frees its view when the pixels have come.
-  A read-back also gives the view the layout's newest positions first
-  (URSA-10): a small grouped layout's last positions can come with its
-  "done", before the frame that draws them, and a read-back then drew the
-  discs where the frame before had them (the flaky e2e check `GROUP BY:
-  .undo restores the closed drawing`, at 28409 px for 28729). And where the
-  page gives the view those positions ahead of a frame (a test hook's
-  lookup, a fit to the selection), a grouped drawing's discs move with
-  them; they stayed where they were until the layout's next positions.
-  The check itself now clears the selection, and waits for the camera to
-  give back the room it made for the inspector's panel, before `.undo`:
-  under more load the panel's room was in the read-back.
 
 - **Shell: the DuckDB dot-commands people reach for first** (#418).
   - `.mode markdown` writes a Markdown table, as DuckDB does (names centred,
@@ -2799,6 +2166,430 @@ The distribution is `ursa-graph`; the import name is `ursa`.
   the ends: .graph SELECT … AS src, … AS dst FROM …`. Columns named `src`
   and `dst` of those types are refused the same way. Two integer or two
   string columns draw as before.
+
+## [0.11.0] — 2026-11-19
+
+### Added
+
+- **Ursa Web Shell: a guided tour, and "Try it live" links from the docs**
+  (#391, and the discoverability half of #390). The Datasets menu's first
+  item, `Tour: the karate club` (also `.tour`, or `?dataset=tour` in the
+  URL), tells one story in five steps, each with a comment for a newcomer:
+  the club's data and its property graph, PageRank (the two leaders come out
+  on top), Louvain (its two factions match the club's real split for 33 of
+  34 members), a drawing of the club, and every shortest path between the
+  two leaders with `GRAPH_TABLE … ALL SHORTEST`. Its tables fit a phone. The
+  karate dataset stays as it was, next to it. Each dataset now ends with a
+  comment that says how to draw it (`.graph lesmis`; for rmat, that the
+  layout takes a few seconds), and `.help` starts with `.tour` and `.graph`.
+  The README, the SQL docs' landing page and the website (its landing page,
+  the docs' overview, Introduction and Quickstart) link to the shell with
+  their example preloaded, as a Share link that shows its statements and
+  runs them on `y`, or with `?dataset=`. `web/scripts/share-link.ts` makes
+  such links, encoded as the shell's Share does. The e2e test runs the tour
+  on a phone and replays every docs link.
+- **Ursa Web Shell: a start hint.** Under the banner, one line points to the
+  sample graphs: `Pick a sample graph from the Datasets menu, or type
+  .dataset karate` (broken between words on a narrow screen).
+- **Ursa Web Shell: the browser e2e suite runs in CI** (#392). The "Ursa
+  Shell (browser e2e)" job builds the engine and the page, stages the sample
+  datasets locally, serves them as the Worker does and runs `web/tests/e2e.ts`
+  in headless Chromium, on pull requests that touch the shell or the crates
+  in it; screenshots and logs are uploaded when it fails.
+- **Ursa Web Shell: the Graph view.** `.graph` draws the last result as a
+  graph in a pane beside the terminal (under it on a phone), and so does
+  the new Graph button: each row is an edge from its `src` column to its
+  `dst` column, or else from its first column to its second, with ids of
+  any type. `.graph QUERY` draws a query's result and `.graph NAME` a
+  property graph (every edge table, and every vertex, edges or not) or a
+  table. The shell says what it draws, `Drawing 78 edges, 34 nodes (Esc
+  closes)`, and keeps the keys: queries can be typed while the graph shows,
+  and the terminal refits to its half. The drawing is `ursa-viz`'s (WebGPU,
+  or else WebGL2), its ForceAtlas2 layout converging live in a worker,
+  nodes sized by degree: drag or the arrow keys pan, the wheel or `+` and
+  `-` zoom, a double-click or `0` fits, and a click names a node. It is
+  ink on white by day and starlight by night. Esc or the close button
+  closes it; New and the Datasets menu do too. It is loaded on the first
+  `.graph` only (about 1 MB gzipped), and draws at most 2,000,000 edges.
+  `WebShell.graph(text)` gives the page the graph: node ids mapped to
+  dense indexes in the order they are first seen, with clear errors when
+  there is nothing to draw.
+- **Ursa Web Shell: sizes, colours and a legend for the Graph view**
+  (#389). `.graph [SOURCE] [NODES (query)] [SIZE BY x] [COLOR BY y]`:
+  `.graph karate SIZE BY pagerank COLOR BY louvain` sizes nodes by PageRank
+  and colours them by Louvain community. x and y name a column of `NODES
+  (SELECT id, … FROM …)`, a vertex column of the property graph, `degree`,
+  or a per-node algorithm, run on the graph with defaults through
+  `algorithms(G, …)` and joined on id. A query or the last result takes
+  `NODES` and `degree` only. Errors say what fits: an unknown name lists the
+  graph's columns and the algorithms, `SIZE BY` text suggests `COLOR BY`,
+  and too many categories suggests `SIZE BY`. `COLOR BY` colours the eight
+  largest categories and draws the rest as "other"; the pane's legend names
+  what sizes the nodes and each colour's category and count. The engine does
+  it all (`WebShell.graph` returns `size`, `color` and the legend; with no
+  clause, the graph as before).
+- **Ursa Web Shell: the Graph view in each theme's own colours.** The view
+  draws on the theme's background with its own edge ink and a categorical
+  palette stepped for white and for the dark sky, so the CSS inversion is
+  gone; switching the theme recolours an open view. `ursa-viz` has
+  `setTheme({background, edge, node, palette})` and a `Theme` in Rust, and
+  its `Layout` a `levels` getter.
+- **Ursa Web Shell: the Graph view says how far it is, and draws sooner**
+  (#390). The pane shows "Loading graph view…" within a moment of Enter,
+  then "Laying out · level k of n", then the counts and "Done". `ursa-viz`
+  and the layout worker start loading while the engine runs the query, the
+  layout gets the graph before the view is built, and nothing is drawn
+  before its first positions: `.graph rmat` (1M edges) first draws 0.95 s
+  after Enter in headless Chromium, from 4.6 s, and finishes its layout at
+  6.0 s, from 12.1 s.
+- **A new website for Ursa SQL, in `site/`**:
+  a landing page at `/` and the docs at `/docs/`,
+  built with Astro and Starlight and laid out after duckdb.org's docs, ready
+  to deploy as Workers static assets (worker `ursa-site`; not deployed yet).
+  The docs are the eight `docs/sql/` pages, regrouped under Get started and
+  Topics. `docs/sql/` stays, served by the Zensical site, until the cutover.
+  - `ursa-cli`'s docs test runs the SQL on the new pages too
+    (`site_docs_run`, with `{/* skip */}` for MDX), and
+    `function_reference_is_current` checks the site's copy of the function
+    reference as well. CI builds the site.
+  - Zensical builds into `zensical-site/` instead of `site/`, which is now
+    the new website's source.
+- **Coarse-to-fine ForceAtlas2, and the graph view lays out with it.**
+  `ursa_core::algo::layout_fa2_multilevel` and its incremental form
+  `Fa2Multilevel` coarsen the graph (heavy-edge matching, with a hub's
+  leftover leaves joining it, and isolated nodes set aside on a ring), lay
+  out its 50-node top level, then refine each finer level in a few
+  iterations. The output is the same bits on any thread count, and however
+  the work is split into steps. On one core a 10,000-node grid comes out as
+  a flat sheet in 2 s, where flat ForceAtlas2 leaves it folded after 1,500
+  iterations; a 16K-node R-MAT graph is as good in 3.5 s as flat after 17 s;
+  clustered graphs separate as well as flat. The `ursa-viz` worker uses it by
+  default (`&multilevel=0` in the demo for flat), drawing every node from the
+  first frame: a 1M-edge R-MAT graph takes shape in about 8 s in the browser,
+  where flat needs minutes. `Fa2State` gains `step_weighted` (an attraction
+  weight per edge) and `from_positions` (start positions and masses);
+  `layout_fa2` and `layout_fr` give the same bits as before.
+
+### Changed
+
+- **SQL: a stored graph index is memory-mapped, not read whole** (#382).
+  Loading one read the whole file on one core, so at full scale (2.42B
+  edges, an 18.6 GiB index) every query in a new process paid 15 s, even a
+  `hop` that touches a few thousand edges. Now the index file is mapped
+  (Linux, macOS): a traversal or path search reads only the adjacency lists
+  it visits, and an algorithm over the whole graph reads the file at the file
+  cache's speed, on all cores. On a 250M-edge graph (a 1.9 GiB index), a
+  1-step `hop` in a new process takes 0.16 s (was 6.6 s) and 0.2 GB of
+  memory (was 2.4 GB); `degree` 0.33 s (was 6.7 s); PageRank 2.8 s (was
+  18 s). Results and node numbering are unchanged. On Windows, which cannot
+  replace a mapped file, the index is read whole as before, but on all
+  cores.
+  - **Index file format version 3.** The layout is version 2's (raw
+    little-endian arrays at 64-byte-aligned offsets); each section now has
+    its own CRC-32 in the section table, and the trailer's CRC covers the
+    header, key and table. Loading checks those and the per-node sections
+    (offsets, node ids) at once; the edge arrays' CRCs are checked, in
+    parallel, before a whole-graph algorithm runs, and a mismatch drops the
+    stored index and builds it again, with a notice. A traversal relies on the
+    checked offsets and the kernels' bounds checks instead.
+  - **Indexes stored by 0.10 keep loading** (read whole and checked, as
+    before), and the first writer to load one rewrites it as version 3, with
+    a notice (`rewriting the stored index for g in club.ursa (…) in the
+    current format: …`). Version 1 files are still built again.
+  - A stored index is still never changed in place (a new one is renamed
+    over it, an eviction removes it, a chunk is only appended), so a process
+    keeps reading the index it mapped while another process replaces it.
+    Mapped pages count in a process's RSS once read, as shared, reclaimable
+    file cache.
+- **SQL: an index build interns a vertex table's keys while it interns the
+  edges, not before them** (#385, N49). With the edge scan parallel (#351),
+  reading the keys first was the serial part of a build with a vertex table:
+  a `.csv.gz` decompresses on one core, and the edges waited for it. Now the
+  keys and the edges are read and interned at once, on threads of their
+  own: the edges with a provisional numbering, until the last key is in;
+  then those are renumbered into the keys' numbering (one lookup per
+  distinct endpoint, then in place, in parallel) and the rest go straight
+  into it. The node numbering, the edges kept and the stored index are byte
+  for byte the ones interning the keys first gives, wherever the switch
+  falls; a test checks it with the keys in CSV, gzipped CSV and Parquet. On
+  4 cores, 96M edges behind a filter over 160M rows of zstd Parquet and a
+  40M-key vertex table: 19.8 s → 18.6 s with the keys in a 1.1 GiB
+  `.csv.gz` of three columns (its single-core decompression, about 14 s, is
+  now most of the build); a small `.csv.gz` or Parquet of the keys is as
+  before, within noise. The browser still reads the keys first.
+- **SQL: the build's read-ahead is a setting, scaled and capped**
+  (#385, N45). The partitions an index build decodes ahead of the one it is
+  interning held up to a fixed 1 GiB, which raised a build's peak memory by
+  about 0.7 GB. It is now `ursa.build_read_ahead`: `auto` by default, 256 MiB
+  per partition of the source (so 1 GiB from 4 partitions up, as before), at
+  most an eighth of the memory available to the process (`MemAvailable`, or
+  the cgroup's limit if lower), or a size `SET` for the session; `0` reads
+  the partitions one after another. A smaller read-ahead costs time: on the
+  96M-edge build above (4 cores), 1 GiB took 8.6 s at 4.2 GB peak RSS, 512
+  MiB 9.5 s at 3.8 GB, 256 MiB 9.7 s at 3.4 GB, and `0` 10.4 s at 3.1 GB.
+  The index is the same under any value.
+- **Weak and strong connected components run in parallel, with the same
+  labels** (#383). Both kernels ran on about one core (63 s and 82 s on the
+  full Bluesky graph, on 16 cores). Weak components now find, per thread and
+  range of edges, the edges that join two union-find sets, and replay only
+  those through the serial union-find, so every root is the one the serial
+  kernel picks. Strong components are found in parallel by trimming and
+  colouring rounds, over out-edges only (no transpose), and a serial DFS in
+  Tarjan's order, testing one bit per edge, then names each by Tarjan's root.
+  Labels are bit for bit the serial kernels', which tests pin per node and
+  compare at several pool sizes. On a 256M-edge R-MAT graph on a shared
+  4-core machine: weak 10.4 s to 6.3 s, strong 21.1 s to 13.8 s (the strong
+  kernel's serial DFS takes 0.25 s of it), with 120 MiB more heap at most
+  for weak and 70 MiB less for strong, on a 2 GiB graph. The serial kernels
+  still run on one thread, below 65,536 edges, and without the `rayon`
+  feature. `Linked::of`, run before every compact kernel, also no longer
+  makes an atomic update per edge.
+- **SQL: a database always opens** (#381, N44). A catalog statement that
+  fails when the database opens, such as a view over a data file that was
+  moved, renamed or deleted, or a database copied without its files, no
+  longer makes the database unopenable (`cannot open m.ursa: statement 1 of
+  its catalog failed`), with every statement, `DROP` included, failing the
+  same way. The object it defines is unavailable instead, and one notice
+  says why: `ursa: view v is unavailable: no file found at '…/t.csv'; DROP
+  VIEW v or restore the file`. Everything else works, in a writable or a
+  read-only open; `SHOW TABLES` and `.tables` still list it, and using it
+  fails with that message, as a broken view does in DuckDB. A view or graph
+  that uses an unavailable object is unavailable too, with its own notice.
+  `DROP` (with or without `IF EXISTS`) and `CREATE OR REPLACE` repair it.
+  Its statement stays in the catalog as it was, so restoring the file and
+  opening the database again brings it back.
+- **SQL: `SHOW ursa.index_storage_limit` shows just the value** (behaviour
+  change, #381, N46), `21GiB` or `8GiB`, like every other setting, not
+  `21GiB (the default: …)`. Where it comes from starts its description,
+  which `SHOW ursa.index_storage_limit VERBOSE` and `SHOW ALL VERBOSE` show.
+  The default limit is rounded down to a multiple of 4 GiB (it was a whole
+  GiB), so it no longer moves between runs as the free space changes a
+  little.
+- **SQL: storing an index's reverse adjacency is said** (#381, N47). When
+  the database closes and appends the reverse adjacency (or evaluated
+  weights) to a stored index, `ursa.notices = 'all'` says `stored the
+  reverse adjacency of g in club.ursa (+1.0 GiB, 2.3 GiB in all)`, and
+  `'on'` says it too when it brings the stored indexes to 90% of
+  `ursa.index_storage_limit` or more. A chunk that cannot be written is
+  said at `'on'`.
+- **`ursa`: a string inside a list, struct or map is quoted in its text**
+  (behaviour change, #386), as in DuckDB, so different values print
+  differently in CSV, TSV and the table: `['a, b', 'c']` is `['a, b', c]`
+  and `['a', 'b', 'c']` is `[a, b, c]`, which both were `[a, b, c]`, and
+  `['x]', NULL, 'NULL']` is `['x]', NULL, 'NULL']`, which was
+  `[x], NULL, NULL]`. A string is quoted when it is empty, is `NULL` in any
+  case, starts or ends with whitespace, or holds any of
+  `' " \ , : = [ ] { } ( )`; a `'` or `\` in it is escaped with `\`. Struct
+  field names and map keys follow the same rule, and a null inside a nested
+  value is `NULL` in the table too. The browser shell's table and CSV export
+  do the same. JSON stays the lossless format for nested results.
+- **SQL: `EXPLAIN` no longer draws the scans a held index skips** (#384,
+  N48). Under a path search whose index the session holds, the edge and
+  vertex scans are now counted on its line rather than drawn as its
+  children: `PathSearchExec: graph=g, search=…, index=stored, sources: 2
+  files, not read`. A path search over an index not held, and `EXPLAIN
+  ANALYZE`, are as before.
+- **SQL: `ANY SHORTEST` counts the paths it keeps, and the path limit is a
+  setting, `ursa.max_paths`** (#384, N50). A path search stopped at a fixed
+  10M paths, counting every partial path it held, and told an `ANY
+  SHORTEST` query to use `ANY SHORTEST`: from one well-followed Bluesky
+  account, the `{1,3}` histogram failed, where `hop` answers at once. Under
+  `ANY SHORTEST` (and `SHORTEST k`), whose search holds at most one (`k`)
+  partial path per node, the limit now counts the paths kept, never fewer
+  than one (`k`) per node of the graph, so one start node is never refused.
+  The limit is `SET ursa.max_paths = …` (default 10000000; 0 for none), and
+  the error names it, with the remedy that fits the query: a lower upper
+  bound or `ANY SHORTEST` without a selector, `hop(…)` with one.
+
+### Fixed
+
+- The browser shell's accessibility, look and onboarding. Tab and Shift+Tab
+  move the focus out of the terminal (they inserted spaces, so the keyboard
+  could not leave it), and the Datasets menu is a menu button: arrow keys,
+  Home, End, Enter, Space and Escape. A click on the theme toggle, Import,
+  Share, New or a dataset hands the keys back to the terminal; from the
+  keyboard the focus stays put. The grey text (types, footers, nulls) is
+  5.5:1 on white (it was 3.6:1). The logo is drawn at a legible size, the
+  favicon has no white tile and follows a dark browser, and the scrollbars
+  take the theme. On a phone the bar is one row (icons for New, Share and
+  Import under 420px), the terminal's input is 16px so iOS does not zoom
+  in, and a dataset's SQL is broken at spaces to fit the screen rather than
+  wrapped mid-word. Each dataset explains its steps in `--` comments at the
+  prompt, and the R-MAT dataset turns `.timer on`.
+
+- The browser shell's line editor:
+  - CJK and emoji take two cells and combining marks none, so the cursor is
+    where the characters are, and a long CJK line that wraps is drawn once
+    (it left a copy of its prompt for each edit). An emoji sequence (a ZWJ
+    family, a skin tone, a flag) is one character on screen, and Left,
+    Right, Backspace and Delete move over and delete what is seen as one
+    character whole; they split emoji into broken halves.
+  - A line of several that fills the terminal's width exactly no longer
+    leaves an empty row after it.
+  - Resizing the window redraws what is being typed for the new width at
+    once; it was left as the terminal rewrapped it until the next key.
+  - A line typed and run before the highlighter answered is coloured in the
+    scrollback; it stayed plain. Late replies for text since changed are
+    dropped.
+  - Shift+Enter adds a line without also sending the line to the shell.
+  - `.help shortcuts` lists every key the editor knows, and only those:
+    Left and Right, Home and End, Backspace and Delete, Tab and the Ctrl
+    keys were missing, and Up and Down move between the lines typed first.
+
+### Security
+
+- **The browser shell is safer to open from a link.** A shared link
+  (`#run=`) lists its commands and asks `Run N shared commands? [y/N]`; only
+  `y` runs them, and a link's `.export` is skipped, so it cannot download
+  files. Control characters (ESC above all) in a replayed command are shown
+  as escapes (`\u{1b}`), and `.print` writes them so in the CLI too, keeping
+  lines and tabs, so text cannot move the cursor or restyle the terminal.
+  Import takes any file name (`données.csv`, `a#b.csv`, `order.csv`), and
+  its errors print below the prompt instead of over it. The Worker answers
+  a path with a malformed `%` escape with 404, not 500, and every response
+  carries a Content Security Policy (`frame-ancestors 'none'`, the page's
+  own scripts, fonts and fetches only), `X-Content-Type-Options: nosniff`
+  and `Referrer-Policy: no-referrer`; the local preview server sends the
+  same, and the e2e test checks them and that the page runs with no
+  violation.
+
+## [0.10.0] — 2026-11-17
+
+### Added
+
+- **`ursa`: shell fixes.**
+  - A null in a column of type `Null` (`SELECT NULL AS n`) shows `NULL`, as
+    other nulls do; it was a blank cell. So does a dictionary's null value.
+  - A table too wide for the screen is narrowed only as much as it needs:
+    its widest values are cut first, and no shorter than the column's name,
+    before any column is left out. Before, every long value was cut to 20
+    characters even when two would do. When columns are left out, a column
+    too wide to fit no longer stops the others: the columns after it on the
+    other side are still shown.
+  - The footer stays as wide as the table: the column count goes on a line
+    of its own when the two counts do not fit on one, and is left out when
+    nothing was left out. The space between the counts is at least two.
+  - `--max-width N` sets the table width from the command line, as
+    `.maxwidth N` does, and wins over an init file's `.maxwidth`.
+  - Values are drawn as they are: bidirectional overrides, zero-width
+    spaces, line and paragraph separators and byte order marks are written
+    as escapes (`\u{202e}`), as control characters were, and so are a
+    column name's. Zero-width joiners are not: emoji sequences and the
+    scripts that use them stay as they are.
+  - A dot-command may end with `;` (`.tables;`, `.mode csv;`), as
+    `.describe` could. The start of a command (`.q`, `.tab`) gets a
+    suggestion, `did you mean '.quit'?`, and is not run.
+  - `.describe NAME` finds a table or view in any case, as it found graphs
+    (`.describe Mixed` for a table created as `"Mixed"`), and reads NAME as
+    a name: `.describe v; SELECT 99` is an error instead of two statements.
+  - What is typed is coloured as part of the statement typed so far, in the
+    terminal and the browser: a string or comment left open on one line
+    goes on in the next, and a next line starting `.5` is SQL, not a
+    command. `E'…'` strings, `$$…$$` and `$tag$…$tag$` strings and nested
+    `/* /* */ */` comments are coloured as they are read.
+  - Ctrl-C during a `.read` no longer counts it as still running; after 16,
+    every `.read` failed as nested too deep.
+  - `--format arrow` with no query that returns a result is an error, not an
+    empty output that exits 0, and `.mode arrow` says to give
+    `--format arrow` on the command line, in the shell and in a script.
+
+### Changed
+
+- **`ursa`: JSON and NDJSON write `null` for a null** (behaviour change,
+  #350). Every row object has every column, in column order, as DuckDB
+  writes them: `SELECT NULL AS a, '' AS b` is `[{"a":null,"b":""}]`, which
+  was `[{"b":""}]`, so a missing key no longer stands for a null. The
+  browser shell's JSON export does the same.
+- **`ursa`: CSV and TSV write an empty string as `""`** (behaviour change,
+  #350), as DuckDB does, so it can be told from a null, which is still an
+  empty field: `SELECT NULL AS a, '' AS b` is `,""`, which was `,`. The
+  browser shell's CSV export does the same.
+- **SQL: an index build decodes its source's partitions in parallel**
+  (#351, N30). The build read its edge plan one partition at a time to keep
+  the order that numbers the nodes, so a filtered view over a large Parquet
+  file spent its build in zstd decompression on one core while the other
+  scan workers waited. Each partition now runs as its own task, and its
+  batches are interned in partition order, so the node numbering, the CSR and
+  the stored index are byte for byte the ones a serial read gives (a test
+  checks it over a multi-partition, multi-row-group source). Partitions ahead
+  of the one being interned hold at most 1 GiB of decoded batches between
+  them. The vertex keys, and the weights read beside an index, are read the
+  same way. On a synthetic 120M-row zstd Parquet (1M-row row groups) behind a
+  filter no statistics prune (`t < 5000`, 5% kept, 6M edges), on 4 cores:
+  3.66 s → 1.55 s, against 1.2 s for the parallel SQL scan of the same view.
+  `cargo run --release -p ursa-engine --example filtered_build` measures it.
+- **SQL: the build notice no longer guesses at a filtered view's edges**
+  (#351, N29). Over a filter the statistics cannot settle, DataFusion's
+  estimate is its default 20% selectivity, so a view keeping 1K of 1M rows
+  was announced as `about 200.0K edges`, and Bluesky's 95.7M-edge view as
+  2.4B. Such a build now says what it reads: `reading about 1.0M rows to
+  build the index for g2…`; an edge count is given only when the statistics
+  have one, exact or unfiltered. The `built` notice gives the real count, as
+  before. `ursa_engine::graph::BuildInfo` holds a `BuildSize` in place of
+  its `edges` pair.
+- **SQL: `EXPLAIN` marks a path search over a held index** (#351, N38).
+  `PathSearchExec: graph=g, search=…, index=stored (sources not read)` (or
+  `index=cached`, for one already in the session) says that the edge and
+  vertex scans drawn under it will not run, where the plan read as if the
+  index were not used.
+- **Louvain builds its working graph in less memory** (#352). The graph was
+  scattered into padded `(u32, f64)` pairs, 16 bytes an entry, and copied
+  out while they were still held, so building it peaked at about the sum of
+  two copies of the adjacency (5.9 GB on the Bluesky follows graph, 95.7M
+  edges). Now the scatter buffers become the final arrays, compacted in
+  place; targets and weights are separate arrays (12 bytes an entry); and an
+  unweighted run scatters 4-byte targets and counts its parallel edges for
+  their weights. Results are unchanged, bit for bit. On an R-MAT graph of
+  100M edges (4.3M nodes), Louvain's peak heap went from 5,734 MB to
+  3,704 MB unweighted and to 4,928 MB weighted (peak RSS 6.50 → 4.08 GB and
+  7.28 → 5.57 GB); the building step itself fell from about 5.5 GB to about
+  2.4 GB, and the peak is now aggregating the first level. `cargo run
+  --release -p ursa-core --example louvain_memory` measures it.
+- **SQL: `SET` lasts for the session** (behaviour change, #353; reverses
+  #327's persistence). `SET` and `RESET` change only the current session, in
+  any database, writable or read-only, as in DuckDB, Postgres and
+  DataFusion: nothing is written to the catalog. Since 0.8, `SET
+  ursa.index_storage_limit = '50MiB'` in a writable database was saved for
+  good, and a limit tried "for now" evicted gigabytes of indexes at the next
+  build. To keep a setting, put the `SET` in `~/.ursarc` (the shell) or an
+  `-init` file (scripts too). A limit 0.8 or 0.9 saved is no longer applied:
+  opening the database says so once (`ursa: club.ursa has a saved
+  ursa.index_storage_limit = 50MiB, which is no longer applied; …`), and a
+  writable open removes it from the catalog.
+  - **Lowering the limit never removes a stored index.** A limit decides
+    only whether a new index is stored; eviction makes room for a new index
+    under the session's limit, least recently used first, never more than it
+    needs. If the stored indexes already take more than a lower limit, no new
+    index is stored and nothing is evicted, and the `SET` says so (`ursa:
+    3.8 GiB of indexes are stored in club.ursa, more than the 50MiB limit;
+    they are kept, and new indexes won't be stored`).
+  - **The default limit follows the disk** (N32): 25% of the free space on
+    the database's disk, counting the indexes it stores, in whole GiB, at
+    least 4 GiB (the old default) and at most 64 GiB. At 4 GiB, three graphs
+    over the same 95.7M edges evicted each other, each eviction costing a
+    30 s rebuild later. The setting's value is `auto` until `SET`, and
+    `SHOW ursa.index_storage_limit` says the limit in effect and where it
+    comes from (`8GiB (SET for this session)`, or `25GiB (the default: 25%
+    of 100.2 GiB: …)`).
+  - The `stored` notice says how the index grows once an algorithm adds its
+    reverse adjacency (about 1.75×): `stored in club.ursa (768.0 MiB; about
+    1.5 GiB once an algorithm adds the reverse adjacency)`, or `(…, with its
+    reverse adjacency)` when it is already in it.
+- **SQL: `ursa.index_storage_limit` belongs to the database** (behaviour
+  change, #327; its persistence is reversed by #353 above, and `SET` now
+  lasts for the session). `SET` in a writable database is stored in the catalog
+  (a new `settings` object; older versions ignore it), applied when the
+  database is opened and shown by `SHOW`; `RESET` goes back to the default.
+  Stored indexes obey only the stored limit or the default: a read-only or
+  in-memory session's `SET` lasts for that session and never evicts, so a
+  temporary small limit can no longer delete a large stored index. Eviction
+  runs only to make room for an index being stored, least recently used
+  first, evicting no more than it must and never an index a running query
+  uses; if those leave no room, nothing is evicted and the new index is not
+  stored.
+
+### Fixed
+
 - `ursa --format csv` and `tsv` write lists, structs and maps, as DuckDB
   does, as their text form, quoted where CSV needs it (`"[1, 2]"`, with
   `NULL` for a null inside one). They failed with "Nested type List(Int64)
@@ -2827,19 +2618,54 @@ The distribution is `ursa-graph`; the import name is `ursa`.
   `CREATE PROPERTY GRAPH` and `pagerank` example, run in CI with the SQL
   docs. The Python library is the second path (#354).
 
-- The browser shell's accessibility, look and onboarding. Tab and Shift+Tab
-  move the focus out of the terminal (they inserted spaces, so the keyboard
-  could not leave it), and the Datasets menu is a menu button: arrow keys,
-  Home, End, Enter, Space and Escape. A click on the theme toggle, Import,
-  Share, New or a dataset hands the keys back to the terminal; from the
-  keyboard the focus stays put. The grey text (types, footers, nulls) is
-  5.5:1 on white (it was 3.6:1). The logo is drawn at a legible size, the
-  favicon has no white tile and follows a dark browser, and the scrollbars
-  take the theme. On a phone the bar is one row (icons for New, Share and
-  Import under 420px), the terminal's input is 16px so iOS does not zoom
-  in, and a dataset's SQL is broken at spaces to fit the screen rather than
-  wrapped mid-word. Each dataset explains its steps in `--` comments at the
-  prompt, and the R-MAT dataset turns `.timer on`.
+## [0.9.0] — 2026-11-10
+
+### Added
+
+- **`ursa`: tables and prompt as DuckDB's.** A table is a box drawn with
+  line characters, each column's type under its name (Arrow's name for it,
+  as `DESCRIBE` and `arrow_typeof()` give it), numbers aligned right and
+  `NULL` for a null. In a terminal it fits the terminal's width:
+  long values are cut short and middle columns left out, with a `…` column
+  and a footer, `17 columns (10 shown)`; `.maxwidth N` sets the width. Types
+  and nulls are dimmed unless `NO_COLOR` is set. The prompt names the
+  database, `memory U` or `club U` for `club.ursa`, and a statement's next
+  lines are indented to line up with it instead of starting ` ...>`, so a
+  statement copied from the terminal is still SQL. The browser shell draws
+  tables with the same code, the new crate `ursa-shell`.
+- **`ursa`: the shell is a library, and the browser runs it.** The shell
+  (dot-commands, SQL a line at a time, output formats) moves from `ursa-cli`
+  to `ursa-shell`, and `ursa-wasm`'s `WebShell` is that shell for a page's
+  terminal, as DuckDB's web shell is DuckDB's CLI: fed the Getting Started
+  script a line at a time it prints what `ursa` prints. `.help` lists the
+  commands as DuckDB does, `.help PATTERN` the matching ones, `.help graph`
+  is a page on the graph SQL and `.help shortcuts` the keys. New `.version`
+  and `.print`. In a colour terminal what is typed is highlighted (keywords,
+  strings, comments, dot-commands), the prompt is orange, and errors are red.
+
+### Changed
+
+- **The crates `ursa-cli` installs from crates.io** (`ursa-core`,
+  `ursa-io`, `ursa-engine`, `ursa-sql`, `ursa-cli`, and since 0.9.0
+  `ursa-shell`) are released together at one version, since 0.7.0.
+  `ursa-core` and `ursa-io` no longer follow the Python package's version,
+  and the release workflow refuses a tag where any of them differ. A
+  development build's `ursa --version` names its commit, for example
+  `ursa 0.7.0-dev (a1b2c3d4e)`. Releases publish to crates.io by
+  Trusted Publishing, with no stored API token.
+- **Stable and nightly channels for `ursa-cli`** (#323, after 0.8.0). A stable release now
+  starts by itself when a release PR is merged: the merge to `main` that sets
+  a new release version builds every target, tags the commit, publishes to
+  crates.io with no approval step, and makes the GitHub Release. Every merge
+  to `main` at a `-dev` version also refreshes one rolling GitHub prerelease,
+  `nightly`, with binaries only (nothing on crates.io). Install it with
+  `curl -fsSL https://cldixon.github.io/ursa/install.sh | URSA_CHANNEL=nightly sh`
+  (or `sh -s -- --nightly`), or `$env:URSA_CHANNEL = 'nightly'` before the
+  PowerShell installer. The default stays stable. A nightly's
+  `ursa --version` names its version, date and commit, for example
+  `ursa 0.9.0-nightly.20261107 (a1b2c3d4e)`.
+
+### Fixed
 
 - The browser shell no longer crashes on a fixed-length `GRAPH_TABLE`
   pattern from a bound node (`MATCH (a WHERE a.id = 0)-[e]-(b)`). rustc
@@ -2848,60 +2674,347 @@ The distribution is `ursa-graph`; the import name is `ursa`.
   the check is written without the nested `Option` it miscompiled. CI's
   browser test now builds at "z" too, and runs a `GRAPH_TABLE` step.
 
-- The browser shell's line editor:
-  - CJK and emoji take two cells and combining marks none, so the cursor is
-    where the characters are, and a long CJK line that wraps is drawn once
-    (it left a copy of its prompt for each edit). An emoji sequence (a ZWJ
-    family, a skin tone, a flag) is one character on screen, and Left,
-    Right, Backspace and Delete move over and delete what is seen as one
-    character whole; they split emoji into broken halves.
-  - A line of several that fills the terminal's width exactly no longer
-    leaves an empty row after it.
-  - Resizing the window redraws what is being typed for the new width at
-    once; it was left as the terminal rewrapped it until the next key.
-  - A line typed and run before the highlighter answered is coloured in the
-    scrollback; it stayed plain. Late replies for text since changed are
-    dropped.
-  - Shift+Enter adds a line without also sending the line to the shell.
-  - `.help shortcuts` lists every key the editor knows, and only those:
-    Left and Right, Home and End, Backspace and Delete, Tab and the Ctrl
-    keys were missing, and Up and Down move between the lines typed first.
+## [0.8.0] — 2026-11-07
+
+### Added
+
+- **`ursa`: CLI and semantics polish** (#328).
+  - A table shows at most 40 rows, as DuckDB's does: a longer result shows
+    its first 20 and last 20 rows, three rows of `·` between them, and a
+    footer, `39,650,447 rows (40 shown)`. `.maxrows N` (in the shell, a
+    script or an init file) and `--max-rows N` change it, with 0 for every
+    row; `--max-rows` wins over an init file's `.maxrows`. CSV, TSV, JSON,
+    NDJSON and Arrow still write every row. Before, `FROM degree(g)` on a
+    39.65M-node graph printed 39.65M lines.
+  - SIGINT (Ctrl-C) cancels a `-c`, `-f` or stdin run: `Error: interrupted`
+    on stderr, nothing more on stdout, exit status 130, and the database's
+    lock released. Before, a `louvain` sent SIGINT ran to completion,
+    printed its result and exited 0. In the shell, Ctrl-C still cancels the
+    running statement and returns to the prompt, now also for an algorithm,
+    and the shell exits at once afterwards.
+  - `.timer` reports `Run Time (s): real … user … sys …`, as DuckDB does:
+    CPU time in user code and in the kernel, over all threads, as well as
+    wall time.
+  - A syntax error names a place in the text you wrote. Before, its line and
+    column pointed into the text the `GRAPH_TABLE` and FROM-first rewrites
+    made of it. A reserved word used as a name says to quote it
+    (`` `from` is a reserved word; to use it as a name, quote it: "from" ``).
+  - `SOURCE KEY (from) DESTINATION KEY (to)` works: the FROM-first rewrite
+    no longer reads `(from)` as a query, which gave "Expected: ), found: *".
+  - An unknown column that is part of a name with a `-` in it (`date` from an
+    unquoted `date-created`) says to quote the name.
+  - A date out of a nanosecond timestamp's range in `date_trunc` (or another
+    timestamp function) says to filter the dates or use `extract(year FROM
+    …)`, after arrow's cast error.
+  - Docs: `degree` counts each parallel edge, and its reference shows how to
+    count distinct neighbours; integer division and decimals in "Differences
+    from DuckDB"; convert large vertex CSV files to Parquet once, in the
+    database and statements pages.
+- **`GRAPH_TABLE` through the graph index** (#325). The results are the
+  same; what changes is how a match runs.
+  - A node is *bound* when a condition on it alone names its keys:
+    `a.id = 7`, `a.id IN (1, 2)` or `a.id IN (SELECT …)`. From a bound node,
+    the fixed-length edges of its path are followed on the graph index, the
+    one `hop` uses, each from the nodes the one before reached, rather than
+    joined to the whole edge table: `MATCH (a WHERE a.id = 7)-[]->(b)-[]->(c)`
+    reads only the edges at the nodes it reaches. On a 20M-edge R-MAT graph
+    with a stored index, one edge from a bound node takes about as long as
+    `hop` (see the PR for the numbers).
+  - A node the query reads only the key of is not joined to its vertex
+    table: its key comes from the index. A vertex table is scanned only for
+    the properties the query reads.
+  - A path search whose last node is bound (`(b WHERE b.id = 9)`) stops once
+    it has that node's paths: `ANY SHORTEST` from one node to another takes
+    about as long as `shortest_path`.
+  - `EXPLAIN` shows each edge followed on the index as a `PathSearchExec`
+    of one edge (`-[]->{1,1}`), and `, targets` on a search that stops at
+    its last node; `EXPLAIN ANALYZE` counts the path prefixes each search
+    extended (`expanded`).
+  - Edges are still joined when no node is bound, when the query reads an
+    edge's columns, and when the edge table or its vertex tables are not
+    files or views over files (an in-memory table's index is not kept).
+  - A missing property is named in the pattern's terms: "node 'a' has no
+    property 's'; its properties are club, id", with a hint to name an edge
+    to read its columns, where DataFusion named an internal relation
+    (`__ursa_1.s`).
+
+### Changed
+
+- **Isolated vertices cost the algorithms next to nothing** (#326). A vertex
+  table's keys with no edges are nodes, and on real data they can be most of
+  them (37.2M of the Bluesky follows graph's 39.65M). `pagerank`, `louvain`,
+  `label_propagation`, `connected_components` (weak and strong) and the
+  triangle pass behind `triangle_count` and `clustering_coefficient` now run
+  on the nodes with at least one edge, and fill in each isolated node's
+  result, which is closed-form: its own component or community, no
+  triangles, and for PageRank its share of the teleport and of the dangling
+  score (an isolated node is dangling too). Results are unchanged, bit for
+  bit, label values and order included: PageRank carries every isolated node
+  as one value and adds it into its sums where a run over every node does,
+  and the community kernels visit the other nodes in the order their seeded
+  permutation of every node gives. The Python library shares the kernels, so
+  a subgraph (a filtered edge frame) whose nodes lose every edge gains too.
+  On an R-MAT graph of 5M edges with its 180K nodes spread among 20M (99%
+  isolated), the kernels' time and peak memory, before → after: PageRank
+  4.84 s / 828 MB → 0.44 s / 194 MB, Louvain 18.1 s / 2,342 MB → 2.6 s /
+  283 MB, label propagation 4.8 s / 240 MB → 1.3 s / 169 MB, weak
+  components 180 MB → 88 MB, triangle count 258 MB → 105 MB; the memory left
+  is mostly the result, one value per node (0.06 s / 5 MB and 1.3 s /
+  276 MB for PageRank and Louvain without the isolated nodes). What remains
+  per isolated node is the result and, for the community kernels, the seeded
+  permutation of every node, whose order they keep. `cargo run --release -p
+  ursa-core --example isolated_vertices` measures the kernels, and
+  `benchmarks/sql_scale/isolated.py` the `ursa` binary end to end. The function
+  reference says what isolated nodes still change: PageRank's scores sum to
+  1 over every node, so more keys give lower scores, and each isolated node
+  is a community, so `count(DISTINCT louvain)` counts them; count
+  communities of more than one member with `GROUP BY louvain HAVING
+  count(*) > 1`.
+- **SQL: `hop` returns `(seed, id, distance)`** (breaking, #328). It
+  returned `(src, dst)`, but its rows are nodes reached from a seed, not
+  edges: `seed` is the seed, `id` a node reached and `distance` (Int64) the
+  fewest steps from the seed to it. Rename `src` to `seed` and `dst` to `id`
+  in queries over `hop`. The Python library's `ur.hop` is unchanged: it still
+  returns an `EdgeFrame` of `(src, dst)`.
+- **SQL: notices about stored indexes and slow builds** (#327). The engine
+  says, one line each, what it does on its own that a user waits for or
+  loses; `ursa` prints them on stderr as `ursa: …`, so stdout holds only
+  results. At `ursa.notices = 'on'` (the default): an index build that runs
+  for more than a second (`building the index for g (95.7M edges)…`, then
+  `built … in 30.7 s; stored in club.ursa (1.4 GiB)`), and every index not
+  stored (larger than `ursa.index_storage_limit`, with the `SET` that keeps
+  it; or the database is read-only), evicted, or whose write failed. `'all'`
+  adds every build, load and store; `'off'` and `ursa --quiet` (`-q`) print
+  none.
+- **SQL: the lock error names the other process** and suggests
+  `ursa --readonly` to query meanwhile (#327).
+
+- **SQL: a portable stored-index key** (#327). Paths inside the database's
+  directory are part of the key relative to it, so a database moved with its
+  data keeps its stored indexes; a file named in `FROM` is keyed by what it
+  reads rather than the name it was written as, so a view defined in this
+  process and the same view replayed later share an index; and only the file
+  options that change what is read are in it, not DataFusion's `Debug` text
+  of every listing option, so an unrelated setting or a DataFusion upgrade no
+  longer invalidates every index. The manifest is version 2: indexes stored
+  by earlier versions are removed once by the first writer (with a notice)
+  and built again when first used, never read under the old key.
+
+### Fixed
 
 - A CSV file DataFusion cannot read is named by its path, with its leading
   `/` (`cannot read /Users/me/x.csv: …`), not by its object store location
   (`Error when processing CSV file Users/me/x.csv`); stored index keys keep
   local paths whole too (#327).
 - `RESET ursa.<setting>` works; DataFusion refused it for Ursa's settings.
+
+## [0.7.0] — 2026-11-06
+
+### Added
+
+- **Ursa SQL: SQL/PGQ graphs as DuckPGQ defines them, `GRAPH_TABLE`
+  pattern matching and FROM-first queries** (#295, #296, #297, #306,
+  #307; these extend 0.6.0's `CREATE PROPERTY GRAPH`).
+  - Graphs are defined with SQL/PGQ `CREATE PROPERTY GRAPH`: any number of
+    vertex and edge tables, `AS` names, `LABEL`, `PROPERTIES`, and a vertex
+    `KEY` that may be left out (the primary key, or the column the edges
+    `REFERENCES`, as DuckPGQ infers it), so DuckPGQ graph definitions run as
+    written (#295), DuckPGQ's `PROPERTIES (…) LABEL x` order included
+    (#307). Ursa adds optional vertex tables. A graph of one edge
+    table is a schema: `g.edges` and `g.nodes`. An algorithm runs on one
+    vertex table and one edge table, named as DuckPGQ names them when a graph
+    has several: `pagerank(g, person, knows)`. `DROP PROPERTY GRAPH`,
+    `SHOW GRAPHS` and `DESCRIBE [PROPERTY] GRAPH` manage them.
+  - SQL/PGQ pattern matching: `GRAPH_TABLE (g MATCH (a)-[e]->(b) WHERE …
+    COLUMNS (…))` with labels, every edge direction, element and pattern
+    conditions, and several paths sharing variables, planned as joins
+    (#296). Quantified edges (`-[e]->{1,3}`, `->*`, `+`, `?`), path
+    variables, `ANY SHORTEST`, `ALL SHORTEST`, `SHORTEST k`, the path modes
+    `TRAIL`, `SIMPLE` and `ACYCLIC`, and `path_length(p)`, `vertices(p)`,
+    `edges(p)` and `element_id(p)`, searched breadth-first on the graph
+    index rather than joined; among equally short paths, the one whose edges
+    come first in the edge table (#297).
+  - DuckDB's FROM-first queries work: `FROM t [WHERE …]` is
+    `SELECT * FROM t …` (#306).
+
+- **Ursa SQL: DuckDB familiarity** (#313).
+  - `.jsonl` and `.ndjson` files, and compressed ones (`.jsonl.gz`,
+    `.ndjson.zst`, `.bz2`, `.xz`), are read as newline-delimited JSON, as
+    `.json` is, by path, glob, directory or URL. `COPY … TO 'out.jsonl'`
+    writes them.
+  - `read_parquet(path)`, `read_csv(path, header =>, delim =>, quote =>,
+    compression =>)` and `read_json(path, compression =>, format =>
+    'array')` read a file in the format they name, whatever its extension.
+    The path may be a glob, a directory, a URL or a list of paths; options
+    are named with `=>` or DuckDB's `=`. `read_csv_auto`, `read_json_auto`
+    and `read_ndjson` are other names. A view over one, in a database,
+    keeps its paths relative to the database file.
+  - `SHOW TABLES` leaves out `information_schema`'s own views.
+  - Docs: a "Differences from DuckDB" page, the file formats and `read_*`
+    functions in the statements page, and `COPY`'s row count.
+- **`ursa` for agents and scripts** (#312):
+  - `-f` files, `-c` and SQL on stdin take dot-commands, as `-init` files
+    and `.read` do, and as in DuckDB: `.timer on`, `.mode csv`, `.read`. In
+    a script, `.quit` and `.exit` end the run with status 0, and an unknown
+    dot-command is an error. With `--format arrow`, a dot-command's text
+    (the timer's, say) goes to stderr, so stdout stays one Arrow stream.
+  - `ursa --skill` prints the agent skill (`skills/ursa-sql/SKILL.md`),
+    built into the binary. `--help` ends with examples, a
+    `CREATE PROPERTY GRAPH` line, `ursa_functions()`, `--format json`,
+    `--skill` and the docs URL; the shell's `.help` and the installers point
+    to the docs too.
+  - `.functions NAME` shows one function's summary, its parameters one a
+    line (type, default, what it does, the values it takes) and its output
+    columns. A name that is not a function gets a suggestion.
+  - DuckDB statements Ursa does not have (`SUMMARIZE`, `PIVOT`, `UNPIVOT`,
+    `INSTALL`, `LOAD`, `PRAGMA`) and the `USING SAMPLE` clause are refused
+    with what to write instead, not with a parser error.
+  - `TABLESAMPLE` is refused. DataFusion parsed it but read every row, so a
+    sample silently returned the whole table.
+
+### Changed
+
+- **SQL: a vertex table defines the graph's node set** (behaviour change,
+  #311). With `VERTEX TABLES`, every algorithm, statistic, traversal,
+  `neighbors_agg` and `GRAPH_TABLE` path search runs on the vertex table's
+  keys, as SQL/PGQ and DuckPGQ do: a node on no edge is a node (degree 0, a
+  row in every result, a seed that reaches nothing), and a subgraph over a
+  filtered edge view keeps every vertex, as a filtered edge frame in Python
+  keeps its parent's nodes (parity tests cover it). Before, the algorithms saw
+  only the edges' endpoints, so isolated vertices were missing and
+  `describe(g, nodes => 'all')` and `'touched'` agreed. An edge whose source or
+  destination is not a key is now left out, as DuckPGQ's inner join leaves it
+  out; `describe` reports how many in a new column, `n_dropped_edges` (0
+  without a vertex table). `g.nodes` lists the vertex table's rows only (it
+  used to add such endpoints with NULL attributes); `g.edges` is still every
+  row. Graphs without a vertex table are unchanged. The vertex keys are read
+  as one column, streamed and interned before the edges, and are part of a
+  stored index's key, so changing the vertex table rebuilds the index;
+  indexes stored before this change stay valid for graphs without a vertex
+  table.
+- **Behaviour change (SQL):** `neighbors_agg`'s `count` and `n_unique`
+  return `UInt32`, as `degree` does, not `Float64`. `min` and `max` take
+  strings, dates, times and timestamps too, and return a value of the same
+  type (#313). The Python library is unchanged.
+- `ursa-cli` releases can start from GitHub: Actions -> Release ursa-cli ->
+  Run workflow on `main`, with `release` and the version. The run builds and
+  tests every target, then tags the commit it built; publishing still waits
+  for the maintainer's approval. Pushing a tag works as before.
+- **Behaviour change:** `.functions` lists each graph function's name,
+  family and the first sentence of its summary; before, it printed every
+  column of `ursa_functions()`, too wide to read. A statement that returns
+  rows prints its
+  header even with no rows, and DDL and `SET` print nothing; a test now
+  holds every kind of statement to that (#312).
+- `CREATE PROPERTY GRAPH` errors put their hint after the main clause:
+  "multi-column keys are not supported yet at Line: 2, Column: 36; KEY,
+  SOURCE KEY, DESTINATION KEY and REFERENCES take one column". Before, the
+  hint sat in parentheses in the middle of the sentence (#312).
+
+### Fixed
+
 - `ursa --format csv … | head` (and `tsv`) ends quietly with status 0 once
   the reader is gone, as the other formats do. Before, it printed "Error: Csv
   error: Broken pipe" and exited 1 (#317).
 
+## [0.6.0] — 2026-11-06
+
+### Added
+
+- **Ursa SQL 0.6: a SQL engine for graph analytics, and the `ursa`
+  command-line tool** (crate `ursa-cli`; the engine crates are
+  `ursa-engine` and `ursa-sql`). This is its first release. It is
+  versioned apart from the Python package.
+  - Any Parquet or CSV file is a table: `SELECT * FROM 'edges.parquet'`,
+    with globs, directories, compressed CSV, and `s3://`, `gs://`, `az://`
+    and `https://` URLs. Built on DataFusion 55.2.
+  - Graphs are defined with SQL/PGQ `CREATE PROPERTY GRAPH`, with an
+    optional vertex table. A graph is a schema: `g.edges` and `g.nodes`.
+    `DROP PROPERTY GRAPH`, `SHOW GRAPHS` and `DESCRIBE GRAPH` manage them.
+  - Every algorithm and statistic of the Python library (not the layouts or
+    the neighbour aggregations) is a table function with named parameters
+    (`pagerank(g, damping => 0.9)`), with the same names, defaults and
+    values. `algorithms(g, …)` runs
+    several over one index in one call. `hop`, `random_walk` and
+    `shortest_path` are traversals, with seeds from a list or a subquery.
+    `weight =>` takes any expression over the edge columns.
+  - `SELECT * FROM ursa_functions()` lists every graph function with its
+    parameters, defaults, accepted values, outputs and NetworkX equivalent.
+  - A `.ursa` database file keeps views, external tables and graphs, and
+    stores the graph indexes it builds, so a later process does not rebuild
+    them. A changed source file is noticed and its index rebuilt. `ATTACH`,
+    `--readonly`, and `SET`/`SHOW ursa.index_storage_limit`.
+  - An interactive shell with DuckDB-style dot-commands, `-init` files,
+    `~/.ursarc` and history; output as table, CSV, TSV, JSON, NDJSON or
+    Arrow (`--format`); `-c`, `-f`/`--file` and stdin run SQL and exit,
+    as in DuckDB; `ursa --version`.
+  - Docs: a new SQL section on the docs site, with a function reference
+    generated from `ursa_functions()`. Every SQL example in it runs in CI.
+  - An agent skill for writing Ursa SQL, in `skills/ursa-sql/`.
+  - Prebuilt binaries for Linux (x86_64, aarch64), macOS (x86_64, Apple
+    silicon) and Windows (x64) on the GitHub Releases page, and a one-line
+    installer for them that checks each download's SHA-256 checksum:
+    `curl -fsSL https://cldixon.github.io/ursa/install.sh | sh`, or
+    `irm https://cldixon.github.io/ursa/install.ps1 | iex` on Windows.
+
+### Changed
+
+- A weighted algorithm over `scan_edges` reads the file as a stream. It
+  builds the index and evaluates the weights one batch at a time, so the
+  rows are never all held in memory. Before, it collected every row first.
+  Weighted PageRank on a 20M-edge R-MAT graph now peaks at 615 MB, down
+  from about 1,040 MB; the SQL engine peaks at 589 MB. Results are
+  bit-identical (#267).
+- The node-id rules for an in-memory table now run in Rust, in
+  `ursa_io::ids`, the same code a scan and the SQL engine use. These rules
+  are: which column types hold ids and what they canonicalize to,
+  `string_view` columns read as strings, and the rows `on_null="drop"`
+  removes. Before, `python/ursa/_io.py` held its own copy. Errors, warnings
+  and drop counts are unchanged. With `on_null="drop"` and no null
+  endpoints, the table's columns are no longer copied (#269).
+- Source reading moved out of the `ursa-plan` crate into a new workspace
+  crate, `ursa-io`: Parquet and CSV scans, the CSV options and type
+  inference, the Parquet statistics guard, object-store and URL handling, and
+  building a topology from a scan. It does not depend on `ursa-plan`, so any
+  engine built on Ursa reads files as the DataFrame library does.
+  `ursa-plan` depends on it and re-exports what it used, so nothing else
+  changes: the Python API, results and error messages are the same (#233).
+- The graph functions' specs and dispatch moved into `ursa-core`, as
+  `ursa_core::catalog`: each algorithm's, layout's, neighbour aggregation's
+  and statistic's parameters, defaults, accepted values, directions, output
+  columns and NetworkX equivalent, the validation of a call's arguments, and
+  the kernel dispatch (with the work sharing between `triangle_count` and
+  `clustering_coefficient`, the symmetric views and a layout's two columns).
+  `ursa-plan` resolves and runs every graph column through it, so the
+  DataFrame library and the SQL engine share one implementation. The Python
+  API, results, row order and error messages are unchanged (#236).
+- Upgraded DataFusion 54 → 55.2, arrow, `arrow-pyarrow` and parquet 58 → 59.3
+  and pyo3 0.28 → 0.29 (object_store stays on 0.13, the line DataFusion 55
+  uses). Results, row order and error messages are unchanged. Building from
+  source now needs Rust 1.94 or later (DataFusion 55's minimum; was 1.88).
+- **Behaviour change:** `shortest_path` takes one node id for `source` and
+  one for `target`. A list, tuple, array or other sequence of several ids (or
+  of none) raises `ValueError` where `shortest_path` is called, naming the
+  parameter and how many ids it got: `shortest_path(source=) must be one node
+  id; got 2 ids. …`. It raised `NotImplementedError: seed ids must be all
+  integers or all strings.` at `collect()`. A sequence of exactly one id is
+  that id, as the SQL engine reads it; it raised the same
+  `NotImplementedError` (#252).
+- **Behaviour change:** a traversal's node ids (`hop(...).from_()`,
+  `random_walk(start=)`, `shortest_path(source=, target=)`) are integers or
+  strings, as in SQL. A float, a bool, a date or any other value raises
+  `TypeError` where the traversal is called (`hop(...).from_() must be node
+  ids, integers or strings; got 1.5`); it was converted with `int()`, so `1.5`
+  ran as `1` and `True` as `1`. Ids are fitted to the graph's id type when the
+  plan runs: on a graph of integer ids, a string that spells an integer
+  (`'7'`) is that integer, where a list of only strings raised; on a graph of
+  string ids, an integer is its string, where it raised. A string that is not
+  an integer, on a graph of integer ids, raises `ComputeError: the node id
+  'a' is not an integer, but the graph's node ids are int64; …`, which said
+  `the node ids given are string but the graph's node ids are int64; …` (#271).
+
 ### Security
 
-- **`ursa serve` keeps its token off the command line** (URSA-20,
-  `design/console.md` §5). It opened the browser with `open`, `xdg-open` or
-  `cmd /C start` and the link, token and all, so while that ran any user of
-  the machine could read the token in `ps`. It now writes a page that
-  redirects to the link, `open.html` in a new directory in the temporary
-  directory (mode 0700 and the file 0600 on Unix; `%TEMP%`, the user's own,
-  on Windows), opens that file instead, and removes it when the server
-  stops, as Jupyter does. The page still gets its cookie the first time it
-  is opened. The printed link keeps the token, for copying; `--no-open` is
-  unchanged.
-- **The browser shell is safer to open from a link.** A shared link
-  (`#run=`) lists its commands and asks `Run N shared commands? [y/N]`; only
-  `y` runs them, and a link's `.export` is skipped, so it cannot download
-  files. Control characters (ESC above all) in a replayed command are shown
-  as escapes (`\u{1b}`), and `.print` writes them so in the CLI too, keeping
-  lines and tabs, so text cannot move the cursor or restyle the terminal.
-  Import takes any file name (`données.csv`, `a#b.csv`, `order.csv`), and
-  its errors print below the prompt instead of over it. The Worker answers
-  a path with a malformed `%` escape with 404, not 500, and every response
-  carries a Content Security Policy (`frame-ancestors 'none'`, the page's
-  own scripts, fonts and fetches only), `X-Content-Type-Options: nosniff`
-  and `Referrer-Policy: no-referrer`; the local preview server sends the
-  same, and the e2e test checks them and that the page runs with no
-  violation.
 - The upgrade clears RUSTSEC-2026-0435 (`thrift` 0.17, a parquet 58
   dependency that parquet 59 no longer has) and RUSTSEC-2026-0176/0177
   (`pyo3` 0.28), and drops `paste` (RUSTSEC-2024-0436) from the tree. Bumped
@@ -2910,6 +3023,12 @@ The distribution is `ursa-graph`; the import name is `ursa`.
   RUSTSEC-2026-0391/0398/0403/0410. Their waivers are gone from `deny.toml`;
   only `quick-xml` 0.39 (RUSTSEC-2026-0194/0195, via object_store 0.13)
   remains waived.
+
+## Python package `ursa-graph`
+
+The Python library's own releases (distribution `ursa-graph`, import
+name `ursa`). It is on hold; the SQL engine and the `ursa` CLI above
+grew out of it.
 
 ## [0.5.0] — 2026-10-31
 
@@ -3999,9 +4118,18 @@ Fixed a missing Arrow dependency.
 
 Initial release.
 
-[Unreleased]: https://github.com/cldixon/ursa/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.14.0...HEAD
+[0.14.0]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.13.0...ursa-cli-v0.14.0
+[0.13.0]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.12.0...ursa-cli-v0.13.0
+[0.12.0]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.11.0...ursa-cli-v0.12.0
+[0.11.0]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.10.0...ursa-cli-v0.11.0
+[0.10.0]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.9.0...ursa-cli-v0.10.0
+[0.9.0]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.8.0...ursa-cli-v0.9.0
+[0.8.0]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.7.0...ursa-cli-v0.8.0
+[0.7.0]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.6.0...ursa-cli-v0.7.0
+[0.6.0]: https://github.com/cldixon/ursa/compare/v0.5.0...ursa-cli-v0.6.0
 [0.5.0]: https://github.com/cldixon/ursa/compare/v0.4.0...v0.5.0
-[0.4.1]: https://github.com/cldixon/ursa/compare/v0.4.0...v0.4.1
+[0.4.1]: https://github.com/cldixon/ursa/compare/v0.4.0...99dc70f3e43dbc37b9fbd4ecd5d3a0fd18395e59
 [0.4.0]: https://github.com/cldixon/ursa/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/cldixon/ursa/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/cldixon/ursa/compare/v0.1.1...v0.2.0
