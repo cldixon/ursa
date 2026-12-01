@@ -11,7 +11,7 @@ ursa
 ```
 
 ```text
-ursa 0.13.0, database club.ursa. Enter .help for commands, .quit to exit.
+ursa 0.14.0, database club.ursa. Enter .help for commands, .quit to exit.
 club U
 ```
 
