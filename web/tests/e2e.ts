@@ -2091,7 +2091,8 @@ for (const scheme of ["light", "dark"] as const) {
   check(counts === 34, `${scheme}: the legend counts every node`, `${counts}`);
   const filter = await s.evaluate(() => getComputedStyle(document.querySelector("#graph-stage canvas")!).filter);
   let drawn = await huesDrawn(s);
-  const bg = scheme === "light" ? [255, 255, 255] : [11, 11, 10];
+  // The ground: the page (white) by day, the Night palette's ground (#160f2e) by night.
+  const bg = scheme === "light" ? [255, 255, 255] : [22, 15, 46];
   check(drawn.hues >= 2 && filter === "none" && drawn.inked.corner.every((v: number, i: number) => Math.abs(v - bg[i]) <= 2), `${scheme}: two colours or more, in the theme's own palette, on its own ground (no inversion)`, `${JSON.stringify(drawn.inked.palette)}, corner ${drawn.inked.corner}, filter ${filter}`);
   if (shots) {
     await s.waitForTimeout(300);
@@ -2101,7 +2102,7 @@ for (const scheme of ["light", "dark"] as const) {
 
   // The theme switched with the pane open: the view is drawn in the other's colours.
   await s.click("#theme");
-  const other = scheme === "light" ? [11, 11, 10] : [255, 255, 255];
+  const other = scheme === "light" ? [22, 15, 46] : [255, 255, 255];
   drawn = await huesDrawn(s);
   check(drawn.hues >= 2 && drawn.inked.corner.every((v: number, i: number) => Math.abs(v - other[i]) <= 2), `${scheme}: switching the theme recolours the open view`, `${JSON.stringify(drawn.inked.palette)}, corner ${drawn.inked.corner}`);
   if (shots) await s.screenshot({ path: `${shots}/graph-styled-${scheme}-switched.png` });
@@ -3704,12 +3705,12 @@ for (const path of [
     const found = workers.filter((w) => w.name === name);
     check(found.length > 0 && found.every((w) => w.isolated === true), `the worker ${name} is cross-origin isolated`, JSON.stringify(workers));
   }
-  // The fonts loaded: the terminal's, and the box-drawing font.
+  // The fonts loaded: the bar's (Geist) and the terminal's (Geist Mono).
   const fonts = await p.evaluate(async () => {
     await document.fonts.ready;
     return [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replace(/"/g, ""));
   });
-  check(fonts.includes("IBM Plex Mono") && fonts.some((f) => /ursa box/i.test(f)), "isolated: the fonts load", [...new Set(fonts)].join(", "));
+  check(fonts.includes("Geist") && fonts.includes("Geist Mono"), "isolated: the fonts load", [...new Set(fonts)].join(", "));
   // A download (.export) and a Share link.
   const [download] = await Promise.all([p.waitForEvent("download"), type(".export csv", p)]);
   check(/\.csv$/.test(download.suggestedFilename()), "isolated: .export downloads the last result", download.suggestedFilename());
