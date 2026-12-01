@@ -82,4 +82,8 @@ jobs:
           check /docs/
           check /install.sh
           check /install.ps1
-          curl -fsS "$SITE/install.sh" | head -1 | grep -q '^#!/bin/sh'
+          # Download it whole, then read its first line: piping curl into
+          # `head -1` closes the pipe early, and under pipefail curl's exit 23
+          # (failure writing output) fails the step even though the file is fine.
+          curl -fsS -o "$RUNNER_TEMP/install.sh" "$SITE/install.sh"
+          head -1 "$RUNNER_TEMP/install.sh" | grep -q '^#!/bin/sh'
