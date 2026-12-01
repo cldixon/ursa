@@ -13,6 +13,9 @@ import "../styles/landing.css";
 const version = cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
 if (!version) throw new Error("no version in ursa-cli/Cargo.toml");
 
+// The install command may wrap on a phone: at its spaces, or after the host.
+const [installHead, installTail] = INSTALL.split(/(?<=ursagraph\.dev\/)/);
+
 const query = `CREATE PROPERTY GRAPH club
   EDGE TABLES ('karate_edges.csv' SOURCE KEY (src) DESTINATION KEY (dst));
 
@@ -153,7 +156,7 @@ const features = [
 				</div>
 				<div class="install">
 					<span class="prompt" aria-hidden="true">$</span>
-					<code id="install">{INSTALL}</code>
+					<code id="install">{installHead}<wbr />{installTail}</code>
 					<button type="button" id="copy" aria-label="Copy the install command" title="Copy">
 						<svg viewBox="0 0 24 24" aria-hidden="true"
 							><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"

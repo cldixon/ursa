@@ -197,18 +197,23 @@ pre {
 
 .install {
 	display: flex;
-	align-items: center;
+	align-items: flex-start;
 	gap: var(--ursa-space-3);
 	width: fit-content;
 	max-width: 100%;
-	min-height: 44px;
 	margin-top: 28px;
 	padding: var(--ursa-space-1) var(--ursa-space-2) var(--ursa-space-1) var(--ursa-space-4);
 	border-radius: var(--ursa-radius-md);
 	background: var(--ursa-surface);
 	font-family: var(--ursa-font-mono);
 	font-size: var(--ursa-text-code);
-	line-height: 18px;
+	line-height: 20px;
+}
+/* One line, 44px tall, where it fits; on a phone it wraps at its spaces
+   (and after the host), the $ and the copy button staying on the first line. */
+.install .prompt,
+.install code {
+	padding-block: var(--ursa-space-2);
 }
 .install .prompt {
 	color: var(--ursa-muted);
@@ -216,13 +221,12 @@ pre {
 }
 .install code {
 	min-width: 0;
-	overflow-x: auto;
-	white-space: nowrap;
 	color: var(--ursa-fg);
 	font-size: inherit;
 }
 #copy {
 	position: relative;
+	margin-top: 2px;
 	display: grid;
 	place-items: center;
 	flex: none;
