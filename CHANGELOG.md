@@ -12,7 +12,7 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
-## [0.14.0] — 2026-12-02
+## [0.14.0] — 2026-12-01
 
 ### Highlights
 
