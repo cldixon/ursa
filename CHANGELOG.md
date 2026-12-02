@@ -64,6 +64,18 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   so communities are the same bit for bit. Not yet measured on ARM: the
   x86-64 code is unchanged, and the next Bluesky round times it.
 
+- **The seeded visit order is drawn faster, and is the same order**
+  (URSA-59). Louvain and label propagation shuffle the nodes for their
+  visit order, and Louvain does it again at every level, over every node
+  with no edge too: about 0.2 s a level on a graph of 37M nodes, whatever
+  the level's size. Each swap of the shuffle read a random place and
+  missed the cache. The places depend on the seed alone, so they are now
+  drawn 32 swaps early and prefetched: 0.60 s to 0.36 s for 37.2M nodes
+  on a shared 4-core x86-64 machine. The draws and the swaps keep their
+  order, so every permutation, and every result, is the same. A level
+  still costs a shuffle of the whole node count: this makes it cheaper,
+  not proportional to the level.
+
 ## [0.14.0] — 2026-12-01
 
 ### Highlights
