@@ -471,3 +471,24 @@ async fn duckdb_function_names() {
         "{m}"
     );
 }
+
+/// URSA-24: a table or table function that is not there, named close to one
+/// that is, suggests it; a short name suggests nothing.
+#[tokio::test]
+async fn a_close_table_or_table_function_is_suggested() {
+    let ctx = ursa_engine::new_session();
+    ok(&ctx, "CREATE VIEW karate_edges AS SELECT 1 AS src").await;
+    assert_eq!(
+        err(&ctx, "SELECT * FROM karate_edgs").await,
+        "table 'datafusion.public.karate_edgs' not found; did you mean 'karate_edges'?"
+    );
+    assert_eq!(
+        err(&ctx, "SELECT * FROM generate_seris(1, 3)").await,
+        "table function 'generate_seris' not found; did you mean 'generate_series'?"
+    );
+    ok(&ctx, "CREATE VIEW v AS SELECT 1 AS x").await;
+    assert_eq!(
+        err(&ctx, "SELECT * FROM t").await,
+        "table 'datafusion.public.t' not found"
+    );
+}

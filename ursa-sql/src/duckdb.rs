@@ -173,6 +173,8 @@ pub(crate) fn explain(
         .or_else(|| graph_as_table(ctx, statement, &message))
         .or_else(|| graph_function_as_column(ctx, &err))
         .or_else(|| unquoted_file(statement, &message))
+        .or_else(|| close_table(ctx, &message))
+        .or_else(|| close_table_function(ctx, &message))
         .or_else(|| unknown_setting(statement, &message))
         .or_else(|| order_by_all(statement, &err));
     match hint {
@@ -419,6 +421,43 @@ fn unquoted_file(statement: &DFStatement, message: &str) -> Option<String> {
     Some(format!(
         "{message}; to read the file {path}, quote its path: FROM '{path}'"
     ))
+}
+
+/// "table 'datafusion.public.karate_edgs' not found; did you mean
+/// 'karate_edges'?": a table or view of the session's default schema whose
+/// name is close (URSA-24).
+fn close_table(ctx: &SessionContext, message: &str) -> Option<String> {
+    let name = message
+        .strip_prefix(matched::TABLE_NOT_FOUND_START)?
+        .strip_suffix(matched::TABLE_NOT_FOUND_END)?;
+    let last = name.rsplit('.').next()?.trim_matches('"');
+    // A short name is close to too much: `t` is not a typo for `v`.
+    if last.chars().count() < 4 {
+        return None;
+    }
+    let state = ctx.state();
+    let options = &state.config().options().catalog;
+    let schema = ctx
+        .catalog(&options.default_catalog)?
+        .schema(&options.default_schema)?;
+    let names = schema.table_names();
+    let close = functions::did_you_mean(last, names.iter().map(String::as_str))?;
+    Some(format!("{message}; did you mean '{close}'?"))
+}
+
+/// "table function 'generate_seris' not found; did you mean
+/// 'generate_series'?" (URSA-24).
+fn close_table_function(ctx: &SessionContext, message: &str) -> Option<String> {
+    let name = message
+        .strip_prefix(matched::TABLE_FUNCTION_NOT_FOUND_START)?
+        .strip_suffix(matched::TABLE_FUNCTION_NOT_FOUND_END)?;
+    if name.chars().count() < 4 {
+        return None;
+    }
+    let mut names: Vec<String> = ctx.state().table_functions().keys().cloned().collect();
+    names.extend(functions::names().map(str::to_string));
+    let close = functions::did_you_mean(name, names.iter().map(String::as_str))?.to_string();
+    Some(format!("{message}; did you mean '{close}'?"))
 }
 
 /// The path an unquoted name of two or more parts spells, if it looks like a

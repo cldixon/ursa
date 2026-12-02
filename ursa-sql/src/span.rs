@@ -322,9 +322,11 @@ fn in_condition(
         None if message.contains("found: EOF") => end,
         None => return Some(SourceSpan::of_bytes(sql, start..end)),
     };
-    let until = tokens
-        .and_then(|t| t.starting_at(at))
-        .map_or_else(|| one_character(sql, at).min(end), |t| t.end);
+    let until = match tokens.and_then(|t| t.starting_at(at)) {
+        _ if at >= end => at,
+        Some(token) => token.end.min(end),
+        None => one_character(sql, at).min(end),
+    };
     Some(SourceSpan::of_bytes(sql, at..until))
 }
 
@@ -473,6 +475,11 @@ fn target(message: &str, err: &DataFusionError) -> Option<Target> {
     if let Some(at) = message.find("there is no graph function '") {
         return quoted(&message[at + "there is no graph function '".len()..]).map(Target::Call);
     }
+    // A nested call's message: "algorithms(): pagerank() has no parameter …".
+    let message = match function(message) {
+        Some(f) => message[f.len()..].strip_prefix("(): ").unwrap_or(message),
+        None => message,
+    };
     if let Some(f) = function(message) {
         let after = &message[f.len()..];
         if let Some(rest) = after
@@ -921,6 +928,14 @@ mod tests {
         let sql = "SELECT * FROM pagerenk(g)";
         let err = plan("there is no graph function 'pagerenk'; did you mean 'pagerank'?");
         assert_eq!(span_text(sql, &err), Some("pagerenk"));
+        // A nested call's message, and a read function's option.
+        let sql = "SELECT * FROM algorithms(g, pagerank(dampng => 0.5))";
+        let err =
+            plan("algorithms(): pagerank() has no parameter 'dampng'; did you mean 'damping'?");
+        assert_eq!(span_text(sql, &err), Some("dampng"));
+        let sql = "SELECT * FROM read_csv('a.csv', qoute => '\"')";
+        let err = plan("read_csv() has no option 'qoute'; did you mean 'quote'?");
+        assert_eq!(span_text(sql, &err), Some("qoute"));
         let sql = "SELECT pagerank(g)";
         let err = plan("pagerank is a table function, not a scalar one: call it in FROM");
         assert_eq!(span_text(sql, &err), Some("pagerank"));
@@ -945,6 +960,55 @@ mod tests {
             &sql[bodies[0].clone()],
             "g MATCH (a)-[e]->(b) COLUMNS (a.id)"
         );
+    }
+
+    #[test]
+    fn graph_table_errors_are_found_in_the_body() {
+        // A condition the engine parses on its own: its location is in it.
+        let sql = "FROM GRAPH_TABLE (g MATCH (a)-[e]->(b) WHERE a.id = = 3 COLUMNS (a.id))";
+        let err = plan(
+            "in GRAPH_TABLE: sql parser error: Expected: an expression, found: = at Line: 1, \
+             Column: 8 in 'a.id = = 3'",
+        );
+        let span = locate(sql, 0..sql.len(), &err, &GenericDialect {}).unwrap();
+        assert_eq!(span.start, sql.find("= 3").unwrap());
+        let err = plan(
+            "in GRAPH_TABLE: sql parser error: Expected: an expression, found: EOF in COLUMNS \
+             (a.id +)",
+        );
+        let sql = "FROM GRAPH_TABLE (g MATCH (a) COLUMNS (a.id +))";
+        let span = locate(sql, 0..sql.len(), &err, &GenericDialect {}).unwrap();
+        assert_eq!(
+            (span.start, span.end),
+            (sql.find("+)").unwrap() + 1, sql.find("+)").unwrap() + 1)
+        );
+        // The pattern parser's diagnostic: a span in the body.
+        let sql = "SELECT 1;\nFROM GRAPH_TABLE ( g MATCH (a) WHERE x WHERE y )";
+        let body = "g MATCH (a) WHERE x WHERE y";
+        let at = body.rfind("WHERE").unwrap();
+        let location = |o: usize| datafusion::common::Location {
+            line: 1,
+            column: o as u64 + 1,
+        };
+        let err = plan("in GRAPH_TABLE: a pattern takes one WHERE").with_diagnostic(
+            Diagnostic::new_error(
+                ursa_engine::graph::pattern::BODY_DIAGNOSTIC,
+                Some(datafusion::common::Span::new(
+                    location(at),
+                    location(at + 5),
+                )),
+            ),
+        );
+        let span = locate(sql, 10..sql.len(), &err, &GenericDialect {}).unwrap();
+        assert_eq!((span.line, span.column), (2, 40));
+        assert_eq!(&sql[span.start..span.end], "WHERE");
+        // Properties and labels.
+        let sql = "FROM GRAPH_TABLE (g MATCH (a:Persn) COLUMNS (a.nope))";
+        let err = plan("in GRAPH_TABLE: node 'a' has no property 'nope'; its properties are id");
+        assert_eq!(span_text(sql, &err), Some("a.nope"));
+        let err =
+            plan("in GRAPH_TABLE: graph 'g' has no vertex table or vertex label 'persn' (for 'a')");
+        assert_eq!(span_text(sql, &err), Some("Persn"));
     }
 
     #[test]
