@@ -48,6 +48,14 @@ enum Cell {
     Null,
 }
 
+/// The `f64` a [`Cell::Bits`] of 16 hex digits holds.
+fn double(cell: &Cell) -> f64 {
+    match cell {
+        Cell::Bits(hex) => f64::from_bits(u64::from_str_radix(hex, 16).unwrap()),
+        other => panic!("{other:?} is not a double"),
+    }
+}
+
 /// The Python name of an Arrow type, as `pyarrow` prints it.
 fn pyarrow_name(t: &DataType) -> &'static str {
     match t {
@@ -192,7 +200,17 @@ fn same_values(
             }
             continue;
         }
+        // PageRank on a view: Python filters the parent's edges (a masked
+        // run, which adds a node's shares in row order) and SQL builds a
+        // graph of the kept edges (an unmasked run, which adds them by
+        // ascending source, URSA-69). The same scores to the last digits.
+        let last_digits = function == "pagerank" && label.contains("_view");
         for (id, (g, e)) in got.keys().zip(got.values().zip(expected.values())) {
+            if last_digits && g[c] != e[c] {
+                let (g, e) = (double(&g[c]), double(&e[c]));
+                assert!((g - e).abs() <= 1e-12 * e.abs(), "{label}: {id:?}");
+                continue;
+            }
             assert_eq!(g[c], e[c], "{label}: {id:?}");
         }
     }
