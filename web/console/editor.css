@@ -1,27 +1,29 @@
 /* The console's SQL editor (editor.js, URSA-13): CodeMirror 6 in the Editor
    panel. Its colours are the console's tokens (style.css, console.css), so
-   it follows the theme with them; the SQL's are the shell's terminal's
-   (web/public/app.js's THEMES), by the kind `highlight` gives each span, as
+   it follows the theme with them; the SQL's are the shell's terminal's, the
+   design system's --ursa-code-* tokens (web/public/app.js's xtermTheme maps
+   the ANSI colours to them), by the kind `highlight` gives each span, as
    ursa-shell/src/highlight.rs colours them there:
 
      keyword    bold, in the text's colour      \e[1m
-     string     yellow                          \e[33m
-     comment    italic, bright black            \e[3;90m
-     command    bold blue (xterm draws bold     \e[1;34m
-                in the bright colour)
-     arguments  bright black                    \e[90m
+     string     yellow: --ursa-code-string      \e[33m
+     comment    italic, bright black:           \e[3;90m
+                --ursa-code-comment
+     command    bold blue: --ursa-code-command  \e[1;34m
+     arguments  bright black:                   \e[90m
+                --ursa-code-comment
      number     the text's colour
 
    The e2e test (tests/console-editor.ts) checks each against the shell's
    terminal, as drawn. */
 
 :root {
-  --sql-keyword: #12120f;
-  --sql-string: #a8650f;
-  --sql-comment: #6b6963;
-  --sql-command: #4b6cb0;
-  --sql-arguments: #6b6963;
-  --editor-selection: #1f3e8c33;
+  --sql-keyword: var(--ursa-code-keyword);
+  --sql-string: var(--ursa-code-string);
+  --sql-comment: var(--ursa-code-comment);
+  --sql-command: var(--ursa-code-command);
+  --sql-arguments: var(--ursa-code-comment);
+  --editor-selection: color-mix(in srgb, var(--ursa-link) 20%, transparent);
   --editor-active-line: color-mix(in srgb, var(--fg) 3.5%, transparent);
   --editor-match: color-mix(in srgb, var(--accent) 16%, transparent);
   --editor-running: color-mix(in srgb, var(--accent) 9%, transparent);
@@ -30,24 +32,12 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --sql-keyword: #f4f1ea;
-    --sql-string: #ffd2a1;
-    --sql-comment: #8a877f;
-    --sql-command: #c8d6ff;
-    --sql-arguments: #8a877f;
-    --editor-selection: #aabfff40;
     --editor-active-line: color-mix(in srgb, var(--fg) 4.5%, transparent);
     --editor-error-bg: color-mix(in srgb, var(--error) 11%, var(--bg));
     --editor-shadow: 0 8px 28px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.4);
   }
 }
 :root[data-theme="dark"] {
-  --sql-keyword: #f4f1ea;
-  --sql-string: #ffd2a1;
-  --sql-comment: #8a877f;
-  --sql-command: #c8d6ff;
-  --sql-arguments: #8a877f;
-  --editor-selection: #aabfff40;
   --editor-active-line: color-mix(in srgb, var(--fg) 4.5%, transparent);
   --editor-error-bg: color-mix(in srgb, var(--error) 11%, var(--bg));
   --editor-shadow: 0 8px 28px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.4);

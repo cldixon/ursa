@@ -18,6 +18,7 @@ on:
   pull_request:
     paths:
       - "web/**"
+      - "ursa-design/**"
       - "ursa-wasm/**"
       - "ursa-shell/**"
       - "ursa-viz/**"

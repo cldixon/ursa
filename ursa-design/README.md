@@ -118,11 +118,12 @@ Then:
 - **The site deploys** on changes under `site/**` only
   (`site-deploy.yml`); once it depends on this package, add `ursa-design/**`
   to that workflow's paths, and to `docs.yml`'s.
-- **The shell** serves IBM Plex Mono and the Ursa Box font for box drawing
-  today. Geist Mono has its own box-drawing glyphs on the same 600-unit
-  advance, so Ursa Box is not needed with it; its vertical stroke spans
-  1.31em, so a table's lines join at a line height of 1.3 or less (xterm's
-  cell is fine; a docs code block at 1.6 is not).
+- **The shell** (`web/`) copies `tokens.css`, `fonts.css` and `fonts/`
+  into its `dist/` and draws its terminal in Geist Mono. Geist Mono has its
+  own box-drawing glyphs on the same 600-unit advance, so the shell needs no
+  box-drawing font of its own; its vertical stroke spans 1.31em, so a
+  table's lines join at a line height of 1.3 or less (xterm's cell is fine;
+  a docs code block at 1.6 is not).
 - **The graph view** (`ursa-viz`) draws with its own `Theme` in Rust
   (`scene.rs`). Its background, node and selection colours should follow
   `--ursa-bg`, `--ursa-fg` and `--ursa-link`; its categorical palette is not
