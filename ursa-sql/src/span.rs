@@ -443,6 +443,14 @@ fn target(message: &str, err: &DataFusionError) -> Option<Target> {
         let name = rest.split(['.', '\n']).next().unwrap_or(rest);
         return Some(Target::Name(vec![name.trim_matches('"').to_string()]));
     }
+    // CREATE PROPERTY GRAPH's KEY and PROPERTIES columns
+    // (ursa_engine::graph::define): "SOURCE KEY column 'srcx' not found in
+    // table 'edges.csv'; did you mean 'src'?". The column, not the table.
+    if let Some((_, rest)) = message.split_once("column '") {
+        if let Some((column, _)) = rest.split_once("' not found in table '") {
+            return Some(Target::Name(vec![column.to_string()]));
+        }
+    }
     // GRAPH_TABLE's (ursa_engine::graph::relation and pattern).
     if let Some(rest) = message.strip_prefix("in GRAPH_TABLE: ") {
         // "node 'a' has no property 'nope'"
@@ -556,9 +564,15 @@ fn split_name(name: &str) -> Vec<String> {
     parts
 }
 
-/// The names `message` puts in single quotes, in its first line, in order.
+/// The names `message` puts in single quotes, in its first line, in order,
+/// up to a suggestion ("did you mean 'x'?"), which names what the statement
+/// should have said rather than what it says.
 fn quoted_names(message: &str) -> impl Iterator<Item = String> + '_ {
     let first = message.lines().next().unwrap_or("");
+    let first = first
+        .find("did you mean")
+        .or_else(|| first.find("Did you mean"))
+        .map_or(first, |at| &first[..at]);
     first
         .split('\'')
         .skip(1)
@@ -902,6 +916,15 @@ mod tests {
             span_text(sql, &plan("cannot read 'nope.csv': no such file")),
             Some("'nope.csv'")
         );
+        // A KEY column of CREATE PROPERTY GRAPH: the column, not its table,
+        // and never the suggestion, though the statement has it too.
+        let sql = "CREATE PROPERTY GRAPH g EDGE TABLES ('e.csv' SOURCE KEY (srcx) \
+                   DESTINATION KEY (src))";
+        let err = plan("SOURCE KEY column 'srcx' not found in table 'e.csv'; did you mean 'src'?");
+        assert_eq!(span_text(sql, &err), Some("srcx"));
+        let sql = "SELECT * FROM t JOIN u USING (id)";
+        let err = plan("cannot join 'u' here; did you mean 't'?");
+        assert_eq!(span_text(sql, &err), Some("u"));
         // Nothing to go on.
         assert_eq!(span_text("SELECT 1", &plan("division by zero")), None);
     }
