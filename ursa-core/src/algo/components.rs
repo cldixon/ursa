@@ -1,9 +1,9 @@
 //! Connected components: weak (union-find over the undirected view) and strong
 //! (mutual reachability over out-edges).
 //!
-//! Both kernels have a serial form, which defines the labels, and a parallel
-//! form (#383) that returns exactly the same labels, run when there is a pool
-//! of threads and enough edges to share. The serial forms are the reference:
+//! Both kernels have a serial form and a parallel form (#383), run when there
+//! is a pool of threads and enough edges to share. The serial forms are the
+//! reference:
 //!
 //! - **Weak**: union-find with path halving and union by rank, over the edges
 //!   in CSR order (`union(u, v)` for each out-edge `u -> v`). A component's
@@ -17,38 +17,34 @@
 //! (#150): each component is relabelled, in one linear pass, by the smallest
 //! original id among its nodes ([`Topology::original_ids`]), so they depend
 //! on the partition alone and survive a locality relabel of the nodes (#172).
-//! The roots still fix which work the parallel forms must reproduce, so each
-//! parallel form splits the job into a part that runs in
-//! parallel and a short serial part that fixes the labels the serial form
-//! would give:
 //!
-//! - **Weak** ([`weak_parallel`]): a union only changes the union-find roots
-//!   and ranks when it joins two sets, and which unions do is fixed by the edge
-//!   order alone: an edge joins two sets iff no earlier edge already connects
-//!   its ends (the edges of the minimum spanning forest, each edge weighted by
-//!   its CSR slot). Path halving moves no root. So replaying only those edges,
-//!   in order, through the same union-find gives the same roots. Each thread
-//!   finds the joining edges of its own range of slots (an edge that joins
-//!   nothing within its range joins nothing in the whole graph either);
-//!   neighbouring ranges are then merged pairwise, which keeps only edges that
-//!   still join, until two remain; the serial replay runs over at most two
-//!   spanning forests' worth of edges rather than every edge.
-//! - **Strong** ([`strong_parallel`]): the components themselves are found in
-//!   parallel, by trimming (a node with no in-edge, or no out-edge, from an
-//!   unassigned node is a component of its own) and colouring (each node takes
-//!   the smallest id that reaches it; the nodes of a colour that reach back to
-//!   the node of that id are its component), round after round. Then a serial
-//!   DFS in Tarjan's order, which only tests a visited bit per edge, finds the
-//!   member of each component of two or more nodes that it reaches first (a
-//!   single node is its own label), and stops once it has found all of them.
-//!   The DFS is the part that cannot be parallelised: which member of a
-//!   component a depth-first search reaches first is a question about the
-//!   whole search's order. A colouring round that would take too many passes
-//!   (a long cycle) hands what is left to serial Tarjan, which only finds the
-//!   components: the labels still come from the DFS.
+//! So a parallel form does not have to find the serial form's roots, only
+//! its partition, each component labelled by any one of its members (the
+//! canonical pass reads a label as a node). Neither has a serial part
+//! (URSA-67):
+//!
+//! - **Weak** ([`weak_parallel`]): one union-find shared by every thread
+//!   ([`SharedSets`]), a parent per node in an atomic. The threads share the
+//!   nodes in blocks of about equal out-degree and join the two ends of every
+//!   out-edge. A join finds the two roots and hooks the higher under the
+//!   lower with a compare-exchange, which fails, and the join starts again,
+//!   if another thread hooked that root first. Then each node's root is read
+//!   in parallel. Every edge is joined, in whatever order, so the sets are
+//!   the weak components. Only out-edges are read: no transpose is needed,
+//!   and none is built. (Afforest's shortcut, to skip the edges of the nodes
+//!   already in the largest component, is sound only when the in-edges of
+//!   the other nodes are read too, so it is not taken.)
+//! - **Strong** ([`strong_parallel`]): the components are found in parallel,
+//!   by trimming (a node with no in-edge, or no out-edge, from an unassigned
+//!   node is a component of its own) and colouring (each node takes the
+//!   smallest id that reaches it; the nodes of a colour that reach back to
+//!   the node of that id are its component), round after round. A component
+//!   is named by a member: a trimmed node by itself, a coloured component by
+//!   the node its colour is the id of. A colouring round that would take too
+//!   many passes (a long cycle) hands what is left to serial Tarjan, which
+//!   names a component by its root among the nodes left.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::sync::Mutex;
 
 use super::linked::Linked;
 use crate::blocks::Blocks;
@@ -56,8 +52,8 @@ use crate::parallel::*;
 use crate::topology::{Adjacency, EdgeMask, NeighborCursor, Topology};
 
 /// The fewest edges a components kernel takes its parallel form for. Below it
-/// the fixed costs (a bitset over the edges, per-thread scratch) are not worth
-/// it. Results are the same either way.
+/// the fixed costs (an atomic or two per node, the tasks) are not worth it.
+/// Results are the same either way.
 const PARALLEL_MIN_EDGES: usize = 1 << 16;
 
 /// Whether to take the parallel forms: a pool of more than one thread and
@@ -280,193 +276,93 @@ fn weak_over(topo: &Topology, mask: Option<&EdgeMask>, linked: Option<&Linked>) 
     }
 }
 
-/// Union-find scratch for one thread: which edges of a range join two sets.
-/// Any union rule finds the same edges, so this one keeps no ranks: it links
-/// the larger root under the smaller (in a power-law graph the hubs tend to
-/// have small ids, so the trees stay shallow). It records the roots it links,
-/// so that [`Forest::reset`] restores identity in time proportional to the
-/// work done, not to the node count.
-struct Forest {
-    parent: Vec<u32>,
-    linked: Vec<u32>,
-}
+/// A union-find shared between threads: each node's parent, a root its own.
+///
+/// A parent's id is below its child's: a join hooks the higher of two roots
+/// under the lower, and path halving moves a node up to an ancestor. So the
+/// parents never form a cycle, whatever the threads do, and a tree's root is
+/// its smallest node. A node that has a parent is never a root again, and
+/// only a root is hooked, so two nodes once in the same tree stay in one.
+///
+/// `Relaxed` is enough. A parent read late is still an ancestor. The one
+/// step that must not act on old news, hooking a root, is a compare-exchange
+/// on that root's own parent, which sees its latest value. The final reads
+/// come after the loop's threads have joined.
+struct SharedSets(Vec<AtomicU32>);
 
-impl Forest {
-    fn root(&mut self, mut x: u32) -> u32 {
-        while self.parent[x as usize] != x {
-            let gp = self.parent[self.parent[x as usize] as usize];
-            self.parent[x as usize] = gp;
+impl SharedSets {
+    fn new(n: usize) -> Self {
+        SharedSets((0..n as u32).into_par_iter().map(AtomicU32::new).collect())
+    }
+
+    /// The root of `x`'s tree as this thread sees it, halving the path. (It
+    /// may have been hooked since: [`SharedSets::join`] checks.)
+    #[inline]
+    fn root(&self, mut x: u32) -> u32 {
+        loop {
+            let p = self.0[x as usize].load(Relaxed);
+            if p == x {
+                return x;
+            }
+            let gp = self.0[p as usize].load(Relaxed);
+            // Another thread's store may land after this one and put back an
+            // older ancestor: still an ancestor, so only a longer path.
+            if gp != p {
+                self.0[x as usize].store(gp, Relaxed);
+            }
             x = gp;
         }
-        x
     }
 
-    /// Joins the sets of `a` and `b`; whether they were apart.
+    /// Joins the sets of `a` and `b`. Returns a node above both in the one
+    /// tree: the place to start the next join of `a` from.
     #[inline]
-    fn join(&mut self, a: u32, b: u32) -> bool {
-        let (ra, rb) = (self.root(a), self.root(b));
-        if ra == rb {
-            return false;
-        }
-        let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
-        self.parent[hi as usize] = lo;
-        self.linked.push(hi);
-        true
-    }
-
-    /// Back to every node its own set. Only a linked root's parent ever
-    /// leaves itself (path halving rewrites only non-roots).
-    fn reset(&mut self) {
-        for &x in &self.linked {
-            self.parent[x as usize] = x;
-        }
-        self.linked.clear();
-    }
-}
-
-/// [`Forest`]s to reuse across tasks: at most one per thread is ever made.
-struct Pool {
-    n: usize,
-    free: Mutex<Vec<Forest>>,
-}
-
-impl Pool {
-    fn take(&self) -> Forest {
-        let spare = self.free.lock().unwrap_or_else(|e| e.into_inner()).pop();
-        spare.unwrap_or_else(|| Forest {
-            parent: (0..self.n as u32).collect(),
-            linked: Vec::new(),
-        })
-    }
-
-    fn give(&self, mut f: Forest) {
-        f.reset();
-        self.free.lock().unwrap_or_else(|e| e.into_inner()).push(f);
-    }
-}
-
-/// Calls `f(u, slot, v)` for each candidate edge (a set bit of `cand`) of the
-/// (compact) sources `a..b`, in CSR order, `v` its (compact) target.
-fn each_candidate(view: &View, cand: &Bits, a: u32, b: u32, mut f: impl FnMut(u32, usize, u32)) {
-    let (lo, hi) = (view.slot(a), view.slot(b));
-    if lo >= hi {
-        return;
-    }
-    let mut u = a;
-    // A compressed adjacency's segment of `decoded`, decoded (#173).
-    let (mut buf, mut decoded) = (Vec::new(), None);
-    for w in lo >> 6..=(hi - 1) >> 6 {
-        let mut bits = cand.0[w].load(Relaxed);
-        // Only this range's bits: a word at either end is shared.
-        if w == lo >> 6 {
-            bits &= !0u64 << (lo & 63);
-        }
-        if w == (hi - 1) >> 6 && hi & 63 != 0 {
-            bits &= (1u64 << (hi & 63)) - 1;
-        }
-        while bits != 0 {
-            let p = (w << 6) | bits.trailing_zeros() as usize;
-            bits &= bits - 1;
-            while view.slot(u + 1) <= p {
-                u += 1;
+    fn join(&self, mut a: u32, mut b: u32) -> u32 {
+        loop {
+            a = self.root(a);
+            b = self.root(b);
+            if a == b {
+                return a;
             }
-            let target = if view.out.is_packed() {
-                if decoded != Some(u) {
-                    view.out.neighbors_in(view.node(u), &mut buf);
-                    decoded = Some(u);
-                }
-                buf[p - view.slot(u)]
-            } else {
-                view.out.targets[p]
-            };
-            f(u, p, view.at(target));
+            let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+            // Hook `hi` under `lo` only if `hi` is still a root. If it is
+            // not, another thread hooked it: look for the roots again, from
+            // here. (`lo` may have been hooked meanwhile; it is in its tree
+            // all the same.)
+            if self.0[hi as usize]
+                .compare_exchange(hi, lo, Relaxed, Relaxed)
+                .is_ok()
+            {
+                return lo;
+            }
         }
     }
 }
 
 /// [`connected_components_weak`] in parallel, compact over `linked` when
-/// given: the same labels as [`weak_over`] (see the module docs for why).
+/// given: the partition of [`weak_over`], each component labelled by its
+/// smallest node (see the module docs).
 fn weak_parallel(topo: &Topology, mask: Option<&EdgeMask>, linked: Option<&Linked>) -> Vec<u32> {
     let view = View::new(topo, mask, linked);
-    let n = view.n;
-    let m = view.slot(n as u32);
-    // One range of sources per thread, of about equal edge counts.
-    let parts = current_num_threads().max(2);
-    let blocks = Blocks::with_count(n, parts, |u| view.slot(u as u32) as u64);
-    let mut ranges: Vec<(u32, u32)> = blocks
-        .ranges()
-        .map(|r| (r.start as u32, r.end as u32))
-        .collect();
-
-    // Each range's own joining edges, marked by slot.
-    let cand = Bits::new(m);
-    let pool = Pool {
-        n,
-        free: Mutex::new(Vec::new()),
-    };
-    ranges.par_iter().for_each(|&(a, b)| {
-        let mut f = pool.take();
-        let mut nbuf = Vec::new();
-        for u in a..b {
-            let base = view.slot(u);
-            let mut k = 0usize;
-            // Masked-out edges keep their slot, so count every slot.
-            let uo = view.node(u);
-            let nb = view.out.neighbors_in(uo, &mut nbuf);
-            match mask {
-                None => {
-                    for &v in nb {
-                        if f.join(u, view.at(v)) {
-                            cand.set(base + k);
-                        }
-                        k += 1;
-                    }
-                }
-                Some(mk) => {
-                    for (&v, &e) in nb.iter().zip(view.out.edge_ids(uo)) {
-                        if mk.keep(e) && f.join(u, view.at(v)) {
-                            cand.set(base + k);
-                        }
-                        k += 1;
-                    }
-                }
-            }
-        }
-        pool.give(f);
-    });
-
-    // Merge neighbouring ranges pairwise: of the two ranges' joining edges, in
-    // order, keep those that still join.
-    while ranges.len() > 2 {
-        let pairs: Vec<&[(u32, u32)]> = ranges.chunks(2).collect();
-        pairs.par_iter().filter(|p| p.len() == 2).for_each(|p| {
-            let mut f = pool.take();
-            each_candidate(&view, &cand, p[0].0, p[1].1, |u, slot, v| {
-                if !f.join(u, v) {
-                    cand.clear(slot);
+    let sets = SharedSets::new(view.n);
+    view.blocks().for_each(|nodes| {
+        for u in nodes {
+            let u = u as u32;
+            // A node above `u` in its tree: each join starts where the last
+            // one ended, not from `u` again.
+            let mut up = u;
+            view.each(u, |v| {
+                if v != u {
+                    up = sets.join(up, v);
                 }
             });
-            pool.give(f);
-        });
-        ranges = pairs.iter().map(|p| (p[0].0, p[p.len() - 1].1)).collect();
-    }
-    drop(pool);
-
-    // The serial replay: the serial kernel's union-find, over the edges that
-    // can still join, in the same order.
-    let mut ds = DisjointSet::new(n);
-    each_candidate(&view, &cand, 0, n as u32, |u, _, v| ds.union(u, v));
-    drop(cand);
-    // Each node's root, read in parallel without compressing paths.
-    let parent = &ds.parent;
-    let labels: Vec<u32> = (0..n as u32)
+        }
+    });
+    // Each node's root. The compact ids are in node order, so a component's
+    // smallest compact id is its smallest node.
+    let labels: Vec<u32> = (0..view.n as u32)
         .into_par_iter()
-        .map(|mut u| {
-            while parent[u as usize] != u {
-                u = parent[u as usize];
-            }
-            u
-        })
+        .map(|u| sets.root(u))
         .collect();
     match linked {
         None => labels,
@@ -585,11 +481,11 @@ const MAX_PASSES: usize = 64;
 const SERIAL_REST: usize = if cfg!(test) { 16 } else { 1 << 12 };
 
 /// [`connected_components_strong`] in parallel, compact over `linked` when
-/// given: the same labels as [`strong_over`] (see the module docs for how).
+/// given: the partition of [`strong_over`], each component labelled by one
+/// of its members (see the module docs).
 fn strong_parallel(topo: &Topology, mask: Option<&EdgeMask>, linked: Option<&Linked>) -> Vec<u32> {
     let view = View::new(topo, mask, linked);
-    let scc = strong_partition(&view);
-    let labels = tarjan_roots(&view, scc);
+    let labels = strong_partition(&view);
     match linked {
         None => labels,
         Some(l) => l.expand_labels(&labels),
@@ -597,7 +493,8 @@ fn strong_parallel(topo: &Topology, mask: Option<&EdgeMask>, linked: Option<&Lin
 }
 
 /// The strong components, in parallel: each node's component, named by one of
-/// its members (which one is not Tarjan's choice; [`tarjan_roots`] makes it).
+/// its members (not Tarjan's choice of member, which nothing needs: the
+/// public kernel's labels are canonical).
 fn strong_partition(view: &View) -> Vec<u32> {
     let n = view.n;
     let scc: Vec<AtomicU32> = (0..n)
@@ -889,77 +786,6 @@ fn tarjan_rest(view: &View, scc: &[AtomicU32], rest: &[u32]) {
     }
 }
 
-/// Tarjan's labels for the components `scc`: a node alone in its component is
-/// its own label; a component of two or more nodes is labelled by the member
-/// that a DFS in Tarjan's order (from each unvisited node in id order, edges
-/// in CSR order) reaches first, which is Tarjan's root. The DFS stops once it
-/// has reached every such component.
-fn tarjan_roots(view: &View, scc: Vec<u32>) -> Vec<u32> {
-    let n = view.n;
-    // Each component's size, then its label: `NONE` until the DFS enters a
-    // component of two or more, a lone node's own id.
-    let size: Vec<AtomicU32> = (0..n).into_par_iter().map(|_| AtomicU32::new(0)).collect();
-    scc.par_iter()
-        .for_each(|&s| _ = size[s as usize].fetch_add(1, Relaxed));
-    let mut label: Vec<u32> = size
-        .into_par_iter()
-        .enumerate()
-        .map(|(s, k)| if k.into_inner() >= 2 { NONE } else { s as u32 })
-        .collect();
-    let mut left = label.iter().filter(|&&l| l == NONE).count();
-
-    let mut seen = vec![0u64; n.div_ceil(64)];
-    // (node, its next out-neighbour).
-    let mut stack: Vec<(u32, NeighborCursor)> = Vec::new();
-    let out = view.out;
-    // Marks `v` visited; whether that was the last component to enter.
-    let mut visit = |v: u32, seen: &mut [u64], left: &mut usize| -> bool {
-        seen[v as usize >> 6] |= 1 << (v & 63);
-        let s = scc[v as usize] as usize;
-        if label[s] == NONE {
-            label[s] = v;
-            *left -= 1;
-        }
-        *left == 0
-    };
-    'all: for start in 0..n as u32 {
-        if left == 0 {
-            break;
-        }
-        if seen[start as usize >> 6] >> (start & 63) & 1 == 1 {
-            continue;
-        }
-        if visit(start, &mut seen, &mut left) {
-            break;
-        }
-        stack.push((start, out.cursor(view.node(start))));
-        while let Some(top) = stack.last_mut() {
-            // The next edge to an unvisited node, if any.
-            let mut next = None;
-            while let Some((x, k)) = out.advance(&mut top.1) {
-                let keep = view.mask.is_none_or(|m| m.keep(out.edge_ids[k]));
-                let w = view.at(x);
-                if keep && seen[w as usize >> 6] >> (w & 63) & 1 == 0 {
-                    next = Some(w);
-                    break;
-                }
-            }
-            match next {
-                Some(w) => {
-                    if visit(w, &mut seen, &mut left) {
-                        break 'all;
-                    }
-                    stack.push((w, out.cursor(view.node(w))));
-                }
-                None => {
-                    stack.pop();
-                }
-            }
-        }
-    }
-    scc.par_iter().map(|&s| label[s as usize]).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1044,29 +870,122 @@ mod tests {
         }
     }
 
-    /// The parallel forms give the serial forms' labels exactly, on every
-    /// pinned graph, at several pool sizes, run compact (#326) or not.
+    /// `labels` as the public kernels return them: canonical. Two label
+    /// vectors name the same partition iff these are equal. Before that,
+    /// checks what the canonical pass needs: every label is a node, and that
+    /// node carries the label, so it is a member of the component.
+    fn canonical(t: &Topology, mut labels: Vec<u32>) -> Vec<u32> {
+        assert_eq!(labels.len(), t.n_nodes());
+        for (v, &l) in labels.iter().enumerate() {
+            assert!((l as usize) < labels.len(), "node {v}: label {l}");
+            assert_eq!(labels[l as usize], l, "node {v}: label {l} is no member");
+        }
+        t.canonical_labels(&mut labels);
+        labels
+    }
+
+    /// The parallel forms give the serial forms' partitions, each component
+    /// labelled by a member (so the same canonical labels), on every pinned
+    /// graph, at several pool sizes, run compact (#326) or not.
     #[test]
-    fn parallel_forms_give_the_serial_labels() {
+    fn parallel_forms_give_the_serial_partitions() {
         for (name, t, m) in pinned::graphs() {
             let m = m.as_ref();
             let linked = Linked::of(&t, m);
             for l in [None, Some(&linked)] {
-                let weak = weak_over(&t, m, l);
-                let strong = strong_over(&t, m, l);
+                let weak = canonical(&t, weak_over(&t, m, l));
+                let strong = canonical(&t, strong_over(&t, m, l));
                 for threads in [1, 2, 3, 8] {
                     let (w, s) = on_pool(threads, || {
                         (weak_parallel(&t, m, l), strong_parallel(&t, m, l))
                     });
                     let compact = l.is_some();
+                    // The weak form's own labels: a component's smallest node.
+                    for (v, &r) in w.iter().enumerate() {
+                        assert!(r as usize <= v, "weak: {name}, node {v} under {r}");
+                    }
                     assert_eq!(
-                        w, weak,
+                        canonical(&t, w),
+                        weak,
                         "weak: {name}, {threads} threads, compact {compact}"
                     );
                     assert_eq!(
-                        s, strong,
+                        canonical(&t, s),
+                        strong,
                         "strong: {name}, {threads} threads, compact {compact}"
                     );
+                }
+            }
+        }
+    }
+
+    /// The same on the packed layout (#173) and on a relabelled build
+    /// (#172), where a component's smallest node is not its canonical label.
+    #[test]
+    fn parallel_forms_on_packed_and_relabelled_graphs() {
+        use crate::algo::linked::testing::sparse;
+        use crate::topology::NodeOrder;
+        let (plain, mask) = sparse(31, 20_000, 30_000);
+        let (src, dst): (Vec<u32>, Vec<u32>) = (0..plain.n_nodes() as u32)
+            .flat_map(|u| {
+                let mut row = Vec::new();
+                plain.out().for_each_neighbor(u, |v| row.push((u, v)));
+                row
+            })
+            .unzip();
+        let relabelled = Topology::build_ordered(plain.n_nodes(), src, dst, NodeOrder::InDegree);
+        let packed = sparse(31, 20_000, 30_000).0.compressed(None);
+        assert!(packed.out().is_packed());
+        for (name, t, masks) in [
+            ("plain", &plain, vec![None, Some(&mask)]),
+            ("relabelled", &relabelled, vec![None]),
+            ("packed", &packed, vec![None, Some(&mask)]),
+        ] {
+            for m in masks {
+                let linked = Linked::of(t, m);
+                for l in [None, Some(&linked)] {
+                    let weak = canonical(t, weak_over(t, m, l));
+                    let strong = canonical(t, strong_over(t, m, l));
+                    for threads in [1, 4] {
+                        let (w, s) = on_pool(threads, || {
+                            (weak_parallel(t, m, l), strong_parallel(t, m, l))
+                        });
+                        let case = format!(
+                            "{name}, masked {}, compact {}, {threads} threads",
+                            m.is_some(),
+                            l.is_some()
+                        );
+                        assert_eq!(canonical(t, w), weak, "weak: {case}");
+                        assert_eq!(canonical(t, s), strong, "strong: {case}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Many threads joining the same few sets at once: a star (every join
+    /// hooks under, or is, the hub), a path against the id order (every join
+    /// hooks a root that the next join needs) and a clique.
+    #[test]
+    fn parallel_weak_under_contention() {
+        let n = 40_000u32;
+        let clique = 300u32;
+        let graphs: [(u32, Vec<u32>, Vec<u32>); 3] = [
+            (n, (1..n).collect(), vec![0; n as usize - 1]),
+            (n, (0..n - 1).rev().collect(), (1..n).rev().collect()),
+            (
+                clique + 5,
+                (0..clique).flat_map(|i| vec![i; clique as usize]).collect(),
+                (0..clique).flat_map(|_| 0..clique).collect(),
+            ),
+        ];
+        for (n, src, dst) in graphs {
+            let t = Topology::build(n as usize, src, dst);
+            let want = canonical(&t, weak_over(&t, None, None));
+            for threads in [2, 4, 8] {
+                for _ in 0..4 {
+                    let w = on_pool(threads, || weak_parallel(&t, None, None));
+                    assert_eq!(canonical(&t, w), want, "{threads} threads");
                 }
             }
         }
@@ -1092,15 +1011,16 @@ mod tests {
             let t = Topology::build(n as usize, src, dst);
             for threads in [1, 4] {
                 let s = on_pool(threads, || strong_parallel(&t, None, None));
-                assert_eq!(s, strong_over(&t, None, None));
+                assert_eq!(canonical(&t, s), canonical(&t, strong_over(&t, None, None)));
             }
         }
     }
 
     /// Exact outputs pinned against the serial kernels as they were before the
     /// parallel versions (#383): a label per node on small graphs, and an FNV-1a
-    /// hash of the whole label vector on generated ones. Any change to a label,
-    /// not only to the partition, fails here.
+    /// hash of the whole label vector on generated ones. Any change to a serial
+    /// form's label, not only to the partition, fails here. The parallel forms
+    /// are held to the partition (URSA-67).
     mod pinned {
         use super::*;
         use crate::algo::linked::testing::{next, sparse};
@@ -1294,8 +1214,8 @@ mod tests {
 
         /// (weak hash, strong hash) per graph of [`graphs`], from the serial
         /// kernels before #383: the roots (union-find, Tarjan) that the serial
-        /// and parallel forms still find. The public kernels relabel them
-        /// canonically since #150/#172 (see [`canonical`]).
+        /// forms still find. The public kernels relabel them canonically
+        /// since #150/#172 (see [`canonical`]).
         const PINNED: &[(&str, u64, u64)] = &[
             ("uniform sparse", 0xd969d63f3e302fac, 0x5b35d2f40009d715),
             ("uniform dense", 0x35da70bdb324c525, 0x2c36c2471ceec525),
@@ -1327,11 +1247,12 @@ mod tests {
                 let public_s = connected_components_strong(t, m.as_ref());
                 assert_eq!(public_w, canonical(&w), "weak labels: {name}");
                 assert_eq!(public_s, canonical(&s), "strong labels: {name}");
-                // The parallel forms, whatever the graph's size.
+                // The parallel forms, whatever the graph's size: the same
+                // partitions, so the same canonical labels.
                 let w = weak_parallel(t, m.as_ref(), l.as_ref());
                 let s = strong_parallel(t, m.as_ref(), l.as_ref());
-                assert_eq!(fnv(&w), weak, "parallel weak labels differ: {name}");
-                assert_eq!(fnv(&s), strong, "parallel strong labels differ: {name}");
+                assert_eq!(canonical(&w), public_w, "parallel weak: {name}");
+                assert_eq!(canonical(&s), public_s, "parallel strong: {name}");
             }
         }
 
