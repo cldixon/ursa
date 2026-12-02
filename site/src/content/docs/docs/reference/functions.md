@@ -85,7 +85,7 @@ Per-node triangle count, reading edges as undirected.
 triangle_count(graph)
 ```
 
-**Returns:** One row per node: `id` (the node), `triangle_count` (UInt32)
+**Returns:** One row per node: `id` (the node), `triangle_count` (UInt64)
 
 **NetworkX:** `nx.triangles(U)`
 

@@ -380,6 +380,41 @@ async fn aliases_and_schema() {
     table(&ctx, "SELECT * FROM PageRank(KARATE)").await.unwrap();
 }
 
+/// A hub of a large graph is in more triangles than a `u32` counts, so the
+/// column is unsigned 64-bit, as planned and as returned, from the function
+/// and from `algorithms` (URSA-68).
+#[tokio::test]
+async fn triangle_counts_are_unsigned_64_bit() {
+    use datafusion::arrow::array::UInt64Array;
+    use datafusion::arrow::datatypes::DataType;
+    let ctx = karate().await;
+    for (sql, column) in [
+        ("SELECT * FROM triangle_count(karate)", "triangle_count"),
+        (
+            "SELECT * FROM algorithms(karate, triangles => triangle_count())",
+            "triangles",
+        ),
+    ] {
+        let frame = ctx.sql(sql).await.unwrap();
+        let planned = frame.schema().as_arrow().clone();
+        assert_eq!(
+            planned.field_with_name(column).unwrap().data_type(),
+            &DataType::UInt64,
+            "{sql}"
+        );
+        let batches = frame.collect().await.unwrap();
+        let mut total = 0;
+        for batch in &batches {
+            let counts = batch.column_by_name(column).unwrap();
+            assert_eq!(counts.data_type(), &DataType::UInt64, "{sql}");
+            let counts = counts.as_any().downcast_ref::<UInt64Array>().unwrap();
+            total += counts.values().iter().sum::<u64>();
+        }
+        // The karate club has 45 triangles, each counted at its three nodes.
+        assert_eq!(total, 3 * 45, "{sql}");
+    }
+}
+
 #[tokio::test]
 async fn string_ids_keep_their_type() {
     let ctx = new_session();

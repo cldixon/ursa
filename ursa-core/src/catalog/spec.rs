@@ -240,6 +240,7 @@ impl ParamSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnType {
     UInt32,
+    UInt64,
     Int64,
     Float32,
     Float64,
@@ -249,6 +250,7 @@ impl ColumnType {
     pub fn data_type(&self) -> DataType {
         match self {
             ColumnType::UInt32 => DataType::UInt32,
+            ColumnType::UInt64 => DataType::UInt64,
             ColumnType::Int64 => DataType::Int64,
             ColumnType::Float32 => DataType::Float32,
             ColumnType::Float64 => DataType::Float64,
@@ -503,7 +505,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         summary: "Per-node triangle count, reading edges as undirected.",
         networkx: Some("nx.triangles(U)"),
         params: &[],
-        outputs: &[out("triangle_count", ColumnType::UInt32)],
+        outputs: &[out("triangle_count", ColumnType::UInt64)],
         shape: Shape::PerNode,
         build: |_| Call::TriangleCount,
     },

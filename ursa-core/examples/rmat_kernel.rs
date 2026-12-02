@@ -238,8 +238,8 @@ fn main() {
         "none" => String::new(),
         "triangles" => {
             let counts = triangle_count(&t, None);
-            let total: u64 = counts.iter().map(|&c| u64::from(c)).sum();
-            let hash = fnv(counts.iter().map(|&c| u64::from(c)));
+            let total: u64 = counts.iter().sum();
+            let hash = fnv(counts.iter().copied());
             format!("{} triangles, result hash {hash:016x}", total / 3)
         }
         "betweenness" => {

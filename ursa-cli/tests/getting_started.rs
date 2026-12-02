@@ -168,7 +168,7 @@ fn the_getting_started_page_runs_as_written() {
         table(&[
             "┌───────┬─────────┬────────┬───────────┬───────────┐",
             "│  id   │  club   │ degree │ triangles │ community │",
-            "│ Int64 │  Utf8   │ UInt32 │  UInt32   │  UInt32   │",
+            "│ Int64 │  Utf8   │ UInt32 │  UInt64   │  UInt32   │",
             "├───────┼─────────┼────────┼───────────┼───────────┤",
             "│    33 │ Officer │     17 │        15 │         2 │",
             "│     0 │ Mr. Hi  │     16 │        18 │         0 │",

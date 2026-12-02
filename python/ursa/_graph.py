@@ -383,7 +383,7 @@ def connected_components(edges: EdgeFrame, mode: str = "weak") -> GraphExpr:
 
 
 def triangle_count(edges: EdgeFrame) -> GraphExpr:
-    """Per-node triangle count (treats edges as undirected)."""
+    """Per-node triangle count (UInt64; treats edges as undirected)."""
     return _graph_expr("triangle_count", edges=_ir.check_edges(edges, "triangle_count"))
 
 

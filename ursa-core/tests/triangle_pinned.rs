@@ -24,17 +24,19 @@ fn below(state: &mut u64, bound: u32) -> u32 {
     (next(state) % u64::from(bound)) as u32
 }
 
-/// FNV-1a over the counts.
-fn hash(counts: &[u32]) -> u64 {
+/// FNV-1a over the counts, one step per count on its value: the hashes pinned
+/// when the counts were `u32` are the hashes of the same values as `u64`
+/// (URSA-68), so they still show that no count changed.
+fn hash(counts: &[u64]) -> u64 {
     counts.iter().fold(0xCBF2_9CE4_8422_2325, |h, &c| {
-        (h ^ u64::from(c)).wrapping_mul(0x0000_0100_0000_01B3)
+        (h ^ c).wrapping_mul(0x0000_0100_0000_01B3)
     })
 }
 
 /// The per-node triangle counts of the kept edges, read as undirected, from
 /// the edge list: a triangle on the edge {u, v} is a common neighbour of u and
 /// v, and a node is on two edges of each of its triangles.
-fn expected(n: usize, src: &[u32], dst: &[u32], keep: Option<&[bool]>) -> Vec<u32> {
+fn expected(n: usize, src: &[u32], dst: &[u32], keep: Option<&[bool]>) -> Vec<u64> {
     let mut adj = vec![Vec::new(); n];
     for (e, (&u, &v)) in src.iter().zip(dst).enumerate() {
         if u != v && keep.is_none_or(|k| k[e]) {
@@ -64,7 +66,7 @@ fn expected(n: usize, src: &[u32], dst: &[u32], keep: Option<&[bool]>) -> Vec<u3
             for &v in &adj[u] {
                 seen[v as usize] = false;
             }
-            (twice / 2) as u32
+            (twice / 2) as u64
         })
         .collect()
 }
@@ -254,7 +256,7 @@ fn per_node_counts_are_the_pinned_ones() {
         let mask = keep.as_deref().map(EdgeMask::from_bools);
         let counts = triangle_count(&t, mask.as_ref());
         assert_eq!(counts, expect, "{name}");
-        let total = counts.iter().map(|&c| u64::from(c)).sum::<u64>() / 3;
+        let total = counts.iter().sum::<u64>() / 3;
         assert_eq!(
             (total, hash(&counts)),
             pinned,

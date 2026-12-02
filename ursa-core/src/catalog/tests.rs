@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, Float32Array, Float64Array, Int64Array, UInt32Array};
+use arrow::array::{Array, ArrayRef, Float32Array, Float64Array, Int64Array, UInt64Array};
 use arrow::datatypes::DataType;
 
 use super::stats::{self, bfs_source_scan, touched_nodes};
@@ -43,9 +43,9 @@ fn f64s(a: &ArrayRef) -> Vec<f64> {
         .to_vec()
 }
 
-fn u32s(a: &ArrayRef) -> Vec<u32> {
+fn u64s(a: &ArrayRef) -> Vec<u64> {
     a.as_any()
-        .downcast_ref::<UInt32Array>()
+        .downcast_ref::<UInt64Array>()
         .unwrap()
         .values()
         .to_vec()
@@ -309,6 +309,11 @@ fn outputs_and_their_types() {
             .collect()
     };
     assert_eq!(types("degree"), [("degree", DataType::UInt32)]);
+    // A hub can be in more triangles than a `u32` counts (URSA-68).
+    assert_eq!(
+        types("triangle_count"),
+        [("triangle_count", DataType::UInt64)]
+    );
     assert_eq!(
         types("layout_fr"),
         [("x", DataType::Float32), ("y", DataType::Float32)]
@@ -756,7 +761,7 @@ fn the_triangle_family_shares_one_pass_and_matches_the_kernels() {
             .unwrap();
         let second = eval.triangles.as_ref().unwrap().1.as_ptr();
         assert_eq!(first, second, "clustering re-ran the triangle pass");
-        assert_eq!(u32s(&tri[0]), triangle_count(&t, mask));
+        assert_eq!(u64s(&tri[0]), triangle_count(&t, mask));
         // Exact: the shared path runs the identical float operations.
         assert_eq!(f64s(&cc[0]), clustering_coefficient(&t, mask));
     }
@@ -772,7 +777,7 @@ fn the_triangle_family_survives_an_empty_graph() {
     let cc = eval
         .evaluate(&Call::ClusteringCoefficient, Inputs::default())
         .unwrap();
-    assert_eq!((tri[0].len(), tri[0].data_type()), (0, &DataType::UInt32));
+    assert_eq!((tri[0].len(), tri[0].data_type()), (0, &DataType::UInt64));
     assert_eq!((cc[0].len(), cc[0].data_type()), (0, &DataType::Float64));
 }
 
