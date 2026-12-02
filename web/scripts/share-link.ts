@@ -1,5 +1,5 @@
-// A Share link (`#run=…`) for the Ursa Web Shell, encoded as app.js's
-// shareUrl() encodes one: the commands as a JSON array of strings, UTF-8,
+// A Share link (`#run=…`) for the Ursa Web Shell, encoded as the page's
+// encodeCommands() (shell/src/lib/share-link.ts) encodes one: the commands as a JSON array of strings, UTF-8,
 // base64url with no padding. Opening it lists the commands and asks before it
 // runs them. The docs' "Try it live" links are made with this, so they can be
 // made again when an example changes:
@@ -39,7 +39,7 @@ export function shareLink(commands: string[], base = SHELL_URL): string {
   return `${base.replace(/\/$/, "")}/#run=${encoded}`;
 }
 
-/** The commands a link replays, as app.js's sharedCommands() reads them. */
+/** The commands a link replays, as the page's decodeCommands() (shell/src/lib/share-link.ts) reads them. */
 export function linkCommands(link: string): string[] {
   const m = link.match(/#run=([A-Za-z0-9_-]+)$/);
   if (!m) return [];

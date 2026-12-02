@@ -6,8 +6,8 @@
  * The Content Security Policy allows what the page does and nothing else:
  *
  * - `default-src 'none'`: anything not named below is refused.
- * - `script-src 'self' 'wasm-unsafe-eval'`: the page's own scripts (app.js,
- *   theme.js, xterm.js, the engine's glue), and compiling the engine's
+ * - `script-src 'self' 'wasm-unsafe-eval'`: the page's own scripts (its bundle
+ *   under /assets/, with xterm.js; theme.js, the engine's glue), and compiling the engine's
  *   WebAssembly. No inline script and no `eval`.
  * - `worker-src 'self'`: the engine's module worker, engine-worker.js.
  * - `connect-src 'self'`: fetches to this origin only: /data/* (the datasets,
