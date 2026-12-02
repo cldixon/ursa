@@ -6,8 +6,8 @@
    look, beside what it sits by, and under it on a phone. */
 
 /* Beside the terminal, half the width; under it on a phone. ursa-viz draws
-   in the --graph-* colours, ink on white by day and starlight on the sky by
-   night: switching the theme recolours an open view (graph.js). */
+   in the --graph-* colours, Ursa Violet nodes on white by day and lilac on
+   the muted black by night: switching the theme recolours an open view (graph.js). */
 .graph-pane {
   flex: 1 1 50%;
   min-width: 0;
