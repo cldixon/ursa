@@ -67,7 +67,8 @@
 //!
 //! A pruned search keeps its states in a table it tests before anything else
 //! per edge (one bit a state for `ANY SHORTEST`), and reads the adjacency
-//! lists where they lie (#451). From several start nodes, a walker per thread
+//! lists where they lie (#451). A walk without a selector keeps every prefix,
+//! so it has no table (URSA-75). From several start nodes, a walker per thread
 //! takes the next start, and the starts' rows are appended in start order: the
 //! rows, their order and the limit's verdict are those of one start after
 //! another (see [`run`]).
@@ -461,7 +462,7 @@ fn accept_pair(state: &mut (u32, u32), len: u32, selector: Selector) -> bool {
 }
 
 /// No states: a search that is not pruned keeps every prefix its mode
-/// allows.
+/// allows, and so does a walk without a selector.
 struct NoStates;
 
 impl States for NoStates {
@@ -571,7 +572,10 @@ enum Table {
 impl Table {
     /// The table for a search over `n_nodes` nodes with `width` states each.
     fn choose(pruned: bool, selector: Selector, n_nodes: usize, width: usize) -> Self {
-        if !pruned {
+        // Without a selector every prefix is kept, so a table would be
+        // written and never decide anything: its bytes would only limit the
+        // walkers (URSA-75).
+        if !pruned || selector == Selector::All {
             return Table::None;
         }
         let budget = DENSE_MIN_BYTES.max(n_nodes.saturating_mul(DENSE_BYTES_PER_NODE));
@@ -2156,6 +2160,128 @@ mod tests {
                         assert_eq!(bits.accept(i, len, selector), kept);
                     }
                 }
+            }
+        }
+    }
+
+    /// A plan for `s` from `starts` with no targets, as [`run`] makes it.
+    fn plan<'a>(
+        topology: &'a Topology,
+        s: &'a Search,
+        starts: &'a ArrayRef,
+        dense: &'a [Option<u32>],
+        columns: PathColumns,
+    ) -> Plan<'a> {
+        Plan {
+            topology,
+            edge_row: &|e| u64::from(e),
+            search: s,
+            starts,
+            dense,
+            goals: None,
+            known_only: false,
+            columns,
+            restricted: s.mode != Mode::Walk,
+            pruned: is_pruned(s),
+            width: s.quantifier.min as usize + 1,
+            bounded: false,
+            cap: None,
+            kept_limit: None,
+            kept_all: AtomicUsize::new(0),
+            stop: AtomicBool::new(false),
+        }
+    }
+
+    /// A walk without a selector has no state table, at any size, so its
+    /// table does not limit its walkers (URSA-75): with the table it had,
+    /// 634 MB for the 39.65M nodes of the graph that showed it, one walker
+    /// ran. Its rows are those the table gave, in the same order.
+    #[test]
+    fn a_walk_without_a_selector_has_no_table_and_a_walker_per_thread() {
+        let n_nodes = 39_650_000;
+        for min in [0, 1, 2, 7] {
+            let table = Table::choose(true, Selector::All, n_nodes, min + 1);
+            assert_eq!(table, Table::None);
+            assert_eq!(table.bytes(n_nodes * (min + 1)), Some(0));
+        }
+        // A selector's table is as it was.
+        let kept = Table::choose(true, Selector::Shortest(2), n_nodes, 2);
+        assert_eq!(kept, Table::Pairs);
+        assert_eq!(kept.bytes(n_nodes * 2), Some(634_400_000));
+        assert_eq!(
+            Table::choose(true, Selector::Shortest(1), n_nodes, 2),
+            Table::Bits
+        );
+        assert_eq!(
+            Table::choose(true, Selector::AllShortest, n_nodes, 3),
+            Table::Sparse
+        );
+
+        let edges = rmat(600, 7, 11);
+        let (topology, ids) = index(&edges);
+        let mut keys: Vec<i64> = edges.iter().flat_map(|&(s, d)| [s, d]).collect();
+        keys.sort();
+        keys.dedup();
+        let starts: ArrayRef = Arc::new(Int64Array::from(keys));
+        let dense = ids.dense_from_array(starts.as_ref()).unwrap();
+        let columns = PathColumns {
+            vertices: true,
+            edges: true,
+            elements: true,
+        };
+        let schema = Arc::new(super::schema(&DataType::Int64, columns));
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        for direction in [Direction::Right, Direction::Left, Direction::Any] {
+            for (min, max) in [(0, 2), (1, 3), (2, 3)] {
+                let s = search(direction, min, Some(max), Selector::All, Mode::Walk);
+                let plan = plan(&topology, &s, &starts, &dense, columns);
+                let states = n_nodes * plan.width;
+                let table = Table::choose(plan.pruned, s.selector, n_nodes, plan.width);
+                assert_eq!(pool.install(|| walkers(&plan, table.bytes(states))), 4);
+                // The table it had: a map past `{1,}`, which allows one
+                // walker, as its 634 MB do at `{1,}`.
+                let (old, fit) = match min {
+                    0 => (Table::Pairs, 3),
+                    1 => (Table::Pairs, 1),
+                    _ => (Table::Sparse, 1),
+                };
+                assert_eq!(
+                    pool.install(|| walkers(&plan, old.bytes(states))),
+                    fit,
+                    "{s}"
+                );
+
+                // One walker with the table, as before, against the search.
+                let mut rows = Rows::new(&ids, &starts, columns, Arc::clone(&schema));
+                let mut tally = Tally::default();
+                drive(&plan, &mut rows, &mut tally, 1, || Pairs {
+                    seen: vec![(0, 0); topology.n_nodes() * plan.width],
+                    touched: Vec::new(),
+                })
+                .unwrap();
+                rows.flush().unwrap();
+                let (batches, expanded) = pool
+                    .install(|| {
+                        run(
+                            &topology,
+                            &ids,
+                            &|e| u64::from(e),
+                            &s,
+                            &starts,
+                            None,
+                            false,
+                            columns,
+                            Arc::clone(&schema),
+                            None,
+                        )
+                    })
+                    .unwrap();
+                assert!(batches.iter().map(RecordBatch::num_rows).sum::<usize>() > 1000);
+                assert_eq!(batches, rows.batches, "{s}");
+                assert_eq!(expanded, tally.expanded, "{s}");
             }
         }
     }
