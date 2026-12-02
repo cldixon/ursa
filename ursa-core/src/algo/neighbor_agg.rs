@@ -113,9 +113,6 @@ fn aggregate_node(
     }
 }
 
-/// Fold the present attribute values of a `(neighbour, edge_row)` iterator into one
-/// aggregate. Generic over the iterator so `Out`/`In` (a slice zip) and `Both`
-/// (a chained zip) monomorphize without boxing. A masked-out edge row is skipped.
 /// The `(neighbour, edge row)` pairs of `u` in `adj`. The rows are read only
 /// when `masked` (a mask is what reads them): otherwise each reads as 0,
 /// and the adjacency's edge ids are never built (#170).
@@ -144,6 +141,18 @@ struct Scratch {
     in_buf: Vec<u32>,
 }
 
+/// Fold the present attribute values of a `(neighbour, edge_row)` iterator into one
+/// aggregate. Generic over the iterator so `Out`/`In` (a slice zip) and `Both`
+/// (a chained zip) monomorphize without boxing. A masked-out edge row is skipped.
+///
+/// The kind is matched once, outside the loop over the edges, so each kind's
+/// loop does only its own work: a count adds no floats, a sum compares none.
+/// (One loop used to keep the count, the sum, the minimum and the maximum,
+/// and test the kind per edge, whatever was asked.) Each loop reads the values
+/// in adjacency order, as that one did, so a sum adds in the same order and a
+/// minimum or maximum over NaNs or signed zeros keeps the same value. The
+/// loops are `for_each` calls, not `for` loops, so that `Both`'s chain runs
+/// as its two halves one after the other, not a test of which half per edge.
 fn fold_neighbors<'a, I: Iterator<Item = (&'a u32, &'a u32)>>(
     neighbors: I,
     attr: &[Option<f64>],
@@ -151,38 +160,59 @@ fn fold_neighbors<'a, I: Iterator<Item = (&'a u32, &'a u32)>>(
     agg: AggKind,
     scratch: &mut Vec<f64>,
 ) -> Option<f64> {
-    let mut count: u64 = 0;
-    let mut sum = 0.0;
-    let mut min = f64::INFINITY;
-    let mut max = f64::NEG_INFINITY;
-    if agg == AggKind::NUnique {
-        scratch.clear();
-    }
-    for (&v, &e) in neighbors {
-        if !mask.is_none_or(|m| m.keep(e)) {
-            continue;
+    // The values present on the kept edges' neighbours, in adjacency order.
+    let present = neighbors.filter_map(|(&v, &e)| {
+        if mask.is_none_or(|m| m.keep(e)) {
+            attr[v as usize]
+        } else {
+            None
         }
-        let Some(x) = attr[v as usize] else { continue };
-        count += 1;
-        sum += x;
-        if x < min {
-            min = x;
-        }
-        if x > max {
-            max = x;
-        }
-        if agg == AggKind::NUnique {
-            scratch.push(x);
-        }
-    }
+    });
     match agg {
-        AggKind::Count => Some(count as f64),
-        AggKind::NUnique => Some(count_distinct(scratch) as f64),
-        AggKind::Sum => Some(sum),
-        _ if count == 0 => None,
-        AggKind::Mean => Some(sum / count as f64),
-        AggKind::Min => Some(min),
-        AggKind::Max => Some(max),
+        AggKind::Count => Some(present.count() as f64),
+        AggKind::NUnique => {
+            scratch.clear();
+            scratch.extend(present);
+            Some(count_distinct(scratch) as f64)
+        }
+        AggKind::Sum => {
+            let mut sum = 0.0;
+            present.for_each(|x| sum += x);
+            Some(sum)
+        }
+        AggKind::Mean => {
+            let mut count: u64 = 0;
+            let mut sum = 0.0;
+            present.for_each(|x| {
+                count += 1;
+                sum += x;
+            });
+            (count > 0).then(|| sum / count as f64)
+        }
+        // A minimum starts at +inf and takes a value only if it is less, so
+        // a NaN never replaces it; the count tells no value from all-infinite.
+        AggKind::Min => {
+            let mut count: u64 = 0;
+            let mut min = f64::INFINITY;
+            present.for_each(|x| {
+                count += 1;
+                if x < min {
+                    min = x;
+                }
+            });
+            (count > 0).then_some(min)
+        }
+        AggKind::Max => {
+            let mut count: u64 = 0;
+            let mut max = f64::NEG_INFINITY;
+            present.for_each(|x| {
+                count += 1;
+                if x > max {
+                    max = x;
+                }
+            });
+            (count > 0).then_some(max)
+        }
     }
 }
 
@@ -290,5 +320,141 @@ mod tests {
         }
         let out = neighbor_aggregate(&t, &attr, None, Direction::In, AggKind::NUnique);
         assert_eq!(out[0], Some(7.0));
+    }
+
+    /// One node's aggregate as the single loop computed it before the kinds
+    /// had loops of their own: every statistic, then the one asked for.
+    fn fold_all(values: &[f64], agg: AggKind) -> Option<f64> {
+        let mut count: u64 = 0;
+        let mut sum = 0.0;
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+        for &x in values {
+            count += 1;
+            sum += x;
+            if x < min {
+                min = x;
+            }
+            if x > max {
+                max = x;
+            }
+        }
+        match agg {
+            AggKind::Count => Some(count as f64),
+            AggKind::NUnique => Some(count_distinct(&mut values.to_vec()) as f64),
+            AggKind::Sum => Some(sum),
+            _ if count == 0 => None,
+            AggKind::Mean => Some(sum / count as f64),
+            AggKind::Min => Some(min),
+            AggKind::Max => Some(max),
+        }
+    }
+
+    /// splitmix64.
+    fn next(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    const KINDS: [AggKind; 6] = [
+        AggKind::Mean,
+        AggKind::Sum,
+        AggKind::Min,
+        AggKind::Max,
+        AggKind::Count,
+        AggKind::NUnique,
+    ];
+
+    /// `m` random edges over `n` nodes, a mask keeping three in four, and
+    /// attribute values whose sum depends on the order they are added in,
+    /// with missing ones, NaNs, infinities and both zeros among them.
+    fn random(n: usize, m: usize) -> (Vec<u32>, Vec<u32>, Vec<bool>, Vec<Option<f64>>) {
+        let mut st = 3;
+        let (src, dst): (Vec<u32>, Vec<u32>) = (0..m)
+            .map(|_| {
+                (
+                    (next(&mut st) % n as u64) as u32,
+                    (next(&mut st) % n as u64) as u32,
+                )
+            })
+            .unzip();
+        let keep: Vec<bool> = (0..m).map(|_| !next(&mut st).is_multiple_of(4)).collect();
+        let attr: Vec<Option<f64>> = (0..n)
+            .map(|_| match next(&mut st) % 48 {
+                0..=3 => None,
+                4 => Some(f64::NAN),
+                5 => Some(f64::INFINITY),
+                6 => Some(f64::NEG_INFINITY),
+                7 => Some(-0.0),
+                8 => Some(0.0),
+                x => Some((next(&mut st) % 1000) as f64 * 10f64.powi(x as i32 % 12 - 6)),
+            })
+            .collect();
+        (src, dst, keep, attr)
+    }
+
+    #[test]
+    fn each_kind_matches_the_single_loop_bit_for_bit() {
+        // Sparse enough that some nodes have no neighbour, or none with a
+        // finite value.
+        let (n, m) = (400usize, 1500usize);
+        let (src, dst, keep, attr) = random(n, m);
+        let t = Topology::build(n, src, dst);
+        let mask = EdgeMask::from_bools(&keep);
+        for dir in [Direction::Out, Direction::In, Direction::Both] {
+            for mk in [None, Some(&mask)] {
+                for agg in KINDS {
+                    let got = neighbor_aggregate(&t, &attr, mk, dir, agg);
+                    for u in 0..n as u32 {
+                        // The node's values in adjacency order, out then in.
+                        let mut values = Vec::new();
+                        let mut gather = |adj: &Adjacency| {
+                            for (&v, &e) in adj.neighbors(u).iter().zip(adj.edge_ids(u)) {
+                                if mk.is_none_or(|m| m.keep(e)) {
+                                    values.extend(attr[v as usize]);
+                                }
+                            }
+                        };
+                        if dir != Direction::In {
+                            gather(t.out());
+                        }
+                        if dir != Direction::Out {
+                            gather(t.incoming());
+                        }
+                        assert_eq!(
+                            got[u as usize].map(f64::to_bits),
+                            fold_all(&values, agg).map(f64::to_bits),
+                            "{dir:?} {agg:?} masked={} node {u}",
+                            mk.is_some()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Timing, not a check: each kind over 16M random edges.
+    /// `cargo test -p ursa-core --release neighbor_agg_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn neighbor_agg_timing() {
+        let (n, m) = (1_000_000usize, 16_000_000usize);
+        let (src, dst, _, attr) = random(n, m);
+        let t = Topology::build(n, src, dst);
+        t.incoming();
+        for dir in [Direction::In, Direction::Both] {
+            for agg in KINDS {
+                let mut best = f64::INFINITY;
+                for _ in 0..5 {
+                    let start = std::time::Instant::now();
+                    std::hint::black_box(neighbor_aggregate(&t, &attr, None, dir, agg));
+                    best = best.min(start.elapsed().as_secs_f64() * 1e3);
+                }
+                println!("{dir:?} {agg:?}: {best:.1} ms");
+            }
+        }
     }
 }
