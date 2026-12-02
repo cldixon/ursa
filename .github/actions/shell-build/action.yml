@@ -1,8 +1,8 @@
 name: Build the Ursa Shell for Cloudflare
 description: >-
   Builds the Ursa Web Shell (web/) and uploads its engine to the R2 bucket,
-  ready for `cf deploy` (production) or `cf workers versions create` (a
-  preview). Shared by shell-deploy.yml and shell-preview.yml so the two build
+  ready for `cf-wrangler build` and then `cf deploy --prebuilt` (production)
+  or `cf workers versions create --prebuilt` (a preview). Shared by shell-deploy.yml and shell-preview.yml so the two build
   the same way. Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in the
   environment.
 runs:

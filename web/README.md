@@ -930,7 +930,7 @@ bun install
 bun run engine          # build ursa-wasm into .engine/ (a few minutes: fat LTO)
 bun run upload:engine   # put engine/<hash>.wasm.br in the bucket
 bun run upload:data     # stage the sample datasets (CSV + Parquet) and upload them
-bun run deploy          # assemble dist/ and deploy the Worker with cf
+bun run deploy          # assemble dist/, package it (cf-wrangler build), deploy it (cf deploy --prebuilt)
 ```
 
 Upload the engine before deploying the page that names it. The datasets only
@@ -951,7 +951,7 @@ Pull requests from forks get no preview.
 
 ## Local
 
-`cf dev` simulates the bucket under `.wrangler/state`; seed it with `--local`:
+`bun run dev` (`cf-wrangler dev`) simulates the bucket under `.wrangler/state`; seed it with `--local`:
 
 ```sh
 bun run engine && bun run upload:engine -- --local && bun run upload:data -- --local
@@ -965,7 +965,7 @@ http://localhost:8788.
 ## Test
 
 `tests/e2e.ts` drives the page in headless Chromium against a running site
-(`bun run preview`, `cf dev` or a deploy): every dataset in the menu, SQL typed
+(`bun run preview`, `bun run dev` or a deploy): every dataset in the menu, SQL typed
 at the prompt (one line, several, an error), every dot-command, a long table,
 downloads in each format, Import (with awkward file names), a shared link
 replayed in a fresh page (answered y and N, and a crafted one with escape
