@@ -176,6 +176,14 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   `EdgeInterner::reserve_nodes` is new: a hint of the node count, which
   sizes the id tables once. Nothing calls it yet.
 
+- **`random_walk` runs in parallel, and a seed gives other walks than
+  before** (URSA-44). Every step of every walk drew from one random stream,
+  on one core. Each walk now has a stream of its own (the ChaCha stream
+  numbered by its `walk_id`, under the one seed), and the walks are taken
+  on every core. A seeded call's walks change once with this release; they
+  are still the same on every run, machine and thread count, and in the
+  browser. Rows keep their order and `walk_id` and `step` their meaning.
+
 ## [0.14.0] — 2026-12-01
 
 ### Highlights
