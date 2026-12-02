@@ -159,6 +159,29 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   the id column kept (above), what is saved is its first build and its
   memory when no query reads `id`.
 
+- **Reading string node ids back uses every core** (URSA-71). The id
+  column of a result (`IdMap::gather_user`) and the copy of a `LargeUtf8`
+  or `Utf8View` stored id column were built on one thread, in two passes.
+  Naming the 40M ends of 20M edges over 2M 32-byte ids takes 0.93 to
+  1.02 s instead of 2.1 to 2.4 s on a shared 4-core machine. The node
+  order of a relabelled index read from a file is inverted in parallel
+  too (40M nodes: 0.26 to 0.35 s instead of 0.46 to 0.48 s). The results
+  are the same.
+
+- **Building an index over string ids does less work per row**
+  (URSA-71), with the same dense ids and the same stored index. A row
+  whose source or destination id repeats the row before it is not hashed
+  and looked up again (an edge list grouped by source: 10 to 14% fewer
+  instructions; one with no runs: 2 to 3% more). The id table keeps 32
+  bits of each id's hash beside its index, so it grows without reading
+  every id again (ids that are mostly new: 7% fewer instructions, 10%
+  fewer cache misses in simulation). That costs 4 more bytes per table
+  slot, 268 MB on a graph of 39.65M ids. Wall time for 20M edges over 2M
+  ids did not change measurably on a shared 4-core machine: whether these
+  two pay at full scale is for the next Bluesky round to say.
+  `EdgeInterner::reserve_nodes` is new: a hint of the node count, which
+  sizes the id tables once. Nothing calls it yet.
+
 ## [0.14.0] — 2026-12-01
 
 ### Highlights
