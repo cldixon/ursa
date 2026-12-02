@@ -47,6 +47,114 @@ Add `--readonly` to open a database without changing it. See [the database file]
 
 Notices, such as a slow graph index build or an index the database could not keep, go to stderr as lines starting `ursa: `, so stdout holds only results. `--quiet` (`-q`) turns them off. See [notices](/docs/database/database-file/#notices).
 
+## Errors
+
+An error says what went wrong and, when it is about the query, where: it shows the line and marks the part to fix, as the Rust compiler does. The place is `<command>` for `-c`, the file's name for `-f` (and for `.read` and init files), `<stdin>` for stdin and `<shell>` at the prompt, with the line and column; in a script, the line is the script's. Any hint follows the drawing, after `=`. Some common mistakes:
+
+A misspelled function:
+
+```sql
+SELECT lenght('Ursa');
+```
+
+```text
+Error: Invalid function 'lenght'.
+ --> <command>:1:8
+  |
+1 | SELECT lenght('Ursa');
+  |        ^^^^^^
+  = hint: Did you mean 'length'?
+```
+
+A column the table does not have:
+
+```sql
+SELECT src, weight FROM 'karate_edges.csv';
+```
+
+```text
+Error: No field named weight.
+ --> <command>:1:13
+  |
+1 | SELECT src, weight FROM 'karate_edges.csv';
+  |             ^^^^^^
+  = Valid fields are "karate_edges.csv".src, "karate_edges.csv".dst.
+```
+
+A file name without quotes:
+
+```sql
+SELECT * FROM karate_edges.csv;
+```
+
+```text
+Error: table 'datafusion.karate_edges.csv' not found; to read the file karate_edges.csv, quote its path: FROM 'karate_edges.csv'
+ --> <command>:1:15
+  |
+1 | SELECT * FROM karate_edges.csv;
+  |               ^^^^^^^^^^^^^^^^
+```
+
+A syntax error, on the line it is on:
+
+```sql
+SELECT src, count(*) AS n
+FROM 'karate_edges.csv'
+GROUP src;
+```
+
+```text
+Error: syntax error: Expected: end of statement, found: GROUP
+ --> <command>:3:1
+  |
+3 | GROUP src;
+  | ^^^^^
+```
+
+A graph function's parameter, misspelled:
+
+```sql
+CREATE PROPERTY GRAPH karate
+  EDGE TABLES ('karate_edges.csv' SOURCE KEY (src) DESTINATION KEY (dst));
+SELECT * FROM pagerank(karate, dampnig => 0.9);
+```
+
+```text
+Error: pagerank() has no parameter 'dampnig'; did you mean 'damping'? Its parameters are: damping, max_iter, tol, weight, direction
+ --> <command>:3:32
+  |
+3 | SELECT * FROM pagerank(karate, dampnig => 0.9);
+  |                                ^^^^^^^
+```
+
+A path variable as a column of `GRAPH_TABLE`:
+
+```sql
+FROM GRAPH_TABLE (karate
+  MATCH p = (a)-[e]->(b)
+  COLUMNS (p));
+```
+
+```text
+Error: in GRAPH_TABLE: 'p' is a path variable, and a path cannot be a column; use path_length(p), vertices(p), edges(p) or element_id(p)
+ --> <command>:3:12
+  |
+3 |   COLUMNS (p));
+  |            ^
+```
+
+The drawing is coloured in a terminal and plain when stderr is not one, or when `NO_COLOR` is set. An error with nothing in the query to point at, such as a file that cannot be read for want of permission, is one line, as before. The exit status is 1 either way.
+
+With `--format json` or `--format ndjson`, a script's error is one line of JSON on stderr instead, for a program to read: `message`, and `span` when the place is known, with `source`, `line` and `column` (from 1, columns in characters), `end_line` and `end_column` (just after the last character), `start` and `end` (bytes of the `-c` text or the file) and `start_utf16` and `end_utf16`:
+
+```bash
+ursa --format json -c "SELECT src, weight FROM 'karate_edges.csv'"
+```
+
+```text
+{"error":{"message":"No field named weight.\nValid fields are \"karate_edges.csv\".src, \"karate_edges.csv\".dst.","span":{"column":13,"end":18,"end_column":19,"end_line":1,"end_utf16":18,"line":1,"source":"<command>","start":12,"start_utf16":12}}}
+```
+
 ## For coding agents
 
 `ursa --skill` prints a guide to writing Ursa SQL, in Markdown: an [agent skill](https://github.com/cldixon/ursa/tree/main/skills/ursa-sql) built into the binary, so it always matches the version you run. An agent can read it before writing queries, or you can save it where your agent loads skills, for example for Claude Code:
