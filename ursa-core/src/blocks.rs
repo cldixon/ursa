@@ -52,12 +52,21 @@ pub fn set_block_count(blocks: Option<usize>) {
 }
 
 /// The number of blocks to cut `n` items into.
-fn block_count(n: usize) -> usize {
+pub(crate) fn block_count(n: usize) -> usize {
     match BLOCK_COUNT.load(Relaxed) {
         0 => (current_num_threads() * BLOCKS_PER_THREAD).min(n.div_ceil(MIN_BLOCK_NODES)),
         fixed => fixed.min(n),
     }
     .max(1)
+}
+
+/// `f(item)` for every item, in parallel, each a task of its own: for items
+/// that are each a thread's fair share already.
+pub(crate) fn for_each_task<T: Send>(items: Vec<T>, f: impl Fn(T) + Sync + Send) {
+    #[cfg(feature = "rayon")]
+    items.into_par_iter().with_max_len(1).for_each(f);
+    #[cfg(not(feature = "rayon"))]
+    items.into_iter().for_each(f);
 }
 
 /// Contiguous blocks of the items `0..n`, of about equal cost.

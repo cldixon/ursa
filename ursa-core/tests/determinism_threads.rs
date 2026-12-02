@@ -21,15 +21,15 @@ use rayon::ThreadPoolBuilder;
 use ursa_core::algo::{
     betweenness, betweenness_weighted, closeness_directed, closeness_weighted,
     connected_components_strong, connected_components_weak, label_propagation, layout_fa2,
-    layout_fa2_multilevel, layout_fr, louvain, louvain_weighted, pagerank, pagerank_weighted,
-    symmetric_view_weighted, Fa2Multilevel, Fa2Params, LayoutParams, MultilevelParams,
-    PageRankParams,
+    layout_fa2_multilevel, layout_fr, louvain, louvain_weighted, pagerank, pagerank_pull,
+    pagerank_weighted, pagerank_with_budget, symmetric_view_weighted, Fa2Multilevel, Fa2Params,
+    LayoutParams, MultilevelParams, PageRankParams,
 };
 use ursa_core::algo::{
     bfs_distances, fa2_grow, layout_layers, layout_rings, Fa2State, LayersParams, RingsParams,
     WarmParams, NO_LEVEL,
 };
-use ursa_core::topology::Direction;
+use ursa_core::topology::{Direction, NodeOrder};
 use ursa_core::Topology;
 
 /// A deterministic pseudo-random directed graph via a hand-rolled LCG, so the test
@@ -80,6 +80,77 @@ fn pagerank_is_thread_count_independent() {
             reference,
             "pagerank diverged at {threads} threads"
         );
+    }
+}
+
+/// Unmasked PageRank is one function of the graph and the parameters
+/// (URSA-69): whichever way it runs (a pull over its own sorted
+/// in-neighbours or over a compressed transpose, or propagation blocking in
+/// chunks of any budget, down to one edge per chunk), on the plain or the
+/// compressed layout, on any thread count, it gives the bits of the pull
+/// over in-segments sorted by source.
+#[test]
+fn unmasked_pagerank_is_one_function_of_the_graph() {
+    let params = PageRankParams {
+        damping: 0.85,
+        max_iter: 30,
+        tol: 1e-12,
+    };
+    // `m` rows over `n` node slots, skewed towards a few nodes scattered
+    // over the ids: hubs with more out-edges than a small chunk holds,
+    // parallel edges, self-loops, and (with `spare`) slots never used.
+    let rows = |n: u32, m: usize, spare: u32| {
+        let mut st: u64 = 0x5EED;
+        let mut pick = move || {
+            st = st
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let x = (st >> 33) as f64 / (1u64 << 31) as f64;
+            let rank = (x * x * x * (n - spare) as f64) as u64;
+            (rank.wrapping_mul(0x9E37_79B9) % n as u64) as u32
+        };
+        (0..m)
+            .map(|e| {
+                let s = pick();
+                (s, if e % 16 == 5 { s } else { pick() })
+            })
+            .unzip::<u32, u32, Vec<u32>, Vec<u32>>()
+    };
+    // (nodes, rows, slots never used, budgets): one edge per chunk only on
+    // the small graph; the default budget pulls, the others push.
+    let cases: [(u32, usize, u32, &[Option<usize>]); 3] = [
+        (200, 600, 0, &[None, Some(10), Some(300)]),
+        (400, 4000, 0, &[None, Some(2000), Some(15_000)]),
+        (
+            6000,
+            60_000,
+            2000,
+            &[None, Some(50_000), Some(250_000), Some(700_000)],
+        ),
+    ];
+    for (n, m, spare, budgets) in cases {
+        for order in [NodeOrder::AsGiven, NodeOrder::InDegree] {
+            let build = || {
+                let (src, dst) = rows(n, m, spare);
+                Topology::build_ordered(n as usize, src, dst, order)
+            };
+            let reference = on_pool(1, || pagerank_pull(&build().with_sorted_segments(), params));
+            for threads in [1, 2, 3, 4, 8] {
+                for &budget in budgets {
+                    let got = on_pool(threads, || {
+                        let run = |t: &Topology| match budget {
+                            None => pagerank(t, None, params),
+                            Some(bytes) => pagerank_with_budget(t, params, bytes),
+                        };
+                        // Fresh topologies: nothing built on another pool.
+                        (run(&build()), run(&build().compressed(None)))
+                    });
+                    let what = format!("{n} nodes, {order:?}, {threads} threads, {budget:?}");
+                    assert!(got.0 == reference, "plain: {what}");
+                    assert!(got.1 == reference, "compressed: {what}");
+                }
+            }
+        }
     }
 }
 

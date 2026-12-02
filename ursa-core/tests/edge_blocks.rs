@@ -16,8 +16,8 @@
 use rayon::ThreadPoolBuilder;
 use ursa_core::algo::{
     connected_components_strong, connected_components_weak, k_hop_distances_masked,
-    label_propagation, neighbor_aggregate, pagerank, pagerank_weighted, symmetric_view_weighted,
-    triangle_count, AggKind, PageRankParams,
+    label_propagation, neighbor_aggregate, pagerank, pagerank_weighted, pagerank_with_budget,
+    symmetric_view_weighted, triangle_count, AggKind, PageRankParams,
 };
 use ursa_core::topology::{Direction, EdgeMask, NodeOrder, Topology};
 
@@ -42,6 +42,10 @@ fn rows(n: u32, m: usize) -> (Vec<u32>, Vec<u32>) {
     };
     (0..m).map(|_| (pick(&mut st), pick(&mut st))).unzip()
 }
+
+/// A budget of bin buffers that cuts the test graph's edges into three
+/// chunks, and is too small for the kernel to pull instead.
+const PUSH_BUDGET: usize = 400_000;
 
 fn on_pool<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
     ThreadPoolBuilder::new()
@@ -92,6 +96,18 @@ fn run(n: u32, (src, dst): &(Vec<u32>, Vec<u32>)) -> Vec<(&'static str, String)>
         (
             "pagerank compressed",
             format!("{:?}", bits(&pagerank(&packed, None, params))),
+        ),
+        // By propagation blocking (URSA-69), in three chunks of blocks.
+        (
+            "pagerank pushed",
+            format!("{:?}", bits(&pagerank_with_budget(&t, params, PUSH_BUDGET))),
+        ),
+        (
+            "pagerank pushed compressed",
+            format!(
+                "{:?}",
+                bits(&pagerank_with_budget(&packed, params, PUSH_BUDGET))
+            ),
         ),
         ("weak", format!("{:?}", connected_components_weak(&t, None))),
         (

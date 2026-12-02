@@ -1,8 +1,27 @@
-//! PageRank — pull-based fixpoint.
+//! PageRank — a fixpoint, by pull or by propagation blocking.
 //!
-//! Pull-based: each iteration, every node pulls rank from its *in*-neighbours, so
-//! the kernel consults the transpose (CSC). Dangling nodes (out-degree 0) would
-//! leak rank, so their mass is redistributed uniformly each iteration.
+//! Each iteration, every node sums the rank shares of its *in*-neighbours.
+//! Dangling nodes (out-degree 0) would leak rank, so their mass is
+//! redistributed uniformly each iteration.
+//!
+//! **Unweighted and unmasked** (URSA-69), a node's shares are added by
+//! ascending source, whatever the layout, the threads or the memory at hand,
+//! so the scores are a function of the graph and the parameters alone, and
+//! the plain layout needs no transpose (see [`pagerank_with_budget`]):
+//!
+//! - a graph whose shares fit in cache is pulled over in-neighbours sorted
+//!   by source: the kernel's own copy of them on the plain layout
+//!   ([`Gathered`]), whose transpose is in row order, and the transpose on
+//!   the compressed one, where it is sorted;
+//! - a larger one is pushed over the forward adjacency by propagation
+//!   blocking ([`super::propagation`]), in bounded memory: no random read of
+//!   the shares per edge.
+//!
+//! **Masked or weighted**, the kernel pulls over the transpose (CSC), in its
+//! segments' order: row order on the plain layout. The unweighted, unmasked
+//! pull over the transpose is kept as [`pagerank_pull`]: over in-segments
+//! sorted by source it gives the scores above bit for bit, which is how
+//! they are checked.
 //!
 //! The Rayon parallel sweep over vertex ranges is the shape every fixpoint kernel
 //! shares. [`pagerank`] uses unit edge weights; [`pagerank_weighted`] gathers
@@ -17,10 +36,13 @@
 //! runs over its linked nodes only and carries the isolated ones as that one
 //! value, to the same bits (see [`Isolated`], #326).
 
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
 use crate::parallel::*;
 
-use super::linked::{add_repeated, Linked};
-use crate::blocks::Blocks;
+use super::linked::{add_repeated, Linked, ISOLATED_SHARE};
+use super::propagation::{Pushed, BUDGET};
+use crate::blocks::{for_each_task, Blocks};
 use crate::topology::{Adjacency, EdgeMask, Topology};
 
 /// PageRank parameters, mirroring `ur.pagerank(...)`.
@@ -164,41 +186,36 @@ impl<'a> Isolated<'a> {
     }
 }
 
-/// The pull-based PageRank fixpoint, shared by the unweighted and weighted kernels.
+/// The PageRank fixpoint, shared by the pushed, pulled and weighted kernels.
 ///
 /// `dangling` lists the zero-out-degree (or zero-out-strength) nodes, whose rank is
-/// redistributed uniformly each iteration. `contrib(u, rank)` returns node `u`'s
-/// pulled contribution — the sum over `u`'s in-edges of each in-neighbour's rank
-/// share — which is the only part that differs between the variants. Everything
-/// else (the uniform init, the `base + d * contrib` update, the deterministic L1
-/// convergence check, the buffer swap, and the early break) lives here once, so
-/// both kernels iterate through byte-identical float operations.
+/// redistributed uniformly each iteration. `sweep(rank, base, next)` sets every
+/// `next[u]` to `base + d * contrib`, `contrib` being node `u`'s sum over its
+/// in-edges of each in-neighbour's rank share — the only part that differs
+/// between the variants (see [`pull`] and [`Pushed`]). Everything else (the
+/// uniform init, the deterministic L1 convergence check, the buffer swap, and
+/// the early break) lives here once, so the kernels iterate through
+/// byte-identical float operations.
 ///
 /// With `split_by = Some(deg)`, each iteration first computes every node's share
-/// `rank[v] / deg[v]` (0 when `deg[v] == 0`) and hands `contrib` those shares
+/// `rank[v] / deg[v]` (0 when `deg[v] == 0`) and hands `sweep` those shares
 /// instead of the ranks. The unweighted kernel would otherwise repeat that same
 /// division once per in-edge, with a second random gather into `deg`; dividing
 /// once per node is the identical operation, so results are bit-for-bit
 /// unchanged.
 ///
 /// With `linked`, the run is compact (#326): every per-node vector, `dangling`
-/// and `contrib`'s node are over the linked nodes, `n` still counts every
+/// and `sweep`'s nodes are over the linked nodes, `n` still counts every
 /// node, and the isolated ones are carried as one value (see [`Isolated`]).
 /// The result is per node, the isolated ones filled in, and bit for bit the
 /// full computation's.
-///
-/// `blocks` cuts the (compact) nodes by in-degree for the pull: after the
-/// in-degree relabel (#541) the heavy nodes are contiguous, and a split by
-/// node count gave one thread most of the edges. Each node's sum is the
-/// same in any block.
 fn power_iterate(
     n: usize,
     linked: Option<&Linked>,
-    blocks: &Blocks,
     params: PageRankParams,
     dangling: &[usize],
     split_by: Option<&[u32]>,
-    contrib: impl Fn(usize, &[f64]) -> f64 + Sync,
+    mut sweep: impl FnMut(&[f64], f64, &mut [f64]),
 ) -> Vec<f64> {
     let nf = n as f64;
     let d = params.damping;
@@ -237,11 +254,7 @@ fn power_iterate(
             }
             None => &rank,
         };
-        blocks.for_each_mut(&mut next, |nodes, slots| {
-            for (u, slot) in nodes.zip(slots) {
-                *slot = base + d * contrib(u, pulled);
-            }
-        });
+        sweep(pulled, base, &mut next);
         // An isolated node pulls nothing: its accumulator stays at 0.0.
         let iso_next = base + d * 0.0;
 
@@ -260,6 +273,27 @@ fn power_iterate(
     match linked {
         None => rank,
         Some(l) => l.expand(&rank, |_| iso_rank),
+    }
+}
+
+/// [`power_iterate`]'s sweep by pull: `contrib(u, rank)` is node `u`'s sum
+/// over its in-edges, in its in-segment's order.
+///
+/// `blocks` cuts the (compact) nodes by in-degree: after the in-degree
+/// relabel (#541) the heavy nodes are contiguous, and a split by node count
+/// gave one thread most of the edges. Each node's sum is the same in any
+/// block.
+fn pull<'a>(
+    blocks: &'a Blocks,
+    d: f64,
+    contrib: impl Fn(usize, &[f64]) -> f64 + Sync + 'a,
+) -> impl FnMut(&[f64], f64, &mut [f64]) + 'a {
+    move |pulled, base, next| {
+        blocks.for_each_mut(next, |nodes, slots| {
+            for (u, slot) in nodes.zip(slots) {
+                *slot = base + d * contrib(u, pulled);
+            }
+        });
     }
 }
 
@@ -390,13 +424,274 @@ fn pull_packed_weighted(
 
 /// Dense PageRank vector; `result[u]` is the score of dense node `u`. Scores sum
 /// to ~1.0 (up to dangling redistribution and early convergence).
+///
+/// Unmasked, every node's shares are added by ascending source (URSA-69):
+/// one summation order on every graph, so the scores do not depend on the
+/// layout, on whether the transpose happens to be built, or on the machine
+/// (see [`pagerank_with_budget`] for how). A masked run pulls over the
+/// transpose, in its segments' order.
 pub fn pagerank(topo: &Topology, mask: Option<&EdgeMask>, params: PageRankParams) -> Vec<f64> {
+    if mask.is_none() {
+        return pagerank_with_budget(topo, params, BUDGET);
+    }
     if topo.n_nodes() == 0 {
         return Vec::new();
     }
     let linked = linked_nodes(topo, mask);
     let copy = linked.as_ref().is_some_and(|l| copies_sources(topo, l));
     pagerank_over(topo, mask, params, linked.as_ref(), copy)
+}
+
+/// Unmasked [`pagerank`] by pull over the transpose, which it builds: the
+/// kernel before URSA-69. Each node's shares are added in its in-segment's
+/// order, so over in-segments sorted by source (the compressed layout, or
+/// [`Topology::with_sorted_segments`]) the scores are [`pagerank`]'s bit for
+/// bit. Kept as the reference the push is checked against.
+#[doc(hidden)]
+pub fn pagerank_pull(topo: &Topology, params: PageRankParams) -> Vec<f64> {
+    if topo.n_nodes() == 0 {
+        return Vec::new();
+    }
+    let linked = linked_nodes(topo, None);
+    let copy = linked.as_ref().is_some_and(|l| copies_sources(topo, l));
+    pagerank_over(topo, None, params, linked.as_ref(), copy)
+}
+
+/// The most (compact) nodes an unmasked run pulls over: their shares
+/// (32 MiB) then fit a server's cache, where a random read per edge costs
+/// less than binning the edge and summing it. Measured on 4 cores sharing a
+/// 260 MiB cache (`examples/pagerank_blocking.rs`), seconds per iteration,
+/// sorted pull against push: 0.010 to 0.015 against 0.024 to 0.031 on 16M
+/// edges over 0.6M nodes; 0.055 to 0.070 against 0.107 to 0.128 on 64M over
+/// 2.4M; 0.093 to 0.097 against 0.101 to 0.107 on 64M uniform edges over
+/// 4.2M. Above it the push is level or ahead and holds less: 0.31 against
+/// 0.35 on 128M uniform edges over 16.8M nodes, and on 256M over 67M, where
+/// the shares leave that cache, the push takes 0.87 to 0.89 against 1.32 to
+/// 1.35 for a pull over the transpose.
+const PULL_NODES: usize = 1 << 22;
+
+/// The fewest bytes of bin buffers a push is given, and the bytes per
+/// (compact) node it is given above that, up to the budget: every chunk
+/// loads all the sums again, so a chunk should hold more than an edge per
+/// node, and more buys nothing. Measured (best of a few runs on a busy
+/// machine) on 256M edges over 67M nodes: an iteration takes 1.6 s with 1 or
+/// 2 GiB, 2.0 s with 256 MiB, 2.3 s with 64 MiB; on 128M edges over 8.4M
+/// nodes it takes the same from 16 MiB to 2 GiB.
+const MIN_BUDGET: usize = 64 << 20;
+const BUDGET_PER_NODE: usize = 16;
+
+/// Unmasked [`pagerank`] within `budget` bytes of working memory beside the
+/// per-node vectors, rather than the default [`BUDGET`]: the scores are the
+/// same bits at any budget, which the tests check down to one edge per
+/// chunk.
+///
+/// Every path adds a node's shares by ascending source, so which one runs
+/// changes no bit, and may depend on the budget:
+///
+/// - **Small** (at most [`PULL_NODES`] nodes, and their in-neighbours fit
+///   the budget at 4 bytes per edge): a pull over in-neighbours sorted by
+///   source. On the plain layout, whose transpose is in row order, they are
+///   the kernel's own copy, made from the forward adjacency for the run
+///   ([`Gathered`]): no transpose is built or read, there or not. On the
+///   compressed layout they are the transpose, as before URSA-69.
+/// - **Otherwise**: propagation blocking, in chunks of the budget, or less
+///   when the nodes are few ([`BUDGET_PER_NODE`]): no transpose either.
+#[doc(hidden)]
+pub fn pagerank_with_budget(topo: &Topology, params: PageRankParams, budget: usize) -> Vec<f64> {
+    let (n, m) = (topo.n_nodes(), topo.n_edges());
+    if n == 0 {
+        return Vec::new();
+    }
+    let fits = |width: usize| width <= PULL_NODES && Gathered::bytes(width, m) <= budget;
+    if topo.is_compressed() && fits(n) {
+        return pagerank_pull(topo, params);
+    }
+    let linked = pushed_linked_nodes(topo);
+    let linked = linked.as_ref();
+    let width = linked.map_or(n, Linked::len);
+    if !topo.is_compressed() && fits(width) {
+        return pagerank_gathered(topo, params, linked);
+    }
+    let chunks = budget.min((BUDGET_PER_NODE * width).max(MIN_BUDGET));
+    pagerank_pushed(topo, params, linked, chunks)
+}
+
+/// [`linked_nodes`] for a run that builds no transpose. Only a node with no
+/// out-edge can be isolated, so when those are too few to be worth a compact
+/// run, the pass over the edges that finds the linked nodes is skipped.
+fn pushed_linked_nodes(topo: &Topology) -> Option<Linked> {
+    let (n, out) = (topo.n_nodes(), topo.out());
+    let sinks = (0..n as u32)
+        .into_par_iter()
+        .filter(|&u| out.degree(u) == 0)
+        .count();
+    if sinks * ISOLATED_SHARE < n {
+        return None;
+    }
+    let linked = Linked::of(topo, None);
+    linked.worth_it().then_some(linked)
+}
+
+/// The out-degrees of the (compact) nodes and those of them with none.
+fn out_degrees(topo: &Topology, linked: Option<&Linked>) -> (Vec<u32>, Vec<usize>) {
+    let out = topo.out();
+    let width = linked.map_or(topo.n_nodes(), Linked::len);
+    let node = |c: usize| linked.map_or(c as u32, |l| l.nodes()[c]);
+    let out_deg: Vec<u32> = (0..width)
+        .into_par_iter()
+        .map(|c| out.degree(node(c)))
+        .collect();
+    let dangling = (0..width).filter(|&u| out_deg[u] == 0).collect();
+    (out_deg, dangling)
+}
+
+/// Unmasked [`pagerank`] by propagation blocking, compact over `linked` when
+/// given: [`power_iterate`]'s arithmetic, each node's shares added by
+/// ascending source.
+fn pagerank_pushed(
+    topo: &Topology,
+    params: PageRankParams,
+    linked: Option<&Linked>,
+    budget: usize,
+) -> Vec<f64> {
+    let (out_deg, dangling_nodes) = out_degrees(topo, linked);
+    let mut pushed = Pushed::new(topo.out(), linked, budget);
+    let d = params.damping;
+    // A dangling node has no out-edge, so its share (0) is never pushed:
+    // the pull adds that 0 to a non-negative sum, which leaves its bits.
+    power_iterate(
+        topo.n_nodes(),
+        linked,
+        params,
+        &dangling_nodes,
+        Some(&out_deg),
+        |share, base, next| pushed.sums(share, next, |sum| base + d * sum),
+    )
+}
+
+/// The most tasks [`Gathered`] is built by: each holds a count per node.
+const GATHER_TASKS: usize = 8;
+
+/// Every (compact) node's in-neighbours as (compact) ids, by ascending
+/// source: the transpose with its segments sorted, made from the forward
+/// adjacency for one run of a graph small enough to pull over (URSA-69).
+///
+/// The topology's own transpose keeps a plain in-segment in row order, and
+/// PageRank adds a node's shares by ascending source whichever way it runs.
+/// This one needs no edge ids: the sources are cut into a few consecutive
+/// runs, each run counts its edges per target, and then writes its sources
+/// from where the runs before it stop in each target's segment. So it takes
+/// two passes over the edges, and a count per run and node while it is made.
+struct Gathered {
+    /// Node `c`'s in-neighbours are `sources[offsets[c]..offsets[c + 1]]`.
+    offsets: Vec<u64>,
+    /// Atomic only so that the runs can write it together: each slot is
+    /// written once, by one run, and read after.
+    sources: Vec<AtomicU32>,
+}
+
+impl Gathered {
+    /// The bytes it takes to make one over `width` nodes and `m` edges.
+    fn bytes(width: usize, m: usize) -> usize {
+        m.saturating_mul(4)
+            .saturating_add(width.saturating_mul(8 + 4 * GATHER_TASKS))
+    }
+
+    fn new(out: &Adjacency, linked: Option<&Linked>) -> Gathered {
+        let n = out.offsets.len() - 1;
+        let m = out.n_slots();
+        let width = linked.map_or(n, Linked::len);
+        let node = |c: usize| linked.map_or(c as u32, |l| l.nodes()[c]);
+        let at = |t: u32| linked.map_or(t as usize, |l| l.compact(t) as usize);
+        let mut offsets = vec![0u64; width + 1];
+        if m == 0 {
+            return Gathered {
+                offsets,
+                sources: Vec::new(),
+            };
+        }
+        // Runs of sources of about equal out-edge counts: run `p` starts at
+        // the first source whose slots start at or after its share.
+        let tasks = current_num_threads().clamp(1, GATHER_TASKS);
+        let tasks = tasks.min(m / (1 << 16) + 1);
+        let bound = |p: usize| {
+            let share = (m as u128 * p as u128 / tasks as u128) as u64;
+            let (mut a, mut z) = (0, width);
+            while a < z {
+                let mid = a + (z - a) / 2;
+                if out.offsets[node(mid) as usize] < share {
+                    a = mid + 1;
+                } else {
+                    z = mid;
+                }
+            }
+            if p == tasks {
+                width
+            } else {
+                a
+            }
+        };
+        // Per run, each target's count of the run's edges; then where the
+        // run writes the target's next source.
+        let mut counts = vec![0u32; tasks * width];
+        for_each_task(
+            counts.chunks_mut(width).enumerate().collect(),
+            |(p, row)| {
+                for c in bound(p)..bound(p + 1) {
+                    for &t in out.plain_neighbors(node(c)) {
+                        row[at(t)] += 1;
+                    }
+                }
+            },
+        );
+        for t in 0..width {
+            let mut next = offsets[t];
+            for p in 0..tasks {
+                let slot = &mut counts[p * width + t];
+                let count = std::mem::replace(slot, next as u32);
+                next += u64::from(count);
+            }
+            offsets[t + 1] = next;
+        }
+        let sources: Vec<AtomicU32> = (0..m).into_par_iter().map(|_| AtomicU32::new(0)).collect();
+        for_each_task(
+            counts.chunks_mut(width).enumerate().collect(),
+            |(p, row)| {
+                for c in bound(p)..bound(p + 1) {
+                    for &t in out.plain_neighbors(node(c)) {
+                        let next = &mut row[at(t)];
+                        sources[*next as usize].store(c as u32, Relaxed);
+                        *next += 1;
+                    }
+                }
+            },
+        );
+        Gathered { offsets, sources }
+    }
+}
+
+/// Unmasked [`pagerank`] by pull over [`Gathered`], compact over `linked`
+/// when given: [`power_iterate`]'s arithmetic, each node's shares added by
+/// ascending source.
+fn pagerank_gathered(topo: &Topology, params: PageRankParams, linked: Option<&Linked>) -> Vec<f64> {
+    let (out_deg, dangling_nodes) = out_degrees(topo, linked);
+    let gathered = Gathered::new(topo.out(), linked);
+    let blocks = Blocks::of_offsets(&gathered.offsets);
+    let (offsets, sources) = (&gathered.offsets[..], &gathered.sources[..]);
+    power_iterate(
+        topo.n_nodes(),
+        linked,
+        params,
+        &dangling_nodes,
+        Some(&out_deg),
+        pull(&blocks, params.damping, |c, share| {
+            let mut acc = 0.0;
+            for v in &sources[offsets[c] as usize..offsets[c + 1] as usize] {
+                acc += share[v.load(Relaxed) as usize];
+            }
+            acc
+        }),
+    )
 }
 
 /// [`pagerank`], compact over `linked` when given, reading the in-neighbours
@@ -445,21 +740,21 @@ fn pagerank_over(
         return power_iterate(
             n,
             linked,
-            &blocks,
             params,
             &dangling_nodes,
             Some(&out_deg),
-            |c, share| pull_packed(inc, node(c), mask, |v| share[at(v)]),
+            pull(&blocks, params.damping, |c, share| {
+                pull_packed(inc, node(c), mask, |v| share[at(v)])
+            }),
         );
     }
     power_iterate(
         n,
         linked,
-        &blocks,
         params,
         &dangling_nodes,
         Some(&out_deg),
-        |c, share| {
+        pull(&blocks, params.damping, |c, share| {
             let u = node(c);
             let (from, edges) = pulled_from(inc, sources.as_ref(), c, u, mask.is_some());
             let mut acc = 0.0;
@@ -485,7 +780,7 @@ fn pagerank_over(
                 }
             }
             acc
-        },
+        }),
     )
 }
 
@@ -556,27 +851,25 @@ fn pagerank_weighted_over(
         return power_iterate(
             n,
             linked,
-            &blocks,
             params,
             &dangling_nodes,
             None,
-            |c, rank| {
+            pull(&blocks, params.damping, |c, rank| {
                 pull_packed_weighted(inc, node(c), mask, |v, e| {
                     let v = at(v);
                     let os = out_str[v];
                     (os > 0.0).then(|| weights[e as usize] * rank[v] / os)
                 })
-            },
+            }),
         );
     }
     power_iterate(
         n,
         linked,
-        &blocks,
         params,
         &dangling_nodes,
         None,
-        |c, rank| {
+        pull(&blocks, params.damping, |c, rank| {
             let u = node(c);
             let mut acc = 0.0;
             // In-neighbours and their edge rows are aligned element-for-element.
@@ -592,7 +885,7 @@ fn pagerank_weighted_over(
                 }
             }
             acc
-        },
+        }),
     )
 }
 
@@ -640,6 +933,135 @@ mod tests {
 
     fn bits(v: &[f64]) -> Vec<u64> {
         v.iter().map(|x| x.to_bits()).collect()
+    }
+
+    /// A multigraph for the push's reference check: `m` edges over `n`
+    /// nodes, sources and targets skewed towards a few (hubs with more
+    /// out-edges than a small chunk holds, parallel edges), one edge in
+    /// eight a self-loop, and of every eight nodes two that only receive
+    /// (dangling) and three that are isolated.
+    fn multigraph(seed: u64, n: usize, m: usize) -> (Vec<u32>, Vec<u32>) {
+        use crate::algo::linked::testing::next;
+        let mut st = seed;
+        let mut pick = |kinds: &[usize]| loop {
+            let x = (next(&mut st) % (1 << 20)) as f64 / (1 << 20) as f64;
+            let v = ((x * x * n as f64) as u64).wrapping_mul(0x9E37_79B9) % n as u64;
+            if kinds.contains(&(v as usize % 8)) || n < 8 {
+                return v as u32;
+            }
+        };
+        (0..m)
+            .map(|e| {
+                let s = pick(&[0, 1, 2]);
+                let d = if e % 8 == 3 {
+                    s
+                } else {
+                    pick(&[0, 1, 2, 3, 4])
+                };
+                (s, d)
+            })
+            .unzip()
+    }
+
+    /// Every unmasked path gives the scores of the pull over in-segments
+    /// sorted by source, bit for bit (URSA-69): the push at any budget (down
+    /// to one edge per chunk), the pull over the kernel's own sorted
+    /// in-neighbours, and whichever of them a budget picks; on multigraphs
+    /// with self-loops, parallel edges, dangling and isolated nodes,
+    /// relabelled and not, on the plain and the compressed layout, compact
+    /// and not, and at a tolerance that stops the run early. And the
+    /// compressed layout's scores are what they were: its own pull's.
+    #[test]
+    fn unmasked_runs_give_the_sorted_pull_scores() {
+        use crate::topology::NodeOrder;
+        let cases: &[(u64, usize, usize)] = &[
+            (1, 1, 0),
+            (2, 1, 3),
+            (3, 9, 0),
+            (4, 9, 30),
+            (5, 70, 500),
+            (6, 3000, 2000),
+            (7, 3000, 40_000),
+            (8, 150_000, 60_000),
+        ];
+        for &(seed, n, m) in cases {
+            for order in [NodeOrder::AsGiven, NodeOrder::InDegree] {
+                let build = || {
+                    let (src, dst) = multigraph(seed, n, m);
+                    Topology::build_ordered(n, src, dst, order)
+                };
+                let sorted = build().with_sorted_segments();
+                let packed = build().compressed(None);
+                let plain = build();
+                for tol in [1e-6, 0.0] {
+                    let params = PageRankParams {
+                        tol,
+                        max_iter: 12,
+                        ..PageRankParams::default()
+                    };
+                    let want = bits(&pagerank_over(&sorted, None, params, None, false));
+                    let what = format!("seed {seed}, {order:?}, tol {tol}");
+                    assert_eq!(bits(&pagerank_pull(&sorted, params)), want, "{what}");
+                    assert_eq!(bits(&pagerank_pull(&packed, params)), want, "{what}");
+                    for (layout, t) in [("plain", &plain), ("packed", &packed), ("sorted", &sorted)]
+                    {
+                        assert_eq!(bits(&pagerank(t, None, params)), want, "{what}, {layout}");
+                        let linked = Linked::of(t, None);
+                        // One edge per chunk only where that is quick.
+                        let budgets: &[usize] = if m <= 2000 {
+                            &[0, 10, 25, 1000, BUDGET]
+                        } else {
+                            &[4000, 100_000, BUDGET]
+                        };
+                        for linked in [None, Some(&linked)] {
+                            if !t.is_compressed() {
+                                assert_eq!(
+                                    bits(&pagerank_gathered(t, params, linked)),
+                                    want,
+                                    "{what}, {layout}, gathered, compact {}",
+                                    linked.is_some()
+                                );
+                            }
+                        }
+                        for &budget in budgets {
+                            assert_eq!(
+                                bits(&pagerank_with_budget(t, params, budget)),
+                                want,
+                                "{what}, {layout}, budget {budget}"
+                            );
+                            for linked in [None, Some(&linked)] {
+                                assert_eq!(
+                                    bits(&pagerank_pushed(t, params, linked, budget)),
+                                    want,
+                                    "{what}, {layout}, budget {budget}, compact {}",
+                                    linked.is_some()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// On the plain layout an unmasked run builds no transpose, small (a
+    /// pull over its own sorted in-neighbours) or not (a push), and its
+    /// scores do not depend on whether one is there.
+    #[test]
+    fn an_unmasked_run_builds_no_transpose() {
+        let params = PageRankParams::default();
+        for budget in [BUDGET, 100] {
+            let (src, dst) = multigraph(9, 500, 3000);
+            let t = Topology::build(500, src, dst);
+            let before = pagerank_with_budget(&t, params, budget);
+            assert!(t.incoming_if_built().is_none());
+            t.incoming();
+            assert_eq!(
+                bits(&pagerank_with_budget(&t, params, budget)),
+                bits(&before)
+            );
+            assert_eq!(bits(&pagerank(&t, None, params)), bits(&before));
+        }
     }
 
     /// The compact run (#326) gives the full run's scores, bit for bit:
