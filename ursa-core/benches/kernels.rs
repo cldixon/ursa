@@ -17,6 +17,16 @@
 //! path; `100k` and `1M` take the parallel one. Quadratic-ish kernels (closeness,
 //! Louvain — #125) run only at the small sizes to keep a full run CI-sized.
 //!
+//! The `scale` group (URSA-84) is the one graph that does not fit in cache:
+//! R-MAT with 32M edges over 4M nodes, numbered by in-degree as the engine
+//! numbers a large graph. A per-node `f64` vector is 32 MB there, so a kernel's
+//! random reads miss, and the heavy nodes are contiguous, so a loop split by
+//! node count leaves threads idle: the two things that cost most at full scale
+//! and that the smaller graphs cannot show. It also runs the masked, compressed
+//! and weighted forms, an isolated-heavy graph, and one thread against all.
+//! It takes a few minutes; `-- --skip scale` (or naming other groups) leaves
+//! it out of a quick local run.
+//!
 //! Compare two commits with criterion baselines (see benchmarks/README.md):
 //!
 //! ```text
@@ -30,11 +40,11 @@ use arrow::array::Int64Array;
 use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion, SamplingMode};
 use ursa_core::algo::{
     betweenness, bfs_distances, closeness, clustering_coefficient, connected_components_strong,
-    connected_components_weak, degree, k_hop, label_propagation, louvain, neighbor_aggregate,
-    pagerank, pagerank_weighted, random_walk, shortest_path, triangle_count, AggKind,
-    PageRankParams,
+    connected_components_weak, degree, dijkstra_distances, k_hop, label_propagation, louvain,
+    neighbor_aggregate, pagerank, pagerank_weighted, random_walk, shortest_path, triangle_count,
+    AggKind, PageRankParams,
 };
-use ursa_core::{Direction, IdMap, Topology};
+use ursa_core::{Direction, EdgeMask, IdMap, NodeOrder, Topology};
 
 // ---------------------------------------------------------------------------
 // Synthetic graphs.
@@ -347,9 +357,130 @@ fn bench_small(c: &mut Criterion) {
     g.finish();
 }
 
+/// The out-of-cache graph and its variants (see the module docs). Iteration
+/// counts are held low: what is timed is the cost of a pass over the graph,
+/// which is what a regression changes.
+fn bench_scale(c: &mut Criterion) {
+    let e = rmat(22, 32_000_000, 6);
+    let build = |n: usize| {
+        let t = Topology::build_ordered(n, e.src.clone(), e.dst.clone(), NodeOrder::InDegree);
+        t.incoming();
+        t
+    };
+    let t = build(e.n);
+    let m = t.n_edges();
+    let hub = 0u32; // The highest in-degree, after the relabel.
+    let pr = PageRankParams {
+        max_iter: 5,
+        tol: -1.0,
+        ..PageRankParams::default()
+    };
+    let w = weights(m, 7);
+    // About half the edges, in no pattern.
+    let mask = {
+        let mut rng = XorShift::new(8);
+        EdgeMask::from_bools(&(0..m).map(|_| rng.unit() < 0.5).collect::<Vec<_>>())
+    };
+    let one_thread = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .expect("a pool of one thread");
+
+    let mut g = c.benchmark_group("scale");
+    g.sampling_mode(SamplingMode::Flat);
+    let name = "rmat/32M";
+
+    g.bench_function(BenchmarkId::new("pagerank", name), |b| {
+        b.iter(|| pagerank(&t, None, pr))
+    });
+    g.bench_function(BenchmarkId::new("pagerank_1_thread", name), |b| {
+        b.iter(|| one_thread.install(|| pagerank(&t, None, pr)))
+    });
+    g.bench_function(BenchmarkId::new("pagerank_masked", name), |b| {
+        b.iter(|| pagerank(&t, Some(&mask), pr))
+    });
+    g.bench_function(BenchmarkId::new("pagerank_weighted", name), |b| {
+        b.iter(|| pagerank_weighted(&t, &w, None, pr))
+    });
+    g.bench_function(BenchmarkId::new("components_weak", name), |b| {
+        b.iter(|| connected_components_weak(&t, None))
+    });
+    g.bench_function(BenchmarkId::new("components_weak_1_thread", name), |b| {
+        b.iter(|| one_thread.install(|| connected_components_weak(&t, None)))
+    });
+    g.bench_function(BenchmarkId::new("components_weak_masked", name), |b| {
+        b.iter(|| connected_components_weak(&t, Some(&mask)))
+    });
+    g.bench_function(BenchmarkId::new("components_strong", name), |b| {
+        b.iter(|| connected_components_strong(&t, None))
+    });
+    g.bench_function(BenchmarkId::new("label_propagation", name), |b| {
+        b.iter(|| label_propagation(&t, None, 2, Some(42), false))
+    });
+    g.bench_function(BenchmarkId::new("label_propagation_parallel", name), |b| {
+        b.iter(|| label_propagation(&t, None, 2, Some(42), true))
+    });
+    g.bench_function(BenchmarkId::new("bfs_out", name), |b| {
+        b.iter(|| bfs_distances(&t, hub, Direction::Out))
+    });
+    g.bench_function(BenchmarkId::new("bfs_both", name), |b| {
+        b.iter(|| bfs_distances(&t, hub, Direction::Both))
+    });
+    g.bench_function(BenchmarkId::new("k_hop_2_one_seed", name), |b| {
+        b.iter(|| k_hop(&t, &[hub], 2, Direction::Out))
+    });
+    g.bench_function(BenchmarkId::new("dijkstra", name), |b| {
+        b.iter(|| dijkstra_distances(&t, &w, hub, Direction::Out))
+    });
+    {
+        t.undirected();
+        g.bench_function(BenchmarkId::new("triangle_count", name), |b| {
+            b.iter(|| triangle_count(&t, None))
+        });
+        g.bench_function(BenchmarkId::new("triangle_count_1_thread", name), |b| {
+            b.iter(|| one_thread.install(|| triangle_count(&t, None)))
+        });
+    }
+    drop(t);
+
+    // The compressed layout: every pass decodes its neighbours.
+    {
+        let packed = build(e.n).compressed(None);
+        packed.incoming();
+        let name = "rmat-compressed/32M";
+        g.bench_function(BenchmarkId::new("pagerank", name), |b| {
+            b.iter(|| pagerank(&packed, None, pr))
+        });
+        g.bench_function(BenchmarkId::new("components_weak", name), |b| {
+            b.iter(|| connected_components_weak(&packed, None))
+        });
+        g.bench_function(BenchmarkId::new("bfs_both", name), |b| {
+            b.iter(|| bfs_distances(&packed, hub, Direction::Both))
+        });
+    }
+
+    // Fifteen nodes in sixteen with no edge, as a vertex table of every user
+    // gives (#326): the kernels run over the linked nodes only.
+    {
+        let sparse = build(16 * e.n);
+        let name = "rmat-isolated/32M";
+        g.bench_function(BenchmarkId::new("pagerank", name), |b| {
+            b.iter(|| pagerank(&sparse, None, pr))
+        });
+        g.bench_function(BenchmarkId::new("components_weak", name), |b| {
+            b.iter(|| connected_components_weak(&sparse, None))
+        });
+        g.bench_function(BenchmarkId::new("label_propagation", name), |b| {
+            b.iter(|| label_propagation(&sparse, None, 2, Some(42), false))
+        });
+    }
+    g.finish();
+}
+
 criterion_group! {
     name = benches;
     config = config();
-    targets = bench_topology, bench_interning, bench_linear, bench_traversal, bench_small
+    targets = bench_topology, bench_interning, bench_linear, bench_traversal, bench_small,
+        bench_scale
 }
 criterion_main!(benches);
