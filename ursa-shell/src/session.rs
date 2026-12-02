@@ -51,6 +51,8 @@ use url::Url;
 use ursa_engine::graph::view::{self, inspect::Inspect};
 use web_time::Instant;
 
+use ursa_sql::span::SourceSpan;
+
 use crate::highlight;
 use crate::print::{json_array_writer, DelimitedWriter, OutputFormat};
 use crate::shell::{Flow, Shell};
@@ -161,7 +163,8 @@ pub const OPS: &[Op] = &[
                 result that is not a graph; the part holds the \
                 first `rows` rows as an Arrow IPC stream. The session keeps its last 16 \
                 results, within 256 MB, and drops the oldest first; a result over 256 MB \
-                on its own keeps only the rows the reply sent",
+                on its own keeps only the rows the reply sent. An error may have \
+                `span`: where in `sql` it is",
     },
     Op {
         name: "explain",
@@ -537,6 +540,10 @@ pub struct Error {
     /// the host's).
     pub kind: &'static str,
     pub message: String,
+    /// Where in the request's SQL the error is, when it is about SQL the
+    /// request gave and that is known (the `query` op's; URSA-24). Offsets
+    /// are in the `sql` argument.
+    pub span: Option<SourceSpan>,
 }
 
 impl Error {
@@ -544,6 +551,7 @@ impl Error {
         Error {
             kind: "protocol",
             message: message.into(),
+            span: None,
         }
     }
 
@@ -551,6 +559,7 @@ impl Error {
         Error {
             kind: "not_found",
             message: message.into(),
+            span: None,
         }
     }
 }
@@ -567,6 +576,7 @@ impl From<DataFusionError> for Error {
         Error {
             kind,
             message: ursa_engine::user_message(&e),
+            span: None,
         }
     }
 }
@@ -574,7 +584,9 @@ impl From<DataFusionError> for Error {
 /// A reply or an error as the protocol's JSON (`design/console.md` §4.1),
 /// with `id` when the transport numbers requests: `{"id", "ok": true,
 /// "result", "parts": [{"name", "kind", "bytes"}]}`, or `{"id", "ok": false,
-/// "error": {"kind", "message"}}`. The parts' bytes travel apart from it.
+/// "error": {"kind", "message", "span"?}}`, `span` being where in the
+/// request's SQL the error is ([`crate::diagnostic::span_json`]), when that
+/// is known. The parts' bytes travel apart from it.
 pub fn envelope(id: Option<u64>, outcome: &std::result::Result<Reply, Error>) -> Value {
     let mut message = match outcome {
         Ok(reply) => json!({
@@ -586,7 +598,13 @@ pub fn envelope(id: Option<u64>, outcome: &std::result::Result<Reply, Error>) ->
                 "bytes": p.bytes.len(),
             })).collect::<Vec<_>>(),
         }),
-        Err(e) => json!({"ok": false, "error": {"kind": e.kind, "message": e.message}}),
+        Err(e) => {
+            let mut error = json!({"kind": e.kind, "message": e.message});
+            if let Some(span) = &e.span {
+                error["span"] = crate::diagnostic::span_json(span);
+            }
+            json!({"ok": false, "error": error})
+        }
     };
     if let Some(id) = id {
         message["id"] = json!(id);
@@ -1083,15 +1101,40 @@ impl Session {
     ///
     /// Every row is collected before the first are sent: the reply gives the
     /// whole result's count, and the shell's last result holds every row.
-    pub async fn query(&mut self, sql: &str, rows: usize) -> Result<(Value, Vec<u8>)> {
+    ///
+    /// An error says where in `sql` it is, when that is known (its `span`).
+    pub async fn query(
+        &mut self,
+        sql: &str,
+        rows: usize,
+    ) -> std::result::Result<(Value, Vec<u8>), Error> {
         let start = Instant::now();
         let ctx = self.shell.context().clone();
+        let located = |e: DataFusionError, statement: Option<std::ops::Range<usize>>| {
+            let name = ctx.state().config().options().sql_parser.dialect;
+            let dialect = datafusion::sql::sqlparser::dialect::dialect_from_str(name)
+                .unwrap_or_else(|| {
+                    Box::new(datafusion::sql::sqlparser::dialect::GenericDialect {})
+                });
+            let within = statement.unwrap_or(0..sql.len());
+            let span = ursa_sql::span::locate(sql, within, &e, dialect.as_ref());
+            Error {
+                span,
+                ..Error::from(e)
+            }
+        };
         let mut last = None;
-        for (statement, text) in ursa_sql::parse_sql_with_text_for(&ctx, sql)? {
-            let frame = ursa_sql::execute_with_text(&ctx, statement, &text).await?;
-            let schema: SchemaRef = Arc::clone(frame.schema().inner());
-            let batches = frame.collect().await?;
-            last = Some((schema, batches));
+        let parsed = ursa_sql::parse_sql_located_for(&ctx, sql).map_err(|e| located(e, None))?;
+        for parsed in parsed {
+            let range = parsed.range.clone();
+            let ran = async {
+                let frame =
+                    ursa_sql::execute_with_text(&ctx, parsed.statement, &parsed.text).await?;
+                let schema: SchemaRef = Arc::clone(frame.schema().inner());
+                let batches = frame.collect().await?;
+                Ok::<_, DataFusionError>((schema, batches))
+            };
+            last = Some(ran.await.map_err(|e| located(e, Some(range)))?);
         }
         let (schema, batches) =
             last.ok_or_else(|| DataFusionError::Plan("no statement to run".into()))?;

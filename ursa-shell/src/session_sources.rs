@@ -222,6 +222,7 @@ async fn list_bucket(ctx: &SessionContext, url: &Url) -> Result<Vec<Value>, Erro
     let failed = |e: String| Error {
         kind: "engine",
         message: format!("cannot list {shown}: {e}"),
+        span: None,
     };
     let store_url = Url::parse(&format!("{base}/")).map_err(|e| failed(e.to_string()))?;
     let runtime = ctx.runtime_env();

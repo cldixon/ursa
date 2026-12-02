@@ -670,6 +670,15 @@ impl<O: Write, E: Write> Shell<O, E> {
     /// SQL is parsed first, so a syntax error anywhere runs none of it, and
     /// the first error stops it.
     pub async fn run_text(&mut self, text: &str) -> Flow {
+        // An error's place is in this text, at its line.
+        let outer = self.source.text.replace(Rc::from(text));
+        let flow = Box::pin(self.run_script(text)).await;
+        self.source.text = outer;
+        flow
+    }
+
+    /// [`Self::run_text`], once the text is the source.
+    async fn run_script(&mut self, text: &str) -> Flow {
         let steps = steps(text, self.dialect().as_ref());
         if self.stop_on_error {
             for step in &steps {
@@ -693,15 +702,9 @@ impl<O: Write, E: Write> Shell<O, E> {
     /// where it is as `name:line:column` (`<command>` for `ursa -c`, a
     /// file's path).
     pub async fn run_named(&mut self, text: &str, name: &str) -> Flow {
-        let outer = std::mem::replace(
-            &mut self.source,
-            Source {
-                name: name.to_string(),
-                text: Some(Rc::from(text)),
-            },
-        );
+        let outer = std::mem::replace(&mut self.source.name, name.to_string());
         let flow = Box::pin(self.run_text(text)).await;
-        self.source = outer;
+        self.source.name = outer;
         flow
     }
 
@@ -2446,9 +2449,13 @@ mod tests {
         // The error is printed and the file goes on; a last statement needs
         // no `;`.
         assert_eq!(out, "x\n1\ny\n2\n");
-        assert!(
-            err.starts_with("Error: ") && err.lines().count() == 1,
-            "{err}"
+        // It says where, in the file (URSA-24).
+        assert_eq!(
+            err,
+            format!(
+                "Error: No field named nope.\n --> {}:6:8\n  |\n6 | SELECT nope;\n  |        ^^^^\n",
+                script.display()
+            )
         );
         assert_eq!(shell.mode(), OutputFormat::Csv);
 
@@ -2741,9 +2748,57 @@ mod tests {
         assert!(shell.failed());
         let (out, err) = take(&mut shell);
         assert_eq!(out, "a\n1\n");
-        assert!(
-            err.starts_with("Error: ") && err.lines().count() == 1,
-            "{err}"
+        assert_eq!(
+            err,
+            "Error: No field named nope.\n --> <shell>:2:8\n  |\n2 | SELECT nope;\n  |        ^^^^\n"
+        );
+    }
+
+    /// URSA-24: an error of a statement typed at the prompt is drawn in
+    /// that statement; one of several on a line, at its own place.
+    #[tokio::test]
+    async fn an_error_is_drawn_where_it_is() {
+        let mut shell = shell();
+        shell.set_mode(OutputFormat::Csv);
+        let (_, err) = feed(&mut shell, &["SELECT 1 AS a,", "  nope;"]).await;
+        assert_eq!(
+            err,
+            "Error: No field named nope.\n --> <shell>:2:3\n  |\n2 |   nope;\n  |   ^^^^\n"
+        );
+        let (_, err) = feed(
+            &mut shell,
+            &["SELECT nope FROM (SELECT 1 AS x); SELECT nope;"],
+        )
+        .await;
+        assert!(err.contains("\n  |        ^^^^\n"), "{err}");
+        let (_, err) = feed(&mut shell, &["SELECT 1 AS x; SELECT nope;"]).await;
+        assert!(err.contains("\n  |                       ^^^^\n"), "{err}");
+        // Nothing to point at: one line, as before.
+        let (_, err) = feed(&mut shell, &[".nope"]).await;
+        assert_eq!(err.lines().count(), 1, "{err}");
+    }
+
+    /// URSA-24: a script that writes JSON writes its error as JSON, with
+    /// where it is as fields, and without colour.
+    #[tokio::test]
+    async fn a_json_script_writes_its_error_as_json() {
+        let mut shell = shell();
+        shell.set_mode(OutputFormat::Json);
+        shell.set_error_color(true);
+        shell.stop_on_error();
+        let flow = shell
+            .run_named("SELECT 1 AS a;\nSELEC 2;\n", "<command>")
+            .await;
+        assert_eq!(flow, Flow::Exit);
+        let (_, err) = take(&mut shell);
+        let value: serde_json::Value = serde_json::from_str(err.trim()).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"error": {
+                "message": "syntax error: Expected: an SQL statement, found: SELEC",
+                "span": {"source": "<command>", "line": 2, "column": 1, "end_line": 2,
+                    "end_column": 6, "start": 15, "end": 20, "start_utf16": 15, "end_utf16": 20},
+            }})
         );
     }
 
@@ -2757,7 +2812,7 @@ mod tests {
         assert_eq!(flow, Flow::Exit);
         let (out, err) = take(&mut shell);
         assert_eq!(out, "");
-        assert!(err.contains("at Line: 5, Column: "), "{err}");
+        assert!(err.contains(" --> <shell>:5:17\n"), "{err}");
         // Not even the dot-commands before it.
         assert_eq!(shell.mode(), OutputFormat::Table);
     }

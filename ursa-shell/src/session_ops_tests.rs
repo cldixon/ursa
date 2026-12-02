@@ -519,3 +519,26 @@ async fn highlight_gives_spans_in_utf16() {
         ])
     );
 }
+
+/// URSA-24: a `query`'s error says where in its `sql` it is, in the
+/// statement that failed; `envelope` sends it as `error.span`.
+#[tokio::test]
+async fn a_query_error_has_its_span() {
+    let mut shell = session();
+    let sql = "SELECT 1 AS x;\nSELECT é, nope FROM (SELECT 1 AS \"é\")";
+    let e = op_err(&mut shell, "query", json!({ "sql": sql })).await;
+    let span = e.span.expect("a span");
+    assert_eq!(&sql[span.start..span.end], "nope");
+    assert_eq!((span.line, span.column), (2, 11));
+    // UTF-16 offsets, as the console's editor counts: é is one unit.
+    assert_eq!(span.start_utf16, sql[..span.start].encode_utf16().count());
+    let reply = envelope(Some(3), &Err(e));
+    assert_eq!(reply["error"]["span"]["line"], 2);
+    assert_eq!(reply["error"]["span"]["end_column"], 15);
+    // A syntax error too; and an error with no place has no span.
+    let e = op_err(&mut shell, "query", json!({"sql": "SELEC 1"})).await;
+    assert_eq!(e.span.map(|s| s.start..s.end), Some(0..5));
+    let e = op_err(&mut shell, "fetch", json!({"result": "r99"})).await;
+    assert!(e.span.is_none());
+    assert!(envelope(None, &Err(e))["error"].get("span").is_none());
+}

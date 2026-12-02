@@ -159,8 +159,9 @@ function flatten({ result = {}, parts = [] }) {
   return out;
 }
 
-function problem({ kind, message }) {
-  return Object.assign(new Error(message), { kind, crash: kind === "crash" });
+function problem({ kind, message, span }) {
+  // `span`: where in the request's SQL the error is, when the session knows.
+  return Object.assign(new Error(message), { kind, span, crash: kind === "crash" });
 }
 
 function stopped(message) {
