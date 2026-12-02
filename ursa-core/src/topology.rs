@@ -1634,14 +1634,42 @@ impl Relabel {
 
     /// The inverse permutation.
     fn nodes(&self) -> &[u32] {
-        self.node.get_or_init(|| {
-            let mut node = vec![0u32; self.original.len()];
-            for (v, &o) in self.original.iter().enumerate() {
-                node[o as usize] = v as u32;
-            }
-            node.into()
-        })
+        self.node.get_or_init(|| inverse(&self.original).into())
     }
+}
+
+/// The inverse of the permutation `original`: `node[original[v]] = v`.
+///
+/// Each write lands on a slot of its own, anywhere in the array, so on a
+/// long permutation every thread writes its share (URSA-71). The slots are
+/// written as atomics, so that even ids that were not a permutation (they are
+/// checked to be before they get here) could not make two threads' writes a
+/// data race; a permutation gives the same array whatever the thread count.
+fn inverse(original: &[u32]) -> Vec<u32> {
+    let mut node = vec![0u32; original.len()];
+    // Not from inside a parallel loop, where this fills a `OnceLock`: see
+    // `parallel::in_worker`.
+    #[cfg(feature = "rayon")]
+    if original.len() >= (1 << 16)
+        && crate::parallel::current_num_threads() > 1
+        && !crate::parallel::in_worker()
+    {
+        use crate::parallel::*;
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        // SAFETY: `AtomicU32` has the size, alignment and bit validity of
+        // `u32`, and `node` is borrowed mutably for as long as `slots` is
+        // used, so nothing else reads or writes it meanwhile.
+        let slots = unsafe { &*(node.as_mut_slice() as *mut [u32] as *const [AtomicU32]) };
+        original
+            .par_iter()
+            .enumerate()
+            .for_each(|(v, &o)| slots[o as usize].store(v as u32, Relaxed));
+        return node;
+    }
+    for (v, &o) in original.iter().enumerate() {
+        node[o as usize] = v as u32;
+    }
+    node
 }
 
 /// `adj` renumbered by its original ids (see [`Topology::in_original_order`]):
@@ -3210,6 +3238,27 @@ mod tests {
             let mut got_sorted = got.clone();
             got_sorted.sort_unstable();
             assert_eq!(got_sorted, expected, "in-neighbours of {node}");
+        }
+    }
+
+    #[test]
+    fn a_long_permutation_is_inverted_as_a_short_one_is() {
+        // The longer ones are inverted by every thread at once.
+        for n in [0usize, 1, 1000, (1 << 16) + 123, 300_000] {
+            let mut original: Vec<u32> = (0..n as u32).collect();
+            let mut state = 9u64;
+            for i in (1..n).rev() {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                original.swap(i, (state >> 33) as usize % (i + 1));
+            }
+            let node = inverse(&original);
+            assert_eq!(node.len(), n);
+            assert!(original
+                .iter()
+                .enumerate()
+                .all(|(v, &o)| node[o as usize] == v as u32));
         }
     }
 }

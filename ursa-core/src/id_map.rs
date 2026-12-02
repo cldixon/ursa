@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 
 use arrow::array::{
     Array, ArrayRef, BooleanBufferBuilder, Int64Array, LargeStringArray, StringArray,
-    StringBuilder, StringViewArray,
+    StringViewArray,
 };
 use arrow::buffer::{BooleanBuffer, Buffer, OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::DataType;
@@ -667,20 +667,82 @@ impl EdgeInterner {
     }
 }
 
-/// A `StringArray` of `value(i)` for each index, sized exactly up front (one pass
-/// for the byte total, one to copy), rather than collecting a `Vec<&str>` and
-/// letting the value buffer grow by doubling.
+/// A `StringArray` of `value(row)` for each of `n` rows, sized exactly up
+/// front rather than grown: one pass for the lengths, a running sum that
+/// turns them into the offsets, and one pass to copy the bytes. A row's
+/// length, and then its place, depend on no other row's bytes, so on a long
+/// array both passes run on every thread, each task filling the stretch of
+/// the value buffer that is its rows' (URSA-71); the array is the same
+/// either way. [`IdError::IdBytesOverflow`] if the rows total more than a
+/// `Utf8` column's `i32` offsets hold.
 fn gather_strings<'a>(
-    value: impl Fn(usize) -> &'a str,
-    indices: impl Iterator<Item = usize> + Clone,
-) -> StringArray {
-    let bytes: usize = indices.clone().map(|i| value(i).len()).sum();
-    let mut builder = StringBuilder::with_capacity(indices.size_hint().0, bytes);
-    for i in indices {
-        builder.append_value(value(i));
+    n: usize,
+    value: impl Fn(usize) -> &'a str + Sync,
+) -> Result<StringArray, IdError> {
+    use crate::parallel::*;
+    const CHUNK: usize = 4096;
+    // Not from inside a parallel loop, where this may be filling a
+    // `OnceLock`: see `parallel::in_worker`.
+    let parallel = intern_in_parallel(n);
+    let mut offsets = vec![0i32; n + 1];
+    // Each row's length, in the offset after it; `-1` for one too long.
+    let lengths = |(c, out): (usize, &mut [i32])| {
+        for (k, o) in out.iter_mut().enumerate() {
+            *o = i32::try_from(value(c * CHUNK + k).len()).unwrap_or(-1);
+        }
+    };
+    if parallel {
+        offsets[1..]
+            .par_chunks_mut(CHUNK)
+            .enumerate()
+            .for_each(lengths);
+    } else {
+        lengths((0, &mut offsets[1..]));
     }
-    builder.finish()
+    let mut end = 0i32;
+    for o in &mut offsets[1..] {
+        end = match (*o >= 0).then(|| end.checked_add(*o)).flatten() {
+            Some(end) => end,
+            None => return Err(IdError::IdBytesOverflow),
+        };
+        *o = end;
+    }
+    let mut bytes = vec![0u8; end as usize];
+    // The bytes of rows `first..`, as many as fill `out`.
+    let copy = |(first, out): (usize, &mut [u8])| {
+        let mut at = 0;
+        let mut row = first;
+        while at < out.len() {
+            let id = value(row).as_bytes();
+            out[at..at + id.len()].copy_from_slice(id);
+            at += id.len();
+            row += 1;
+        }
+    };
+    if parallel {
+        // The value buffer, cut where each task's rows begin.
+        let mut tasks = Vec::with_capacity(n.div_ceil(CHUNK));
+        let mut rest = &mut bytes[..];
+        for first in (0..n).step_by(CHUNK) {
+            let last = (first + CHUNK).min(n);
+            let (out, after) = rest.split_at_mut((offsets[last] - offsets[first]) as usize);
+            tasks.push((first, out));
+            rest = after;
+        }
+        tasks.into_par_iter().for_each(copy);
+    } else {
+        copy((0, &mut bytes));
+    }
+    let offsets = OffsetBuffer::new(ScalarBuffer::from(offsets));
+    // SAFETY: the offsets start at 0, never decrease and end at
+    // `bytes.len()`, each row is a whole `&str` copied between two of them,
+    // and there are no nulls.
+    Ok(unsafe { StringArray::new_unchecked(offsets, Buffer::from_vec(bytes), None) })
 }
+
+/// The panic of a [`gather_strings`] of more than 2 GiB of ids where no error
+/// can be returned, as the Arrow builder it replaced had it.
+const GATHER_OVERFLOW: &str = "byte array offset overflow";
 
 /// The distinct integer ids in dense order. Grown as a `Vec` while interning;
 /// [`IntIds::freeze`] then moves it, without a copy, into the `Int64Array` that
@@ -1039,7 +1101,9 @@ impl StrIds {
     fn to_array(&self) -> StringArray {
         match &self.store {
             StrStore::Frozen(array) => array.clone(),
-            StrStore::Building { .. } => gather_strings(|i| self.value(i as u32), 0..self.len()),
+            StrStore::Building { .. } => {
+                gather_strings(self.len(), |i| self.value(i as u32)).expect(GATHER_OVERFLOW)
+            }
         }
     }
 }
@@ -2123,9 +2187,7 @@ impl IdMap {
                     Some(array) => (array.clone(), ids),
                     None => {
                         let view = StrView::new(ids.as_ref());
-                        let bytes: usize = (0..view.len()).map(|i| view.value(i).len()).sum();
-                        i32::try_from(bytes).map_err(|_| IdError::IdBytesOverflow)?;
-                        let array = gather_strings(|i| view.value(i), 0..view.len());
+                        let array = gather_strings(view.len(), |i| view.value(i))?;
                         (array.clone(), Arc::new(array) as ArrayRef)
                     }
                 };
@@ -2271,16 +2333,22 @@ impl IdMap {
     /// out-of-range index (kernels never produce one).
     pub fn gather_user(&self, dense: &[u32]) -> ArrayRef {
         match self {
-            IdMap::Int64 { to_user, .. } => Arc::new(Int64Array::from(
-                dense
-                    .iter()
-                    .map(|&d| to_user.values()[d as usize])
-                    .collect::<Vec<_>>(),
-            )),
-            IdMap::Utf8 { ids, .. } => Arc::new(gather_strings(
-                |i| ids.value(i as u32),
-                dense.iter().map(|&d| d as usize),
-            )),
+            IdMap::Int64 { to_user, .. } => {
+                use crate::parallel::*;
+                let ids = to_user.values();
+                // Each row is a read from anywhere in the ids: on a long
+                // list, every thread reads its share (not from inside a
+                // parallel loop: see `parallel::in_worker`).
+                let user: Vec<i64> = if intern_in_parallel(dense.len()) {
+                    dense.par_iter().map(|&d| ids[d as usize]).collect()
+                } else {
+                    dense.iter().map(|&d| ids[d as usize]).collect()
+                };
+                Arc::new(Int64Array::from(user))
+            }
+            IdMap::Utf8 { ids, .. } => Arc::new(
+                gather_strings(dense.len(), |row| ids.value(dense[row])).expect(GATHER_OVERFLOW),
+            ),
         }
     }
 
@@ -3762,5 +3830,68 @@ mod tests {
         assert_eq!(ids.intern("c").unwrap(), 2);
         assert_eq!(ids.get("c"), Some(2));
         assert_eq!(ids.len(), 3);
+    }
+
+    #[test]
+    fn strings_gathered_in_parallel_are_the_ones_gathered_serially() {
+        // Lengths from nothing to past a task's worth of short ones, with
+        // empty ids where two tasks meet.
+        let ids: Vec<String> = (0..500usize)
+            .map(|i| match i % 5 {
+                0 => String::new(),
+                1 => format!("{i}"),
+                _ => format!("did:plc:{i:0width$}é", width = i % 60),
+            })
+            .collect();
+        for n in [0, 1, 4095, 4096, 4097, 3 * PARALLEL_MIN_ROWS + 5] {
+            // Row `row` is an id far from its neighbours', as a gather by
+            // dense index reads them; rows 4094..4098 are empty.
+            let at = |row: usize| match row {
+                4094..=4098 => 0,
+                _ => row * 7919 % ids.len(),
+            };
+            let gathered = gather_strings(n, |row| ids[at(row)].as_str()).unwrap();
+            let expected: StringArray = (0..n).map(|row| Some(ids[at(row)].as_str())).collect();
+            assert_eq!(gathered, expected, "{n} rows");
+            assert_eq!(gathered.value_offsets(), expected.value_offsets());
+            assert_eq!(gathered.value_data(), expected.value_data());
+            assert_eq!(gathered.null_count(), 0);
+        }
+        // Through a map: every dense index, far more rows than ids.
+        let distinct: Vec<&str> = ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| !id.is_empty())
+            .collect();
+        let column: ArrayRef = Arc::new(StringArray::from(distinct.clone()));
+        let map = IdMap::from_user_ids(column.as_ref()).unwrap();
+        let dense: Vec<u32> = (0..3 * PARALLEL_MIN_ROWS as u32)
+            .map(|row| row * 7919 % map.len() as u32)
+            .collect();
+        let expected: StringArray = dense.iter().map(|&d| Some(distinct[d as usize])).collect();
+        assert_eq!(map.gather_user(&dense).as_ref(), &expected as &dyn Array);
+        // And integer ids, which are gathered in parallel too.
+        let ints = IdMap::from_ids((0..1000).map(|i| i * 3 - 500));
+        let expected: Int64Array = dense
+            .iter()
+            .map(|&d| i64::from(d % 1000) * 3 - 500)
+            .collect();
+        let dense: Vec<u32> = dense.iter().map(|&d| d % 1000).collect();
+        assert_eq!(ints.gather_user(&dense).as_ref(), &expected as &dyn Array);
+    }
+
+    #[test]
+    fn strings_past_the_offsets_of_an_id_column_are_an_error_not_a_wrap() {
+        // 3,000 rows of one 1 MiB id: 3 GiB, refused before any is copied.
+        let id = "x".repeat(1 << 20);
+        for n in [3000, 3 * PARALLEL_MIN_ROWS] {
+            assert_eq!(
+                gather_strings(n, |_| id.as_str()).unwrap_err(),
+                IdError::IdBytesOverflow
+            );
+        }
+        // Just under the limit is not refused by the sum (and is not
+        // gathered here: it would take 2 GiB).
+        assert!(i32::try_from(2047usize << 20).is_ok());
     }
 }
