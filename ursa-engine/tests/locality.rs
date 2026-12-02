@@ -10,7 +10,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use datafusion::arrow::array::{Array, ArrayRef, Float64Array, Int64Array, UInt32Array};
+use datafusion::arrow::array::{
+    Array, ArrayRef, Float64Array, Int64Array, UInt32Array, UInt64Array,
+};
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::TableReference;
@@ -62,7 +64,11 @@ async fn by_id<T: Copy>(
 }
 
 fn label(a: &ArrayRef, i: usize) -> u32 {
-    a.as_any().downcast_ref::<UInt32Array>().unwrap().value(i)
+    // Triangle counts are 64-bit (URSA-68); the ones here fit 32.
+    match a.as_any().downcast_ref::<UInt64Array>() {
+        Some(wide) => u32::try_from(wide.value(i)).unwrap(),
+        None => a.as_any().downcast_ref::<UInt32Array>().unwrap().value(i),
+    }
 }
 
 #[tokio::test]
@@ -111,7 +117,12 @@ async fn results_by_user_id_are_those_of_an_unrelabelled_index() {
         (
             "SELECT * FROM triangle_count(g)",
             "triangle_count",
-            keyed(triangle_count(&plain, None)),
+            keyed(
+                triangle_count(&plain, None)
+                    .into_iter()
+                    .map(|c| u32::try_from(c).unwrap())
+                    .collect(),
+            ),
         ),
     ] {
         assert_eq!(by_id(&ctx, sql, column, label).await, expected, "{sql}");

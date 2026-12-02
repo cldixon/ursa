@@ -184,6 +184,21 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   are still the same on every run, machine and thread count, and in the
   browser. Rows keep their order and `walk_id` and `step` their meaning.
 
+- **`triangle_count` is unsigned 64-bit** (behaviour change, URSA-68). A
+  node of degree d is in up to d(d - 1)/2 triangles, more than a `UInt32`
+  holds from a degree of 92,683, and the kernel added its per-node counts
+  in 32 bits, so a hub's count could wrap and be silently wrong. The counts
+  are now 64-bit from the kernel out: `triangle_count`'s column is `UInt64`
+  in SQL (`triangle_count(g)` and inside `algorithms`) and in the Python
+  frames, where it was `UInt32`. No count that fitted changes: the pinned
+  per-node hashes are the same. `clustering_coefficient` reads the same
+  counts and stays `Float64`. In `ursa-core`, `triangle_count` and
+  `per_node_triangles` return `Vec<u64>` and `clustering_from_triangles`
+  takes `&[u64]`. On R-MAT scale 20 with 16M edges the pass takes 2.55 s
+  where it took 2.45 s (4 shared cores, noisy) and 8 MB more: 4 bytes per
+  node. Whether any count on the full Bluesky graph had wrapped is not
+  known yet: the next round's triangle total says.
+
 ## [0.14.0] — 2026-12-01
 
 ### Highlights
