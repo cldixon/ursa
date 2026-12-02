@@ -433,11 +433,22 @@ impl EdgeInterner {
                 }
                 IdMap::Utf8 { ids, .. } => {
                     let a = StrView::new(arr);
+                    // What the row before was found as, unless it is null
+                    // or another task's: a row with its id is found the
+                    // same, without a lookup (see `Runs`).
+                    let mut before = None;
+                    let mut runs = Runs::default();
                     for (k, o) in out.iter_mut().enumerate() {
                         let i = start + k;
-                        if !a.is_null(i) {
-                            *o = ids.get(a.value(i)).unwrap_or(MISS);
+                        if a.is_null(i) {
+                            before = None;
+                            continue;
                         }
+                        *o = match before {
+                            Some(found) if runs.repeats(|| a.repeats(i)) => found,
+                            _ => ids.get(a.value(i)).unwrap_or(MISS),
+                        };
+                        before = Some(*o);
                     }
                 }
             };
@@ -538,6 +549,9 @@ impl EdgeInterner {
                                 IdMap::Utf8 { .. } => unreachable!("Int64 chunk, Utf8 map"),
                             },
                             |map, is_dst, i| map.intern_i64(ids(is_dst)[i]),
+                            // Comparing two integers costs what looking
+                            // one up does: no run reuse.
+                            |_, _| false,
                         )?;
                     } else {
                         for (&s, &d) in sv.iter().zip(dv) {
@@ -574,19 +588,35 @@ impl EdgeInterner {
                             IdMap::Int64 { .. } => unreachable!("Utf8 chunk, Int64 map"),
                         },
                         |map, is_dst, i| map.intern_str(ids(is_dst).value(i)),
+                        |is_dst, i| ids(is_dst).repeats(i),
                     );
                 }
+                // The dense ends of the row before, unless it had a null
+                // end: an end with the id of the one above it has its dense
+                // id too, without a lookup (see `Runs`).
+                let mut before: Option<(u32, u32)> = None;
+                let (mut src_runs, mut dst_runs) = (Runs::default(), Runs::default());
                 for i in 0..s.len() {
                     if s.is_null(i) || d.is_null(i) {
                         if hold_nulls {
                             sd.push(MISS);
                             dd.push(MISS);
+                            before = None;
                             continue;
                         }
                         return Err(IdError::Null);
                     }
-                    sd.push(map.intern_str(s.value(i))?);
-                    dd.push(map.intern_str(d.value(i))?);
+                    let src = match before {
+                        Some((src, _)) if src_runs.repeats(|| s.repeats(i)) => src,
+                        _ => map.intern_str(s.value(i))?,
+                    };
+                    let dst = match before {
+                        Some((_, dst)) if dst_runs.repeats(|| d.repeats(i)) => dst,
+                        _ => map.intern_str(d.value(i))?,
+                    };
+                    sd.push(src);
+                    dd.push(dst);
+                    before = Some((src, dst));
                 }
             }
             // This chunk's id kind differs from the map's (fixed by the first chunk).
@@ -1413,6 +1443,16 @@ const MISS: u32 = u32::MAX;
 /// does. An id already in the map keeps its index whatever order it is looked up
 /// in, and only the serial pass adds ids, so new ids are numbered in first-seen
 /// order.
+///
+/// `repeats(is_dst, row)` may say that a row after the first has the id of
+/// the row before it in the same column (it may always say no). Such a row
+/// is the same id, so it takes the row before's result, found or not, in
+/// place of a lookup, and in the serial pass its dense id in place of an
+/// insert: an edge list is usually grouped by source, and a source's id is
+/// then hashed, probed and compared once per run rather than once per row
+/// (URSA-71). A parallel task starts afresh, with a lookup of its first row,
+/// so the tasks stay independent, and it stops asking once the column shows
+/// no runs ([`Runs`]).
 fn intern_two_phase(
     map: &mut IdMap,
     len: usize,
@@ -1420,6 +1460,7 @@ fn intern_two_phase(
     dd: &mut Vec<u32>,
     lookup: impl Fn(&IdMap, bool, usize) -> Option<u32> + Sync,
     mut intern: impl FnMut(&mut IdMap, bool, usize) -> Result<u32, IdError>,
+    repeats: impl Fn(bool, usize) -> bool + Sync,
 ) -> Result<(), IdError> {
     use crate::parallel::*;
     const CHUNK: usize = 4096;
@@ -1436,8 +1477,27 @@ fn intern_two_phase(
                 .zip(missed.par_iter_mut())
                 .enumerate()
                 .for_each(|(c, (out, missed))| {
-                    for (k, o) in out.iter_mut().enumerate() {
-                        match lookup(map, is_dst, c * CHUNK + k) {
+                    let start = c * CHUNK;
+                    // While the column is asked for runs: the row before's
+                    // result (`MISS` if not found) is a repeat's.
+                    let mut before = MISS;
+                    let mut runs = Runs::default();
+                    let mut k = 0;
+                    while k < out.len() && runs.asking() {
+                        if k == 0 || !runs.repeats(|| repeats(is_dst, start + k)) {
+                            before = lookup(map, is_dst, start + k).unwrap_or(MISS);
+                        }
+                        if before == MISS {
+                            *missed = true;
+                        } else {
+                            out[k] = before;
+                        }
+                        k += 1;
+                    }
+                    // It has none: the plain lookups, as for a column that
+                    // is never asked.
+                    for (k, o) in out.iter_mut().enumerate().skip(k) {
+                        match lookup(map, is_dst, start + k) {
                             Some(dense) => *o = dense,
                             None => *missed = true,
                         }
@@ -1446,16 +1506,68 @@ fn intern_two_phase(
         }
     }
     for (c, _) in missed.iter().enumerate().filter(|(_, &m)| m) {
+        let (mut src_runs, mut dst_runs) = (Runs::default(), Runs::default());
         for i in c * CHUNK..((c + 1) * CHUNK).min(len) {
+            // A new id's later rows in its run were not found either, and
+            // take its dense id here. The row before is settled by now:
+            // found in the lookups, or interned by this loop, which goes in
+            // row order.
             if sd[base + i] == MISS {
-                sd[base + i] = intern(map, false, i)?;
+                sd[base + i] = match i > 0 && src_runs.repeats(|| repeats(false, i)) {
+                    true => sd[base + i - 1],
+                    false => intern(map, false, i)?,
+                };
             }
             if dd[base + i] == MISS {
-                dd[base + i] = intern(map, true, i)?;
+                dd[base + i] = match i > 0 && dst_runs.repeats(|| repeats(true, i)) {
+                    true => dd[base + i - 1],
+                    false => intern(map, true, i)?,
+                };
             }
         }
     }
     Ok(())
+}
+
+/// Whether to go on asking if a row has the id of the row before it, in one
+/// column of one stretch of rows (a parallel task, or a chunk interned
+/// serially).
+///
+/// A row that repeats the one before takes its dense id for the price of a
+/// compare, in place of a hash, a probe and a compare. A row that does not
+/// pays for the compare and gets nothing, and in a column with no runs (the
+/// destinations of an edge list grouped by source, or any column of a
+/// shuffled one) every row is such a row. So the first [`Runs::TRIAL`] rows
+/// are asked, and after them the rest only while at least one row in eight
+/// asked so far was a repeat, about where the compares saved pay for the
+/// ones wasted. Asking or not changes no result, only the work.
+#[derive(Default)]
+struct Runs {
+    asked: u32,
+    repeats: u32,
+}
+
+impl Runs {
+    const TRIAL: u32 = 64;
+
+    /// Whether it is still worth asking. Once it is not, it never is again.
+    #[inline]
+    fn asking(&self) -> bool {
+        self.asked < Self::TRIAL || self.repeats * 8 >= self.asked
+    }
+
+    /// Whether this row repeats the one before, by `same` if it is still
+    /// worth asking; `false` otherwise, which is always a safe answer.
+    #[inline]
+    fn repeats(&mut self, same: impl FnOnce() -> bool) -> bool {
+        if !self.asking() {
+            return false;
+        }
+        let same = same();
+        self.asked += 1;
+        self.repeats += u32::from(same);
+        same
+    }
 }
 
 /// Whether a chunk of `len` rows should take [`intern_two_phase`].
@@ -1640,6 +1752,58 @@ impl<'a> StrView<'a> {
             StrView::View(a) => a.value(i),
         }
     }
+
+    /// Whether row `i` (not the first, and neither it nor the row before
+    /// null) has the id of the row before it: the same bytes. Its dense id
+    /// is then the row before's, with no hash or probe; the compare is of
+    /// bytes that lie next to each other and are about to be read anyway.
+    #[inline]
+    fn repeats(&self, i: usize) -> bool {
+        match self {
+            StrView::Utf8(a) => {
+                let o = a.value_offsets();
+                let (lo, mid, hi) = (o[i - 1] as usize, o[i] as usize, o[i + 1] as usize);
+                let bytes = a.value_data();
+                mid - lo == hi - mid && same_bytes(&bytes[lo..mid], &bytes[mid..hi])
+            }
+            StrView::Large(a) => {
+                let o = a.value_offsets();
+                let (lo, mid, hi) = (o[i - 1] as usize, o[i] as usize, o[i + 1] as usize);
+                let bytes = a.value_data();
+                mid - lo == hi - mid && same_bytes(&bytes[lo..mid], &bytes[mid..hi])
+            }
+            StrView::View(a) => {
+                // A view is the length, then the string itself if it is at
+                // most 12 bytes, else its first 4 bytes and where the rest
+                // lies. The same view is the same string, and views whose
+                // first halves (length and first bytes) differ are not; only
+                // two strings that agree so far are read.
+                let (v, w) = (a.views()[i], a.views()[i - 1]);
+                v == w
+                    || (v as u64 == w as u64
+                        && same_bytes(a.value(i).as_bytes(), a.value(i - 1).as_bytes()))
+            }
+        }
+    }
+}
+
+/// Whether `a` and `b` are the same bytes. Of two of one length, the last
+/// eight bytes are compared first, as one word, then the first eight: ids of
+/// one kind often begin alike (`did:plc:`, a URL's scheme and host) and
+/// seldom end alike, so two different ids are told apart by the first
+/// compare, and the bytes between are only read for two ids that are almost
+/// surely equal.
+#[inline]
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    let n = a.len();
+    if n < 8 || b.len() != n {
+        return a == b;
+    }
+    let word =
+        |s: &[u8], at: usize| u64::from_ne_bytes(s[at..at + 8].try_into().expect("eight bytes"));
+    word(a, n - 8) == word(b, n - 8)
+        && word(a, 0) == word(b, 0)
+        && (n <= 16 || a[8..n - 8] == b[8..n - 8])
 }
 
 impl IdMap {
@@ -3226,5 +3390,80 @@ mod tests {
             let dense = map.dense_from_array(ids.as_ref()).unwrap();
             assert_eq!(dense, (0..50).map(Some).collect::<Vec<_>>());
         }
+    }
+
+    /// Ids of every length to 40, each followed by itself, by ids that
+    /// differ from it in the first, a middle and the last byte, and by one a
+    /// byte longer.
+    fn near_ids() -> Vec<String> {
+        let mut ids = Vec::new();
+        for n in 0..40usize {
+            let base: String = (0..n).map(|k| (b'a' + (k % 26) as u8) as char).collect();
+            ids.extend([base.clone(), base.clone()]);
+            for at in [0, n / 2, n.saturating_sub(1)] {
+                if n > 0 {
+                    let mut other = base.clone().into_bytes();
+                    other[at] = b'Z';
+                    ids.extend([String::from_utf8(other).unwrap(), base.clone()]);
+                }
+            }
+            ids.extend([format!("{base}x"), format!("{base}x")]);
+        }
+        ids
+    }
+
+    #[test]
+    fn a_row_repeats_the_one_before_exactly_when_their_bytes_are_equal() {
+        use arrow::array::StringViewBuilder;
+        let ids = near_ids();
+        let strs = || ids.iter().map(|s| Some(s.as_str()));
+        // A view array made twice: each row with bytes of its own, and equal
+        // rows sharing one view.
+        let mut shared = StringViewBuilder::new().with_deduplicate_strings();
+        ids.iter().for_each(|id| shared.append_value(id));
+        let arrays: [ArrayRef; 4] = [
+            Arc::new(strs().collect::<StringArray>()),
+            Arc::new(strs().collect::<LargeStringArray>()),
+            Arc::new(strs().collect::<StringViewArray>()),
+            Arc::new(shared.finish()),
+        ];
+        for array in arrays {
+            // Whole, and as a slice whose first row is not the buffers' first.
+            for skip in [0, 3] {
+                let array = array.slice(skip, ids.len() - skip);
+                let view = StrView::new(array.as_ref());
+                let mut repeats = 0;
+                for i in 1..view.len() {
+                    let same = ids[skip + i] == ids[skip + i - 1];
+                    assert_eq!(view.repeats(i), same, "row {i} of {:?}", array.data_type());
+                    repeats += usize::from(same);
+                }
+                assert!(repeats >= 78, "the ids have repeats to find");
+            }
+        }
+    }
+
+    #[test]
+    fn a_column_with_no_runs_is_soon_no_longer_asked() {
+        let mut runs = Runs::default();
+        let mut asked = 0;
+        for _ in 0..10_000 {
+            runs.repeats(|| {
+                asked += 1;
+                false
+            });
+        }
+        assert_eq!(asked, Runs::TRIAL);
+        assert!(!runs.asking());
+        // One with runs is asked to the end, and told what the compare says.
+        let mut runs = Runs::default();
+        for row in 0..10_000 {
+            assert!(runs.asking());
+            assert_eq!(runs.repeats(|| row % 4 != 0), row % 4 != 0);
+        }
+        // Not asked, a repeat is not claimed.
+        let mut runs = Runs::default();
+        (0..Runs::TRIAL).for_each(|_| assert!(!runs.repeats(|| false)));
+        assert!(!runs.repeats(|| unreachable!("no longer asked")));
     }
 }
