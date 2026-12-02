@@ -3201,7 +3201,7 @@ for (const phone of [false, true]) {
   const grown = await graphInfo(p);
   const said = (await screen(p)).replace(/\s+/g, "");
   check(
-    reached && grown.nodes > nodes0 && said.includes(`fromthegraphmemoryU.expand${b.id}`) && (await inspector())?.title === `node ${b.id}`,
+    reached && grown.nodes > nodes0 && said.includes(`fromthegraphursa>.expand${b.id}`) && (await inspector())?.title === `node ${b.id}`,
     `#493, ${name}: with the panel open, a double-click on a node that was under it expands the node`,
     `${nodes0} -> ${grown.nodes} nodes; inspecting ${(await inspector())?.title}`,
   );
@@ -3406,7 +3406,7 @@ for (const phone of [false, true]) {
     {
       const id = (await graphInfo(p)).picked?.id;
       const text = await screen(p);
-      check(id !== undefined && text.replace(/\s+/g, "").includes(`fromthegraphmemoryU.expand${id}`), "a double tap on a node runs .expand for it", text.split("\n").slice(-3).join(" | "));
+      check(id !== undefined && text.replace(/\s+/g, "").includes(`fromthegraphursa>.expand${id}`), "a double tap on a node runs .expand for it", text.split("\n").slice(-3).join(" | "));
     }
     // One tap beside the graph: nothing is selected again, and the camera
     // gives back the room it made for the inspector's panel.
