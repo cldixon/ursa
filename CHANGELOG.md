@@ -133,17 +133,13 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   to 2 times faster; over one direction `count` is faster and the others
   about the same. Results are the same bit for bit.
 
-- **A graph function's `id` column is built once per index** (URSA-76). On
-  a graph of 65,536 edges or more, whose index numbers its nodes by
+- **A graph function's columns are put in order on every core** (URSA-76).
+  On a graph of 65,536 edges or more, whose index numbers its nodes by
   in-degree, every per-node result (`pagerank(g)`,
   `connected_components(g)`, `louvain(g)`…) put all its columns back in
-  first-seen order on one core, the id strings included, for every query.
-  The index now keeps its id column in that order from the first result
-  that reads it, and the other columns are put in order on every core. The
-  rows are unchanged. It is a second copy of the ids, held as long as the
-  index is (about 1.5 GB at 40 million 32-byte ids). On 8 million nodes
-  with 32-byte ids on 4 busy cores, `SELECT count(*) FROM degree(g)` went
-  from 0.22–0.29 s to 0.03–0.07 s.
+  first-seen order on one core, the id strings included, after copying the
+  order itself. They are now gathered in parallel, straight from the
+  order. The rows are unchanged.
 
 - **A graph function builds only the columns the query reads** (URSA-76).
   `SELECT count(*) FROM pagerank(g)` or `count(DISTINCT
@@ -155,9 +151,7 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   (`projection=[]` for `count(*)`); a query that reads every column shows
   the operator as before. The algorithm itself still runs whichever
   columns are read, so its errors, notices and time do not change, and the
-  rows and their order are the same. Not yet timed on a large graph: with
-  the id column kept (above), what is saved is its first build and its
-  memory when no query reads `id`.
+  rows and their order are the same. Not yet timed on a large graph.
 
 - **Reading string node ids back uses every core** (URSA-71). The id
   column of a result (`IdMap::gather_user`) and the copy of a `LargeUtf8`

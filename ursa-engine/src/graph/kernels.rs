@@ -76,8 +76,8 @@ pub fn batch(
         computed.push(columns.has(first + i).then_some(column));
     }
     // A relabelled index (#172) gives its nodes' rows in original (first-seen)
-    // order, as an index that was not relabelled gives them: its id column is
-    // kept in that order, and each kernel's column is gathered into it.
+    // order, as an index that was not relabelled gives them: its id column
+    // and each kernel's column are gathered into that order.
     let order = index
         .topology
         .nodes_in_original_order()
