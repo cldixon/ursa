@@ -1023,9 +1023,17 @@ async fn a_graph_over_bare_file_paths() {
         ),
     )
     .await;
+    // Up to the last digits: `karate` numbers its nodes by its vertex table
+    // and `karate_views` by its edges, and PageRank adds a node's shares in
+    // node order (URSA-69).
     assert_eq!(
-        pretty(&ok(&ctx, "SELECT * FROM pagerank(karate) ORDER BY id").await),
-        pretty(&ok(&ctx, "SELECT * FROM pagerank(karate_views) ORDER BY id").await)
+        int(
+            &ctx,
+            "SELECT count(*) FROM pagerank(karate) a JOIN pagerank(karate_views) b USING (id)
+             WHERE abs(a.pagerank - b.pagerank) <= 1e-12 * a.pagerank"
+        )
+        .await,
+        34
     );
     // The file tables are not listed under any name.
     let tables = pretty(

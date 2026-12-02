@@ -1415,7 +1415,7 @@ async fn storing_the_reverse_adjacency_is_said() {
     ursa_engine::database::flush(&ctx.state());
     let before = read_manifest(&fixture.index_dir())[0].size;
     taken(&said);
-    ok(&ctx, "SELECT count(*) FROM pagerank(g)").await;
+    ok(&ctx, "SELECT count(*) FROM degree(g, direction => 'in')").await;
     ursa_engine::database::flush(&ctx.state());
     let after = read_manifest(&fixture.index_dir())[0].size;
     assert!(after > before);
@@ -1430,7 +1430,7 @@ async fn storing_the_reverse_adjacency_is_said() {
         ok(&ctx, &format!("SET ursa.index_storage_limit = {limit}")).await;
         ok(&ctx, "SELECT count(*) FROM degree(g)").await;
         ursa_engine::database::flush(&ctx.state());
-        ok(&ctx, "SELECT count(*) FROM pagerank(g)").await;
+        ok(&ctx, "SELECT count(*) FROM degree(g, direction => 'in')").await;
         ursa_engine::database::flush(&ctx.state());
         let lines = taken(&said);
         if heard {
