@@ -6,3 +6,13 @@ export const GITHUB_URL = "https://github.com/cldixon/ursa";
 /** The one-line installers, served by this site from public/. */
 export const INSTALL = "curl -fsSL https://ursagraph.dev/install.sh | sh";
 export const INSTALL_WINDOWS = "irm https://ursagraph.dev/install.ps1 | iex";
+/**
+ * Cloudflare Web Analytics, on this site's pages only (the landing page and
+ * the docs). Not injected zone-wide: the shell at shell.ursagraph.dev has a
+ * Content Security Policy that blocks it, and the free plan can't exclude a
+ * host from automatic injection.
+ */
+export const ANALYTICS_BEACON = {
+	src: "https://static.cloudflareinsights.com/beacon.min.js",
+	token: "2489db8d241b44be98d2f2f0b6c552c2",
+};
