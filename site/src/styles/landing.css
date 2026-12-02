@@ -1,32 +1,8 @@
-/* The landing page, in the docs' colours (docs.css): warm ink on white, and
-   the web shell's orange star as the accent. */
-
-:root,
-:root[data-theme="light"] {
-	color-scheme: light;
-	--bg: #ffffff;
-	--fg: #12120f;
-	--muted: #5f5d57;
-	--faint: #8c8981;
-	--border: #e3e0d9;
-	--tile: #f8f7f4;
-	--accent: #c4491b;
-	--accent-ink: #ffffff;
-	--accent-soft: #fbe6da;
-}
-
-:root[data-theme="dark"] {
-	color-scheme: dark;
-	--bg: #0f0f0d;
-	--fg: #f4f1ea;
-	--muted: #b3afa5;
-	--faint: #8a877f;
-	--border: #2c2b28;
-	--tile: #171715;
-	--accent: #ff9f51;
-	--accent-ink: #12120f;
-	--accent-soft: #3a1d0e;
-}
+/* The landing page, on the design system (ursa-design): the Night palette,
+   Geist and Geist Mono, and the role tokens only. The hero sits on the dark
+   ground in either mode (.ursa-ground); the sections below it follow the
+   light/dark choice the docs share (data-theme on <html>). */
+@import "ursa-design";
 
 * {
 	box-sizing: border-box;
@@ -34,16 +10,18 @@
 
 body {
 	margin: 0;
-	background: var(--bg);
-	color: var(--fg);
+	background: var(--ursa-bg);
+	color: var(--ursa-fg);
 	font-family: var(--ursa-font-sans);
-	font-size: 16px;
-	line-height: 1.6;
+	font-size: var(--ursa-text-body);
+	line-height: var(--ursa-leading-body);
 	-webkit-font-smoothing: antialiased;
+	-moz-osx-font-smoothing: grayscale;
 }
 
 a {
-	color: inherit;
+	color: var(--ursa-link);
+	text-underline-offset: 0.18em;
 }
 
 code,
@@ -53,208 +31,316 @@ pre {
 
 :not(pre) > code {
 	font-size: 0.9em;
-	background: var(--tile);
-	border: 1px solid var(--border);
-	border-radius: 0.3rem;
-	padding: 0.05em 0.35em;
 }
 
-/* The bar. */
+:focus-visible {
+	outline: 2px solid var(--ursa-primary);
+	outline-offset: 3px;
+	border-radius: var(--ursa-radius-sm);
+}
+
+/* One column, 1200px wide at most, with the mock-up's 120px margins at
+   1440px and a 16px gutter on a phone. */
+.wrap {
+	padding-inline: max(var(--ursa-space-4), calc((100% - 1200px) / 2));
+}
+
+/* The hero: the whole first screen. */
+.hero {
+	position: relative;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	grid-template-rows: auto 1fr auto auto;
+	min-height: 100vh;
+	min-height: 100svh;
+	overflow: hidden;
+}
+
 .bar {
+	position: relative;
+	z-index: 1;
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	gap: 1rem;
-	max-width: 72rem;
-	margin: 0 auto;
-	padding: 1rem 1.25rem;
+	gap: var(--ursa-space-4);
+	height: 80px;
 }
-.brand {
+.wordmark {
+	color: var(--ursa-fg);
+	font-size: 22px;
+	font-weight: 600;
+	letter-spacing: -0.02em;
+	line-height: 28px;
+	text-decoration: none;
+}
+.bar nav {
 	display: flex;
 	align-items: center;
-	gap: 0.6rem;
+	gap: 36px;
+	font-size: 15px;
+	line-height: 18px;
+}
+.bar nav a {
+	color: var(--ursa-muted);
 	text-decoration: none;
-	font-weight: 700;
-	font-size: 1.2rem;
-	letter-spacing: -0.01em;
 }
-.brand .ursa-logo {
-	width: 2.9rem;
-	height: auto;
+.bar nav a:hover {
+	color: var(--ursa-fg);
 }
-nav {
-	display: flex;
-	align-items: center;
-	gap: 1.25rem;
-	font-size: 0.95rem;
-}
-nav a {
-	text-decoration: none;
-	color: var(--muted);
-}
-nav a:hover {
-	color: var(--fg);
+.bar nav .ursa-beacon {
+	font-weight: 500;
 }
 #theme {
 	display: grid;
 	place-items: center;
-	width: 2.1rem;
-	height: 2.1rem;
-	border: 1px solid var(--border);
-	border-radius: 999px;
+	width: 2rem;
+	height: 2rem;
+	margin-left: calc(-1 * var(--ursa-space-2));
+	padding: 0;
+	border: 1px solid color-mix(in srgb, var(--ursa-fg) 20%, transparent);
+	border-radius: var(--ursa-radius-full);
 	background: none;
-	color: var(--muted);
+	color: var(--ursa-muted);
 	cursor: pointer;
 }
+#theme:hover {
+	color: var(--ursa-fg);
+	border-color: color-mix(in srgb, var(--ursa-fg) 45%, transparent);
+}
 #theme svg {
-	width: 1.05rem;
-	height: 1.05rem;
+	width: 1rem;
+	height: 1rem;
 }
 :root[data-theme="dark"] #theme .moon,
 :root:not([data-theme="dark"]) #theme .sun {
 	display: none;
 }
 
-main {
-	max-width: 72rem;
-	margin: 0 auto;
-	padding: 0 1.25rem;
+/* The halftone sweep: beside the text on a wide screen, under it on a
+   narrow one, so it never sits behind the words. */
+.sweep {
+	display: block;
+	width: 100%;
+	/* A canvas is a replaced element: give it a width, or it takes its
+	   bitmap's aspect ratio. */
+	width: calc(100% + 2 * var(--ursa-space-4));
+	height: 200px;
+	/* Full bleed: out through the page's gutter to both edges. */
+	margin: 0 calc(-1 * var(--ursa-space-4)) var(--ursa-space-8);
+	pointer-events: none;
 }
 
-/* The hero. */
-.hero {
-	max-width: 46rem;
-	margin: 0 auto;
-	padding: 4.5rem 0 3rem;
-	text-align: center;
+.lead {
+	position: relative;
+	z-index: 1;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	/* More below than above: the mock-up sets the headline at 250px of 900. */
+	padding-block: var(--ursa-space-12) 90px;
 }
-h1 {
+.lead > * {
+	max-width: 600px;
+	min-width: 0;
+}
+.hero h1 {
 	margin: 0;
-	font-size: clamp(2.4rem, 7vw, 4rem);
-	line-height: 1.05;
-	letter-spacing: -0.035em;
-	font-weight: 750;
-	text-wrap: balance;
+	font-size: clamp(2.75rem, 9.5vw, var(--ursa-text-display));
+	font-weight: var(--ursa-weight-display);
+	line-height: var(--ursa-leading-display);
+	letter-spacing: var(--ursa-tracking-display);
+	color: var(--ursa-fg);
 }
-.lede {
-	margin: 1.4rem auto 0;
-	max-width: 40rem;
-	font-size: 1.15rem;
-	color: var(--muted);
+.subline {
+	margin: 28px 0 0;
+	font-size: var(--ursa-text-h3);
+	line-height: 1.55;
+	color: var(--ursa-muted);
 }
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--ursa-space-3);
+	margin-top: 28px;
+}
+.button {
+	display: inline-flex;
+	align-items: center;
+	height: 48px;
+	padding-inline: var(--ursa-space-6);
+	border: 1px solid color-mix(in srgb, var(--ursa-fg) 30%, transparent);
+	border-radius: var(--ursa-radius-full);
+	color: var(--ursa-fg);
+	font-size: var(--ursa-text-body);
+	font-weight: 500;
+	line-height: 20px;
+	text-decoration: none;
+	transition:
+		background-color 0.15s,
+		border-color 0.15s;
+}
+.button:hover {
+	border-color: color-mix(in srgb, var(--ursa-fg) 60%, transparent);
+}
+.button.primary {
+	border-color: var(--ursa-primary);
+	background: var(--ursa-primary);
+	color: var(--ursa-on-primary);
+}
+.button.primary:hover {
+	background: color-mix(in srgb, var(--ursa-primary) 85%, var(--ursa-fg));
+	border-color: transparent;
+}
+.button:focus-visible {
+	border-radius: var(--ursa-radius-full);
+}
+
 .install {
 	display: flex;
-	align-items: center;
-	gap: 0.5rem;
-	max-width: 36rem;
-	margin: 2rem auto 0;
-	padding: 0.7rem 0.6rem 0.7rem 1rem;
-	border: 1px solid var(--border);
-	border-radius: 0.6rem;
-	background: var(--tile);
-	text-align: left;
+	align-items: flex-start;
+	gap: var(--ursa-space-3);
+	width: fit-content;
+	max-width: 100%;
+	margin-top: 28px;
+	padding: var(--ursa-space-1) var(--ursa-space-2) var(--ursa-space-1) var(--ursa-space-4);
+	border-radius: var(--ursa-radius-md);
+	background: var(--ursa-surface);
+	font-family: var(--ursa-font-mono);
+	font-size: var(--ursa-text-code);
+	line-height: 20px;
+}
+/* One line, 44px tall, where it fits; on a phone it wraps at its spaces
+   (and after the host), the $ and the copy button staying on the first line. */
+.install .prompt,
+.install code {
+	padding-block: var(--ursa-space-2);
+}
+.install .prompt {
+	color: var(--ursa-muted);
+	user-select: none;
 }
 .install code {
-	flex: 1;
 	min-width: 0;
-	overflow-x: auto;
-	white-space: nowrap;
-	font-size: 0.9rem;
-	background: none;
-	border: 0;
-	padding: 0;
-}
-.install code::before {
-	content: "$ ";
-	color: var(--faint);
+	color: var(--ursa-fg);
+	font-size: inherit;
 }
 #copy {
 	position: relative;
+	margin-top: 2px;
 	display: grid;
 	place-items: center;
 	flex: none;
 	width: 2rem;
 	height: 2rem;
+	padding: 0;
 	border: 0;
-	border-radius: 0.4rem;
+	border-radius: var(--ursa-radius-sm);
 	background: none;
-	color: var(--muted);
+	color: var(--ursa-muted);
 	cursor: pointer;
 }
 #copy:hover {
-	color: var(--fg);
-	background: var(--border);
+	color: var(--ursa-fg);
 }
 #copy svg {
-	width: 1.05rem;
-	height: 1.05rem;
+	width: 1rem;
+	height: 1rem;
 }
 #copy .copied {
 	position: absolute;
-	bottom: calc(100% + 0.3rem);
+	bottom: calc(100% + var(--ursa-space-1));
 	right: 0;
-	padding: 0.1rem 0.45rem;
-	border-radius: 0.3rem;
-	background: var(--fg);
-	color: var(--bg);
-	font-size: 0.75rem;
-}
-.install-note {
-	margin: 0.6rem 0 0;
-	font-size: 0.85rem;
-	color: var(--faint);
-}
-.actions {
-	display: flex;
-	flex-wrap: wrap;
-	justify-content: center;
-	gap: 0.75rem;
-	margin-top: 2rem;
-}
-.button {
-	display: inline-block;
-	padding: 0.7rem 1.35rem;
-	border: 1px solid var(--border);
-	border-radius: 999px;
-	text-decoration: none;
-	font-weight: 600;
-	font-size: 0.98rem;
-}
-.button:hover {
-	border-color: var(--faint);
-}
-.button.primary {
-	background: var(--fg);
-	border-color: var(--fg);
-	color: var(--bg);
-}
-.button.primary:hover {
-	background: var(--accent);
-	border-color: var(--accent);
-	color: var(--accent-ink);
-}
-.shell-note {
-	margin: 1.2rem auto 0;
-	max-width: 32rem;
-	font-size: 0.9rem;
-	color: var(--muted);
+	padding: 2px var(--ursa-space-2);
+	border-radius: var(--ursa-radius-sm);
+	background: var(--ursa-fg);
+	color: var(--ursa-bg);
+	font-family: var(--ursa-font-sans);
+	font-size: var(--ursa-text-label);
 }
 
-/* The example. */
-.example {
-	padding: 2.5rem 0 1rem;
+/* The strip along the foot of the hero. */
+.strip {
+	position: relative;
+	z-index: 1;
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: var(--ursa-space-2) var(--ursa-space-8);
+	padding-bottom: 40px;
+	font-family: var(--ursa-font-mono);
+	font-size: 13px;
+	line-height: 16px;
+	color: var(--ursa-muted);
 }
-.example h2 {
-	margin: 0 0 1.5rem;
-	text-align: center;
-	font-size: 1.35rem;
-	font-weight: 650;
-	letter-spacing: -0.015em;
+.strip p {
+	margin: 0;
 }
+
+@media (min-width: 60rem) {
+	.sweep {
+		position: absolute;
+		top: 10%;
+		left: 0;
+		width: 100%;
+		height: 80%;
+		margin: 0;
+	}
+}
+
+@media (max-width: 30rem) {
+	.bar nav {
+		gap: var(--ursa-space-4);
+	}
+	/* Room for the beacon's star before the next word. */
+	.bar nav .ursa-beacon {
+		margin-right: var(--ursa-space-1);
+	}
+	#theme {
+		margin-left: 0;
+	}
+	.subline {
+		font-size: 1.125rem;
+	}
+	.install {
+		width: 100%;
+	}
+	.lead {
+		padding-block: var(--ursa-space-8);
+	}
+}
+
+/* Below the hero: plain sections on the page's own ground. */
+.section {
+	padding-top: var(--ursa-space-24);
+}
+.section h2 {
+	max-width: 40rem;
+	margin: 0 0 var(--ursa-space-8);
+	font-size: var(--ursa-text-h2);
+	font-weight: var(--ursa-weight-h2);
+	line-height: var(--ursa-leading-h2);
+	letter-spacing: var(--ursa-tracking-h2);
+	text-wrap: balance;
+}
+.section p {
+	max-width: 40rem;
+	margin: 0 0 var(--ursa-space-4);
+	color: var(--ursa-muted);
+}
+.section p:last-child {
+	margin-bottom: 0;
+}
+.section .intro {
+	color: var(--ursa-fg);
+	font-size: var(--ursa-text-h3);
+	line-height: 1.55;
+}
+
 .panes {
 	display: grid;
 	grid-template-columns: 1fr;
-	gap: 1rem;
+	gap: var(--ursa-space-4);
+	margin: 0 0 var(--ursa-space-6);
 }
 @media (min-width: 60rem) {
 	.panes {
@@ -262,54 +348,47 @@ h1 {
 	}
 }
 .pane {
-	margin: 0;
 	min-width: 0;
-	border: 1px solid var(--border);
-	border-radius: 0.7rem;
-	background: var(--tile);
-	overflow: hidden;
+	margin: 0;
+	border-radius: var(--ursa-radius-md);
+	background: var(--ursa-code-bg);
 }
 .pane figcaption {
-	padding: 0.55rem 1rem;
-	border-bottom: 1px solid var(--border);
-	font-size: 0.78rem;
-	font-weight: 600;
-	letter-spacing: 0.06em;
+	padding: var(--ursa-space-4) var(--ursa-space-6) 0;
+	font-size: var(--ursa-text-label);
+	font-weight: var(--ursa-weight-label);
+	line-height: var(--ursa-leading-label);
+	letter-spacing: var(--ursa-tracking-label);
 	text-transform: uppercase;
-	color: var(--faint);
+	color: var(--ursa-muted);
 }
 .pane pre {
 	margin: 0;
-	padding: 1rem 1.1rem;
+	padding: var(--ursa-space-3) var(--ursa-space-6) var(--ursa-space-6);
 	overflow-x: auto;
-	font-size: 0.88rem;
-	line-height: 1.55;
-	background: transparent !important;
+	color: var(--ursa-code-fg);
+	font-size: var(--ursa-text-code);
+	line-height: var(--ursa-leading-code);
 }
-.pane pre.astro-code,
-.pane pre.astro-code span {
-	color: var(--shiki-light);
+/* Geist Mono's box-drawing strokes join at a line height of 1.3 or less. */
+.pane pre.result {
+	line-height: 1.3;
 }
-:root[data-theme="dark"] .pane pre.astro-code,
-:root[data-theme="dark"] .pane pre.astro-code span {
-	color: var(--shiki-dark);
+.pane .kw {
+	color: var(--ursa-code-keyword);
+	font-weight: 600;
 }
-.result {
-	color: var(--fg);
-}
-.example-note {
-	margin: 1rem 0 0;
-	text-align: center;
-	font-size: 0.9rem;
-	color: var(--muted);
+.pane .str {
+	color: var(--ursa-code-string);
 }
 
-/* The features. */
 .features {
 	display: grid;
 	grid-template-columns: 1fr;
-	gap: 1rem;
-	padding: 3rem 0 1rem;
+	gap: var(--ursa-space-8) var(--ursa-space-12);
+	margin: 0;
+	padding: 0;
+	list-style: none;
 }
 @media (min-width: 40rem) {
 	.features {
@@ -321,77 +400,48 @@ h1 {
 		grid-template-columns: repeat(3, 1fr);
 	}
 }
-.feature {
-	display: block;
-	padding: 1.3rem 1.35rem;
-	border: 1px solid var(--border);
-	border-radius: 0.7rem;
+.features h3 {
+	margin: 0 0 var(--ursa-space-2);
+	font-size: var(--ursa-text-h3);
+	font-weight: var(--ursa-weight-h3);
+	line-height: var(--ursa-leading-h3);
+	letter-spacing: var(--ursa-tracking-h3);
+}
+.features h3 a {
+	color: var(--ursa-fg);
 	text-decoration: none;
-	transition: border-color 0.15s;
 }
-.feature:hover {
-	border-color: var(--faint);
+.features h3 a:hover {
+	color: var(--ursa-link);
+	text-decoration: underline;
 }
-.feature h3 {
+.features p {
 	margin: 0;
-	font-size: 1.02rem;
-	font-weight: 650;
-}
-.feature h3::before {
-	content: "";
-	display: inline-block;
-	width: 0.5rem;
-	height: 0.5rem;
-	margin-right: 0.55rem;
-	border-radius: 50%;
-	background: var(--accent);
-	vertical-align: 0.12em;
-}
-.feature p {
-	margin: 0.45rem 0 0;
-	font-size: 0.93rem;
-	color: var(--muted);
+	font-size: var(--ursa-text-small);
+	line-height: var(--ursa-leading-small);
 }
 
-.python {
-	padding: 2rem 0 3rem;
-	text-align: center;
-	font-size: 0.95rem;
-	color: var(--muted);
+.python p {
+	font-size: var(--ursa-text-small);
+	line-height: var(--ursa-leading-small);
 }
 
 footer {
 	display: flex;
 	flex-wrap: wrap;
 	justify-content: space-between;
-	gap: 0.5rem;
-	max-width: 72rem;
-	margin: 0 auto;
-	padding: 1.5rem 1.25rem 2.5rem;
-	border-top: 1px solid var(--border);
-	font-size: 0.85rem;
-	color: var(--faint);
+	gap: var(--ursa-space-2) var(--ursa-space-6);
+	margin-top: var(--ursa-space-24);
+	padding-block: var(--ursa-space-6) var(--ursa-space-12);
+	border-top: 1px solid var(--ursa-rule);
+	font-size: var(--ursa-text-small);
+	color: var(--ursa-muted);
 }
 footer a {
+	color: inherit;
 	text-decoration: none;
 }
 footer a:hover {
-	color: var(--fg);
-}
-
-@media (max-width: 30rem) {
-	.hide-narrow {
-		display: none;
-	}
-	nav {
-		gap: 0.9rem;
-	}
-	.hero {
-		padding-top: 3rem;
-	}
-}
-
-:focus-visible {
-	outline: 2px solid var(--accent);
-	outline-offset: 2px;
+	color: var(--ursa-fg);
+	text-decoration: underline;
 }

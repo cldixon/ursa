@@ -24,7 +24,9 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      # The design system the site imports, and the version the landing page shows.
       - "ursa-design/**"
+      - "ursa-cli/Cargo.toml"
       - ".github/workflows/site-deploy.yml"
   workflow_dispatch:
 
