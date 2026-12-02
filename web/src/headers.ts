@@ -16,7 +16,7 @@
  *   `<style>` elements xterm.js adds at run time for its DOM renderer (the
  *   cell size and the theme's colours); their contents change with the font
  *   and theme, so no hash can name them.
- * - `font-src 'self'`: IBM Plex Mono and Ursa Box, under /fonts/.
+ * - `font-src 'self'`: Geist, Geist Mono and IBM Plex Mono, under /fonts/.
  * - `img-src 'self'`: the favicon.
  * - `base-uri 'none'`, `form-action 'none'`, `object-src 'none'`: the page
  *   has no <base>, no forms and no plugins.

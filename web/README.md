@@ -18,6 +18,25 @@ static assets and an R2 bucket.
 
 - `public/`: the page (`index.html`, `app.js`, `style.css`), the Datasets
   menu (`datasets.js`) and the engine's Web Worker (`engine-worker.js`).
+  - **Styles** come from the design system, `ursa-design/` (its README):
+    the page links its `fonts.css` and `tokens.css` (copied into `dist/` by
+    the build) before `style.css`, which styles the bar and the terminal
+    with its roles only (`--ursa-bg`, `--ursa-fg`, `--ursa-rule`,
+    `--ursa-surface`, `--ursa-primary`, `--ursa-code-*`, ...), in the Night
+    palette. The roles flip with `data-theme`, so light and dark need no
+    rules of their own. The bar is in Geist, the terminal in Geist Mono.
+    `style.css` keeps the names the console and the graph view's styles use
+    (`--bg`, `--fg`, `--muted`, `--border`, `--accent`, `--dot`, ...) as
+    aliases of the roles, and the graph view's own `--graph-*` hues.
+  - **The terminal's colours** are the `--ursa-code-*` tokens, read from the
+    page by `app.js` (`xtermTheme`) when it starts and on every theme change,
+    and handed to xterm.js. The ANSI colours `ursa-shell` prints map onto
+    them: 256-colour 208 is the prompt (`--ursa-code-prompt`, the light
+    violet by night), yellow strings (`-string`), blue dot-commands
+    (`-command`), bright black comments, types and nulls (`-comment`), red
+    errors (`-error`); keywords are bold in the text's colour. The page
+    draws a table's lines (box drawing) in bright black, so the values stand
+    out from the grid.
   - **The graph pane** (`graph-pane.js`) is the Graph view for any host:
     `createPane({container, engine, commands, status, focus?, inspector?})` adds the
     pane's markup to `container`, runs the graph commands (`pane.exec(line)`:
@@ -855,12 +874,16 @@ static assets and an R2 bucket.
   its `web` feature and the `wasm-release` profile, then wasm-bindgen) into
   `dist/viz/<hash>/`, a static asset of about 4 MB (1 MB gzipped) named by
   a hash of its glue and `.wasm`; `dist/viz/viz.json` names the build.
-  The build also copies the terminal's font, IBM Plex Mono (SIL OFL 1.1, from
-  `@fontsource/ibm-plex-mono`), into `dist/fonts/`, so the page loads nothing
-  from other hosts.
-  Plex Mono's web fonts have no box-drawing characters, so table borders come
-  from `public/fonts/ursa-box.woff2`, a font of just those, made by
-  `scripts/box-font.py` with lines that run past each row so borders join.
+  The build also copies the design system's `tokens.css` and `fonts.css`,
+  and its fonts, Geist and Geist Mono (SIL OFL 1.1), from `../ursa-design`
+  into `dist/` and `dist/fonts/`, and the console's monospace font, IBM Plex
+  Mono (SIL OFL 1.1, from `@fontsource/ibm-plex-mono`), into `dist/fonts/`,
+  so the page loads nothing from other hosts. `app.js` waits for Geist Mono
+  (regular, bold, italic and its box-drawing subset) before xterm.js
+  measures its cell, and `index.html` preloads those files. Geist Mono has
+  its own box-drawing characters, on the same advance as every other glyph,
+  whose vertical stroke spans 1.31em: a table's lines join in xterm's cell
+  (a line height of 1), with no font of their own.
 - `cloudflare.config.ts`: the Worker (name `ursa-shell`, the `ursa-graph` bucket
   as `DATA`, on `workers.dev` for now). `wrangler.config.ts` is the setting for
   the asset bundler `cf build` uses internally; deploys use `cf` only.
