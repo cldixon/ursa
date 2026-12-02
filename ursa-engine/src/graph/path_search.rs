@@ -110,6 +110,7 @@ use ursa_core::{IdMap, Topology};
 
 use super::node::{check_vertices, endpoint_id_type};
 use super::pattern::{Direction, Mode, Quantifier, Selector};
+use super::projection::Columns;
 
 /// The path's first node.
 pub const START: &str = "__start";
@@ -694,8 +695,10 @@ struct Found {
 /// Collects a search's rows into batches.
 struct Rows<'a> {
     starts: &'a ArrayRef,
+    /// The lists the walkers keep ([`kept`]).
     columns: PathColumns,
-    schema: SchemaRef,
+    /// The columns of the rows that are built.
+    given: &'a Columns,
     start_rows: Vec<u32>,
     ends: Vec<u32>,
     lengths: Vec<i64>,
@@ -710,11 +713,11 @@ struct Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
-    fn new(ids: &'a IdMap, starts: &'a ArrayRef, columns: PathColumns, schema: SchemaRef) -> Self {
+    fn new(ids: &'a IdMap, starts: &'a ArrayRef, given: &'a Columns) -> Self {
         Self {
             starts,
-            columns,
-            schema,
+            columns: kept(given),
+            given,
             start_rows: Vec::new(),
             ends: Vec::new(),
             lengths: Vec::new(),
@@ -782,74 +785,93 @@ impl<'a> Rows<'a> {
         if self.start_rows.is_empty() {
             return Ok(());
         }
-        let start = take(
-            self.starts.as_ref(),
-            &UInt32Array::from(std::mem::take(&mut self.start_rows)),
-            None,
-        )?;
-        let ends = std::mem::take(&mut self.ends);
-        let end = self.gather(ends)?;
-        let mut columns: Vec<ArrayRef> = vec![
-            start,
-            end,
-            Arc::new(Int64Array::from(std::mem::take(&mut self.lengths))),
-        ];
+        let mut start_rows = std::mem::take(&mut self.start_rows);
+        let rows = start_rows.len();
+        let mut ends = std::mem::take(&mut self.ends);
+        let mut lengths = std::mem::take(&mut self.lengths);
         let vertex_offsets = std::mem::replace(&mut self.vertex_offsets, vec![0]);
         let vertex_values = std::mem::take(&mut self.vertex_values);
-        let vertex_values = self.gather(vertex_values)?;
         let edge_offsets = std::mem::replace(&mut self.edge_offsets, vec![0]);
         let edge_values = std::mem::take(&mut self.edge_values);
-        let field = |i: usize| match self.schema.field(i).data_type() {
+        // The ids of the paths' nodes, for either list of them.
+        let vertex_values = match self.columns.vertices || self.columns.elements {
+            true => Some(self.gather(vertex_values)?),
+            false => None,
+        };
+        let full = self.given.full();
+        let field = |i: usize| match full.field(i).data_type() {
             DataType::List(f) => Arc::clone(f),
             _ => unreachable!("a list column"),
         };
-        let mut i = 3;
-        if self.columns.vertices {
-            columns.push(Arc::new(ListArray::try_new(
-                field(i),
-                OffsetBuffer::new(vertex_offsets.clone().into()),
-                Arc::clone(&vertex_values),
-                None,
-            )?));
-            i += 1;
-        }
-        if self.columns.edges {
-            columns.push(Arc::new(ListArray::try_new(
-                field(i),
-                OffsetBuffer::new(edge_offsets.clone().into()),
-                Arc::new(Int64Array::from(edge_values.clone())),
-                None,
-            )?));
-            i += 1;
-        }
-        if self.columns.elements {
-            let keys = vertex_values
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .ok_or_else(|| DataFusionError::Internal("element_id needs Int64 keys".into()))?;
-            let mut values = Int64Builder::with_capacity(keys.len() + edge_values.len());
-            let mut offsets = vec![0i32];
-            for p in 0..vertex_offsets.len() - 1 {
-                let (v0, v1) = (vertex_offsets[p] as usize, vertex_offsets[p + 1] as usize);
-                let e0 = edge_offsets[p] as usize;
-                for k in v0..v1 {
-                    values.append_value(keys.value(k));
-                    if k + 1 < v1 {
-                        values.append_value(edge_values[e0 + (k - v0)]);
+        let missing = || DataFusionError::Internal("a path's nodes were not kept".into());
+        // A column that is not given is not built: the ids of the paths'
+        // ends are not read for a count of the paths (URSA-76).
+        let batch = self.given.batch(rows, |i| {
+            Ok(match full.field(i).name().as_str() {
+                START => take(
+                    self.starts.as_ref(),
+                    &UInt32Array::from(std::mem::take(&mut start_rows)),
+                    None,
+                )?,
+                END => self.gather(std::mem::take(&mut ends))?,
+                LENGTH => Arc::new(Int64Array::from(std::mem::take(&mut lengths))),
+                VERTICES => Arc::new(ListArray::try_new(
+                    field(i),
+                    OffsetBuffer::new(vertex_offsets.clone().into()),
+                    Arc::clone(vertex_values.as_ref().ok_or_else(missing)?),
+                    None,
+                )?),
+                EDGES => Arc::new(ListArray::try_new(
+                    field(i),
+                    OffsetBuffer::new(edge_offsets.clone().into()),
+                    Arc::new(Int64Array::from(edge_values.clone())),
+                    None,
+                )?),
+                _ => {
+                    let keys = vertex_values
+                        .as_ref()
+                        .ok_or_else(missing)?
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .ok_or_else(|| {
+                            DataFusionError::Internal("element_id needs Int64 keys".into())
+                        })?;
+                    let mut values = Int64Builder::with_capacity(keys.len() + edge_values.len());
+                    let mut offsets = vec![0i32];
+                    for p in 0..vertex_offsets.len() - 1 {
+                        let (v0, v1) = (vertex_offsets[p] as usize, vertex_offsets[p + 1] as usize);
+                        let e0 = edge_offsets[p] as usize;
+                        for k in v0..v1 {
+                            values.append_value(keys.value(k));
+                            if k + 1 < v1 {
+                                values.append_value(edge_values[e0 + (k - v0)]);
+                            }
+                        }
+                        offsets.push(values.len() as i32);
                     }
+                    Arc::new(ListArray::try_new(
+                        field(i),
+                        OffsetBuffer::new(offsets.into()),
+                        Arc::new(values.finish()),
+                        None,
+                    )?)
                 }
-                offsets.push(values.len() as i32);
-            }
-            columns.push(Arc::new(ListArray::try_new(
-                field(i),
-                OffsetBuffer::new(offsets.into()),
-                Arc::new(values.finish()),
-                None,
-            )?));
-        }
-        self.batches
-            .push(RecordBatch::try_new(Arc::clone(&self.schema), columns)?);
+            })
+        })?;
+        self.batches.push(batch);
         Ok(())
+    }
+}
+
+/// The lists a search keeps for the columns `given`: a list that is not
+/// given is not kept by the walkers either, so a search whose paths are only
+/// counted keeps no path.
+fn kept(given: &Columns) -> PathColumns {
+    let has = |name: &str| given.full().index_of(name).is_ok_and(|i| given.has(i));
+    PathColumns {
+        vertices: has(VERTICES),
+        edges: has(EDGES),
+        elements: has(ELEMENTS),
     }
 }
 
@@ -1484,11 +1506,35 @@ pub fn run(
     schema: SchemaRef,
     max_paths: Option<usize>,
 ) -> Result<(Vec<RecordBatch>, usize)> {
+    // The rows' schema says which lists it has, as `columns` does.
+    let _ = columns;
+    let given = Columns::all(schema);
+    run_given(
+        topology, ids, edge_row, search, starts, targets, known_only, &given, max_paths,
+    )
+}
+
+/// [`run`], building only the columns `given` of the rows of [`schema`]:
+/// the search and its rows are the same, and a column that is not given is
+/// not built, nor a list that is not given kept (URSA-76).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_given(
+    topology: &Topology,
+    ids: &IdMap,
+    edge_row: &(dyn Fn(u32) -> u64 + Sync),
+    search: &Search,
+    starts: &ArrayRef,
+    targets: Option<&ArrayRef>,
+    known_only: bool,
+    given: &Columns,
+    max_paths: Option<usize>,
+) -> Result<(Vec<RecordBatch>, usize)> {
     let dense = ids
         .dense_from_array(starts.as_ref())
         .map_err(|e| DataFusionError::Execution(format!("in GRAPH_TABLE: {e}")))?;
     let goals = targets.map(|t| Goals::new(ids, t)).transpose()?;
-    let mut rows = Rows::new(ids, starts, columns, schema);
+    let mut rows = Rows::new(ids, starts, given);
+    let columns = rows.columns;
     let Quantifier { min, .. } = search.quantifier;
     let restricted = search.mode != Mode::Walk;
     let pruned = is_pruned(search);
@@ -1726,6 +1772,72 @@ mod tests {
             quantifier: Quantifier { min, max },
             selector,
             mode,
+        }
+    }
+
+    /// A search that gives some of its columns (URSA-76) gives them as the
+    /// whole search does: the same rows in the same order, after extending
+    /// as many prefixes, whichever columns are left out and whichever lists
+    /// its walkers then do not keep.
+    #[test]
+    fn a_search_gives_the_columns_asked_for_as_the_whole_search_does() {
+        use datafusion::arrow::compute::concat_batches;
+
+        let edges = [(0, 1), (1, 2), (2, 0), (2, 3), (3, 4), (1, 3), (4, 4)];
+        let (topology, ids) = index(&edges);
+        let lists = PathColumns {
+            vertices: true,
+            edges: true,
+            elements: true,
+        };
+        let all = Columns::all(Arc::new(schema(&DataType::Int64, lists)));
+        // A start that is no node of the graph, and one twice over.
+        let starts: ArrayRef = Arc::new(Int64Array::from(vec![0, 2, 4, 9, 3]));
+        let targets: ArrayRef = Arc::new(Int64Array::from(vec![3, 4]));
+        let run = |s: &Search, targets: Option<&ArrayRef>, given: &Columns| {
+            let (batches, expanded) = run_given(
+                &topology,
+                &ids,
+                &|e| u64::from(e) + 7,
+                s,
+                &starts,
+                targets,
+                false,
+                given,
+                Some(MAX_PATHS),
+            )
+            .unwrap();
+            (concat_batches(given.schema(), &batches).unwrap(), expanded)
+        };
+        for s in [
+            search(Direction::Right, 1, Some(3), Selector::All, Mode::Walk),
+            search(Direction::Any, 0, Some(2), Selector::All, Mode::Trail),
+            search(Direction::Left, 1, None, Selector::All, Mode::Acyclic),
+            search(Direction::Right, 1, None, Selector::Shortest(2), Mode::Walk),
+            search(Direction::Any, 1, None, Selector::AllShortest, Mode::Walk),
+        ] {
+            for targets in [None, Some(&targets)] {
+                let (whole, expanded) = run(&s, targets, &all);
+                assert!(whole.num_rows() > 0, "{s}");
+                for used in [
+                    vec![],
+                    vec![0],
+                    vec![1],
+                    vec![2],
+                    vec![3],
+                    vec![4],
+                    vec![5],
+                    vec![0, 1],
+                    vec![1, 2, 4],
+                    vec![0, 5],
+                    vec![2, 3],
+                ] {
+                    let given = all.narrowed(&used).unwrap();
+                    let (some, n) = run(&s, targets, &given);
+                    assert_eq!(n, expanded, "{s}: {used:?}");
+                    assert_eq!(some, whole.project(&used).unwrap(), "{s}: {used:?}");
+                }
+            }
         }
     }
 
@@ -2255,7 +2367,8 @@ mod tests {
                 );
 
                 // One walker with the table, as before, against the search.
-                let mut rows = Rows::new(&ids, &starts, columns, Arc::clone(&schema));
+                let given = Columns::all(Arc::clone(&schema));
+                let mut rows = Rows::new(&ids, &starts, &given);
                 let mut tally = Tally::default();
                 drive(&plan, &mut rows, &mut tally, 1, || Pairs {
                     seen: vec![(0, 0); topology.n_nodes() * plan.width],

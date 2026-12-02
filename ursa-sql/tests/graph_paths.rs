@@ -576,3 +576,90 @@ async fn any_shortest_counts_destinations_not_paths() {
         ["1|4000", "2|12000000"]
     );
 }
+
+/// A path search builds only the columns the query reads (URSA-76): a
+/// histogram of path lengths reads no end node, and a count of the paths no
+/// column at all. `EXPLAIN` says which (`projection=[...]`), and nothing when
+/// every column is read; the rows are the same.
+#[tokio::test]
+async fn a_path_search_builds_only_the_columns_the_query_reads() {
+    let ctx = students().await;
+    let operator = |sql: String| {
+        let ctx = ctx.clone();
+        async move {
+            let plan = ok(&ctx, &format!("EXPLAIN {sql}")).await;
+            let line = plan
+                .lines()
+                .find(|line| line.contains("PathSearchExec: "))
+                .unwrap_or_else(|| panic!("no path search in {plan}"));
+            let line = &line[line.find("PathSearchExec: ").expect("found above")..];
+            line.trim_end_matches(|c: char| c == '|' || c.is_whitespace())
+                .to_string()
+        }
+    };
+    let paths = |columns: &str| {
+        format!(
+            "GRAPH_TABLE (pg MATCH p = (a:person)-[k:knows]->{{1,3}}(b:person) COLUMNS ({columns}))"
+        )
+    };
+    let search = "PathSearchExec: graph=pg, search=WALK -[]->{1,3}";
+    let lengths = paths("path_length(p) AS n");
+    for (sql, projection) in [
+        (
+            format!("SELECT n, count(*) FROM {lengths} GROUP BY n"),
+            ", projection=[__length]",
+        ),
+        (format!("SELECT count(*) FROM {lengths}"), ", projection=[]"),
+        (
+            format!("SELECT DISTINCT b FROM {}", paths("b.id AS b")),
+            ", projection=[__end]",
+        ),
+        (
+            format!(
+                "FROM {}",
+                paths("a.id AS a, b.id AS b, path_length(p) AS n")
+            ),
+            "",
+        ),
+    ] {
+        assert_eq!(
+            operator(sql.clone()).await,
+            format!("{search}{projection}"),
+            "{sql}"
+        );
+    }
+    // The rows, against the search that builds every column.
+    let whole = paths("a.id AS a, b.id AS b, path_length(p) AS n");
+    assert_eq!(
+        rows(
+            &ctx,
+            &format!("SELECT n, count(*) FROM {lengths} GROUP BY n ORDER BY n")
+        )
+        .await,
+        rows(
+            &ctx,
+            &format!("SELECT n, count(a + b) FROM {whole} GROUP BY n ORDER BY n")
+        )
+        .await
+    );
+    assert_eq!(
+        rows(
+            &ctx,
+            &format!("SELECT n, count(*) FROM {lengths} GROUP BY n ORDER BY n")
+        )
+        .await,
+        vec!["1|8", "2|11", "3|20"]
+    );
+    assert_eq!(
+        rows(&ctx, &format!("SELECT count(*) FROM {lengths}")).await,
+        vec!["39"]
+    );
+    assert_eq!(
+        rows(
+            &ctx,
+            &format!("SELECT DISTINCT b FROM {} ORDER BY b", paths("b.id AS b"))
+        )
+        .await,
+        rows(&ctx, &format!("SELECT DISTINCT b FROM {whole} ORDER BY b")).await
+    );
+}

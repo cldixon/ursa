@@ -16,7 +16,7 @@ use datafusion::arrow::array::{
 use datafusion::arrow::compute::{
     cast, cast_with_options, concat, sort_to_indices, take, CastOptions, SortOptions,
 };
-use datafusion::arrow::datatypes::{DataType, Float64Type, SchemaRef};
+use datafusion::arrow::datatypes::{DataType, Float64Type};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::ScalarValue;
 use datafusion::error::{DataFusionError, Result};
@@ -26,23 +26,55 @@ use ursa_core::catalog::{Evaluator, Inputs, OutputDtype};
 use super::gather;
 use super::index::GraphIndex;
 use super::node::Output;
+use super::projection::Columns;
 use super::traversal;
 
 /// The batch for `outputs` over `index`: `id` first when `per_node`, then one
-/// column per output. `weights` holds one column per weight expression, one
-/// `f64` per edge row in the order the index was built from; `values` one
-/// value per node, in dense order, for a neighbour aggregation. A column whose
-/// type in `schema` is not the kernel's `Float64` is converted to it: a count
-/// to an integer, the `min` or `max` of values read by order back to a value
-/// (see [`neighbors_agg_type`]).
+/// column per output; of these, the columns `columns` gives. `weights` holds
+/// one column per weight expression, one `f64` per edge row in the order the
+/// index was built from; `values` one value per node, in dense order, for a
+/// neighbour aggregation. A column whose type in the schema is not the
+/// kernel's `Float64` is converted to it: a count to an integer, the `min` or
+/// `max` of values read by order back to a value (see
+/// [`neighbors_agg_type`]).
+///
+/// Every output is computed, whether its column is given or not (an error
+/// or a notice of a kernel's does not depend on what the query reads); a
+/// column not given is not converted or put in order, and the `id` column
+/// not given is not read (URSA-76).
 pub fn batch(
     index: &GraphIndex,
     outputs: &[Output],
     weights: &[std::sync::Arc<Vec<f64>>],
     values: Option<&NodeValues>,
     per_node: bool,
-    schema: SchemaRef,
+    columns: &Columns,
 ) -> Result<RecordBatch> {
+    let first = usize::from(per_node);
+    // The evaluator memoizes by weight address: the columns outlive it.
+    let mut eval = Evaluator::new(&index.topology, None);
+    let mut rows = per_node.then(|| index.topology.n_nodes());
+    let mut computed = Vec::with_capacity(outputs.len());
+    for (i, o) in outputs.iter().enumerate() {
+        // An output of the SQL engine's own (`functions::outputs`).
+        let column = if o.field >= o.call.spec().outputs.len() {
+            engine_output(index, o)?
+        } else {
+            let inputs = Inputs {
+                weights: o.weight.map(|i| weights[i].as_slice()),
+                attribute: o
+                    .call
+                    .spec()
+                    .reads_attribute()
+                    .then_some(values.map(|v| v.values.as_slice()))
+                    .flatten(),
+            };
+            eval.column(&o.call, inputs, o.field, OutputDtype::F64)
+                .map_err(|e| DataFusionError::Internal(format!("{}: {e}", o.call.name())))?
+        };
+        rows.get_or_insert(column.len());
+        computed.push(columns.has(first + i).then_some(column));
+    }
     // A relabelled index (#172) gives its nodes' rows in original (first-seen)
     // order, as an index that was not relabelled gives them: its id column is
     // kept in that order, and each kernel's column is gathered into it.
@@ -50,40 +82,24 @@ pub fn batch(
         .topology
         .nodes_in_original_order()
         .filter(|_| per_node);
-    let in_order = |column: ArrayRef| match order {
-        Some(order) => gather::column(&column, order),
-        None => Ok(column),
-    };
-    let mut columns = Vec::with_capacity(outputs.len() + 1);
-    if per_node {
-        columns.push(index.ids_in_original_order()?);
-    }
-    // The evaluator memoizes by weight address: the columns outlive it.
-    let mut eval = Evaluator::new(&index.topology, None);
-    for o in outputs {
-        // An output of the SQL engine's own (`functions::outputs`).
-        if o.field >= o.call.spec().outputs.len() {
-            columns.push(in_order(engine_output(index, o)?)?);
-            continue;
+    let ordered = values.and_then(|v| v.ordered.as_ref());
+    columns.batch(rows.unwrap_or(0), |i| {
+        if i < first {
+            return index.ids_in_original_order();
         }
-        let inputs = Inputs {
-            weights: o.weight.map(|i| weights[i].as_slice()),
-            attribute: o
-                .call
-                .spec()
-                .reads_attribute()
-                .then_some(values.map(|v| v.values.as_slice()))
-                .flatten(),
+        let column = computed[i - first].take().ok_or_else(|| {
+            DataFusionError::Internal(format!("column {i} of a graph function is given twice"))
+        })?;
+        let o = &outputs[i - first];
+        let column = match o.field >= o.call.spec().outputs.len() {
+            true => column,
+            false => retype(column, columns.full().field(i).data_type(), ordered)?,
         };
-        let column = eval
-            .column(&o.call, inputs, o.field, OutputDtype::F64)
-            .map_err(|e| DataFusionError::Internal(format!("{}: {e}", o.call.name())))?;
-        let to = schema.field(columns.len()).data_type();
-        let ordered = values.and_then(|v| v.ordered.as_ref());
-        columns.push(in_order(retype(column, to, ordered)?)?);
-    }
-    RecordBatch::try_new(schema, columns)
-        .map_err(|e| DataFusionError::ArrowError(Box::new(e), None))
+        match order {
+            Some(order) => gather::column(&column, order),
+            None => Ok(column),
+        }
+    })
 }
 
 /// An output the SQL engine adds to a catalog function's

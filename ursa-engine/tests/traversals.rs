@@ -989,3 +989,89 @@ async fn node_id_type_errors_name_the_parameter() {
         assert_eq!(rows(&ctx, sql).await, n, "{sql}");
     }
 }
+
+/// A traversal builds only the columns the query reads (URSA-76): its
+/// operator says which, and nothing when the query reads them all; the rows
+/// are those of the whole result.
+#[tokio::test]
+async fn a_traversal_builds_only_the_columns_the_query_reads() {
+    use datafusion::arrow::compute::concat_batches;
+
+    let ctx = karate_and_lesmis().await;
+    let operator = |sql: String| {
+        let ctx = ctx.clone();
+        async move {
+            let plan = table(&ctx, &format!("EXPLAIN {sql}")).await.unwrap();
+            let line = plan
+                .lines()
+                .find(|line| line.contains("GraphTraversalExec: "))
+                .unwrap_or_else(|| panic!("no traversal in {plan}"));
+            let line = &line[line.find("GraphTraversalExec: ").expect("found above")..];
+            line.trim_end_matches(|c: char| c == '|' || c.is_whitespace())
+                .to_string()
+        }
+    };
+    let hop = "hop(karate, seeds => [0, 33], steps => 2)";
+    let call = "GraphTraversalExec: graph=karate, call=hop(seeds => [0, 33], steps => 2, \
+                direction => 'out')";
+    for (sql, projection) in [
+        (format!("SELECT count(*) FROM {hop}"), ", projection=[]"),
+        (
+            format!("SELECT distance, count(*) FROM {hop} GROUP BY distance"),
+            ", projection=[distance]",
+        ),
+        (
+            format!("SELECT distance, seed FROM {hop}"),
+            ", projection=[seed, distance]",
+        ),
+        (format!("SELECT * FROM {hop}"), ""),
+        (format!("SELECT id FROM {hop} ORDER BY seed, distance"), ""),
+    ] {
+        assert_eq!(
+            operator(sql.clone()).await,
+            format!("{call}{projection}"),
+            "{sql}"
+        );
+    }
+
+    let collect = |sql: String| {
+        let ctx = ctx.clone();
+        async move {
+            let frame = ctx.sql(&sql).await.unwrap();
+            let schema = std::sync::Arc::new(frame.schema().as_arrow().clone());
+            concat_batches(&schema, &frame.collect().await.unwrap()).unwrap()
+        }
+    };
+    for function in [
+        hop,
+        "hop(lesmis, seeds => ['Valjean'], steps => 1, direction => 'both')",
+        "shortest_path(lesmis, source => 'Valjean', target => 'Marius')",
+        "random_walk(karate, seeds => [0, 5], steps => 4, walks_per_node => 2, random_seed => 7)",
+        "induced_edges(lesmis, nodes => ['Valjean', 'Javert', 'Cosette', 'Marius'])",
+    ] {
+        let whole = collect(format!("SELECT * FROM {function}")).await;
+        assert!(whole.num_rows() > 0, "{function}");
+        let schema = whole.schema();
+        for (i, field) in schema.fields().iter().enumerate() {
+            let one = collect(format!("SELECT \"{}\" FROM {function}", field.name())).await;
+            assert_eq!(one.num_columns(), 1, "{function}");
+            assert_eq!(
+                one.column(0),
+                whole.column(i),
+                "{function}: {}",
+                field.name()
+            );
+        }
+        assert_eq!(
+            rows(&ctx, &format!("SELECT count(*) FROM {function}")).await,
+            1
+        );
+        let count = table(&ctx, &format!("SELECT count(*) AS n FROM {function}"))
+            .await
+            .unwrap();
+        assert!(
+            count.contains(&format!("| {} ", whole.num_rows())),
+            "{function}: {count}"
+        );
+    }
+}

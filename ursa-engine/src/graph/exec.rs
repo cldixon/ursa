@@ -71,7 +71,7 @@ use datafusion::arrow::buffer::BooleanBuffer;
 use datafusion::arrow::compute::SortOptions;
 use datafusion::arrow::compute::{cast, cast_with_options, concat, CastOptions};
 use datafusion::arrow::compute::{filter, filter_record_batch};
-use datafusion::arrow::datatypes::{DataType, SchemaRef};
+use datafusion::arrow::datatypes::DataType;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::catalog::Session;
 use datafusion::common::config::ConfigOptions;
@@ -93,6 +93,7 @@ use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
 use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
 use datafusion::physical_plan::filter::FilterExec;
 use datafusion::physical_plan::metrics::{ExecutionPlanMetricsSet, MetricBuilder, MetricsSet};
+use datafusion::physical_plan::projection::ProjectionExec;
 use datafusion::physical_plan::repartition::RepartitionExec;
 use datafusion::physical_plan::replace_children_if_necessary;
 use datafusion::physical_plan::sorts::sort::SortExec;
@@ -117,7 +118,8 @@ use super::node::{
     weight_column, GraphAlgorithmNode, GraphTraversalNode, Output, WEIGHTED_DESTINATION,
     WEIGHTED_SOURCE,
 };
-use super::path_search::{self, PathColumns, PathSearchNode, Search};
+use super::path_search::{self, PathSearchNode, Search};
+use super::projection::{self, Columns};
 use super::schema_metadata::{SchemaMetadataExec, SchemaMetadataNode};
 use super::traversal::{self, Traversal, TraversalParam, TraversalParamType};
 use crate::notices::{NoticeLevel, Notifier};
@@ -197,7 +199,7 @@ impl ExtensionPlanner for GraphPlanner {
                 outputs: node.outputs.clone(),
                 per_node: node.per_node,
                 display: node.display_outputs(),
-                schema: Arc::new(node.schema().as_arrow().clone()),
+                columns: Columns::all(Arc::new(node.schema().as_arrow().clone())),
             },
             Arc::clone(&physical_inputs[0]),
             weighted,
@@ -332,7 +334,7 @@ fn plan_traversal(
             traversal: node.traversal,
             from_query: node.from_query.clone(),
             display: node.display_call(),
-            schema: Arc::new(node.schema().as_arrow().clone()),
+            columns: Columns::all(Arc::new(node.schema().as_arrow().clone())),
         },
         Arc::clone(&physical_inputs[0]),
         weighted,
@@ -384,9 +386,8 @@ fn plan_path_search(
                 vertices,
             },
             search: node.search,
-            columns: node.columns,
             known_only: node.known_only,
-            schema: Arc::new(node.schema().as_arrow().clone()),
+            columns: Columns::all(Arc::new(node.schema().as_arrow().clone())),
         },
         Arc::clone(&physical_inputs[0]),
         Arc::clone(&physical_inputs[starts]),
@@ -400,9 +401,9 @@ fn plan_path_search(
 struct PathShape {
     edges: Edges,
     search: Search,
-    columns: PathColumns,
     known_only: bool,
-    schema: SchemaRef,
+    /// The columns of the result it gives (see [`super::projection`]).
+    columns: Columns,
 }
 
 /// Builds or fetches a graph index from its first child's edge rows, reads
@@ -438,7 +439,7 @@ impl PathSearchExec {
         targets: Option<Arc<dyn ExecutionPlan>>,
     ) -> Self {
         let properties = Arc::new(PlanProperties::new(
-            EquivalenceProperties::new(Arc::clone(&shape.schema)),
+            EquivalenceProperties::new(Arc::clone(shape.columns.schema())),
             Partitioning::UnknownPartitioning(1),
             EmissionType::Final,
             Boundedness::Bounded,
@@ -516,6 +517,7 @@ impl DisplayAs for PathSearchExec {
                 ""
             }
         )?;
+        write!(f, "{}", self.shape.columns)?;
         if let Some(held) = self.held {
             write!(f, ", index={held}, sources: {}, not read", self.sources())?;
         }
@@ -589,6 +591,29 @@ impl ExecutionPlan for PathSearchExec {
         Ok(Arc::new(exec))
     }
 
+    /// Only the columns the projection above reads are built (URSA-76; see
+    /// [`super::projection`]).
+    fn try_swapping_with_projection(
+        &self,
+        projection: &ProjectionExec,
+    ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+        projection::swap(projection, &self.shape.columns, |columns| {
+            let shape = PathShape {
+                columns,
+                ..self.shape.clone()
+            };
+            let mut exec = Self::new(
+                shape,
+                Arc::clone(&self.input),
+                Arc::clone(&self.starts),
+                self.targets.clone(),
+            );
+            exec.held = self.held;
+            exec.collapsed = self.collapsed;
+            Arc::new(exec)
+        })
+    }
+
     fn execute(
         &self,
         partition: usize,
@@ -603,7 +628,7 @@ impl ExecutionPlan for PathSearchExec {
         let input = Arc::clone(&self.input);
         let starts = Arc::clone(&self.starts);
         let targets = self.targets.clone();
-        let schema = Arc::clone(&shape.schema);
+        let schema = Arc::clone(shape.columns.schema());
         let expanded = MetricBuilder::new(&self.metrics).counter("expanded", partition);
         let max_paths = crate::options::max_paths(context.session_config());
         let notifier = crate::notices::Notifier::of(context.session_config());
@@ -619,9 +644,8 @@ impl ExecutionPlan for PathSearchExec {
                 Some(t) => Some(search_keys(t, "target nodes", &shape, &context).await?),
                 None => None,
             };
-            let out_schema = Arc::clone(&shape.schema);
             let (batches, n) = crate::run_blocking(move || {
-                path_search::run(
+                path_search::run_given(
                     &index.topology,
                     &index.ids,
                     &|e| index.edge_row(e),
@@ -629,8 +653,7 @@ impl ExecutionPlan for PathSearchExec {
                     &starts,
                     targets.as_ref(),
                     shape.known_only,
-                    shape.columns,
-                    out_schema,
+                    &shape.columns,
                     max_paths,
                 )
             })
@@ -756,7 +779,8 @@ struct Shape {
     per_node: bool,
     /// The outputs as `EXPLAIN` shows them.
     display: String,
-    schema: SchemaRef,
+    /// The columns of the result it gives (see [`super::projection`]).
+    columns: Columns,
 }
 
 /// The weighted edge plan, and where its columns are.
@@ -791,7 +815,7 @@ impl GraphAlgorithmExec {
         values: Option<Arc<dyn ExecutionPlan>>,
     ) -> Self {
         let properties = Arc::new(PlanProperties::new(
-            EquivalenceProperties::new(Arc::clone(&shape.schema)),
+            EquivalenceProperties::new(Arc::clone(shape.columns.schema())),
             Partitioning::UnknownPartitioning(1),
             EmissionType::Final,
             Boundedness::Bounded,
@@ -810,8 +834,8 @@ impl DisplayAs for GraphAlgorithmExec {
     fn fmt_as(&self, _t: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
         write!(
             f,
-            "GraphAlgorithmExec: graph={}, outputs=[{}]",
-            self.shape.edges.graph, self.shape.display
+            "GraphAlgorithmExec: graph={}, outputs=[{}]{}",
+            self.shape.edges.graph, self.shape.display, self.shape.columns
         )
     }
 }
@@ -875,6 +899,26 @@ impl ExecutionPlan for GraphAlgorithmExec {
         Ok(Arc::new(Self::new(shape, input, weighted, values)))
     }
 
+    /// Only the columns the projection above reads are built (URSA-76; see
+    /// [`super::projection`]).
+    fn try_swapping_with_projection(
+        &self,
+        projection: &ProjectionExec,
+    ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+        projection::swap(projection, &self.shape.columns, |columns| {
+            let shape = Shape {
+                columns,
+                ..self.shape.clone()
+            };
+            Arc::new(Self::new(
+                shape,
+                Arc::clone(&self.input),
+                self.weighted.clone(),
+                self.values.clone(),
+            ))
+        })
+    }
+
     fn execute(
         &self,
         partition: usize,
@@ -889,7 +933,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
         let input = Arc::clone(&self.input);
         let weighted = self.weighted.clone();
         let values_plan = self.values.clone();
-        let schema = Arc::clone(&shape.schema);
+        let schema = Arc::clone(shape.columns.schema());
         let batch_size = context.session_config().batch_size();
         let run = async move {
             let (index, weights) = verified_index(&shape.edges, input, weighted, &context).await?;
@@ -912,7 +956,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
                         weights,
                         values.as_ref(),
                         shape.per_node,
-                        shape.schema,
+                        &shape.columns,
                     )
                 };
                 // A kernel's own statistics (Louvain's levels) at
@@ -1012,7 +1056,8 @@ struct TraversalShape {
     from_query: Vec<bool>,
     /// The call as `EXPLAIN` shows it.
     display: String,
-    schema: SchemaRef,
+    /// The columns of the result it gives (see [`super::projection`]).
+    columns: Columns,
 }
 
 /// Builds or fetches a graph index from its first child's edge rows, reads
@@ -1035,7 +1080,7 @@ impl GraphTraversalExec {
         nodes: Vec<Arc<dyn ExecutionPlan>>,
     ) -> Self {
         let properties = Arc::new(PlanProperties::new(
-            EquivalenceProperties::new(Arc::clone(&shape.schema)),
+            EquivalenceProperties::new(Arc::clone(shape.columns.schema())),
             Partitioning::UnknownPartitioning(1),
             EmissionType::Final,
             Boundedness::Bounded,
@@ -1054,8 +1099,8 @@ impl DisplayAs for GraphTraversalExec {
     fn fmt_as(&self, _t: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
         write!(
             f,
-            "GraphTraversalExec: graph={}, call={}",
-            self.shape.edges.graph, self.shape.display
+            "GraphTraversalExec: graph={}, call={}{}",
+            self.shape.edges.graph, self.shape.display, self.shape.columns
         )
     }
 }
@@ -1121,6 +1166,26 @@ impl ExecutionPlan for GraphTraversalExec {
         )))
     }
 
+    /// Only the columns the projection above reads are built (URSA-76; see
+    /// [`super::projection`]).
+    fn try_swapping_with_projection(
+        &self,
+        projection: &ProjectionExec,
+    ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+        projection::swap(projection, &self.shape.columns, |columns| {
+            let shape = TraversalShape {
+                columns,
+                ..self.shape.clone()
+            };
+            Arc::new(Self::new(
+                shape,
+                Arc::clone(&self.input),
+                self.weighted.clone(),
+                self.nodes.clone(),
+            ))
+        })
+    }
+
     fn execute(
         &self,
         partition: usize,
@@ -1135,7 +1200,7 @@ impl ExecutionPlan for GraphTraversalExec {
         let input = Arc::clone(&self.input);
         let weighted = self.weighted.clone();
         let node_plans = self.nodes.clone();
-        let schema = Arc::clone(&shape.schema);
+        let schema = Arc::clone(shape.columns.schema());
         let batch_size = context.session_config().batch_size();
         let run = async move {
             let (index, weights) = match weighted {
@@ -1157,14 +1222,14 @@ impl ExecutionPlan for GraphTraversalExec {
             }
             let batch = crate::run_blocking(move || {
                 let weights = weights.as_ref().map(|w| w[0].as_slice());
-                traversal::batch(
+                traversal::batch_of(
                     &index.topology,
                     &index.ids,
                     &shape.traversal,
                     &nodes,
                     weights,
                     &|e| index.edge_row(e),
-                    shape.schema,
+                    &shape.columns,
                 )
             })
             .await

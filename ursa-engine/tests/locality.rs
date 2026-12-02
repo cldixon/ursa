@@ -287,4 +287,25 @@ async fn a_relabelled_index_gives_one_id_column_to_every_result() {
     assert_eq!(again, relabelled[0]);
     assert_eq!(bytes(&again), bytes(&relabelled[0]));
     assert_eq!(bytes(&again), bytes(&relabelled[1]));
+
+    // A query that reads some of the columns (URSA-76) has them as the whole
+    // result does, in its order; one that reads no `id` shares no id column.
+    let several = &relabelled[3];
+    let some = run(
+        "SELECT triangle_count, degree FROM algorithms(g, degree(direction => 'in'), \
+         triangle_count(), connected_components(mode => 'strong'))",
+    )
+    .await;
+    assert_eq!(some.column(0), several.column(2));
+    assert_eq!(some.column(1), several.column(1));
+    let ids = run("SELECT id FROM triangle_count(g)").await;
+    assert_eq!(ids.column(0), several.column(0));
+    assert_eq!(bytes(&ids), bytes(&again));
+    let count = run("SELECT count(*) FROM connected_components(g)").await;
+    let count = count
+        .column(0)
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap();
+    assert_eq!(count.value(0) as usize, several.num_rows());
 }
