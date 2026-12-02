@@ -543,7 +543,8 @@ pub struct Error {
     /// Where in the request's SQL the error is, when it is about SQL the
     /// request gave and that is known (the `query` op's; URSA-24). Offsets
     /// are in the `sql` argument.
-    pub span: Option<SourceSpan>,
+    /// (Boxed: an `Error` travels in `Result`s, which it should keep small.)
+    pub span: Option<Box<SourceSpan>>,
 }
 
 impl Error {
@@ -1119,7 +1120,7 @@ impl Session {
             let within = statement.unwrap_or(0..sql.len());
             let span = ursa_sql::span::locate(sql, within, &e, dialect.as_ref());
             Error {
-                span,
+                span: span.map(Box::new),
                 ..Error::from(e)
             }
         };

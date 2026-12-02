@@ -527,7 +527,7 @@ async fn a_query_error_has_its_span() {
     let mut shell = session();
     let sql = "SELECT 1 AS x;\nSELECT é, nope FROM (SELECT 1 AS \"é\")";
     let e = op_err(&mut shell, "query", json!({ "sql": sql })).await;
-    let span = e.span.expect("a span");
+    let span = *e.span.clone().expect("a span");
     assert_eq!(&sql[span.start..span.end], "nope");
     assert_eq!((span.line, span.column), (2, 11));
     // UTF-16 offsets, as the console's editor counts: é is one unit.
