@@ -29,6 +29,7 @@ pub mod edge_ids;
 pub mod id_map;
 pub mod packed;
 pub(crate) mod parallel;
+pub(crate) mod prefetch;
 pub mod topology;
 
 #[doc(hidden)]

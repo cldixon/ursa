@@ -56,6 +56,14 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   Column: C" where the drawing shows the place (URSA-24); the protocol's
   `message` keeps it.
 
+- **Louvain's prefetches now work on ARM** (URSA-66). Serial `louvain(g)`
+  asks the CPU for the next node's adjacency and each neighbour's community
+  a few steps ahead (#268). The hint was only compiled on x86-64: on
+  aarch64 (Graviton, Apple silicon) it was nothing, so those builds never
+  had it. It is now a `prfm` there. A prefetch reads and changes nothing,
+  so communities are the same bit for bit. Not yet measured on ARM: the
+  x86-64 code is unchanged, and the next Bluesky round times it.
+
 ## [0.14.0] — 2026-12-01
 
 ### Highlights

@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
 
 use crate::parallel::*;
+use crate::prefetch::prefetch;
 
 use super::linked::Linked;
 use super::rng::{shuffled_order, DEFAULT_SEED};
@@ -631,21 +632,6 @@ fn one_level_in<W: Weight>(
 /// How far ahead in a node's adjacency [`one_level`] asks for a neighbour's
 /// community to be fetched into cache.
 const PREFETCH: usize = 16;
-
-/// Ask the CPU to bring `xs[i]` into cache (a hint only: it reads nothing and
-/// changes nothing, so results cannot depend on it). `i` must be in bounds.
-#[inline(always)]
-fn prefetch<T>(xs: &[T], i: usize) {
-    debug_assert!(i < xs.len());
-    #[cfg(target_arch = "x86_64")]
-    // SAFETY: a prefetch never faults, and the address is inside `xs`.
-    unsafe {
-        use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
-        _mm_prefetch(xs.as_ptr().add(i).cast::<i8>(), _MM_HINT_T0);
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = (xs, i);
-}
 
 /// One local-moving phase in parallel sub-rounds (#387), returning a
 /// contiguous `0..k` community label per node.
