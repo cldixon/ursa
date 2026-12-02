@@ -492,3 +492,21 @@ async fn a_close_table_or_table_function_is_suggested() {
         "table 'datafusion.public.t' not found"
     );
 }
+
+/// URSA-24: a DuckDB function DataFusion has under another name says what to
+/// write, in place of DataFusion's guess by spelling (`len` got `ln`).
+#[tokio::test]
+async fn a_duckdb_function_says_what_to_write() {
+    let ctx = ursa_engine::new_session();
+    assert_eq!(
+        err(&ctx, "SELECT LEN('Ursa')").await,
+        "Invalid function 'len'.\nhint: use length (cardinality for a list) instead"
+    );
+    assert_eq!(
+        err(&ctx, "SELECT group_concat(x) FROM (VALUES ('a')) t(x)").await,
+        "Invalid function 'group_concat'.\nhint: use string_agg instead"
+    );
+    // A misspelling still gets DataFusion's suggestion.
+    let m = err(&ctx, "SELECT lenght('Ursa')").await;
+    assert!(m.contains("Did you mean 'length'?"), "{m}");
+}

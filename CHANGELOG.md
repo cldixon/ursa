@@ -43,6 +43,12 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   'datafusion.public.karate_edgs' not found; did you mean 'karate_edges'?`,
   and the same for a table function such as `generate_seris`. Functions,
   graph functions and their parameters already had one.
+- **A DuckDB function under another name says what to write** (URSA-24):
+  `SELECT LEN(name)` gives `hint: use length (cardinality for a list)
+  instead`, not DataFusion's guess by spelling (`ln`). The same for
+  `strlen`, `string_split`, `regexp_matches`, `list`, `max_by`, `min_by`,
+  `first`, `count_if`, `group_concat`, `prefix`, `suffix`, `lcase` and
+  `ucase`.
 
 ### Changed
 

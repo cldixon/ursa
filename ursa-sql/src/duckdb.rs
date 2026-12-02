@@ -32,7 +32,9 @@
 //!   `reachability`, `cheapest_path_length`), the plumbing of its `MATCH`:
 //!   find paths with `GRAPH_TABLE … ANY SHORTEST` or `shortest_path()` (#298);
 //! - `SET` of a name with no `ursa.` or `datafusion.` prefix;
-//! - `ORDER BY ALL` after `SELECT *`.
+//! - `ORDER BY ALL` after `SELECT *`;
+//! - a DuckDB function DataFusion has under another name, `len(s)`: use
+//!   `length(s)` (URSA-24).
 
 use std::ops::ControlFlow;
 
@@ -168,7 +170,8 @@ pub(crate) fn explain(
     err: DataFusionError,
 ) -> DataFusionError {
     let message = ursa_engine::user_message(&err);
-    let hint = scalar_graph_call(statement, &message)
+    let hint = duckdb_function(&message)
+        .or_else(|| scalar_graph_call(statement, &message))
         .or_else(|| duckpgq_path_call(&message))
         .or_else(|| graph_as_table(ctx, statement, &message))
         .or_else(|| graph_function_as_column(ctx, &err))
@@ -475,6 +478,37 @@ fn file_name(name: &ObjectName) -> Option<String> {
     let extension = parts.last()?.value.to_ascii_lowercase();
     (FILE_EXTENSIONS.contains(&extension.as_str()) || std::path::Path::new(&path).is_file())
         .then_some(path)
+}
+
+/// "Invalid function 'len'.": a DuckDB function DataFusion has under
+/// another name, or a way to write it (URSA-24). It replaces DataFusion's
+/// "Did you mean" for the name, which goes by spelling (`len` gets `ln`).
+fn duckdb_function(message: &str) -> Option<String> {
+    let name = message
+        .strip_prefix(matched::INVALID_FUNCTION)?
+        .split_once('\'')?
+        .0;
+    let instead = match name.to_ascii_lowercase().as_str() {
+        "len" => "length (cardinality for a list)",
+        "strlen" => "octet_length",
+        "string_split" | "str_split" => "string_to_array",
+        "regexp_matches" => "regexp_like",
+        "list" => "array_agg",
+        "argmax" | "max_by" => "arg_max",
+        "argmin" | "min_by" => "arg_min",
+        "first" => "first_value",
+        "count_if" | "countif" => "count(*) FILTER (WHERE …)",
+        "group_concat" => "string_agg",
+        "prefix" => "starts_with",
+        "suffix" => "ends_with",
+        "lcase" => "lower",
+        "ucase" => "upper",
+        _ => return None,
+    };
+    Some(format!(
+        "{}{name}'.\nhint: use {instead} instead",
+        matched::INVALID_FUNCTION
+    ))
 }
 
 /// `SET memory_limit = '1GB'`: Ursa's settings start with `ursa.` or
