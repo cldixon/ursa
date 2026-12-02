@@ -76,6 +76,35 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   still costs a shuffle of the whole node count: this makes it cheaper,
   not proportional to the level.
 
+- **Weak and strong components have no serial part** (URSA-67). The labels
+  are canonical (a component's smallest original id), so the parallel
+  kernels only need to find the components, not the serial kernels' roots.
+  `connected_components_weak` now joins every edge in one union-find shared
+  by all threads, in place of per-thread forests, their merges and a serial
+  replay; `connected_components_strong` no longer runs a serial depth-first
+  search to pick each component's root. The labels are unchanged. On a
+  64-million-edge R-MAT graph on 4 busy x86-64 cores, weak components took
+  about 0.9 s, down from 1.8 s, with 53 MiB of working memory, down from
+  94 MiB; strong components took the same time there (one giant component,
+  which the search that is gone found early). Not yet measured on 16 cores.
+
+- **A path search without a selector uses every core** (URSA-75). A
+  `GRAPH_TABLE` walk with no `ANY` or `SHORTEST` kept a table of the states
+  it had reached, which it wrote and never read: it keeps every path. On a
+  large graph the table's size left the search one thread (634 MB at 40
+  million nodes for `{1,n}`), and each path paid a write to it. The search
+  now has no table and runs one walker per thread. Its rows and their order
+  are unchanged. Not yet timed on a large graph.
+
+- **What follows a graph function runs on every core** (URSA-76). An
+  algorithm or traversal (`pagerank(g)`, `connected_components(g)`,
+  `hop(…)`) gave its whole result as one batch, so an aggregate or sort
+  over it, such as `count(DISTINCT connected_components)`, ran on one
+  thread. The result now comes in batches of
+  `datafusion.execution.batch_size` rows, which share its memory, in the
+  same order. On 4 million nodes on 4 busy cores, the count went from
+  0.51–0.57 s to 0.41–0.44 s.
+
 ## [0.14.0] — 2026-12-01
 
 ### Highlights
