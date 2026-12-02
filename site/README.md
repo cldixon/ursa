@@ -17,13 +17,16 @@ installers (see [The installers](#the-installers)).
 - `src/content/docs/docs/`: the docs. Starlight serves only this tree: its
   pages are under `docs/` in the collection, so each one's URL starts with
   `/docs/`. `index.mdx` is the overview, `/docs/`.
-- `astro.config.mjs`: Starlight's settings and the sidebar ("Get started",
-  then "Topics" and its groups).
-- `src/components/`: the docs header (with the Ursa Shell link), the site
+- `astro.config.mjs`: Starlight's settings, the sidebar ("Get started",
+  then "Topics" and its groups) and the code blocks' theme.
+- The docs take their fonts, colours and the Shell beacon from the design
+  system, `../ursa-design` (a local dependency); `src/styles/docs.css` maps
+  Starlight's colours onto its roles, Night palette only.
+- `src/components/`: the docs header (with the Shell link), the site
   title, the logo (the web shell's Big Dipper) and the overview's cards.
-- `src/styles/`: `fonts.css` (Inter, IBM Plex Mono and Ursa Box, the web
-  shell's box-drawing font, so result tables join up), `docs.css` (the docs'
-  colours and layout) and `landing.css`.
+- `src/styles/`: `fonts.css` (the landing page's: Inter, IBM Plex Mono and
+  Ursa Box, the web shell's box-drawing font), `docs.css` (the docs' colours
+  and layout) and `landing.css`.
 - `cloudflare.config.ts`: the Worker, `ursa-site`, static assets only.
   `wrangler.config.ts` is the setting for the asset bundler `cf build` uses
   internally (the assets are `dist/`).
@@ -87,6 +90,24 @@ deployed, and then checks that the live site serves `/`, `/docs/`,
 `/install.sh` and `/install.ps1`. It uses the repository's (or the
 `production` environment's) `CLOUDFLARE_API_TOKEN` and
 `CLOUDFLARE_ACCOUNT_ID` secrets, as the shell's deploy does.
+
+**Pull requests:** the Site preview workflow
+(`.github/workflows/site-preview.yml`) gives each pull request that touches
+`site/` or `ursa-design/` its own URL,
+
+```
+https://pr-<number>-ursa-site.cl-dixon.workers.dev
+```
+
+and posts it in a comment on the PR, updated on every push. It builds the
+site and packages `dist/` as the deploy does, then uploads the package as a
+new version of `ursa-site` with `cf workers versions create --prebuilt
+--preview-alias pr-<number>`. The version is not deployed: it takes no
+production traffic, and https://ursagraph.dev keeps serving main until the PR
+merges. The workflow checks that the preview serves `/`, `/docs/` and
+`/install.sh`. It runs in the `preview` environment with the same two
+secrets; pull requests from forks get no preview (they still get the build
+check in `docs.yml`).
 
 **By hand**, with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` set for
 the account (or after `bunx cf auth login`):

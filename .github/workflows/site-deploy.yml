@@ -4,9 +4,9 @@ name: Site deploy
 # to its Cloudflare Worker, `ursa-site`, at https://ursagraph.dev.
 #
 # When: on a push to main that touches site/ (the installers are
-# site/public/install.sh and install.ps1), or by hand (Actions > Site deploy >
-# Run workflow), from main. Pull requests only build the site (docs.yml, job
-# `site`).
+# site/public/install.sh and install.ps1) or ursa-design/, or by hand (Actions >
+# Site deploy > Run workflow), from main. Pull requests build the site
+# (docs.yml, job `site`) and get a preview URL (site-preview.yml).
 #
 # `bun run deploy` builds the site first (astro build, which fails on a broken
 # link between docs pages), so a site that does not build is never deployed.
@@ -24,6 +24,7 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "ursa-design/**"
       - ".github/workflows/site-deploy.yml"
   workflow_dispatch:
 
@@ -82,4 +83,8 @@ jobs:
           check /docs/
           check /install.sh
           check /install.ps1
-          curl -fsS "$SITE/install.sh" | head -1 | grep -q '^#!/bin/sh'
+          # Download it whole, then read its first line: piping curl into
+          # `head -1` closes the pipe early, and under pipefail curl's exit 23
+          # (failure writing output) fails the step even though the file is fine.
+          curl -fsS -o "$RUNNER_TEMP/install.sh" "$SITE/install.sh"
+          head -1 "$RUNNER_TEMP/install.sh" | grep -q '^#!/bin/sh'

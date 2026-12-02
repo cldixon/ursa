@@ -1,0 +1,114 @@
+name: Site preview
+
+# A preview of the website (site/: the landing page, the docs and the
+# installers) for each pull request that changes it: the PR's build uploaded
+# as a new version of the `ursa-site` Worker, not deployed, with a stable
+# alias URL for the PR,
+#
+#   https://pr-<number>-ursa-site.cl-dixon.workers.dev
+#
+# updated on every push to the PR. Production (https://ursagraph.dev) is
+# untouched: a preview version takes no production traffic, and the custom
+# domain stays on the deployed version. site-deploy.yml deploys from main.
+#
+# The site is static, so as in the deploy, `astro build` writes dist/,
+# `cf-wrangler build` packages it, and `cf workers versions create --prebuilt`
+# uploads the package (site/README.md, Deploy). docs.yml builds the same
+# pull requests without Cloudflare, so forks still get that check.
+#
+# Pull requests from forks get no preview: they have no access to the
+# Cloudflare secrets.
+on:
+  pull_request:
+    paths:
+      - "site/**"
+      - "ursa-design/**"
+      - ".github/workflows/site-preview.yml"
+
+# One preview per PR at a time; a newer push replaces an older run.
+concurrency:
+  group: site-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  preview:
+    name: Website (preview URL)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: preview
+      url: ${{ steps.upload.outputs.url }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: site
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      ALIAS: pr-${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      # Astro runs on Node 22.23 or later.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+
+      # astro build (which fails on a broken link), then the package of dist/.
+      - name: Build the site
+        run: |
+          bun run build
+          bunx cf-wrangler build
+
+      # A new version of the Worker with the PR's alias; not deployed.
+      - name: Upload a preview version
+        id: upload
+        run: |
+          bunx cf workers versions create --prebuilt --preview-alias "$ALIAS" \
+            --message "PR #${{ github.event.pull_request.number }} at ${GITHUB_SHA::7}" 2>&1 | tee upload.log
+          url=$(grep -o "https://$ALIAS-[a-z0-9.-]*" upload.log | head -1)
+          test -n "$url" || { echo "::error::no preview alias URL in cf's output"; exit 1; }
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      # The preview serves the landing page, the docs and the installer. A new
+      # version can take a few seconds to answer, so retry.
+      - name: Check the preview answers
+        env:
+          URL: ${{ steps.upload.outputs.url }}
+        run: |
+          check() {
+            for _ in $(seq 12); do
+              if curl -fsS -o /dev/null -w "%{http_code} %{content_type} $1\n" "$URL$1"; then return 0; fi
+              sleep 5
+            done
+            echo "::error::$URL$1 did not answer"; return 1
+          }
+          check /
+          check /docs/
+          check /install.sh
+          curl -fsS -o install.sh "$URL/install.sh"
+          head -1 install.sh | grep -q '^#!/bin/sh'
+
+      # One comment per PR, edited on each push.
+      - name: Comment the preview URL on the PR
+        uses: actions/github-script@v7
+        env:
+          URL: ${{ steps.upload.outputs.url }}
+        with:
+          script: |
+            const marker = "<!-- ursa-site-preview -->";
+            const sha = context.payload.pull_request.head.sha.slice(0, 7);
+            const url = process.env.URL;
+            const body = `${marker}\n**Website preview:** ${url} (docs: ${url}/docs/)\n\nBuilt from ${sha}. It updates on every push to this PR; https://ursagraph.dev is unchanged until merge.`;
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const mine = comments.find((c) => c.body?.includes(marker));
+            if (mine) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+            else await github.rest.issues.createComment({ owner, repo, issue_number, body });
