@@ -199,6 +199,40 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   node. Whether any count on the full Bluesky graph had wrapped is not
   known yet: the next round's triangle total says.
 
+- **PageRank no longer builds the reverse adjacency, and its last digits
+  change once** (behaviour change, URSA-69). Unweighted, unfiltered
+  `pagerank(g)` pulled over the reverse adjacency, which it had to build
+  first (most of a first run, and 18 GiB stored at 2.4B edges), and added
+  each node's shares in row order. It now adds them by ascending source,
+  and reads only the forward adjacency. Up to about 4M nodes with an edge
+  it pulls over its own copy of the in-neighbours, sorted, made for the run
+  (4 bytes an edge); above that it bins each source's share by target and
+  sums each bin in cache (propagation blocking), a chunk of edges at a
+  time, in at most 1 GiB of buffers whatever the edge count.
+
+  **Scores differ from 0.14.0 in their last digits** (largest relative
+  difference seen 5e-14) unless the index is compressed; weighted and
+  filtered PageRank are unchanged. The scores are the same on either
+  layout, on any thread count, and whether or not a reverse adjacency
+  exists. They follow the node numbering in their last digits, as the
+  dangling sum already did: the same edges with and without a vertex
+  table, or with `ursa.relabel` off, can differ in the 17th digit.
+
+  A graph that only runs PageRank never gets a reverse adjacency, so none
+  is stored for it. Each call now makes its own working copy; nothing is
+  kept between calls, so a repeated PageRank on a graph of mostly isolated
+  nodes can take longer than it did with the reverse adjacency already
+  built.
+
+  R-MAT, nodes by in-degree, 4 threads of a shared x86-64 machine with a
+  260 MiB cache, seconds per iteration before and after: 0.031 and 0.010 to
+  0.015 (16M edges), 0.17 to 0.19 and 0.055 to 0.070 (64M), 0.46 to 0.49
+  and 0.24 to 0.26 (128M); 256M uniform edges over 67M nodes, 1.32 to 1.35
+  and 0.87 to 0.89. A first run takes 0.29 s where it took 0.54, 1.3 where
+  2.8, 2.0 where 4.7 and 6.5 where 14.7, and holds 0.09, 0.37, 0.30 and
+  2.6 GiB above the graph where it held 0.16, 0.62, 1.2 and 4.2. Not
+  measured on the Bluesky graph, on ARM, or on more than 4 threads.
+
 ## [0.14.0] — 2026-12-01
 
 ### Highlights
