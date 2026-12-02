@@ -180,7 +180,9 @@ jobs:
           # http://127.0.0.1:PORT/console/?token=...
           link=
           for _ in $(seq 60); do
-            link=$(grep -o 'http://127\.0\.0\.1:[0-9]*/[^ ]*token=[^ ]*' serve.log | head -n 1)
+            # `|| true`: until the server writes its link, grep finds nothing
+            # and exits 1, which would end the step under bash -e -o pipefail.
+            link=$(grep -o 'http://127\.0\.0\.1:[0-9]*/[^ ]*token=[^ ]*' serve.log | head -n 1 || true)
             [[ -n "$link" ]] && break
             sleep 1
           done
