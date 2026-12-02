@@ -2091,8 +2091,8 @@ for (const scheme of ["light", "dark"] as const) {
   check(counts === 34, `${scheme}: the legend counts every node`, `${counts}`);
   const filter = await s.evaluate(() => getComputedStyle(document.querySelector("#graph-stage canvas")!).filter);
   let drawn = await huesDrawn(s);
-  // The ground: the page (white) by day, the Night palette's ground (#160f2e) by night.
-  const bg = scheme === "light" ? [255, 255, 255] : [22, 15, 46];
+  // The ground: the page (white) by day, the apps' muted black (#0b0a0f) by night.
+  const bg = scheme === "light" ? [255, 255, 255] : [11, 10, 15];
   check(drawn.hues >= 2 && filter === "none" && drawn.inked.corner.every((v: number, i: number) => Math.abs(v - bg[i]) <= 2), `${scheme}: two colours or more, in the theme's own palette, on its own ground (no inversion)`, `${JSON.stringify(drawn.inked.palette)}, corner ${drawn.inked.corner}, filter ${filter}`);
   if (shots) {
     await s.waitForTimeout(300);
@@ -2102,7 +2102,7 @@ for (const scheme of ["light", "dark"] as const) {
 
   // The theme switched with the pane open: the view is drawn in the other's colours.
   await s.click("#theme");
-  const other = scheme === "light" ? [22, 15, 46] : [255, 255, 255];
+  const other = scheme === "light" ? [11, 10, 15] : [255, 255, 255];
   drawn = await huesDrawn(s);
   check(drawn.hues >= 2 && drawn.inked.corner.every((v: number, i: number) => Math.abs(v - other[i]) <= 2), `${scheme}: switching the theme recolours the open view`, `${JSON.stringify(drawn.inked.palette)}, corner ${drawn.inked.corner}`);
   if (shots) await s.screenshot({ path: `${shots}/graph-styled-${scheme}-switched.png` });
