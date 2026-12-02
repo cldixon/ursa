@@ -86,7 +86,7 @@ $env:URSA_CHANNEL = 'nightly'; irm https://ursagraph.dev/install.ps1 | iex
 The download is checked against its SHA-256 checksum, as a stable one is. A nightly names its version, build date and commit:
 
 ```text
-ursa 0.14.0-nightly.20261128 (a1b2c3d4e)
+ursa 0.15.0-nightly.20261202 (a1b2c3d4e)
 ```
 
 Only the newest nightly is kept, on the [`nightly` release](https://github.com/cldixon/ursa/releases/tag/nightly). To go back to stable, run the installer again without the nightly option (in PowerShell, `Remove-Item Env:URSA_CHANNEL` first). When you report a bug, include the output of `ursa --version`: it says which channel and commit you have. To build `main` yourself instead: `cargo install --git https://github.com/cldixon/ursa ursa-cli`.
