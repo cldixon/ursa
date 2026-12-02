@@ -67,6 +67,9 @@ pub struct EdgeInterner {
     map: Option<IdMap>,
     /// The `with_capacity` edge count.
     rows_hint: usize,
+    /// Distinct nodes expected ([`Self::reserve_nodes`]) that the map, not
+    /// made yet, has no room for.
+    nodes_hint: usize,
     src_dense: Vec<u32>,
     dst_dense: Vec<u32>,
     /// Whether the node set is fixed (see the type's docs).
@@ -126,6 +129,7 @@ impl EdgeInterner {
         EdgeInterner {
             map: None,
             rows_hint: n_edges,
+            nodes_hint: 0,
             src_dense: Vec::with_capacity(n_edges),
             dst_dense: Vec::with_capacity(n_edges),
             closed: false,
@@ -149,6 +153,31 @@ impl EdgeInterner {
             provisional: true,
             ..Self::with_capacity(n_edges)
         }
+    }
+
+    /// Make room for `additional` more distinct nodes, for a caller that
+    /// knows about how many there will be (a table's row count, a stored
+    /// index's node count). Only a hint, and it changes no result: the id
+    /// tables are sized once rather than grown as the ids arrive, which for
+    /// string ids saves moving every id from table to table as it doubles.
+    /// More nodes still fit, and fewer leave the room unused, so a count
+    /// that may be far too high is better not given; one for which there is
+    /// no memory is ignored.
+    pub fn reserve_nodes(&mut self, additional: usize) {
+        match &mut self.map {
+            Some(map) => map.reserve(additional),
+            None => self.nodes_hint = self.nodes_hint.saturating_add(additional),
+        }
+    }
+
+    /// The map, made for ids of `kind` at the first chunk, with room for
+    /// the nodes [`Self::reserve_nodes`] was told of.
+    fn map_of(map: &mut Option<IdMap>, nodes_hint: usize, kind: IdKind) -> &mut IdMap {
+        map.get_or_insert_with(|| {
+            let mut map = kind.new_map();
+            map.reserve(nodes_hint);
+            map
+        })
     }
 
     /// This interner, dropping an edge with a null source or destination
@@ -191,10 +220,11 @@ impl EdgeInterner {
             // No edge was pushed.
             return Ok(());
         };
-        let map = self.map.get_or_insert_with(|| match &edge_map {
-            IdMap::Int64 { .. } => IdMap::new_int64(),
-            IdMap::Utf8 { .. } => IdMap::new_utf8(),
-        });
+        let kind = match &edge_map {
+            IdMap::Int64 { .. } => IdKind::Int64,
+            IdMap::Utf8 { .. } => IdKind::Utf8,
+        };
+        let map = Self::map_of(&mut self.map, self.nodes_hint, kind);
         // The node each provisional id is, or MISS for an id that is no node.
         let renumber: Vec<u32> = match (&*map, &edge_map) {
             (IdMap::Int64 { to_dense, .. }, IdMap::Int64 { to_user, .. }) => to_user
@@ -295,7 +325,7 @@ impl EdgeInterner {
             return Err(IdError::NodesAfterEdges);
         }
         let kind = id_kind(ids.data_type())?;
-        let map = self.map.get_or_insert_with(|| kind.new_map());
+        let map = Self::map_of(&mut self.map, self.nodes_hint, kind);
         // Dense ids follow first-seen order, so an id seen before is one
         // below the count of nodes so far.
         let mut nodes = self.nodes;
@@ -329,6 +359,9 @@ impl EdgeInterner {
                 }
             }
             (IdKind::Utf8, IdMap::Utf8 { .. }) => {
+                // A table of nodes has each id once, or nearly: every row
+                // is a new id, so make room for them all at once.
+                map.reserve(ids.len() - ids.null_count());
                 let view = StrView::new(ids);
                 for i in 0..view.len() {
                     if view.is_null(i) {
@@ -406,7 +439,7 @@ impl EdgeInterner {
         dst: &dyn Array,
         kind: IdKind,
     ) -> Result<(), IdError> {
-        let map = self.map.get_or_insert_with(|| kind.new_map());
+        let map = Self::map_of(&mut self.map, self.nodes_hint, kind);
         match (kind, &*map) {
             (IdKind::Int64, IdMap::Int64 { .. }) | (IdKind::Utf8, IdMap::Utf8 { .. }) => {}
             _ => return Err(IdError::MixedTypes),
@@ -517,7 +550,7 @@ impl EdgeInterner {
         hold_nulls: bool,
     ) -> Result<(), IdError> {
         let provisional = self.provisional;
-        let map = self.map.get_or_insert_with(|| kind.new_map());
+        let map = Self::map_of(&mut self.map, self.nodes_hint, kind);
         let (sd, dd) = (&mut self.src_dense, &mut self.dst_dense);
         // A provisional interner's ids are only those of the edges read
         // before the node set is fixed, which may be few spread over the
@@ -678,6 +711,14 @@ impl IntIds {
         self.values().len()
     }
 
+    /// Make room for `additional` more ids, while they are still a `Vec`
+    /// (a hint: room that cannot be had is not made).
+    fn reserve(&mut self, additional: usize) {
+        if let IntStore::Building(v) = &mut self.0 {
+            let _ = v.try_reserve(additional);
+        }
+    }
+
     fn push(&mut self, id: i64) {
         if let IntStore::Frozen(a) = &self.0 {
             // Interning after `freeze` (not done by any caller): copy back out.
@@ -714,10 +755,35 @@ impl IntIds {
 /// The ids live in two Arrow-shaped buffers, the UTF-8 bytes and `i32` offsets,
 /// and a `HashTable` of dense indices finds an id by hashing the string it
 /// points at. There is no per-id allocation and no key copy in the index: about
-/// `len + 10` bytes per id, against roughly `len + 100` for an `Arc<str>` held by
-/// both a vector and a `HashMap` plus a second copy in the cached id array. Once
-/// interning is done, [`StrIds::freeze`] moves the buffers into a `StringArray`
-/// without copying; that array then serves lookups and is the cached id column.
+/// `len + 14` to `len + 25` bytes per id (the offset, and a 9-byte table slot
+/// in a table between 7/8 and 7/16 full), against roughly `len + 100` for an
+/// `Arc<str>` held by both a vector and a `HashMap` plus a second copy in the
+/// cached id array. Once interning is done, [`StrIds::freeze`] moves the
+/// buffers into a `StringArray` without copying; that array then serves
+/// lookups and is the cached id column.
+///
+/// **The hash kept beside each index** (URSA-71). A table slot holds, with
+/// the dense index, 32 bits of its id's hash ([`short_hash`]), and the table
+/// places an entry by those 32 bits alone ([`table_hash`]). So a table that
+/// grows moves its entries without reading one string: with the index alone,
+/// every doubling read each id's offsets and bytes again to hash it, two
+/// cache misses per id on the one thread that inserts. And a lookup compares
+/// the 32 bits before it reads a string, so it reads the string of the id it
+/// is looking for and almost never another's.
+///
+/// 32 bits, not the whole 64-bit hash: `hashbrown` asks for an entry's full
+/// hash when it moves it, so the full hash must be a function of what is
+/// kept. Keeping 64 bits would make a slot 16 bytes with its index (17 with
+/// the control byte) against the 4 (5) of an index alone, 12 more per slot;
+/// keeping 32 makes it 8 (9), 4 more per slot, which is 4.6 to 9.1 bytes per
+/// id as the table is 7/8 to 7/16 full. On 39.65M ids of 32 bytes (URSA-71),
+/// whose table has 2^26 slots, that is 268 MB more, beside 1.4 GB of id
+/// bytes and offsets. What 32 bits cost in speed is little: an id shares all
+/// 32 with one of `n` others with probability `n / 2^32` (one id in 108 at
+/// 39.65M), and such a pair is told apart by comparing the strings, as two
+/// ids were before whenever they met in a bucket with one control byte. The
+/// id bytes are capped at 2 GiB, so there are never so many ids that 32 bits
+/// could not spread them over the table.
 #[derive(Debug, Clone)]
 pub struct StrIds {
     store: StrStore,
@@ -728,16 +794,51 @@ pub struct StrIds {
 #[derive(Debug, Clone)]
 enum StrTable {
     /// Grown while ids are interned.
-    Hash(HashTable<u32>),
+    Hash(HashTable<Entry>),
     /// The table of an id column read back from a stored index
     /// ([`IdMap::from_stored_ids`]): given with it, or built when first used.
     Stored(StoredTable),
 }
 
-/// The hash `StrIds` indexes ids by.
+/// One id in a [`StrIds`] hash table.
+#[derive(Debug, Clone, Copy)]
+struct Entry {
+    /// The id's [`short_hash`].
+    hash: u32,
+    /// Its dense index.
+    id: u32,
+}
+
+/// The 32 bits of an id's hash that [`StrIds`] keeps beside its index: both
+/// halves of its 64-bit hash, folded. Only ever held in memory, so it may
+/// change with the hasher.
 #[inline]
-fn hash_str(id: &str) -> u64 {
-    rustc_hash::FxBuildHasher.hash_one(id)
+fn short_hash(id: &str) -> u32 {
+    let hash = rustc_hash::FxBuildHasher.hash_one(id);
+    (hash ^ (hash >> 32)) as u32
+}
+
+/// The hash [`StrIds`]'s table places an entry by, from its [`short_hash`]:
+/// the table reads a bucket from the low bits and a control byte from the
+/// top seven, and a multiplication by an odd constant keeps the low bits as
+/// spread as they were and brings every bit into the top ones.
+#[inline]
+fn table_hash(short: u32) -> u64 {
+    u64::from(short).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+}
+
+/// The largest total of id bytes: the `Utf8` id column's offsets are `i32`.
+const MAX_ID_BYTES: usize = i32::MAX as usize;
+
+/// Grow `bytes` to hold `extra` more (more than it has room for). `Vec`
+/// would double it; half as much again leaves less of the last step unused,
+/// and it never asks for more than the offsets can address.
+#[cold]
+fn grow_id_bytes(bytes: &mut Vec<u8>, extra: usize) {
+    let step = (bytes.len() / 2).max(extra).max(1 << 10);
+    let room = MAX_ID_BYTES.saturating_sub(bytes.len()).max(extra);
+    bytes.reserve_exact(step.min(room));
+    debug_assert!(bytes.capacity() - bytes.len() >= extra);
 }
 
 #[derive(Debug, Clone)]
@@ -820,13 +921,41 @@ impl StrIds {
         self.store.value(i)
     }
 
+    /// Make room for `additional` more ids, of `bytes` bytes in all if that
+    /// is known: the table and the offsets are sized once, not grown as the
+    /// ids arrive. A hint: it does nothing once the ids are frozen, and room
+    /// that cannot be had (a count beyond the memory there is) is not made.
+    fn reserve(&mut self, additional: usize, id_bytes: Option<usize>) {
+        let (StrTable::Hash(table), StrStore::Building { bytes, offsets }) =
+            (&mut self.table, &mut self.store)
+        else {
+            return;
+        };
+        if table
+            .try_reserve(additional, |e| table_hash(e.hash))
+            .is_err()
+        {
+            return;
+        }
+        let _ = offsets.try_reserve(additional);
+        if let Some(id_bytes) = id_bytes {
+            let room = MAX_ID_BYTES.saturating_sub(bytes.len());
+            let _ = bytes.try_reserve_exact(id_bytes.min(room));
+        }
+    }
+
     /// The dense index of `id`, if interned.
     #[inline]
     fn get(&self, id: &str) -> Option<u32> {
         match &self.table {
-            StrTable::Hash(table) => table
-                .find(hash_str(id), |&i| self.store.value(i) == id)
-                .copied(),
+            StrTable::Hash(table) => {
+                let short = short_hash(id);
+                table
+                    .find(table_hash(short), |e| {
+                        e.hash == short && self.store.value(e.id) == id
+                    })
+                    .map(|e| e.id)
+            }
             StrTable::Stored(table) => {
                 let slots = table.slots(|| self.build_slots()).ok()?;
                 let n = self.store.len();
@@ -839,13 +968,16 @@ impl StrIds {
 
     /// The dense index of `id`, interning it if new. One hash either way.
     fn intern(&mut self, id: &str) -> Result<u32, IdError> {
-        let hash = hash_str(id);
+        let short = short_hash(id);
         if let StrTable::Stored(_) = &self.table {
             // Interning into a stored index's ids (not done by any caller):
             // move to a table that grows.
             let mut table = HashTable::with_capacity(self.len());
             for i in 0..self.len() as u32 {
-                table.insert_unique(hash_str(self.value(i)), i, |&j| hash_str(self.value(j)));
+                let hash = short_hash(self.value(i));
+                table.insert_unique(table_hash(hash), Entry { hash, id: i }, |e| {
+                    table_hash(e.hash)
+                });
             }
             self.table = StrTable::Hash(table);
         }
@@ -853,8 +985,10 @@ impl StrIds {
         let StrTable::Hash(table) = table else {
             unreachable!("moved to a hash table above")
         };
-        if let Some(&i) = table.find(hash, |&i| store.value(i) == id) {
-            return Ok(i);
+        if let Some(e) = table.find(table_hash(short), |e| {
+            e.hash == short && store.value(e.id) == id
+        }) {
+            return Ok(e.id);
         }
         let next = store.len();
         if next >= u32::MAX as usize {
@@ -872,10 +1006,16 @@ impl StrIds {
             unreachable!("thawed above")
         };
         let end = i32::try_from(bytes.len() + id.len()).map_err(|_| IdError::IdBytesOverflow)?;
+        if bytes.capacity() - bytes.len() < id.len() {
+            grow_id_bytes(bytes, id.len());
+        }
         bytes.extend_from_slice(id.as_bytes());
         offsets.push(end);
         let i = next as u32;
-        table.insert_unique(hash, i, |&j| hash_str(store.value(j)));
+        // A table that grows here moves its entries by the hashes they hold.
+        table.insert_unique(table_hash(short), Entry { hash: short, id: i }, |e| {
+            table_hash(e.hash)
+        });
         Ok(i)
     }
 
@@ -1753,6 +1893,22 @@ impl<'a> StrView<'a> {
         }
     }
 
+    /// The bytes of every row together, where the layout says so without
+    /// reading the rows (a view's rows may share bytes).
+    fn total_bytes(&self) -> Option<usize> {
+        match self {
+            StrView::Utf8(a) => {
+                let o = a.value_offsets();
+                Some((o[o.len() - 1] - o[0]) as usize)
+            }
+            StrView::Large(a) => {
+                let o = a.value_offsets();
+                Some((o[o.len() - 1] - o[0]) as usize)
+            }
+            StrView::View(_) => None,
+        }
+    }
+
     /// Whether row `i` (not the first, and neither it nor the row before
     /// null) has the id of the row before it: the same bytes. Its dense id
     /// is then the row before's, with no hash or probe; the compare is of
@@ -1903,6 +2059,11 @@ impl IdMap {
             IdKind::Utf8 => {
                 let mut map = IdMap::new_utf8();
                 let view = StrView::new(ids);
+                // Every row is a new id, and a `Utf8` column says how many
+                // bytes they have in all.
+                if let IdMap::Utf8 { ids: map_ids, .. } = &mut map {
+                    map_ids.reserve(view.len(), view.total_bytes());
+                }
                 for i in 0..view.len() {
                     if map.intern_str(view.value(i))? as usize != i {
                         return Err(IdError::DuplicateId);
@@ -2006,6 +2167,17 @@ impl IdMap {
             IdMap::Utf8 { ids, .. } => ids.stored_slots(),
         };
         slots.map_or(Ok(()), |slots| slots.map(|_| ()))
+    }
+
+    /// Make room for `additional` more ids (see
+    /// [`EdgeInterner::reserve_nodes`]). The index of integer ids sizes
+    /// itself by the range of the ids ([`IntIndex`]), so only their list
+    /// takes the hint.
+    fn reserve(&mut self, additional: usize) {
+        match self {
+            IdMap::Int64 { to_user, .. } => to_user.reserve(additional),
+            IdMap::Utf8 { ids, .. } => ids.reserve(additional, None),
+        }
     }
 
     #[inline]
@@ -3465,5 +3637,130 @@ mod tests {
         let mut runs = Runs::default();
         (0..Runs::TRIAL).for_each(|_| assert!(!runs.repeats(|| false)));
         assert!(!runs.repeats(|| unreachable!("no longer asked")));
+    }
+
+    #[test]
+    fn the_kept_hash_spreads_ids_over_buckets_and_control_bytes() {
+        // Ids that differ as little as real ones do: a counter in a DID, a
+        // bare number, a name before a shared host.
+        let kinds: [fn(usize) -> String; 3] = [
+            |i| format!("did:plc:{i:024}"),
+            |i| i.to_string(),
+            |i| format!("user{i}@example.com"),
+        ];
+        let n = 1usize << 20;
+        for (kind, id) in kinds.iter().enumerate() {
+            let shorts: Vec<u32> = (0..n).map(|i| short_hash(&id(i))).collect();
+            // Among 2^20 random 32-bit values about 128 are one of a pair.
+            let mut distinct = shorts.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            assert!(n - distinct.len() < 400, "kind {kind}: ids share a hash");
+            // The table takes a bucket from the low bits: as many buckets
+            // as ids leaves 1/e of them (36.8%) empty when the spread is
+            // random, and no bucket crowded.
+            let mut load = vec![0u8; n];
+            for &short in &shorts {
+                load[table_hash(short) as usize & (n - 1)] += 1;
+            }
+            let empty = load.iter().filter(|&&l| l == 0).count() as f64 / n as f64;
+            assert!((0.36..0.376).contains(&empty), "kind {kind}: {empty} empty");
+            assert!(*load.iter().max().unwrap() <= 12, "kind {kind}: a crowd");
+            // And a control byte from the top seven: 8,192 ids each.
+            let mut tags = [0u32; 128];
+            for &short in &shorts {
+                tags[(table_hash(short) >> 57) as usize] += 1;
+            }
+            let (least, most) = (tags.iter().min().unwrap(), tags.iter().max().unwrap());
+            assert!(
+                *least > 7700 && *most < 8700,
+                "kind {kind}: {least}..{most}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_id_bytes_grow_by_half() {
+        let mut bytes = vec![7u8; 100_000];
+        bytes.shrink_to_fit();
+        grow_id_bytes(&mut bytes, 32);
+        assert!(bytes.capacity() >= 100_032 && bytes.capacity() <= 150_000);
+        assert_eq!(bytes.len(), 100_000);
+        // A long id gets the room it needs, a first one a little more.
+        grow_id_bytes(&mut bytes, 1 << 20);
+        assert!(bytes.capacity() - bytes.len() >= 1 << 20);
+        let mut bytes = Vec::new();
+        grow_id_bytes(&mut bytes, 5);
+        assert!(bytes.capacity() >= 1 << 10 && bytes.capacity() < 1 << 12);
+    }
+
+    #[test]
+    fn room_made_for_nodes_changes_no_result() {
+        let ids: Vec<String> = (0..3000)
+            .map(|i| format!("node-{}", i * 7919 % 3000))
+            .collect();
+        let strings: ArrayRef = Arc::new(StringArray::from(
+            ids.iter().map(String::as_str).collect::<Vec<_>>(),
+        ));
+        let ints: ArrayRef = Arc::new(Int64Array::from(
+            (0..3000).map(|i| i * 7919 % 3000).collect::<Vec<i64>>(),
+        ));
+        for column in [strings, ints] {
+            let (src, dst) = (column.slice(0, 2000), column.slice(1000, 2000));
+            let plain = {
+                let mut interner = EdgeInterner::with_capacity(2000);
+                interner.push(&src, &dst).unwrap();
+                interner.finish()
+            };
+            // Told before the first chunk (too few, too many, then more
+            // than there is memory for), and again between chunks.
+            for hint in [10, 100_000, usize::MAX / 2] {
+                let mut interner = EdgeInterner::with_capacity(2000);
+                interner.reserve_nodes(hint);
+                interner
+                    .push(&src.slice(0, 500), &dst.slice(0, 500))
+                    .unwrap();
+                interner.reserve_nodes(hint);
+                interner
+                    .push(&src.slice(500, 1500), &dst.slice(500, 1500))
+                    .unwrap();
+                let (map, sd, dd) = interner.finish();
+                assert_eq!((&sd, &dd), (&plain.1, &plain.2));
+                assert_eq!(&map.user_id_array(), &plain.0.user_id_array());
+                assert_eq!(map.lookup_table().unwrap(), plain.0.lookup_table().unwrap());
+                assert_eq!(
+                    map.dense_from_array(column.as_ref()).unwrap(),
+                    plain.0.dense_from_array(column.as_ref()).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ids_sharing_their_kept_hash_stay_apart() {
+        // With every id's 32 bits forced equal the table still tells them
+        // apart by their bytes: what two ids that do share them rely on.
+        let mut ids = StrIds::new();
+        let StrTable::Hash(table) = &mut ids.table else {
+            unreachable!("new ids grow a hash table")
+        };
+        let StrStore::Building { bytes, offsets } = &mut ids.store else {
+            unreachable!("new ids are building")
+        };
+        // Put "a" and "b" in under the hash of "c".
+        let short = short_hash("c");
+        for (i, id) in ["a", "b"].iter().enumerate() {
+            bytes.extend_from_slice(id.as_bytes());
+            offsets.push(bytes.len() as i32);
+            let entry = Entry {
+                hash: short,
+                id: i as u32,
+            };
+            table.insert_unique(table_hash(short), entry, |e| table_hash(e.hash));
+        }
+        assert_eq!(ids.get("c"), None);
+        assert_eq!(ids.intern("c").unwrap(), 2);
+        assert_eq!(ids.get("c"), Some(2));
+        assert_eq!(ids.len(), 3);
     }
 }
