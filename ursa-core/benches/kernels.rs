@@ -24,8 +24,9 @@
 //! node count leaves threads idle: the two things that cost most at full scale
 //! and that the smaller graphs cannot show. It also runs the masked, compressed
 //! and weighted forms, an isolated-heavy graph, and one thread against all.
-//! It takes a few minutes; `-- --skip scale` (or naming other groups) leaves
-//! it out of a quick local run.
+//! Triangles stay at 1M edges: at 32M they take 20 s a sample. The group takes
+//! about six minutes; a quick local run names the groups it wants instead
+//! (`cargo bench -p ursa-core -- kernel/`).
 //!
 //! Compare two commits with criterion baselines (see benchmarks/README.md):
 //!
@@ -417,9 +418,6 @@ fn bench_scale(c: &mut Criterion) {
     g.bench_function(BenchmarkId::new("label_propagation", name), |b| {
         b.iter(|| label_propagation(&t, None, 2, Some(42), false))
     });
-    g.bench_function(BenchmarkId::new("label_propagation_parallel", name), |b| {
-        b.iter(|| label_propagation(&t, None, 2, Some(42), true))
-    });
     g.bench_function(BenchmarkId::new("bfs_out", name), |b| {
         b.iter(|| bfs_distances(&t, hub, Direction::Out))
     });
@@ -432,15 +430,6 @@ fn bench_scale(c: &mut Criterion) {
     g.bench_function(BenchmarkId::new("dijkstra", name), |b| {
         b.iter(|| dijkstra_distances(&t, &w, hub, Direction::Out))
     });
-    {
-        t.undirected();
-        g.bench_function(BenchmarkId::new("triangle_count", name), |b| {
-            b.iter(|| triangle_count(&t, None))
-        });
-        g.bench_function(BenchmarkId::new("triangle_count_1_thread", name), |b| {
-            b.iter(|| one_thread.install(|| triangle_count(&t, None)))
-        });
-    }
     drop(t);
 
     // The compressed layout: every pass decodes its neighbours.
@@ -469,9 +458,6 @@ fn bench_scale(c: &mut Criterion) {
         });
         g.bench_function(BenchmarkId::new("components_weak", name), |b| {
             b.iter(|| connected_components_weak(&sparse, None))
-        });
-        g.bench_function(BenchmarkId::new("label_propagation", name), |b| {
-            b.iter(|| label_propagation(&sparse, None, 2, Some(42), false))
         });
     }
     g.finish();
