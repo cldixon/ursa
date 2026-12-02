@@ -88,6 +88,24 @@ deployed, and then checks that the live site serves `/`, `/docs/`,
 `production` environment's) `CLOUDFLARE_API_TOKEN` and
 `CLOUDFLARE_ACCOUNT_ID` secrets, as the shell's deploy does.
 
+**Pull requests:** the Site preview workflow
+(`.github/workflows/site-preview.yml`) gives each pull request that touches
+`site/` or `ursa-design/` its own URL,
+
+```
+https://pr-<number>-ursa-site.cl-dixon.workers.dev
+```
+
+and posts it in a comment on the PR, updated on every push. It builds the
+site and packages `dist/` as the deploy does, then uploads the package as a
+new version of `ursa-site` with `cf workers versions create --prebuilt
+--preview-alias pr-<number>`. The version is not deployed: it takes no
+production traffic, and https://ursagraph.dev keeps serving main until the PR
+merges. The workflow checks that the preview serves `/`, `/docs/` and
+`/install.sh`. It runs in the `preview` environment with the same two
+secrets; pull requests from forks get no preview (they still get the build
+check in `docs.yml`).
+
 **By hand**, with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` set for
 the account (or after `bunx cf auth login`):
 
