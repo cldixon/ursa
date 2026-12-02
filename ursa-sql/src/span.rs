@@ -475,7 +475,10 @@ fn target(message: &str, err: &DataFusionError) -> Option<Target> {
     }
     if let Some(f) = function(message) {
         let after = &message[f.len()..];
-        if let Some(rest) = after.strip_prefix("() has no parameter '") {
+        if let Some(rest) = after
+            .strip_prefix("() has no parameter '")
+            .or_else(|| after.strip_prefix("() has no option '"))
+        {
             return Some(Target::Arg {
                 function: f,
                 param: quoted(rest)?,

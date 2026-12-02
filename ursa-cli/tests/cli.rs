@@ -65,6 +65,12 @@ fn err(output: Output) -> String {
     String::from_utf8(output.stderr).unwrap()
 }
 
+/// The first line of an error: its message, without the drawing of where
+/// it is (URSA-24), which `errors_point_at_the_query` checks.
+fn headline(error: String) -> String {
+    format!("{}\n", error.lines().next().unwrap_or(""))
+}
+
 /// Getting Started, "Query a file", run from the workspace root.
 #[test]
 fn query_a_file_matches_getting_started() {
@@ -497,20 +503,26 @@ fn read_functions() {
         "n\n3\n"
     );
     assert_eq!(
-        err(ursa(&[
+        headline(err(ursa(&[
             "-c",
             &format!("SELECT * FROM read_cvs('{root}/a.csv')")
-        ])),
+        ]))),
         "Error: there is no table function 'read_cvs'; did you mean 'read_csv'?\n"
     );
+    let e = err(ursa(&[
+        "-c",
+        &format!("SELECT * FROM read_csv('{root}/a.csv', qoute => '\"')"),
+    ]));
     assert_eq!(
-        err(ursa(&[
-            "-c",
-            &format!("SELECT * FROM read_csv('{root}/a.csv', qoute => '\"')")
-        ])),
+        headline(e.clone()),
         "Error: read_csv() has no option 'qoute'; did you mean 'quote'? (it takes header, \
          delim, sep, delimiter, quote, compression)\n"
     );
+    // The option is marked (URSA-24).
+    let marked = e.lines().nth(4).unwrap();
+    let line = e.lines().nth(3).unwrap();
+    let at = marked.find('^').unwrap();
+    assert_eq!(&line[at..at + 5], "qoute", "{e}");
 }
 
 #[test]
@@ -527,7 +539,7 @@ fn local_glob_and_directory() {
 
 #[test]
 fn errors_are_for_people() {
-    let e = err(ursa(&["-c", "SELECT * FROM 'no_such_file.csv'"]));
+    let e = headline(err(ursa(&["-c", "SELECT * FROM 'no_such_file.csv'"])));
     assert_eq!(e, "Error: no file found at 'no_such_file.csv'\n");
 
     let e = err(ursa(&["-c", "SELEC 1"]));
@@ -604,10 +616,14 @@ fn graphs_last_for_the_invocation() {
         "-c",
         "CREATE PROPERTY GRAPH g EDGE TABLES (ties SOURCE KEY (src, x) DESTINATION KEY (dst))",
     ]));
-    assert!(
-        e.starts_with("Error: multi-column keys are not supported yet at Line: ")
-            && e.ends_with("; KEY, SOURCE KEY, DESTINATION KEY and REFERENCES take one column\n"),
-        "{e}"
+    assert_eq!(
+        e,
+        "Error: multi-column keys are not supported yet; KEY, SOURCE KEY, DESTINATION KEY and \
+         REFERENCES take one column\n \
+         --> <command>:1:58\n  \
+         |\n\
+         1 | CREATE PROPERTY GRAPH g EDGE TABLES (ties SOURCE KEY (src, x) DESTINATION KEY (dst))\n  \
+         |                                                          ^\n"
     );
 }
 
@@ -646,7 +662,11 @@ fn init_runs_before_the_sql() {
         assert!(out.status.success());
         assert_eq!(String::from_utf8(out.stdout).unwrap(), "answer\n42\n");
         let e = String::from_utf8(out.stderr).unwrap();
-        assert!(e.starts_with("Error: ") && e.lines().count() == 1, "{e}");
+        // Where the error is: in the init file.
+        assert!(
+            e.starts_with("Error: ") && e.contains(&format!(" --> {init}:")),
+            "{e}"
+        );
     }
     // --format on the command line wins over the file's .mode.
     let out = ok(ursa(&[
@@ -780,7 +800,7 @@ fn an_algorithm_joins_using_id() {
 fn graph_function_errors_are_for_people() {
     let sql = format!("{} SELECT * FROM pagerank(karte)", define_karate());
     assert_eq!(
-        err(ursa(&["-c", &sql])),
+        headline(err(ursa(&["-c", &sql]))),
         "Error: graph 'karte' does not exist; did you mean 'karate'?\n"
     );
 }
@@ -844,7 +864,7 @@ fn find_out_what_is_available_matches_getting_started() {
     );
 
     assert_eq!(
-        err(ursa(&["-c", &sql, "-c", "DESCRIBE GRAPH karat"])),
+        headline(err(ursa(&["-c", &sql, "-c", "DESCRIBE GRAPH karat"]))),
         "Error: graph 'karat' does not exist; did you mean 'karate'?\n"
     );
 }
@@ -892,7 +912,7 @@ fn a_graph_over_file_paths() {
 fn dropping_a_table_a_graph_uses_is_refused() {
     let sql = format!("{} DROP VIEW ties", define_karate());
     assert_eq!(
-        err(ursa(&["-c", &sql])),
+        headline(err(ursa(&["-c", &sql]))),
         "Error: cannot drop view 'ties': graph 'karate' uses it; drop property graph karate \
          first\n"
     );
@@ -1290,7 +1310,10 @@ local_clustering_coefficient,algorithm,0,\"\"
 "
     );
     assert_eq!(
-        err(ursa(&["-c", "SELECT * FROM ursa_functions('pagerank')"])),
+        headline(err(ursa(&[
+            "-c",
+            "SELECT * FROM ursa_functions('pagerank')"
+        ]))),
         "Error: ursa_functions() takes no arguments: SELECT * FROM ursa_functions()\n"
     );
 }
@@ -1369,7 +1392,7 @@ fn a_script_stops_at_its_first_error() {
     assert!(out.stdout.is_empty());
     let message = String::from_utf8(out.stderr).unwrap();
     assert!(
-        message.starts_with("Error: syntax error: ") && message.contains("at Line: 5, Column: "),
+        message.starts_with("Error: syntax error: ") && message.contains(" --> <stdin>:5:15\n"),
         "{message}"
     );
 
@@ -1748,8 +1771,12 @@ fn reserved_words_as_names() {
     assert_eq!(out, "id,degree\n1,1\n2,1\n3,0\n");
     assert_eq!(
         err(ursa(&["-c", "SELECT from, to FROM t"])),
-        "Error: syntax error: Expected: identifier, found: , at Line: 1, Column: 12. `from` is a \
-         reserved word; to use it as a name, quote it: \"from\"\n"
+        "Error: syntax error: Expected: identifier, found: ,. `from` is a reserved word; to use \
+         it as a name, quote it: \"from\"\n \
+         --> <command>:1:12\n  \
+         |\n\
+         1 | SELECT from, to FROM t\n  \
+         |            ^\n"
     );
 }
 
@@ -1918,7 +1945,7 @@ fn a_file_that_cannot_be_read_is_named_once() {
         );
     }
     let parquet = dir.join("bad.parquet").display().to_string();
-    let message = err(ursa(&["-c", &format!("SELECT * FROM '{parquet}';")]));
+    let message = headline(err(ursa(&["-c", &format!("SELECT * FROM '{parquet}';")])));
     assert_eq!(
         message,
         format!(
@@ -2098,4 +2125,75 @@ fn duckdb_habits() {
         )),
         "day,t,last_dst,n\n05/03/2024,1970-01-02T00:00:00,33,2\n"
     );
+}
+
+/// URSA-24: an error says where in the query it is, as rustc does: under
+/// `<command>` for `-c`, the file's name and line for `-f`, `<stdin>` for
+/// stdin. Plain text when stderr is not a terminal; with `--format json`,
+/// JSON with the span's fields. The exit status is still 1.
+#[test]
+fn errors_point_at_the_query() {
+    let out = ursa(&["-c", "SELECT 1;\nSELECT lenght('abc')"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "Error: Invalid function 'lenght'.\n \
+         --> <command>:2:8\n  \
+         |\n\
+         2 | SELECT lenght('abc')\n  \
+         |        ^^^^^^\n  \
+         = hint: Did you mean 'length'?\n"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("q.sql");
+    std::fs::write(
+        &file,
+        "-- two statements\nSELECT 1 AS x;\n\nSELECT src,\n       nope\nFROM t;\n",
+    )
+    .unwrap();
+    let shown = file.display().to_string();
+    let e = err(ursa(&[
+        "-c",
+        "CREATE VIEW t AS SELECT 1 AS src",
+        "-f",
+        &shown,
+    ]));
+    assert_eq!(
+        e,
+        format!(
+            "Error: No field named nope.\n \
+             --> {shown}:5:8\n  \
+             |\n\
+             5 |        nope\n  \
+             |        ^^^^\n  \
+             = Valid fields are t.src.\n"
+        )
+    );
+    let e = err(ursa_with_stdin(&[], "SELECT 1;\nSELEC 2;\n"));
+    assert!(e.contains(" --> <stdin>:2:1\n"), "{e}");
+    assert!(!e.contains('\x1b'), "no colour on a pipe: {e:?}");
+
+    // --format json: the error is JSON, the span its fields.
+    let out = ursa(&["--format", "json", "-f", &shown]);
+    assert_eq!(out.status.code(), Some(1));
+    let e = String::from_utf8(out.stderr).unwrap();
+    let value: serde_json::Value = serde_json::from_str(e.trim()).expect(&e);
+    assert_eq!(
+        value["error"]["message"],
+        "table 'datafusion.public.t' not found"
+    );
+    let span = &value["error"]["span"];
+    assert_eq!(span["source"], shown.as_str());
+    assert_eq!(
+        (span["line"].as_u64(), span["column"].as_u64()),
+        (Some(6), Some(6))
+    );
+    let start = span["start"].as_u64().unwrap() as usize;
+    let end = span["end"].as_u64().unwrap() as usize;
+    assert_eq!(&std::fs::read_to_string(&file).unwrap()[start..end], "t");
+    // An error with no place in the query has no span.
+    let e = err(ursa(&["--format", "json", "-c", ".nope"]));
+    let value: serde_json::Value = serde_json::from_str(e.trim()).expect(&e);
+    assert!(value["error"].get("span").is_none(), "{value}");
 }
