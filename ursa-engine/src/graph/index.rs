@@ -54,6 +54,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use datafusion::arrow::array::ArrayRef;
 use datafusion::arrow::buffer::BooleanBuffer;
 use datafusion::catalog::default_table_source::source_as_provider;
 use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
@@ -91,6 +92,9 @@ use crate::notices::{self, NoticeLevel, Notifier};
 pub struct GraphIndex {
     pub topology: Arc<Topology>,
     pub ids: Arc<IdMap>,
+    /// The id column in original node order, for a relabelled index
+    /// ([`Self::ids_in_original_order`]), once a result has read it.
+    original_ids: OnceLock<ArrayRef>,
     /// Edge rows dropped because an endpoint is NULL or not a node.
     n_dropped: u64,
     /// Which edge rows were kept, one bit per row of the edge plan, when any
@@ -128,6 +132,7 @@ impl GraphIndex {
         Self {
             topology,
             ids,
+            original_ids: OnceLock::new(),
             n_dropped: 0,
             kept: None,
             rows: OnceLock::new(),
@@ -135,6 +140,27 @@ impl GraphIndex {
             stored: None,
             unverified: None,
         }
+    }
+
+    /// The id of every node, in original (first-seen) order: the `id` column
+    /// of a per-node result.
+    ///
+    /// An index that was not relabelled gives its id map's own column. A
+    /// relabelled one (#172) holds that column in its own node order, so it
+    /// is gathered into the original order the first time a result reads it,
+    /// and kept: each later result shares it rather than gathering every id
+    /// again (URSA-76). It is a second copy of the ids, held as long as the
+    /// index is; a query that reads no `id` never makes it.
+    pub fn ids_in_original_order(&self) -> Result<ArrayRef> {
+        let Some(order) = self.topology.nodes_in_original_order() else {
+            return Ok(self.ids.user_id_array());
+        };
+        if let Some(ids) = self.original_ids.get() {
+            return Ok(Arc::clone(ids));
+        }
+        // Two results at once may both gather; one array is kept.
+        let ids = super::gather::column(&self.ids.user_id_array(), order)?;
+        Ok(Arc::clone(self.original_ids.get_or_init(|| ids)))
     }
 
     /// This index, read from a memory-mapped file whose checksums

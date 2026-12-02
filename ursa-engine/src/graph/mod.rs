@@ -61,6 +61,7 @@ pub use schema::{edges_plan, edges_plan_from, nodes_plan, nodes_plan_from, Graph
 mod catalog_table;
 mod exec;
 pub mod functions;
+mod gather;
 mod in_order;
 mod index;
 mod kernels;

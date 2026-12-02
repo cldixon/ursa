@@ -204,3 +204,87 @@ async fn results_by_user_id_are_those_of_an_unrelabelled_index() {
         .collect();
     assert_eq!(got, expected);
 }
+
+/// The `id` column of a relabelled index (URSA-76): every per-node result
+/// has the rows, in the order, of an index that was not relabelled, string
+/// ids and several columns included; and the results of one index share one
+/// id column, gathered into that order once, where each used to gather its
+/// own.
+#[tokio::test]
+async fn a_relabelled_index_gives_one_id_column_to_every_result() {
+    use datafusion::arrow::array::StringArray;
+    use datafusion::arrow::compute::concat_batches;
+
+    let (src, dst) = edges();
+    let named = |ids: Vec<i64>| -> ArrayRef {
+        Arc::new(StringArray::from_iter_values(
+            ids.iter().map(|id| format!("n{id}")),
+        ))
+    };
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("src", DataType::Utf8, false),
+        Field::new("dst", DataType::Utf8, false),
+    ]));
+    let batch = RecordBatch::try_new(schema, vec![named(src), named(dst)]).unwrap();
+    let ctx = new_session();
+    ctx.register_batch("rows", batch).unwrap();
+    // The edges are a Parquet file, not a table in memory: an index over a
+    // file is kept for the session, one over a table in memory is not.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("edges.parquet");
+    for sql in [
+        format!("COPY rows TO '{}' STORED AS PARQUET", path.display()),
+        format!("CREATE VIEW e AS SELECT * FROM '{}'", path.display()),
+    ] {
+        ctx.sql(&sql).await.unwrap().collect().await.unwrap();
+    }
+    registry_of(&ctx).put(GraphDef {
+        name: "g".into(),
+        edges: EdgeTable::new(TableReference::bare("e"), "src", "dst"),
+        vertices: None,
+    });
+    let run = |sql: &'static str| {
+        let ctx = ctx.clone();
+        async move {
+            let frame = ctx.sql(sql).await.unwrap();
+            let schema = Arc::new(frame.schema().as_arrow().clone());
+            concat_batches(&schema, &frame.collect().await.unwrap()).unwrap()
+        }
+    };
+    let queries = [
+        "SELECT * FROM degree(g, direction => 'both')",
+        "SELECT * FROM connected_components(g)",
+        "SELECT * FROM triangle_count(g)",
+        "SELECT * FROM algorithms(g, degree(direction => 'in'), triangle_count(), \
+         connected_components(mode => 'strong'))",
+        // Strings with nulls (a node with no neighbour).
+        "SELECT * FROM neighbors_agg(g, values => (SELECT DISTINCT src, src AS name FROM e), \
+         agg => 'max')",
+    ];
+    let mut relabelled = Vec::new();
+    for sql in queries {
+        relabelled.push(run(sql).await);
+    }
+    let builds = ursa_engine::graph::index_builds(&ctx);
+    let relabel = |value: &str| {
+        let state = ctx.state_ref();
+        let mut state = state.write();
+        let options = state.config_mut().options_mut();
+        options.set("ursa.relabel", value).unwrap();
+    };
+    relabel("false");
+    for (sql, relabelled) in queries.into_iter().zip(&relabelled) {
+        let plain = run(sql).await;
+        assert!(plain.num_rows() > 5_000, "{sql}");
+        assert_eq!(&plain, relabelled, "{sql}");
+    }
+    assert!(ursa_engine::graph::index_builds(&ctx) > builds);
+
+    // One id column for the index: the same bytes, at the same address.
+    relabel("true");
+    let bytes = |batch: &RecordBatch| batch.column(0).to_data().buffers()[1].as_ptr();
+    let again = run(queries[0]).await;
+    assert_eq!(again, relabelled[0]);
+    assert_eq!(bytes(&again), bytes(&relabelled[0]));
+    assert_eq!(bytes(&again), bytes(&relabelled[1]));
+}

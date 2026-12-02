@@ -23,6 +23,7 @@ use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::AggKind;
 use ursa_core::catalog::{Evaluator, Inputs, OutputDtype};
 
+use super::gather;
 use super::index::GraphIndex;
 use super::node::Output;
 use super::traversal;
@@ -42,16 +43,27 @@ pub fn batch(
     per_node: bool,
     schema: SchemaRef,
 ) -> Result<RecordBatch> {
+    // A relabelled index (#172) gives its nodes' rows in original (first-seen)
+    // order, as an index that was not relabelled gives them: its id column is
+    // kept in that order, and each kernel's column is gathered into it.
+    let order = index
+        .topology
+        .nodes_in_original_order()
+        .filter(|_| per_node);
+    let in_order = |column: ArrayRef| match order {
+        Some(order) => gather::column(&column, order),
+        None => Ok(column),
+    };
     let mut columns = Vec::with_capacity(outputs.len() + 1);
     if per_node {
-        columns.push(index.ids.user_id_array());
+        columns.push(index.ids_in_original_order()?);
     }
     // The evaluator memoizes by weight address: the columns outlive it.
     let mut eval = Evaluator::new(&index.topology, None);
     for o in outputs {
         // An output of the SQL engine's own (`functions::outputs`).
         if o.field >= o.call.spec().outputs.len() {
-            columns.push(engine_output(index, o)?);
+            columns.push(in_order(engine_output(index, o)?)?);
             continue;
         }
         let inputs = Inputs {
@@ -68,17 +80,7 @@ pub fn batch(
             .map_err(|e| DataFusionError::Internal(format!("{}: {e}", o.call.name())))?;
         let to = schema.field(columns.len()).data_type();
         let ordered = values.and_then(|v| v.ordered.as_ref());
-        columns.push(retype(column, to, ordered)?);
-    }
-    // A relabelled index (#172) gives its nodes' rows in original (first-seen)
-    // order, as an index that was not relabelled gives them.
-    if let (true, Some(order)) = (per_node, index.topology.nodes_in_original_order()) {
-        let order = UInt32Array::from(order.to_vec());
-        columns = columns
-            .iter()
-            .map(|c| take(c.as_ref(), &order, None))
-            .collect::<std::result::Result<_, _>>()
-            .map_err(|e| DataFusionError::ArrowError(Box::new(e), None))?;
+        columns.push(in_order(retype(column, to, ordered)?)?);
     }
     RecordBatch::try_new(schema, columns)
         .map_err(|e| DataFusionError::ArrowError(Box::new(e), None))
