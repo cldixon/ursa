@@ -302,6 +302,48 @@ impl Frontier {
     }
 }
 
+/// Search states for a parallel loop over many sources, each task borrowing
+/// one for a search.
+///
+/// `map_init(|| Frontier::new(n), ..)` builds a state for every piece rayon
+/// splits the loop into, and it splits again each time a piece is stolen: far
+/// more pieces than threads. Every state holds a flag per node, so on a large
+/// graph that is many n-sized arrays allocated (and, once searched, written).
+/// Here a state goes back to the pool when its search ends, so there are at
+/// most as many as searches running at once: one per thread, as a search
+/// from this pool never waits on the pool's other tasks.
+pub(crate) struct FrontierPool {
+    n: usize,
+    idle: std::sync::Mutex<Vec<Frontier>>,
+}
+
+impl FrontierPool {
+    /// A pool of states for a graph of `n` nodes; none is built until used.
+    pub(crate) fn new(n: usize) -> Self {
+        FrontierPool {
+            n,
+            idle: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// `f` over a state that is fresh or reset. `f` must leave it reset.
+    /// What `f` returns cannot depend on which state it got: a reset state
+    /// searches as a fresh one does.
+    pub(crate) fn with<R>(&self, f: impl FnOnce(&mut Frontier) -> R) -> R {
+        let idle = self.idle.lock().unwrap().pop();
+        let mut search = idle.unwrap_or_else(|| Frontier::new(self.n));
+        let result = f(&mut search);
+        self.idle.lock().unwrap().push(search);
+        result
+    }
+
+    /// The number of states built so far (all idle between searches).
+    #[cfg(test)]
+    pub(crate) fn built(&self) -> usize {
+        self.idle.lock().unwrap().len()
+    }
+}
+
 /// Whether one of `v`'s neighbours in `adj`, over a kept edge, is set in
 /// `bits`. Stops at the first.
 #[inline]
@@ -421,6 +463,31 @@ mod tests {
         assert!(f.advance(&t, Direction::In, None));
         assert_eq!(f.level(), [0]);
         assert!(f.into_visited() == [true, false, false, false, true, false]);
+    }
+
+    #[test]
+    fn a_pool_builds_no_more_states_than_threads() {
+        let (t, _) = random(3000, 12_000, 11);
+        let sources: Vec<u32> = (0..3000).collect();
+        let reach = |f: &mut Frontier, s: u32| {
+            f.start(&t, Direction::Out, &[s]);
+            let mut found = Vec::new();
+            while f.advance(&t, Direction::Out, None) {
+                found.extend_from_slice(f.level());
+            }
+            f.reset();
+            found
+        };
+        let pool = FrontierPool::new(3000);
+        let got: Vec<Vec<u32>> = sources
+            .par_iter()
+            .map(|&s| pool.with(|f| reach(f, s)))
+            .collect();
+        assert!((1..=current_num_threads()).contains(&pool.built()));
+        // A borrowed state finds what a fresh one does, in the same order.
+        for (&s, found) in sources.iter().zip(&got).step_by(97) {
+            assert_eq!(found, &reach(&mut Frontier::new(3000), s));
+        }
     }
 
     #[test]
