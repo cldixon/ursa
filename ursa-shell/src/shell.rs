@@ -556,8 +556,8 @@ impl<O: Write, E: Write> Shell<O, E> {
         self.shortcuts = text.trim_end().to_string();
     }
 
-    /// The prompt for a new statement: the database's name (`club` for
-    /// `club.ursa`, `memory` with none) and `U`, as DuckDB's is `memory D`.
+    /// The prompt for a new statement: `ursa> ` in memory, or the open
+    /// database's name and `> ` with one (`club> ` for `club.ursa`).
     pub fn prompt(&self) -> String {
         let name = ursa_engine::database::database(&self.ctx.state())
             .map(|db| {
@@ -567,8 +567,8 @@ impl<O: Write, E: Write> Shell<O, E> {
                     .to_string_lossy()
                     .into_owned()
             })
-            .unwrap_or_else(|| "memory".to_string());
-        format!("{name} U ")
+            .unwrap_or_else(|| "ursa".to_string());
+        format!("{name}> ")
     }
 
     /// The prompt while a statement continues: spaces as wide as

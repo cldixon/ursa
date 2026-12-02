@@ -171,7 +171,7 @@ const editorLook = () =>
 const shell = await context.newPage();
 watch(shell);
 await shell.goto(`${base}/`);
-await shell.waitForFunction(() => (window as any).ursaShell?.screen().includes("memory U"), null, { timeout: 60_000 });
+await shell.waitForFunction(() => (window as any).ursaShell?.screen().includes("ursa>"), null, { timeout: 60_000 });
 /**
  * The look of each kind in the shell's input line, read from xterm's DOM rows,
  * once `typed` is coloured: the highlighter's answer is in the terminal's

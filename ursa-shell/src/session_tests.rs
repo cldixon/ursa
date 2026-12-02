@@ -44,12 +44,12 @@ async fn op(shell: &mut Session, op: &str, args: Value) -> Value {
 async fn a_line_at_a_time_as_the_cli() {
     let mut shell = session();
     let started = op(&mut shell, "start", json!({})).await;
-    assert_eq!(started["prompt"], "memory U ");
+    assert_eq!(started["prompt"], "ursa> ");
     assert_eq!(started["version"], env!("CARGO_PKG_VERSION"));
     let first = op(&mut shell, "feed", json!({"line": "SELECT 42 AS answer,"})).await;
     assert_eq!(first["out"], "");
     assert_eq!(first["pending"], true);
-    assert_eq!(first["continuation"], "         ");
+    assert_eq!(first["continuation"], "      ");
     let done = op(&mut shell, "feed", json!({"line": "  'x' AS y;"})).await;
     let out = done["out"].as_str().unwrap();
     assert!(out.starts_with("┌"), "{out}");
@@ -92,7 +92,7 @@ async fn what_is_typed_is_coloured_after_what_is_pending() {
     assert!(alone["text"].as_str().unwrap().starts_with("b\x1b[33m'"));
     assert_eq!(
         op(&mut shell, "cancelInput", json!({})).await["prompt"],
-        "memory U "
+        "ursa> "
     );
     assert!(shell
         .highlight(".tables", false)
@@ -882,7 +882,7 @@ async fn cancel_stops_nothing_and_cancel_input_drops_the_statement() {
     let typed = op(&mut shell, "feed", json!({"line": "SELECT 1"})).await;
     assert_eq!(typed["pending"], true);
     let dropped = op(&mut shell, "cancelInput", json!({})).await;
-    assert_eq!(dropped["prompt"], "memory U ");
+    assert_eq!(dropped["prompt"], "ursa> ");
     let next = op(&mut shell, "feed", json!({"line": "SELECT 2 AS two;"})).await;
     assert!(next["out"].as_str().unwrap().contains("two"), "{next}");
     assert_eq!(next["err"], "");

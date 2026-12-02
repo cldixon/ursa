@@ -12,17 +12,17 @@ ursa
 
 ```text
 ursa 0.14.0, database club.ursa. Enter .help for commands, .quit to exit.
-club U
+club>
 ```
 
 Type SQL at the prompt. A statement ends with `;` and may span lines. Results print as tables. An error prints a message and the session goes on.
 
-The prompt names the database, as DuckDB's does: `memory U` in a session without one, `club U` with `club.ursa` open. While a statement is unfinished its next lines are indented as far as the prompt, so a statement copied from the terminal is still SQL:
+The prompt is `ursa>` in a session without a database file, and the database's name with one: `club>` with `club.ursa` open. While a statement is unfinished its next lines are indented as far as the prompt, so a statement copied from the terminal is still SQL:
 
 ```text
-memory U SELECT id, degree
-         FROM degree(karate)
-         LIMIT 3;
+ursa> SELECT id, degree
+      FROM degree(karate)
+      LIMIT 3;
 ```
 
 | Key      | Does                                       |
@@ -38,7 +38,7 @@ To run SQL from scripts and other programs, see [Command line](/docs/cli/command
 A line that starts with `.` is a shell command, not SQL. The commands follow DuckDB's shell where it has the same one. A `;` at the end of a command is ignored (`.tables;`), except by `.print`, which prints its text as it is, but with control characters other than tabs written as escapes (ESC as `\u{1b}`, a carriage return as `\r`), as tables write them, so printed text cannot move the cursor or change the terminal's colours. `.help PATTERN` lists the commands whose name or description has PATTERN in it; `.help graph` is a page on the graph SQL (defining a graph, `MATCH` patterns and algorithms) and `.help shortcuts` lists the keys.
 
 ```text
-memory U .help
+ursa> .help
 .describe NAME       Describe a graph, table or view
 .exit                Exit the shell (also Ctrl-D)
 .functions ?NAME?    List the graph functions, or show one's parameters
@@ -76,7 +76,7 @@ Run .help shortcuts for keyboard shortcuts
 `.functions NAME` shows one function: its summary, then its parameters one a line (name, type, default, what it does, and the values it takes), then its output columns:
 
 ```text
-memory U .functions degree
+ursa> .functions degree
 degree (algorithm)
 Per-node degree.
 NetworkX: G.out_degree() (in: G.in_degree(); both: U.degree() on a simple graph)
@@ -99,15 +99,15 @@ A name that is not a function gets a suggestion, as a mistyped command does. `SE
 `.output FILE` sends everything the shell prints to FILE, results and the text of dot-commands alike, until `.output` with no file sends it back to the screen. `.once FILE` does the same for the next command only (a statement, or a line of statements, or a dot-command), which is how to save the output of `SHOW GRAPHS` or `DESCRIBE GRAPH`, which `COPY … TO` cannot. The file is created, or emptied if it exists. Errors still go to the screen, and a table written to a file is as wide as it needs, without colour:
 
 ```text
-memory U .mode markdown
-memory U .once degrees.md
-memory U SELECT * FROM degree(karate) ORDER BY degree DESC LIMIT 3;
+ursa> .mode markdown
+ursa> .once degrees.md
+ursa> SELECT * FROM degree(karate) ORDER BY degree DESC LIMIT 3;
 ```
 
 A mistyped command, or the start of one (`.q`, `.tab`), gets a suggestion; it is not run:
 
 ```text
-memory U .grpahs
+ursa> .grpahs
 Error: unknown command '.grpahs'; did you mean '.graphs'? Enter .help for the list
 ```
 
@@ -116,7 +116,7 @@ Error: unknown command '.grpahs'; did you mean '.graphs'? Enter .help for the li
 A table is drawn as DuckDB draws one: each column's name with its type under it, numbers to the right and everything else to the left, and `NULL` for a null. The types are Arrow's, named as `DESCRIBE` and `arrow_typeof()` name them (`Int64`, `Utf8`, `Float64`, `List(Int64)`).
 
 ```text
-memory U SELECT id, club FROM 'karate_nodes.csv' LIMIT 2;
+ursa> SELECT id, club FROM 'karate_nodes.csv' LIMIT 2;
 ┌───────┬────────┐
 │  id   │  club  │
 │ Int64 │  Utf8  │
@@ -135,7 +135,7 @@ The shell prints `table` by default. [Output formats](/docs/import-export/output
 A table shows at most 40 rows, as DuckDB's does. A longer result shows its first 20 rows and its last 20, with rows of `·` between them, and a footer that counts the rows:
 
 ```text
-memory U SELECT * FROM generate_series(1, 100000);
+ursa> SELECT * FROM generate_series(1, 100000);
 ┌────────┐
 │ value  │
 │ Int64  │

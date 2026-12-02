@@ -354,7 +354,7 @@ watch(shell);
 await shell.goto(`${base}/`);
 check((await shell.title()) === "Ursa Web Shell", "the shell is still at /", await shell.title());
 const started = await shell
-  .waitForFunction(() => (window as any).ursaShell?.screen().includes("memory U"), null, { timeout: 60_000 })
+  .waitForFunction(() => (window as any).ursaShell?.screen().includes("ursa>"), null, { timeout: 60_000 })
   .then(() => true, () => false);
 check(started, "and starts its session over the socket");
 await shell.close();

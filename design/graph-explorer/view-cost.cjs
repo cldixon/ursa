@@ -10,7 +10,7 @@ const sizes = (process.argv[3] ?? "1000,10000,100000,300000,1000000").split(",")
   const p = await ctx.newPage();
   p.on("pageerror", (e) => console.error("page error:", e.message));
   await p.goto(`${base}/?dataset=rmat`);
-  await p.waitForFunction(() => { const s = window.ursaShell; return s && !s.busy() && s.screen().includes("memory U"); }, null, { timeout: 180000 });
+  await p.waitForFunction(() => { const s = window.ursaShell; return s && !s.busy() && s.screen().includes("ursa>"); }, null, { timeout: 180000 });
   await p.evaluate(() => window.ursaShell.idle());
   for (const n of sizes) {
     await p.click("#terminal");
