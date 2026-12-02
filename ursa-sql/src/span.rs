@@ -352,6 +352,15 @@ enum Target {
     Positional { function: String, nth: usize },
     /// The first argument of a call that is not named.
     Unnamed(String),
+    /// What an edge table's endpoint references in `CREATE PROPERTY GRAPH`:
+    /// `SOURCE KEY (src) REFERENCES v (id)`, the side (`SOURCE` or
+    /// `DESTINATION`), the key and the vertex table named. The vertex table
+    /// and its column, when given.
+    References {
+        side: String,
+        key: String,
+        vertex: String,
+    },
 }
 
 impl Target {
@@ -396,6 +405,25 @@ impl Target {
             Target::Positional { function, nth } => {
                 let (name, args) = tokens.call(function, within)?;
                 Some(args.get(*nth).map_or(name, |a| a.value.clone()))
+            }
+            Target::References { side, key, vertex } => {
+                let i = (0..tokens.tokens.len()).find(|&i| {
+                    tokens.inside(i, within)
+                        && tokens.is_name(i, side)
+                        && tokens.is_name(i + 1, "KEY")
+                        && tokens.is(i + 2, &Token::LParen)
+                        && tokens.is_name(i + 3, key)
+                        && tokens.is(i + 4, &Token::RParen)
+                        && tokens.is_name(i + 5, "REFERENCES")
+                        && tokens.is_name(i + 6, vertex)
+                })? + 6;
+                let start = tokens.tokens[i].1.start;
+                let last = if tokens.is(i + 1, &Token::LParen) && tokens.is(i + 3, &Token::RParen) {
+                    i + 3
+                } else {
+                    i
+                };
+                Some(start..tokens.tokens[last].1.end)
             }
             Target::Unnamed(function) => {
                 let (name, args) = tokens.call(function, within)?;
@@ -449,6 +477,32 @@ fn target(message: &str, err: &DataFusionError) -> Option<Target> {
     if let Some((_, rest)) = message.split_once("column '") {
         if let Some((column, _)) = rest.split_once("' not found in table '") {
             return Some(Target::Name(vec![column.to_string()]));
+        }
+    }
+    // An endpoint's REFERENCES (ursa_engine::graph::define): "SOURCE KEY
+    // (src) REFERENCES v (id), but the vertex table is …", "DESTINATION KEY
+    // (dst) of edge table 'e' REFERENCES w, which is not …". What it names.
+    for side in ["SOURCE", "DESTINATION"] {
+        let Some(rest) = message
+            .strip_prefix(side)
+            .and_then(|r| r.strip_prefix(" KEY ("))
+        else {
+            continue;
+        };
+        let Some((key, rest)) = rest.split_once(')') else {
+            continue;
+        };
+        let rest = match rest.strip_prefix(" of edge table '") {
+            Some(r) => r.split_once("' ").map_or(r, |(_, r)| r),
+            None => rest.trim_start(),
+        };
+        if let Some(rest) = rest.strip_prefix("REFERENCES ") {
+            let vertex = rest.split([' ', ',']).next().unwrap_or(rest);
+            return Some(Target::References {
+                side: side.to_string(),
+                key: key.to_string(),
+                vertex: vertex.to_string(),
+            });
         }
     }
     // GRAPH_TABLE's (ursa_engine::graph::relation and pattern).
@@ -922,6 +976,22 @@ mod tests {
                    DESTINATION KEY (src))";
         let err = plan("SOURCE KEY column 'srcx' not found in table 'e.csv'; did you mean 'src'?");
         assert_eq!(span_text(sql, &err), Some("srcx"));
+        // An endpoint's REFERENCES: what it names, on the side the message
+        // says, though the other side names the same table.
+        let sql = "CREATE PROPERTY GRAPH g VERTEX TABLES (n) EDGE TABLES (e \
+                   SOURCE KEY (src) REFERENCES n (id) DESTINATION KEY (dst) REFERENCES n (idx))";
+        let err = plan(
+            "DESTINATION KEY (dst) REFERENCES n (idx), but the vertex table is n KEY (id); \
+             REFERENCES must name the vertex table and its key",
+        );
+        assert_eq!(span_text(sql, &err), Some("n (idx)"));
+        let sql = "CREATE PROPERTY GRAPH g VERTEX TABLES (n, m) EDGE TABLES (e \
+                   SOURCE KEY (src) REFERENCES nq DESTINATION KEY (dst) REFERENCES n)";
+        let err = plan(
+            "SOURCE KEY (src) of edge table 'e' REFERENCES nq, which is not a vertex table \
+             of the graph; its vertex tables are n, m",
+        );
+        assert_eq!(span_text(sql, &err), Some("nq"));
         let sql = "SELECT * FROM t JOIN u USING (id)";
         let err = plan("cannot join 'u' here; did you mean 't'?");
         assert_eq!(span_text(sql, &err), Some("u"));
