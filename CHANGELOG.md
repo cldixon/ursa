@@ -55,6 +55,10 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 - A syntax error's message no longer ends with sqlparser's "at Line: L,
   Column: C" where the drawing shows the place (URSA-24); the protocol's
   `message` keeps it.
+- The shell's prompt is `ursa> ` in memory, and the database's name with
+  one: `club> ` for `club.ursa` (it was `memory U ` and `club U `). It is
+  the same in `ursa` and the Ursa Shell, in the same colour, and a
+  statement's next lines are still indented to line up with it.
 
 ## [0.14.0] — 2026-12-01
 

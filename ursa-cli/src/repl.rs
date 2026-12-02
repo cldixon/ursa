@@ -54,7 +54,7 @@ pub async fn run<O: Write, E: Write>(
     // The lines of the statement being typed, for its history entry.
     let mut entry = String::new();
     loop {
-        // `memory U `, or `club U ` with club.ursa open; then spaces as wide.
+        // `ursa> `, or `club> ` with club.ursa open; then spaces as wide.
         let prompt = if shell.is_pending() {
             shell.continuation()
         } else {

@@ -99,7 +99,7 @@ async function ready(p: Page) {
   // is not busy for a moment before its session starts (and clears the screen).
   await p.waitForFunction(() => {
     const shell = (window as any).ursaShell;
-    return shell && !shell.busy() && shell.screen().includes("memory U");
+    return shell && !shell.busy() && shell.screen().includes("ursa>");
   }, null, { timeout: 120_000 });
 }
 async function idle(p: Page = page) {
@@ -154,7 +154,7 @@ async function type(text: string, p: Page = page) {
 /** What the last command printed: the screen after the last line that starts with `prompt + first`. */
 async function after(first: string, p: Page = page): Promise<string> {
   const lines = (await screen(p)).split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) if (lines[i].startsWith(`memory U ${first}`)) return lines.slice(i + 1).join("\n");
+  for (let i = lines.length - 1; i >= 0; i--) if (lines[i].startsWith(`ursa> ${first}`)) return lines.slice(i + 1).join("\n");
   return "";
 }
 /** The cells of the last table in `text`, row by row (header, types, then rows). */
@@ -171,7 +171,7 @@ const t0 = Date.now();
 await page.goto(base);
 await ready(page);
 const banner = await screen();
-check(/Ursa Web Shell running\.\.\.\nUrsa v\d\S*\nEnter "\.help" for usage hints\.\nPick a sample graph from the Datasets menu, or type \.dataset karate\nmemory U/.test(banner), "banner", `${banner.match(/Ursa v\S+/)?.[0]} (${Date.now() - t0} ms)`);
+check(/Ursa Web Shell running\.\.\.\nUrsa v\d\S*\nEnter "\.help" for usage hints\.\nPick a sample graph from the Datasets menu, or type \.dataset karate\nursa>/.test(banner), "banner", `${banner.match(/Ursa v\S+/)?.[0]} (${Date.now() - t0} ms)`);
 await page.click("#terminal");
 
 // The keyboard can leave the terminal: Tab and Shift+Tab move the focus on
@@ -249,7 +249,7 @@ for (const [i, d] of datasets.entries()) {
   if (i === 0) {
     check((await focused()) === "datasets", "a dataset picked from the keyboard leaves the focus on the menu button", await focused());
     // Its explanations are shown, as SQL comments.
-    check(/^memory U -- \S/m.test(text), "a dataset's explanations show as comments", text.match(/^memory U --.*$/m)?.[0]);
+    check(/^ursa> -- \S/m.test(text), "a dataset's explanations show as comments", text.match(/^ursa> --.*$/m)?.[0]);
     await page.click("#terminal");
   }
   if (d.id === "rmat") check(text.includes("Run Time (s): real "), "the R-MAT dataset turns the timer on");
@@ -268,8 +268,8 @@ await type("SELECT club,\n       count(*) AS n\nFROM members\nGROUP BY club\nORD
 t = lastTable(await after("SELECT club,"));
 check(JSON.stringify(t.rows) === '[["Mr. Hi","17"],["Officer","17"]]', "several lines", JSON.stringify(t.rows));
 const lines = (await screen()).split("\n");
-const at = lines.findLastIndex((l) => l.startsWith("memory U SELECT club,"));
-check(lines[at + 1] === "                count(*) AS n", "continuation lines line up under the prompt", JSON.stringify(lines[at + 1]));
+const at = lines.findLastIndex((l) => l.startsWith("ursa> SELECT club,"));
+check(lines[at + 1] === "             count(*) AS n", "continuation lines line up under the prompt", JSON.stringify(lines[at + 1]));
 await type("SELECT * FROM no_such_table;");
 check((await after("SELECT * FROM no_such_table")).startsWith("Error: ") && (await after("SELECT * FROM no_such_table")).includes("no_such_table"), "an error is shown");
 const errorsSoFar = await errors();
@@ -295,7 +295,7 @@ check((await after(".help graph")).includes("ANY SHORTEST | ALL SHORTEST | SHORT
 await type(".help shortcuts");
 check((await after(".help shortcuts")).includes("Shift+Enter"), ".help shortcuts (the page's keys)");
 await type(".help timer");
-const timer = (await after(".help timer")).split("\n").filter((l) => l.trim() && !l.startsWith("memory U"));
+const timer = (await after(".help timer")).split("\n").filter((l) => l.trim() && !l.startsWith("ursa>"));
 check(timer.length === 1 && timer[0].startsWith(".timer on|off"), ".help PATTERN", JSON.stringify(timer));
 await type(".tables");
 t = lastTable(await after(".tables"));
@@ -416,7 +416,7 @@ await idle();
 {
   const lines = (await screen()).split("\n");
   const at = lines.findLastIndex((l) => l.includes(".hidden.csv"));
-  check(lines[at].startsWith("Error: ") && lines[at - 1] !== "memory U SELECT 'draft'" && lines.at(-1) === "memory U SELECT 'draft'", "an import error prints on its own line, then the prompt", JSON.stringify(lines.slice(at - 1)));
+  check(lines[at].startsWith("Error: ") && lines[at - 1] !== "ursa> SELECT 'draft'" && lines.at(-1) === "ursa> SELECT 'draft'", "an import error prints on its own line, then the prompt", JSON.stringify(lines.slice(at - 1)));
 }
 await page.keyboard.press("Control+C");
 await idle();
@@ -425,7 +425,7 @@ await idle();
 await page.keyboard.press("ArrowUp");
 await page.waitForTimeout(100);
 const recalled = (await screen()).split("\n").at(-1) ?? "";
-check(recalled.startsWith("memory U ") && recalled.length > "memory U ".length, "history (up arrow)", recalled.slice(0, 60));
+check(recalled.startsWith("ursa> ") && recalled.length > "ursa> ".length, "history (up arrow)", recalled.slice(0, 60));
 await page.keyboard.press("Control+C");
 await idle();
 
@@ -438,7 +438,7 @@ await type("SELECT club,\n       count(*) AS n\nFROM members GROUP BY club ORDER
   const rows: number = await page.evaluate(() => (window as any).ursaShell.rows());
   const rowHeight = box.height / rows;
   const shown = (await screen()).split("\n").slice(-rows);
-  const top = shown.findLastIndex((l) => l.startsWith("memory U SELECT club,"));
+  const top = shown.findLastIndex((l) => l.startsWith("ursa> SELECT club,"));
   const bottom = shown.findLastIndex((l) => l.startsWith("└"));
   await page.mouse.move(box.x + 1, box.y + rowHeight * (top + 0.5));
   await page.mouse.down();
@@ -448,7 +448,7 @@ await type("SELECT club,\n       count(*) AS n\nFROM members GROUP BY club ORDER
   await page.waitForTimeout(100);
   const copied = await page.evaluate(() => navigator.clipboard.readText());
   check(
-    copied.startsWith("memory U SELECT club,\n                count(*) AS n\n") && copied.includes("│ Mr. Hi   │    17 │") && copied.trimEnd().endsWith("┘"),
+    copied.startsWith("ursa> SELECT club,\n             count(*) AS n\n") && copied.includes("│ Mr. Hi   │    17 │") && copied.trimEnd().endsWith("┘"),
     "copy a statement and its table",
     JSON.stringify(copied.slice(0, 80)),
   );
@@ -493,7 +493,7 @@ await replay.keyboard.press("n");
 await idle(replay);
 {
   const text = await screen(replay);
-  check(/\[y\/N\] N\nNot run\.\nmemory U/.test(text) && (await tables(replay)) === 0 && !text.includes("Replaying"), "a shared link answered N runs nothing");
+  check(/\[y\/N\] N\nNot run\.\nursa>/.test(text) && (await tables(replay)) === 0 && !text.includes("Replaying"), "a shared link answered N runs nothing");
   await type("SELECT 3 AS three;", replay);
   check(lastTable(await after("SELECT 3 AS three;", replay)).rows[0]?.[0] === "3", "the shell works after N");
 }
@@ -512,7 +512,7 @@ replay = await openShared(linkTo([".print \x1b[2J\x1b[8mhidden\x07\u009b0m", "SE
   const text = await screen(replay);
   const printed = (await after(".print", replay)).split("\n")[0];
   check(printed === "\\u{1b}[2J\\u{1b}[8mhidden\\u{7}\\u{9b}0m", ".print writes control characters as escapes", JSON.stringify(printed));
-  check(text.includes(`memory U SELECT 1 AS "\\u{1b}[31mone";`) && text.includes("This link runs 4 shared commands:"), "replayed commands are echoed with escapes");
+  check(text.includes(`ursa> SELECT 1 AS "\\u{1b}[31mone";`) && text.includes("This link runs 4 shared commands:"), "replayed commands are echoed with escapes");
   check(downloads === 0 && text.includes("Skipped .export") && lastTable(await after("SELECT 2 AS two;", replay)).rows[0]?.[0] === "2", "a crafted link's .export is skipped and the rest runs", `${downloads} downloads`);
 }
 await replay.close();
@@ -531,7 +531,7 @@ await page.keyboard.type("8 AS eight;");
 await page.waitForTimeout(200);
 check(!(await screen()).includes("│     7 │"), "Shift+Enter doesn't run the line");
 check(
-  (await screen()).split("\n").slice(-2).join("\n") === "memory U SELECT 7 AS seven,\n         8 AS eight;",
+  (await screen()).split("\n").slice(-2).join("\n") === "ursa> SELECT 7 AS seven,\n      8 AS eight;",
   "Shift+Enter adds one line, and sends nothing to the shell",
   JSON.stringify((await screen()).split("\n").slice(-3)),
 );
@@ -562,7 +562,7 @@ await idle();
 {
   const text = await screen();
   check(/Copied a link|address bar|No commands/.test(text.split("\n").slice(-4).join("\n")), "Share with a half-typed statement", text.split("\n").slice(-3).join(" | "));
-  check((text.split("\n").at(-1) ?? "").startsWith("memory U SELECT 'draft'"), "what was being typed comes back after Share", text.split("\n").at(-1));
+  check((text.split("\n").at(-1) ?? "").startsWith("ursa> SELECT 'draft'"), "what was being typed comes back after Share", text.split("\n").at(-1));
 }
 await page.keyboard.press("Control+C");
 await idle();
@@ -608,13 +608,13 @@ check(!(await screen()).includes("Error: ") && (await tables()) === 0, "New duri
   await settle();
   let c = await cursorAt();
   let line = (await screen()).split("\n")[c.y] ?? "";
-  // memory U SELECT '日本語' AS t: the cursor is on the closing quote, after three wide characters.
-  check(c.x === "memory U SELECT '".length + 6, "the cursor after CJK text", `column ${c.x}, line ${JSON.stringify(line)}`);
+  // ursa> SELECT '日本語' AS t: the cursor is on the closing quote, after three wide characters.
+  check(c.x === "ursa> SELECT '".length + 6, "the cursor after CJK text", `column ${c.x}, line ${JSON.stringify(line)}`);
   await page.keyboard.press("Backspace");
   await page.keyboard.type("x");
   await settle();
   c = await cursorAt();
-  check((await lastLines(1))[0] === "memory U SELECT '日本x' AS t" && c.x === "memory U SELECT '".length + 5, "Backspace deletes a CJK character", `${JSON.stringify((await lastLines(1))[0])} column ${c.x}`);
+  check((await lastLines(1))[0] === "ursa> SELECT '日本x' AS t" && c.x === "ursa> SELECT '".length + 5, "Backspace deletes a CJK character", `${JSON.stringify((await lastLines(1))[0])} column ${c.x}`);
   await drop();
   const cp = (...cps: number[]) => String.fromCodePoint(...cps);
   // A face, a ZWJ family, a flag, a skin tone, a heart with VS16, and e with a combining accent.
@@ -622,11 +622,11 @@ check(!(await screen()).includes("Error: ") && (await tables()) === 0, "New duri
   await page.keyboard.insertText(`SELECT '${emoji.join("")}'`);
   await page.keyboard.press("ArrowLeft");
   await settle();
-  const typed = `memory U SELECT '${emoji.join("")}`;
+  const typed = `ursa> SELECT '${emoji.join("")}`;
   c = await cursorAt();
-  check(c.x === "memory U SELECT '".length + 11, "the cursor after emoji", `column ${c.x}`);
+  check(c.x === "ursa> SELECT '".length + 11, "the cursor after emoji", `column ${c.x}`);
   const cells = ((await shell("cells", c.y)) as { ch: string }[]).map((x) => x.ch);
-  check(JSON.stringify(cells.slice(17, 23)) === JSON.stringify(emoji), "an emoji sequence is one character on screen", JSON.stringify(cells.slice(17, 23)));
+  check(JSON.stringify(cells.slice(14, 20)) === JSON.stringify(emoji), "an emoji sequence is one character on screen", JSON.stringify(cells.slice(14, 20)));
   let shown = "";
   for (const want of [...emoji].reverse()) {
     await page.keyboard.press("ArrowLeft");
@@ -635,12 +635,12 @@ check(!(await screen()).includes("Error: ") && (await tables()) === 0, "New duri
     shown = (await lastLines(1))[0];
     if (!shown.startsWith(typed.slice(0, typed.lastIndexOf(want))) || shown.includes(cp(0xfffd))) break;
   }
-  check(shown === "memory U SELECT ''", "Left and Delete take an emoji sequence whole", JSON.stringify(shown));
+  check(shown === "ursa> SELECT ''", "Left and Delete take an emoji sequence whole", JSON.stringify(shown));
   await page.keyboard.press("End");
   await page.keyboard.insertText("🇺🇸🇫🇷");
   await page.keyboard.press("Backspace");
   await settle();
-  check((await lastLines(1))[0] === "memory U SELECT ''🇺🇸", "Backspace deletes a flag whole", JSON.stringify((await lastLines(1))[0]));
+  check((await lastLines(1))[0] === "ursa> SELECT ''🇺🇸", "Backspace deletes a flag whole", JSON.stringify((await lastLines(1))[0]));
   await drop();
 
   // A long CJK line wraps (a wide character that doesn't fit the row starts
@@ -658,9 +658,9 @@ check(!(await screen()).includes("Error: ") && (await tables()) === 0, "New duri
     // The ; is gone: the line ends "AS kanji".
     const text = await screen();
     const rows = text.split("\n");
-    const first = rows.findLastIndex((l) => l.startsWith("memory U SELECT '漢字"));
+    const first = rows.findLastIndex((l) => l.startsWith("ursa> SELECT '漢字"));
     const joined = rows.slice(first).join("");
-    check(count(text, "memory U SELECT '漢字") === 1 && joined === `memory U SELECT '${long}x' AS kanji`, "a wrapped CJK line is drawn once", `${count(text, "memory U SELECT '漢字")} prompts, ${rows.length - first} rows`);
+    check(count(text, "ursa> SELECT '漢字") === 1 && joined === `ursa> SELECT '${long}x' AS kanji`, "a wrapped CJK line is drawn once", `${count(text, "ursa> SELECT '漢字")} prompts, ${rows.length - first} rows`);
     c = await cursorAt();
     check(c.y === rows.length - 1 && c.x === [...rows.at(-1)!].reduce((n, ch) => n + (ch.charCodeAt(0) > 0x2e80 ? 2 : 1), 0), "the cursor at the end of a wrapped CJK line", JSON.stringify(c));
   }
@@ -671,7 +671,7 @@ check(!(await screen()).includes("Error: ") && (await tables()) === 0, "New duri
 
   // A line that fills the terminal's width exactly, with lines after it: no
   // empty row after it.
-  const exact = "SELECT " + "1".repeat(cols - "memory U SELECT ".length - " AS w,".length) + " AS w,";
+  const exact = "SELECT " + "1".repeat(cols - "ursa> SELECT ".length - " AS w,".length) + " AS w,";
   await page.keyboard.type(exact);
   await page.keyboard.press("Shift+Enter");
   await page.keyboard.type("2 AS v;");
@@ -679,7 +679,7 @@ check(!(await screen()).includes("Error: ") && (await tables()) === 0, "New duri
   await settle();
   {
     const rows = await lastLines(2);
-    check(rows[0] === `memory U ${exact}` && rows[1] === "         2 AS v;", "a line as wide as the terminal leaves no empty row", JSON.stringify(rows));
+    check(rows[0] === `ursa> ${exact}` && rows[1] === "      2 AS v;", "a line as wide as the terminal leaves no empty row", JSON.stringify(rows));
   }
   await page.keyboard.press("End");
   await settle();
@@ -689,7 +689,7 @@ check(!(await screen()).includes("Error: ") && (await tables()) === 0, "New duri
   await idle();
   {
     const rows = (await after(exact.slice(0, 20))).split("\n");
-    check(rows[0] === "         2 AS v;" && rows[1].startsWith("┌"), "a line as wide as the terminal, run", JSON.stringify(rows.slice(0, 2)));
+    check(rows[0] === "      2 AS v;" && rows[1].startsWith("┌"), "a line as wide as the terminal, run", JSON.stringify(rows.slice(0, 2)));
   }
 
   // Resizing redraws what is typed for the new width, at once.
@@ -709,19 +709,19 @@ check(!(await screen()).includes("Error: ") && (await tables()) === 0, "New duri
     await settle();
     await settle();
     const n: number = await shell("cols");
-    const first = `memory U ${statement}`;
+    const first = `ursa> ${statement}`;
     const want: string[] = [];
     for (let i = 0; i < first.length; i += n) want.push(first.slice(i, i + n));
-    want.push("         FROM members");
+    want.push("      FROM members");
     const text = await screen();
     const rows = text.split("\n");
     c = await cursorAt();
     check(
-      count(text, "memory U SELECT 'resize'") === 1 && JSON.stringify(rows.slice(-want.length)) === JSON.stringify(want),
+      count(text, "ursa> SELECT 'resize'") === 1 && JSON.stringify(rows.slice(-want.length)) === JSON.stringify(want),
       `resizing to ${n} columns redraws what is typed`,
-      `${count(text, "memory U SELECT 'resize'")} prompts; ${JSON.stringify(rows.slice(-want.length - 1))}`,
+      `${count(text, "ursa> SELECT 'resize'")} prompts; ${JSON.stringify(rows.slice(-want.length - 1))}`,
     );
-    const end = (statement.length + 9) % n;
+    const end = (statement.length + 6) % n;
     check(c.y === rows.length - 2 && c.x === end, `the cursor where it was, at ${n} columns`, `${JSON.stringify(c)}, want x ${end}`);
   }
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -733,10 +733,10 @@ check(!(await screen()).includes("Error: ") && (await tables()) === 0, "New duri
   await idle();
   {
     const rows = (await screen()).split("\n");
-    const y = rows.findLastIndex((l) => l.startsWith("memory U SELECT 'quick'"));
+    const y = rows.findLastIndex((l) => l.startsWith("ursa> SELECT 'quick'"));
     const cells = (await shell("cells", y)) as { ch: string; fg: number; bold: boolean }[];
     const word = (from: number, n: number) => cells.slice(from, from + n);
-    const keyword = word(9, 6), string = word(16, 7);
+    const keyword = word(6, 6), string = word(13, 7);
     check(keyword.every((x) => x.bold || x.fg >= 0) && string.every((x) => x.fg >= 0) && string[0].fg !== keyword[0].fg, "a line run at once is coloured", JSON.stringify([keyword[0], string[0]]));
   }
 
@@ -745,7 +745,7 @@ check(!(await screen()).includes("Error: ") && (await tables()) === 0, "New duri
   {
     const listed = (await after(".help shortcuts"))
       .split("\n")
-      .filter((l) => /^\S/.test(l) && !l.startsWith("memory U"))
+      .filter((l) => /^\S/.test(l) && !l.startsWith("ursa>"))
       .flatMap((l) => {
         const [keys, what] = l.split(/\s{2,}/);
         return [...keys.split(", "), ...(what.match(/\(also ([^)]*)\)/)?.[1].split(", ") ?? [])];
@@ -777,7 +777,7 @@ check(!(await screen()).includes("Error: ") && (await tables()) === 0, "New duri
       await settle();
       const got = (await lastLines(1))[0];
       c = await cursorAt();
-      if (got !== `memory U ${want}` || c.x !== 9 + at) wrong.push(`${keys}: ${JSON.stringify(got)} at ${c.x - 9}`);
+      if (got !== `ursa> ${want}` || c.x !== 6 + at) wrong.push(`${keys}: ${JSON.stringify(got)} at ${c.x - 6}`);
       await drop();
     }
     check(!wrong.length, "the editing keys do what .help shortcuts says", wrong.join("; "));
@@ -1357,7 +1357,7 @@ for (const scheme of ["light", "dark"] as const) {
     await idle(g);
     await graphSettled(g);
     const legendText = (await g.locator("#graph-legend").textContent()) ?? "";
-    check((await screen(g)).includes("memory U .graph karate COLOR BY club") && /colour: club/.test(legendText) && legendText.includes("Officer"), "colour by on a property runs .graph with the clause", legendText);
+    check((await screen(g)).includes("ursa> .graph karate COLOR BY club") && /colour: club/.test(legendText) && legendText.includes("Officer"), "colour by on a property runs .graph with the clause", legendText);
     // The legend moved the canvas down.
     const below = (await g.locator("#graph-stage canvas").boundingBox())!;
     const re33 = (await place(33))!;
@@ -1365,7 +1365,7 @@ for (const scheme of ["light", "dark"] as const) {
     await rowsRead();
     await press("expand");
     await idle(g);
-    check((await screen(g)).includes("memory U .expand 33"), "expand runs .expand in the terminal", (await after(".expand 33", g)).split("\n")[0]);
+    check((await screen(g)).includes("ursa> .expand 33"), "expand runs .expand in the terminal", (await after(".expand 33", g)).split("\n")[0]);
 
     // A value with markup is text: no element comes of it.
     await g.click("#terminal");
@@ -1394,7 +1394,7 @@ for (const scheme of ["light", "dark"] as const) {
   // .graph QUERY replaces the drawing.
   await type(".graph SELECT src, dst FROM ties WHERE src = 1;", g);
   // Its line wraps in the narrower terminal.
-  const replaced = (await after(".graph SELECT src, dst FROM ties WHERE src = 1", g)).split("\n").slice(0, 2).join("").replace(/\s+/g, " ").split(" memory U")[0].trim();
+  const replaced = (await after(".graph SELECT src, dst FROM ties WHERE src = 1", g)).split("\n").slice(0, 2).join("").replace(/\s+/g, " ").split(" ursa>")[0].trim();
   await graphSettled(g);
   info = await graphInfo(g);
   check(/^Drawing 8 edges, 9 nodes as edges \(src, dst\) \(replacing the last drawing; E ?s ?c ?c ?l ?o ?s ?e ?s ?\)$/.test(replaced) && info.edges === 8 && info.nodes === 9, ".graph QUERY replaces the drawing", replaced);
@@ -1822,7 +1822,7 @@ for (const scheme of ["light", "dark"] as const) {
       `${base.nodes} nodes, ${base.edges} edges -> ${grown.nodes}, ${grown.edges} | engine ${JSON.stringify(explored)}`,
     );
     check(
-      (await lines("from the graph")) === echoes + 1 && /from the graph memory U \.expand 2\n\+4 nodes, \+\d+ edges/.test(text),
+      (await lines("from the graph")) === echoes + 1 && /from the graph ursa> \.expand 2\n\+4 nodes, \+\d+ edges/.test(text),
       "the double-click's command is echoed as typed, after a dimmed 'from the graph', with the shell's one-line answer",
       text.split("\n").slice(-4).join(" | "),
     );
@@ -1879,7 +1879,7 @@ for (const scheme of ["light", "dark"] as const) {
     await dblclick(32, { shift: true });
     await settled();
     const shifted = await graphInfo(s);
-    check((await screen(s)).includes("from the graph memory U .expand 32 LIMIT 5000") && shifted.nodes > 21, "Shift+double-click expands with LIMIT 5000", `${shifted.nodes} nodes`);
+    check((await screen(s)).includes("from the graph ursa> .expand 32 LIMIT 5000") && shifted.nodes > 21, "Shift+double-click expands with LIMIT 5000", `${shifted.nodes} nodes`);
     {
       const at = (await place(33))!;
       await s.mouse.click(box.x + at.x, box.y + at.y);
@@ -1887,7 +1887,7 @@ for (const scheme of ["light", "dark"] as const) {
       await s.keyboard.press("Enter");
       await settled();
       const entered = await graphInfo(s);
-      check((await screen(s)).includes("from the graph memory U .expand 33") && entered.nodes > shifted.nodes && entered.selection.length === 1 && entered.selection[0].id == 33, "Enter expands the selected node", `${entered.nodes} nodes`);
+      check((await screen(s)).includes("from the graph ursa> .expand 33") && entered.nodes > shifted.nodes && entered.selection.length === 1 && entered.selection[0].id == 33, "Enter expands the selected node", `${entered.nodes} nodes`);
       // Nothing more to add: the command says so, and nothing is drawn again.
       await s.keyboard.press("Enter");
       await settled();
@@ -2530,7 +2530,7 @@ for (const scheme of ["light", "dark"] as const) {
       last = now;
     }
     const text = await screen(r);
-    const echoed = commands.filter((c) => count(text, `from the graph memory U ${c}\n`) === 1).length;
+    const echoed = commands.filter((c) => count(text, `from the graph ursa> ${c}\n`) === 1).length;
     check(commands.length === 10 && grew.every((n) => n > 0) && echoed === 10, "rmat: ten double-clicks each add nodes, and each echoes one command", `${first} nodes, then +${grew.join(", +")}; ${echoed} echoed`);
     await r.click("#terminal");
     await type(".history 11", r);
@@ -3201,7 +3201,7 @@ for (const phone of [false, true]) {
   const grown = await graphInfo(p);
   const said = (await screen(p)).replace(/\s+/g, "");
   check(
-    reached && grown.nodes > nodes0 && said.includes(`fromthegraphmemoryU.expand${b.id}`) && (await inspector())?.title === `node ${b.id}`,
+    reached && grown.nodes > nodes0 && said.includes(`fromthegraphursa>.expand${b.id}`) && (await inspector())?.title === `node ${b.id}`,
     `#493, ${name}: with the panel open, a double-click on a node that was under it expands the node`,
     `${nodes0} -> ${grown.nodes} nodes; inspecting ${(await inspector())?.title}`,
   );
@@ -3406,7 +3406,7 @@ for (const phone of [false, true]) {
     {
       const id = (await graphInfo(p)).picked?.id;
       const text = await screen(p);
-      check(id !== undefined && text.replace(/\s+/g, "").includes(`fromthegraphmemoryU.expand${id}`), "a double tap on a node runs .expand for it", text.split("\n").slice(-3).join(" | "));
+      check(id !== undefined && text.replace(/\s+/g, "").includes(`fromthegraphursa>.expand${id}`), "a double tap on a node runs .expand for it", text.split("\n").slice(-3).join(" | "));
     }
     // One tap beside the graph: nothing is selected again, and the camera
     // gives back the room it made for the inspector's panel.

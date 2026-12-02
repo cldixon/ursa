@@ -103,8 +103,8 @@ export function createShell({
   // What is typed, and the cursor in it.
   let text = "";
   let cursor = 0;
-  // The prompt for the next line, from the shell: `memory U ` or spaces as wide.
-  let prompt = "memory U ";
+  // The prompt for the next line, from the shell: `ursa> ` or spaces as wide.
+  let prompt = "ursa> ";
   let promptColor: [string, string] = ["", ""];
   // How many rows the cursor is below where the drawn input starts.
   let cursorRow = 0;
