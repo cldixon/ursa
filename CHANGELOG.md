@@ -105,6 +105,34 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   same order. On 4 million nodes on 4 busy cores, the count went from
   0.51–0.57 s to 0.41–0.44 s.
 
+- **`shortest_path` no longer writes scratch for the whole graph**
+  (URSA-77). The unweighted and weighted searches kept a parent (and a
+  distance) per node, filled before the search started: 8 to 16 bytes
+  written per node of the graph, 317 MB at 40M nodes, for a search that may
+  reach a few thousand. The arrays now start zeroed, and only the pages a
+  search reaches are written. On a 40M-node graph a 1000-hop path went from
+  134 ms to 0.01 ms unweighted and from 287 ms to 0.02 ms weighted. Paths
+  and costs are unchanged.
+
+- **`degree` runs in parallel** (URSA-42). Every direction, with or without
+  a subgraph mask, counted its nodes on one thread; with a mask that is a
+  pass over every edge. The nodes are now counted in parallel, in blocks of
+  about equal degree when masked. On 16M edges with 4 threads, masked
+  degree took 71 to 121 ms, against 187 to 196 ms on one thread.
+
+- **`k_hop` over many seeds keeps one search state per thread** (URSA-42).
+  It, and the sampled `avg_path_length` and `diameter`, built a search
+  state (a flag per node) for every piece the parallel loop was split into:
+  136 of them for 3000 sources on 4 threads. They now share at most one per
+  thread. Rows and their order are unchanged.
+
+- **Neighbour aggregates do only the work their kind needs** (URSA-42).
+  Every aggregate computed the count, sum, minimum and maximum, and checked
+  its kind on every edge. Each kind now has its own loop. Over both
+  directions on 16M edges, `mean`, `sum`, `min` and `count` ran about 1.3
+  to 2 times faster; over one direction `count` is faster and the others
+  about the same. Results are the same bit for bit.
+
 ## [0.14.0] — 2026-12-01
 
 ### Highlights
