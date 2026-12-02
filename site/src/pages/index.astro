@@ -4,7 +4,7 @@
 // the two ways in, the install one-liner, the halftone sweep), what Ursa is at
 // more length, a short example (its output is real: run it with `ursa` on
 // karate_edges.csv), the capabilities, and a note on versions.
-import { GITHUB_URL, INSTALL, INSTALL_WINDOWS, SHELL_URL, TOUR_URL } from "../consts";
+import { ANALYTICS_BEACON, GITHUB_URL, INSTALL, INSTALL_WINDOWS, SHELL_URL, TOUR_URL } from "../consts";
 import cargo from "../../../ursa-cli/Cargo.toml?raw";
 import "../styles/landing.css";
 
@@ -100,6 +100,12 @@ const features = [
 		/>
 		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 		<link rel="canonical" href="https://ursagraph.dev/" />
+		<script
+			is:inline
+			defer
+			src={ANALYTICS_BEACON.src}
+			data-cf-beacon={JSON.stringify({ token: ANALYTICS_BEACON.token })}
+		></script>
 		<script is:inline>
 			// The theme the docs' toggle chose (Starlight keeps it under this key), or the system's.
 			(() => {

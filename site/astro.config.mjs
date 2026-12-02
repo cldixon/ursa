@@ -5,6 +5,7 @@ import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 import starlightLinksValidator from "starlight-links-validator";
 import { palettes } from "ursa-design/tokens.js";
+import { ANALYTICS_BEACON } from "./src/consts.ts";
 
 // An Expressive Code theme from the Night palette, after ursa-design's
 // --ursa-code-* roles, one per mode. Expressive Code needs literal colours at
@@ -47,6 +48,17 @@ export default defineConfig({
 			title: "Ursa Docs",
 			description: "Graph analytics in SQL: a SQL engine and a DuckDB-like CLI over Parquet, CSV and JSON.",
 			favicon: "/favicon.svg",
+			// Cloudflare Web Analytics on every docs page (src/consts.ts).
+			head: [
+				{
+					tag: "script",
+					attrs: {
+						defer: true,
+						src: ANALYTICS_BEACON.src,
+						"data-cf-beacon": JSON.stringify({ token: ANALYTICS_BEACON.token }),
+					},
+				},
+			],
 			// A broken link between docs pages fails the build.
 			plugins: [
 				starlightLinksValidator({
