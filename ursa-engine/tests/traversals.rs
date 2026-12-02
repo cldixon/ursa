@@ -199,7 +199,8 @@ async fn traversals_match_getting_started() {
     );
 }
 
-/// `docs/guides/traversals.md`'s random walk, from the Python library.
+/// `docs/guides/traversals.md`'s random walk: the walks of seed 7, each from
+/// its own stream (URSA-44; they were other walks before it).
 #[tokio::test]
 async fn random_walk_matches_the_traversals_guide() {
     let ctx = karate().await;
@@ -220,17 +221,17 @@ async fn random_walk_matches_the_traversals_guide() {
 | 0       | 1    | 13 |
 | 0       | 2    | 33 |
 | 1       | 0    | 0  |
-| 1       | 1    | 2  |
-| 1       | 2    | 9  |
-| 1       | 3    | 33 |
+| 1       | 1    | 1  |
+| 1       | 2    | 17 |
 | 2       | 0    | 1  |
-| 2       | 1    | 13 |
-| 2       | 2    | 33 |
+| 2       | 1    | 7  |
+| 3       | 0    | 1  |
+| 3       | 1    | 3  |
 +---------+------+----+"
     );
     let sql = "SELECT * FROM random_walk(karate, seeds => [0, 1], steps => 4, walks_per_node => \
                2, random_seed => 7)";
-    assert_eq!(rows(&ctx, sql).await, 15);
+    assert_eq!(rows(&ctx, sql).await, 11);
     // A fixed seed gives the same walks every time.
     assert_eq!(
         table(&ctx, sql).await.unwrap(),
