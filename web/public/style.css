@@ -45,6 +45,25 @@
   --graph-pin: #7a3fc0;
 }
 
+/* The apps' ground. By night the shell and the console sit on a muted black,
+   not the site's Night ground (#160f2e), and the Night palette's violets and
+   lilac stay the accents: the prompt, links, strings, the primary buttons.
+   The surface and rule are the same black, a step and two lighter. By day
+   nothing changes. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ursa-bg: #0b0a0f;
+    --ursa-surface: #17151e;
+    --ursa-rule: #27242f;
+  }
+}
+
+:root[data-theme="dark"] {
+  --ursa-bg: #0b0a0f;
+  --ursa-surface: #17151e;
+  --ursa-rule: #27242f;
+}
+
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --graph-edge: #b4b8c8;
