@@ -22,12 +22,13 @@
   --scrollbar: color-mix(in srgb, var(--ursa-muted) 40%, var(--ursa-bg));
   --scrollbar-hover: color-mix(in srgb, var(--ursa-muted) 70%, var(--ursa-bg));
   /* The graph view's colours (graph.js hands them to ursa-viz, as hex): its
-     ground and plain nodes from the roles, its edge ink, and the categories
+     ground from the roles, plain nodes in the Night palette's accent (Ursa
+     Violet by day, lilac by night), its edge ink, and the categories
      COLOR BY colours, eight hues in a fixed order told apart with
      colour-vision deficiencies too, then "other". By night the same hues,
      stepped for the sky. */
   --graph-bg: var(--ursa-bg);
-  --graph-node: var(--ursa-fg);
+  --graph-node: var(--ursa-accent);
   --graph-edge: #595966;
   --graph-c0: #2a78d6;
   --graph-c1: #eb6834;
@@ -38,11 +39,14 @@
   --graph-c6: #6250d6;
   --graph-c7: #e34948;
   --graph-other: #a3a097;
-  /* The highlight layer's: a path and its halos, the selection's rings and
-     the pins', each at least 3:1 against the ground. */
+  /* The highlight layer's: a path and its halos (orange), the selection's
+     rings (blue) and the pins' (aurora green, Borealis's #34D6A6 by night and
+     a deeper step of it by day). Each is at least 3:1 against the ground,
+     and each a hue of its own, apart from the violet or lilac nodes they
+     mark and from one another. */
   --graph-highlight: #d9480f;
   --graph-selection: #0b63ce;
-  --graph-pin: #7a3fc0;
+  --graph-pin: #0f7b5f;
 }
 
 /* The apps' ground. By night the shell and the console sit on a muted black,
@@ -78,7 +82,7 @@
     --graph-other: #6b6963;
     --graph-highlight: #ffa94d;
     --graph-selection: #6cb2ff;
-    --graph-pin: #c9a3ff;
+    --graph-pin: #34d6a6;
   }
 }
 
@@ -95,7 +99,7 @@
   --graph-other: #6b6963;
   --graph-highlight: #ffa94d;
   --graph-selection: #6cb2ff;
-  --graph-pin: #c9a3ff;
+  --graph-pin: #34d6a6;
 }
 
 /* The bar's font is Geist and the terminal's Geist Mono, from fonts.css.
