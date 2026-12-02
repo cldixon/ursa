@@ -86,6 +86,39 @@ async fn error(ctx: &SessionContext, sql: &str) -> String {
     }
 }
 
+/// A traversal's rows come in batches of the session's batch size, not as
+/// one batch (URSA-76): together they are the one batch's rows in its order.
+#[tokio::test]
+async fn a_traversal_gives_its_rows_in_batches_of_the_batch_size() {
+    use datafusion::arrow::compute::concat_batches;
+
+    let (whole, small) = (karate_and_lesmis().await, karate_and_lesmis().await);
+    small
+        .sql("SET datafusion.execution.batch_size = 8")
+        .await
+        .unwrap();
+    for sql in [
+        "SELECT * FROM hop(karate, seeds => [0], steps => 3, direction => 'both')",
+        "SELECT * FROM hop(lesmis, seeds => ['Valjean', 'Marius'], direction => 'both')",
+        "SELECT * FROM hop(karate, seeds => [])",
+    ] {
+        let one = whole.sql(sql).await.unwrap().collect().await.unwrap();
+        let many = small.sql(sql).await.unwrap().collect().await.unwrap();
+        let rows: usize = one.iter().map(|b| b.num_rows()).sum();
+        if rows > 8 {
+            assert_eq!(one.len(), 1, "{sql}");
+            assert_eq!(many.len(), rows.div_ceil(8), "{sql}");
+        }
+        assert!(many.iter().all(|b| b.num_rows() <= 8), "{sql}");
+        let schema = whole.sql(sql).await.unwrap().schema().inner().clone();
+        assert_eq!(
+            concat_batches(&schema, &many).unwrap(),
+            concat_batches(&schema, &one).unwrap(),
+            "{sql}"
+        );
+    }
+}
+
 /// Getting Started, "Traversals".
 #[tokio::test]
 async fn traversals_match_getting_started() {

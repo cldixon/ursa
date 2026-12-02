@@ -82,6 +82,61 @@ async fn run_an_algorithm_matches_getting_started() {
     );
 }
 
+/// An algorithm's rows come in batches of the session's batch size, not as
+/// one batch (URSA-76): over a graph with more nodes than that, several, of
+/// that many rows at most, which together are the one batch's rows in its
+/// order. A result of no more rows than the batch size is one batch.
+#[tokio::test]
+async fn an_algorithm_gives_its_rows_in_batches_of_the_batch_size() {
+    use datafusion::arrow::compute::concat_batches;
+
+    async fn session(batch_size: Option<usize>) -> SessionContext {
+        let ctx = karate().await;
+        // String ids: a slice of a string column reads the same too.
+        let lesmis = data("lesmis_edges.csv");
+        define(&ctx, "lesmis", "lesmis_edges", &lesmis).await;
+        if let Some(rows) = batch_size {
+            ctx.sql(&format!("SET datafusion.execution.batch_size = {rows}"))
+                .await
+                .unwrap();
+        }
+        ctx
+    }
+    let (whole, small) = (session(None).await, session(Some(8)).await);
+    for (sql, nodes) in [
+        ("SELECT * FROM pagerank(karate)", 34),
+        ("SELECT * FROM connected_components(karate)", 34),
+        (
+            "SELECT * FROM algorithms(karate, pagerank(), degree(direction => 'both'))",
+            34,
+        ),
+        ("SELECT * FROM degree(lesmis, direction => 'both')", 77),
+        ("SELECT * FROM describe(karate)", 1),
+    ] {
+        let one = whole.sql(sql).await.unwrap().collect().await.unwrap();
+        assert_eq!(one.len(), 1, "{sql}");
+        assert_eq!(one[0].num_rows(), nodes, "{sql}");
+        let many = small.sql(sql).await.unwrap().collect().await.unwrap();
+        assert_eq!(many.len(), nodes.div_ceil(8), "{sql}");
+        assert!(many.iter().all(|b| b.num_rows() <= 8), "{sql}");
+        assert!(
+            many[..many.len() - 1].iter().all(|b| b.num_rows() == 8),
+            "{sql}"
+        );
+        assert_eq!(
+            concat_batches(&one[0].schema(), &many).unwrap(),
+            one[0],
+            "{sql}"
+        );
+    }
+    // The operators above it see every row.
+    let sql = "SELECT count(*) AS n, count(DISTINCT id) AS ids FROM pagerank(karate)";
+    assert_eq!(
+        table(&small, sql).await.unwrap(),
+        table(&whole, sql).await.unwrap()
+    );
+}
+
 /// `louvain(g, parallel => true)` (#387): a community per node, the same as
 /// a column of `algorithms()`, and only a boolean is accepted.
 #[tokio::test]

@@ -890,6 +890,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
         let weighted = self.weighted.clone();
         let values_plan = self.values.clone();
         let schema = Arc::clone(&shape.schema);
+        let batch_size = context.session_config().batch_size();
         let run = async move {
             let (index, weights) = verified_index(&shape.edges, input, weighted, &context).await?;
             let values = match values_plan {
@@ -902,7 +903,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
             // The kernels are CPU-bound and parallel (rayon): keep them off
             // the async workers (inline in the browser, which has none).
             let notifier = Notifier::of(context.session_config());
-            crate::run_blocking(move || {
+            let batch = crate::run_blocking(move || {
                 let weights = weights.as_deref().map_or(&[][..], Vec::as_slice);
                 let run = || {
                     kernels::batch(
@@ -925,13 +926,26 @@ impl ExecutionPlan for GraphAlgorithmExec {
                 }
             })
             .await
-            .map_err(|e| DataFusionError::Execution(format!("a graph kernel failed: {e}")))?
+            .map_err(|e| DataFusionError::Execution(format!("a graph kernel failed: {e}")))??;
+            Ok::<_, DataFusionError>(sliced(batch, batch_size))
         };
         Ok(Box::pin(RecordBatchStreamAdapter::new(
             schema,
-            futures::stream::once(run),
+            futures::stream::once(run).try_flatten(),
         )))
     }
+}
+
+/// A kernel's `batch` as batches of `rows` rows at most (the session's
+/// `datafusion.execution.batch_size`), in its order. A kernel computes its
+/// result whole; given as one batch, the operators above would run on one
+/// core, because a repartition hands out whole batches (URSA-76). Each batch
+/// is a slice: it shares the result's buffers, and nothing is copied.
+fn sliced(batch: RecordBatch, rows: usize) -> impl futures::Stream<Item = Result<RecordBatch>> {
+    let (n, rows) = (batch.num_rows(), rows.max(1));
+    // A result of no rows is still one batch, as it was.
+    let starts = (0..n.max(1)).step_by(rows);
+    futures::stream::iter(starts.map(move |at| Ok(batch.slice(at, rows.min(n - at)))))
 }
 
 /// The index (and the weight columns, for a weighted node) for an algorithm
@@ -1122,6 +1136,7 @@ impl ExecutionPlan for GraphTraversalExec {
         let weighted = self.weighted.clone();
         let node_plans = self.nodes.clone();
         let schema = Arc::clone(&shape.schema);
+        let batch_size = context.session_config().batch_size();
         let run = async move {
             let (index, weights) = match weighted {
                 None => (unweighted_index(&shape.edges, input, &context).await?, None),
@@ -1140,7 +1155,7 @@ impl ExecutionPlan for GraphTraversalExec {
                     &shape, param, &index, batches, from_query, &notifier,
                 )?);
             }
-            crate::run_blocking(move || {
+            let batch = crate::run_blocking(move || {
                 let weights = weights.as_ref().map(|w| w[0].as_slice());
                 traversal::batch(
                     &index.topology,
@@ -1153,11 +1168,12 @@ impl ExecutionPlan for GraphTraversalExec {
                 )
             })
             .await
-            .map_err(|e| DataFusionError::Execution(format!("a graph kernel failed: {e}")))?
+            .map_err(|e| DataFusionError::Execution(format!("a graph kernel failed: {e}")))??;
+            Ok::<_, DataFusionError>(sliced(batch, batch_size))
         };
         Ok(Box::pin(RecordBatchStreamAdapter::new(
             schema,
-            futures::stream::once(run),
+            futures::stream::once(run).try_flatten(),
         )))
     }
 }
