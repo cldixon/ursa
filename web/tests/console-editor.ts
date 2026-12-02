@@ -16,7 +16,8 @@
 //   Tab or Enter accepts it, and Ctrl+Enter runs the statement at the cursor;
 // - Shift+Ctrl+Enter runs every statement and stops at the first error;
 // - an error shows at its statement: a squiggle under what it names, and the
-//   message with the engine's hint; editing the statement clears it;
+//   message with the engine's hint; editing the statement clears it; the
+//   squiggle is where the error's span says (URSA-24);
 // - a dot-command runs through `feed`;
 // - the statement running is marked, and the status bar's Cancel stops it;
 // - Esc then Tab leaves the editor;
@@ -358,6 +359,16 @@ check(Boolean(parse) && parse.from === 10, "a parse error shows at its statement
 // Editing the statement takes its error away.
 await page.evaluate(() => (window as any).ursaConsole.editor.view.dispatch({ changes: { from: 37, insert: " 1" } }));
 check((await page.locator(".cm-sql-error").count()) === 0 && (await page.locator(".cm-lintRange-error").count()) === 0, "editing the statement clears its error");
+// Where the session says the error is (its span, URSA-24): the column, not
+// the string with the same text before it, which a search of the text
+// would find first.
+const named = "SELECT 'srcc' AS s, srcc FROM karate_club;";
+await setText(named);
+await page.evaluate(() => (window as any).ursaConsole.editor.view.dispatch({ selection: { anchor: 0 } }));
+await page.evaluate(() => (window as any).ursaConsole.editor.runCurrent());
+await page.waitForSelector(".cm-lintRange-error", { timeout: 30_000 });
+const spanned = await page.evaluate(() => (window as any).ursaConsole.editor.errors[0]);
+check(Boolean(spanned) && spanned.at === named.lastIndexOf("srcc") && spanned.until === spanned.at + 4, "the error is where its span says", JSON.stringify(spanned));
 
 // ---------------------------------------------------------------- dot-commands
 

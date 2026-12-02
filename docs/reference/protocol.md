@@ -26,6 +26,15 @@ An **error** reply:
 {"id": 17, "ok": false, "error": {"kind": "sql", "message": "column \"pagernk\" not found"}}
 ```
 
+An error about the SQL a `query` gave may say where in it the error is, with `span` (URSA-24):
+
+```json
+{"id": 18, "ok": false, "error": {"kind": "sql", "message": "No field named pagernk.",
+ "span": {"line": 1, "column": 8, "end_line": 1, "end_column": 15, "start": 7, "end": 14, "start_utf16": 7, "end_utf16": 14}}}
+```
+
+Lines and columns count from 1 (columns in characters), and the end is just after the last character; `start` and `end` are bytes of `sql`, `start_utf16` and `end_utf16` UTF-16 code units, as a browser's editor counts. A span may be empty: a place, such as the end of the text. `span` is optional: a client must work without it.
+
 The error kinds:
 
 | kind | meaning |
@@ -97,7 +106,7 @@ The table is generated from `ursa_shell::session::OPS`, and a test keeps the two
 | `width` | `columns` | `{}` | The terminal's width: tables are drawn no wider (0: no limit). |
 | `highlightAnsi` | `text`, `alone?` | `{text}` | `text` coloured as the shell colours what is typed: after what is pending, or with `alone`, as a statement of its own. |
 | `memory` | — | `{bytes, kind: "wasm" \| "rss"}` | The engine's memory: its WebAssembly memory in the browser, the process's resident set natively (`bytes` is `null` where it cannot be read). |
-| `query` | `sql`, `rows?` (1,000) | `{result, columns, metadata, rows, more, ms, notices, graph}`; `arrow` (`arrow`) | Runs `sql` for the console. The last statement's result is kept as `result` (`"r4"`; `null` for a statement with no columns) for `fetch`, `export` and `graph.open`, and becomes the last result too. `columns` are `[{name, type, nullable, metadata}]`, `metadata` is the schema's (`ursa.pattern`), `rows` the whole result's count, `graph` the rule `graph.open` would draw it by (`"nodes"`, `"edges"`, `"path"`, `"rings"`, `"pattern"`), read from its columns, or `null` for a result that is not a graph; the part holds the first `rows` rows as an Arrow IPC stream. The session keeps its last 16 results, within 256 MB, and drops the oldest first; a result over 256 MB on its own keeps only the rows the reply sent. |
+| `query` | `sql`, `rows?` (1,000) | `{result, columns, metadata, rows, more, ms, notices, graph}`; `arrow` (`arrow`) | Runs `sql` for the console. The last statement's result is kept as `result` (`"r4"`; `null` for a statement with no columns) for `fetch`, `export` and `graph.open`, and becomes the last result too. `columns` are `[{name, type, nullable, metadata}]`, `metadata` is the schema's (`ursa.pattern`), `rows` the whole result's count, `graph` the rule `graph.open` would draw it by (`"nodes"`, `"edges"`, `"path"`, `"rings"`, `"pattern"`), read from its columns, or `null` for a result that is not a graph; the part holds the first `rows` rows as an Arrow IPC stream. The session keeps its last 16 results, within 256 MB, and drops the oldest first; a result over 256 MB on its own keeps only the rows the reply sent. An error may have `span`: where in `sql` it is. |
 | `explain` | `sql` | `{plan, ms}` | The plan of `sql`'s last statement, as `EXPLAIN` prints it: the logical plan, then the physical plan, as text. Nothing is run, the statements before the last included. |
 | `fetch` | `result`, `offset?` (0), `rows?` (1,000) | `{rows, more}`; `arrow` (`arrow`) | A page of a kept result: `rows` rows from `offset`, as an Arrow IPC stream, and whether more follow. `not_found` for a result closed or dropped, or for rows past those a result over the cap kept: run the query again. |
 | `close` | `result` | `{}` | Drops a kept result; `not_found` if it has gone already. |

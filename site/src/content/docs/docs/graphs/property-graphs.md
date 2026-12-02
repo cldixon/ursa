@@ -136,7 +136,11 @@ CREATE PROPERTY GRAPH pairs
 ```
 
 ```text
-Error: multi-column keys are not supported yet at Line: 2, Column: 36; KEY, SOURCE KEY, DESTINATION KEY and REFERENCES take one column
+Error: multi-column keys are not supported yet; KEY, SOURCE KEY, DESTINATION KEY and REFERENCES take one column
+ --> <command>:2:36
+  |
+2 |   EDGE TABLES (ties SOURCE KEY (src, dst) DESTINATION KEY (dst));
+  |                                    ^
 ```
 
 ## DROP PROPERTY GRAPH

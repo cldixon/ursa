@@ -273,6 +273,10 @@ SELECT * FROM pg;
 
 ```text
 Error: table 'datafusion.public.pg' not found; 'pg' is a graph, not a table: its vertex tables are student, school and its edge tables know, studyat. Read one of them by its own name, match a pattern with SELECT * FROM GRAPH_TABLE (pg MATCH (a)-[e]->(b) COLUMNS (a.id, b.id)), or call a graph function on a vertex table and an edge table, as in SELECT * FROM pagerank(pg, <vertex table>, <edge table>)
+ --> <command>:1:15
+  |
+1 | SELECT * FROM pg;
+  |               ^^
 ```
 
 ```sql
@@ -281,8 +285,12 @@ SELECT id, pagerank FROM Student;
 
 ```text
 Error: No field named pagerank.
-Valid fields are student.id, student.name.
-pagerank is a graph function, not a column: join its rows on id, as in SELECT * FROM student JOIN pagerank(pg, student, know) USING (id)
+ --> <command>:1:12
+  |
+1 | SELECT id, pagerank FROM Student;
+  |            ^^^^^^^^
+  = Valid fields are student.id, student.name.
+  = pagerank is a graph function, not a column: join its rows on id, as in SELECT * FROM student JOIN pagerank(pg, student, know) USING (id)
 ```
 
 ```sql
@@ -291,6 +299,10 @@ SELECT iterativelength(0, 5, 0, 3);
 
 ```text
 Error: iterativelength() is DuckPGQ's internal path function over its CSR, which Ursa does not have. Find paths with GRAPH_TABLE (g MATCH p = ANY SHORTEST (a)-[e]->*(b) COLUMNS (path_length(p) AS len)), or the table function shortest_path(g, source => …, target => …)
+ --> <command>:1:8
+  |
+1 | SELECT iterativelength(0, 5, 0, 3);
+  |        ^^^^^^^^^^^^^^^
 ```
 
 A Cypher property map (`{name: 'x'}`) or range (`*1..3`) inside `GRAPH_TABLE` is answered the same way, and so is a graph function called as a scalar (`SELECT pagerank(pg)`).

@@ -70,6 +70,13 @@ pub mod matched {
     /// See [`TABLE_NOT_FOUND_START`].
     pub const TABLE_NOT_FOUND_END: &str = "' not found";
 
+    /// The start and end of DataFusion's error for a table function it does
+    /// not have (`table function 'generate_seris' not found`). `ursa-sql`
+    /// suggests a close name (URSA-24).
+    pub const TABLE_FUNCTION_NOT_FOUND_START: &str = "table function '";
+    /// See [`TABLE_FUNCTION_NOT_FOUND_START`].
+    pub const TABLE_FUNCTION_NOT_FOUND_END: &str = "' not found";
+
     /// In DataFusion's error for `SET` of a name with no namespace it knows
     /// (`could not find config namespace for key "threads"`). `ursa-sql`
     /// names the prefixes Ursa's settings have.
@@ -339,6 +346,14 @@ mod tests {
             m.starts_with(matched::TABLE_NOT_FOUND_START)
                 && m.ends_with(matched::TABLE_NOT_FOUND_END),
             "update matched::TABLE_NOT_FOUND_*: {m}"
+        );
+        let m = message("SELECT * FROM generate_seris(1, 3)").await;
+        assert!(
+            m.starts_with(&format!(
+                "{}generate_seris",
+                matched::TABLE_FUNCTION_NOT_FOUND_START
+            )) && m.ends_with(matched::TABLE_FUNCTION_NOT_FOUND_END),
+            "update matched::TABLE_FUNCTION_NOT_FOUND_*: {m}"
         );
         let m = message("SET threads = 2").await;
         assert!(

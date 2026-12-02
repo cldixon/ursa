@@ -203,6 +203,8 @@ FROM 'karate_edges.csv';
 └─────────────┴────────────┴─────────────────────┴──────────┘
 ```
 
+For some others, the error says what to write: `len` is `length` (`cardinality` for a list), `strlen` is `octet_length`, `string_split` is `string_to_array`, `regexp_matches` is `regexp_like`, `list` is `array_agg`, `max_by` and `min_by` are `arg_max` and `arg_min`, `first` is `first_value`, `count_if` is `count(*) FILTER (WHERE …)`, `group_concat` is `string_agg`, `prefix` and `suffix` are `starts_with` and `ends_with`, and `lcase` and `ucase` are `lower` and `upper`.
+
 `arg_max` and `arg_min` are aggregates, not window functions. DuckDB's lambdas (`list_transform(l, x -> x + 1)`) and reuse of a column alias in the same `SELECT` are not supported. The graph functions are table functions: `SELECT pagerank(g)` says to write `SELECT * FROM pagerank(g)`, and a graph function named as a column (`SELECT id, pagerank FROM g.nodes`) says to join its rows on `id`. `SELECT * FROM ursa_functions()` lists the graph functions, and `SHOW FUNCTIONS` lists the rest.
 
 **Not supported:**

@@ -33,7 +33,8 @@
 //! - A block with no ```` ```text ```` after it must run without error; its
 //!   output is not checked.
 //! - When the shell's output changes on purpose, rewrite the ```` ```text ````
-//!   blocks that differ with what the blocks now print, and read the diff:
+//!   blocks that differ with what the blocks now print (an error block with
+//!   the error), and read the diff:
 //!
 //!   ```text
 //!   URSA_BLESS=1 cargo test -p ursa-cli --test docs _run
@@ -216,6 +217,8 @@ fn run_page(path: &Path) -> Vec<String> {
                         "{at}: expected an error, but the block ran\n{}",
                         example.sql
                     ));
+                } else if normalize(&stderr) != normalize(expected) && bless {
+                    blessed.push((example.expected_at.unwrap(), normalize(&stderr)));
                 } else if normalize(&stderr) != normalize(expected) {
                     failures.push(format!(
                         "{at}: the error differs\n--- expected\n{}\n--- got\n{}",

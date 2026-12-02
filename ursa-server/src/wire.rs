@@ -210,6 +210,7 @@ fn attach(
     .map_err(|e| Error {
         kind: "crash",
         message: format!("cannot start a session: {e}"),
+        span: None,
     })?;
     // Its events come to this connection too, from now on.
     handle.listen(out);

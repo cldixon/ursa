@@ -70,7 +70,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use datafusion::arrow::datatypes::{DataType, SchemaRef};
-use datafusion::common::TableReference;
+use datafusion::common::{Diagnostic, TableReference};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::sql::sqlparser::dialect::GenericDialect;
 use datafusion::sql::sqlparser::parser::Parser;
@@ -178,6 +178,12 @@ pub enum Direction {
     Any,
 }
 
+/// The message of the [`Diagnostic`] a `GRAPH_TABLE` body's syntax error
+/// carries: its span is the token the parser stopped at, in the body's text
+/// (lines and columns from 1). `ursa-sql` finds the body in the statement
+/// again to show it there (URSA-24).
+pub const BODY_DIAGNOSTIC: &str = "in GRAPH_TABLE";
+
 fn pattern_err<T>(message: impl Into<String>) -> Result<T> {
     Err(DataFusionError::Plan(format!(
         "in GRAPH_TABLE: {}",
@@ -212,6 +218,36 @@ impl<'a> Tokens<'a> {
             tokens,
             at: 0,
         })
+    }
+
+    /// `e`, with the token the parser stopped at (or the end of the body)
+    /// as its [`BODY_DIAGNOSTIC`]'s span, unless it has one.
+    fn mark(&self, e: DataFusionError) -> DataFusionError {
+        let (start, end) = match self.tokens.get(self.at) {
+            Some((_, start, end)) => (*start, *end),
+            None => (self.text.len(), self.text.len()),
+        };
+        self.mark_bytes(e, start, end)
+    }
+
+    /// `e`, with bytes `start..end` of the body as its [`BODY_DIAGNOSTIC`]'s
+    /// span, unless it has one.
+    fn mark_bytes(&self, e: DataFusionError, start: usize, end: usize) -> DataFusionError {
+        if e.diagnostic().is_some_and(|d| d.message == BODY_DIAGNOSTIC) {
+            return e;
+        }
+        let at = |offset: usize| {
+            let before = &self.text[..offset];
+            let line = before.matches('\n').count() + 1;
+            let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+            let column = before[line_start..].chars().count() + 1;
+            datafusion::common::Location {
+                line: line as u64,
+                column: column as u64,
+            }
+        };
+        let span = datafusion::common::Span::new(at(start), at(end));
+        e.with_diagnostic(Diagnostic::new_error(BODY_DIAGNOSTIC, Some(span)))
     }
 
     fn peek(&self, n: usize) -> Option<&Token> {
@@ -326,15 +362,25 @@ impl<'a> Tokens<'a> {
         sql: Sql,
         stop: impl Fn(&Self, usize) -> bool,
     ) -> Result<Option<String>> {
+        let first = self.at;
         let from = self.tokens.get(self.at).map(|(_, start, _)| *start);
-        let text = self
+        let checked = self
             .text_until(stop)
             .map(|t| graph_predicates(&t))
-            .transpose()?;
-        if let (Some(text), Some(from)) = (&text, from) {
-            check_sql(text, from, sql)?;
-        }
-        Ok(text)
+            .transpose()
+            .and_then(|text| {
+                if let (Some(text), Some(from)) = (&text, from) {
+                    check_sql(text, from, sql)?;
+                }
+                Ok(text)
+            });
+        // An error in the SQL is somewhere in it: mark all of it.
+        checked.map_err(|e| match (from, self.at.checked_sub(1)) {
+            (Some(from), Some(last)) if last >= first => {
+                self.mark_bytes(e, from, self.tokens[last].2)
+            }
+            _ => e,
+        })
     }
 }
 
@@ -534,6 +580,12 @@ fn offset(text: &str, at: Location) -> Option<usize> {
 /// Parse a `GRAPH_TABLE` body: `graph MATCH … [WHERE …] COLUMNS (…)`.
 pub fn parse(body: &str) -> Result<Pattern> {
     let mut t = Tokens::new(body)?;
+    let parsed = parse_tokens(&mut t);
+    parsed.map_err(|e| t.mark(e))
+}
+
+/// [`parse`], over the body's tokens.
+fn parse_tokens(t: &mut Tokens<'_>) -> Result<Pattern> {
     let graph = t.identifier("the graph's name")?;
     if !t.is_word(0, "MATCH") {
         return pattern_err(format!(
@@ -542,9 +594,9 @@ pub fn parse(body: &str) -> Result<Pattern> {
         ));
     }
     t.next();
-    let mut paths = vec![parse_path(&mut t)?];
+    let mut paths = vec![parse_path(t)?];
     while t.eat(&Token::Comma) {
-        paths.push(parse_path(&mut t)?);
+        paths.push(parse_path(t)?);
     }
     // KEEP, WHERE and ONE ROW PER, each at most once. The standard puts them
     // in that order; another order is read the same.
@@ -569,7 +621,7 @@ pub fn parse(body: &str) -> Result<Pattern> {
             }
             t.next();
             let before = t.at;
-            let prefix = parse_prefix(&mut t)?;
+            let prefix = parse_prefix(t)?;
             if t.at == before {
                 return pattern_err(format!(
                     "KEEP takes a path selector or path mode, as KEEP ANY SHORTEST or KEEP TRAIL; found {}",

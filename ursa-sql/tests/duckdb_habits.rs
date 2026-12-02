@@ -471,3 +471,42 @@ async fn duckdb_function_names() {
         "{m}"
     );
 }
+
+/// URSA-24: a table or table function that is not there, named close to one
+/// that is, suggests it; a short name suggests nothing.
+#[tokio::test]
+async fn a_close_table_or_table_function_is_suggested() {
+    let ctx = ursa_engine::new_session();
+    ok(&ctx, "CREATE VIEW karate_edges AS SELECT 1 AS src").await;
+    assert_eq!(
+        err(&ctx, "SELECT * FROM karate_edgs").await,
+        "table 'datafusion.public.karate_edgs' not found; did you mean 'karate_edges'?"
+    );
+    assert_eq!(
+        err(&ctx, "SELECT * FROM generate_seris(1, 3)").await,
+        "table function 'generate_seris' not found; did you mean 'generate_series'?"
+    );
+    ok(&ctx, "CREATE VIEW v AS SELECT 1 AS x").await;
+    assert_eq!(
+        err(&ctx, "SELECT * FROM t").await,
+        "table 'datafusion.public.t' not found"
+    );
+}
+
+/// URSA-24: a DuckDB function DataFusion has under another name says what to
+/// write, in place of DataFusion's guess by spelling (`len` got `ln`).
+#[tokio::test]
+async fn a_duckdb_function_says_what_to_write() {
+    let ctx = ursa_engine::new_session();
+    assert_eq!(
+        err(&ctx, "SELECT LEN('Ursa')").await,
+        "Invalid function 'len'.\nhint: use length (cardinality for a list) instead"
+    );
+    assert_eq!(
+        err(&ctx, "SELECT group_concat(x) FROM (VALUES ('a')) t(x)").await,
+        "Invalid function 'group_concat'.\nhint: use string_agg instead"
+    );
+    // A misspelling still gets DataFusion's suggestion.
+    let m = err(&ctx, "SELECT lenght('Ursa')").await;
+    assert!(m.contains("Did you mean 'length'?"), "{m}");
+}

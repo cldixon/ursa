@@ -32,7 +32,9 @@
 //!   `reachability`, `cheapest_path_length`), the plumbing of its `MATCH`:
 //!   find paths with `GRAPH_TABLE … ANY SHORTEST` or `shortest_path()` (#298);
 //! - `SET` of a name with no `ursa.` or `datafusion.` prefix;
-//! - `ORDER BY ALL` after `SELECT *`.
+//! - `ORDER BY ALL` after `SELECT *`;
+//! - a DuckDB function DataFusion has under another name, `len(s)`: use
+//!   `length(s)` (URSA-24).
 
 use std::ops::ControlFlow;
 
@@ -168,15 +170,23 @@ pub(crate) fn explain(
     err: DataFusionError,
 ) -> DataFusionError {
     let message = ursa_engine::user_message(&err);
-    let hint = scalar_graph_call(statement, &message)
+    let hint = duckdb_function(&message)
+        .or_else(|| scalar_graph_call(statement, &message))
         .or_else(|| duckpgq_path_call(&message))
         .or_else(|| graph_as_table(ctx, statement, &message))
         .or_else(|| graph_function_as_column(ctx, &err))
         .or_else(|| unquoted_file(statement, &message))
+        .or_else(|| close_table(ctx, &message))
+        .or_else(|| close_table_function(ctx, &message))
         .or_else(|| unknown_setting(statement, &message))
         .or_else(|| order_by_all(statement, &err));
     match hint {
-        Some(hint) => DataFusionError::Plan(hint),
+        // DataFusion's diagnostic stays, so the error still says where in
+        // the statement it is (`span::locate`).
+        Some(hint) => match err.diagnostic() {
+            Some(diagnostic) => DataFusionError::Plan(hint).with_diagnostic(diagnostic.clone()),
+            None => DataFusionError::Plan(hint),
+        },
         None => err,
     }
 }
@@ -416,6 +426,43 @@ fn unquoted_file(statement: &DFStatement, message: &str) -> Option<String> {
     ))
 }
 
+/// "table 'datafusion.public.karate_edgs' not found; did you mean
+/// 'karate_edges'?": a table or view of the session's default schema whose
+/// name is close (URSA-24).
+fn close_table(ctx: &SessionContext, message: &str) -> Option<String> {
+    let name = message
+        .strip_prefix(matched::TABLE_NOT_FOUND_START)?
+        .strip_suffix(matched::TABLE_NOT_FOUND_END)?;
+    let last = name.rsplit('.').next()?.trim_matches('"');
+    // A short name is close to too much: `t` is not a typo for `v`.
+    if last.chars().count() < 4 {
+        return None;
+    }
+    let state = ctx.state();
+    let options = &state.config().options().catalog;
+    let schema = ctx
+        .catalog(&options.default_catalog)?
+        .schema(&options.default_schema)?;
+    let names = schema.table_names();
+    let close = functions::did_you_mean(last, names.iter().map(String::as_str))?;
+    Some(format!("{message}; did you mean '{close}'?"))
+}
+
+/// "table function 'generate_seris' not found; did you mean
+/// 'generate_series'?" (URSA-24).
+fn close_table_function(ctx: &SessionContext, message: &str) -> Option<String> {
+    let name = message
+        .strip_prefix(matched::TABLE_FUNCTION_NOT_FOUND_START)?
+        .strip_suffix(matched::TABLE_FUNCTION_NOT_FOUND_END)?;
+    if name.chars().count() < 4 {
+        return None;
+    }
+    let mut names: Vec<String> = ctx.state().table_functions().keys().cloned().collect();
+    names.extend(functions::names().map(str::to_string));
+    let close = functions::did_you_mean(name, names.iter().map(String::as_str))?.to_string();
+    Some(format!("{message}; did you mean '{close}'?"))
+}
+
 /// The path an unquoted name of two or more parts spells, if it looks like a
 /// file: its last part is a file extension, or a file of that name exists.
 fn file_name(name: &ObjectName) -> Option<String> {
@@ -431,6 +478,37 @@ fn file_name(name: &ObjectName) -> Option<String> {
     let extension = parts.last()?.value.to_ascii_lowercase();
     (FILE_EXTENSIONS.contains(&extension.as_str()) || std::path::Path::new(&path).is_file())
         .then_some(path)
+}
+
+/// "Invalid function 'len'.": a DuckDB function DataFusion has under
+/// another name, or a way to write it (URSA-24). It replaces DataFusion's
+/// "Did you mean" for the name, which goes by spelling (`len` gets `ln`).
+fn duckdb_function(message: &str) -> Option<String> {
+    let name = message
+        .strip_prefix(matched::INVALID_FUNCTION)?
+        .split_once('\'')?
+        .0;
+    let instead = match name.to_ascii_lowercase().as_str() {
+        "len" => "length (cardinality for a list)",
+        "strlen" => "octet_length",
+        "string_split" | "str_split" => "string_to_array",
+        "regexp_matches" => "regexp_like",
+        "list" => "array_agg",
+        "argmax" | "max_by" => "arg_max",
+        "argmin" | "min_by" => "arg_min",
+        "first" => "first_value",
+        "count_if" | "countif" => "count(*) FILTER (WHERE …)",
+        "group_concat" => "string_agg",
+        "prefix" => "starts_with",
+        "suffix" => "ends_with",
+        "lcase" => "lower",
+        "ucase" => "upper",
+        _ => return None,
+    };
+    Some(format!(
+        "{}{name}'.\nhint: use {instead} instead",
+        matched::INVALID_FUNCTION
+    ))
 }
 
 /// `SET memory_limit = '1GB'`: Ursa's settings start with `ursa.` or

@@ -38,10 +38,11 @@ mod paths;
 pub mod property_graph;
 mod settings;
 mod source_map;
+pub mod span;
 
 pub use database::{open_database, open_session};
 pub use parser::{
-    parse_sql, Attach, CreatePropertyGraph, DescribeGraph, DropPropertyGraph, UrsaParser,
+    parse_sql, Attach, CreatePropertyGraph, DescribeGraph, DropPropertyGraph, Parsed, UrsaParser,
     UrsaStatement, DEFAULT_RECURSION_LIMIT,
 };
 pub use ursa_engine::database::OpenOptions;
@@ -69,6 +70,19 @@ pub fn parse_sql_with_text_for(
         })?;
     UrsaParser::new(sql, dialect.as_ref(), options.recursion_limit.get())?
         .parse_statements_with_text()
+}
+
+/// [`parse_sql_for`], with each statement's text as written (see
+/// [`execute_with_text`]) and its bytes in `sql`, for an error to say where
+/// it is ([`span::locate`]).
+pub fn parse_sql_located_for(ctx: &SessionContext, sql: &str) -> Result<Vec<Parsed>> {
+    let options = ctx.state().config().options().sql_parser.clone();
+    let dialect = datafusion::sql::sqlparser::dialect::dialect_from_str(options.dialect)
+        .ok_or_else(|| {
+            DataFusionError::Configuration(format!("unknown SQL dialect '{}'", options.dialect))
+        })?;
+    UrsaParser::new(sql, dialect.as_ref(), options.recursion_limit.get())?
+        .parse_statements_located()
 }
 
 /// Run one statement on `ctx`. The returned frame is lazy for a query, and

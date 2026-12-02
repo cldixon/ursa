@@ -312,7 +312,7 @@ Write the standard form first; Ursa's additions are extensions, and a query that
 
 ## Common mistakes
 
-Each of these fails with the message shown. Fix the query as the message says.
+Each of these fails with the message shown. Fix the query as the message says. An error about the query says where it is: the line and column after `-->` (`<command>` for `-c`, the file for `-f`), the line itself, and `^` under the part to fix, then any hint after `=`. With `--format json`, the error is JSON on stderr instead, with that place as `span` fields (`line`, `column`, `start`, `end`, …).
 
 **Positional parameters.** Every argument after the graph is named:
 
@@ -322,6 +322,10 @@ SELECT * FROM pagerank(karate, 0.9);
 
 ```text
 Error: pagerank() takes its parameters by name, as name => value; got 0.9. Write pagerank(<graph>, damping => 0.85, max_iter => 30, tol => 1e-6, weight => NULL, direction => 'out')
+ --> <command>:1:32
+  |
+1 | SELECT * FROM pagerank(karate, 0.9);
+  |                                ^^^
 ```
 
 **A quoted graph name.** A graph is an identifier, not a string:
@@ -332,6 +336,10 @@ SELECT * FROM degree('karate');
 
 ```text
 Error: the first argument of degree() must be the name of a graph; got 'karate' (write the name without quotes: karate)
+ --> <command>:1:22
+  |
+1 | SELECT * FROM degree('karate');
+  |                      ^^^^^^^^
 ```
 
 **A chain of `JOIN … USING (id)`.** DataFusion cannot resolve `id` after the second `USING`. Use one `algorithms()` call instead:
@@ -357,6 +365,10 @@ SELECT * FROM layout_circle(karate);
 
 ```text
 Error: there is no graph function 'layout_circle'. The graph functions are: degree, pagerank, connected_components, triangle_count, clustering_coefficient, betweenness, closeness, label_propagation, louvain, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, diameter, describe, hop, shortest_path, random_walk, induced_edges, algorithms
+ --> <command>:1:15
+  |
+1 | SELECT * FROM layout_circle(karate);
+  |               ^^^^^^^^^^^^^
 ```
 
 **`log` is base 10.** In DataFusion, as in PostgreSQL and DuckDB, `log(x)` is the base-10 logarithm, not the natural one as in Python. Write `ln(x)` for the natural log, and `log10(x)` when you mean base 10, so the reader does not have to know:
@@ -382,6 +394,10 @@ SELECT * FROM hop(karate, seeds => [1.5]);
 
 ```text
 Error: hop(seeds =>) must be node ids of graph 'karate', which are integers; got 1.5
+ --> <command>:1:36
+  |
+1 | SELECT * FROM hop(karate, seeds => [1.5]);
+  |                                    ^^^^^
 ```
 
 **Other mistakes:**

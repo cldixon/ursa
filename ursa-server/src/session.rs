@@ -277,6 +277,7 @@ pub(crate) fn cancelled() -> Error {
     Error {
         kind: "cancelled",
         message: "cancelled".into(),
+        span: None,
     }
 }
 
@@ -285,6 +286,7 @@ pub(crate) fn crash() -> Error {
     Error {
         kind: "crash",
         message: "the engine stopped".into(),
+        span: None,
     }
 }
 

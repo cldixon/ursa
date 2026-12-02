@@ -388,9 +388,10 @@ const errorSync = EditorView.updateListener.of((update) => {
 });
 
 /**
- * The error `e` (the protocol's {kind, message}) of the statement `s`, placed:
- * at the line and column a parse error gives, else at the first word the
- * message quotes that the statement has, else across the statement.
+ * The error `e` (the protocol's {kind, message, span?}) of the statement `s`,
+ * placed: where the session says it is (`span`, URSA-24), else at the line
+ * and column a parse error gives, else at the first word the message quotes
+ * that the statement has, else across the statement.
  */
 function placeError(s, e) {
   let message = String(e.message ?? e);
@@ -415,7 +416,12 @@ function placeError(s, e) {
     ...[...message.matchAll(/['"`]([^'"`\s]{1,128})['"`]/g)].map((q) => q[1]),
     ...[...message.matchAll(/(?<=\b(?:named|field|column|table|function|graph)\s+)([A-Za-z_][\w$.]{0,127})/gi)].map((q) => q[1]),
   ];
-  if (pos) {
+  const span = e.span;
+  if (span && Number.isInteger(span.start_utf16) && span.end_utf16 <= s.text.length) {
+    // UTF-16 offsets in the statement's text, as the editor counts.
+    at = s.from + span.start_utf16;
+    until = s.from + span.end_utf16;
+  } else if (pos) {
     const lines = s.text.split("\n");
     const line = Number(pos[1]) - 1;
     const column = Number(pos[2]) - 1;

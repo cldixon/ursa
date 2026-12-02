@@ -8,6 +8,7 @@
 //! `ursa-cli`'s (rustyline) in a terminal and the page's (xterm.js) in a
 //! browser.
 
+pub mod diagnostic;
 pub mod highlight;
 pub mod input;
 pub mod print;
