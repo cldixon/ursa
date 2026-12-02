@@ -150,6 +150,8 @@ An **error** reply:
 - `protocol`: a bad request;
 - `crash`: the engine is in an unknown state, and the client should start a new session.
 
+An error about the SQL a `query` gave may carry `span`: where in `sql` it is, as lines and columns, bytes and UTF-16 offsets (URSA-24; `docs/reference/protocol.md` has the fields). It is optional, and the editor underlines the error by it when it is there.
+
 An **event**, from the session, unprompted:
 
 ```json

@@ -12,6 +12,44 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
+### Added
+
+- **Errors point at the query** (URSA-24). An error about the SQL shows the
+  line it is on and marks the part to fix, as rustc does, and keeps the
+  hint:
+
+  ```text
+  Error: Invalid function 'lenght'.
+   --> <command>:1:8
+    |
+  1 | SELECT lenght('Ursa');
+    |        ^^^^^^
+    = hint: Did you mean 'length'?
+  ```
+
+  It covers syntax errors, unknown functions, columns and tables, a graph
+  function's parameters and arguments, and `GRAPH_TABLE` and
+  `CREATE PROPERTY GRAPH` errors. The place is `<command>` for `-c`, the
+  file's name for `-f`, `.read` and init files (at the file's line),
+  `<stdin>` and `<shell>`. It is coloured only on a terminal (and never with
+  `NO_COLOR`); an error with nothing to point at is one line, as before;
+  exit codes are unchanged. Where it is is data, not text:
+  `ursa_sql::span::locate` gives a `SourceSpan` (lines, columns, bytes and
+  UTF-16 offsets). With `--format json` or `ndjson`, a script's error is
+  one line of JSON on stderr, `{"error": {"message", "span"}}`; the session
+  protocol's `query` error has an optional `span` too, and the console
+  underlines the error by it rather than guessing.
+- **"Did you mean" for a table or table function** (URSA-24): `table
+  'datafusion.public.karate_edgs' not found; did you mean 'karate_edges'?`,
+  and the same for a table function such as `generate_seris`. Functions,
+  graph functions and their parameters already had one.
+
+### Changed
+
+- A syntax error's message no longer ends with sqlparser's "at Line: L,
+  Column: C" where the drawing shows the place (URSA-24); the protocol's
+  `message` keeps it.
+
 ## [0.14.0] — 2026-12-01
 
 ### Highlights
