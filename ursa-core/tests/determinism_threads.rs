@@ -929,3 +929,46 @@ fn the_relabelled_build_is_thread_count_independent() {
         );
     }
 }
+
+/// The searches read a large top-down level on every thread (URSA-81): the
+/// distances, `k_hop`'s rows in the order returned and the path
+/// `shortest_path` picks are those of one thread.
+#[test]
+fn searches_are_thread_count_independent() {
+    use ursa_core::algo::{k_hop_distances_masked, shortest_path};
+    // Levels over the threshold for a parallel top-down step (64Ki frontier
+    // edges), and over a wave of it (64Ki edges per thread). Each run builds
+    // the graph afresh: with no transpose built, a search in direction `Out`
+    // stays top-down to the end.
+    let n = 40_000;
+    let (src, dst) = seeded_edges(n, 1_200_000);
+    let cold = || Topology::build(n, src.clone(), dst.clone());
+    // A node as far from node 0 as any: the search for it reads the large
+    // levels on its way.
+    let from_0 = bfs_distances(&cold(), 0, Direction::Out);
+    let far = (0..n as u32).max_by_key(|&v| from_0[v as usize]).unwrap();
+    assert!(from_0[far as usize] > 3);
+    let run = || {
+        let last = n as u32 - 1;
+        (
+            bfs_distances(&cold(), 0, Direction::Out),
+            k_hop_distances_masked(&cold(), None, &[0], 1000, Direction::Out),
+            shortest_path(&cold(), 0, far, Direction::Out),
+            shortest_path(&cold(), last, 7, Direction::Both),
+            bfs_distances(&cold(), 5, Direction::Both),
+            k_hop_distances_masked(&cold(), None, &[last], 3, Direction::In),
+        )
+    };
+    let reference = on_pool(1, run);
+    assert_eq!(reference.0, from_0);
+    assert_eq!(
+        reference.2.as_ref().map(Vec::len),
+        Some(from_0[far as usize] as usize + 1)
+    );
+    for &threads in &THREADS {
+        assert!(
+            on_pool(threads, run) == reference,
+            "a search diverged at {threads} threads"
+        );
+    }
+}
