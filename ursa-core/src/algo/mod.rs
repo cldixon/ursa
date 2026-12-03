@@ -40,8 +40,6 @@ mod propagation;
 pub mod quadtree;
 mod random_walk;
 mod rng;
-// PageRank reads through it from the next change (URSA-86).
-#[allow(dead_code)]
 mod slot_weights;
 mod subrounds;
 pub mod trace;

@@ -32,6 +32,14 @@
 //! by source, and it depends on nothing else: not on the budget, the bins,
 //! the blocks or the threads.
 //!
+//! **Masked and weighted** (URSA-86): with [`Carried`], only the slots a
+//! mask keeps are binned, and a slot carries its weight times its source's
+//! value. The edges of one source to one target then differ, and they are
+//! added in slot order: a block bins its slots in order, so the order above
+//! holds slot for slot. Mask and weights are read by slot, in step with the
+//! targets (URSA-41). A chunk is still a range of slots, kept or not, so its
+//! buffers are within the budget and partly used.
+//!
 //! **Bins** are cut by in-edge count, not only by width: after the in-degree
 //! relabel (#541) the first 2^16 nodes can receive half the edges, and a bin
 //! is summed by one thread. A bin's boundary falls on a multiple of a
@@ -50,6 +58,7 @@ use std::ops::Range;
 use std::sync::Mutex;
 
 use super::linked::Linked;
+use super::slot_weights::SlotMask;
 use crate::blocks::{block_count, for_each_task, Blocks};
 use crate::parallel::*;
 use crate::topology::{Adjacency, NeighborCursor};
@@ -187,6 +196,23 @@ fn in_edges(out: &Adjacency, n: usize, shift: u32, granules: usize) -> Vec<u64> 
     hist
 }
 
+/// What a push reads of each edge beside its target, by the adjacency's
+/// slots (URSA-86): by default every edge, carrying its source's value.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Carried<'a> {
+    /// The slots to push, when not all.
+    pub(crate) keep: Option<&'a SlotMask<'a>>,
+    /// Each slot's weight: the edge carries it times its source's value.
+    pub(crate) weights: Option<&'a [f64]>,
+}
+
+impl Carried<'_> {
+    /// Whether every edge carries its source's value as it is.
+    fn is_plain(&self) -> bool {
+        self.keep.is_none() && self.weights.is_none()
+    }
+}
+
 /// A block: a run of edge slots binned by one task.
 struct Block {
     /// Its slots.
@@ -219,6 +245,7 @@ struct Held {
 struct Plan<'a> {
     out: &'a Adjacency,
     linked: Option<&'a Linked>,
+    carried: Carried<'a>,
     bins: Bins,
     /// The bins grouped into tasks of about equal in-edge counts.
     groups: Blocks,
@@ -251,24 +278,31 @@ impl Plan<'_> {
         &self.starts[i * row..(i + 1) * row]
     }
 
-    /// `f(c, targets)` for every source with a slot in `block`, in order:
-    /// `c` the (compact) source, `targets` those of its slots in the block.
-    /// `buf` is scratch for a compressed segment.
+    /// `f(c, slot, targets)` for every source with a slot in `block`, in
+    /// order: `c` the (compact) source, `targets` those of its slots in the
+    /// block, the first of them slot `slot`. `buf` is scratch for a
+    /// compressed segment.
     #[inline(always)]
-    fn segments(&self, block: &Block, buf: &mut Vec<u32>, mut f: impl FnMut(usize, &[u32])) {
+    fn segments(&self, block: &Block, buf: &mut Vec<u32>, mut f: impl FnMut(usize, usize, &[u32])) {
         let out = self.out;
+        let width = self.linked.map_or(out.offsets.len() - 1, Linked::len);
         let (mut at, hi) = (block.slots.start, block.slots.end);
         let mut c = block.first;
-        // Consecutive linked nodes' slots are consecutive: the nodes between
-        // them have none.
-        while at < hi {
+        while at < hi && c < width {
             let u = self.node(c);
             let (start, end) = (out.offsets[u] as usize, out.offsets[u + 1] as usize);
+            // Unmasked, consecutive linked nodes' slots are consecutive: the
+            // nodes between them have none. Under a mask such a node can
+            // have slots, none of them kept: they are passed over.
+            if start >= hi {
+                break;
+            }
+            at = at.max(start);
             let stop = end.min(hi);
             if !out.is_packed() {
-                f(c, &out.targets[at..stop]);
+                f(c, at, &out.targets[at..stop]);
             } else if at == start && end <= hi {
-                f(c, out.neighbors_in(u as u32, buf));
+                f(c, at, out.neighbors_in(u as u32, buf));
             } else {
                 // A source cut by the block: from the block's first slot, or
                 // up to its last.
@@ -281,7 +315,7 @@ impl Plan<'_> {
                     let (t, _) = out.advance(&mut cursor).expect("a slot of the segment");
                     buf.push(t);
                 }
-                f(c, buf);
+                f(c, at, buf);
             }
             at = stop;
             c += 1;
@@ -301,7 +335,8 @@ pub(crate) struct Pushed<'a> {
 impl<'a> Pushed<'a> {
     /// The plan for summing over the in-edges of `out`'s targets, compact
     /// over `linked` when given, within `budget` bytes of bin buffers (and
-    /// one edge at least).
+    /// one edge at least). `carried` says which edges, and what each
+    /// carries.
     ///
     /// Beside the buffers it holds, for the run: each block's starts (at
     /// most an eighth of the budget, unless a chunk is one block), the
@@ -309,7 +344,12 @@ impl<'a> Pushed<'a> {
     /// the bins' tables (a few bytes per 2^16 nodes and 32 KiB) and, compact,
     /// 2 bytes per node. Two passes over the edges set it up: one counts
     /// the in-edges per granule, one each block's edges per bin.
-    pub(crate) fn new(out: &'a Adjacency, linked: Option<&'a Linked>, budget: usize) -> Self {
+    pub(crate) fn new(
+        out: &'a Adjacency,
+        linked: Option<&'a Linked>,
+        carried: Carried<'a>,
+        budget: usize,
+    ) -> Self {
         let n = out.offsets.len().saturating_sub(1);
         let m = out.n_slots();
         let width = linked.map_or(n, Linked::len);
@@ -384,6 +424,11 @@ impl<'a> Pushed<'a> {
             // many blocks cut it.
             let mut prev: Option<(usize, NeighborCursor)> = None;
             for block in &mut blocks {
+                // Under a mask the slots left can all be nodes' with no
+                // kept edge: the block then reads none.
+                if block.first >= width {
+                    continue;
+                }
                 let mut cursor = match prev {
                     Some((c, cursor)) if c == block.first => cursor,
                     _ => out.cursor(node(block.first) as u32),
@@ -399,6 +444,7 @@ impl<'a> Pushed<'a> {
         let mut plan = Plan {
             out,
             linked,
+            carried,
             bins,
             groups,
             piece,
@@ -417,8 +463,11 @@ impl<'a> Pushed<'a> {
             .zip(plan.blocks.par_iter())
             .for_each(|(starts, block)| {
                 let (of, shift) = (&plan.bins.of[..], plan.bins.shift);
-                plan.segments(block, &mut Vec::new(), |_, targets| {
-                    count(targets, of, shift, &mut starts[1..]);
+                plan.segments(block, &mut Vec::new(), |_, slot, targets| {
+                    match plan.carried.keep {
+                        None => count(targets, of, shift, &mut starts[1..]),
+                        Some(keep) => count_kept(targets, slot, keep, of, shift, &mut starts[1..]),
+                    }
                 });
                 for b in 0..n_bins {
                     starts[b + 1] += starts[b];
@@ -436,6 +485,8 @@ impl<'a> Pushed<'a> {
 
     /// `out[t] = finish(Σ share[v])` over the in-edges `v -> t` of every
     /// (compact) node `t`, the sum taken from `0.0` by ascending source.
+    /// With [`Carried`], over the kept in-edges, each adding its weight
+    /// times `share[v]`, by ascending source and then slot.
     pub(crate) fn sums(
         &mut self,
         share: &[f64],
@@ -480,8 +531,15 @@ fn bin(plan: &Plan, chunk: &Chunk, share: &[f64], low: &mut [u16], val: &mut [f6
         });
         held.next.copy_from_slice(&plan.starts(i)[..n_bins]);
         let (of, shift) = (&plan.bins.of[..], plan.bins.shift);
-        plan.segments(&plan.blocks[i], &mut Vec::new(), |c, targets| {
-            scatter(targets, share[c], of, shift, width, held, low, val);
+        let carried = plan.carried;
+        plan.segments(&plan.blocks[i], &mut Vec::new(), |c, slot, targets| {
+            if carried.is_plain() {
+                scatter(targets, share[c], of, shift, width, held, low, val);
+            } else {
+                scatter_carried(
+                    targets, slot, carried, share[c], of, shift, width, held, low, val,
+                );
+            }
         });
         // What is still held.
         for b in 0..n_bins {
@@ -523,6 +581,64 @@ fn scatter(
         let at = b * width + f;
         held_low[at] = t as u16;
         held_val[at] = s;
+        if f + 1 < width {
+            fill[b] = f as u32 + 1;
+        } else {
+            let k = next[b] as usize;
+            low[k..k + width].copy_from_slice(&held_low[b * width..(b + 1) * width]);
+            val[k..k + width].copy_from_slice(&held_val[b * width..(b + 1) * width]);
+            next[b] += width as u32;
+            fill[b] = 0;
+        }
+    }
+}
+
+/// [`count`] of the targets whose slots `keep` keeps: `targets[i]` is in
+/// slot `slot + i`.
+#[inline]
+fn count_kept(
+    targets: &[u32],
+    slot: usize,
+    keep: &SlotMask,
+    of: &[u16],
+    shift: u32,
+    counts: &mut [u32],
+) {
+    for (i, &t) in targets.iter().enumerate() {
+        if keep.keep(slot + i) {
+            counts[of[(t >> shift) as usize] as usize] += 1;
+        }
+    }
+}
+
+/// [`scatter`] with [`Carried`]: `targets[i]` is in slot `slot + i`, is
+/// held only if its slot is kept, and holds its slot's weight times `s`.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn scatter_carried(
+    targets: &[u32],
+    slot: usize,
+    carried: Carried,
+    s: f64,
+    of: &[u16],
+    shift: u32,
+    width: usize,
+    held: &mut Held,
+    low: &mut [u16],
+    val: &mut [f64],
+) {
+    let (fill, next) = (&mut held.fill[..], &mut held.next[..]);
+    let (held_low, held_val) = (&mut held.low[..], &mut held.val[..]);
+    let weights = carried.weights.map(|w| &w[slot..slot + targets.len()]);
+    for (i, &t) in targets.iter().enumerate() {
+        if carried.keep.is_some_and(|keep| !keep.keep(slot + i)) {
+            continue;
+        }
+        let b = of[(t >> shift) as usize] as usize;
+        let f = fill[b] as usize;
+        let at = b * width + f;
+        held_low[at] = t as u16;
+        held_val[at] = weights.map_or(s, |w| w[i] * s);
         if f + 1 < width {
             fill[b] = f as u32 + 1;
         } else {
