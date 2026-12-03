@@ -5,9 +5,9 @@
 //! is read once per level on which any of the 64 searches has it in the frontier,
 //! not once per search. Weighted (edge weight): one Dijkstra per source,
 //! parallelised over sources. Only the nodes with an edge are sources: an
-//! isolated node reaches nothing and scores `0.0` (URSA-82). Each rayon split
-//! allocates its scratch **once** and resets only the nodes it touched between
-//! passes or sources. Results are
+//! isolated node reaches nothing and scores `0.0` (URSA-82). Scratch comes from
+//! a pool no larger than the thread count, and a pass or source resets only the
+//! nodes it touched. Results are
 //! byte-identical to one search per source: the unweighted fold is an exact `i64`
 //! sum and count per source (order does not matter), and the weighted fold keeps
 //! the original ascending node-order summation so its `f64` total is bit-for-bit
@@ -15,6 +15,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::Mutex;
 
 use crate::parallel::*;
 
@@ -69,6 +70,29 @@ impl NodeSlots for Linked {
     #[inline(always)]
     fn node(&self, slot: u32) -> u32 {
         self.nodes()[slot as usize]
+    }
+}
+
+/// Scratch for the workers of one parallel loop. A piece of work takes one and
+/// gives it back, so only as many exist as ran at once, which is at most the
+/// thread count, and each is built once. Scratch made per rayon split
+/// (`for_each_init`) is built again for every split, and a loop is split many
+/// more times than there are threads (URSA-82).
+struct ScratchPool<T>(Mutex<Vec<T>>);
+
+impl<T> ScratchPool<T> {
+    fn new() -> Self {
+        ScratchPool(Mutex::new(Vec::new()))
+    }
+
+    /// Run `work` with a scratch from the pool, or a new one from `make` when
+    /// every one is in use. `work` must leave it as it found it.
+    fn with<R>(&self, make: impl FnOnce() -> T, work: impl FnOnce(&mut T) -> R) -> R {
+        let popped = self.0.lock().unwrap().pop();
+        let mut scratch = popped.unwrap_or_else(make);
+        let result = work(&mut scratch);
+        self.0.lock().unwrap().push(scratch);
+        result
     }
 }
 
@@ -277,10 +301,16 @@ fn closeness_passes<G: PassGraph>(
     source: impl Fn(usize) -> u32 + Sync,
 ) -> Vec<f64> {
     let mut values = vec![0.0f64; n_sources];
-    values.par_chunks_mut(BATCH).enumerate().for_each_init(
-        || ClosenessBatchScratch::new(graph.n_slots()),
-        |sc, (b, values)| closeness_batch(graph, |i| source(b * BATCH + i), values, sc),
-    );
+    let pool = ScratchPool::new();
+    values
+        .par_chunks_mut(BATCH)
+        .enumerate()
+        .for_each(|(b, values)| {
+            pool.with(
+                || ClosenessBatchScratch::new(graph.n_slots()),
+                |sc| closeness_batch(graph, |i| source(b * BATCH + i), values, sc),
+            )
+        });
     values
 }
 
@@ -490,7 +520,8 @@ fn closeness_weighted_linked(
 }
 
 /// The weighted closeness of each linked node, in node order, the sources in
-/// parallel. Each source's value is its own.
+/// parallel. Each source's value is its own, so the chunks only say how often
+/// a worker goes to the scratch pool.
 fn closeness_weighted_sources<S: NodeSlots>(
     topo: &Topology,
     weights: &[f64],
@@ -500,15 +531,20 @@ fn closeness_weighted_sources<S: NodeSlots>(
     slots: &S,
 ) -> Vec<f64> {
     let mut values = vec![0.0f64; linked.len()];
+    let pool = ScratchPool::new();
     values
-        .par_iter_mut()
-        .zip(linked.nodes().par_iter())
-        .for_each_init(
-            || ClosenessWeightedScratch::new(slots.n_slots()),
-            |sc, (value, &u)| {
-                *value = closeness_weighted_one(topo, weights, mask, dir, slots, u, sc)
-            },
-        );
+        .par_chunks_mut(BATCH)
+        .zip(linked.nodes().par_chunks(BATCH))
+        .for_each(|(values, sources)| {
+            pool.with(
+                || ClosenessWeightedScratch::new(slots.n_slots()),
+                |sc| {
+                    for (value, &u) in values.iter_mut().zip(sources) {
+                        *value = closeness_weighted_one(topo, weights, mask, dir, slots, u, sc);
+                    }
+                },
+            )
+        });
     values
 }
 
