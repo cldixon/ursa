@@ -22,15 +22,20 @@ use crate::topology::{Direction, EdgeMask, Topology};
 /// Sources per unweighted pass: one bit of a `u64` each (#422).
 const BATCH: usize = 64;
 
+/// A node's two words in [`ClosenessBatchScratch::state`].
+const SEEN: usize = 0;
+const NEXT: usize = 1;
+
 /// Reusable scratch for one batch of up to 64 unweighted searches run together
 /// (multi-source BFS, Then et al., VLDB 2014). Bit `i` of a node's word belongs
-/// to source `i` of the batch. `seen` and `next` are indexed by node and are all
+/// to source `i` of the batch. A node's `seen` and `next` words sit side by side
+/// (`state[v] = [seen, next]`): an edge visit reads one and then writes the
+/// other, so that is one cache line per visit, not two (URSA-82). Both are all
 /// zero between batches; the frontier is a dense list of `(node, word)` pairs, so
 /// a level reads its words in order. `touched` lists the nodes `seen` set a bit
 /// in, so the reset costs `O(reached)` rather than `O(n)`.
 struct ClosenessBatchScratch {
-    seen: Vec<u64>,
-    next: Vec<u64>,
+    state: Vec<[u64; 2]>,
     frontier: Vec<(u32, u64)>,
     reached: Vec<u32>,
     touched: Vec<u32>,
@@ -39,8 +44,7 @@ struct ClosenessBatchScratch {
 impl ClosenessBatchScratch {
     fn new(n: usize) -> Self {
         ClosenessBatchScratch {
-            seen: vec![0u64; n],
-            next: vec![0u64; n],
+            state: vec![[0u64; 2]; n],
             frontier: Vec::new(),
             reached: Vec::new(),
             touched: Vec::new(),
@@ -122,8 +126,7 @@ fn closeness_batch(
     sc: &mut ClosenessBatchScratch,
 ) {
     let ClosenessBatchScratch {
-        seen,
-        next,
+        state,
         frontier,
         reached,
         touched,
@@ -134,7 +137,7 @@ fn closeness_batch(
     for i in 0..k {
         let s = first + i as u32;
         let bit = 1u64 << i;
-        seen[s as usize] = bit;
+        state[s as usize][SEEN] = bit;
         frontier.push((s, bit));
         touched.push(s);
     }
@@ -145,23 +148,24 @@ fn closeness_batch(
     while !frontier.is_empty() {
         for &(v, word) in frontier.iter() {
             topo.for_each_neighbor(v, dir, mask, |w| {
-                let w = w as usize;
-                let new = word & !seen[w];
+                let st = &mut state[w as usize];
+                let new = word & !st[SEEN];
                 if new != 0 {
-                    if next[w] == 0 {
-                        reached.push(w as u32);
+                    if st[NEXT] == 0 {
+                        reached.push(w);
                     }
-                    next[w] |= new;
+                    st[NEXT] |= new;
                 }
             });
         }
         frontier.clear();
         for &w in reached.iter() {
-            let new = std::mem::take(&mut next[w as usize]);
-            if seen[w as usize] == 0 {
+            let st = &mut state[w as usize];
+            let new = std::mem::take(&mut st[NEXT]);
+            if st[SEEN] == 0 {
                 touched.push(w);
             }
-            seen[w as usize] |= new;
+            st[SEEN] |= new;
             frontier.push((w, new));
             let mut bits = new;
             while bits != 0 {
@@ -183,7 +187,7 @@ fn closeness_batch(
         };
     }
     for &w in touched.iter() {
-        seen[w as usize] = 0;
+        state[w as usize][SEEN] = 0;
     }
     touched.clear();
 }
