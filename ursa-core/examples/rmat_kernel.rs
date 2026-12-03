@@ -46,19 +46,26 @@
 //! hub with the most out-edges, then nodes with an edge, evenly strided).
 //! `--kernel hop --hops N` is `k_hop_distances_masked` to depth `N` from the
 //! same sources (`--sources 1`: the hub alone), its rows hashed sorted, as
-//! their order is not defined. `--kernel apl` is `avg_path_length` from about
-//! `--sources K` sources. Each follows `--direction` (#452):
+//! their order is not defined (and again in the order returned, which must
+//! not depend on the thread count). `--kernel apl` is `avg_path_length` from
+//! about `--sources K` sources. `--kernel path` is `shortest_path` from the
+//! hub to each other source and to the last node id. Each follows
+//! `--direction` (#452). `--cold` runs the kernel on a graph whose transpose
+//! is not built, as a graph just loaded is: a search in direction `out` then
+//! stays top-down (URSA-81):
 //!
 //! ```text
 //! cargo run --release -p ursa-core --example rmat_kernel -- \
 //!     --kernel hop --hops 2 --sources 1 --edges 64000000 --scale 22
+//! cargo run --release -p ursa-core --example rmat_kernel -- \
+//!     --kernel bfs --edges 64000000 --scale 22 --cold
 //! ```
 
 use std::time::Instant;
 
 use ursa_core::algo::{
     betweenness, bfs_distances, closeness_directed, k_hop_distances_masked, label_propagation,
-    louvain, triangle_count,
+    louvain, shortest_path, triangle_count,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, Topology};
@@ -201,6 +208,7 @@ fn main() {
     );
     let sources = number("--sources").unwrap_or(105);
     let parallel = args.iter().any(|a| a == "--parallel");
+    let cold = args.iter().any(|a| a == "--cold");
     let hops = number("--hops").unwrap_or(2) as u32;
     let dir = match arg(&args, "--direction").as_deref() {
         None | Some("out") => Direction::Out,
@@ -209,9 +217,8 @@ fn main() {
         Some(other) => panic!("--direction is out, in or both, not {other}"),
     };
 
-    let t = if let Some(percent) = number("--planted") {
-        let (n, src, dst) = planted(edges, percent);
-        Topology::build(n, src, dst)
+    let (vertices, src, dst) = if let Some(percent) = number("--planted") {
+        planted(edges, percent)
     } else {
         let (mut src, mut dst) = rmat(edges, scale, 42);
         let step = (vertices / slots) as u32;
@@ -220,9 +227,11 @@ fn main() {
                 .chain(dst.iter_mut())
                 .for_each(|v| *v *= step);
         }
-        Topology::build(vertices, src, dst)
+        (vertices, src, dst)
     };
-    let vertices = t.n_nodes();
+    // `--cold` builds the graph again below, after the sources are picked.
+    let again = cold.then(|| (src.clone(), dst.clone()));
+    let mut t = Topology::build(vertices, src, dst);
     // Built before timing, as an index read from storage has them.
     t.incoming();
     if kernel == "triangles" {
@@ -231,6 +240,10 @@ fn main() {
     let mut communities = None;
     // The sources of `bfs` and `hop`, picked before the clock starts.
     let picked = search_sources(&t, sources);
+    if let Some((src, dst)) = again {
+        // The same graph with no transpose built.
+        t = Topology::build(vertices, src, dst);
+    }
     // Where `bfs` and `hop` stop the clock: before hashing their output.
     let mut stop = None;
     let (start, cpu) = (Instant::now(), cpu_seconds());
@@ -274,10 +287,32 @@ fn main() {
             let hash = fnv(rows
                 .iter()
                 .map(|&(s, r, d)| (u64::from(s) << 32 | u64::from(r)) ^ (u64::from(d) << 56)));
+            let in_order = fnv((0..s.len())
+                .map(|i| (u64::from(s[i]) << 32 | u64::from(r[i])) ^ (u64::from(d[i]) << 56)));
             format!(
-                "{dir:?}, n={hops}, {} seeds, {} rows, result hash {hash:016x}",
+                "{dir:?}, n={hops}, {} seeds, {} rows, result hash {hash:016x}, \
+                 in order {in_order:016x}",
                 seeds.len(),
                 rows.len()
+            )
+        }
+        "path" => {
+            // The last node id is often isolated: a search that ends nowhere.
+            let last = vertices as u32 - 1;
+            let targets = picked[1..].iter().copied().chain([last]);
+            let paths: Vec<Option<Vec<u32>>> = targets
+                .map(|d| shortest_path(&t, picked[0], d, dir))
+                .collect();
+            stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+            let found = paths.iter().flatten().count();
+            // A path's nodes, then a mark for its end (or for no path).
+            let hash = fnv(paths.iter().flat_map(|p| {
+                let nodes = p.iter().flatten().map(|&v| u64::from(v));
+                nodes.chain([u64::MAX - u64::from(p.is_some())])
+            }));
+            format!(
+                "{dir:?}, {} targets, {found} found, result hash {hash:016x}",
+                paths.len()
             )
         }
         "apl" => {
@@ -293,7 +328,7 @@ fn main() {
         other => {
             panic!(
                 "--kernel is triangles, betweenness, label-propagation, louvain, closeness, \
-                 bfs, hop, apl or none, not {other}"
+                 bfs, hop, apl, path or none, not {other}"
             )
         }
     };
