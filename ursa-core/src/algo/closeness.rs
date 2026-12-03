@@ -111,9 +111,10 @@ pub fn closeness_directed(topo: &Topology, mask: Option<&EdgeMask>, dir: Directi
 ///
 /// A step ORs each frontier node's word into its neighbours' `next`, less what
 /// they have already seen; a node's adjacency list is read once per level on
-/// which any of the searches has it in the frontier, not once per search. When
-/// bit `i` first reaches a node at level `d`, `d` is added to source `i`'s
-/// distance sum and 1 to its reach count. Those are the integers the
+/// which any of the searches has it in the frontier, not once per search. Each
+/// node bit `i` first reaches at level `d` adds `d` to source `i`'s distance sum
+/// and 1 to its reach count, taken a level at a time: `d` times the number of
+/// nodes the source found on it ([`count_bits`]). Those are the integers the
 /// one-search-per-source kernel folded (every node at finite distance `≥ 1`
 /// once, at its BFS depth), so `reachable / sum` is the same `f64`, bit for bit.
 /// Scratch is clean on entry and left clean on exit.
@@ -167,15 +168,15 @@ fn closeness_batch(
             }
             st[SEEN] |= new;
             frontier.push((w, new));
-            let mut bits = new;
-            while bits != 0 {
-                let i = bits.trailing_zeros() as usize;
-                sum[i] += level;
-                reach[i] += 1;
-                bits &= bits - 1;
-            }
         }
         reached.clear();
+        // The new frontier's words are this level's discoveries.
+        let mut found = [0u32; BATCH];
+        count_bits(frontier, &mut found);
+        for ((sum, reach), &found) in sum.iter_mut().zip(reach.iter_mut()).zip(&found) {
+            *sum += level * i64::from(found);
+            *reach += i64::from(found);
+        }
         level += 1;
     }
 
@@ -190,6 +191,74 @@ fn closeness_batch(
         state[w as usize][SEEN] = 0;
     }
     touched.clear();
+}
+
+/// Below this many words, [`count_bits`] takes the set bits one by one: the
+/// counters' fixed cost (reading 64 counts out of the planes) is not repaid.
+const COUNT_PLAIN: usize = 16;
+
+/// `found[i]` = how many of the level's words have bit `i` set: how many nodes
+/// source `i` discovered on this level.
+///
+/// Taking each set bit of each word in turn is one step per discovered
+/// (source, node) pair, which is most of the work the 64-wide pass saved.
+/// Instead the words are added into 64 counters held as bit planes (plane `j`
+/// holds bit `j` of every counter), so one word costs a few word operations
+/// however many of its bits are set, and the counts are read out once per
+/// level (URSA-82). The counts are the same integers either way.
+fn count_bits(level: &[(u32, u64)], found: &mut [u32; BATCH]) {
+    if level.len() < COUNT_PLAIN {
+        for &(_, word) in level {
+            let mut bits = word;
+            while bits != 0 {
+                found[bits.trailing_zeros() as usize] += 1;
+                bits &= bits - 1;
+            }
+        }
+        return;
+    }
+    // A level has fewer than 2^32 nodes, so 32 planes hold any count.
+    let mut planes = [0u64; 32];
+    // Add `carry`, a word of weight `2^from`, into the counters.
+    let add = |planes: &mut [u64; 32], from: usize, mut carry: u64| {
+        let mut j = from;
+        while carry != 0 {
+            let p = planes[j];
+            planes[j] = p ^ carry;
+            carry &= p;
+            j += 1;
+        }
+    };
+    // A full adder on three words of equal weight: (carry, sum).
+    let csa = |a: u64, b: u64, c: u64| {
+        let u = a ^ b;
+        ((a & b) | (u & c), u ^ c)
+    };
+    // Eight words at a time go through a fixed adder tree into the planes of
+    // weight 1, 2 and 4, leaving one word of weight 8 to carry further up.
+    let mut eights = level.chunks_exact(8);
+    for c in &mut eights {
+        let (ones, twos, fours) = (planes[0], planes[1], planes[2]);
+        let (t0, ones) = csa(ones, c[0].1, c[1].1);
+        let (t1, ones) = csa(ones, c[2].1, c[3].1);
+        let (f0, twos) = csa(twos, t0, t1);
+        let (t2, ones) = csa(ones, c[4].1, c[5].1);
+        let (t3, ones) = csa(ones, c[6].1, c[7].1);
+        let (f1, twos) = csa(twos, t2, t3);
+        let (carry, fours) = csa(fours, f0, f1);
+        (planes[0], planes[1], planes[2]) = (ones, twos, fours);
+        add(&mut planes, 3, carry);
+    }
+    for &(_, word) in eights.remainder() {
+        add(&mut planes, 0, word);
+    }
+    for (j, &plane) in planes.iter().enumerate() {
+        let mut bits = plane;
+        while bits != 0 {
+            found[bits.trailing_zeros() as usize] += 1 << j;
+            bits &= bits - 1;
+        }
+    }
 }
 
 /// Weighted closeness centrality: as [`closeness`], but distances are minimum
@@ -583,6 +652,43 @@ mod tests {
                     let want = closeness_one(&t, mask, dir, u, &mut sc);
                     assert_eq!(got[u as usize].to_bits(), want.to_bits(), "{dir:?} u={u}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn count_bits_equals_counting_each_bit() {
+        // Every length around the plain/plane switch and the groups of eight,
+        // with sparse, dense and full words (URSA-82).
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for len in (0..80).chain([255, 256, 257, 1000, 4099]) {
+            for kind in 0..4 {
+                let level: Vec<(u32, u64)> = (0..len)
+                    .map(|i| {
+                        let word = match kind {
+                            0 => next(),
+                            1 => next() & next() & next(),
+                            2 => next() | next() | next(),
+                            _ => u64::MAX,
+                        };
+                        (i as u32, word)
+                    })
+                    .collect();
+                let mut want = [0u32; BATCH];
+                for &(_, word) in &level {
+                    for (i, count) in want.iter_mut().enumerate() {
+                        *count += (word >> i & 1) as u32;
+                    }
+                }
+                let mut got = [0u32; BATCH];
+                count_bits(&level, &mut got);
+                assert_eq!(got, want, "len={len} kind={kind}");
             }
         }
     }
