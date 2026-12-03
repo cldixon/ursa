@@ -6,21 +6,24 @@
 //! can be reconstructed. Both run to exhaustion (no `k` cap, unlike `k_hop`).
 //! `bfs_distances` switches direction on large levels (see the `frontier` module);
 //! `shortest_path` stays top-down, because which of several shortest paths it
-//! returns depends on the order the search finds nodes in.
+//! returns depends on the order the search finds nodes in. Both read a large
+//! top-down level on every thread, in a way that finds the nodes in the same
+//! order and from the same parents as one thread does (URSA-81).
 //!
 //! Direction is a per-operation parameter. `Both` is a true undirected walk over
 //! out- and in-neighbours, via the shared [`Topology::for_each_neighbor`] /
 //! [`Topology::for_each_weighted_neighbor`] helpers.
 
-use super::frontier::Frontier;
+use super::frontier::{atomic_u32s, top_down_goes_parallel, top_down_parallel, Frontier, Parents};
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// Hop distance from `source` to every node: `dist[v]` is the number of edges on
 /// a shortest `source → v` path, or `-1` if `v` is unreachable. `dist[source]` is
 /// `0`. An out-of-range `source` yields an all-`-1` vector.
 ///
-/// The search switches to bottom-up steps on large levels and may split those
-/// across threads (see the `frontier` module); the distances are the same.
+/// The search switches to bottom-up steps on large levels and may split a
+/// large level, of either kind, across threads (see the `frontier` module);
+/// the distances are the same.
 pub fn bfs_distances(topo: &Topology, source: u32, dir: Direction) -> Vec<i32> {
     let n = topo.n_nodes();
     let mut dist = vec![-1i32; n];
@@ -83,9 +86,26 @@ pub fn shortest_path_masked(
     let mut frontier = vec![source];
     let mut next = Vec::new();
     let mut found = false;
+    // The scratch of the parallel steps, allocated by the first one.
+    let mut claim = Vec::new();
 
     'search: while !frontier.is_empty() {
         next.clear();
+        if top_down_goes_parallel(topo, dir, &frontier) {
+            // A large level, on every thread (URSA-81): the same next level
+            // in the same order, and each node's parent the frontier node
+            // that the loop below finds it from. The loop stops at the node
+            // that reaches the target and this reads the whole level, which
+            // changes no parent on the path.
+            let marks = Parents(atomic_u32s(&mut parent));
+            top_down_parallel(topo, dir, mask, &frontier, &mut claim, &marks, &mut next);
+            if parent[target as usize] != 0 {
+                found = true;
+                break 'search;
+            }
+            std::mem::swap(&mut frontier, &mut next);
+            continue;
+        }
         for &u in &frontier {
             let mut hit = false;
             topo.for_each_neighbor(u, dir, mask, |v| {

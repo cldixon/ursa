@@ -33,6 +33,8 @@ pub(crate) mod prefetch;
 pub mod topology;
 
 #[doc(hidden)]
+pub use algo::frontier::set_top_down_parallel_min_edges;
+#[doc(hidden)]
 pub use blocks::set_block_count;
 
 pub use id_map::{EdgeInterner, IdError, IdMap, KeyRows};

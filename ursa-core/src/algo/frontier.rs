@@ -25,9 +25,18 @@
 //! A bottom-up step in direction `Out` reads the in-adjacency. It is used only
 //! when that is already built or stored (see [`Topology::incoming_is_cheap`]):
 //! the search never builds a transpose just to go bottom-up.
+//!
+//! **A large top-down level is read on every thread** (URSA-81), and comes
+//! out exactly as one thread reads it: the same nodes in the same order, each
+//! found from the same frontier node. See [`top_down_parallel`]. A search in
+//! direction `Out` over a graph whose transpose is not built never goes
+//! bottom-up, so without this it ran on one thread from end to end.
 
-use crate::blocks::Blocks;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
+
+use crate::blocks::{block_count, Blocks};
 use crate::parallel::*;
+use crate::prefetch::prefetch;
 use crate::topology::{Adjacency, Direction, EdgeMask, Topology};
 
 /// Go bottom-up when the frontier's edges exceed `1 / ALPHA` of the edges not
@@ -42,6 +51,44 @@ const BETA: usize = 24;
 const SCAN: u64 = 16;
 /// The fewest nodes for which a bottom-up step is split across threads.
 const PARALLEL_MIN_NODES: usize = 1 << 16;
+/// The fewest frontier edges for which a top-down step is split across
+/// threads (URSA-81), as for the crate's other parallel loops over edges. The
+/// parallel step takes about 1.3 times the serial loop's CPU time and two
+/// forks per wave, so a smaller level gains little or loses.
+const TOP_DOWN_PARALLEL_MIN_EDGES: u64 = 1 << 16;
+/// How many edge ends ahead a parallel top-down step asks for a claim.
+const AHEAD: usize = 16;
+/// The frontier edges per thread that a parallel top-down step reads before
+/// it marks what they found (a wave, see [`top_down_parallel`]). Of 16Ki to
+/// 4Mi, this took the least CPU time on an R-MAT graph of 64M edges; larger
+/// waves fork less often. Small in the tests, so that theirs have many waves.
+const WAVE_EDGES: u64 = if cfg!(test) { 256 } else { 1 << 16 };
+
+/// The visited flags are a bit per node, in words of this many bits. A word
+/// is a `usize` so that it can be shared as an `AtomicUsize`, which has the
+/// same layout on every target.
+const WORD: usize = usize::BITS as usize;
+const SHIFT: u32 = usize::BITS.trailing_zeros();
+
+/// A fixed top-down threshold overriding the default (0: none). See
+/// [`set_top_down_parallel_min_edges`].
+static TOP_DOWN_MIN_EDGES: AtomicU64 = AtomicU64::new(0);
+
+/// Fix the fewest frontier edges for which a top-down level is read in
+/// parallel (`None`: back to the default). Process-wide; for tests that check
+/// a search's output does not depend on it, and for timing, not for tuning.
+#[doc(hidden)]
+pub fn set_top_down_parallel_min_edges(edges: Option<u64>) {
+    TOP_DOWN_MIN_EDGES.store(edges.map_or(0, |e| e.max(1)), Relaxed);
+}
+
+/// The fewest frontier edges for which a top-down level is read in parallel.
+fn top_down_min_edges() -> u64 {
+    match TOP_DOWN_MIN_EDGES.load(Relaxed) {
+        0 => TOP_DOWN_PARALLEL_MIN_EDGES,
+        fixed => fixed,
+    }
+}
 
 /// How a search picks each level's direction. Only the tests force one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,8 +107,12 @@ pub(crate) enum Policy {
 /// One breadth-first search's state, reusable across searches over the same
 /// graph (see [`Frontier::reset`]).
 pub(crate) struct Frontier {
-    /// `visited[v]`: `v` is a seed or has been reached.
-    visited: Vec<bool>,
+    /// The number of nodes.
+    n: usize,
+    /// Bit `v`: `v` is a seed or has been reached. A bit per node, not a
+    /// byte (URSA-81): an eighth of the memory a search reads at random, and
+    /// a bottom-up step passes a word of visited nodes with one test.
+    visited: Vec<usize>,
     /// The current level.
     frontier: Vec<u32>,
     next: Vec<u32>,
@@ -78,28 +129,35 @@ pub(crate) struct Frontier {
     /// The edges (adjacency slots in the search's direction) not yet read from
     /// a frontier.
     unexplored: u64,
-    /// Whether a bottom-up step on a large graph may run on several threads.
+    /// The current level's edges, as the last [`Frontier::choose`] counted.
+    front_edges: u64,
+    /// Whether a large step may run on several threads.
     parallel: bool,
+    /// The fewest frontier edges for which a top-down step does.
+    top_down_min: u64,
+    /// The scratch of a parallel top-down step (see [`top_down_parallel`]);
+    /// all zero between steps. Allocated on the first one.
+    claim: Vec<u32>,
     policy: Policy,
 }
 
 impl Frontier {
     /// State for many searches, one after another, over a graph of `n` nodes,
-    /// each one among many running in parallel: a bottom-up step runs on the
+    /// each one among many running in parallel: every step runs on the
     /// calling thread.
     pub(crate) fn new(n: usize) -> Self {
         Self::make(n, false, true)
     }
 
-    /// State for one search over a graph of `n` nodes, whose bottom-up steps
-    /// may split their scan across threads. It is not [`reset`](Self::reset)
+    /// State for one search over a graph of `n` nodes, whose large steps may
+    /// split their scan across threads. It is not [`reset`](Self::reset)
     /// for another search: it does not keep the list of nodes reached.
     pub(crate) fn once(n: usize) -> Self {
         Self::make(n, true, false)
     }
 
-    /// Let this state's bottom-up steps split their scan across threads: it
-    /// is not one of many searches running in parallel.
+    /// Let this state's large steps split their scan across threads: it is
+    /// not one of many searches running in parallel.
     pub(crate) fn parallel(mut self) -> Self {
         self.parallel = true;
         self
@@ -107,7 +165,8 @@ impl Frontier {
 
     fn make(n: usize, parallel: bool, track: bool) -> Self {
         Frontier {
-            visited: vec![false; n],
+            n,
+            visited: vec![0; n.div_ceil(WORD)],
             frontier: Vec::new(),
             next: Vec::new(),
             touched: Vec::new(),
@@ -115,7 +174,10 @@ impl Frontier {
             bits: Vec::new(),
             bottom_up: false,
             unexplored: 0,
+            front_edges: 0,
             parallel,
+            top_down_min: top_down_min_edges(),
+            claim: Vec::new(),
             policy: Policy::Auto,
         }
     }
@@ -126,13 +188,19 @@ impl Frontier {
         self
     }
 
+    /// Read a top-down level of at least `edges` edges in parallel.
+    #[cfg(test)]
+    pub(crate) fn with_top_down_min(mut self, edges: u64) -> Self {
+        self.top_down_min = edges;
+        self
+    }
+
     /// Start a search from `seeds` (level 0). Out-of-range seeds and repeats
     /// are dropped. The state must be fresh or [`reset`](Self::reset).
     pub(crate) fn start(&mut self, topo: &Topology, dir: Direction, seeds: &[u32]) {
-        let n = self.visited.len();
         for &s in seeds {
-            if (s as usize) < n && !self.visited[s as usize] {
-                self.visited[s as usize] = true;
+            if (s as usize) < self.n && !is_set(&self.visited, s) {
+                set(&mut self.visited, s);
                 self.frontier.push(s);
                 if self.track {
                     self.touched.push(s);
@@ -182,11 +250,14 @@ impl Frontier {
     /// not track what it reached).
     pub(crate) fn reset(&mut self) {
         debug_assert!(self.track, "a one-search state is not reset");
-        if !self.track || self.touched.len() > self.visited.len() / 8 {
-            self.visited.fill(false);
+        // A pass writes a word per 64 nodes, in order; a reached node costs
+        // a write somewhere.
+        if !self.track || self.touched.len() > self.n / 16 {
+            self.visited.fill(0);
         } else {
             for &v in &self.touched {
-                self.visited[v as usize] = false;
+                // Every node of the word that is set is in the list too.
+                self.visited[v as usize >> SHIFT] = 0;
             }
         }
         self.touched.clear();
@@ -194,14 +265,23 @@ impl Frontier {
         self.next.clear();
     }
 
-    /// The visited flags: the seeds and every node reached.
+    /// The visited flags, one per node: the seeds and every node reached.
     pub(crate) fn into_visited(self) -> Vec<bool> {
-        self.visited
+        // Zeroed by the allocator: only the reached nodes' flags are written.
+        let mut flags = vec![false; self.n];
+        for (w, &word) in self.visited.iter().enumerate() {
+            let mut set = word;
+            while set != 0 {
+                flags[w * WORD + set.trailing_zeros() as usize] = true;
+                set &= set - 1;
+            }
+        }
+        flags
     }
 
     /// Whether the next step goes bottom-up, and the bookkeeping for the rule.
     fn choose(&mut self, topo: &Topology, dir: Direction) -> bool {
-        let n = self.visited.len();
+        let n = self.n;
         let front_edges: u64 = {
             let degree = |adj: &Adjacency| -> u64 {
                 self.frontier
@@ -226,20 +306,34 @@ impl Frontier {
             }
         };
         self.unexplored = self.unexplored.saturating_sub(front_edges);
+        self.front_edges = front_edges;
         up
     }
 
     fn top_down_step(&mut self, topo: &Topology, dir: Direction, mask: Option<&EdgeMask>) {
+        // The parallel step finds the same level in the same order, so which
+        // one runs shows in nothing but the time.
+        let split = self.parallel
+            && self.front_edges >= self.top_down_min
+            && self.frontier.len() > 1
+            && current_num_threads() > 1;
         let Frontier {
             visited,
             frontier,
             next,
+            claim,
             ..
         } = self;
+        if split {
+            let marks = Bits(atomic_words(visited));
+            top_down_parallel(topo, dir, mask, frontier, claim, &marks, next);
+            return;
+        }
         for &u in frontier.iter() {
             topo.for_each_neighbor(u, dir, mask, |v| {
-                if !visited[v as usize] {
-                    visited[v as usize] = true;
+                let (w, bit) = (v as usize >> SHIFT, 1usize << (v as usize & (WORD - 1)));
+                if visited[w] & bit == 0 {
+                    visited[w] |= bit;
                     next.push(v);
                 }
             });
@@ -247,7 +341,7 @@ impl Frontier {
     }
 
     fn bottom_up_step(&mut self, topo: &Topology, dir: Direction, mask: Option<&EdgeMask>) {
-        let n = self.visited.len();
+        let n = self.n;
         if self.bits.is_empty() {
             self.bits = vec![0u64; n.div_ceil(64)];
         }
@@ -265,23 +359,42 @@ impl Frontier {
         let joins = |v: u32| {
             reaches(first, v, mask, bits) || second.is_some_and(|adj| reaches(adj, v, mask, bits))
         };
+        // The unvisited nodes of word `w` that join, in node order: a word of
+        // visited nodes costs one test.
+        let scan = |w: usize, word: &mut usize, found: &mut Vec<u32>| {
+            let base = w * WORD;
+            // The last word may run past the nodes.
+            let nodes = if n - base >= WORD {
+                usize::MAX
+            } else {
+                (1 << (n - base)) - 1
+            };
+            let mut free = !*word & nodes;
+            while free != 0 {
+                let bit = free.trailing_zeros();
+                free &= free - 1;
+                let v = (base + bit as usize) as u32;
+                if joins(v) {
+                    *word |= 1 << bit;
+                    found.push(v);
+                }
+            }
+        };
         let threads = current_num_threads();
         if self.parallel && threads > 1 && n >= PARALLEL_MIN_NODES {
-            // Each block writes only its own flags; the blocks' finds are
+            // Each block writes only its own words; the blocks' finds are
             // joined in block order, so the level is in node order as on one
-            // thread. The blocks are of about equal degree in the edges read
-            // (see `Blocks`).
-            let blocks = Blocks::new(n, |v| {
-                first.offsets[v] + second.map_or(0, |adj| adj.offsets[v])
+            // thread. The blocks are whole words, of about equal degree in
+            // the edges read (see `Blocks`).
+            let words = self.visited.len();
+            let before = |adj: &Adjacency, w: usize| adj.offsets[(w * WORD).min(n)];
+            let blocks = Blocks::with_count(words, block_count(n).min(words), |w| {
+                before(first, w) + second.map_or(0, |adj| before(adj, w))
             });
-            let parts: Vec<Vec<u32>> = blocks.map_mut(&mut self.visited, |nodes, flags| {
+            let parts: Vec<Vec<u32>> = blocks.map_mut(&mut self.visited, |ws, piece| {
                 let mut found = Vec::new();
-                for (v, seen) in nodes.zip(flags) {
-                    let v = v as u32;
-                    if !*seen && joins(v) {
-                        *seen = true;
-                        found.push(v);
-                    }
+                for (w, word) in ws.zip(piece) {
+                    scan(w, word, &mut found);
                 }
                 found
             });
@@ -289,16 +402,261 @@ impl Frontier {
                 self.next.extend_from_slice(&part);
             }
         } else {
-            for (v, seen) in self.visited.iter_mut().enumerate() {
-                if !*seen && joins(v as u32) {
-                    *seen = true;
-                    self.next.push(v as u32);
-                }
+            for (w, word) in self.visited.iter_mut().enumerate() {
+                scan(w, word, &mut self.next);
             }
         }
         for &u in &self.frontier {
             self.bits[u as usize >> 6] = 0;
         }
+    }
+}
+
+#[inline]
+fn is_set(words: &[usize], v: u32) -> bool {
+    words[v as usize >> SHIFT] >> (v as usize & (WORD - 1)) & 1 == 1
+}
+
+#[inline]
+fn set(words: &mut [usize], v: u32) {
+    words[v as usize >> SHIFT] |= 1 << (v as usize & (WORD - 1));
+}
+
+/// `words`, to be read and written from several threads.
+fn atomic_words(words: &mut [usize]) -> &[AtomicUsize] {
+    // SAFETY: `AtomicUsize` has the size and alignment of `usize`, and the
+    // exclusive borrow lasts as long as the shared one returned.
+    unsafe { &*(words as *mut [usize] as *const [AtomicUsize]) }
+}
+
+/// `xs`, to be read and written from several threads.
+pub(crate) fn atomic_u32s(xs: &mut [u32]) -> &[AtomicU32] {
+    // SAFETY: `AtomicU32` has the size and alignment of `u32`, and the
+    // exclusive borrow lasts as long as the shared one returned.
+    unsafe { &*(xs as *mut [u32] as *const [AtomicU32]) }
+}
+
+/// What a search knows of each node, shared by the threads of one
+/// [`top_down_parallel`] step.
+pub(crate) trait Marks: Sync {
+    /// Whether `v` was reached before this step.
+    fn seen(&self, v: u32) -> bool;
+    /// Record that this step reached `v` from the frontier node `from`.
+    /// Called once for each node reached, from any thread.
+    fn mark(&self, v: u32, from: u32);
+}
+
+/// A bit per node: [`Frontier`]'s visited flags.
+struct Bits<'a>(&'a [AtomicUsize]);
+
+impl Marks for Bits<'_> {
+    #[inline]
+    fn seen(&self, v: u32) -> bool {
+        self.0[v as usize >> SHIFT].load(Relaxed) >> (v as usize & (WORD - 1)) & 1 == 1
+    }
+
+    #[inline]
+    fn mark(&self, v: u32, _from: u32) {
+        // Other threads set other bits of the word.
+        self.0[v as usize >> SHIFT].fetch_or(1 << (v as usize & (WORD - 1)), Relaxed);
+    }
+}
+
+/// Each node's parent plus one, 0 while it is not reached: the scratch of
+/// `shortest_path`.
+pub(crate) struct Parents<'a>(pub(crate) &'a [AtomicU32]);
+
+impl Marks for Parents<'_> {
+    #[inline]
+    fn seen(&self, v: u32) -> bool {
+        self.0[v as usize].load(Relaxed) != 0
+    }
+
+    #[inline]
+    fn mark(&self, v: u32, from: u32) {
+        self.0[v as usize].store(from + 1, Relaxed);
+    }
+}
+
+/// Whether a top-down step from `frontier` is worth splitting across threads
+/// (see [`top_down_parallel`]): there are threads, and the level has enough
+/// edges.
+pub(crate) fn top_down_goes_parallel(topo: &Topology, dir: Direction, frontier: &[u32]) -> bool {
+    let min = top_down_min_edges();
+    let both = dir == Direction::Both;
+    // Most searches are in a graph too small for any level to be: they pay
+    // nothing for the count below.
+    if current_num_threads() <= 1
+        || frontier.len() <= 1
+        || (topo.n_edges() as u64) << u32::from(both) < min
+    {
+        return false;
+    }
+    let (first, second) = adjacencies(topo, dir);
+    let mut edges = 0u64;
+    frontier.iter().any(|&u| {
+        edges += u64::from(first.degree(u)) + second.map_or(0, |adj| u64::from(adj.degree(u)));
+        edges >= min
+    })
+}
+
+/// The adjacencies a top-down step in `dir` reads, in the order it reads
+/// them.
+fn adjacencies(topo: &Topology, dir: Direction) -> (&Adjacency, Option<&Adjacency>) {
+    match dir {
+        Direction::Out => (topo.out(), None),
+        Direction::In => (topo.incoming(), None),
+        Direction::Both => (topo.out(), Some(topo.incoming())),
+    }
+}
+
+/// One top-down step on every thread, with the result of the serial one
+/// (URSA-81): `next` gets the nodes not yet seen that have a neighbour (in
+/// `dir`, over kept edges) in `frontier`, in the order one thread finds them,
+/// and each is marked as reached from the frontier node one thread reaches
+/// it from.
+///
+/// One thread reads the frontier in order, and each node's edges in slot
+/// order; a node joins `next` at the first edge that leads to it. So the
+/// node belongs to the earliest frontier node with an edge to it, and `next`
+/// is the frontier nodes' finds, one frontier node after another. Here a
+/// stretch of the frontier is cut into blocks of about equal degree (see
+/// [`Blocks`]), and:
+///
+/// 1. Every block reads its edges. For each end `v` not yet seen it raises
+///    `claim[v]` to its frontier node's key (`fetch_max`; an earlier node
+///    has a higher key, and 0 is no claim), and keeps `(v, key)` if that
+///    raised it. The highest key is that of the earliest frontier node with
+///    an edge to `v`, on any schedule, and the block that holds that node
+///    kept it once: a second edge from the same node raises nothing.
+/// 2. Every block goes through what it kept, in the order it kept it, and
+///    passes on each `v` whose claim is still its own: marks it, and clears
+///    the claim. The blocks' lists, one after another, are the stretch's
+///    part of `next`.
+///
+/// The edges are read once; step 2 reads only the nodes a block claimed,
+/// which are few more than it wins. Nothing depends on the blocks, the
+/// thread count or the schedule: a block keeps a node its frontier nodes do
+/// not win only to drop it in step 2.
+///
+/// The frontier is taken a stretch (a **wave**) at a time, in order, each
+/// wave marking what it found before the next one reads. In step 1 an end
+/// found earlier in the same wave is not yet marked, so it costs a read of
+/// its claim, somewhere in four bytes per node, where the serial loop reads
+/// a bit it has just set. On a large level most edges lead to nodes the
+/// level has found already: read as one wave, an R-MAT graph's levels took
+/// 1.7 times the serial loop's CPU time, and in waves 1.3 times. With waves
+/// those edges stop at the mark as they do serially, but for the ones found
+/// in their own wave.
+///
+/// `claim` is a slot per node, all zero before and after; it is allocated
+/// here the first time (zeroed by the allocator, so the pages of nodes no
+/// level claims are never written).
+pub(crate) fn top_down_parallel<M: Marks>(
+    topo: &Topology,
+    dir: Direction,
+    mask: Option<&EdgeMask>,
+    frontier: &[u32],
+    claim: &mut Vec<u32>,
+    marks: &M,
+    next: &mut Vec<u32>,
+) {
+    if claim.is_empty() {
+        *claim = vec![0u32; topo.n_nodes()];
+    }
+    let claim = atomic_u32s(claim);
+    // The frontier's nodes are distinct, so an index is below the node
+    // count, which is at most `u32::MAX`: every key is at least 1.
+    let key_of = |i: usize| u32::MAX - i as u32;
+    // Resolved here, not by the first task to read an edge.
+    let (first, second) = adjacencies(topo, dir);
+    // through[i]: the edges of the frontier nodes up to and with `i`.
+    let mut through: Vec<u64> = frontier
+        .par_iter()
+        .map(|&u| u64::from(first.degree(u)) + second.map_or(0, |adj| u64::from(adj.degree(u))))
+        .collect();
+    let mut total = 0;
+    for edges in &mut through {
+        total += *edges;
+        *edges = total;
+    }
+    let before = |i: usize| if i == 0 { 0 } else { through[i - 1] };
+    // A node costs its edges plus one, as in `Blocks`.
+    let cost = |i: usize| before(i) + i as u64;
+    let wave_cost = WAVE_EDGES * current_num_threads() as u64;
+
+    let mut lo = 0;
+    while lo < frontier.len() {
+        // The wave ends at the first node that fills it.
+        let full = cost(lo) + wave_cost;
+        let (mut a, mut b) = (lo + 1, frontier.len());
+        while a < b {
+            let mid = a + (b - a) / 2;
+            if cost(mid) < full {
+                a = mid + 1;
+            } else {
+                b = mid;
+            }
+        }
+        let hi = a;
+        let blocks = Blocks::new(hi - lo, |i| before(lo + i));
+        let kept: Vec<Vec<(u32, u32)>> = blocks.map(|block| {
+            let mut mine = Vec::new();
+            // An end's claim is a read somewhere in an array of every node,
+            // so it is asked for here and looked at `AHEAD` ends later, in
+            // the same order (key 0: no end waiting).
+            let mut waiting = [(0u32, 0u32); AHEAD];
+            let mut at = 0;
+            let stake = |(v, key): (u32, u32), mine: &mut Vec<(u32, u32)>| {
+                let slot = &claim[v as usize];
+                // An end claimed by an earlier node costs the read alone.
+                if slot.load(Relaxed) < key && slot.fetch_max(key, Relaxed) < key {
+                    mine.push((v, key));
+                }
+            };
+            for i in block {
+                let key = key_of(lo + i);
+                topo.for_each_neighbor(frontier[lo + i], dir, mask, |v| {
+                    if !marks.seen(v) {
+                        prefetch(claim, v as usize);
+                        let due = std::mem::replace(&mut waiting[at], (v, key));
+                        at = (at + 1) % AHEAD;
+                        if due.1 != 0 {
+                            stake(due, &mut mine);
+                        }
+                    }
+                });
+            }
+            // Those still waiting, the oldest first.
+            for k in 0..AHEAD {
+                let due = waiting[(at + k) % AHEAD];
+                if due.1 != 0 {
+                    stake(due, &mut mine);
+                }
+            }
+            mine
+        });
+        let parts: Vec<Vec<u32>> = kept
+            .into_par_iter()
+            .map(|mine| {
+                let mut won = Vec::new();
+                for (v, key) in mine {
+                    let slot = &claim[v as usize];
+                    if slot.load(Relaxed) == key {
+                        // Only this entry holds `v`'s final claim: no one
+                        // else marks it or reads the cleared slot as theirs.
+                        slot.store(0, Relaxed);
+                        marks.mark(v, frontier[(u32::MAX - key) as usize]);
+                        won.push(v);
+                    }
+                }
+                won
+            })
+            .collect();
+        for part in parts {
+            next.extend_from_slice(&part);
+        }
+        lo = hi;
     }
 }
 
@@ -440,6 +798,201 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// `f` on a pool of `threads` threads (on the calling thread without
+    /// `rayon`).
+    fn on_pool<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
+        #[cfg(feature = "rayon")]
+        return rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(f);
+        #[cfg(not(feature = "rayon"))]
+        {
+            let _ = threads;
+            f()
+        }
+    }
+
+    /// A multigraph skewed towards a few hubs scattered over the ids, with
+    /// self-loops, repeated edges and nodes with no edge, in the plain and
+    /// the compressed layout, and a mask.
+    fn skewed(n: u32, m: usize, seed: u64) -> ([Topology; 2], EdgeMask) {
+        let mut st = seed;
+        let pick = |st: &mut u64| {
+            let x = (next(st) % (1 << 20)) as f64 / (1 << 20) as f64;
+            let rank = (x * x * x * (n - n / 8) as f64) as u64;
+            (rank.wrapping_mul(0x9E37_79B9) % u64::from(n)) as u32
+        };
+        let mut src = Vec::with_capacity(m);
+        let mut dst = Vec::with_capacity(m);
+        while src.len() < m {
+            let (s, d) = (pick(&mut st), pick(&mut st));
+            match next(&mut st) % 16 {
+                0 => {
+                    src.push(s);
+                    dst.push(s);
+                }
+                1 => {
+                    src.extend([s, s, s]);
+                    dst.extend([d, d, d]);
+                }
+                _ => {
+                    src.push(s);
+                    dst.push(d);
+                }
+            }
+        }
+        let keep: Vec<bool> = (0..src.len())
+            .map(|_| !next(&mut st).is_multiple_of(3))
+            .collect();
+        let plain = Topology::build(n as usize, src.clone(), dst.clone());
+        let packed = Topology::build(n as usize, src, dst).compressed(None);
+        ([plain, packed], EdgeMask::from_bools(&keep))
+    }
+
+    /// One top-down step as one thread takes it: the next level in the order
+    /// found, and each node's parent plus one written to `parent`.
+    fn serial_step(
+        t: &Topology,
+        dir: Direction,
+        mask: Option<&EdgeMask>,
+        frontier: &[u32],
+        parent: &mut [u32],
+    ) -> Vec<u32> {
+        let mut found = Vec::new();
+        for &u in frontier {
+            t.for_each_neighbor(u, dir, mask, |v| {
+                if parent[v as usize] == 0 {
+                    parent[v as usize] = u + 1;
+                    found.push(v);
+                }
+            });
+        }
+        found
+    }
+
+    #[test]
+    fn a_parallel_top_down_step_is_the_serial_one() {
+        for (n, m, seed) in [(40u32, 300, 1), (700, 6000, 2), (5000, 30_000, 3)] {
+            let (layouts, mask) = skewed(n, m, seed);
+            for (t, threads) in layouts.iter().zip([[1, 3], [2, 8]]) {
+                // Built before the pools' tasks ask for it.
+                t.incoming();
+                for dir in [Direction::Out, Direction::In, Direction::Both] {
+                    for mk in [None, Some(&mask)] {
+                        for seeds in [vec![0u32], vec![n - 1, 5, 17, 6]] {
+                            for threads in threads {
+                                let what = format!("n={n} {dir:?} {seeds:?} {threads} threads");
+                                on_pool(threads, || {
+                                    let mut want_parent = vec![0u32; n as usize];
+                                    for &s in &seeds {
+                                        want_parent[s as usize] = s + 1;
+                                    }
+                                    let mut parent = want_parent.clone();
+                                    let mut frontier = seeds.clone();
+                                    let mut claim = Vec::new();
+                                    let mut levels = 0;
+                                    while !frontier.is_empty() {
+                                        let want =
+                                            serial_step(t, dir, mk, &frontier, &mut want_parent);
+                                        let mut got = Vec::new();
+                                        top_down_parallel(
+                                            t,
+                                            dir,
+                                            mk,
+                                            &frontier,
+                                            &mut claim,
+                                            &Parents(atomic_u32s(&mut parent)),
+                                            &mut got,
+                                        );
+                                        assert_eq!(got, want, "{what}, level {levels}");
+                                        assert_eq!(parent, want_parent, "{what}, level {levels}");
+                                        assert!(claim.iter().all(|&c| c == 0), "{what}");
+                                        frontier = got;
+                                        levels += 1;
+                                    }
+                                    assert!(levels > 2, "{what}: a search of several levels");
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every level of a search, in the order found, and the visited flags.
+    fn ordered_levels(
+        t: &Topology,
+        mask: Option<&EdgeMask>,
+        seeds: &[u32],
+        dir: Direction,
+        mut f: Frontier,
+    ) -> (Vec<Vec<u32>>, Vec<bool>) {
+        f.start(t, dir, seeds);
+        let mut out = vec![f.level().to_vec()];
+        while f.advance(t, dir, mask) {
+            out.push(f.level().to_vec());
+        }
+        (out, f.into_visited())
+    }
+
+    #[test]
+    fn a_search_split_across_threads_finds_each_level_in_the_same_order() {
+        // Sizes on either side of the bottom-up step's parallel threshold.
+        for (n, m, seed) in [(700u32, 6000, 4), (70_000, 400_000, 5)] {
+            let (layouts, mask) = skewed(n, m, seed);
+            for t in &layouts {
+                t.incoming();
+                for dir in [Direction::Out, Direction::In, Direction::Both] {
+                    for mk in [None, Some(&mask)] {
+                        for policy in [Policy::TopDown, Policy::Auto] {
+                            let seeds = [3u32, n - 1, 3];
+                            let serial = Frontier::make(n as usize, false, true);
+                            let want =
+                                ordered_levels(t, mk, &seeds, dir, serial.with_policy(policy));
+                            for threads in [1, 2, 3, 8] {
+                                let got = on_pool(threads, || {
+                                    let split = Frontier::once(n as usize)
+                                        .with_policy(policy)
+                                        .with_top_down_min(1);
+                                    ordered_levels(t, mk, &seeds, dir, split)
+                                });
+                                assert!(
+                                    got == want,
+                                    "n={n} {dir:?} {policy:?} masked={} {threads} threads",
+                                    mk.is_some()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn visited_flags_end_at_the_last_node() {
+        // Node counts around a word of flags: a bottom-up step must not find
+        // the bits past the last node.
+        for n in [1u32, 63, 64, 65, 127, 128, 130] {
+            let t = Topology::build(n as usize, (1..n).collect(), vec![0; n as usize - 1]);
+            let mut f = Frontier::new(n as usize).with_policy(Policy::BottomUp);
+            f.start(&t, Direction::In, &[0]);
+            assert_eq!(f.advance(&t, Direction::In, None), n > 1);
+            assert_eq!(f.level(), (1..n).collect::<Vec<u32>>());
+            assert!(!f.advance(&t, Direction::In, None));
+            f.reset();
+            assert!(f.visited.iter().all(|&w| w == 0));
+            f.start(&t, Direction::Out, &[n - 1]);
+            f.advance(&t, Direction::Out, None);
+            let reached = f.into_visited();
+            assert_eq!(reached.len(), n as usize);
+            assert_eq!(reached.iter().filter(|&&r| r).count(), 2.min(n as usize));
         }
     }
 
