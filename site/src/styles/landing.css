@@ -1,7 +1,8 @@
 /* The landing page, on the design system (ursa-design): the Night palette,
-   Geist and Geist Mono, and the role tokens only. The hero sits on the dark
-   ground in either mode (.ursa-ground); the sections below it follow the
-   light/dark choice the docs share (data-theme on <html>). */
+   Geist and Geist Mono, and the role tokens only. Dark only: data-theme="dark"
+   on <html> puts the whole page on the Night ground, the hero as
+   .ursa-ground and the sections below it alike. There is no light mode and
+   no toggle; the docs keep theirs. */
 @import "ursa-design";
 
 * {
@@ -90,32 +91,6 @@ pre {
 .bar nav .ursa-beacon {
 	font-weight: 500;
 }
-#theme {
-	display: grid;
-	place-items: center;
-	width: 2rem;
-	height: 2rem;
-	margin-left: calc(-1 * var(--ursa-space-2));
-	padding: 0;
-	border: 1px solid color-mix(in srgb, var(--ursa-fg) 20%, transparent);
-	border-radius: var(--ursa-radius-full);
-	background: none;
-	color: var(--ursa-muted);
-	cursor: pointer;
-}
-#theme:hover {
-	color: var(--ursa-fg);
-	border-color: color-mix(in srgb, var(--ursa-fg) 45%, transparent);
-}
-#theme svg {
-	width: 1rem;
-	height: 1rem;
-}
-:root[data-theme="dark"] #theme .moon,
-:root:not([data-theme="dark"]) #theme .sun {
-	display: none;
-}
-
 /* The halftone sweep: beside the text on a wide screen, under it on a
    narrow one, so it never sits behind the words. */
 .sweep {
@@ -294,9 +269,6 @@ pre {
 	/* Room for the beacon's star before the next word. */
 	.bar nav .ursa-beacon {
 		margin-right: var(--ursa-space-1);
-	}
-	#theme {
-		margin-left: 0;
 	}
 	.subline {
 		font-size: 1.125rem;

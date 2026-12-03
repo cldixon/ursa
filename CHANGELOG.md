@@ -59,6 +59,8 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   one: `club> ` for `club.ursa` (it was `memory U ` and `club U `). It is
   the same in `ursa` and the Ursa Shell, in the same colour, and a
   statement's next lines are still indented to line up with it.
+- The landing page at https://ursagraph.dev is dark only: the Night ground
+  from top to bottom, with no light/dark toggle. The docs keep theirs.
 
 ## [0.14.0] — 2026-12-01
 

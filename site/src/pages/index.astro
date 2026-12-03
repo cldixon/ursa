@@ -1,6 +1,7 @@
 ---
 // The landing page: an ordinary Astro page, not a Starlight one, on the design
-// system (ursa-design, the Night palette). In order: the hero (what Ursa is,
+// system (ursa-design, the Night palette), dark only: the Night ground
+// throughout, whatever the docs' light/dark choice. In order: the hero (what Ursa is,
 // the two ways in, the install one-liner, the halftone sweep), what Ursa is at
 // more length, a short example (its output is real: run it with `ursa` on
 // karate_edges.csv), the capabilities, and a note on versions.
@@ -89,7 +90,7 @@ const features = [
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -106,22 +107,6 @@ const features = [
 			src={ANALYTICS_BEACON.src}
 			data-cf-beacon={JSON.stringify({ token: ANALYTICS_BEACON.token })}
 		></script>
-		<script is:inline>
-			// The theme the docs' toggle chose (Starlight keeps it under this key), or the system's.
-			(() => {
-				let stored = "";
-				try {
-					stored = localStorage.getItem("starlight-theme") || "";
-				} catch {}
-				const theme =
-					stored === "light" || stored === "dark"
-						? stored
-						: matchMedia("(prefers-color-scheme: light)").matches
-							? "light"
-							: "dark";
-				document.documentElement.dataset.theme = theme;
-			})();
-		</script>
 	</head>
 	<body>
 		<header class="hero ursa-ground wrap">
@@ -131,23 +116,6 @@ const features = [
 					<a href="/docs/">Docs</a>
 					<a class="ursa-beacon" href={SHELL_URL}>Shell</a>
 					<a href={GITHUB_URL}>GitHub</a>
-					<button id="theme" type="button" aria-label="Switch between light and dark" title="Switch between light and dark">
-						<svg class="moon" viewBox="0 0 24 24" aria-hidden="true"
-							><path
-								d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"
-								fill="none"
-								stroke="currentColor"
-								stroke-width="1.6"
-								stroke-linejoin="round"></path></svg
-						>
-						<svg class="sun" viewBox="0 0 24 24" aria-hidden="true"
-							><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
-								><circle cx="12" cy="12" r="4"></circle><path
-									d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"
-								></path></g
-							></svg
-						>
-					</button>
 				</nav>
 			</div>
 
@@ -262,15 +230,6 @@ const features = [
 
 		<script>
 			import { drawHalftone } from "ursa-design/halftone.js";
-
-			const root = document.documentElement;
-			document.getElementById("theme")?.addEventListener("click", () => {
-				const next = root.dataset.theme === "dark" ? "light" : "dark";
-				root.dataset.theme = next;
-				try {
-					localStorage.setItem("starlight-theme", next);
-				} catch {}
-			});
 
 			const copy = document.getElementById("copy");
 			copy?.addEventListener("click", async () => {
