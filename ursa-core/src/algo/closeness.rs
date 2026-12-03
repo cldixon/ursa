@@ -4,8 +4,10 @@
 //! per source (#422), the passes parallelised with Rayon. A node's adjacency list
 //! is read once per level on which any of the 64 searches has it in the frontier,
 //! not once per search. Weighted (edge weight): one Dijkstra per source,
-//! parallelised over sources. Each rayon split allocates its scratch **once** and
-//! resets only the nodes it touched between passes or sources. Results are
+//! parallelised over sources. Only the nodes with an edge are sources: an
+//! isolated node reaches nothing and scores `0.0` (URSA-82). Each rayon split
+//! allocates its scratch **once** and resets only the nodes it touched between
+//! passes or sources. Results are
 //! byte-identical to one search per source: the unweighted fold is an exact `i64`
 //! sum and count per source (order does not matter), and the weighted fold keeps
 //! the original ascending node-order summation so its `f64` total is bit-for-bit
@@ -17,10 +19,148 @@ use std::collections::BinaryHeap;
 use crate::parallel::*;
 
 use super::bfs::TotalF64;
+use super::linked::Linked;
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// Sources per unweighted pass: one bit of a `u64` each (#422).
 const BATCH: usize = 64;
+
+/// Where a kernel keeps a node's scratch: one slot per node, at the node's id
+/// ([`EveryNode`]), or one per linked node, at its compact id ([`Linked`]),
+/// when enough nodes are isolated that their slots are not worth carrying
+/// (URSA-82). Slots are in node order either way. A compact slot is looked up
+/// per edge visit ([`Linked::compact`]).
+pub(super) trait NodeSlots: Sync {
+    /// How many slots there are.
+    fn n_slots(&self) -> usize;
+    /// The slot of node `v` (a linked node, where the slots are compact).
+    fn slot(&self, v: u32) -> u32;
+    /// The node whose slot is `slot`.
+    fn node(&self, slot: u32) -> u32;
+}
+
+/// A slot per node, isolated or not: `n` of them.
+pub(super) struct EveryNode(pub(super) usize);
+
+impl NodeSlots for EveryNode {
+    #[inline(always)]
+    fn n_slots(&self) -> usize {
+        self.0
+    }
+    #[inline(always)]
+    fn slot(&self, v: u32) -> u32 {
+        v
+    }
+    #[inline(always)]
+    fn node(&self, slot: u32) -> u32 {
+        slot
+    }
+}
+
+impl NodeSlots for Linked {
+    #[inline(always)]
+    fn n_slots(&self) -> usize {
+        self.len()
+    }
+    #[inline(always)]
+    fn slot(&self, v: u32) -> u32 {
+        self.compact(v)
+    }
+    #[inline(always)]
+    fn node(&self, slot: u32) -> u32 {
+        self.nodes()[slot as usize]
+    }
+}
+
+/// The graph the unweighted passes walk: nodes named by scratch slot.
+trait PassGraph: Sync {
+    /// How many slots there are.
+    fn n_slots(&self) -> usize;
+    /// Call `f` with the slot of each neighbour of the node at slot `v`.
+    fn for_each_neighbor(&self, v: u32, f: impl FnMut(u32));
+}
+
+/// The topology as it is: a slot per node, at the node's id.
+struct Whole<'a> {
+    topo: &'a Topology,
+    mask: Option<&'a EdgeMask>,
+    dir: Direction,
+}
+
+impl PassGraph for Whole<'_> {
+    #[inline(always)]
+    fn n_slots(&self) -> usize {
+        self.topo.n_nodes()
+    }
+    #[inline(always)]
+    fn for_each_neighbor(&self, v: u32, f: impl FnMut(u32)) {
+        self.topo.for_each_neighbor(v, self.dir, self.mask, f)
+    }
+}
+
+/// The linked nodes' adjacency along one direction, the mask applied, in
+/// compact ids: a slot per linked node, and neighbours that are slots already.
+///
+/// Scratch per linked node needs each neighbour's compact id. Looked up per
+/// edge visit ([`Linked::compact`], a popcount) that cost more than the passes'
+/// own work on each edge, and the passes visit each edge many times, so the
+/// ids are looked up once and kept: 4 bytes per edge, used when that is less
+/// than the scratch it saves ([`copy_pays`], URSA-82).
+struct CompactAdjacency {
+    offsets: Vec<usize>,
+    targets: Vec<u32>,
+}
+
+impl CompactAdjacency {
+    /// `edges` is how many neighbours there are to copy, or more.
+    fn of(
+        topo: &Topology,
+        mask: Option<&EdgeMask>,
+        dir: Direction,
+        linked: &Linked,
+        edges: usize,
+    ) -> Self {
+        let mut offsets = Vec::with_capacity(linked.len() + 1);
+        let mut targets = Vec::with_capacity(edges);
+        offsets.push(0);
+        for &v in linked.nodes() {
+            topo.for_each_neighbor(v, dir, mask, |w| targets.push(linked.compact(w)));
+            offsets.push(targets.len());
+        }
+        CompactAdjacency { offsets, targets }
+    }
+}
+
+impl PassGraph for CompactAdjacency {
+    #[inline(always)]
+    fn n_slots(&self) -> usize {
+        self.offsets.len() - 1
+    }
+    #[inline(always)]
+    fn for_each_neighbor(&self, v: u32, mut f: impl FnMut(u32)) {
+        let (lo, hi) = (self.offsets[v as usize], self.offsets[v as usize + 1]);
+        for &w in &self.targets[lo..hi] {
+            f(w);
+        }
+    }
+}
+
+/// How many neighbours the passes read along `dir`: the kept edges, twice over
+/// for `Both`.
+fn pass_edges(topo: &Topology, mask: Option<&EdgeMask>, dir: Direction) -> usize {
+    let kept = mask.map_or(topo.n_edges(), |m| m.n_kept());
+    kept * if dir == Direction::Both { 2 } else { 1 }
+}
+
+/// Whether a [`CompactAdjacency`] takes less memory than it saves: the copy is
+/// 4 bytes per neighbour and 8 per linked node, and scratch per linked node
+/// saves 16 bytes per isolated node on every thread. The results are the same
+/// either way, so the thread count may decide.
+fn copy_pays(linked: &Linked, edges: usize) -> bool {
+    let copy = 4 * edges + 8 * linked.len();
+    let saved = 16 * linked.n_isolated() * current_num_threads();
+    saved > copy
+}
 
 /// A node's two words in [`ClosenessBatchScratch::state`].
 const SEEN: usize = 0;
@@ -28,9 +168,10 @@ const NEXT: usize = 1;
 
 /// Reusable scratch for one batch of up to 64 unweighted searches run together
 /// (multi-source BFS, Then et al., VLDB 2014). Bit `i` of a node's word belongs
-/// to source `i` of the batch. A node's `seen` and `next` words sit side by side
-/// (`state[v] = [seen, next]`): an edge visit reads one and then writes the
-/// other, so that is one cache line per visit, not two (URSA-82). Both are all
+/// to source `i` of the batch. Nodes are named by slot ([`PassGraph`]). A node's
+/// `seen` and `next` words sit side by side (`state[v] = [seen, next]`): an edge
+/// visit reads one and then writes the other, so that is one cache line per
+/// visit, not two (URSA-82). Both are all
 /// zero between batches; the frontier is a dense list of `(node, word)` pairs, so
 /// a level reads its words in order. `touched` lists the nodes `seen` set a bit
 /// in, so the reset costs `O(reached)` rather than `O(n)`.
@@ -89,25 +230,63 @@ pub fn closeness(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<f64> {
 /// node (NetworkX's directed convention), and `Both` the undirected distance —
 /// a BFS that ignores edge direction, which is closeness on the undirected view.
 pub fn closeness_directed(topo: &Topology, mask: Option<&EdgeMask>, dir: Direction) -> Vec<f64> {
-    let n = topo.n_nodes();
+    closeness_unweighted(topo, mask, dir, None)
+}
+
+/// [`closeness_directed`]. `compact` says whether scratch is per linked node,
+/// over a [`CompactAdjacency`] (`None`: when that saves memory, [`copy_pays`]);
+/// the results are the same either way, which the tests check.
+fn closeness_unweighted(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    dir: Direction,
+    compact: Option<bool>,
+) -> Vec<f64> {
     if dir != Direction::Out {
         // Build the lazily cached transpose here, not inside the parallel loop.
         topo.incoming();
     }
-    // 64 consecutive sources per pass, the passes in parallel. Each pass writes
-    // its own 64 output slots, so there is no cross-pass ordering to preserve, and
-    // the scratch is built once per rayon split and reused across its passes.
-    let mut out = vec![0.0f64; n];
-    out.par_chunks_mut(BATCH).enumerate().for_each_init(
-        || ClosenessBatchScratch::new(n),
-        |sc, (b, slots)| closeness_batch(topo, mask, dir, (b * BATCH) as u32, slots, sc),
-    );
-    out
+    // An isolated node reaches nothing and nothing reaches it: it scores 0.0
+    // and is in no other node's sum. So only the linked nodes are sources, 64
+    // of them to a pass. Cut from every node, a pass on a graph that is mostly
+    // isolated nodes carried only a few live searches (URSA-82).
+    let linked = Linked::of(topo, mask);
+    let nodes = linked.nodes();
+    let edges = pass_edges(topo, mask, dir);
+    let values = if compact.unwrap_or_else(|| copy_pays(&linked, edges)) {
+        let graph = CompactAdjacency::of(topo, mask, dir, &linked, edges);
+        closeness_passes(&graph, nodes.len(), |c| c as u32)
+    } else {
+        closeness_passes(&Whole { topo, mask, dir }, nodes.len(), |c| nodes[c])
+    };
+    if linked.n_isolated() == 0 {
+        values
+    } else {
+        linked.expand(&values, |_| 0.0)
+    }
 }
 
-/// Unweighted closeness of the sources `first .. first + slots.len()` (at most
-/// 64), written to `slots`, from one breadth-first pass that carries all of their
-/// searches as bits.
+/// The closeness of each of `n_sources` sources, source `c` at slot
+/// `source(c)`: 64 consecutive sources per pass, the passes in parallel. Each
+/// pass writes its own 64 values from exact integer sums, so neither the
+/// grouping of sources into passes nor the order of the passes changes any
+/// bit.
+fn closeness_passes<G: PassGraph>(
+    graph: &G,
+    n_sources: usize,
+    source: impl Fn(usize) -> u32 + Sync,
+) -> Vec<f64> {
+    let mut values = vec![0.0f64; n_sources];
+    values.par_chunks_mut(BATCH).enumerate().for_each_init(
+        || ClosenessBatchScratch::new(graph.n_slots()),
+        |sc, (b, values)| closeness_batch(graph, |i| source(b * BATCH + i), values, sc),
+    );
+    values
+}
+
+/// Unweighted closeness of `values.len()` sources (at most 64), source `i` at
+/// slot `source(i)` and each at a slot of its own, written to `values`, from
+/// one breadth-first pass that carries all of their searches as bits.
 ///
 /// A step ORs each frontier node's word into its neighbours' `next`, less what
 /// they have already seen; a node's adjacency list is read once per level on
@@ -118,12 +297,10 @@ pub fn closeness_directed(topo: &Topology, mask: Option<&EdgeMask>, dir: Directi
 /// one-search-per-source kernel folded (every node at finite distance `≥ 1`
 /// once, at its BFS depth), so `reachable / sum` is the same `f64`, bit for bit.
 /// Scratch is clean on entry and left clean on exit.
-fn closeness_batch(
-    topo: &Topology,
-    mask: Option<&EdgeMask>,
-    dir: Direction,
-    first: u32,
-    slots: &mut [f64],
+fn closeness_batch<G: PassGraph>(
+    graph: &G,
+    source: impl Fn(usize) -> u32,
+    values: &mut [f64],
     sc: &mut ClosenessBatchScratch,
 ) {
     let ClosenessBatchScratch {
@@ -132,11 +309,10 @@ fn closeness_batch(
         reached,
         touched,
     } = sc;
-    let k = slots.len();
-    debug_assert!(k <= BATCH);
+    debug_assert!(values.len() <= BATCH);
 
-    for i in 0..k {
-        let s = first + i as u32;
+    for i in 0..values.len() {
+        let s = source(i);
         let bit = 1u64 << i;
         state[s as usize][SEEN] = bit;
         frontier.push((s, bit));
@@ -148,7 +324,7 @@ fn closeness_batch(
     let mut level = 1i64;
     while !frontier.is_empty() {
         for &(v, word) in frontier.iter() {
-            topo.for_each_neighbor(v, dir, mask, |w| {
+            graph.for_each_neighbor(v, |w| {
                 let st = &mut state[w as usize];
                 let new = word & !st[SEEN];
                 if new != 0 {
@@ -180,8 +356,8 @@ fn closeness_batch(
         level += 1;
     }
 
-    for (i, slot) in slots.iter_mut().enumerate() {
-        *slot = if sum[i] > 0 {
+    for (i, value) in values.iter_mut().enumerate() {
+        *value = if sum[i] > 0 {
             reach[i] as f64 / sum[i] as f64
         } else {
             0.0
@@ -286,29 +462,73 @@ pub fn closeness_weighted_directed(
         topo.n_edges(),
         "weights length must equal the edge count"
     );
-    let n = topo.n_nodes();
-    (0..n as u32)
-        .into_par_iter()
-        .map_init(
-            || ClosenessWeightedScratch::new(n),
-            |sc, u| closeness_weighted_one(topo, weights, mask, dir, u, sc),
-        )
-        .collect()
+    closeness_weighted_linked(topo, weights, mask, dir, None)
+}
+
+/// [`closeness_weighted_directed`], from the linked nodes only: an isolated
+/// node's Dijkstra settles itself alone and scores `0.0`. `compact` is as in
+/// [`closeness_unweighted`].
+fn closeness_weighted_linked(
+    topo: &Topology,
+    weights: &[f64],
+    mask: Option<&EdgeMask>,
+    dir: Direction,
+    compact: Option<bool>,
+) -> Vec<f64> {
+    let linked = Linked::of(topo, mask);
+    let values = if compact.unwrap_or_else(|| linked.worth_it()) {
+        closeness_weighted_sources(topo, weights, mask, dir, &linked, &linked)
+    } else {
+        let every = EveryNode(topo.n_nodes());
+        closeness_weighted_sources(topo, weights, mask, dir, &linked, &every)
+    };
+    if linked.n_isolated() == 0 {
+        values
+    } else {
+        linked.expand(&values, |_| 0.0)
+    }
+}
+
+/// The weighted closeness of each linked node, in node order, the sources in
+/// parallel. Each source's value is its own.
+fn closeness_weighted_sources<S: NodeSlots>(
+    topo: &Topology,
+    weights: &[f64],
+    mask: Option<&EdgeMask>,
+    dir: Direction,
+    linked: &Linked,
+    slots: &S,
+) -> Vec<f64> {
+    let mut values = vec![0.0f64; linked.len()];
+    values
+        .par_iter_mut()
+        .zip(linked.nodes().par_iter())
+        .for_each_init(
+            || ClosenessWeightedScratch::new(slots.n_slots()),
+            |sc, (value, &u)| {
+                *value = closeness_weighted_one(topo, weights, mask, dir, slots, u, sc)
+            },
+        );
+    values
 }
 
 /// One weighted closeness value, over reusable scratch. The `f64` distance sum
 /// adds the reached nodes in ascending node order — the order of the original
 /// `0..n` scan, whose unreached (infinite) entries were skipped — so the total is
 /// bit-for-bit identical (float addition is not associative) at `O(reached)` rather
-/// than `O(n)` per source.
-fn closeness_weighted_one(
+/// than `O(n)` per source. Scratch is by slot ([`NodeSlots`]); slots are in node
+/// order, so ascending slot order is that same order.
+fn closeness_weighted_one<S: NodeSlots>(
     topo: &Topology,
     weights: &[f64],
     mask: Option<&EdgeMask>,
     dir: Direction,
+    slots: &S,
     u: u32,
     sc: &mut ClosenessWeightedScratch,
 ) -> f64 {
+    // The source's slot; from here on nodes are slots.
+    let u = slots.slot(u);
     let ClosenessWeightedScratch {
         dist,
         settled,
@@ -324,7 +544,8 @@ fn closeness_weighted_one(
         }
         settled[v as usize] = true;
         touched.push(v);
-        topo.for_each_weighted_neighbor(v, weights, dir, mask, |w, wt| {
+        topo.for_each_weighted_neighbor(slots.node(v), weights, dir, mask, |w, wt| {
+            let w = slots.slot(w);
             if !settled[w as usize] {
                 let nd = du + wt;
                 if nd < dist[w as usize] {
@@ -341,7 +562,8 @@ fn closeness_weighted_one(
     // so the f64 total is bit-for-bit unchanged. `touched` is exactly the finite-
     // distance set (every node given a finite distance is pushed, so eventually
     // settled), so sorting it visits the same nodes in the same order. When most
-    // nodes were reached, the plain scan is cheaper than the sort.
+    // nodes were reached, the plain scan is cheaper than the sort; which of the
+    // two runs changes no bit, so the slot count may decide it.
     //
     // Count every reachable non-source node — the same rule the unweighted kernel
     // applies (`d >= 1` there excludes only the source). A node reachable at total
@@ -584,7 +806,7 @@ mod tests {
                 for u in 0..n {
                     // Run the kernel's Dijkstra, then fold the full dist array in
                     // node order as the original did.
-                    closeness_weighted_one(&t, &wt, None, dir, u, &mut sc);
+                    closeness_weighted_one(&t, &wt, None, dir, &EveryNode(n as usize), u, &mut sc);
                     let mut dist = vec![f64::INFINITY; n as usize];
                     let mut heap = BinaryHeap::new();
                     let mut settled = vec![false; n as usize];
@@ -651,6 +873,55 @@ mod tests {
                 for u in 0..n {
                     let want = closeness_one(&t, mask, dir, u, &mut sc);
                     assert_eq!(got[u as usize].to_bits(), want.to_bits(), "{dir:?} u={u}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn linked_sources_and_compact_scratch_change_no_bit() {
+        // 4003 nodes of which 400 can have an edge (15 in 16 isolated, and more
+        // under the mask), their ids spread out; neither count a multiple of
+        // 64. Scratch per node and per linked node, every direction, masked and
+        // not, against one search per source from every node (URSA-82).
+        let (n, m, live) = (4003u32, 900usize, 400u32);
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as u32
+        };
+        let (mut src, mut dst, mut wt) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..m {
+            src.push(next() % live * 10 + 1);
+            dst.push(next() % live * 10 + 1);
+            wt.push((next() % 5) as f64 * 0.25);
+        }
+        let keep: Vec<bool> = (0..m).map(|_| next() % 3 != 0).collect();
+        let mask = EdgeMask::from_bools(&keep);
+        let t = Topology::build(n as usize, src, dst);
+        let every = EveryNode(n as usize);
+        for dir in [Direction::Out, Direction::In, Direction::Both] {
+            for mask in [None, Some(&mask)] {
+                let mut sc = ClosenessScratch::new(n as usize);
+                let want: Vec<u64> = (0..n)
+                    .map(|u| closeness_one(&t, mask, dir, u, &mut sc).to_bits())
+                    .collect();
+                let mut sc = ClosenessWeightedScratch::new(n as usize);
+                let want_weighted: Vec<u64> = (0..n)
+                    .map(|u| {
+                        closeness_weighted_one(&t, &wt, mask, dir, &every, u, &mut sc).to_bits()
+                    })
+                    .collect();
+                assert!(want.iter().filter(|&&x| x != 0).count() > 100);
+                for compact in [None, Some(true), Some(false)] {
+                    let got = closeness_unweighted(&t, mask, dir, compact);
+                    let got: Vec<u64> = got.iter().map(|x| x.to_bits()).collect();
+                    assert_eq!(got, want, "{dir:?} compact={compact:?}");
+                    let got = closeness_weighted_linked(&t, &wt, mask, dir, compact);
+                    let got: Vec<u64> = got.iter().map(|x| x.to_bits()).collect();
+                    assert_eq!(got, want_weighted, "weighted {dir:?} compact={compact:?}");
                 }
             }
         }
