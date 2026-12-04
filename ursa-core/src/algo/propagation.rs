@@ -638,7 +638,7 @@ fn scatter_carried(
         let f = fill[b] as usize;
         let at = b * width + f;
         held_low[at] = t as u16;
-        held_val[at] = weights.map_or(s, |w| w[i] * s);
+        held_val[at] = weights.map_or(s, |w| super::pagerank::weighted(w[i], s));
         if f + 1 < width {
             fill[b] = f as u32 + 1;
         } else {

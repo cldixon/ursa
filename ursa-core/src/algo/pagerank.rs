@@ -442,6 +442,21 @@ fn pull_packed(
     acc
 }
 
+/// What an edge of weight `w` adds from a source whose share is `share`.
+///
+/// A source with no out-strength to split by (zero, or not a number because
+/// one of its weights is not) has share 0 and adds nothing, whatever the
+/// edge's weight: `NaN * 0.0` would be NaN, and one such edge would turn
+/// every score into NaN. Adding 0.0 leaves a sum as skipping the edge does.
+#[inline(always)]
+pub(crate) fn weighted(w: f64, share: f64) -> f64 {
+    if share == 0.0 {
+        0.0
+    } else {
+        w * share
+    }
+}
+
 /// Dense PageRank vector; `result[u]` is the score of dense node `u`. Scores sum
 /// to ~1.0 (up to dangling redistribution and early convergence).
 ///
@@ -940,7 +955,10 @@ fn pagerank_gathered(
             let span = offsets[c] as usize..offsets[c + 1] as usize;
             let mut acc = 0.0;
             for (v, w) in sources[span.clone()].iter().zip(&weights[span]) {
-                acc += f64::from_bits(w.load(Relaxed)) * share[v.load(Relaxed) as usize];
+                acc += weighted(
+                    f64::from_bits(w.load(Relaxed)),
+                    share[v.load(Relaxed) as usize],
+                );
             }
             acc
         }),
@@ -1107,7 +1125,7 @@ fn pagerank_weighted_over(
                 // A masked-out edge can come from a node that is not
                 // linked: its source is looked up only if it is kept.
                 if keep.as_ref().is_none_or(|keep| keep.keep(k)) {
-                    acc += weights[k] * share[at(v)];
+                    acc += weighted(weights[k], share[at(v)]);
                 }
                 k += 1;
             });
@@ -1396,7 +1414,11 @@ mod tests {
                 for (t, slot) in next.iter_mut().enumerate() {
                     let mut acc = 0.0;
                     for &(s, w) in &ins[t] {
-                        acc += if weighted { w * share[s] } else { share[s] };
+                        acc += if weighted {
+                            super::weighted(w, share[s])
+                        } else {
+                            share[s]
+                        };
                     }
                     *slot = base + d * acc;
                 }
@@ -1616,6 +1638,30 @@ mod tests {
     /// With every weight 1 the weighted kernel does the unweighted one's
     /// arithmetic: the same scores bit for bit, masked or not, on both
     /// layouts, pulled or pushed.
+    /// A weight that is not a number makes its source's out-strength not a
+    /// number: that source adds nothing, as a source with no out-strength
+    /// does, and no score is NaN. On every path, to the same bits, and on the
+    /// compressed layout.
+    #[test]
+    fn a_nan_weight_silences_its_source_and_no_score_is_nan() {
+        let (src, dst) = (vec![0, 1, 2, 3, 0, 2], vec![1, 2, 3, 0, 2, 0]);
+        let weights = [f64::NAN, f64::NAN, 1.0, 1.0, 1.0, 1.0];
+        let params = PageRankParams::default();
+        let plain = Topology::build(4, src.clone(), dst.clone());
+        let want = pagerank_weighted(&plain, &weights, None, params);
+        assert!(want.iter().all(|x| x.is_finite()), "{want:?}");
+        // Not the scores of unit weights.
+        assert_ne!(want, pagerank(&plain, None, params));
+        let bits = |xs: &[f64]| xs.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        for budget in [0, 10, 1000, usize::MAX] {
+            let got = run(&plain, None, Some(&weights), params, budget);
+            assert_eq!(bits(&got), bits(&want), "budget {budget}");
+        }
+        let packed = Topology::build(4, src, dst).compressed(None);
+        let got = pagerank_weighted(&packed, &weights, None, params);
+        assert_eq!(bits(&got), bits(&want), "compressed");
+    }
+
     #[test]
     fn unit_weights_give_the_unweighted_scores() {
         use crate::algo::linked::testing::{sparse, CASES};
