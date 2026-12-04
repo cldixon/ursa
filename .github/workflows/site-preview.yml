@@ -23,6 +23,8 @@ on:
     paths:
       - "site/**"
       - "ursa-design/**"
+      # The docs' Changelog page and the release the landing page shows.
+      - "CHANGELOG.md"
       - ".github/workflows/site-preview.yml"
 
 # One preview per PR at a time; a newer push replaces an older run.

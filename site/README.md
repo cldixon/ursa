@@ -19,7 +19,9 @@ installers (see [The installers](#the-installers)).
   scrolling, after the Paper file's "Landing · Current" artboard: what Ursa
   is, the shell and the docs, the install one-liner (PowerShell's on
   Windows) and a strip along the foot. Anything more belongs in the docs.
-  The version in the strip is read from `ursa-cli/Cargo.toml` at build time. bun copies a
+  The version in the strip is the latest release, never main's `-dev`
+  version: the first released heading in `CHANGELOG.md`, read at build time,
+  linking to that release on GitHub. bun copies a
   `file:` dependency into `node_modules` rather than linking it: if a change
   to `ursa-design/` does not show, run `bun install` here again.
 - `src/content/docs/docs/`: the docs. Starlight serves only this tree: its

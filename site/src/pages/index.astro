@@ -6,13 +6,16 @@
 // and a strip with what it does, the version and the licence. Everything else
 // is one click away, in the docs or the shell.
 import { ANALYTICS_BEACON, GITHUB_URL, INSTALL, INSTALL_WINDOWS, SHELL_URL, TOUR_URL } from "../consts";
-import cargo from "../../../ursa-cli/Cargo.toml?raw";
+import changelog from "../../../CHANGELOG.md?raw";
 import "../styles/landing.css";
 
-// The released version: the `ursa` CLI's, which every release bumps (the
-// workspace's own version is only for the crates that inherit it).
-const version = cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
-if (!version) throw new Error("no version in ursa-cli/Cargo.toml");
+// The latest release, never main's development version (0.15.0-dev, say):
+// the first released heading in CHANGELOG.md, "## [0.14.0] — 2026-12-01".
+// A release adds it in the same change that sets ursa-cli/Cargo.toml's
+// version, and tags the commit ursa-cli-v<version>.
+const version = changelog.match(/^## \[(\d+\.\d+\.\d+)\]/m)?.[1];
+if (!version) throw new Error("no released version in CHANGELOG.md");
+const releaseUrl = `${GITHUB_URL}/releases/tag/ursa-cli-v${version}`;
 
 // The install command may wrap on a phone: at its spaces, or after the host.
 const [installHead, installTail] = INSTALL.split(/(?<=ursagraph\.dev\/)/);
@@ -82,7 +85,7 @@ const [installHead, installTail] = INSTALL.split(/(?<=ursagraph\.dev\/)/);
 			<footer class="strip">
 				<p>SQL/PGQ · PageRank, Louvain and paths as table functions · Parquet, CSV, JSON · Rust</p>
 				<p>
-					<a href="/docs/changelog/">v{version}</a> · <a href={`${GITHUB_URL}#license`}>MIT / Apache-2.0</a>
+					<a href={releaseUrl}>v{version}</a> · <a href={`${GITHUB_URL}#license`}>MIT / Apache-2.0</a>
 				</p>
 			</footer>
 		</main>
