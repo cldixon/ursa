@@ -283,10 +283,6 @@ pre {
 	.bar nav {
 		gap: var(--ursa-space-4);
 	}
-	/* Room for the beacon's star before the next word. */
-	.bar nav .ursa-beacon {
-		margin-right: var(--ursa-space-1);
-	}
 	.lead {
 		padding-block: var(--ursa-space-4) var(--ursa-space-6);
 	}

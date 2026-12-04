@@ -66,6 +66,10 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   is PowerShell's for a visitor on Windows. The example, the six features
   and the footer are gone; the docs and the shell carry them. The corner
   shows the latest release (not main's `-dev` version), linking to it.
+- The "Shell" link in the site's nav (the landing page and the docs) has no
+  star. A slow light crosses the word three times when a visit starts, then
+  it stays lit; later pages of the visit show it lit from the start, and so
+  does reduced motion.
 
 ## [0.14.0] — 2026-12-01
 

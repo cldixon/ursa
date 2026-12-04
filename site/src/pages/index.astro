@@ -48,6 +48,17 @@ const [installHead, installTail] = INSTALL.split(/(?<=ursagraph\.dev\/)/);
 				<nav aria-label="Site">
 					<a href="/docs/">Docs</a>
 					<a class="ursa-beacon" href={SHELL_URL}>Shell</a>
+					<script is:inline>
+						// The beacon's light runs once a visit (ursa-design/beacon.css): on later
+						// pages the word starts lit.
+						(() => {
+							const b = document.currentScript.previousElementSibling;
+							try {
+								if (sessionStorage.getItem("ursa-beacon")) b.classList.add("ursa-beacon-seen");
+								else sessionStorage.setItem("ursa-beacon", "1");
+							} catch {}
+						})();
+					</script>
 					<a href={GITHUB_URL}>GitHub</a>
 				</nav>
 			</header>
