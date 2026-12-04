@@ -233,6 +233,58 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   2.6 GiB above the graph where it held 0.16, 0.62, 1.2 and 4.2. Not
   measured on the Bluesky graph, on ARM, or on more than 4 threads.
 
+- **Filtered and weighted PageRank add in the same order as plain
+  PageRank, and their last digits change once** (behaviour change, URSA-86,
+  URSA-41). Since URSA-69 an unweighted, unfiltered run adds a node's
+  shares by ascending source and reads no reverse adjacency; filtered and
+  weighted runs still pulled over it in row order, so a view over a graph
+  and a graph built from the view's rows differed in the last digit. Every
+  run now adds by ascending source, then edge row. A view scores as the
+  graph of its kept rows does, bit for bit, with the same node numbering;
+  the SQL engine and the Python library agree on views again exactly. A
+  weighted run reads its weights in adjacency order, copied once per call,
+  where it read one at random per edge per iteration, and no longer builds
+  the reverse adjacency on the plain layout. A weighted edge adds
+  `w * (rank / out_strength)`, one division per node, where it added
+  `w * rank / out_strength`. **Scores change in their last digits:**
+  filtered runs on the plain layout, and every weighted run. Not timed
+  here.
+
+- **A breadth-first search reads its large top-down levels on every
+  thread** (URSA-81). Only the bottom-up step of `bfs_distances`, `k_hop`
+  and the path search was parallel, and a search in direction `out` over a
+  graph whose in-adjacency is not built never goes bottom-up: it ran on one
+  thread from end to end. A top-down level of 64Ki frontier edges or more
+  is now cut into blocks of frontier nodes, and each node goes to the
+  earliest frontier node with an edge to it, whatever the threads do:
+  distances, `k_hop`'s rows and their order, and the path `shortest_path`
+  returns are unchanged, on any thread count. The visited flags are a bit
+  per node, not a byte. **The gain is not shown yet.** The parallel step
+  takes about 1.3 times the CPU time of the serial one (1.4 for
+  `shortest_path`), and the shared machine it was measured on had about one
+  core free, where a search of 64M edges took 2.0 to 2.6 s against 1.6 to
+  1.8 s. It needs timing on idle cores before a release;
+  `ursa_core::set_top_down_parallel_min_edges` turns it off without
+  changing a result.
+
+- **Closeness does less work per search, and none for isolated nodes**
+  (URSA-82). Its 64-source passes are cut from the nodes that have an
+  edge, where a graph of mostly isolated nodes left most of each pass
+  idle; a level's discoveries are counted in bit planes, not one bit at a
+  time; a node's two state words sit side by side; and scratch comes from
+  a pool of at most one per thread, where each piece of the parallel loop
+  allocated 16 bytes per node. Betweenness runs over the nodes that have
+  an edge too, when most have none. Every score is the same bit for bit.
+  Not timed here.
+
+- **The index build writes its arrays as they lie** (URSA-72). The stored
+  index and the build's spill of sources were written a value at a time;
+  on a little-endian machine an array's bytes are already the file's, and
+  are written in large pieces. The transposes and the relabel merge their
+  per-thread counts in parallel, where they looped over threads times
+  nodes on one core. The index and its file are the same bytes. Not timed
+  here.
+
 ## [0.14.0] — 2026-12-01
 
 ### Highlights
