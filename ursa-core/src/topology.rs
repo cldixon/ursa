@@ -479,40 +479,11 @@ impl Adjacency {
             .collect();
 
         // Global degree -> offsets (each node's segment start), prefix-summed.
-        // The per-node passes over the histograms run in parallel over
-        // ranges of nodes: they cost `n_chunks * n_nodes`, which on a graph
-        // with many more nodes than edges per node is as much as the
-        // scatter (#532). Only the prefix sum is serial.
-        const NODES: usize = 1 << 16;
-        let mut offsets = vec![0u64; n_nodes + 1];
-        offsets[1..]
-            .par_chunks_mut(NODES)
-            .enumerate()
-            .for_each(|(b, out)| {
-                for (j, o) in out.iter_mut().enumerate() {
-                    let k = b * NODES + j;
-                    *o = hists.iter().map(|h| h[k] as u64).sum();
-                }
-            });
-        for i in 0..n_nodes {
-            offsets[i + 1] += offsets[i];
-        }
+        let offsets = hist_offsets(&hists, n_nodes, false);
 
-        // Convert each chunk's histogram into its per-node **base cursor**, in place:
-        // running[k] walks from the segment start, handing each chunk (in order) its
-        // slice of node k's segment. Bases fit in u32 (<= m <= u32::MAX).
-        let mut running: Vec<u32> = offsets[..n_nodes].par_iter().map(|&o| o as u32).collect();
-        for h in hists.iter_mut() {
-            h.par_chunks_mut(NODES)
-                .zip(running.par_chunks_mut(NODES))
-                .for_each(|(h, running)| {
-                    for (slot, run) in h.iter_mut().zip(running) {
-                        let cnt = *slot;
-                        *slot = *run;
-                        *run += cnt;
-                    }
-                });
-        }
+        // Convert each chunk's histogram into its per-node **base cursor**, in place.
+        // Bases fit in u32 (<= m <= u32::MAX).
+        hist_cursors(&mut hists, n_nodes, |k| offsets[k] as u32, false);
 
         // Pass 2 (parallel scatter): each chunk owns disjoint output slots (its base
         // cursors), so the writes never overlap. The output pointers cross the
@@ -803,6 +774,89 @@ impl Adjacency {
     }
 }
 
+/// The nodes one task of a per-node pass over the chunks' histograms takes.
+const HIST_NODES: usize = 1 << 16;
+
+/// The offsets of `n` segments, each as long as its node's counts in the
+/// chunks' histograms `hists` add up to: `n + 1` of them, prefix-summed.
+///
+/// The sums cost `chunks * n`, which on a graph with many nodes and few
+/// edges a node is as much as the scatter, so they run in parallel over
+/// ranges of nodes (#532, and for the transposes URSA-72) unless `serial`.
+/// Only the prefix sum is serial. The result is the same either way.
+pub(crate) fn hist_offsets(hists: &[Vec<u32>], n: usize, serial: bool) -> Vec<u64> {
+    use crate::parallel::*;
+    let mut offsets = vec![0u64; n + 1];
+    let sum = |(b, out): (usize, &mut [u64])| {
+        for (j, o) in out.iter_mut().enumerate() {
+            let k = b * HIST_NODES + j;
+            *o = hists.iter().map(|h| u64::from(h[k])).sum();
+        }
+    };
+    if serial {
+        offsets[1..]
+            .chunks_mut(HIST_NODES)
+            .enumerate()
+            .for_each(sum);
+    } else {
+        offsets[1..]
+            .par_chunks_mut(HIST_NODES)
+            .enumerate()
+            .for_each(sum);
+    }
+    for i in 0..n {
+        offsets[i + 1] += offsets[i];
+    }
+    offsets
+}
+
+/// Each chunk's histogram over `n` nodes made, in place, its cursors: where
+/// the chunk's first item of each node goes, node `k`'s segment starting at
+/// `start(k)` and holding its chunks' items in chunk order.
+///
+/// A running cursor per node walks from the segment's start, handing each
+/// chunk in turn its share. The nodes are taken a block at a time, every
+/// chunk's part of a block before the next block, so the running cursors
+/// stay in cache and only the histograms are read and written: about half
+/// the memory traffic of a pass over all the nodes for each chunk, which is
+/// what bounds this (URSA-72). The blocks run in parallel unless `serial`,
+/// as [`hist_offsets`] does and for the same reason. The result is the same
+/// either way.
+pub(crate) fn hist_cursors(
+    hists: &mut [Vec<u32>],
+    n: usize,
+    start: impl Fn(usize) -> u32 + Sync,
+    serial: bool,
+) {
+    use crate::parallel::*;
+    // Each block's part of every histogram, in chunk order.
+    let mut blocks: Vec<Vec<&mut [u32]>> = (0..n.div_ceil(HIST_NODES))
+        .map(|_| Vec::with_capacity(hists.len()))
+        .collect();
+    for h in hists.iter_mut() {
+        for (block, part) in blocks.iter_mut().zip(h[..n].chunks_mut(HIST_NODES)) {
+            block.push(part);
+        }
+    }
+    let step = |(b, parts): (usize, Vec<&mut [u32]>)| {
+        let lo = b * HIST_NODES;
+        let len = parts.first().map_or(0, |part| part.len());
+        let mut running: Vec<u32> = (lo..lo + len).map(&start).collect();
+        for part in parts {
+            for (slot, run) in part.iter_mut().zip(running.iter_mut()) {
+                let cnt = *slot;
+                *slot = *run;
+                *run += cnt;
+            }
+        }
+    };
+    if serial {
+        blocks.into_iter().enumerate().for_each(step);
+    } else {
+        blocks.into_par_iter().enumerate().for_each(step);
+    }
+}
+
 /// The transpose of the adjacency `out_offsets`/`out_targets` whose edge ids
 /// are `out_ids`: its offsets, targets and edge ids, each node's segment in
 /// original row order, exactly as [`Adjacency::build`] would produce it from
@@ -851,25 +905,9 @@ pub(crate) fn transpose_parts(
     } else {
         out_targets.par_chunks(chunk_size).map(hist).collect()
     };
-    let mut offsets = vec![0u64; n_nodes + 1];
-    for h in &hists {
-        for (k, &c) in h.iter().enumerate() {
-            offsets[k + 1] += c as u64;
-        }
-    }
-    for i in 0..n_nodes {
-        offsets[i + 1] += offsets[i];
-    }
+    let offsets = hist_offsets(&hists, n_nodes, serial);
     // Each chunk's histogram becomes its base cursor into every segment.
-    let mut running: Vec<u32> = (0..n_nodes).map(|k| offsets[k] as u32).collect();
-    for h in hists.iter_mut() {
-        for (k, slot) in h.iter_mut().enumerate() {
-            let cnt = *slot;
-            *slot = running[k];
-            running[k] += cnt;
-        }
-    }
-    drop(running);
+    hist_cursors(&mut hists, n_nodes, |k| offsets[k] as u32, serial);
 
     // Pass 2: scatter (source, row) into each target's segment. Positions are
     // disjoint across chunks (the base cursors partition each segment), so the
@@ -1267,29 +1305,13 @@ pub(crate) fn transpose_packed_parts(
     } else {
         ranges.par_iter().map(hist).collect()
     };
-    let mut offsets = vec![0u64; n + 1];
-    for h in &hists {
-        for (v, &c) in h.iter().enumerate() {
-            offsets[v + 1] += u64::from(c);
-        }
-    }
-    for v in 0..n {
-        offsets[v + 1] += offsets[v];
-    }
+    let offsets = hist_offsets(&hists, n, serial);
     // Every write below is to a slot below the total: it must be `m`.
     assert_eq!(
         offsets[n], m as u64,
         "the compressed segments do not hold their degrees' values"
     );
-    let mut running: Vec<u32> = offsets[..n].iter().map(|&o| o as u32).collect();
-    for h in hists.iter_mut() {
-        for (slot, run) in h.iter_mut().zip(running.iter_mut()) {
-            let cnt = *slot;
-            *slot = *run;
-            *run += cnt;
-        }
-    }
-    drop(running);
+    hist_cursors(&mut hists, n, |v| offsets[v] as u32, serial);
     let mut targets = vec![0u32; if sources { m } else { 0 }];
     let mut rows = vec![0u32; if ids.is_some() { m } else { 0 }];
     let (t_addr, r_addr) = (targets.as_mut_ptr() as usize, rows.as_mut_ptr() as usize);
@@ -1737,6 +1759,72 @@ fn is_permutation(ids: &[u32]) -> bool {
     })
 }
 
+/// The nodes in order of `degree[k]`, highest first, each degree's nodes in
+/// id order: a counting sort by degree with a stable scatter in id order.
+/// The buckets run to the highest degree, at most the edge count.
+///
+/// Unless `serial`, the sort runs over contiguous chunks of nodes, as the
+/// build's runs over chunks of rows (URSA-72): a histogram of the degrees a
+/// chunk, made the chunk's cursors into every bucket, then a disjoint
+/// scatter. Each bucket takes its chunks' nodes in chunk order, so the order
+/// is the serial sort's. With more buckets than nodes (one node holding most
+/// of the edges) a histogram a chunk would cost more than it saves, and the
+/// sort is serial.
+fn by_degree(degree: &[u32], serial: bool) -> Vec<u32> {
+    use crate::parallel::*;
+    let n = degree.len();
+    let mut original = vec![0u32; n];
+    let top = match serial {
+        true => degree.iter().copied().max(),
+        false => degree.par_iter().copied().max(),
+    };
+    let top = top.unwrap_or(0) as usize;
+    let buckets = top + 1;
+    if serial || buckets > n {
+        let mut start = vec![0u32; top + 2];
+        for &d in degree {
+            start[top - d as usize + 1] += 1;
+        }
+        for b in 0..=top {
+            start[b + 1] += start[b];
+        }
+        for (k, &d) in degree.iter().enumerate() {
+            let slot = &mut start[top - d as usize];
+            original[*slot as usize] = k as u32;
+            *slot += 1;
+        }
+        return original;
+    }
+    // The build's rule for its chunks, over nodes and buckets: the
+    // histograms stay within about four words a node.
+    let n_chunks = current_num_threads().min((n / buckets).max(4));
+    let chunk = n.div_ceil(n_chunks);
+    let mut hists: Vec<Vec<u32>> = degree
+        .par_chunks(chunk)
+        .map(|degrees| {
+            let mut h = vec![0u32; buckets];
+            for &d in degrees {
+                h[top - d as usize] += 1;
+            }
+            h
+        })
+        .collect();
+    let start = hist_offsets(&hists, buckets, false);
+    hist_cursors(&mut hists, buckets, |b| start[b] as u32, false);
+    let addr = original.as_mut_ptr() as usize;
+    hists.into_par_iter().enumerate().for_each(|(c, mut at)| {
+        let lo = c * chunk;
+        for (i, &d) in degree[lo..(lo + chunk).min(n)].iter().enumerate() {
+            let slot = &mut at[top - d as usize];
+            // SAFETY: the cursors partition every bucket among the chunks,
+            // so each position is written once, and it is below `n`.
+            unsafe { *(addr as *mut u32).add(*slot as usize) = (lo + i) as u32 };
+            *slot += 1;
+        }
+    });
+    original
+}
+
 /// The out-adjacency of `src -> dst` (original ids) with its nodes numbered
 /// by in-degree, highest first, ties by original id (#172): the adjacency,
 /// the original id of each node, and the node of each original id. From
@@ -1831,24 +1919,8 @@ fn build_in_degree(
         }
     });
     drop(incs);
-    // The order: a counting sort by degree, highest first, each degree's
-    // nodes in original id order (a stable scatter in id order). The
-    // buckets run to the highest degree, at most the edge count.
-    let top = degree.iter().copied().max().unwrap_or(0) as usize;
-    let mut start = vec![0u32; top + 2];
-    for &d in &degree {
-        start[top - d as usize + 1] += 1;
-    }
-    for b in 0..=top {
-        start[b + 1] += start[b];
-    }
-    let mut original = vec![0u32; n];
-    for (k, &d) in degree.iter().enumerate() {
-        let slot = &mut start[top - d as usize];
-        original[*slot as usize] = k as u32;
-        *slot += 1;
-    }
-    drop((degree, start));
+    let original = by_degree(&degree, serial);
+    drop(degree);
 
     // The node of each original id, and the offsets in the new order (each
     // node's out-degree, prefix-summed below), in one pass.
@@ -2995,6 +3067,73 @@ mod tests {
             assert_eq!(got.offsets, expect.offsets, "n={n} m={m}");
             assert_eq!(got.targets, expect.targets, "n={n} m={m}");
             assert_eq!(got.edge_ids, expect.edge_ids, "n={n} m={m}");
+        }
+    }
+
+    /// URSA-72: the per-node passes over the chunks' histograms give the
+    /// same offsets and cursors in parallel as the plain loops they replaced.
+    #[test]
+    fn histogram_offsets_and_cursors_are_the_serial_ones() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(72);
+        // More nodes than one task takes, and not a multiple of it.
+        for (n, chunks) in [(0usize, 3usize), (5, 1), (3 * HIST_NODES + 17, 5)] {
+            let hists: Vec<Vec<u32>> = (0..chunks)
+                .map(|_| (0..n).map(|_| rng.gen_range(0..9)).collect())
+                .collect();
+            let mut offsets = vec![0u64; n + 1];
+            for h in &hists {
+                for (k, &c) in h.iter().enumerate() {
+                    offsets[k + 1] += u64::from(c);
+                }
+            }
+            for k in 0..n {
+                offsets[k + 1] += offsets[k];
+            }
+            let mut cursors = hists.clone();
+            let mut running: Vec<u32> = offsets[..n].iter().map(|&o| o as u32).collect();
+            for h in cursors.iter_mut() {
+                for (slot, run) in h.iter_mut().zip(running.iter_mut()) {
+                    let cnt = *slot;
+                    *slot = *run;
+                    *run += cnt;
+                }
+            }
+            for serial in [true, false] {
+                assert_eq!(hist_offsets(&hists, n, serial), offsets, "n={n}");
+                let mut got = hists.clone();
+                hist_cursors(&mut got, n, |k| offsets[k] as u32, serial);
+                assert_eq!(got, cursors, "n={n} serial={serial}");
+            }
+        }
+    }
+
+    /// URSA-72: the relabel's order is a stable sort by degree, highest
+    /// first, serial or in parallel, with few buckets or more than nodes.
+    #[test]
+    fn nodes_by_degree_are_a_stable_sort() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(73);
+        let cases = [
+            (0usize, 1u32),
+            (1, 1),
+            (200_000, 40),
+            (200_000, 150_000),
+            (300, 5_000),
+        ];
+        for (n, top) in cases {
+            // Skewed: most degrees small, a few up to `top`.
+            let degree: Vec<u32> = (0..n)
+                .map(|_| match rng.gen_range(0..10) {
+                    0 => rng.gen_range(0..=top),
+                    _ => rng.gen_range(0..=top.min(3)),
+                })
+                .collect();
+            let mut expect: Vec<u32> = (0..n as u32).collect();
+            expect.sort_by_key(|&k| std::cmp::Reverse(degree[k as usize]));
+            for serial in [true, false] {
+                assert_eq!(by_degree(&degree, serial), expect, "n={n} top={top}");
+            }
         }
     }
 
