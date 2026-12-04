@@ -61,6 +61,11 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   statement's next lines are still indented to line up with it.
 - The landing page at https://ursagraph.dev is dark only: the Night ground
   from top to bottom, with no light/dark toggle. The docs keep theirs.
+- The landing page is one screen, with nothing to scroll to: what Ursa is,
+  "Try it in your browser", "Read the docs" and the install one-liner, which
+  is PowerShell's for a visitor on Windows. The example, the six features
+  and the footer are gone; the docs and the shell carry them. The version
+  in the strip links to the changelog.
 
 ## [0.14.0] — 2026-12-01
 
