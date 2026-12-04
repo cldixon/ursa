@@ -18,8 +18,8 @@ installers (see [The installers](#the-installers)).
   (`src/styles/landing.css` imports `ursa-design`). It is one screen with no
   scrolling, after the Paper file's "Landing · Current" artboard: what Ursa
   is, the shell and the docs, the install one-liner (PowerShell's on
-  Windows) and a strip along the foot. Anything more belongs in the docs.
-  The version in the strip is the latest release, never main's `-dev`
+  Windows) and the version and licence in the corner. Anything more belongs
+  in the docs. The version is the latest release, never main's `-dev`
   version: the first released heading in `CHANGELOG.md`, read at build time,
   linking to that release on GitHub. bun copies a
   `file:` dependency into `node_modules` rather than linking it: if a change

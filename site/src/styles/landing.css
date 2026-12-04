@@ -238,26 +238,13 @@ pre {
 	font-size: var(--ursa-text-label);
 }
 
-/* Under the install command: which systems it is for, and the rest. */
-.also {
-	margin: var(--ursa-space-3) 0 0;
-	font-size: var(--ursa-text-small);
-	line-height: var(--ursa-leading-small);
-	color: var(--ursa-muted);
-}
-.also a {
-	margin-left: var(--ursa-space-1);
-	color: var(--ursa-link);
-}
-
 /* The strip along the foot of the page. */
 .strip {
 	position: relative;
 	z-index: 1;
 	display: flex;
 	flex-wrap: wrap;
-	justify-content: space-between;
-	gap: var(--ursa-space-2) var(--ursa-space-8);
+	justify-content: flex-end;
 	padding-bottom: 40px;
 	font-family: var(--ursa-font-mono);
 	font-size: 13px;

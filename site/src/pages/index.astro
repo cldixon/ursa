@@ -3,8 +3,8 @@
 // system (ursa-design, the Night palette), dark only. One screen, no scrolling
 // (the "Landing · Current" artboard): the nav, what Ursa is, the two ways in
 // (the browser shell and the docs), the install one-liner, the halftone sweep,
-// and a strip with what it does, the version and the licence. Everything else
-// is one click away, in the docs or the shell.
+// and the version and licence in the corner. Everything else is one click
+// away, in the docs or the shell.
 import { ANALYTICS_BEACON, GITHUB_URL, INSTALL, INSTALL_WINDOWS, SHELL_URL, TOUR_URL } from "../consts";
 import changelog from "../../../CHANGELOG.md?raw";
 import "../styles/landing.css";
@@ -74,16 +74,11 @@ const [installHead, installTail] = INSTALL.split(/(?<=ursagraph\.dev\/)/);
 						<span class="copied" hidden>Copied</span>
 					</button>
 				</div>
-				<p class="also">
-					<span id="install-for">macOS and Linux.</span>
-					<a href="/docs/installation/">Other ways to install</a>
-				</p>
 			</section>
 
 			<canvas class="sweep" aria-hidden="true"></canvas>
 
 			<footer class="strip">
-				<p>SQL/PGQ · PageRank, Louvain and paths as table functions · Parquet, CSV, JSON · Rust</p>
 				<p>
 					<a href={releaseUrl}>v{version}</a> · <a href={`${GITHUB_URL}#license`}>MIT / Apache-2.0</a>
 				</p>
@@ -97,8 +92,6 @@ const [installHead, installTail] = INSTALL.split(/(?<=ursagraph\.dev\/)/);
 			const install = document.getElementById("install");
 			if (install && /Windows/.test(navigator.userAgent)) {
 				install.textContent = install.dataset.windows ?? install.textContent;
-				const label = document.getElementById("install-for");
-				if (label) label.textContent = "Windows, in PowerShell.";
 			}
 
 			const copy = document.getElementById("copy");

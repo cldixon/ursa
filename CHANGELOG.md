@@ -64,8 +64,8 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 - The landing page is one screen, with nothing to scroll to: what Ursa is,
   "Try it in your browser", "Read the docs" and the install one-liner, which
   is PowerShell's for a visitor on Windows. The example, the six features
-  and the footer are gone; the docs and the shell carry them. The version
-  in the strip links to the changelog.
+  and the footer are gone; the docs and the shell carry them. The corner
+  shows the latest release (not main's `-dev` version), linking to it.
 
 ## [0.14.0] — 2026-12-01
 
