@@ -18,6 +18,13 @@
 //! unbiased, and the seed makes it reproducible. Sources run in parallel over
 //! fixed-size chunks whose partial vectors are combined in a fixed order, so the
 //! total is identical run to run at any thread count.
+//!
+//! An isolated node is on no path and its betweenness is exactly `0.0`. When
+//! most nodes are isolated, the totals and the partial vectors are kept for
+//! the linked nodes only: the same sums in the same order, without the work
+//! and memory per node of every chunk (URSA-82, see [`source_chunks`]). The
+//! per-source scratch stays one slot per node: a pass reads it on every edge
+//! visit, and looking a compact slot up there cost more than it saved.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -25,6 +32,8 @@ use std::collections::BinaryHeap;
 use crate::parallel::*;
 
 use super::bfs::TotalF64;
+use super::closeness::{EveryNode, NodeSlots};
+use super::linked::Linked;
 use super::rng::{shuffled_order, DEFAULT_SEED};
 use crate::topology::{Direction, EdgeMask, Topology};
 
@@ -44,11 +53,12 @@ trait BrandesState {
 }
 
 /// Add one source's dependencies (every visited node but the source) into `acc`
-/// — the same per-node `+=` the fused reverse pass performs.
-fn fold_source<S: BrandesState>(s: u32, sc: &S, acc: &mut [f64]) {
+/// — the same per-node `+=` the fused reverse pass performs. `acc` is by slot
+/// (`at`).
+fn fold_source<S: BrandesState>(s: u32, sc: &S, at: &impl NodeSlots, acc: &mut [f64]) {
     for &w in sc.order() {
         if w != s {
-            acc[w as usize] += sc.delta(w);
+            acc[at.slot(w) as usize] += sc.delta(w);
         }
     }
 }
@@ -60,14 +70,19 @@ fn fold_source<S: BrandesState>(s: u32, sc: &S, acc: &mut [f64]) {
 /// at `+0.0` and only gains non-negative terms), so those additions leave `acc`
 /// bit-for-bit as it was. Worth it when the window reaches much of the graph, where
 /// a serial random-access fold would leave the pool idle.
-fn fold_dense<S: BrandesState + Sync>(slots: &[S], batch: &[u32], acc: &mut [f64]) {
+fn fold_dense<S: BrandesState + Sync>(
+    slots: &[S],
+    batch: &[u32],
+    at: &impl NodeSlots,
+    acc: &mut [f64],
+) {
     acc.par_chunks_mut(FOLD_BLOCK)
         .enumerate()
         .for_each(|(b, block)| {
             let base = b * FOLD_BLOCK;
             for (sc, &s) in slots.iter().zip(batch) {
                 for (i, x) in block.iter_mut().enumerate() {
-                    let w = (base + i) as u32;
+                    let w = at.node((base + i) as u32);
                     if w != s {
                         *x += sc.delta(w);
                     }
@@ -121,22 +136,26 @@ fn add_into(bc: &mut [f64], acc: &[f64]) {
 /// `n`-sized buffers are allocated once per worker rather than once per chunk;
 /// `per_source` touches only the nodes it visits and `reset` restores exactly those,
 /// so a reused scratch is indistinguishable from a fresh one.
-fn accumulate_sources<S: BrandesState + Send + Sync>(
-    n: usize,
-    sources: &[u32],
+///
+/// `chunks` are the source chunks to run, in order ([`source_chunks`]). The
+/// totals and partials are by slot (`at`, [`NodeSlots`]): one per node, or one
+/// per linked node; sources and scratch are by node either way.
+fn accumulate_sources<S: BrandesState + Send + Sync, A: NodeSlots>(
+    at: &A,
+    chunks: &[&[u32]],
     make_scratch: impl Fn() -> S + Sync,
     per_source: impl Fn(u32, Option<&mut [f64]>, &mut S) + Sync,
 ) -> Vec<f64> {
+    let n = at.n_slots();
     let threads = current_num_threads();
-    let n_chunks = sources.len().div_ceil(SRC_CHUNK);
+    let n_chunks = chunks.len();
     let mut bc = vec![0.0f64; n];
 
     if threads > 1 && n_chunks < threads {
         let window = threads;
-        let mut slots: Vec<S> = (0..window.min(sources.len()))
-            .map(|_| make_scratch())
-            .collect();
-        for chunk in sources.chunks(SRC_CHUNK) {
+        let widest = chunks.iter().map(|chunk| chunk.len()).max().unwrap_or(0);
+        let mut slots: Vec<S> = (0..window.min(widest)).map(|_| make_scratch()).collect();
+        for &chunk in chunks {
             let mut acc = vec![0.0f64; n];
             for batch in chunk.chunks(window) {
                 slots
@@ -152,10 +171,10 @@ fn accumulate_sources<S: BrandesState + Send + Sync>(
                     .map(|(sc, _)| sc.order().len())
                     .sum();
                 if reached >= n / 4 {
-                    fold_dense(&slots, batch, &mut acc);
+                    fold_dense(&slots, batch, at, &mut acc);
                 } else {
                     for (sc, &s) in slots.iter().zip(batch) {
-                        fold_source(s, sc, &mut acc);
+                        fold_source(s, sc, at, &mut acc);
                     }
                 }
             }
@@ -166,14 +185,14 @@ fn accumulate_sources<S: BrandesState + Send + Sync>(
 
     let pool = std::sync::Mutex::new(Vec::<S>::new());
     let window = 2 * threads;
-    for group in sources.chunks(SRC_CHUNK * window) {
+    for group in chunks.chunks(window) {
         let partials: Vec<Vec<f64>> = group
-            .par_chunks(SRC_CHUNK)
+            .par_iter()
             .map(|chunk| {
                 let popped = pool.lock().unwrap().pop();
                 let mut sc = popped.unwrap_or_else(&make_scratch);
                 let mut acc = vec![0.0f64; n];
-                for &s in chunk {
+                for &s in chunk.iter() {
                     per_source(s, Some(&mut acc), &mut sc);
                     sc.reset();
                 }
@@ -188,6 +207,52 @@ fn accumulate_sources<S: BrandesState + Send + Sync>(
     bc
 }
 
+/// Whether the totals and partials should be per linked node: when at most one
+/// node in eight is linked. A linked node's slot is then looked up once per
+/// node a pass visits ([`Linked::compact`]), which is paid back by the chunks'
+/// partials being an eighth the size or less. With a third of the nodes
+/// isolated the lookups cost more than that saved (about 9% of the CPU time on
+/// an R-MAT graph), so the share is higher than [`Linked::worth_it`]'s
+/// (URSA-82).
+fn mostly_isolated(linked: &Linked) -> bool {
+    linked.len() * 8 <= linked.n()
+}
+
+/// The [`SRC_CHUNK`]-sized chunks of `sources` to run, in order.
+///
+/// The chunks are cut from every source, linked or not, because a node's sum
+/// is pinned to that grouping. With `linked`, an isolated source is then left
+/// out of its chunk: its pass visits no other node, so it adds nothing to any
+/// sum. A chunk left with no source is not run at all: its partial would be
+/// all `+0.0`, and adding that changes no total (a total is never `-0.0`: it
+/// starts at `+0.0` and gains only non-negative terms). Every linked node
+/// therefore sees the additions it saw before, in the same order (URSA-82).
+/// `kept` is the storage the chunks borrow.
+fn source_chunks<'a>(
+    sources: &'a [u32],
+    linked: Option<&Linked>,
+    kept: &'a mut Vec<u32>,
+) -> Vec<&'a [u32]> {
+    let Some(linked) = linked else {
+        return sources.chunks(SRC_CHUNK).collect();
+    };
+    let mut ends = Vec::with_capacity(sources.len().div_ceil(SRC_CHUNK));
+    for chunk in sources.chunks(SRC_CHUNK) {
+        kept.extend(chunk.iter().filter(|&&s| linked.contains(s)));
+        ends.push(kept.len());
+    }
+    let kept: &'a [u32] = kept;
+    let mut start = 0;
+    let mut chunks = Vec::with_capacity(ends.len());
+    for end in ends {
+        if end > start {
+            chunks.push(&kept[start..end]);
+        }
+        start = end;
+    }
+    chunks
+}
+
 /// Brandes' reverse dependency accumulation over stored predecessor lists (the
 /// weighted pass; the unweighted pass runs the same walk over its packed node
 /// state, reading predecessors off the in-adjacency). Walking the Dijkstra settle
@@ -198,13 +263,14 @@ fn accumulate_sources<S: BrandesState + Send + Sync>(
 /// ([`fold_source`]) adds the same values.
 ///
 /// `order` is iterated without draining, so it still lists the visited nodes for the
-/// caller's per-source scratch reset.
+/// caller's per-source scratch reset. `bc` is by slot (`at`).
 fn reverse_accumulate(
     s: u32,
     order: &[u32],
     sigma: &[f64],
     delta: &mut [f64],
     preds: &[Vec<u32>],
+    at: &impl NodeSlots,
     mut bc: Option<&mut [f64]>,
 ) {
     for &w in order.iter().rev() {
@@ -214,7 +280,7 @@ fn reverse_accumulate(
         }
         if w != s {
             if let Some(bc) = bc.as_deref_mut() {
-                bc[w as usize] += delta[w as usize];
+                bc[at.slot(w) as usize] += delta[w as usize];
             }
         }
     }
@@ -325,6 +391,20 @@ pub fn betweenness(
     sample: Option<f64>,
     seed: Option<u64>,
 ) -> Vec<f64> {
+    betweenness_over(topo, mask, sample, seed, None)
+}
+
+/// [`betweenness`]. `compact` says whether the totals and partials are kept
+/// for the linked nodes only (`None`: when most nodes are isolated,
+/// [`mostly_isolated`]); the results are the same either way, which the tests
+/// check.
+fn betweenness_over(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    sample: Option<f64>,
+    seed: Option<u64>,
+    compact: Option<bool>,
+) -> Vec<f64> {
     let n = topo.n_nodes();
     if n == 0 {
         return Vec::new();
@@ -338,12 +418,25 @@ pub fn betweenness(
     // transpose here, not inside the parallel loop.
     topo.incoming();
 
-    let bc = accumulate_sources(
-        n,
-        &sources,
-        || BrandesScratch::new(n),
-        |s, acc, sc| brandes_from(topo, mask, s, acc, sc),
-    );
+    let linked = Linked::of(topo, mask);
+    let mut kept = Vec::new();
+    let bc = if compact.unwrap_or_else(|| mostly_isolated(&linked)) {
+        let bc = accumulate_sources(
+            &linked,
+            &source_chunks(&sources, Some(&linked), &mut kept),
+            || BrandesScratch::new(n),
+            |s, acc, sc| brandes_from(topo, mask, &linked, s, acc, sc),
+        );
+        linked.expand(&bc, |_| 0.0)
+    } else {
+        let every = EveryNode(n);
+        accumulate_sources(
+            &every,
+            &source_chunks(&sources, None, &mut kept),
+            || BrandesScratch::new(n),
+            |s, acc, sc| brandes_from(topo, mask, &every, s, acc, sc),
+        )
+    };
 
     if sample.is_some() {
         let scale = n as f64 / k as f64;
@@ -367,10 +460,12 @@ pub fn betweenness(
 /// every node's `delta` still sees the same additions in the same order. The
 /// traversal order and reverse-accumulation sum order are unchanged from the
 /// allocate-per-source version, so the result is byte-identical (the determinism
-/// guarantee this kernel is held to).
+/// guarantee this kernel is held to). `bc` is by slot (`at`); the scratch is by
+/// node.
 fn brandes_from(
     topo: &Topology,
     mask: Option<&EdgeMask>,
+    at: &impl NodeSlots,
     s: u32,
     mut bc: Option<&mut [f64]>,
     sc: &mut BrandesScratch,
@@ -423,7 +518,7 @@ fn brandes_from(
             }
         });
         if let Some(bc) = bc.as_deref_mut() {
-            bc[w as usize] += dw;
+            bc[at.slot(w) as usize] += dw;
         }
     }
 }
@@ -438,6 +533,18 @@ pub fn betweenness_weighted(
     mask: Option<&EdgeMask>,
     sample: Option<f64>,
     seed: Option<u64>,
+) -> Vec<f64> {
+    betweenness_weighted_over(topo, weights, mask, sample, seed, None)
+}
+
+/// [`betweenness_weighted`]; `compact` is as in [`betweenness_over`].
+fn betweenness_weighted_over(
+    topo: &Topology,
+    weights: &[f64],
+    mask: Option<&EdgeMask>,
+    sample: Option<f64>,
+    seed: Option<u64>,
+    compact: Option<bool>,
 ) -> Vec<f64> {
     assert_eq!(
         weights.len(),
@@ -454,12 +561,25 @@ pub fn betweenness_weighted(
         return vec![0.0; n];
     }
 
-    let bc = accumulate_sources(
-        n,
-        &sources,
-        || BrandesWeightedScratch::new(n),
-        |s, acc, sc| brandes_from_weighted(topo, weights, mask, s, acc, sc),
-    );
+    let linked = Linked::of(topo, mask);
+    let mut kept = Vec::new();
+    let bc = if compact.unwrap_or_else(|| mostly_isolated(&linked)) {
+        let bc = accumulate_sources(
+            &linked,
+            &source_chunks(&sources, Some(&linked), &mut kept),
+            || BrandesWeightedScratch::new(n),
+            |s, acc, sc| brandes_from_weighted(topo, weights, mask, &linked, s, acc, sc),
+        );
+        linked.expand(&bc, |_| 0.0)
+    } else {
+        let every = EveryNode(n);
+        accumulate_sources(
+            &every,
+            &source_chunks(&sources, None, &mut kept),
+            || BrandesWeightedScratch::new(n),
+            |s, acc, sc| brandes_from_weighted(topo, weights, mask, &every, s, acc, sc),
+        )
+    };
 
     if sample.is_some() {
         let scale = n as f64 / k as f64;
@@ -474,11 +594,13 @@ pub fn betweenness_weighted(
 /// predecessors, then a reverse pass over the settle order accumulates
 /// dependencies into `bc` (or leaves them in `sc.delta` when `bc` is `None`). `sc`
 /// is reusable scratch, clean on entry and reset by the caller — byte-identical to
-/// the allocate-per-source version.
+/// the allocate-per-source version. `bc` is by slot (`at`); the scratch is by
+/// node.
 fn brandes_from_weighted(
     topo: &Topology,
     weights: &[f64],
     mask: Option<&EdgeMask>,
+    at: &impl NodeSlots,
     s: u32,
     bc: Option<&mut [f64]>,
     sc: &mut BrandesWeightedScratch,
@@ -530,7 +652,7 @@ fn brandes_from_weighted(
     }
 
     // Reverse accumulation over the settle order (shared with the unweighted pass).
-    reverse_accumulate(s, order, sigma, delta, preds, bc);
+    reverse_accumulate(s, order, sigma, delta, preds, at, bc);
 }
 
 /// `None` → every node; `Some(frac)` → a deterministic, seed-derived random subset
@@ -784,6 +906,46 @@ mod tests {
                         "weighted n={n} sample={sample:?} masked={}",
                         mk.is_some()
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn over_the_linked_nodes_matches_the_reference_bit_for_bit() {
+        // 3203 nodes of which 200 can have an edge (15 in 16 isolated, and more
+        // under the mask), their ids spread out. Exact (a chunk of 64 sources
+        // has a few linked ones, or none) and samples that take each
+        // accumulation schedule; totals per node and per linked node
+        // (URSA-82).
+        let (n, live, m) = (3203usize, 200u32, 700usize);
+        let (dense, wt) = lcg_graph(live as usize, m);
+        // Its edges by source, in row order within a source, each with its weight.
+        let (mut src, mut dst, mut spread_wt) = (Vec::new(), Vec::new(), Vec::new());
+        for u in 0..live {
+            let out = dense.out();
+            for (&v, &e) in out.neighbors(u).iter().zip(out.edge_ids(u)) {
+                src.push(u * 16 + 5);
+                dst.push(v * 16 + 5);
+                spread_wt.push(wt[e as usize]);
+            }
+        }
+        let wt = spread_wt;
+        let t = Topology::build(n, src, dst);
+        let keep: Vec<bool> = (0..m).map(|e| e % 3 != 0).collect();
+        let mask = EdgeMask::from_bools(&keep);
+        let bits = |values: &[f64]| values.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
+        for sample in [None, Some(0.03), Some(0.2)] {
+            for mk in [None, Some(&mask)] {
+                let want = reference(&t, None, mk, sample, Some(3));
+                let want_weighted = reference(&t, Some(&wt), mk, sample, Some(3));
+                assert!(want.iter().any(|&x| x > 0.0));
+                for compact in [None, Some(true), Some(false)] {
+                    let what = format!("sample={sample:?} masked={} {compact:?}", mk.is_some());
+                    let got = betweenness_over(&t, mk, sample, Some(3), compact);
+                    assert_eq!(bits(&got), bits(&want), "unweighted {what}");
+                    let got = betweenness_weighted_over(&t, &wt, mk, sample, Some(3), compact);
+                    assert_eq!(bits(&got), bits(&want_weighted), "weighted {what}");
                 }
             }
         }

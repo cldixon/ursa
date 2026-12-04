@@ -29,8 +29,8 @@ const BATCH: usize = 64;
 /// Where a kernel keeps a node's scratch: one slot per node, at the node's id
 /// ([`EveryNode`]), or one per linked node, at its compact id ([`Linked`]),
 /// when enough nodes are isolated that their slots are not worth carrying
-/// (URSA-82). Slots are in node order either way. A compact slot is looked up
-/// per edge visit ([`Linked::compact`]).
+/// (URSA-82). Slots are in node order either way. A compact slot costs a lookup
+/// ([`Linked::compact`]): cheap once per node, not on every edge visit.
 pub(super) trait NodeSlots: Sync {
     /// How many slots there are.
     fn n_slots(&self) -> usize;
@@ -496,8 +496,11 @@ pub fn closeness_weighted_directed(
 }
 
 /// [`closeness_weighted_directed`], from the linked nodes only: an isolated
-/// node's Dijkstra settles itself alone and scores `0.0`. `compact` is as in
-/// [`closeness_unweighted`].
+/// node's Dijkstra settles itself alone and scores `0.0`. `compact` puts the
+/// scratch at compact slots, which the tests check changes no bit. It is off
+/// unless asked for: a compact slot is looked up on every edge visit
+/// ([`Linked::compact`]), and where that was measured (Brandes' passes) it
+/// cost 40% to 95% more CPU time for the memory it saved (URSA-82).
 fn closeness_weighted_linked(
     topo: &Topology,
     weights: &[f64],
@@ -506,7 +509,7 @@ fn closeness_weighted_linked(
     compact: Option<bool>,
 ) -> Vec<f64> {
     let linked = Linked::of(topo, mask);
-    let values = if compact.unwrap_or_else(|| linked.worth_it()) {
+    let values = if compact.unwrap_or(false) {
         closeness_weighted_sources(topo, weights, mask, dir, &linked, &linked)
     } else {
         let every = EveryNode(topo.n_nodes());
