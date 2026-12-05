@@ -8,7 +8,7 @@
     "paths": {
       "/engine-client.js": ["../public/engine-client.js"],
       "/graph-pane.js": ["../public/graph-pane.js"],
-      "/datasets.js": ["../public/datasets.js"]
+      "/examples.js": ["../public/examples.js"]
     }
   },
   "include": ["src"]

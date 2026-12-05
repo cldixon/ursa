@@ -259,6 +259,21 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
 }
 .dropdown-menu button:hover { background: var(--ursa-surface); }
 
+/* The Examples menu: what each does, its dataset under it, in groups. */
+.dropdown-menu.examples { width: 380px; max-height: calc(100dvh - 64px); overflow-y: auto; }
+.examples .menu-group + .menu-group { border-top: 1px solid var(--ursa-rule); padding-top: 6px; }
+.examples .menu-heading {
+  padding: 8px 18px 4px;
+  font-size: 11px;
+  line-height: 14px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ursa-muted);
+}
+.examples button { display: flex; flex-direction: column; gap: 2px; }
+.examples .item-title { font-size: 14px; line-height: 18px; }
+.examples .item-note { font-size: 12px; line-height: 16px; color: var(--ursa-muted); }
+
 .brand {
   display: flex;
   align-items: center;
@@ -329,9 +344,12 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
   .brand { order: -1; flex: none; padding: 4px; }
   .menu { flex: 1; min-width: 0; gap: 0; }
   .menu button { padding: 6px 8px; }
+  /* The menu's items keep their own padding, in line with its headings. */
+  .dropdown-menu button { padding: 10px 18px; }
   /* The menu drops from the bar, across it, so it stays on screen. */
   .dropdown { position: static; }
   .dropdown-menu { top: calc(100% + 4px); left: 8px; right: 8px; min-width: 0; }
+  .dropdown-menu.examples { width: auto; }
   .terminal { padding: 12px 8px 4px; }
   /* The graph view under the terminal. */
   .workspace { flex-direction: column; }

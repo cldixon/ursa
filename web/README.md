@@ -6,11 +6,11 @@ terminal, as DuckDB's web shell is DuckDB's CLI: the shell (dot-commands, SQL a
 line at a time, DuckDB-style tables) is the `ursa-shell` crate, compiled into
 `ursa-wasm` as `WebShell` and run in a Web Worker; the page draws it with
 xterm.js. Around it is a bar laid out after DuckDB's web shell: Reset, Share,
-Upload, a Datasets menu and a light/dark toggle.
+Upload, an Examples menu and a light/dark toggle.
 
 Ursa Shell is the CLI in a page. The graph view still works (`.graph`), but
 the page does not offer it: no button, no mention in `.help`, the tour or
-the datasets, and the shell is started with the graph commands hidden
+the examples, and the shell is started with the graph commands hidden
 (`HIDDEN_COMMANDS` in `shell/src/lib/commands.ts`). The console
 (`ursa serve`) is where the graph view belongs. The engine reads Parquet and
 CSV over HTTP with range requests. The Worker here serves files and does no
@@ -25,7 +25,7 @@ static assets and an R2 bucket.
 - `shell/`: the page, a Svelte 5 app built with Vite (`vite.config.ts`; no
   SvelteKit). `index.html` links the styles and mounts `src/App.svelte` in
   the body: `Bar.svelte` (Reset, Share, Upload, the theme toggle),
-  `DatasetsMenu.svelte` and `Terminal.svelte` (xterm.js, with the page's
+  `ExamplesMenu.svelte` and `Terminal.svelte` (xterm.js, with the page's
   cell widths). What has no UI is plain TypeScript in `src/lib/`, without
   Svelte: `shell.ts` (the session: the queue of jobs, feeding the shell,
   the page's own dot-commands, Share, Upload, the Graph view's sink and
@@ -38,10 +38,10 @@ static assets and an R2 bucket.
   inline script, so the Content Security Policy is unchanged.
 - `public/`: what the page loads as plain files, copied into `dist/` as is,
   and shared with the Console at the same URLs: `style.css`, `theme.js`, the
-  Datasets (`datasets.js`), the engine's client, transports and Web Worker
+  examples (`examples.js`), the engine's client, transports and Web Worker
   (`engine-client.js`, `engine-worker.js`, ...) and the graph pane and its
   modules. The page imports `/engine-client.js`, `/graph-pane.js` and
-  `/datasets.js` from their URLs at run time (Vite leaves them out of the
+  `/examples.js` from their URLs at run time (Vite leaves them out of the
   bundle), so there is one copy of each.
   - **Styles** come from the design system, `ursa-design/` (its README):
     the page links its `fonts.css` and `tokens.css` (copied into `dist/` by
@@ -131,20 +131,27 @@ static assets and an R2 bucket.
     is a page on the graph SQL, whose forms the e2e test runs), and the page's
     own, which the shell lists in `.help` (all but the hidden `.graph`) and
     hands back to the page:
-    `.clear`, `.dataset ?NAME?`, `.export FORMAT` (downloads the last result as
+    `.clear`, `.example ?NAME?` (`.dataset`, its older name, still works,
+    unlisted), `.export FORMAT` (downloads the last result as
     CSV, Parquet, JSON or Arrow), `.files ?add?`, `.graph ?QUERY|NAME? ?AS …? ?SIZE BY x? ?COLOR BY y?`
     (`.help graph` lists every clause),
     `.history ?N?` and `.share`. The explore commands (`.expand`, `.find`, `.hide`, `.show`,
     `.undo`, `.redo`, `.graph history`) are the shell's own list
     (`ursa-shell`'s `EXPLORE_COMMANDS`), handed back the same way; the page
     hides them (`start`'s `hidden`), so `.help` and completion leave them out.
-  - **Datasets.** Picking one starts a fresh session and runs its commands at
-    the prompt, as if typed: its views and `CREATE PROPERTY GRAPH`, then two or
-    three queries that show the graph functions, `GRAPH_TABLE` patterns and
-    shortest paths, each after `--` comments that say what it shows (keep the
-    explanations in the commands, not in JS comments). Long lines are broken
-    at spaces to fit the terminal. `?dataset=karate` in the URL loads one on
-    open. The menu works from the keyboard as a menu button (arrows, Home,
+  - **Examples** (`public/examples.js`). Each says what it does ("PageRank
+    on a karate club", "Shortest paths"), with its dataset under it: the
+    tour first, then three groups (graph algorithms, patterns and paths, at
+    scale). Picking one starts a fresh session and sets up its dataset (the
+    views and `CREATE PROPERTY GRAPH`) without showing it: one dimmed line
+    says what is there. Then its own commands run at the prompt, as if typed,
+    each after `--` comments that say what it shows (keep the explanations in
+    the commands, not in JS comments). The setup still counts for Share, and
+    an error in it is printed. The tour sets up its own data, as steps. Long
+    lines are broken at spaces to fit the terminal. `?example=pagerank` in
+    the URL runs one on open; `?dataset=karate`, the older form, still works,
+    and a dataset's name (karate, lesmis, florentine, rmat) picks its first
+    example. The menu works from the keyboard as a menu button (arrows, Home,
     End, Enter, Escape).
   - **Share** copies a link whose fragment holds the session's commands;
     opening it lists them, with control characters shown as escapes, and asks
@@ -746,7 +753,7 @@ static assets and an R2 bucket.
     (about 1 MB gzipped), so a session that draws nothing downloads neither.
     The terminal keeps the focus and refits to its half (xterm's fit addon,
     then the engine's width); Esc (in the terminal or the pane) or the
-    close button closes the pane, and Reset or a dataset does too. In the
+    close button closes the pane, and Reset or an example does too. In the
     pane, drag or the arrow keys pan, the wheel or `+`/`-` zoom, a
     double-click on empty space or `0` fits, and a double-click on a node
     expands it (#443, above). A click on a node selects it (#438):
@@ -979,7 +986,9 @@ http://localhost:8788.
 ## Test
 
 `tests/e2e.ts` drives the page in headless Chromium against a running site
-(`bun run preview`, `bun run dev` or a deploy): every dataset in the menu, SQL typed
+(`bun run preview`, `bun run dev` or a deploy): every example in the menu (each
+checked for errors, its tables and its dataset's views), `?example=`, `?dataset=`,
+`.example` and `.dataset`, SQL typed
 at the prompt (one line, several, an error), every dot-command, a long table,
 downloads in each format, Upload (with awkward file names), a shared link
 replayed in a fresh page (answered y and N, and a crafted one with escape

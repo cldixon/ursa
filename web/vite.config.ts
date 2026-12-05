@@ -15,7 +15,7 @@ const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 // URLs at run time, never bundled, so there is one copy of each (graph-pane.js
 // imports graph.js beside it on the first `.graph`), and the Console and the
 // e2e test's second pane host get the same files.
-const SHARED = ["/engine-client.js", "/graph-pane.js", "/datasets.js"];
+const SHARED = ["/engine-client.js", "/graph-pane.js", "/examples.js"];
 
 // The version the shell names (its banner, `.version`): the latest release,
 // the first dated heading of CHANGELOG.md, as the landing page shows. The

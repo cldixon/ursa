@@ -4,12 +4,12 @@
 //   bun tests/e2e.ts [url] [screenshot dir]
 //
 // The page is the `ursa` shell in a terminal (xterm.js), so the test reads the
-// screen as text, as a person would. It loads every dataset from the Datasets
-// menu, types SQL at the prompt (one line and several), runs dot-commands (the
+// screen as text, as a person would. It runs every example from the Examples
+// menu (and their URLs, ?dataset= too, and .example and .dataset), types SQL at the prompt (one line and several), runs dot-commands (the
 // shell's and the page's), downloads the last result in each format, imports a
 // file, replays a shared link in a fresh page, and checks Reset, the theme toggle
-// and history, Shift+Enter, Ctrl+C, overlapping datasets and an engine crash. It
-// also checks the keyboard (Tab out of the terminal, the Datasets menu's keys,
+// and history, Shift+Enter, Ctrl+C, overlapping examples and an engine crash. It
+// also checks the keyboard (Tab out of the terminal, the Examples menu's keys,
 // the focus after a click), a phone's bar and SQL, and the grey text's
 // contrast. The line editor's checks cover wide characters (CJK and emoji),
 // lines that wrap or fill the width exactly, resizing, colour, and its keys.
@@ -111,7 +111,7 @@ const count = (text: string, needle: string) => text.split(needle).length - 1;
 /** Tables on screen: each starts with a ┌ at the start of a line. */
 const tables = async (p: Page = page) => (await screen(p)).split("\n").filter((l) => l.startsWith("┌")).length;
 const errors = async (p: Page = page) => count(await screen(p), "Error: ");
-/** The queries in a dataset's commands: not its CREATEs, dot-commands or comments. */
+/** The queries in an example's commands: not its CREATEs, dot-commands or comments. */
 const queries = (commands: string[]) =>
   commands.map((c) => c.split("\n").filter((l) => !/^\s*--/.test(l)).join("\n")).filter((c) => !/^(CREATE|\.)/i.test(c)).length;
 /** What has the focus: an id, or the terminal. */
@@ -172,7 +172,7 @@ await page.goto(base);
 await ready(page);
 const banner = await screen();
 // A release (CHANGELOG.md's latest), never the engine's development version.
-check(/Ursa Web Shell running\.\.\.\nUrsa v\d+\.\d+\.\d+\nEnter "\.help" for usage hints\.\nPick a sample graph from the Datasets menu, or type \.dataset karate\nursa>/.test(banner), "banner", `${banner.match(/Ursa v\S+/)?.[0]} (${Date.now() - t0} ms)`);
+check(/Ursa Web Shell running\.\.\.\nUrsa v\d+\.\d+\.\d+\nEnter "\.help" for usage hints\.\nPick an example from the Examples menu, or type \.tour\nursa>/.test(banner), "banner", `${banner.match(/Ursa v\S+/)?.[0]} (${Date.now() - t0} ms)`);
 await page.click("#terminal");
 
 // The keyboard can leave the terminal: Tab and Shift+Tab move the focus on
@@ -196,17 +196,17 @@ await page.click("#terminal");
   await page.click("#terminal");
 }
 
-// The Datasets menu from the keyboard: a menu button.
+// The Examples menu from the keyboard: a menu button.
 {
   const menuState = () =>
     page.evaluate(() => ({
-      open: !document.getElementById("dataset-menu")!.hidden,
-      expanded: document.getElementById("datasets")!.getAttribute("aria-expanded"),
-      item: [...document.querySelectorAll("#dataset-menu [role=menuitem]")].indexOf(document.activeElement!),
+      open: !document.getElementById("example-menu")!.hidden,
+      expanded: document.getElementById("examples")!.getAttribute("aria-expanded"),
+      item: [...document.querySelectorAll("#example-menu [role=menuitem]")].indexOf(document.activeElement!),
     }));
-  const n = await page.locator("#dataset-menu [role=menuitem]").count();
+  const n = await page.locator("#example-menu [role=menuitem]").count();
   const steps: [string, number][] = [["ArrowDown", 1], ["ArrowUp", 0], ["ArrowUp", n - 1], ["ArrowDown", 0], ["End", n - 1], ["Home", 0]];
-  await page.focus("#datasets");
+  await page.focus("#examples");
   await page.keyboard.press("ArrowDown");
   let s = await menuState();
   let ok = s.open && s.expanded === "true" && s.item === 0;
@@ -217,49 +217,94 @@ await page.click("#terminal");
     seen.push(s.item);
     ok &&= s.item === want;
   }
-  check(ok, "the Datasets menu's arrow keys, Home and End", JSON.stringify(seen));
+  check(ok, "the Examples menu's arrow keys, Home and End", JSON.stringify(seen));
   await page.keyboard.press("Escape");
   s = await menuState();
-  check(!s.open && s.expanded === "false" && (await focused()) === "datasets", "Escape closes the menu, back on its button", JSON.stringify(s));
+  check(!s.open && s.expanded === "false" && (await focused()) === "examples", "Escape closes the menu, back on its button", JSON.stringify(s));
   const attrs = await page.evaluate(() => {
-    const b = document.getElementById("datasets")!, m = document.getElementById("dataset-menu")!;
+    const b = document.getElementById("examples")!, m = document.getElementById("example-menu")!;
     return [b.getAttribute("aria-haspopup"), b.getAttribute("aria-controls"), m.getAttribute("role"), m.getAttribute("aria-labelledby"), m.querySelector("button")!.tabIndex].join(",");
   });
-  check(attrs === "menu,dataset-menu,menu,datasets,-1", "the menu's aria attributes", attrs);
+  check(attrs === "menu,example-menu,menu,examples,-1", "the menu's aria attributes", attrs);
+  // The tour first, then three groups under their headings; each item says
+  // what it does, and its dataset under it.
+  const menu = await page.evaluate(() =>
+    [...document.querySelectorAll("#example-menu .menu-group")].map((g) => ({
+      heading: g.querySelector(".menu-heading")?.textContent ?? "",
+      labelled: g.getAttribute("role") === "group" && (!g.querySelector(".menu-heading") || g.getAttribute("aria-labelledby") === g.querySelector(".menu-heading")!.id),
+      items: [...g.querySelectorAll("[role=menuitem]")].map((b) => [b.querySelector(".item-title")!.textContent, b.querySelector(".item-note")!.textContent]),
+    })),
+  );
+  check(
+    JSON.stringify(menu.map((g) => g.heading)) === '["","Graph algorithms","Patterns and paths","At scale"]' && menu[0].items[0][0] === "Take the four-step tour" && menu.every((g) => g.labelled && g.items.every(([t, n]) => t && n)),
+    "the Examples menu: the tour, then three groups, each item with its dataset",
+    JSON.stringify(menu.map((g) => [g.heading, g.items.length])),
+  );
+  check(!JSON.stringify(menu).toLowerCase().includes("graph view") && !JSON.stringify(menu).includes(".graph"), "the Examples menu offers no graph view");
   await page.click("#terminal");
 }
 
-// Every dataset, from the menu: each starts a fresh session, and its queries
-// print a table each, with no error.
-const datasets: { id: string; title: string; commands: string[] }[] = await page.evaluate(() => (window as any).ursaShell.datasets);
-for (const [i, d] of datasets.entries()) {
+// Every example, from the menu: each starts a fresh session, sets up its
+// dataset without showing the setup (one dimmed line says what is there),
+// and its queries print a table each, with no error. .tables then lists the
+// views its dataset made.
+type Example = { id: string; title: string; note: string; group?: string; dataset?: string; commands: string[] };
+type Dataset = { id: string; title: string; example: string; loaded: string; setup: string[] };
+const examples: Example[] = await page.evaluate(() => (window as any).ursaShell.examples);
+const datasets: Dataset[] = await page.evaluate(() => (window as any).ursaShell.datasets);
+/** The example a name picks, as findExample does: an example's id, or a dataset's first example. */
+const example = (name: string) => examples.find((e) => e.id === (datasets.find((d) => d.id === name)?.example ?? name))!;
+const flat = (t: string) => t.replace(/\s+/g, " ");
+/** The views an example's dataset makes. */
+const viewsOf = (e: Example) => (datasets.find((d) => d.id === e.dataset)?.setup ?? []).flatMap((c) => [...c.matchAll(/CREATE VIEW (\w+)/g)].map((m) => m[1]));
+check(examples.length === 10 && examples[0].id === "tour", "ten examples, the tour first", examples.map((e) => e.id).join(", "));
+for (const [i, e] of examples.entries()) {
   const t = Date.now();
   if (i === 0) {
     // The first from the keyboard: Enter opens the menu on its first item, and
     // Enter picks it.
-    await page.focus("#datasets");
+    await page.focus("#examples");
     await page.keyboard.press("Enter");
     await page.keyboard.press("Enter");
   } else {
-    await page.click("#datasets");
-    await page.click(`#dataset-menu button:has-text("${d.title}")`);
+    await page.click("#examples");
+    await page.click(`#example-menu button[data-example="${e.id}"]`);
   }
   await idle();
   const text = await screen();
-  check(!text.includes("Error: ") && (await tables()) === queries(d.commands) && text.startsWith("Ursa Web Shell running"), `dataset ${d.id}`, `${await tables()} tables in ${Date.now() - t} ms`);
+  check(!text.includes("Error: ") && (await tables()) === queries(e.commands) && text.startsWith("Ursa Web Shell running"), `example ${e.id}`, `${await tables()} tables in ${Date.now() - t} ms`);
   if (i === 0) {
-    check((await focused()) === "datasets", "a dataset picked from the keyboard leaves the focus on the menu button", await focused());
+    check((await focused()) === "examples", "an example picked from the keyboard leaves the focus on the menu button", await focused());
     // Its explanations are shown, as SQL comments.
-    check(/^ursa> -- \S/m.test(text), "a dataset's explanations show as comments", text.match(/^ursa> --.*$/m)?.[0]);
+    check(/^ursa> -- \S/m.test(text), "an example's explanations show as comments", text.match(/^ursa> --.*$/m)?.[0]);
     await page.click("#terminal");
   }
-  if (d.id === "rmat") check(text.includes("Run Time (s): real "), "the R-MAT dataset turns the timer on");
-  if (shots && d.id === "karate") await page.screenshot({ path: `${shots}/shell-karate.png` });
+  if (e.dataset) {
+    const d = datasets.find((x) => x.id === e.dataset)!;
+    check(flat(text).includes(`-- ${d.loaded}`) && !/^ursa> CREATE/m.test(text), `example ${e.id}: its dataset is set up quietly, said in one line`, flat(text).slice(0, 300));
+    if (shots && e.id === "pagerank") await page.screenshot({ path: `${shots}/shell-example-pagerank.png` });
+    await page.click("#terminal");
+    await type(".tables");
+    const listed = lastTable(await after(".tables")).rows.map((r) => r[0]);
+    check(JSON.stringify(listed) === JSON.stringify(viewsOf(e).sort()), `example ${e.id}: .tables lists its dataset's views`, JSON.stringify(listed));
+  }
+  if (e.id === "pagerank") check(lastTable(text).rows[0]?.[0] === "33" && lastTable(text).rows[1]?.[0] === "0", "PageRank on the karate club: the two leaders top it", JSON.stringify(lastTable(text).rows.slice(0, 2)));
+  if (e.id === "betweenness") check(lastTable(text).rows[0]?.[0] === "Medici", "betweenness: the Medici top it", JSON.stringify(lastTable(text).rows[0]));
+  if (e.id === "shortest-paths") check(lastTable(text).rows.length > 0 && lastTable(text).rows.every((r) => r[1].startsWith("[Strozzi") && r[1].endsWith("Medici]")), "shortest paths: each from the Strozzi to the Medici", JSON.stringify(lastTable(text).rows));
+  if (e.id === "million-edges") check(text.includes("Run Time (s): real "), "the million-edge example turns the timer on");
 }
-await type(".tables");
-check(JSON.stringify(lastTable(await after(".tables")).rows.map((r) => r[0])) === '["rmat_edges"]', "a dataset replaces the last one", JSON.stringify(lastTable(await after(".tables")).rows));
+check(JSON.stringify(lastTable(await after(".tables")).rows.map((r) => r[0])) === '["rmat_edges"]', "an example replaces the last one", JSON.stringify(lastTable(await after(".tables")).rows));
+// .example runs one by name; .dataset, its older name, still does, and a
+// dataset's name picks its first example.
+await type(".example patterns");
+check((await tables()) === queries(example("patterns").commands) && !(await errors()) && flat(await screen()).includes(datasets[0].loaded), ".example patterns");
 await type(".dataset karate");
-check((await tables()) === 3 && !(await errors()), ".dataset karate");
+check((await tables()) === queries(example("karate").commands) && !(await errors()) && example("karate").id === "pagerank" && (await screen()).includes("FROM members JOIN pagerank(karate"), ".dataset karate runs the karate club's first example");
+await type(".example florentine");
+check(!(await errors()) && lastTable(await screen()).rows[0]?.[0] === "Medici", ".example florentine runs its first example");
+await type(".example nope");
+check((await after(".example nope")).startsWith("Error: no example named 'nope'; .example lists them"), ".example with an unknown name says so", (await after(".example nope")).split("\n")[0]);
+await type(".dataset karate");
 
 // SQL at the prompt: one line, several lines, and an error.
 await type("SELECT count(*) AS members FROM members;");
@@ -296,6 +341,7 @@ check((await after(".help graph")).includes("ANY SHORTEST | ALL SHORTEST | SHORT
   const listed = help.split("\n").map((l) => l.split(/\s+/)[0]);
   const offered = [".graph", ".find", ".expand", ".collapse", ".hide", ".show", ".undo", ".redo"].filter((c) => listed.includes(c));
   check(offered.length === 0 && listed.includes(".graphs"), ".help hides the graph view's commands", offered.join(", "));
+  check(first.includes(".example") && listed.includes(".example") && !listed.includes(".dataset"), ".help offers .example, not its older name .dataset", JSON.stringify(first.slice(0, 160)));
   check((await page.locator("#graph").count()) === 0, "the bar has no Graph button");
 }
 await type(".help shortcuts");
@@ -326,8 +372,13 @@ await type(".files");
 check(lastTable(await after(".files")).rows.some((r) => r[0] === "karate_edges.parquet"), ".files");
 await type(".history 2");
 check((await after(".history 2")).includes(".files"), ".history");
+await type(".example");
+{
+  const t = lastTable(await after(".example"));
+  check(t.head.join(",") === "name,title,dataset" && JSON.stringify(t.rows.map((r) => r[0])) === JSON.stringify(examples.map((e) => e.id)), ".example lists the examples", JSON.stringify(t.rows.map((r) => r[0])));
+}
 await type(".dataset");
-check(lastTable(await after(".dataset")).rows.length === datasets.length, ".dataset lists");
+check(lastTable(await after(".dataset")).rows.length === examples.length, ".dataset lists them too");
 // COPY … TO writes a file in the session, which a read finds by its name
 // (#517). A relative path was "relative URL without a base", and
 // memory://uploads/… ended the engine.
@@ -573,22 +624,22 @@ await idle();
 await page.keyboard.press("Control+C");
 await idle();
 
-// Two datasets picked back to back: the second wins, with no errors.
-for (const title of [datasets[0].title, datasets[2].title]) {
-  await page.click("#datasets");
-  await page.click(`#dataset-menu button:has-text("${title}")`);
+// Two examples picked back to back: the second wins, with no errors.
+for (const e of [examples[0], examples[3]]) {
+  await page.click("#examples");
+  await page.click(`#example-menu button[data-example="${e.id}"]`);
 }
 await idle();
 {
   const text = await screen();
-  check(!text.includes("Error: ") && (await tables()) === queries(datasets[2].commands), "a dataset picked during another replaces it cleanly", `${await tables()} tables`);
+  check(!text.includes("Error: ") && (await tables()) === queries(examples[3].commands), "an example picked during another replaces it cleanly", `${await tables()} tables`);
 }
-// Reset during a dataset: the dataset stops; the session is empty.
-await page.click("#datasets");
-await page.click(`#dataset-menu button:has-text("${datasets[1].title}")`);
+// Reset during an example: the example stops; the session is empty.
+await page.click("#examples");
+await page.click(`#example-menu button[data-example="${examples[1].id}"]`);
 await page.click("#new");
 await idle();
-check(!(await screen()).includes("Error: ") && (await tables()) === 0, "Reset during a dataset stops it", `${await tables()} tables`);
+check(!(await screen()).includes("Error: ") && (await tables()) === 0, "Reset during an example stops it", `${await tables()} tables`);
 
 // The line editor: wide characters, wrapping, resizing, colour and its keys.
 {
@@ -829,14 +880,27 @@ const widest = Math.max(...(await screen(phone)).split("\n").filter((l) => /^[�
 check(widest <= columns, "tables fit a phone's width", `widest ${widest}, ${columns} columns`);
 {
   const hint = (await screen(phone)).split("\n").slice(3, 6);
-  check(hint.join(" ").startsWith("Pick a sample graph from the Datasets menu, or type .dataset karate") && hint.every((l) => [...l].length < columns), "the banner's hint breaks between words on a phone", JSON.stringify(hint));
+  check(hint.join(" ").startsWith("Pick an example from the Examples menu, or type .tour") && hint.every((l) => [...l].length < columns), "the banner's hint breaks between words on a phone", JSON.stringify(hint));
 }
 if (shots) await phone.screenshot({ path: `${shots}/shell-phone.png` });
-// The dataset's SQL is broken at spaces to fit: no line fills the width, as a
+// The Examples menu on a phone: across the bar, on screen, every item in it.
+{
+  await phone.click("#examples");
+  const fit = await phone.evaluate(() => {
+    const m = document.getElementById("example-menu")!.getBoundingClientRect();
+    const items = [...document.querySelectorAll("#example-menu [role=menuitem]")].map((b) => b.getBoundingClientRect());
+    return { left: m.left, right: m.right, width: innerWidth, items: items.every((r) => r.left >= m.left && r.right <= m.right) };
+  });
+  check(fit.left >= 0 && fit.right <= fit.width && fit.items, "the Examples menu fits a phone", JSON.stringify(fit));
+  if (shots) await phone.screenshot({ path: `${shots}/examples-menu-phone.png` });
+  await phone.keyboard.press("Escape");
+}
+// The example's SQL, and the line that says what its dataset set up, are
+// broken at spaces to fit: no line fills the width, as a
 // line the terminal wraps (mid-word) does.
 {
   const full = (await screen(phone)).split("\n").filter((l) => [...l].length >= columns);
-  check(full.length === 0, "a dataset's SQL fits a phone without wrapping mid-word", full[0]);
+  check(full.length === 0, "an example's SQL fits a phone without wrapping mid-word", full[0]);
 }
 // iOS zooms in on a text field with a font under 16px.
 {
@@ -861,7 +925,7 @@ await idle(small);
   check(bar.height <= 56 && fits, "the bar is one row at 320px", `${bar.height}px`);
   const cols: number = await small.evaluate(() => (window as any).ursaShell.cols());
   const full = (await screen(small)).split("\n").filter((l) => [...l].length >= cols);
-  check(full.length === 0 && !(await errors(small)) && (await tables(small)) === queries(datasets[1].commands), "lesmis at 320px: no mid-word wraps, no errors", full[0] ?? `${await tables(small)} tables`);
+  check(full.length === 0 && !(await errors(small)) && (await tables(small)) === queries(example("lesmis").commands), "lesmis at 320px: no mid-word wraps, no errors", full[0] ?? `${await tables(small)} tables`);
 }
 await small.close();
 
@@ -3455,19 +3519,19 @@ for (const phone of [false, true]) {
   await zctx.close();
 }
 
-// The tour (`.tour`, ?dataset=tour, the first item of the Datasets menu): on a
+// The tour (`.tour`, ?example=tour, the first item of the Examples menu): on a
 // phone, it runs end to end with no error, its tables fit the screen, its
 // Louvain step matches the club's real split but for one member, and it draws
 // nothing: the graph view is the console's.
 {
   const tctx = await watchedContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   const p = await tctx.newPage();
-  await p.goto(`${base}/?dataset=tour`);
+  await p.goto(`${base}/?example=tour`);
   await ready(p);
   await idle(p);
   const text = await screen(p);
   const cols: number = await p.evaluate(() => (window as any).ursaShell.cols());
-  const tour = datasets.find((d) => d.id === "tour")!;
+  const tour = example("tour");
   const wide = text.split("\n").filter((l) => /^[┌│└├]/.test(l) && [...l].length > cols);
   check(!text.includes("Error: ") && (await tables(p)) === queries(tour.commands) && text.includes("That's the tour"), "the tour runs end to end", `${await tables(p)} tables`);
   check(wide.length === 0, "the tour's tables fit a phone", `${cols} columns; ${wide[0] ?? ""}`);
@@ -3493,10 +3557,10 @@ for (const phone of [false, true]) {
   const links = new Set<string>();
   for (const file of ["README.md", "site/src/content/docs/docs/sql/introduction.md", "site/src/content/docs/docs/index.mdx", "site/src/content/docs/docs/quickstart.md", "site/src/pages/index.astro", "site/src/consts.ts"]) {
     const text = await Bun.file(`${root}/${file}`).text();
-    for (const m of text.matchAll(/https:\/\/shell\.ursagraph\.dev\/(#run=[A-Za-z0-9_-]+|\?dataset=\w+)/g)) links.add(m[1]);
+    for (const m of text.matchAll(/https:\/\/shell\.ursagraph\.dev\/(#run=[A-Za-z0-9_-]+|\?(?:example|dataset)=[\w-]+)/g)) links.add(m[1]);
   }
-  for (const m of (await Bun.file(`${root}/site/src/consts.ts`).text()).matchAll(/\$\{SHELL_URL\}\/(\?dataset=\w+)/g)) links.add(m[1]);
-  check([...links].some((l) => l.startsWith("#run=")) && links.has("?dataset=tour"), "the docs link to the shell", [...links].map((l) => l.slice(0, 20)).join(", "));
+  for (const m of (await Bun.file(`${root}/site/src/consts.ts`).text()).matchAll(/\$\{SHELL_URL\}\/(\?(?:example|dataset)=[\w-]+)/g)) links.add(m[1]);
+  check([...links].some((l) => l.startsWith("#run=")) && links.has("?example=tour"), "the docs link to the shell", [...links].map((l) => l.slice(0, 20)).join(", "));
   const lctx = await watchedContext({ viewport: { width: 1280, height: 900 } });
   for (const link of links) {
     let p: Page;
@@ -3521,6 +3585,19 @@ for (const phone of [false, true]) {
     } else {
       check(!text.includes("Error: ") && (await tables(p)) > 0, `the docs link ${link} loads`, `${await tables(p)} tables`);
     }
+    await p.close();
+  }
+  // ?example=NAME runs an example on open; ?dataset=NAME, the older form,
+  // still works: an example's name, or a dataset's (its first example).
+  for (const [query, id] of [["?example=shortest-paths", "shortest-paths"], ["?dataset=florentine", "betweenness"], ["?dataset=tour", "tour"], ["?dataset=rmat", "million-edges"], ["?example=nope", ""]]) {
+    const p = await lctx.newPage();
+    await p.goto(`${base}/${query}`);
+    await ready(p);
+    await idle(p);
+    const text = await screen(p);
+    const want = id ? queries(example(id).commands) : 0;
+    const shows = id ? text.includes(example(id).commands.at(-1)!.split("\n").find((l) => !l.startsWith("--"))!.slice(0, 30)) : text.endsWith("ursa>") || text.endsWith("ursa> ");
+    check(!text.includes("Error: ") && (await tables(p)) === want && shows, `${query} opens ${id || "an empty session"}`, `${await tables(p)} tables`);
     await p.close();
   }
   await lctx.close();

@@ -1,17 +1,31 @@
 <script lang="ts">
-  // The Datasets menu, a menu button: arrow keys, Home and End move between
-  // its items, Enter or Space picks one, Escape (or Tab) closes it.
+  // The Examples menu, a menu button: arrow keys, Home and End move between
+  // its items, Enter or Space picks one, Escape (or Tab) closes it. Each item
+  // says what the example does, and under it, its dataset. The tour comes
+  // first, then the examples under their groups' headings.
   import { flushSync } from "svelte";
-  import type { Dataset } from "./lib/shell";
+  import type { Example } from "./lib/shell";
 
   let {
-    datasets,
+    examples,
     onpick,
   }: {
-    datasets: Dataset[];
-    /** A dataset was picked; `byPointer` if with a click (not the keyboard). */
-    onpick: (dataset: Dataset, byPointer: boolean) => void;
+    examples: Example[];
+    /** An example was picked; `byPointer` if with a click (not the keyboard). */
+    onpick: (example: Example, byPointer: boolean) => void;
   } = $props();
+
+  /** The examples with no group, then each group, in the order they come. */
+  const sections = $derived.by(() => {
+    const out: { group: string; items: Example[] }[] = [];
+    for (const e of examples) {
+      const group = e.group ?? "";
+      const at = out.find((s) => s.group === group);
+      if (at) at.items.push(e);
+      else out.push({ group, items: [e] });
+    }
+    return out;
+  });
 
   let open = $state(false);
   const expanded = $derived(open ? "true" : "false");
@@ -27,10 +41,10 @@
     items().at(at)?.focus();
   }
 
-  function pick(e: MouseEvent, dataset: Dataset) {
+  function pick(e: MouseEvent, example: Example) {
     open = false;
     const byPointer = e.detail > 0;
-    onpick(dataset, byPointer);
+    onpick(example, byPointer);
     if (!byPointer) button.focus();
   }
 
@@ -76,14 +90,24 @@
 <svelte:document onclick={clickAnywhere} onkeydown={escape} />
 
 <div class="dropdown">
-  <button bind:this={button} id="datasets" type="button" aria-haspopup="menu" aria-expanded={expanded} aria-controls="dataset-menu" onclick={toggle} onkeydown={buttonKey}>
-    Datasets
+  <button bind:this={button} id="examples" type="button" aria-haspopup="menu" aria-expanded={expanded} aria-controls="example-menu" onclick={toggle} onkeydown={buttonKey}>
+    Examples
     <svg class="chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
   </button>
   <!-- svelte-ignore a11y_interactive_supports_focus -->
-  <div bind:this={menu} id="dataset-menu" class="dropdown-menu" role="menu" aria-labelledby="datasets" hidden={!open} onkeydown={menuKey}>
-    {#each datasets as dataset (dataset.id)}
-      <button type="button" role="menuitem" tabindex="-1" onclick={(e) => pick(e, dataset)}>{dataset.title}</button>
+  <div bind:this={menu} id="example-menu" class="dropdown-menu examples" role="menu" aria-labelledby="examples" hidden={!open} onkeydown={menuKey}>
+    {#each sections as section, i (section.group)}
+      <div class="menu-group" role="group" aria-labelledby={section.group ? `example-group-${i}` : undefined}>
+        {#if section.group}
+          <div class="menu-heading" id="example-group-{i}" role="presentation">{section.group}</div>
+        {/if}
+        {#each section.items as example (example.id)}
+          <button type="button" role="menuitem" tabindex="-1" data-example={example.id} onclick={(e) => pick(e, example)}>
+            <span class="item-title">{example.title}</span>
+            <span class="item-note">{example.note}</span>
+          </button>
+        {/each}
+      </div>
     {/each}
   </div>
 </div>
