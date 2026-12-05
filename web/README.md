@@ -943,14 +943,11 @@ bun run deploy          # assemble dist/, package it (cf-wrangler build), deploy
 Upload the engine before deploying the page that names it. The datasets only
 need uploading when they change.
 
-**From GitHub Actions.** `.github/workflows/shell-deploy.yml` deploys
-releases, never main, so the live shell's banner names a version people can
-install (a build from main says `0.15.0-dev`). When "Release ursa-cli" makes a
-release, the commit it tagged (`ursa-cli-v<x.y.z>`) is built, its engine
-uploaded, the Worker deployed with `cf`, and the e2e suite run against the live
-site. Run by hand from the Actions tab, it deploys the latest release again,
-with an option to upload the datasets. Changes merged to main reach
-shell.ursagraph.dev with the next release. `.github/workflows/shell-preview.yml`: each pull
+**From GitHub Actions.** `.github/workflows/shell-deploy.yml`: after the
+"Ursa Shell e2e" workflow passes on a push to main, the same commit is built,
+its engine uploaded, the Worker deployed with `cf`, and the e2e suite run
+against the live site. It can also be run by hand from the Actions tab, with an
+option to upload the datasets. `.github/workflows/shell-preview.yml`: each pull
 request that changes the shell is uploaded as a preview version of the Worker
 (`cf workers versions create --preview-alias pr-<number>`), not deployed, at
 `https://pr-<number>-ursa-shell.cl-dixon.workers.dev`, updated on each push

@@ -4,21 +4,12 @@ name: Ursa Shell deploy
 # https://shell.ursagraph.dev, with the engine in the R2 bucket
 # `ursa-graph`. Pull requests get preview URLs instead (shell-preview.yml).
 #
-# What: the latest release, never main. The shell's banner names its
-# engine's version (ursa-wasm's CARGO_PKG_VERSION), so a shell built from main
-# would show a development version (0.15.0-dev); the public shell is the
-# release people can install, tag ursa-cli-v<x.y.z> (stable only: no -rc).
-#
-# When: after "Release ursa-cli" (release-cli.yml) succeeds on a run that made
-# a release: the commit it tagged is deployed, by that tag. Its other runs (the
-# merges to main that release nothing) deploy nothing. A tag pushed with the
-# workflow's GITHUB_TOKEN starts no workflow, hence workflow_run, not a tag
-# push. Or by hand (Actions > Ursa Shell deploy > Run workflow, from main): the
-# latest release again, optionally uploading the sample datasets too, e.g. to
-# redeploy after a failed run.
-#
-# Pull requests still get preview URLs built from their branch
-# (shell-preview.yml), which show the development version.
+# When: after "Ursa Shell e2e" passes on a push to main, so only a commit
+# whose shell e2e is green is deployed, and exactly that commit (the run's
+# head_sha, not whatever main is by then). That workflow runs only when the
+# page, the engine's crates or the datasets' inputs change, so other merges
+# deploy nothing. Or by hand (Actions > Ursa Shell deploy > Run workflow), from
+# main, optionally uploading the sample datasets too.
 #
 # The job runs in the `production` environment (GitHub keeps its deployment
 # history); give it required reviewers to make each deploy wait for approval.
@@ -32,8 +23,9 @@ name: Ursa Shell deploy
 # the cf CLI, then run the e2e suite against the live site.
 on:
   workflow_run:
-    workflows: ["Release ursa-cli"]
+    workflows: ["Ursa Shell e2e"]
     types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       datasets:
@@ -56,42 +48,15 @@ env:
   SITE: https://shell.ursagraph.dev
 
 jobs:
-  release:
-    name: Find the release
-    # By hand from main; or after a successful run of the release workflow.
-    if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      github.event.workflow_run.conclusion == 'success'
-    runs-on: ubuntu-latest
-    outputs:
-      # The tag to deploy, e.g. ursa-cli-v0.14.0; empty to deploy nothing.
-      tag: ${{ steps.find.outputs.tag }}
-    steps:
-      - name: The latest release, and whether this run made it
-        id: find
-        shell: bash
-        env:
-          REPO: ${{ github.server_url }}/${{ github.repository }}
-          RELEASED_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          set -euo pipefail
-          # Stable releases only (x.y.z), the highest version; for an annotated
-          # tag, its peeled (^{}) line names the commit.
-          refs=$(git ls-remote --tags "$REPO" 'ursa-cli-v*')
-          tag=$(sed -n 's|.*refs/tags/\(ursa-cli-v[0-9]*\.[0-9]*\.[0-9]*\)$|\1|p' <<< "$refs" | sort -V | tail -n 1)
-          test -n "$tag" || { echo "::error::no ursa-cli release tag"; exit 1; }
-          sha=$(awk -v t="refs/tags/$tag" '$2 == t "^{}" { p = $1 } $2 == t { l = $1 } END { print p ? p : l }' <<< "$refs")
-          echo "latest release: $tag at $sha"
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_run" && "$sha" != "$RELEASED_SHA" ]]; then
-            echo "this release run made no new release ($RELEASED_SHA): nothing to deploy"
-            exit 0
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
   deploy:
     name: Deploy the Ursa Shell
-    needs: release
-    if: needs.release.outputs.tag != ''
+    # By hand from main; or after the e2e workflow passed on a push to main
+    # (not a pull request's run, not a failed or cancelled one).
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment:
@@ -105,10 +70,10 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
-      # The release, by its tag.
+      # The commit the e2e passed on; by hand, the head of main.
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ needs.release.outputs.tag }}
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Build the shell and upload its engine
         uses: ./.github/actions/shell-build
@@ -139,8 +104,8 @@ jobs:
           bunx cf-wrangler build
           bunx cf deploy --prebuilt
 
-      # The deployed site, end to end: the release's own suite, which its
-      # release PR passed, now against the live Worker and bucket.
+      # The deployed site, end to end: the same suite the e2e workflow ran on
+      # this commit, now against the live Worker and bucket.
       - name: Install Playwright and Chromium
         run: |
           bun add --no-save "playwright@$PLAYWRIGHT_VERSION"

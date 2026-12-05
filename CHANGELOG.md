@@ -52,11 +52,6 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ### Changed
 
-- **The Ursa Shell deploys releases only.** shell.ursagraph.dev is built
-  from the latest `ursa-cli-v<x.y.z>` tag, after "Release ursa-cli" makes a
-  release (or by hand), no longer from each merge to main, so its banner
-  shows the released version, not a development one (`0.15.0-dev`).
-
 - A syntax error's message no longer ends with sqlparser's "at Line: L,
   Column: C" where the drawing shows the place (URSA-24); the protocol's
   `message` keeps it.
