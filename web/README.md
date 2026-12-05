@@ -827,6 +827,15 @@ static assets and an R2 bucket.
     and a double tap expands the node under it, or fits. The canvas draws at most 2 pixels for each CSS
     pixel, whatever the screen's ratio. A lost WebGL context or GPU device, or a layout that stops,
     closes the pane with an error in the terminal.
+- `src/analytics.ts`: visitor analytics, counted by the Worker. The page runs
+  no analytics script (the policy below allows none, and the terminal holds
+  what visitors query and upload). Each page load on shell.ursagraph.dev, a
+  browser's GET of `/`, writes one data point to the Workers Analytics Engine
+  dataset `ursa_shell_views` (binding `ANALYTICS`): the entry (`shell`,
+  `tour` or `dataset:<name>`), the country, the referring host and phone or
+  desktop. No IP address, cookie, user agent or identifier; a shared link's
+  commands are in the URL's fragment, which never reaches the Worker. The
+  module's comment has a query for page loads per day. `tests/analytics.test.ts`.
 - `src/index.ts`: the Worker. `/data/<file>` serves `datasets/<file>` from the
   bucket with HEAD, byte ranges and validators; `/engine/<hash>.wasm` serves the
   engine; everything else is a static asset. A path that does not decode is
