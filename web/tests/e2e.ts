@@ -1628,7 +1628,8 @@ for (const scheme of ["light", "dark"] as const) {
     check(missing.includes(squeezed("Error: no node '99' in the graph that is drawn")), "an id that is not in the graph says so", missing.slice(0, 80));
     await type(".help", s);
     const help = squeezed(await after(".help", s));
-    check([".expand ID", ".hide ID", ".show ID", ".undo", ".redo", ".graph history"].every((c) => help.includes(squeezed(c))), ".help lists the explore commands", help.slice(0, 200));
+    // Ursa Shell hides them (the console offers them): they run, but .help does not list them.
+    check([".expand ID", ".hide ID", ".show ID", ".undo", ".redo", ".graph history"].every((c) => !help.includes(squeezed(c))), ".help leaves out the explore commands, which still run", help.slice(0, 200));
     await s.keyboard.press("Escape");
     const closed = await said(".expand 2");
     check(closed.includes(squeezed("Error: no graph is open")), "with the pane closed, .expand says no graph is open", closed.slice(0, 80));
