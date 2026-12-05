@@ -15,20 +15,39 @@ installers (see [The installers](#the-installers)).
 - `src/pages/index.astro`: the landing page, an ordinary Astro page on the
   design system, `ursa-design` (a local dependency, `file:../ursa-design`):
   its Night palette, Geist, the Shell beacon and the halftone sweep
-  (`src/styles/landing.css` imports `ursa-design`). The version in the hero's
-  strip is read from `ursa-cli/Cargo.toml` at build time. bun copies a
+  (`src/styles/landing.css` imports `ursa-design`). It is one screen with no
+  scrolling, after the Paper file's "Landing · Current" artboard: what Ursa
+  is, the shell and the docs, the install one-liner (PowerShell's on
+  Windows) and the version and licence in the corner. Anything more belongs
+  in the docs. The version is the latest release, never main's `-dev`
+  version: the first released heading in `CHANGELOG.md`, read at build time,
+  linking to that release on GitHub. bun copies a
   `file:` dependency into `node_modules` rather than linking it: if a change
   to `ursa-design/` does not show, run `bun install` here again.
 - `src/content/docs/docs/`: the docs. Starlight serves only this tree: its
   pages are under `docs/` in the collection, so each one's URL starts with
-  `/docs/`. `index.mdx` is the overview, `/docs/`.
-- `astro.config.mjs`: Starlight's settings, the sidebar ("Get started",
-  then "Topics" and its groups) and the code blocks' theme.
+  `/docs/`. `index.mdx` is the home page, `/docs/`, with three cards. The
+  docs have five sections: `get-started.mdx`, `sql.md` (SQL and graphs),
+  `algorithms.md` with the generated `reference/functions.md`, `files.md`
+  (files and storage), and the generated changelog.
+- `drafts/docs/`: the topic pages the docs had before the five sections
+  (installation, quickstart, graphs, files, the shell, the database file,
+  settings, DuckDB and DuckPGQ, result metadata), whole, kept but not
+  published. The sections were condensed from them, and they hold the detail
+  that did not fit. Starlight does not read this folder; the docs test still
+  runs their SQL. Their links point to the old URLs. To bring a page back,
+  move it into `src/content/docs/docs/`, add it to the sidebar and remove
+  its entry from `redirects` in `astro.config.mjs`.
+- `astro.config.mjs`: Starlight's settings, the sidebar (the five
+  sections), the redirects from the old topic pages' URLs to the sections,
+  and the code blocks' theme.
+- `src/release.ts`: the latest release's version, from `CHANGELOG.md`
+  (never main's `-dev` version), for the landing page and Get started.
 - The docs take their fonts, colours and the Shell beacon from the design
   system, `../ursa-design` (a local dependency); `src/styles/docs.css` maps
   Starlight's colours onto its roles, Night palette only.
 - `src/components/`: the docs header (with the Shell link), the site
-  title, the logo (the web shell's Big Dipper) and the overview's cards.
+  title and the home page's cards.
 - `src/styles/`: `docs.css` (the docs' colours and layout) and `landing.css`
   (the landing page's). Both take their fonts from `ursa-design`.
 - `cloudflare.config.ts`: the Worker, `ursa-site`, static assets only.
@@ -42,7 +61,7 @@ The docs pages here are the only copy of Ursa's docs (the old Zensical site's
 checks them:
 
 - `site_docs_run` runs every ```` ```sql ```` block on every page under
-  `src/content/docs/` and compares its output with the ```` ```text ```` block
+  `src/content/docs/` and `drafts/`, and compares its output with the ```` ```text ```` block
   after it. The convention is at the top of `ursa-cli/tests/docs.rs`; in an
   `.mdx` page, skip a block with `{/* skip */}` on the line before it.
 - `src/content/docs/docs/reference/functions.md` is generated from

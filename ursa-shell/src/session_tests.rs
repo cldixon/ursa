@@ -44,12 +44,12 @@ async fn op(shell: &mut Session, op: &str, args: Value) -> Value {
 async fn a_line_at_a_time_as_the_cli() {
     let mut shell = session();
     let started = op(&mut shell, "start", json!({})).await;
-    assert_eq!(started["prompt"], "memory U ");
+    assert_eq!(started["prompt"], "ursa> ");
     assert_eq!(started["version"], env!("CARGO_PKG_VERSION"));
     let first = op(&mut shell, "feed", json!({"line": "SELECT 42 AS answer,"})).await;
     assert_eq!(first["out"], "");
     assert_eq!(first["pending"], true);
-    assert_eq!(first["continuation"], "         ");
+    assert_eq!(first["continuation"], "      ");
     let done = op(&mut shell, "feed", json!({"line": "  'x' AS y;"})).await;
     let out = done["out"].as_str().unwrap();
     assert!(out.starts_with("┌"), "{out}");
@@ -92,7 +92,7 @@ async fn what_is_typed_is_coloured_after_what_is_pending() {
     assert!(alone["text"].as_str().unwrap().starts_with("b\x1b[33m'"));
     assert_eq!(
         op(&mut shell, "cancelInput", json!({})).await["prompt"],
-        "memory U "
+        "ursa> "
     );
     assert!(shell
         .highlight(".tables", false)
@@ -141,6 +141,57 @@ async fn start_is_a_fresh_session_with_the_hosts_commands() {
         .contains("Error"));
     let set = run(&mut shell, "SHOW ursa.graph_max_edges;").await;
     assert!(set["out"].as_str().unwrap().contains("1234"), "{set}");
+}
+
+#[tokio::test]
+async fn start_names_the_version_the_host_gives() {
+    let mut shell = session();
+    let started = op(&mut shell, "start", json!({"version": "1.2.3"})).await;
+    assert_eq!(started["version"], "1.2.3");
+    assert_eq!(run(&mut shell, ".version").await["out"], "Ursa v1.2.3\n");
+    // Left out, the engine's own.
+    let started = op(&mut shell, "start", json!({})).await;
+    assert_eq!(started["version"], env!("CARGO_PKG_VERSION"));
+}
+
+#[tokio::test]
+async fn hidden_commands_run_but_are_not_offered() {
+    let mut shell = session();
+    let commands = json!([[".graph", "?QUERY?", "Draw the last result as a graph"]]);
+    let hidden = json!([".graph", ".find", ".expand"]);
+    op(
+        &mut shell,
+        "start",
+        json!({"commands": commands, "hidden": hidden}),
+    )
+    .await;
+    // They still run: the host's goes back to the host.
+    let graph = run(&mut shell, ".graph").await;
+    assert_eq!(graph["flow"], "host");
+    assert_eq!(graph["command"], ".graph");
+    assert_eq!(run(&mut shell, ".find 1").await["flow"], "host");
+    // But .help, .help graph and "did you mean" leave them out.
+    let help = run(&mut shell, ".help").await;
+    let help = help["out"].as_str().unwrap();
+    let listed: Vec<&str> = help
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    for name in [".graph", ".find", ".expand"] {
+        assert!(!listed.contains(&name), "{name} is listed: {help}");
+    }
+    assert!(
+        listed.contains(&".hide") && listed.contains(&".graphs"),
+        "{help}"
+    );
+    let graph_help = run(&mut shell, ".help graph").await;
+    let graph_help = graph_help["out"].as_str().unwrap();
+    assert!(
+        graph_help.contains("GRAPH_TABLE") && !graph_help.contains("Draw a graph"),
+        "{graph_help}"
+    );
+    let typo = run(&mut shell, ".expnd").await;
+    assert!(!typo["err"].as_str().unwrap().contains(".expand"), "{typo}");
 }
 
 #[tokio::test]
@@ -882,7 +933,7 @@ async fn cancel_stops_nothing_and_cancel_input_drops_the_statement() {
     let typed = op(&mut shell, "feed", json!({"line": "SELECT 1"})).await;
     assert_eq!(typed["pending"], true);
     let dropped = op(&mut shell, "cancelInput", json!({})).await;
-    assert_eq!(dropped["prompt"], "memory U ");
+    assert_eq!(dropped["prompt"], "ursa> ");
     let next = op(&mut shell, "feed", json!({"line": "SELECT 2 AS two;"})).await;
     assert!(next["out"].as_str().unwrap().contains("two"), "{next}");
     assert_eq!(next["err"], "");

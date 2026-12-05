@@ -47,7 +47,7 @@ console.log(`${browser.browserType().name()} ${browser.version()}; ${graph}; loa
 async function ready(p: Page) {
   await p.waitForFunction(() => {
     const shell = (window as any).ursaShell;
-    return shell && !shell.busy() && shell.screen().includes("memory U");
+    return shell && !shell.busy() && shell.screen().includes("ursa>");
   }, null, { timeout: 120_000 });
 }
 async function type(p: Page, text: string) {

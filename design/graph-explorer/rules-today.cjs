@@ -17,7 +17,7 @@ const cases = [
   const browser = await chromium.launch();
   const p = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
   await p.goto(`${base}/?dataset=karate`);
-  await p.waitForFunction(() => { const s = window.ursaShell; return s && !s.busy() && s.screen().includes("memory U"); }, null, { timeout: 120000 });
+  await p.waitForFunction(() => { const s = window.ursaShell; return s && !s.busy() && s.screen().includes("ursa>"); }, null, { timeout: 120000 });
   await p.evaluate(() => window.ursaShell.idle());
   await p.click("#terminal");
   for (const [name, sql] of cases) {

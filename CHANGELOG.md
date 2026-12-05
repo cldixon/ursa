@@ -14,6 +14,14 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ### Added
 
+- **Visitor analytics for the Ursa Shell, with no script on the page.** The
+  shell's Worker counts each page load on shell.ursagraph.dev in a Workers
+  Analytics Engine dataset (`ursa_shell_views`): how the visitor came in (the
+  shell, the tour or a sample dataset), their country, the referring site and
+  phone or desktop. Nothing identifies a visitor, and nothing they type
+  reaches the Worker. The shell's Content Security Policy is unchanged:
+  no third-party code runs next to the terminal.
+
 - **Errors point at the query** (URSA-24). An error about the SQL shows the
   line it is on and marks the part to fix, as rustc does, and keeps the
   hint:
@@ -52,9 +60,61 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ### Changed
 
+- **Ursa Shell starts dark.** A visitor who has not picked a theme gets the
+  dark one, whatever the system says; the toggle still switches, and the
+  choice is still remembered. The console (`ursa serve`) still follows the
+  system until its toggle picks one. The bar's New is now Reset, and Import
+  is now Upload, with icons to match: they say what they do.
+
+- **Ursa Shell's Datasets menu is now Examples.** Each item says what it
+  does, with its dataset under it: the tour first, then "PageRank on a
+  karate club", "Several graph algorithms at once", "Communities on a
+  weighted graph" and "Who holds the network together"; "Pattern matching
+  with SQL/PGQ", "A pattern with a condition on its edges" and "Shortest
+  paths"; and, on the million-edge R-MAT graph, PageRank read by range from
+  Parquet and a breadth-first search. An example starts a fresh session and
+  sets up its dataset without showing it, in one line that says what is
+  there; then only its own query runs at the prompt. `?example=pagerank` and
+  `.example pagerank` run one, and `.example` lists them. `?dataset=karate`
+  and `.dataset` still work: a dataset's name runs its first example. The
+  docs' links to the shell use `?example=`.
+
+- **The Ursa Shell names the latest release**, not the development version
+  its engine is built at: its banner and `.version` say `Ursa v0.14.0`, not
+  `v0.15.0-dev`. The page reads the version from CHANGELOG.md, as the landing
+  page does, and gives it to the protocol's `start` op, which takes a new
+  optional `version`. The shell still deploys on each change to main.
+
 - A syntax error's message no longer ends with sqlparser's "at Line: L,
   Column: C" where the drawing shows the place (URSA-24); the protocol's
   `message` keeps it.
+- The shell's prompt is `ursa> ` in memory, and the database's name with
+  one: `club> ` for `club.ursa` (it was `memory U ` and `club U `). It is
+  the same in `ursa` and the Ursa Shell, in the same colour, and a
+  statement's next lines are still indented to line up with it.
+- The landing page at https://ursagraph.dev is dark only: the Night ground
+  from top to bottom, with no light/dark toggle. The docs keep theirs.
+- The landing page is one screen, with nothing to scroll to: what Ursa is,
+  "Try it in your browser", "Read the docs" and the install one-liner, which
+  is PowerShell's for a visitor on Windows. The example, the six features
+  and the footer are gone; the docs and the shell carry them. The corner
+  shows the latest release (not main's `-dev` version), linking to it.
+- The "Shell" link in the site's nav (the landing page and the docs) has no
+  star. A slow light crosses the word three times when a visit starts, then
+  it stays lit; later pages of the visit show it lit from the start, and so
+  does reduced motion.
+- No logo, for now: the Big Dipper mark is gone from Ursa Shell's bar,
+  `ursa serve`'s console and the favicons of the shell and the website. The
+  bar says "Ursa Web Shell" (on a phone, "Ursa"), and the console "Ursa
+  Console".
+- Ursa Shell is the CLI in a page: it no longer offers the graph view. The
+  Graph button is gone, `.help` and `.help graph` leave out `.graph` and the
+  explore commands (`.find`, `.expand`, `.collapse`, `.hide`, `.show`,
+  `.undo`, `.redo`), and so do completion and "did you mean"; the tour is
+  four steps, with no drawing, and the datasets no longer say how to draw
+  them. Typed, the commands still work. `ursa serve`'s console still offers
+  them. The session protocol's `start` takes `hidden`, the commands that run
+  but are not offered.
 
 - **Louvain's prefetches now work on ARM** (URSA-66). Serial `louvain(g)`
   asks the CPU for the next node's adjacency and each neighbour's community

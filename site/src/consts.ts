@@ -1,8 +1,18 @@
 /** The Ursa Shell: the `ursa` shell in WebAssembly, a separate app (web/). */
 export const SHELL_URL = "https://shell.ursagraph.dev";
-/** The shell's guided tour: five steps on the karate club. */
-export const TOUR_URL = `${SHELL_URL}/?dataset=tour`;
+/** The shell's guided tour: four steps on the karate club. */
+export const TOUR_URL = `${SHELL_URL}/?example=tour`;
 export const GITHUB_URL = "https://github.com/cldixon/ursa";
 /** The one-line installers, served by this site from public/. */
 export const INSTALL = "curl -fsSL https://ursagraph.dev/install.sh | sh";
 export const INSTALL_WINDOWS = "irm https://ursagraph.dev/install.ps1 | iex";
+/**
+ * Cloudflare Web Analytics, on this site's pages only (the landing page and
+ * the docs). Not injected zone-wide: the shell at shell.ursagraph.dev has a
+ * Content Security Policy that blocks it, and the free plan can't exclude a
+ * host from automatic injection.
+ */
+export const ANALYTICS_BEACON = {
+	src: "https://static.cloudflareinsights.com/beacon.min.js",
+	token: "2489db8d241b44be98d2f2f0b6c552c2",
+};

@@ -22,12 +22,13 @@
   --scrollbar: color-mix(in srgb, var(--ursa-muted) 40%, var(--ursa-bg));
   --scrollbar-hover: color-mix(in srgb, var(--ursa-muted) 70%, var(--ursa-bg));
   /* The graph view's colours (graph.js hands them to ursa-viz, as hex): its
-     ground and plain nodes from the roles, its edge ink, and the categories
+     ground from the roles, plain nodes in the Night palette's accent (Ursa
+     Violet by day, lilac by night), its edge ink, and the categories
      COLOR BY colours, eight hues in a fixed order told apart with
      colour-vision deficiencies too, then "other". By night the same hues,
      stepped for the sky. */
   --graph-bg: var(--ursa-bg);
-  --graph-node: var(--ursa-fg);
+  --graph-node: var(--ursa-accent);
   --graph-edge: #595966;
   --graph-c0: #2a78d6;
   --graph-c1: #eb6834;
@@ -38,11 +39,14 @@
   --graph-c6: #6250d6;
   --graph-c7: #e34948;
   --graph-other: #a3a097;
-  /* The highlight layer's: a path and its halos, the selection's rings and
-     the pins', each at least 3:1 against the ground. */
+  /* The highlight layer's: a path and its halos (orange), the selection's
+     rings (blue) and the pins' (aurora green, Borealis's #34D6A6 by night and
+     a deeper step of it by day). Each is at least 3:1 against the ground,
+     and each a hue of its own, apart from the violet or lilac nodes they
+     mark and from one another. */
   --graph-highlight: #d9480f;
   --graph-selection: #0b63ce;
-  --graph-pin: #7a3fc0;
+  --graph-pin: #0f7b5f;
 }
 
 /* The apps' ground. By night the shell and the console sit on a muted black,
@@ -78,7 +82,7 @@
     --graph-other: #6b6963;
     --graph-highlight: #ffa94d;
     --graph-selection: #6cb2ff;
-    --graph-pin: #c9a3ff;
+    --graph-pin: #34d6a6;
   }
 }
 
@@ -95,7 +99,7 @@
   --graph-other: #6b6963;
   --graph-highlight: #ffa94d;
   --graph-selection: #6cb2ff;
-  --graph-pin: #c9a3ff;
+  --graph-pin: #34d6a6;
 }
 
 /* The bar's font is Geist and the terminal's Geist Mono, from fonts.css.
@@ -226,7 +230,7 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
 }
 
 .chevron { width: 12px; height: 12px; vertical-align: -1px; margin-left: 2px; }
-/* New, Share and Import show these instead of their labels on a phone. */
+/* Reset, Share and Upload show these instead of their labels on a phone. */
 .menu .icon { display: none; width: 18px; height: 18px; }
 
 .dropdown { position: relative; }
@@ -255,6 +259,21 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
 }
 .dropdown-menu button:hover { background: var(--ursa-surface); }
 
+/* The Examples menu: what each does, its dataset under it, in groups. */
+.dropdown-menu.examples { width: 380px; max-height: calc(100dvh - 64px); overflow-y: auto; }
+.examples .menu-group + .menu-group { border-top: 1px solid var(--ursa-rule); padding-top: 6px; }
+.examples .menu-heading {
+  padding: 8px 18px 4px;
+  font-size: 11px;
+  line-height: 14px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ursa-muted);
+}
+.examples button { display: flex; flex-direction: column; gap: 2px; }
+.examples .item-title { font-size: 14px; line-height: 18px; }
+.examples .item-note { font-size: 12px; line-height: 16px; color: var(--ursa-muted); }
+
 .brand {
   display: flex;
   align-items: center;
@@ -265,9 +284,6 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
   line-height: 18px;
 }
 .brand b { font-weight: 600; color: var(--ursa-fg); }
-.logo { width: 45px; height: 19px; flex: none; }
-.logo-line { fill: none; stroke: var(--ursa-fg); stroke-width: 0.7; stroke-linejoin: round; opacity: 0.5; }
-.logo-star { fill: var(--ursa-fg); }
 
 .right { display: flex; justify-content: flex-end; }
 .theme {
@@ -320,21 +336,25 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
   box-sizing: border-box;
 }
 
-/* A phone: one row, the logo first (its name left to screen readers). Under
-   420px, New, Share and Import are icons, their labels still naming them. */
+/* A phone: one row, the name first ("Ursa" alone, the rest left to screen
+   readers). Under
+   420px, Reset, Share and Upload are icons, their labels still naming them. */
 @media (max-width: 640px) {
   .bar { display: flex; gap: 6px; padding: 0 10px; }
   .brand { order: -1; flex: none; padding: 4px; }
   .menu { flex: 1; min-width: 0; gap: 0; }
   .menu button { padding: 6px 8px; }
+  /* The menu's items keep their own padding, in line with its headings. */
+  .dropdown-menu button { padding: 10px 18px; }
   /* The menu drops from the bar, across it, so it stays on screen. */
   .dropdown { position: static; }
   .dropdown-menu { top: calc(100% + 4px); left: 8px; right: 8px; min-width: 0; }
+  .dropdown-menu.examples { width: auto; }
   .terminal { padding: 12px 8px 4px; }
   /* The graph view under the terminal. */
   .workspace { flex-direction: column; }
   .workspace > .terminal { min-height: 0; }
-  .brand .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .brand .label-rest { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 @media (max-width: 420px) {
   .menu .icon { display: block; }

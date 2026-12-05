@@ -136,7 +136,7 @@ Then:
 | `src/tokens.js` | the source: palettes, roles, contrast floors, type, space, radius, motif stops |
 | `tokens.css` | generated from it (`bun run build`); committed |
 | `fonts.css`, `fonts/` | Geist and Geist Mono, variable, Latin, Latin Extended and box drawing (OFL 1.1) |
-| `beacon.css` | the Shell beacon: a sweep across the word and a twinkling star |
+| `beacon.css` | the Shell beacon: a slow light crosses the word three times, then it stays lit |
 | `src/halftone.js` | the halftone sweep on a canvas |
 | `index.css` | fonts, tokens and beacon together |
 | `preview.html`, `scripts/preview.js` | the specimen page |

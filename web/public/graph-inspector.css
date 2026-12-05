@@ -98,7 +98,7 @@
 .graph-inspector button:hover:not(:disabled) { border-color: var(--accent, #1f3e8c); color: var(--accent, #1f3e8c); }
 .graph-inspector button:disabled { color: var(--muted, #6b6963); cursor: default; }
 .graph-inspector button:focus-visible { outline: 2px solid var(--accent, #1f3e8c); outline-offset: 1px; }
-.graph-inspector button[aria-pressed="true"] { border-color: var(--graph-pin, #7a3fc0); color: var(--graph-pin, #7a3fc0); }
+.graph-inspector button[aria-pressed="true"] { border-color: var(--graph-pin, #0f7b5f); color: var(--graph-pin, #0f7b5f); }
 .inspector-sql {
   display: block;
   margin-top: 8px;

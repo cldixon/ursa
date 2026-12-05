@@ -6,8 +6,8 @@
  * The Content Security Policy allows what the page does and nothing else:
  *
  * - `default-src 'none'`: anything not named below is refused.
- * - `script-src 'self' 'wasm-unsafe-eval'`: the page's own scripts (app.js,
- *   theme.js, xterm.js, the engine's glue), and compiling the engine's
+ * - `script-src 'self' 'wasm-unsafe-eval'`: the page's own scripts (its bundle
+ *   under /assets/, with xterm.js; theme.js, the engine's glue), and compiling the engine's
  *   WebAssembly. No inline script and no `eval`.
  * - `worker-src 'self'`: the engine's module worker, engine-worker.js.
  * - `connect-src 'self'`: fetches to this origin only: /data/* (the datasets,
@@ -17,7 +17,8 @@
  *   cell size and the theme's colours); their contents change with the font
  *   and theme, so no hash can name them.
  * - `font-src 'self'`: Geist, Geist Mono and IBM Plex Mono, under /fonts/.
- * - `img-src 'self'`: the favicon.
+ * - `img-src 'self'`: the shell has no images and no favicon, but a browser
+ *   asks for /favicon.ico by itself; it may, and gets a 404, not a CSP error.
  * - `base-uri 'none'`, `form-action 'none'`, `object-src 'none'`: the page
  *   has no <base>, no forms and no plugins.
  * - `frame-ancestors 'none'`: no other site may frame the shell.

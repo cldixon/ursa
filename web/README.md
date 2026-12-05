@@ -5,8 +5,14 @@ stored in R2 (#279, part of #277). It is the `ursa` shell itself, in a
 terminal, as DuckDB's web shell is DuckDB's CLI: the shell (dot-commands, SQL a
 line at a time, DuckDB-style tables) is the `ursa-shell` crate, compiled into
 `ursa-wasm` as `WebShell` and run in a Web Worker; the page draws it with
-xterm.js. Around it is a bar laid out after DuckDB's web shell: New, Share,
-Import, Graph, a Datasets menu and a light/dark toggle. The engine reads Parquet and
+xterm.js. Around it is a bar laid out after DuckDB's web shell: Reset, Share,
+Upload, an Examples menu and a light/dark toggle.
+
+Ursa Shell is the CLI in a page. The graph view still works (`.graph`), but
+the page does not offer it: no button, no mention in `.help`, the tour or
+the examples, and the shell is started with the graph commands hidden
+(`HIDDEN_COMMANDS` in `shell/src/lib/commands.ts`). The console
+(`ursa serve`) is where the graph view belongs. The engine reads Parquet and
 CSV over HTTP with range requests. The Worker here serves files and does no
 query work.
 
@@ -16,8 +22,27 @@ static assets and an R2 bucket.
 
 ## Layout
 
-- `public/`: the page (`index.html`, `app.js`, `style.css`), the Datasets
-  menu (`datasets.js`) and the engine's Web Worker (`engine-worker.js`).
+- `shell/`: the page, a Svelte 5 app built with Vite (`vite.config.ts`; no
+  SvelteKit). `index.html` links the styles and mounts `src/App.svelte` in
+  the body: `Bar.svelte` (Reset, Share, Upload, the theme toggle),
+  `ExamplesMenu.svelte` and `Terminal.svelte` (xterm.js, with the page's
+  cell widths). What has no UI is plain TypeScript in `src/lib/`, without
+  Svelte: `shell.ts` (the session: the queue of jobs, feeding the shell,
+  the page's own dot-commands, Share, Upload, the Graph view's sink and
+  `window.ursaShell`), `line-editor.ts` (what each key does to what is
+  typed, and the escapes that draw it), `cells.ts` (cell widths and
+  graphemes), `history.ts`, `share-link.ts`, `text.ts`, `theme.ts`,
+  `commands.ts` and `engine.ts`; `bun test tests/shell-lib.test.ts` tests
+  them. The build writes `dist/index.html` and its script and styles,
+  hashed, under `dist/assets/`: one module script and one stylesheet, no
+  inline script, so the Content Security Policy is unchanged.
+- `public/`: what the page loads as plain files, copied into `dist/` as is,
+  and shared with the Console at the same URLs: `style.css`, `theme.js`, the
+  examples (`examples.js`), the engine's client, transports and Web Worker
+  (`engine-client.js`, `engine-worker.js`, ...) and the graph pane and its
+  modules. The page imports `/engine-client.js`, `/graph-pane.js` and
+  `/examples.js` from their URLs at run time (Vite leaves them out of the
+  bundle), so there is one copy of each.
   - **Styles** come from the design system, `ursa-design/` (its README):
     the page links its `fonts.css` and `tokens.css` (copied into `dist/` by
     the build) before `style.css`, which styles the bar and the terminal
@@ -29,7 +54,7 @@ static assets and an R2 bucket.
     (`--bg`, `--fg`, `--muted`, `--border`, `--accent`, `--dot`, ...) as
     aliases of the roles, and the graph view's own `--graph-*` hues.
   - **The terminal's colours** are the `--ursa-code-*` tokens, read from the
-    page by `app.js` (`xtermTheme`) when it starts and on every theme change,
+    page by `shell/src/lib/theme.ts` (`xtermTheme`) when it starts and on every theme change,
     and handed to xterm.js. The ANSI colours `ursa-shell` prints map onto
     them: 256-colour 208 is the prompt (`--ursa-code-prompt`, the light
     violet by night), yellow strings (`-string`), blue dot-commands
@@ -45,7 +70,7 @@ static assets and an R2 bucket.
     not-shown counts, Esc and the theme. What the view asks to run (a
     double-click's `.expand 33`, the inspector's buttons, the search's
     `.find`) goes to the host's `commands(command, {via, current})` sink.
-    The shell's sink is its terminal (`app.js`: typed, echoed and kept in the
+    The shell's sink is its terminal (`shell.ts`: typed, echoed and kept in the
     history, then run by `pane.exec`); `.graph echo` is the shell's own. The
     e2e test also drives `tests/pane-host/`, a second host with no terminal
     whose sink is a History list; it is served by the test, never built or
@@ -55,7 +80,7 @@ static assets and an R2 bucket.
     for it; the element hears `inspectorchange` (detail `{kind, title}`, or
     null once nothing is shown). The shell passes none.
   - **The engine boundary** is the session protocol (`design/console.md`
-    §4): `app.js` calls the engine only through `engine-client.js`
+    §4): the page calls the engine only through `engine-client.js`
     (`connect(transport, client, {session}).call(op, args, parts)`, which
     sends `hello` first and asks for a `new` session), whose `WorkerTransport`
     posts `{v, id, op, args, parts}` to `engine-worker.js` and reads back
@@ -74,8 +99,10 @@ static assets and an R2 bucket.
     after `style.css` (whose tokens it uses): the shell, the console and the
     pane host.
   - **`ursa serve`** (`ursa-server`) serves the same page with
-    `<meta name="ursa-transport" content="socket">` in its index, and
-    `engine-client.js` then picks `SocketTransport` (`socket-transport.js`):
+    `<meta name="ursa-transport" content="socket">` in its index (put
+    after the `<head>` tag of `dist/index.html`, which the Vite build
+    keeps as written), and `engine-client.js`, connecting as the page
+    starts, then picks `SocketTransport` (`socket-transport.js`):
     the same messages over a WebSocket at `/session` to a native session,
     the JSON in a text frame and each part in a binary frame after an 8-byte
     header (`design/console.md` §4.2). The socket is held in a worker of its
@@ -85,47 +112,57 @@ static assets and an R2 bucket.
     frame's buffer, from byte 8 (URSA-7). The page's token travels in an
     `HttpOnly` cookie, which the script never sees. `bun
     scripts/e2e-serve.ts PORT` runs the e2e suite that way (see Test).
-  - **The terminal** is xterm.js (`@xterm/xterm`, copied into `dist/vendor/`
-    by the build), with a line editor in `app.js`: Enter sends the line to the
+  - **The terminal** is xterm.js (`@xterm/xterm`, bundled by Vite; its
+    licence is copied to `dist/vendor/`), with a line editor (`shell.ts`
+    and `line-editor.ts`): Enter sends the line to the
     shell, which runs a statement once it ends with `;` and shows the
     continuation prompt meanwhile; Shift+Enter adds a line to what is typed;
     ↑/↓ recall history (kept in this browser); Ctrl+C copies a selection, or
     drops what was typed; Ctrl+L clears; Tab and Shift+Tab move the focus out
     of the terminal, to the bar (there is no completion); `.help shortcuts`
-    lists every key (the `SHORTCUTS` text in `app.js`, which the e2e test
+    lists every key (the `SHORTCUTS` text in `shell/src/lib/commands.ts`, which the e2e test
     checks against the keys). The cursor moves and deletes by the character
     as seen (an emoji sequence, a flag, a letter and its accent), and CJK and
-    emoji take two cells, by the width table `app.js` gives xterm. Keys pressed while a
+    emoji take two cells, by the width table `cells.ts` gives xterm. Keys pressed while a
     line runs wait for it. What the shell prints (tables, errors, colour) is written to the
     terminal as is, so a selection copies as the text on screen.
   - **Dot-commands** are the CLI's (`.help`, `.tables`, `.describe`,
     `.functions`, `.maxrows`, `.maxwidth`, `.timer`, `.mode`, …; `.help graph`
     is a page on the graph SQL, whose forms the e2e test runs), and the page's
-    own, which the shell lists in `.help` and hands back to the page:
-    `.clear`, `.dataset ?NAME?`, `.export FORMAT` (downloads the last result as
+    own, which the shell lists in `.help` (all but the hidden `.graph`) and
+    hands back to the page:
+    `.clear`, `.example ?NAME?` (`.dataset`, its older name, still works,
+    unlisted), `.export FORMAT` (downloads the last result as
     CSV, Parquet, JSON or Arrow), `.files ?add?`, `.graph ?QUERY|NAME? ?AS …? ?SIZE BY x? ?COLOR BY y?`
     (`.help graph` lists every clause),
     `.history ?N?` and `.share`. The explore commands (`.expand`, `.find`, `.hide`, `.show`,
     `.undo`, `.redo`, `.graph history`) are the shell's own list
-    (`ursa-shell`'s `EXPLORE_COMMANDS`), handed back the same way.
-  - **Datasets.** Picking one starts a fresh session and runs its commands at
-    the prompt, as if typed: its views and `CREATE PROPERTY GRAPH`, then two or
-    three queries that show the graph functions, `GRAPH_TABLE` patterns and
-    shortest paths, each after `--` comments that say what it shows (keep the
-    explanations in the commands, not in JS comments). Long lines are broken
-    at spaces to fit the terminal. `?dataset=karate` in the URL loads one on
-    open. The menu works from the keyboard as a menu button (arrows, Home,
+    (`ursa-shell`'s `EXPLORE_COMMANDS`), handed back the same way; the page
+    hides them (`start`'s `hidden`), so `.help` and completion leave them out.
+  - **Examples** (`public/examples.js`). Each says what it does ("PageRank
+    on a karate club", "Shortest paths"), with its dataset under it: the
+    tour first, then three groups (graph algorithms, patterns and paths, at
+    scale). Picking one starts a fresh session and sets up its dataset (the
+    views and `CREATE PROPERTY GRAPH`) without showing it: one dimmed line
+    says what is there. Then its own commands run at the prompt, as if typed,
+    each after `--` comments that say what it shows (keep the explanations in
+    the commands, not in JS comments). The setup still counts for Share, and
+    an error in it is printed. The tour sets up its own data, as steps. Long
+    lines are broken at spaces to fit the terminal. `?example=pagerank` in
+    the URL runs one on open; `?dataset=karate`, the older form, still works,
+    and a dataset's name (karate, lesmis, florentine, rmat) picks its first
+    example. The menu works from the keyboard as a menu button (arrows, Home,
     End, Enter, Escape).
   - **Share** copies a link whose fragment holds the session's commands;
     opening it lists them, with control characters shown as escapes, and asks
     `Run N shared commands? [y/N]`: only `y` replays them, and a link's
-    `.export` is skipped, so a link never downloads files. **Import** adds
+    `.export` is skipped, so a link never downloads files. **Upload** adds
     files from this computer (`WebShell.addFile`, at `memory://uploads/<name>`,
     where characters other than ASCII letters, digits, `.`, `_` and `-` become
     `_` and a name so changed gets a hash of the original) and defines a view
     over each, named after the file and quoted (`"données"`, `"order"`).
   - **`COPY … TO 'name.parquet'` writes a file in the session** (#517), at
-    `memory://uploads/name.parquet`, beside the imported ones: a browser has
+    `memory://uploads/name.parquet`, beside the uploaded ones: a browser has
     no disk. `FROM 'name.parquet'` then reads it (a session file is found by
     its name before the datasets' files are), and `.files` lists it as
     `written here`. `.csv`, `.json` and `.arrow` are written too, with
@@ -137,14 +174,14 @@ static assets and an R2 bucket.
     (`ursa_engine::session_files`): DataFusion's file sinks start tokio
     tasks, and the browser has no tokio runtime, so they ended the engine.
     The files last as long as the session; `.export` downloads a result.
-    **New** starts a fresh session. The theme follows the system until the
-    toggle picks one, which is remembered; the terminal's colours follow it.
+    **Reset** starts a fresh session. The theme is dark until the toggle
+    picks one, which is remembered; the terminal's colours follow it. The
+    console keeps following the system until its toggle picks one.
     A click on a bar button hands the focus back to the terminal; pressed from
-    the keyboard, the button keeps it. Under 640px the bar is one row: the
-    logo without its name, and under 420px icons for New, Share, Import and
-    Graph.
+    the keyboard, the button keeps it. Under 640px the bar is one row: "Ursa"
+    without "Web Shell", and under 420px icons for Reset, Share and Upload.
   - **The Graph view** (`public/graph.js`, `public/graph-worker.js`):
-    `.graph` (or the Graph button) draws the last result as a graph in a
+    `.graph` (typed: the page offers no button for it) draws the last result as a graph in a
     pane beside the terminal, or under it under 640px; `.graph QUERY` draws a
     query's and `.graph NAME` a property graph's (or a table's). The engine
     makes the graph (`ursa-engine`'s `graph::view`, through `WebShell.graph`
@@ -323,7 +360,7 @@ static assets and an R2 bucket.
     - **The edge cap is the setting `ursa.graph_max_edges`**: 5,000,000 by
       default (`0` for no limit), and a refusal names it and the `SET` that
       lets the result through. On a phone the page starts the session at
-      500,000 (`app.js`'s `onPhone`: the device reports a coarse pointer,
+      500,000 (`shell.ts`'s `onPhone`: the device reports a coarse pointer,
       and at most 4 GB of memory or none at all, the test #448 names), by
       a `SET` in the worker's `start` op, so `SHOW` shows it and `SET`
       raises it.
@@ -716,7 +753,7 @@ static assets and an R2 bucket.
     (about 1 MB gzipped), so a session that draws nothing downloads neither.
     The terminal keeps the focus and refits to its half (xterm's fit addon,
     then the engine's width); Esc (in the terminal or the pane) or the
-    close button closes the pane, and New or a dataset does too. In the
+    close button closes the pane, and Reset or an example does too. In the
     pane, drag or the arrow keys pan, the wheel or `+`/`-` zoom, a
     double-click on empty space or `0` fits, and a double-click on a node
     expands it (#443, above). A click on a node selects it (#438):
@@ -798,6 +835,15 @@ static assets and an R2 bucket.
     and a double tap expands the node under it, or fits. The canvas draws at most 2 pixels for each CSS
     pixel, whatever the screen's ratio. A lost WebGL context or GPU device, or a layout that stops,
     closes the pane with an error in the terminal.
+- `src/analytics.ts`: visitor analytics, counted by the Worker. The page runs
+  no analytics script (the policy below allows none, and the terminal holds
+  what visitors query and upload). Each page load on shell.ursagraph.dev, a
+  browser's GET of `/`, writes one data point to the Workers Analytics Engine
+  dataset `ursa_shell_views` (binding `ANALYTICS`): the entry (`shell`,
+  `tour` or `dataset:<name>`), the country, the referring host and phone or
+  desktop. No IP address, cookie, user agent or identifier; a shared link's
+  commands are in the URL's fragment, which never reaches the Worker. The
+  module's comment has a query for page loads per day. `tests/analytics.test.ts`.
 - `src/index.ts`: the Worker. `/data/<file>` serves `datasets/<file>` from the
   bucket with HEAD, byte ranges and validators; `/engine/<hash>.wasm` serves the
   engine; everything else is a static asset. A path that does not decode is
@@ -815,8 +861,9 @@ static assets and an R2 bucket.
   `SharedArrayBuffer` can be made, which a threaded build would need. Every
   resource is same-origin, as the policy requires, so nothing else changes;
   a cross-origin resource could only be added if it sends CORP or CORS
-  headers. The page has no inline script: the theme is
-  set before the first paint by `public/theme.js`.
+  headers. The page has no inline script (Vite's build emits one module
+  script and one stylesheet under `/assets/`): the theme is set before the
+  first paint by `public/theme.js`.
 - `console/`: the Ursa Console (`design/console.md` §6), `ursa serve`'s
   page at `/console/` (the shell stays at `/`). Plain modules, no framework:
   `console.html` (the page), `layout.js` (three columns of panels, the
@@ -870,6 +917,8 @@ static assets and an R2 bucket.
   `dist-console/console/`: never into `dist/`, which is deployed. `bun run
   preview` serves it too, over the wasm engine (no Cancel there).
 - `scripts/`: building the engine, assembling `dist/`, and uploading to R2.
+  `build.ts` first builds the page with Vite (`vite.config.ts`), which
+  empties `dist/` and copies `public/` into it, then adds the rest below.
   `build.ts` also builds the graph view (`scripts/viz.ts`: `ursa-viz` with
   its `web` feature and the `wasm-release` profile, then wasm-bindgen) into
   `dist/viz/<hash>/`, a static asset of about 4 MB (1 MB gzipped) named by
@@ -878,7 +927,7 @@ static assets and an R2 bucket.
   and its fonts, Geist and Geist Mono (SIL OFL 1.1), from `../ursa-design`
   into `dist/` and `dist/fonts/`, and the console's monospace font, IBM Plex
   Mono (SIL OFL 1.1, from `@fontsource/ibm-plex-mono`), into `dist/fonts/`,
-  so the page loads nothing from other hosts. `app.js` waits for Geist Mono
+  so the page loads nothing from other hosts. `Terminal.svelte` waits for Geist Mono
   (regular, bold, italic and its box-drawing subset) before xterm.js
   measures its cell, and `index.html` preloads those files. Geist Mono has
   its own box-drawing characters, on the same advance as every other glyph,
@@ -905,7 +954,7 @@ bun install
 bun run engine          # build ursa-wasm into .engine/ (a few minutes: fat LTO)
 bun run upload:engine   # put engine/<hash>.wasm.br in the bucket
 bun run upload:data     # stage the sample datasets (CSV + Parquet) and upload them
-bun run deploy          # assemble dist/ and deploy the Worker with cf
+bun run deploy          # assemble dist/, package it (cf-wrangler build), deploy it (cf deploy --prebuilt)
 ```
 
 Upload the engine before deploying the page that names it. The datasets only
@@ -924,9 +973,15 @@ and linked in a comment on the PR. Both build with
 (Workers Scripts: Edit, Workers R2 Storage: Edit) and `CLOUDFLARE_ACCOUNT_ID`.
 Pull requests from forks get no preview.
 
+**The version it names.** The banner and `.version` name the latest release
+(CHANGELOG.md's first dated heading, read by `vite.config.ts`), not the
+engine's own version, which on main is a development one (`0.15.0-dev`). So
+the live shell, though it deploys from main, says the version people can
+install.
+
 ## Local
 
-`cf dev` simulates the bucket under `.wrangler/state`; seed it with `--local`:
+`bun run dev` (`cf-wrangler dev`) simulates the bucket under `.wrangler/state`; seed it with `--local`:
 
 ```sh
 bun run engine && bun run upload:engine -- --local && bun run upload:data -- --local
@@ -940,11 +995,13 @@ http://localhost:8788.
 ## Test
 
 `tests/e2e.ts` drives the page in headless Chromium against a running site
-(`bun run preview`, `cf dev` or a deploy): every dataset in the menu, SQL typed
+(`bun run preview`, `bun run dev` or a deploy): every example in the menu (each
+checked for errors, its tables and its dataset's views), `?example=`, `?dataset=`,
+`.example` and `.dataset`, SQL typed
 at the prompt (one line, several, an error), every dot-command, a long table,
-downloads in each format, Import (with awkward file names), a shared link
+downloads in each format, Upload (with awkward file names), a shared link
 replayed in a fresh page (answered y and N, and a crafted one with escape
-sequences and `.export`), New, the theme toggle and history; the Graph view
+sequences and `.export`), Reset, the theme toggle and history; the Graph view
 (`.graph` on a result, a query and a property graph, its errors, pixels drawn
 in both themes; `SIZE BY` and `COLOR BY` from an algorithm, a vertex column and
 `NODES (…)`, each of their errors, at least two palette colours read back in

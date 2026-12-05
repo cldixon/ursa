@@ -73,7 +73,11 @@ jobs:
       - name: Upload a preview version
         id: upload
         run: |
-          bunx cf workers versions create --preview-alias "$ALIAS" \
+          # Package the Worker and its assets, then upload the package: a plain
+          # `cf workers versions create` would see Vite (the page's build tool)
+          # and expect its Cloudflare plugin's output instead.
+          bunx cf-wrangler build
+          bunx cf workers versions create --prebuilt --preview-alias "$ALIAS" \
             --message "PR #${{ github.event.pull_request.number }} at ${GITHUB_SHA::7}" 2>&1 | tee upload.log
           url=$(grep -o 'https://[^ ]*' upload.log | grep -- "$ALIAS-" | head -1)
           test -n "$url" || { echo "::error::no preview alias URL in cf's output"; exit 1; }

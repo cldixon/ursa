@@ -1,0 +1,15 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["es2024", "dom", "dom.iterable"],
+    "types": ["svelte"],
+    "verbatimModuleSyntax": true,
+    "allowJs": true,
+    "paths": {
+      "/engine-client.js": ["../public/engine-client.js"],
+      "/graph-pane.js": ["../public/graph-pane.js"],
+      "/examples.js": ["../public/examples.js"]
+    }
+  },
+  "include": ["src"]
+}

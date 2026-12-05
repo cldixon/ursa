@@ -100,7 +100,7 @@ for (let r = 0; r < runs; r++) {
   await p.goto(`${base}/?dataset=${dataset}`);
   await p.waitForFunction(() => {
     const s = (window as any).ursaShell;
-    return s && !s.busy() && s.screen().includes("memory U");
+    return s && !s.busy() && s.screen().includes("ursa>");
   }, null, { timeout: 180_000 });
   await p.evaluate(() => (window as any).ursaShell.idle());
   await p.click("#terminal");

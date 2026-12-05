@@ -9,6 +9,17 @@ import { SHELL_URL } from "../consts";
 <div class="docs-header">
 	<Default />
 	<a class="shell ursa-beacon" href={SHELL_URL}>Shell</a>
+	<script is:inline>
+		// The beacon's light runs once a visit (ursa-design/beacon.css): on later
+		// pages the word starts lit.
+		(() => {
+			const b = document.currentScript.previousElementSibling;
+			try {
+				if (sessionStorage.getItem("ursa-beacon")) b.classList.add("ursa-beacon-seen");
+				else sessionStorage.setItem("ursa-beacon", "1");
+			} catch {}
+		})();
+	</script>
 </div>
 
 <style>
@@ -24,8 +35,6 @@ import { SHELL_URL } from "../consts";
 	}
 	.shell {
 		display: none;
-		/* Room for the beacon's star, which sits past the word's end. */
-		margin-inline-end: 0.75rem;
 		font-size: 0.9375rem;
 		font-weight: 500;
 		color: var(--sl-color-gray-2);

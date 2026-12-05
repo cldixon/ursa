@@ -79,7 +79,7 @@ try {
   const ready = (page: Page) =>
     page.waitForFunction(() => {
       const s = (window as any).ursaShell;
-      return s && !s.busy() && s.screen().includes("memory U");
+      return s && !s.busy() && s.screen().includes("ursa>");
     }, null, { timeout: LONG });
   const idle = async () => {
     await p.evaluate(() => (window as any).ursaShell.idle());

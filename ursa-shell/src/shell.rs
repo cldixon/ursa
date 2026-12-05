@@ -225,6 +225,9 @@ pub struct Shell<O: Write, E: Write> {
     error_color: bool,
     /// Dot-commands the host runs: name, arguments, help.
     host_commands: Vec<(String, String, String)>,
+    /// Commands that run but are not offered: `.help` does not list them,
+    /// completion and "did you mean" do not name them ([`Self::hide_command`]).
+    hidden_commands: Vec<String>,
     /// `.help shortcuts`: the host's keys.
     shortcuts: String,
     /// What `.version` says.
@@ -277,6 +280,7 @@ impl<O: Write, E: Write> Shell<O, E> {
             color: false,
             error_color: false,
             host_commands: Vec::new(),
+            hidden_commands: Vec::new(),
             shortcuts: TERMINAL_SHORTCUTS.to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             keep_last: false,
@@ -357,14 +361,31 @@ impl<O: Write, E: Write> Shell<O, E> {
             .push((name.to_string(), args.to_string(), help.to_string()));
     }
 
-    /// Every dot-command this shell knows, `(name, args, help)`: its own
-    /// ([`COMMANDS`]), then the host's, in the order `.help` lists them.
+    /// Keep a command working but stop offering it: `.help` does not list
+    /// it, completion does not suggest it, and an unknown command is never
+    /// said to be close to it. Ursa Shell hides the graph view's commands,
+    /// which `ursa serve`'s console offers: the shell is the CLI only.
+    pub fn hide_command(&mut self, name: &str) {
+        self.hidden_commands.push(name.to_string());
+    }
+
+    fn offered(&self, name: &str) -> bool {
+        !self.hidden_commands.iter().any(|h| h == name)
+    }
+
+    /// Every dot-command this shell offers, `(name, args, help)`: its own
+    /// ([`COMMANDS`]), then the host's, in the order `.help` lists them,
+    /// without the hidden ones.
     pub fn commands(&self) -> impl Iterator<Item = (&str, &str, &str)> {
-        COMMANDS.iter().copied().chain(
-            self.host_commands
-                .iter()
-                .map(|(c, a, h)| (c.as_str(), a.as_str(), h.as_str())),
-        )
+        COMMANDS
+            .iter()
+            .copied()
+            .chain(
+                self.host_commands
+                    .iter()
+                    .map(|(c, a, h)| (c.as_str(), a.as_str(), h.as_str())),
+            )
+            .filter(|(c, _, _)| self.offered(c))
     }
 
     /// Add the explore commands ([`EXPLORE_COMMANDS`]) as host commands:
@@ -556,8 +577,8 @@ impl<O: Write, E: Write> Shell<O, E> {
         self.shortcuts = text.trim_end().to_string();
     }
 
-    /// The prompt for a new statement: the database's name (`club` for
-    /// `club.ursa`, `memory` with none) and `U`, as DuckDB's is `memory D`.
+    /// The prompt for a new statement: `ursa> ` in memory, or the open
+    /// database's name and `> ` with one (`club> ` for `club.ursa`).
     pub fn prompt(&self) -> String {
         let name = ursa_engine::database::database(&self.ctx.state())
             .map(|db| {
@@ -567,8 +588,8 @@ impl<O: Write, E: Write> Shell<O, E> {
                     .to_string_lossy()
                     .into_owned()
             })
-            .unwrap_or_else(|| "memory".to_string());
-        format!("{name} U ")
+            .unwrap_or_else(|| "ursa".to_string());
+        format!("{name}> ")
     }
 
     /// The prompt while a statement continues: spaces as wide as
@@ -1031,10 +1052,7 @@ impl<O: Write, E: Write> Shell<O, E> {
                 return Flow::Host(line.to_string());
             }
             _ => {
-                let names = COMMANDS
-                    .iter()
-                    .map(|(c, _, _)| *c)
-                    .chain(self.host_commands.iter().map(|(c, _, _)| c.as_str()));
+                let names = self.commands().map(|(c, _, _)| c);
                 let message = match suggest_command(name, names) {
                     Some(command) => format!(
                         "unknown command '{name}'; did you mean '{command}'? Enter .help for \
@@ -1055,7 +1073,8 @@ impl<O: Write, E: Write> Shell<O, E> {
         match arg.to_ascii_lowercase().as_str() {
             "graph" => {
                 // A host that draws graphs (it has a .graph command) says how.
-                let draws = self.host_commands.iter().any(|(c, _, _)| c == ".graph");
+                let draws = self.host_commands.iter().any(|(c, _, _)| c == ".graph")
+                    && self.offered(".graph");
                 let drawing = if draws { DRAW_HELP } else { "" };
                 return self.write_text(&format!("{}\n{drawing}", graph_help()));
             }
@@ -1063,14 +1082,8 @@ impl<O: Write, E: Write> Shell<O, E> {
             _ => {}
         }
         let needle = arg.trim_start_matches('.').to_ascii_lowercase();
-        let mut commands: Vec<(&str, &str, &str)> = COMMANDS
-            .iter()
-            .copied()
-            .chain(
-                self.host_commands
-                    .iter()
-                    .map(|(c, a, h)| (c.as_str(), a.as_str(), h.as_str())),
-            )
+        let mut commands: Vec<(&str, &str, &str)> = self
+            .commands()
             .filter(|(c, _, h)| {
                 needle.is_empty() || c.contains(&needle) || h.to_ascii_lowercase().contains(&needle)
             })

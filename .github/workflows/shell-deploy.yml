@@ -96,9 +96,13 @@ jobs:
         if: inputs.datasets
         run: bun run upload:data
 
-      # dist/ is built: deploy the Worker and its assets.
+      # dist/ is built: package the Worker and its assets (cf-wrangler build),
+      # then deploy that package. A plain `cf deploy` would see Vite (the
+      # page's build tool) and expect its Cloudflare plugin's output instead.
       - name: Deploy
-        run: bunx cf deploy
+        run: |
+          bunx cf-wrangler build
+          bunx cf deploy --prebuilt
 
       # The deployed site, end to end: the same suite the e2e workflow ran on
       # this commit, now against the live Worker and bucket.
