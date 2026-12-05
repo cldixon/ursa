@@ -110,10 +110,14 @@ pub const OPS: &[Op] = &[
     },
     Op {
         name: "start",
-        args: "`commands?`, `shortcuts?`, `graphMaxEdges?`",
+        args: "`commands?`, `hidden?`, `shortcuts?`, `graphMaxEdges?`, `version?`",
         result: "`{version, prompt, promptColor}`",
         about: "A fresh shell, with the host's dot-commands (`[[name, args, help]]`), \
-                its `.help shortcuts` text and its default `ursa.graph_max_edges`",
+                the commands that run but are not offered (`[name]`: `.help`, completion \
+                and suggestions leave them out), its `.help shortcuts` text, its \
+                default `ursa.graph_max_edges`, and the version `.version` names (the \
+                engine's own if left out; the web shell gives the latest release's, \
+                as its engine built from main is a development version)",
     },
     Op {
         name: "feed",
@@ -907,6 +911,11 @@ impl Session {
                         self.shell.add_host_command(field(0), field(1), field(2));
                     }
                 }
+                if let Some(hidden) = args.get("hidden").and_then(Value::as_array) {
+                    for name in hidden.iter().filter_map(Value::as_str) {
+                        self.shell.hide_command(name);
+                    }
+                }
                 if let Some(shortcuts) = a.str_opt("shortcuts") {
                     self.shell.set_shortcuts(shortcuts);
                 }
@@ -917,8 +926,15 @@ impl Session {
                     self.feed(&format!("SET ursa.graph_max_edges = {max};"))
                         .await;
                 }
+                let version = match a.str_opt("version") {
+                    Some(version) => {
+                        self.shell.set_version(version);
+                        version.to_string()
+                    }
+                    None => self.options.version.clone(),
+                };
                 Ok(Reply::json(json!({
-                    "version": self.options.version,
+                    "version": version,
                     "prompt": self.shell.prompt(),
                     "promptColor": [highlight::PROMPT, highlight::RESET],
                 })))

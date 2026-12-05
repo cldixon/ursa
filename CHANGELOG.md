@@ -52,6 +52,12 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ### Changed
 
+- **The Ursa Shell names the latest release**, not the development version
+  its engine is built at: its banner and `.version` say `Ursa v0.14.0`, not
+  `v0.15.0-dev`. The page reads the version from CHANGELOG.md, as the landing
+  page does, and gives it to the protocol's `start` op, which takes a new
+  optional `version`. The shell still deploys on each change to main.
+
 - A syntax error's message no longer ends with sqlparser's "at Line: L,
   Column: C" where the drawing shows the place (URSA-24); the protocol's
   `message` keeps it.
@@ -70,6 +76,18 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   star. A slow light crosses the word three times when a visit starts, then
   it stays lit; later pages of the visit show it lit from the start, and so
   does reduced motion.
+- No logo, for now: the Big Dipper mark is gone from Ursa Shell's bar,
+  `ursa serve`'s console and the favicons of the shell and the website. The
+  bar says "Ursa Web Shell" (on a phone, "Ursa"), and the console "Ursa
+  Console".
+- Ursa Shell is the CLI in a page: it no longer offers the graph view. The
+  Graph button is gone, `.help` and `.help graph` leave out `.graph` and the
+  explore commands (`.find`, `.expand`, `.collapse`, `.hide`, `.show`,
+  `.undo`, `.redo`), and so do completion and "did you mean"; the tour is
+  four steps, with no drawing, and the datasets no longer say how to draw
+  them. Typed, the commands still work. `ursa serve`'s console still offers
+  them. The session protocol's `start` takes `hidden`, the commands that run
+  but are not offered.
 
 ## [0.14.0] — 2026-12-01
 

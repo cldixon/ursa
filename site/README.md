@@ -33,7 +33,7 @@ installers (see [The installers](#the-installers)).
   system, `../ursa-design` (a local dependency); `src/styles/docs.css` maps
   Starlight's colours onto its roles, Night palette only.
 - `src/components/`: the docs header (with the Shell link), the site
-  title, the logo (the web shell's Big Dipper) and the overview's cards.
+  title and the overview's cards.
 - `src/styles/`: `docs.css` (the docs' colours and layout) and `landing.css`
   (the landing page's). Both take their fonts from `ursa-design`.
 - `cloudflare.config.ts`: the Worker, `ursa-site`, static assets only.

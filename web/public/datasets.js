@@ -8,15 +8,15 @@
 // comment as a no-op): keep the explanations there, not in comments here.
 //
 // Keep every query here in step with what the engine returns: the e2e test
-// runs each dataset and fails on any error. Each ends with a comment that says
-// how to draw it with .graph: a dataset does not open the Graph view itself,
-// which would download it (a few MB) for every visitor who only wanted SQL.
+// runs each dataset and fails on any error. Nothing here draws a graph or
+// mentions .graph: the graph view is the console's (ursa serve) to offer, and
+// Ursa Shell is the CLI in a page.
 //
 // The first entry is the tour (`.tour`, or ?dataset=tour): one story on the
-// karate club for a first visit, in five steps that each say what they show.
+// karate club for a first visit, in four steps that each say what they show.
 // It sits next to the karate dataset rather than replacing it: the dataset is
 // the compact one (?dataset=karate, and the docs' links, load it to try SQL
-// on), and the tour is the narrative, which draws the graph.
+// on), and the tour is the narrative.
 
 // On a phone every table it prints fits the screen (46 columns), and its SQL
 // and comments are broken to fit as they are typed.
@@ -25,7 +25,7 @@ const TOUR = {
   title: "Tour: the karate club",
   // A comment line is a sentence or two: the page breaks it to fit the screen.
   commands: [
-    `-- Welcome to Ursa, graph analytics in SQL. This tour takes five steps, and each says what it shows.
+    `-- Welcome to Ursa, graph analytics in SQL. This tour takes four steps, and each says what it shows.
 -- Step 1, the data: Zachary's karate club, 34 members and the friendships between them.
 CREATE VIEW members AS SELECT * FROM 'karate_nodes.parquet';`,
     `-- The club split in two, behind Mr. Hi (member 0) and the Officer (member 33): club says whose side each member took.
@@ -48,10 +48,7 @@ SELECT louvain AS faction, club, count(*) AS members
 FROM members JOIN louvain(karate, resolution => 0.5, seed => 1) USING (id)
 GROUP BY faction, club
 ORDER BY faction, club;`,
-    `-- Step 4, draw it: members sized by PageRank and coloured by the side they took.
--- Drag to pan, scroll to zoom, click a member to see who it is; Esc closes the view.
-.graph karate SIZE BY pagerank COLOR BY club`,
-    `-- Step 5, paths: GRAPH_TABLE matches patterns of nodes and edges, in SQL/PGQ from the SQL standard.
+    `-- Step 4, paths: GRAPH_TABLE matches patterns of nodes and edges, in SQL/PGQ from the SQL standard.
 -- ALL SHORTEST finds every shortest chain of friendships from Mr. Hi to the Officer.
 FROM GRAPH_TABLE (karate
   MATCH p = ALL SHORTEST (a WHERE a.id = 0)-[e]-*(b WHERE b.id = 33)
@@ -93,8 +90,7 @@ ORDER BY officer, member;`,
       `-- A shortest path, as a pattern with a quantified edge: -[e]-* is any number of hops.
 FROM GRAPH_TABLE (karate
   MATCH p = ANY SHORTEST (a WHERE a.id = 16)-[e]-*(b WHERE b.id = 26)
-  COLUMNS (path_length(p) AS steps, vertices(p) AS members));
--- To draw the club, type .graph karate (or take the tour: .tour).`,
+  COLUMNS (path_length(p) AS steps, vertices(p) AS members));`,
     ],
   },
   {
@@ -122,8 +118,7 @@ ORDER BY characters DESC;`,
 FROM GRAPH_TABLE (lesmis
   MATCH (a WHERE a.id = 'Valjean')-[e WHERE e.weight >= 5]-(b)
   COLUMNS (b.id AS character, e.weight AS scenes))
-ORDER BY scenes DESC;
--- To draw the characters and their scenes, type .graph lesmis`,
+ORDER BY scenes DESC;`,
     ],
   },
   {
@@ -142,8 +137,7 @@ LIMIT 5;`,
       `-- Every shortest chain of marriages from the Strozzi to the Medici.
 FROM GRAPH_TABLE (florentine
   MATCH p = ALL SHORTEST (a WHERE a.id = 'Strozzi')-[e]-*(b WHERE b.id = 'Medici')
-  COLUMNS (vertices(p) AS route));
--- To draw the marriages, type .graph florentine`,
+  COLUMNS (vertices(p) AS route));`,
     ],
   },
   {
@@ -165,8 +159,7 @@ FROM GRAPH_TABLE (rmat
   MATCH p = ANY SHORTEST (a WHERE a.id = 0)-[e]->*(b)
   COLUMNS (path_length(p) AS steps))
 GROUP BY steps
-ORDER BY steps;
--- To draw all million edges, type .graph rmat: the layout takes a few seconds.`,
+ORDER BY steps;`,
     ],
   },
 ];

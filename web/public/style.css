@@ -269,9 +269,6 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
   line-height: 18px;
 }
 .brand b { font-weight: 600; color: var(--ursa-fg); }
-.logo { width: 45px; height: 19px; flex: none; }
-.logo-line { fill: none; stroke: var(--ursa-fg); stroke-width: 0.7; stroke-linejoin: round; opacity: 0.5; }
-.logo-star { fill: var(--ursa-fg); }
 
 .right { display: flex; justify-content: flex-end; }
 .theme {
@@ -324,7 +321,8 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
   box-sizing: border-box;
 }
 
-/* A phone: one row, the logo first (its name left to screen readers). Under
+/* A phone: one row, the name first ("Ursa" alone, the rest left to screen
+   readers). Under
    420px, New, Share and Import are icons, their labels still naming them. */
 @media (max-width: 640px) {
   .bar { display: flex; gap: 6px; padding: 0 10px; }
@@ -338,7 +336,7 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
   /* The graph view under the terminal. */
   .workspace { flex-direction: column; }
   .workspace > .terminal { min-height: 0; }
-  .brand .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .brand .label-rest { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 @media (max-width: 420px) {
   .menu .icon { display: block; }

@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The bar, laid out after DuckDB's web shell: New, Share, Import, Graph, the
-  // Datasets menu, the logo and the light/dark toggle. A click on a button
+  // The bar, laid out after DuckDB's web shell: New, Share, Import, the
+  // Datasets menu, the name and the light/dark toggle. A click on a button
   // hands the keys back to the terminal; pressed from the keyboard (a click
   // with no pointer), the button keeps the focus.
   import { DATASETS } from "/datasets.js";
@@ -45,7 +45,6 @@
     <button id="new" type="button" title="Start a new session" onclick={press((s) => s.fresh())}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="label">New</span></button>
     <button id="share" type="button" title="Copy a link that replays this session" onclick={press((s) => s.run(".share"))}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.3l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="label">Share</span></button>
     <button id="import" type="button" title="Add a CSV, Parquet or JSON file from your computer" onclick={press(() => fileInput!.click())}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7.5 10.5 12 15l4.5-4.5M5 15v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="label">Import</span></button>
-    <button id="graph" type="button" title="Draw the last result as a graph (.graph)" onclick={press((s) => s.run(".graph"))}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M7.2 7.6 10.6 15M8.4 6.4l8 1.4M17.6 9.6 13.4 15.6"/><circle cx="6" cy="6" r="2.2"/><circle cx="18.6" cy="8.2" r="2.2"/><circle cx="12" cy="17.6" r="2.4"/></g></svg><span class="label">Graph</span></button>
     <DatasetsMenu
       datasets={DATASETS}
       onpick={(dataset, pointer) => {
@@ -56,17 +55,7 @@
     <input bind:this={fileInput} id="file-input" type="file" multiple hidden accept=".csv,.tsv,.parquet,.json,.jsonl,.ndjson,.gz,.zst,.bz2,.xz" onchange={imported} />
   </nav>
   <a class="brand" href="https://github.com/cldixon/ursa" title="Ursa on GitHub">
-    <svg class="logo" viewBox="1 2.2 20.4 8.6" aria-hidden="true">
-      <!-- The Big Dipper: Ursa Major's seven bright stars, sized by magnitude. -->
-      <path class="logo-line" d="M19.4 4.2 19.2 8.4 15.1 9.1 15.3 5.2 Z M15.3 5.2 11.2 6.0 7.6 4.9 3.2 6.7"/>
-      <g class="logo-star">
-        <circle cx="19.4" cy="4.2" r="1.5"/><circle cx="15.3" cy="5.2" r="1.0"/>
-        <circle cx="15.1" cy="9.1" r="1.15"/><circle cx="19.2" cy="8.4" r="1.2"/>
-        <circle cx="11.2" cy="6.0" r="1.85"/><circle cx="7.6" cy="4.9" r="1.3"/>
-        <circle cx="3.2" cy="6.7" r="1.7"/>
-      </g>
-    </svg>
-    <span class="label"><b>Ursa</b> Web Shell</span>
+    <span class="label"><b>Ursa</b> <span class="label-rest">Web Shell</span></span>
   </a>
   <div class="right">
     <button id="theme" type="button" class="theme" title="Switch between light and dark" aria-label="Switch between light and dark" onclick={theme}>
