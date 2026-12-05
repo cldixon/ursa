@@ -12,6 +12,18 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
+### Fixed
+
+- **`ORDER BY` an input column that a `SELECT` alias shadows** (URSA-96).
+  `SELECT round(p.pagerank, 4) AS pagerank FROM pagerank(g) p ORDER BY
+  p.pagerank` failed with "Schema contains qualified field name p.pagerank
+  and unqualified field name pagerank which would be ambiguous", a
+  DataFusion planner bug (apache/datafusion issue 26462). It now sorts by the
+  input column, as SQL says: when DataFusion refuses the plan, Ursa plans it
+  again with the sort key carried under a name of its own and dropped above
+  the sort. Positions and bare output names in the same `ORDER BY` keep
+  meaning the output column. `SELECT DISTINCT` is left as it was.
+
 ## [0.15.0] — 2026-12-05
 
 ### Highlights
