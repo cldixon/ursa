@@ -20,7 +20,7 @@ On Windows, in PowerShell:
 irm https://ursagraph.dev/install.ps1 | iex
 ```
 
-Or build it with Cargo (`cargo install ursa-cli`), or download a binary from the [releases page](https://github.com/cldixon/ursa/releases). The installers verify each download's SHA-256 checksum. They can also pin a version (`URSA_VERSION`), choose the install directory (`URSA_INSTALL_DIR`), or install the nightly build of `main`. See [Installation](https://ursagraph.dev/docs/installation/) for details.
+Or build it with Cargo (`cargo install ursa-cli`), or download a binary from the [releases page](https://github.com/cldixon/ursa/releases). The installers verify each download's SHA-256 checksum. They can also pin a version (`URSA_VERSION`), choose the install directory (`URSA_INSTALL_DIR`), or install the nightly build of `main`. See [Installation](https://ursagraph.dev/docs/get-started/#install) for details.
 
 ## A first query
 
@@ -82,14 +82,14 @@ SELECT * FROM GRAPH_TABLE (club
 └───────┴──────────────────────┘
 ```
 
-`club.ursa` stores the view, the graph and the graph index Ursa built, so the next session starts where this one left off. **[Run the algorithms query in your browser](https://shell.ursagraph.dev/#run=WyJDUkVBVEUgVklFVyB0aWVzIEFTIFNFTEVDVCAqIEZST00gJ2thcmF0ZV9lZGdlcy5jc3YnOyIsIkNSRUFURSBQUk9QRVJUWSBHUkFQSCBjbHViXG4gIEVER0UgVEFCTEVTICh0aWVzIFNPVVJDRSBLRVkgKHNyYykgREVTVElOQVRJT04gS0VZIChkc3QpKTsiLCJTRUxFQ1QgaWQsIGRlZ3JlZSwgcm91bmQocGFnZXJhbmssIDQpIEFTIHBhZ2VyYW5rLCBjb21tdW5pdHlcbkZST00gYWxnb3JpdGhtcyhjbHViLFxuICBkZWdyZWUoZGlyZWN0aW9uID0-ICdib3RoJyksXG4gIHBhZ2VyYW5rKGRpcmVjdGlvbiA9PiAnYm90aCcpLFxuICBjb21tdW5pdHkgPT4gbG91dmFpbihzZWVkID0-IDEpKVxuT1JERVIgQlkgcGFnZXJhbmsgREVTQ1xuTElNSVQgNTsiXQ)** in Ursa Shell, with nothing to install. The [Quickstart](https://ursagraph.dev/docs/quickstart/) continues from here.
+`club.ursa` stores the view, the graph and the graph index Ursa built, so the next session starts where this one left off. **[Run the algorithms query in your browser](https://shell.ursagraph.dev/#run=WyJDUkVBVEUgVklFVyB0aWVzIEFTIFNFTEVDVCAqIEZST00gJ2thcmF0ZV9lZGdlcy5jc3YnOyIsIkNSRUFURSBQUk9QRVJUWSBHUkFQSCBjbHViXG4gIEVER0UgVEFCTEVTICh0aWVzIFNPVVJDRSBLRVkgKHNyYykgREVTVElOQVRJT04gS0VZIChkc3QpKTsiLCJTRUxFQ1QgaWQsIGRlZ3JlZSwgcm91bmQocGFnZXJhbmssIDQpIEFTIHBhZ2VyYW5rLCBjb21tdW5pdHlcbkZST00gYWxnb3JpdGhtcyhjbHViLFxuICBkZWdyZWUoZGlyZWN0aW9uID0-ICdib3RoJyksXG4gIHBhZ2VyYW5rKGRpcmVjdGlvbiA9PiAnYm90aCcpLFxuICBjb21tdW5pdHkgPT4gbG91dmFpbihzZWVkID0-IDEpKVxuT1JERVIgQlkgcGFnZXJhbmsgREVTQ1xuTElNSVQgNTsiXQ)** in Ursa Shell, with nothing to install. The [Quickstart](https://ursagraph.dev/docs/get-started/#a-first-query) continues from here.
 
 ## What it does
 
 - **Files are tables.** Ursa reads Parquet, CSV, JSON/NDJSON and Arrow where they are: on disk, behind globs, or at `s3://`, `gs://`, `az://` and `https://` URLs. It also has DuckDB's `read_parquet`, `read_csv` and `read_json`. `COPY … TO` writes results back out.
 - **A graph is an edge table.** SQL/PGQ's `CREATE PROPERTY GRAPH` names an edge table and its endpoints. Vertex tables, labels and several tables per graph are optional.
 - **The standard algorithms.** PageRank, degree, connected components, triangles and clustering, closeness and betweenness, Louvain and label propagation, neighbour aggregation, hops, random walks, shortest paths and force-directed layouts. Each is a table function with named parameters that you can join to anything on `id`. `SELECT * FROM ursa_functions()` lists them all.
-- **Pattern matching.** `GRAPH_TABLE` matches nodes, edges and paths of any length, with `ANY SHORTEST`, `SHORTEST k` and the path modes. [DuckPGQ](https://ursagraph.dev/docs/duckpgq/) graph definitions and queries run as written.
+- **Pattern matching.** `GRAPH_TABLE` matches nodes, edges and paths of any length, with `ANY SHORTEST`, `SHORTEST k` and the path modes. [DuckPGQ](https://ursagraph.dev/docs/sql/#coming-from-sqlpgq-or-duckpgq) graph definitions and queries run as written.
 - **Feels like DuckDB.** One binary, a shell with dot-commands, and `ursa -c` and `ursa -f` for scripts. `--format json` produces output for programs. A `.ursa` database file keeps your views, graphs and the indexes Ursa builds.
 - **In a browser.** [Ursa Shell](https://shell.ursagraph.dev) runs the same engine, compiled to WebAssembly, in a web page. `ursa serve` opens the shell in a browser tab on your own machine, with the graph view beside it.
 - **Results you can check.** The kernels are parallel and deterministic on any thread count. Each one is pinned to the NetworkX function it matches.
@@ -97,9 +97,9 @@ SELECT * FROM GRAPH_TABLE (club
 
 ## Documentation
 
-- [Installation](https://ursagraph.dev/docs/installation/) and the [Quickstart](https://ursagraph.dev/docs/quickstart/)
-- [Algorithms](https://ursagraph.dev/docs/graphs/algorithms/), [traversals](https://ursagraph.dev/docs/graphs/traversals/) and [pattern matching](https://ursagraph.dev/docs/graphs/pattern-matching/)
-- [Differences from DuckDB](https://ursagraph.dev/docs/duckdb/), and [coming from SQL/PGQ or DuckPGQ](https://ursagraph.dev/docs/duckpgq/)
+- [Installation](https://ursagraph.dev/docs/get-started/#install) and the [Quickstart](https://ursagraph.dev/docs/get-started/#a-first-query)
+- [Algorithms](https://ursagraph.dev/docs/algorithms/), [traversals](https://ursagraph.dev/docs/algorithms/#traversals) and [pattern matching](https://ursagraph.dev/docs/sql/#pattern-matching)
+- [Differences from DuckDB](https://ursagraph.dev/docs/sql/#coming-from-duckdb), and [coming from SQL/PGQ or DuckPGQ](https://ursagraph.dev/docs/sql/#coming-from-sqlpgq-or-duckpgq)
 - [The function reference](https://ursagraph.dev/docs/reference/functions/)
 
 ## Status
