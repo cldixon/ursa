@@ -86,6 +86,33 @@ pub fn louvain_weighted(
     louvain_impl(topo, Some(weights), mask, resolution, seed, parallel)
 }
 
+/// The fewest edges of a graph whose Louvain runs in parallel sub-rounds
+/// when the caller does not say (`parallel` unset).
+///
+/// On the full Bluesky graph (2.42B edges, 16 cores) the parallel run takes
+/// 2.8 min where the serial one takes 22.8, and finds slightly higher
+/// modularity (0.6321 against 0.6313); on 95.7M edges, 5.0 s against 11.9.
+/// Below this size the serial run takes a second or so, and it is the one
+/// with a NetworkX equivalent.
+pub const PARALLEL_FROM_EDGES: usize = 10_000_000;
+
+/// Whether Louvain over `topo` runs in parallel sub-rounds when the caller
+/// does not say: by the graph's edge count alone ([`PARALLEL_FROM_EDGES`]),
+/// never the thread count or a mask, so a graph's communities do not depend
+/// on the machine.
+pub fn louvain_parallel_by_default(topo: &Topology) -> bool {
+    let parallel = topo.n_edges() >= PARALLEL_FROM_EDGES;
+    if parallel {
+        trace::say(|| {
+            format!(
+                "louvain: in parallel sub-rounds, as for every graph of {PARALLEL_FROM_EDGES} \
+                 edges or more; parallel => false gives the serial run's communities"
+            )
+        });
+    }
+    parallel
+}
+
 fn louvain_impl(
     topo: &Topology,
     weights: Option<&[f64]>,
@@ -1983,6 +2010,18 @@ mod tests {
                 "{last}"
             );
         }
+    }
+
+    /// Unsaid, `parallel` follows the edge count alone: serial below
+    /// [`PARALLEL_FROM_EDGES`], parallel from it.
+    #[test]
+    fn parallel_is_the_default_from_ten_million_edges() {
+        assert!(!louvain_parallel_by_default(&two_cliques()));
+        let edges = |m: usize| Topology::build(2, vec![0; m], vec![1; m]);
+        assert!(!louvain_parallel_by_default(&edges(
+            PARALLEL_FROM_EDGES - 1
+        )));
+        assert!(louvain_parallel_by_default(&edges(PARALLEL_FROM_EDGES)));
     }
 
     #[test]

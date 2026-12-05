@@ -74,6 +74,9 @@ pub enum ParamType {
     Seed,
     /// A boolean.
     Bool,
+    /// A boolean, or null for the function's own choice (`louvain`'s
+    /// `parallel`, which follows the graph's size).
+    OptionalBool,
     /// One of these strings.
     Choice(&'static [&'static str]),
     /// A direction: one of these of `'out'`, `'in'` and `'both'`.
@@ -612,11 +615,12 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             SEED,
             param(
                 "parallel",
-                ParamType::Bool,
-                Value::Bool(false),
+                ParamType::OptionalBool,
+                Value::Null,
                 "Move nodes in parallel sub-rounds: faster on many cores, and the same labels \
-                 on any thread count, but different communities from the serial default, with \
-                 no NetworkX equivalent.",
+                 on any thread count, but different communities from the serial run, with no \
+                 NetworkX equivalent. NULL, the default, is true for a graph of 10 million \
+                 edges or more and false for a smaller one.",
             ),
         ],
         outputs: &[out("louvain", ColumnType::UInt32)],
@@ -624,7 +628,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         build: |v| Call::Louvain {
             resolution: v.float("resolution"),
             seed: v.seed("seed"),
-            parallel: v.bool("parallel"),
+            parallel: v.opt_bool("parallel"),
         },
     },
     FunctionSpec {

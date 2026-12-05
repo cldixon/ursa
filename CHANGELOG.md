@@ -368,6 +368,21 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   first (label propagation, in-degree) brings it back to the file. Building
   the undirected view without a transpose is URSA-43.
 
+- **Louvain runs in parallel on a large graph, unless told not to**
+  (behaviour change). `louvain(g)` on a graph of 10 million edges or more
+  now moves its nodes in parallel sub-rounds, as `parallel => true` did;
+  `parallel => false` gives the serial run's communities, and a smaller
+  graph is serial as before. `parallel` is `NULL` by default, which means
+  this choice; it follows the graph's edge count alone, never the thread
+  count, so a graph's communities are the same on every machine. On the
+  full Bluesky graph (2.42B edges, 16 cores) the parallel run takes
+  2.8 min where the serial one takes 22.8, with slightly higher modularity
+  (0.6321 against 0.6313); on 95.7M edges, 5.0 s against 11.9.
+  **A large graph's default communities differ from 0.14.0's.** In Python,
+  `ur.louvain(parallel=None)` is the same default. With
+  `ursa.notices = 'all'` the run says when it made this choice. Label
+  propagation's `parallel` is unchanged: `false` unless asked.
+
 ## [0.14.0] — 2026-12-01
 
 ### Highlights

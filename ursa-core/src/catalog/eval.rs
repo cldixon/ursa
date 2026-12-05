@@ -436,6 +436,9 @@ impl<'a> Evaluator<'a> {
                 seed,
                 parallel,
             } => {
+                // Unsaid, a large graph's nodes move in parallel sub-rounds.
+                let parallel =
+                    parallel.unwrap_or_else(|| crate::algo::louvain_parallel_by_default(topo));
                 let labels = match weights {
                     Some(w) => louvain_weighted(topo, w, mask, resolution, seed, parallel),
                     None => louvain(topo, mask, resolution, seed, parallel),

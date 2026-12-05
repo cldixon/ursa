@@ -359,9 +359,24 @@ fn resolves_arguments_and_fills_defaults() {
         Call::Louvain {
             resolution: 2.0,
             seed: None,
-            parallel: false
+            parallel: None
         }
     );
+    // `parallel` unsaid or null is the kernel's choice; said, it is kept.
+    for (arg, parallel) in [
+        (Arg::Null, None),
+        (Arg::Bool(true), Some(true)),
+        (Arg::Bool(false), Some(false)),
+    ] {
+        assert_eq!(
+            call("louvain", &[("parallel", arg)]).unwrap().call,
+            Call::Louvain {
+                resolution: 1.0,
+                seed: None,
+                parallel
+            }
+        );
+    }
     assert_eq!(
         call("connected_components", &[("mode", s("strong"))])
             .unwrap()

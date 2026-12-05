@@ -69,7 +69,7 @@ pub use layout::{
     LayoutParams, Positions,
 };
 pub use levels::{layout_layers, layout_rings, LayersParams, RingsParams, NO_LEVEL};
-pub use louvain::{louvain, louvain_weighted};
+pub use louvain::{louvain, louvain_parallel_by_default, louvain_weighted, PARALLEL_FROM_EDGES};
 pub use multilevel::{
     edge_of_key, edge_order_by_degree, edge_order_by_degree_keys, layout_fa2_multilevel,
     Fa2Multilevel, LevelEdges, MultilevelParams, OrderKeys, ReadEdges,
