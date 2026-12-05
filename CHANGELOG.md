@@ -50,6 +50,14 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   error is in the editor. History keeps its summary line. A query run from
   History, with no editor in the way, still shows the whole error over the
   results. `tests/console-editor.ts` checks the Results panel's line.
+- **Floats no longer print binary noise in the console** (URSA-92). The
+  result table and the Inspector show numbers by type: integers grouped in
+  thousands (`1,234,567`), floats to six significant digits with trailing
+  zeros dropped (`0.3`, not `0.30000000000000004`), and an exponent only
+  below 0.0001 or from 10^15. The whole value is in the tooltip, and Ctrl+C
+  and Export are unchanged. `tests/numbers.test.ts` covers the rules, and
+  the results and Inspector e2e tests check what is shown, the tooltip and
+  the copy.
 
 ## [0.15.0] — 2026-12-05
 

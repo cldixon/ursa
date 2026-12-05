@@ -265,7 +265,7 @@ if (edge) {
 // ---------------------------------------------------------------- a table row
 
 const LONG = "a long value, ".repeat(30).trim();
-const ROWS = `SELECT id, club, '${LONG}' || CAST(id AS VARCHAR) AS note, CAST(NULL AS VARCHAR) AS nothing FROM members ORDER BY id`;
+const ROWS = `SELECT id, club, '${LONG}' || CAST(id AS VARCHAR) AS note, CAST(NULL AS VARCHAR) AS nothing, id * 1000.0 / 3 AS third FROM members ORDER BY id`;
 const rows = await run(ROWS);
 check(Boolean(rows.id), "a query with a long column opens its tab", JSON.stringify(rows));
 // Its table shown; the graph's selection stays, and the Inspector still shows it until a row is picked.
@@ -282,15 +282,17 @@ const rowShown = await until(() => {
 });
 s = await inspector();
 const fields = Object.fromEntries(s.fields ?? []);
-check(rowShown && fields.id === "2" && fields.note === `${LONG}2` && fields.nothing === null && typeof fields.club === "string", "selecting a table row shows the full row", JSON.stringify(s.fields)?.slice(0, 300));
+check(rowShown && fields.id === "2" && fields.note === `${LONG}2` && fields.nothing === null && typeof fields.club === "string" && fields.third === String(2000 / 3), "selecting a table row shows the full row", JSON.stringify(s.fields)?.slice(0, 300));
 const lines = await page.evaluate(() =>
-  [...document.querySelectorAll("#inspector .ix-field")].map((f) => ({ name: f.querySelector(".ix-name")?.textContent, value: f.querySelector("dd")?.textContent, height: (f as HTMLElement).offsetHeight })),
+  [...document.querySelectorAll("#inspector .ix-field")].map((f) => ({ name: f.querySelector(".ix-name")?.textContent, value: f.querySelector("dd")?.textContent, title: f.querySelector(".ix-value")?.getAttribute("title") ?? null, height: (f as HTMLElement).offsetHeight })),
 );
 check(
-  lines.length === 4 && lines.map((l) => l.name).join() === "id,club,note,nothing" && lines[2].value === `${LONG}2` && lines[2].height > lines[0].height * 2 && lines[3].value === "NULL",
+  lines.length === 5 && lines.map((l) => l.name).join() === "id,club,note,nothing,third" && lines[2].value === `${LONG}2` && lines[2].height > lines[0].height * 2 && lines[3].value === "NULL",
   "one field a line, the long value whole (wrapped), NULL as NULL",
   JSON.stringify(lines.map((l) => [l.name, l.value?.length, l.height])),
 );
+// A float as the table shows it, the whole value in its title (URSA-92).
+check(lines[4].value === "666.667" && lines[4].title === String(2000 / 3), "a float shows six significant digits, its whole value in the title", JSON.stringify(lines[4]));
 const marked = await page.evaluate(() => [...document.querySelectorAll(".rs-panel:not([hidden]) .rt-body .rt-row.current")].map((r) => (r as HTMLElement).dataset.v));
 check(marked.join() === "2", "the table marks the selected row", JSON.stringify(marked));
 check(await until(() => (document.querySelector('#inspector [aria-live="polite"]')?.textContent ?? "").includes("row 3"), undefined, 5_000), "the row is announced politely", await announced());
