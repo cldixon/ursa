@@ -175,16 +175,24 @@ fn arg(args: &[String], name: &str) -> Option<String> {
     Some(args.get(i + 1).expect("a value").replace('_', ""))
 }
 
-/// CPU seconds this process has used, user plus system, on every thread
-/// (Linux: `/proc/self/stat`, in ticks of 1/100 s; elsewhere not known).
+/// The process's CPU time so far, user plus system, on every thread, in
+/// seconds: C's `clock()`, which counts microseconds on Linux and on macOS
+/// alike (`/proc/self/stat`, read before, is Linux's only, so a Mac printed
+/// 0.0 CPU-s). Elsewhere it is not known.
 fn cpu_seconds() -> Option<f64> {
-    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
-    // The fields after the command name, which may itself hold spaces.
-    let rest = stat.rsplit_once(')')?.1;
-    let mut fields = rest.split_whitespace().skip(11);
-    let utime: f64 = fields.next()?.parse().ok()?;
-    let stime: f64 = fields.next()?.parse().ok()?;
-    Some((utime + stime) / 100.0)
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn clock() -> std::ffi::c_ulong;
+        }
+        // SAFETY: `clock` takes nothing and reads only the process's times.
+        let ticks = unsafe { clock() };
+        // `(clock_t)-1` says the time is not available.
+        if ticks != std::ffi::c_ulong::MAX {
+            return Some(ticks as f64 / 1e6);
+        }
+    }
+    None
 }
 
 /// FNV-1a over 64-bit words.

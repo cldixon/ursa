@@ -102,18 +102,28 @@ fn rows(edges: usize, scale: u32, seed: u64) -> (Vec<u32>, Vec<u32>) {
         .unzip()
 }
 
-/// The process's CPU time so far, all threads, in seconds.
+/// The process's CPU time so far, user plus system, on every thread, in
+/// seconds: C's `clock()`, which counts microseconds on Linux and on macOS
+/// alike (`/proc/self/stat`, read before, is Linux's only, so a Mac printed
+/// 0.0 CPU-s). Elsewhere it is not known.
 fn cpu_secs() -> f64 {
-    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
-    let fields: Vec<&str> = stat.rsplit(')').next().unwrap_or("").split(' ').collect();
-    let ticks = |i: usize| {
-        fields
-            .get(i)
-            .and_then(|f| f.parse::<f64>().ok())
-            .unwrap_or(0.0)
-    };
-    // utime and stime, in clock ticks (100 a second on Linux).
-    (ticks(12) + ticks(13)) / 100.0
+    cpu_time().unwrap_or(0.0)
+}
+
+fn cpu_time() -> Option<f64> {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn clock() -> std::ffi::c_ulong;
+        }
+        // SAFETY: `clock` takes nothing and reads only the process's times.
+        let ticks = unsafe { clock() };
+        // `(clock_t)-1` says the time is not available.
+        if ticks != std::ffi::c_ulong::MAX {
+            return Some(ticks as f64 / 1e6);
+        }
+    }
+    None
 }
 
 /// `f`'s result, its wall seconds and its CPU seconds.
