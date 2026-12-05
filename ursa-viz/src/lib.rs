@@ -11,6 +11,8 @@
 //!   the engine produces and every front end reads.
 //! - [`live`]: a result as the view draws it, kept in step with its deltas:
 //!   which slots a delta changes, in time proportional to the delta. No GPU.
+//! - [`ghost`]: a proposal's preview: what a delta would add and take
+//!   away, read against the result drawn, with nothing applied. No GPU.
 //! - [`interact`]: the selection set and the hovered node: what a click
 //!   selects. No GPU.
 //! - [`budget`]: the frame budget: how much a frame draws while the view
@@ -37,7 +39,7 @@
 //! - `web` (feature `web`): the wasm-bindgen API for an HTML canvas.
 //!
 //! With `default-features = false` the crate is [`model`], [`scene`],
-//! [`highlight`], [`interact`], [`spatial`], [`live`], [`budget`],
+//! [`highlight`], [`ghost`], [`interact`], [`spatial`], [`live`], [`budget`],
 //! [`order`], [`cut`] and [`refine`] alone: no GPU and no browser, which is how the engine depends
 //! on it.
 //!
@@ -45,6 +47,7 @@
 
 pub mod budget;
 pub mod cut;
+pub mod ghost;
 pub mod highlight;
 pub mod interact;
 #[cfg(feature = "render")]
