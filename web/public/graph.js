@@ -59,6 +59,19 @@
 // The view is made from the result itself (createViewFromResult), so that it
 // can change in place.
 //
+// Paired mode (a human and an agent in one session): violet is you, mint
+// the agent; dashed is "not yet", solid is what happened. The agent's
+// selection is drawn as a dashed mint ring round each of its nodes
+// (setOtherSelection), never a fill, beside the user's own selection ring and
+// changing nothing of it; otherSelectionBox() says where it is, for a label
+// beside it. A proposal's delta is previewed (preview) as ghosts over the
+// view: hollow dashed nodes and dashed edges for what it would add, struck
+// nodes for what it would hide, with nothing written to the drawing, so
+// exitPreview() leaves it exactly as it was. Nothing of either moves, so
+// there is no animation to turn off under prefers-reduced-motion. And
+// snapshotState() / restoreState() keep a drawing's positions, camera and
+// selections, for graph tabs.
+//
 // Exploring (#443): an explore command (.expand, .hide, .show, .undo, .redo)
 // gives a UGR delta, and applyDelta() below applies it to the view. The
 // layout worker then grows: new nodes start beside their neighbours and the
@@ -159,7 +172,20 @@ export function theme() {
     highlight: token("highlight"),
     selection: token("selection"),
     pin: token("pin"),
+    // Paired mode's: the agent's selection (dashed rings) and a proposal's
+    // ghosts. A page without the tokens gets these, for its theme.
+    agent: token("agent") || (dark(token("bg")) ? "#34D6A6" : "#0E7A5C"),
+    ghost: token("ghost") || (dark(token("bg")) ? "#2F6F5C" : "#3E8F75"),
   };
+}
+
+/** Whether a CSS hex colour is dark (a dark theme's background). */
+function dark(hex) {
+  const m = /^#?([0-9a-f]{6}|[0-9a-f]{3})/i.exec(hex ?? "");
+  if (!m) return false;
+  const h = m[1].length === 3 ? [...m[1]].map((c) => c + c).join("") : m[1];
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
 }
 
 /** The most canvas pixels drawn for each CSS pixel. */
@@ -467,6 +493,9 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     // is drawn).
     hierarchy: createLevels({ animate: !matchMedia("(prefers-reduced-motion: reduce)").matches }),
     groups: null,
+    // Called after each frame drawn (onFrame): a label that follows what
+    // is drawn, as otherSelectionBox()'s does, is placed again.
+    frameListeners: new Set(),
     // The aggregated view (#498): the cuts through the layout's hierarchy
     // drawn in place of the graph once it is laid out; the timer of the
     // next one, asked for when the camera has rested; the camera of the
@@ -673,6 +702,13 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     cameraLooked();
     placeLabels();
     state.cutUndrawn = false;
+    for (const listener of state.frameListeners) {
+      try {
+        listener();
+      } catch (e) {
+        console.warn(`a frame listener failed: ${String(e?.message ?? e)}`);
+      }
+    }
   };
   // Refinement at rest (#496). A frame at rest that does not fit in a frame
   // is not drawn at once: renderFrame leaves the canvas as it is, and the
@@ -1709,6 +1745,86 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     redraw(false);
     return { nodes: state.nodes, edges: state.edges, slots: view.nodeCount, bytesUploaded: uploaded, restored: false };
   };
+  // Paired mode: another client's selection, a proposal's preview, and a
+  // drawing's state saved and restored (the exports below say what each
+  // does).
+  const ratio = () => canvas.width / Math.max(1, canvas.clientWidth);
+  state.setOtherSelection = (nodes, { keys = false } = {}) => {
+    const count = view.nodeCount;
+    let slots;
+    let missing = 0;
+    if (keys) {
+      const index = new Map();
+      for (let i = 0; i < state.ids.length; i++) index.set(String(state.ids.get(i)), i);
+      slots = [];
+      for (const key of nodes) {
+        const i = index.get(String(key));
+        if (i === undefined) missing++;
+        else slots.push(i);
+      }
+    } else {
+      slots = Array.from(nodes, Number).filter((i) => Number.isInteger(i) && i >= 0 && i < count);
+      missing = nodes.length - slots.length;
+    }
+    view.setOtherSelection(Uint32Array.from(slots));
+    redraw(false);
+    return { count: view.otherSelection().length, missing };
+  };
+  state.otherSelectionBox = () => {
+    const box = view.otherSelectionBox();
+    if (!box) return null;
+    const r = ratio();
+    const [left, top, right, bottom] = Array.from(box.slice(0, 4), (v) => v / r);
+    return { left, top, right, bottom, width: right - left, height: bottom - top, x: (left + right) / 2, y: (top + bottom) / 2, count: box[4] };
+  };
+  state.preview = (bytes) => {
+    // The layout's newest positions first: the ghosts hang from them.
+    takePending(state);
+    const counts = view.setGhost(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+    redraw(false);
+    // Not drawn while a coarse level or an aggregated cut is (#497, #498).
+    return { ...counts, shown: state.groups === null && !state.cuts.shown };
+  };
+  state.exitPreview = () => {
+    const was = view.clearGhost();
+    if (was) redraw(false);
+    return was;
+  };
+  state.snapshot = ({ result = false } = {}) => {
+    takePending(state);
+    const camera = Float32Array.from(view.camera());
+    return {
+      nodes: view.nodeCount,
+      positions: view.positions(),
+      camera,
+      following: view.following(),
+      selection: Uint32Array.from(view.selection()),
+      other: Uint32Array.from(view.otherSelection()),
+      result: result ? view.resultBytes() : null,
+    };
+  };
+  state.restore = (saved) => {
+    if (graph.grouped) throw new Error("a grouped drawing's state is its groups'; restoreState does not restore it");
+    if (saved.nodes !== view.nodeCount || saved.positions.length !== 2 * view.nodeCount) {
+      throw new Error(`a state of ${saved.nodes} nodes is not of this drawing (${view.nodeCount} nodes)`);
+    }
+    // The positions, and the layout at them with nothing to run, as an undo puts it.
+    state.pending = null;
+    view.setPositions(saved.positions);
+    const { src, dst } = shownEdges(graph);
+    const xy = view.positions();
+    state.epoch++;
+    state.layoutDone = true;
+    state.growing = false;
+    worker.postMessage({ type: "place", epoch: state.epoch, n: view.nodeCount, src, dst, xy }, [src.buffer, dst.buffer, xy.buffer]);
+    if (saved.following) view.fit();
+    else view.setCamera(saved.camera[0], saved.camera[1], saved.camera[2]);
+    view.setSelection(saved.selection);
+    view.setOtherSelection(saved.other);
+    selectionChanged();
+    redraw(false);
+    return true;
+  };
   state.setNotShown = (counts) => {
     if (counts.length !== view.nodeCount) return false;
     state.notShown = counts;
@@ -2017,6 +2133,103 @@ export function fitSelection() {
  */
 export function applyDelta(bytes, options) {
   return current?.apply?.(bytes, options) ?? null;
+}
+
+/**
+ * Paired mode: another client's selection (the agent's), drawn as a dashed
+ * ring in the agent colour (--graph-agent) round each of its nodes, outside
+ * the user's own selection ring, which it never changes; it dims nothing
+ * and moves no camera. `nodes` are the view's slots, or, with `{keys:
+ * true}`, the nodes' keys (as the engine names them). An empty array clears
+ * it. Returns {count, missing}: how many nodes carry the ring, and how many
+ * asked for are not in the view (or null with nothing drawn). It stays on
+ * its nodes through a delta.
+ */
+export function setOtherSelection(nodes, options) {
+  return current?.setOtherSelection?.(nodes, options) ?? null;
+}
+
+/** No other client's selection. Whether there was a drawing to clear it in. */
+export function clearOtherSelection() {
+  return current?.setOtherSelection?.([]) ? true : false;
+}
+
+/**
+ * Where another client's selection is drawn, for a label beside it ("Claude
+ * is looking at 3"): {left, top, right, bottom, width, height, x, y, count}
+ * in CSS pixels from the canvas's top left (the box round its nodes and
+ * their rings, its centre, and how many shown nodes it has), or null with
+ * none. It moves with the camera and the layout: ask again on each frame
+ * (onFrame).
+ */
+export function otherSelectionBox() {
+  return current?.otherSelectionBox?.() ?? null;
+}
+
+/**
+ * Preview a proposal: `bytes` is the UGR delta `graph.explore` would return
+ * for it. What it would add (and show again) is drawn as ghosts, hollow
+ * dashed nodes and dashed edges in --graph-ghost, and the nodes it would
+ * hide are struck through, over the view; a new node is drawn where applying
+ * the delta would start it (beside the node a new edge joins it to). Nothing
+ * is written to the drawing (positions, selection, undo, camera), so
+ * exitPreview() leaves it exactly as it was. One preview at a time: this
+ * replaces the last, and applying a delta ends it. Returns {nodes, edges,
+ * removedNodes, removedEdges, shown}: what would appear and go (removed edges
+ * are counted, not drawn), and whether the ghosts are drawn now (not while a
+ * coarse level or an aggregated cut is), or null with nothing drawn. Throws
+ * if the delta names a node or an edge the drawing has not got.
+ */
+export function preview(bytes) {
+  return current?.preview?.(bytes) ?? null;
+}
+
+/** End the preview. Returns whether there was one. */
+export function exitPreview() {
+  return current?.exitPreview?.() ?? false;
+}
+
+/** What the preview shows ({nodes, edges, removedNodes, removedEdges}), or null with none. */
+export function previewCounts() {
+  return current?.view.ghostCounts() ?? null;
+}
+
+/**
+ * A drawing's state, for graph tabs: {nodes, positions (x then y, a
+ * Float32Array), camera ([x, y, pixelsPerUnit, width, height]), following
+ * (whether the camera fits the layout as it moves), selection and other
+ * (Uint32Arrays of slots), result}: one copy of the positions, a few bytes
+ * more; with {result: true}, `result` is the drawing's result as UGR
+ * (resultBytes), what show() draws it from again, else null. Null with
+ * nothing drawn.
+ */
+export function snapshotState(options) {
+  return current?.snapshot?.(options) ?? null;
+}
+
+/**
+ * Put a drawing back as snapshotState() saved it: its positions (the layout
+ * is put at them, with nothing to run, as an undo does), its camera (or the
+ * fit, if it followed) and both selections. The state must be of the drawing
+ * shown now (as many nodes); throws otherwise, and for a grouped drawing.
+ * Another drawing is drawn again by show() from the saved `result` and
+ * `positions` (sent as {ugr, positions}, saved positions: no layout runs),
+ * then restored.
+ */
+export function restoreState(saved) {
+  return current?.restore?.(saved) ?? false;
+}
+
+/**
+ * Call `listener` after each frame drawn, while this drawing is shown: a
+ * label beside the agent's selection follows the camera so. Returns a
+ * function that stops it.
+ */
+export function onFrame(listener) {
+  const state = current;
+  if (!state) return () => {};
+  state.frameListeners.add(listener);
+  return () => state.frameListeners.delete(listener);
 }
 
 /**

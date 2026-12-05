@@ -12,6 +12,27 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
+### Added
+
+- **The graph view draws the agent's side of paired mode** (C4): another
+  client's selection as a dashed mint ring round each of its nodes, beside
+  the person's own selection ring and never changing it, and a proposal's
+  delta previewed as ghosts (hollow dashed nodes and dashed edges for what
+  it would add, struck nodes for what it would hide) with nothing written
+  to the drawing, so ending the preview leaves the frame as it was, bit
+  for bit. A preview places a new node where applying the delta would
+  start it. `ursa-viz` has `setOtherSelection`, `otherSelectionBox` (for a
+  label such as "Claude is looking at 3"), `setGhost`, `clearGhost`,
+  `ghostCounts` and `setCamera`, and the themes `agent` and `ghost`
+  colours (`--graph-agent`, `--graph-ghost`); the graph pane has
+  `setOtherSelection`, `otherSelectionBox`, `onFrame`, `preview`,
+  `exitPreview`, and `snapshotState` and `restoreState` (positions, camera
+  and both selections) for graph tabs. `ursa-viz`'s `ghost` tests check
+  the placement against `applyDelta`'s, what goes and comes back, a
+  refused delta and an undo previewed; `highlight`'s check the new flag
+  and that the agent and ghost colours are at least 3:1 and apart from
+  the others; `render`'s check the shader and its uniforms.
+
 ## [0.15.0] — 2026-12-05
 
 ### Highlights

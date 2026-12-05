@@ -55,6 +55,14 @@
 // `replay` the command, as a log a session could be replayed from keeps it,
 // if it changed what is drawn (or null). It rejects only if the engine call
 // itself failed (a crash: e.crash).
+//
+// Paired mode (a human and an agent in one session) draws through the pane
+// too, with nothing of the engine's: the agent's selection as dashed mint
+// rings (setOtherSelection, otherSelectionBox for a label beside it, onFrame
+// to keep the label there), a proposal's delta as ghosts over the drawing
+// (preview, exitPreview: nothing is applied), and a drawing's state saved
+// and put back (snapshotState, restoreState), for graph tabs. graph.js says
+// what each does; each is null (or false) while nothing is drawn.
 import { setup as setupSearch } from "./graph-search.js";
 
 /** The commands exec() runs, by their first word. */
@@ -406,5 +414,22 @@ export function createPane({ container, engine, commands, status: report, focus 
     times: () => times,
     explored: () => explored,
     found: () => found,
+    // Paired mode: graph.js's, for the drawing shown now (see the top of this file).
+    /** The agent's selection: slots, or keys with {keys: true}; [] clears it. {count, missing}, or null. */
+    setOtherSelection: (nodes, options) => (isOpen() ? (view?.setOtherSelection(nodes, options) ?? null) : null),
+    clearOtherSelection: () => (isOpen() ? (view?.clearOtherSelection() ?? false) : false),
+    /** Where the agent's selection is drawn, in CSS pixels of the canvas, {left, top, right, bottom, width, height, x, y, count}, or null. */
+    otherSelectionBox: () => (isOpen() ? (view?.otherSelectionBox() ?? null) : null),
+    /** Preview a proposal's delta (UGR bytes) as ghosts: {nodes, edges, removedNodes, removedEdges, shown}, or null. */
+    preview: (deltaBytes) => (isOpen() ? (view?.preview(deltaBytes) ?? null) : null),
+    /** End the preview: whether there was one. */
+    exitPreview: () => view?.exitPreview() ?? false,
+    previewCounts: () => view?.previewCounts() ?? null,
+    /** The drawing's positions, camera and selections ({result: true}: its UGR too), or null. */
+    snapshotState: (options) => (isOpen() ? (view?.snapshotState(options) ?? null) : null),
+    /** Put them back (the same drawing). */
+    restoreState: (saved) => (isOpen() ? (view?.restoreState(saved) ?? false) : false),
+    /** Call `listener` after each frame drawn; returns a function that stops it. */
+    onFrame: (listener) => view?.onFrame(listener) ?? (() => {}),
   };
 }
