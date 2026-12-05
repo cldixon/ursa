@@ -575,9 +575,18 @@ Resources:
                                 f"expires tag {tag!r}, deadline {deadline:%Y-%m-%dT%H:%M:%SZ}")
                           if verdict == "terminate":
                               doomed.append(iid)
-              if doomed:
-                  ec2.terminate_instances(InstanceIds=doomed)
-              return {"terminated": doomed}
+              # One at a time, so an instance that cannot be terminated (already
+              # shutting down, or an API error) doesn't stop the others; it is
+              # tried again on the next run.
+              terminated, failed = [], []
+              for iid in doomed:
+                  try:
+                      ec2.terminate_instances(InstanceIds=[iid])
+                      terminated.append(iid)
+                  except Exception as e:  # noqa: BLE001 - log and go on to the next
+                      print(f"ERROR terminating {iid}: {e}")
+                      failed.append(iid)
+              return {"terminated": terminated, "failed": failed}
 
   ReaperSchedule:
     Type: AWS::Events::Rule

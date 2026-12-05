@@ -285,6 +285,11 @@ cd /work
 setsid nohup bash -c 'bash /work/jobs/$detach.sh; echo \$? > /work/jobs/$detach.exit' > /work/jobs/$detach.log 2>&1 < /dev/null &
 echo \"started $detach (pid \$!): log /work/jobs/$detach.log; exit status in /work/jobs/$detach.exit when done\""
     fi
+    # SSM runs the command as root with almost no environment: no HOME, and a
+    # short PATH. Tools that need a home (rustup, cargo, pip --user, git config)
+    # fail without one. Set both first; a detached job inherits them.
+    script="export HOME=/root USER=root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+$script"
     id=$(require_instance)
     wait_ssm "$id"
     params=$(python3 -I -c 'import json, sys; print(json.dumps({"commands": [sys.argv[1]], "executionTimeout": [sys.argv[2]]}))' \

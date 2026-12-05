@@ -253,7 +253,7 @@ gh api repos/cldixon/ursa/pulls --jq '.[].title'   # REST works; `gh pr` and `gh
 
 The operator cannot delete objects, so the probe file stays (one line, in `data/tools/`). In a cloud session, `gh pr …` and `gh issue …` fail because GraphQL is blocked; use `gh api` (REST) instead, for example `gh api repos/cldixon/ursa/pulls -f title=… -f head=… -f base=main -f body=…` to open a pull request.
 
-**A full run** is the one in "Native runs on EC2": copy `run.py` to `data/tools/`, `ec2-up --hours 3`, wait for `cloud-init status --wait`, start the run with `ec2-exec --detach … bench-finish …`, and check back later with `ec2-status`, `ec2-exec tail …` and `results`. `ec2-exec` waits up to `--timeout` seconds (default 600), and SSM returns at most 24,000 characters of output, so long or chatty commands belong in `--detach`.
+**A full run** is the one in "Native runs on EC2": copy `run.py` to `data/tools/`, `ec2-up --hours 3`, wait for `cloud-init status --wait`, start the run with `ec2-exec --detach … bench-finish …`, and check back later with `ec2-status`, `ec2-exec tail …` and `results`. `ec2-exec` waits up to `--timeout` seconds (default 600), and SSM returns at most 24,000 characters of output, so long or chatty commands belong in `--detach`. Commands run as root with `HOME=/root` and a standard `PATH` (SSM itself sets neither, which breaks tools such as `rustup` and `cargo`), and a detached job inherits them.
 
 **What the operator policy allows** (`OperatorPolicy` in `stack.yml`):
 - read the stack's outputs, and the public Amazon Linux AMI parameters;
