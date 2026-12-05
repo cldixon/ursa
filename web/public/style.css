@@ -40,13 +40,21 @@
   --graph-c7: #e34948;
   --graph-other: #a3a097;
   /* The highlight layer's: a path and its halos (orange), the selection's
-     rings (blue) and the pins' (aurora green, Borealis's #34D6A6 by night and
-     a deeper step of it by day). Each is at least 3:1 against the ground,
-     and each a hue of its own, apart from the violet or lilac nodes they
-     mark and from one another. */
+     rings (your actor colour, so selected and mine are one idea: violet by
+     day, #9B85FF by night) and the pins' (Borealis's sky: its link blue by
+     day, #7FC4F2 by night). Each is at least 3:1 against the ground, and
+     each a hue of its own, apart from one another. By night the rings'
+     violet stands apart from the lilac nodes; by day the rings and plain
+     nodes share Ursa Violet, and a ring reads by its shape and gap.
+     The agent's marks in a paired session (URSA-91), from the actor
+     tokens: its nodes in mint, and a proposal's ghost nodes in the dashed
+     "not yet" mint, 3.4:1 on white and 3.3:1 on the apps' black (3.1:1 on
+     Night's own ground). Mint is no other mark's hue now the pins are sky. */
   --graph-highlight: #d9480f;
-  --graph-selection: #0b63ce;
-  --graph-pin: #0f7b5f;
+  --graph-selection: var(--ursa-actor-you);
+  --graph-pin: #1450b4;
+  --graph-agent: var(--ursa-actor-agent);
+  --graph-ghost: var(--ursa-actor-agent-dash);
 }
 
 /* The apps' ground. By night the shell and the console sit on a muted black,
@@ -81,8 +89,7 @@
     --graph-c7: #e66767;
     --graph-other: #6b6963;
     --graph-highlight: #ffa94d;
-    --graph-selection: #6cb2ff;
-    --graph-pin: #34d6a6;
+    --graph-pin: #7fc4f2;
   }
 }
 
@@ -98,8 +105,7 @@
   --graph-c7: #e66767;
   --graph-other: #6b6963;
   --graph-highlight: #ffa94d;
-  --graph-selection: #6cb2ff;
-  --graph-pin: #34d6a6;
+  --graph-pin: #7fc4f2;
 }
 
 /* The bar's font is Geist and the terminal's Geist Mono, from fonts.css.

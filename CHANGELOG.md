@@ -12,6 +12,25 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
+### Added
+
+- **The design system names who did a thing: you or the agent**
+  (URSA-91). `ursa-design` gains actor tokens that follow the mode but not
+  the palette: `--ursa-actor-you` (violet), and the agent's mint in
+  `--ursa-actor-agent`, `-fill`, `-tint`, `-rule` and `-dash`, with
+  `--ursa-on-actor-agent` for text on the fill. Their contrast floors join
+  the token tests, and `web/tests/app-ground.test.ts` checks them on the
+  apps' black ground too.
+
+### Changed
+
+- **The graph view's selection is your colour, and its pins are sky**
+  (URSA-91). Selection rings take `--ursa-actor-you`, so selected and mine
+  are one idea; pins leave mint for Borealis's sky (#1450B4 by day,
+  #7FC4F2 by night), which the agent now owns: `--graph-agent` for its
+  nodes and `--graph-ghost` for a proposal's ghost nodes. The ground test
+  checks each mark is 3:1 on the ground and its own colour.
+
 ## [0.15.0] — 2026-12-05
 
 ### Highlights
