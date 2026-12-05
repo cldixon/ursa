@@ -52,6 +52,12 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ### Changed
 
+- **The Ursa Shell names the latest release**, not the development version
+  its engine is built at: its banner and `.version` say `Ursa v0.14.0`, not
+  `v0.15.0-dev`. The page reads the version from CHANGELOG.md, as the landing
+  page does, and gives it to the protocol's `start` op, which takes a new
+  optional `version`. The shell still deploys on each change to main.
+
 - A syntax error's message no longer ends with sqlparser's "at Line: L,
   Column: C" where the drawing shows the place (URSA-24); the protocol's
   `message` keeps it.

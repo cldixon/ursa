@@ -110,12 +110,14 @@ pub const OPS: &[Op] = &[
     },
     Op {
         name: "start",
-        args: "`commands?`, `hidden?`, `shortcuts?`, `graphMaxEdges?`",
+        args: "`commands?`, `hidden?`, `shortcuts?`, `graphMaxEdges?`, `version?`",
         result: "`{version, prompt, promptColor}`",
         about: "A fresh shell, with the host's dot-commands (`[[name, args, help]]`), \
                 the commands that run but are not offered (`[name]`: `.help`, completion \
-                and suggestions leave them out), its `.help shortcuts` text and its \
-                default `ursa.graph_max_edges`",
+                and suggestions leave them out), its `.help shortcuts` text, its \
+                default `ursa.graph_max_edges`, and the version `.version` names (the \
+                engine's own if left out; the web shell gives the latest release's, \
+                as its engine built from main is a development version)",
     },
     Op {
         name: "feed",
@@ -924,8 +926,15 @@ impl Session {
                     self.feed(&format!("SET ursa.graph_max_edges = {max};"))
                         .await;
                 }
+                let version = match a.str_opt("version") {
+                    Some(version) => {
+                        self.shell.set_version(version);
+                        version.to_string()
+                    }
+                    None => self.options.version.clone(),
+                };
                 Ok(Reply::json(json!({
-                    "version": self.options.version,
+                    "version": version,
                     "prompt": self.shell.prompt(),
                     "promptColor": [highlight::PROMPT, highlight::RESET],
                 })))

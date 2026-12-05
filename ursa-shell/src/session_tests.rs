@@ -144,6 +144,17 @@ async fn start_is_a_fresh_session_with_the_hosts_commands() {
 }
 
 #[tokio::test]
+async fn start_names_the_version_the_host_gives() {
+    let mut shell = session();
+    let started = op(&mut shell, "start", json!({"version": "1.2.3"})).await;
+    assert_eq!(started["version"], "1.2.3");
+    assert_eq!(run(&mut shell, ".version").await["out"], "Ursa v1.2.3\n");
+    // Left out, the engine's own.
+    let started = op(&mut shell, "start", json!({})).await;
+    assert_eq!(started["version"], env!("CARGO_PKG_VERSION"));
+}
+
+#[tokio::test]
 async fn hidden_commands_run_but_are_not_offered() {
     let mut shell = session();
     let commands = json!([[".graph", "?QUERY?", "Draw the last result as a graph"]]);

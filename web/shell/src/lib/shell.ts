@@ -633,7 +633,7 @@ export function createShell({
 
   /** A fresh shell (New, a dataset, after a crash), and a clear screen. */
   async function restart({ clear = true } = {}) {
-    const r = await engine("start", { commands: HOST_COMMANDS, hidden: HIDDEN_COMMANDS, shortcuts: SHORTCUTS, graphMaxEdges: onPhone() ? PHONE_MAX_EDGES : undefined });
+    const r = await engine("start", { commands: HOST_COMMANDS, hidden: HIDDEN_COMMANDS, shortcuts: SHORTCUTS, graphMaxEdges: onPhone() ? PHONE_MAX_EDGES : undefined, version: __URSA_RELEASE__ });
     prompt = r.prompt;
     promptColor = r.promptColor;
     sendWidth();

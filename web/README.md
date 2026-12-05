@@ -956,6 +956,12 @@ and linked in a comment on the PR. Both build with
 (Workers Scripts: Edit, Workers R2 Storage: Edit) and `CLOUDFLARE_ACCOUNT_ID`.
 Pull requests from forks get no preview.
 
+**The version it names.** The banner and `.version` name the latest release
+(CHANGELOG.md's first dated heading, read by `vite.config.ts`), not the
+engine's own version, which on main is a development one (`0.15.0-dev`). So
+the live shell, though it deploys from main, says the version people can
+install.
+
 ## Local
 
 `bun run dev` (`cf-wrangler dev`) simulates the bucket under `.wrangler/state`; seed it with `--local`:
