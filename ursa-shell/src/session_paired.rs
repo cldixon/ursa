@@ -1,0 +1,1221 @@
+//! Paired mode (`design/console.md` §4.8): a session's clients and who is
+//! doing what, its graph tabs, each client's selection, and the notes,
+//! findings and proposals in its Record.
+//!
+//! A human and an agent are clients of one session as equals, with one rule
+//! that keeps the human in control of what they look at (the design's
+//! principle 3): the agent draws in graph tabs of its own, and changes one of
+//! the human's only through a proposal the human applies.
+//!
+//! **Graph tabs.** The shell has one open graph ([`Shell::explorer`]); the
+//! session keeps several, each in a [`Slot`], and swaps the one a request is
+//! about into the shell's place before it runs ([`Session::activate`]). So
+//! the explore commands, `.find` and inspect run as they always have, on
+//! whichever tab the request names.
+
+use std::sync::Arc;
+
+use arrow::array::{RecordBatch, StringArray};
+use arrow::datatypes::{DataType, Field, Schema};
+use datafusion::catalog::MemorySchemaProvider;
+use datafusion::datasource::MemTable;
+use serde_json::{json, Map, Value};
+use ursa_engine::graph::view;
+
+use super::{Args, Error, Event, Part, PartKind, Reply, Session};
+
+/// How many graph tabs a session keeps open.
+pub const GRAPH_LIMIT: usize = 8;
+
+/// The capabilities paired mode adds to `hello`'s.
+pub(super) const CAPABILITIES: &[&str] = &[
+    "clients",
+    "graphs",
+    "selection",
+    "record",
+    "proposals",
+    "pause",
+];
+
+/// A client attached to the session, and what it is doing.
+#[derive(Debug, Clone)]
+struct Presence {
+    /// `{id, name, kind}`.
+    client: Value,
+    /// What it runs now, and since when (ms since the epoch).
+    doing: Option<(String, u64)>,
+    /// The graph tab it shows.
+    graph: Option<String>,
+}
+
+/// One graph tab.
+#[derive(Debug)]
+struct Slot {
+    id: String,
+    /// The client that opened it: `{id, name, kind}`, or `null`.
+    owner: Value,
+    title: String,
+    /// The kept result it draws, if it draws one.
+    result: Option<String>,
+    version: u64,
+    /// Its explore session, while it is not the shell's open graph.
+    explorer: Option<view::Session>,
+    /// When it was last used, by [`Paired::tick`].
+    used: u64,
+    /// Its drawing in the history, and what that shows.
+    drawing: u64,
+    shown: Option<(u64, u64)>,
+    /// Each client's selection in it: `(client id, node slots)`.
+    selections: Vec<(String, Vec<u32>)>,
+}
+
+/// A finding, and its entry in the history.
+#[derive(Debug)]
+struct Finding {
+    value: Value,
+    entry: u64,
+}
+
+/// A proposal, and its entry in the history.
+#[derive(Debug)]
+struct Proposal {
+    value: Value,
+    entry: u64,
+}
+
+/// The session's paired-mode state.
+#[derive(Debug, Default)]
+pub(super) struct Paired {
+    clients: Vec<Presence>,
+    next_client: u64,
+    paused: bool,
+    graphs: Vec<Slot>,
+    /// The tab that is the shell's open graph now.
+    active: Option<String>,
+    next_graph: u64,
+    tick: u64,
+    findings: Vec<Finding>,
+    proposals: Vec<Proposal>,
+    /// Events to send after the request: `graph`, `selection`, `finding`,
+    /// `proposal`.
+    events: Vec<Event>,
+    presence_dirty: bool,
+    /// A client joined or left.
+    membership_dirty: bool,
+    graphs_dirty: bool,
+    selections_dirty: bool,
+}
+
+impl Paired {
+    /// What is kept across `start` (the shell's new session): the clients
+    /// and the Record's findings and proposals; its graphs are gone.
+    pub(super) fn restarted(mut self) -> Paired {
+        let had = !self.graphs.is_empty();
+        self.graphs.clear();
+        self.active = None;
+        for c in &mut self.clients {
+            c.graph = None;
+        }
+        for p in &mut self.proposals {
+            if matches!(p.value["state"].as_str(), Some("pending" | "previewing")) {
+                p.value["state"] = json!("stale");
+            }
+        }
+        self.graphs_dirty |= had;
+        self.selections_dirty |= had;
+        self
+    }
+
+    fn presence(&self, c: &Presence) -> Value {
+        let id = c.client["id"].as_str().unwrap_or("");
+        let agent = c.client["kind"] == "agent";
+        let waiting = self
+            .proposals
+            .iter()
+            .filter(|p| p.value["by"]["id"] == id && p.value["state"] == "pending")
+            .count();
+        let state = match (&c.doing, agent) {
+            (Some(_), _) if !(agent && self.paused) => "running",
+            _ if agent && self.paused => "paused",
+            _ if waiting > 0 => "waiting",
+            _ => "idle",
+        };
+        let mut p = json!({
+            "id": id,
+            "name": c.client["name"],
+            "kind": c.client["kind"],
+            "state": state,
+        });
+        if let Some((doing, since)) = &c.doing {
+            p["doing"] = json!(doing);
+            p["since"] = json!(since);
+        }
+        if let Some(graph) = &c.graph {
+            p["graph"] = json!(graph);
+        }
+        if agent {
+            p["waiting"] = json!(waiting);
+        }
+        p
+    }
+
+    fn presences(&self) -> Value {
+        json!({"clients": self.clients.iter().map(|c| self.presence(c)).collect::<Vec<_>>()})
+    }
+
+    fn client_mut(&mut self, id: &str) -> Option<&mut Presence> {
+        self.clients.iter_mut().find(|c| c.client["id"] == id)
+    }
+
+    fn slot(&self, id: &str) -> Result<&Slot, Error> {
+        self.graphs
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| Error::not_found(format!("no graph tab {id}: it was closed")))
+    }
+
+    fn slot_mut(&mut self, id: &str) -> Result<&mut Slot, Error> {
+        self.graphs
+            .iter_mut()
+            .find(|s| s.id == id)
+            .ok_or_else(|| Error::not_found(format!("no graph tab {id}: it was closed")))
+    }
+
+    fn slot_json(&self, s: &Slot, shown: (usize, usize)) -> Value {
+        json!({
+            "id": s.id,
+            "owner": s.owner,
+            "title": s.title,
+            "result": s.result,
+            "nodes": shown.0,
+            "edges": shown.1,
+            "version": s.version,
+        })
+    }
+
+    /// The proposals on graph `graph` that its new `version` (or its
+    /// closing, `None`) makes stale.
+    fn stale(&mut self, graph: &str, version: Option<u64>, history: &mut super::history::History) {
+        for p in &mut self.proposals {
+            let open = matches!(p.value["state"].as_str(), Some("pending" | "previewing"));
+            let moved = version.is_none_or(|v| p.value["version"] != v);
+            if open && p.value["graph"] == graph && moved {
+                p.value["state"] = json!("stale");
+                history.update(p.entry, "proposal", p.value.clone());
+                self.events.push(Event {
+                    name: "proposal",
+                    fields: json!({"proposal": p.value}),
+                });
+                self.presence_dirty = true;
+            }
+        }
+    }
+}
+
+/// Who is asking: the current client's id (empty for none) and kind.
+struct Me {
+    client: Value,
+    id: String,
+    agent: bool,
+}
+
+impl Session {
+    fn me(&self) -> Me {
+        let client = self.history.client().cloned().unwrap_or(Value::Null);
+        Me {
+            id: client["id"].as_str().unwrap_or("").to_string(),
+            agent: client["kind"] == "agent",
+            client,
+        }
+    }
+
+    /// Fail with `forbidden` unless the current client is a human.
+    fn human(&self, what: &str) -> Result<Me, Error> {
+        let me = self.me();
+        if me.agent {
+            return Err(Error::forbidden(format!("only a human may {what}")));
+        }
+        Ok(me)
+    }
+
+    /// A client joins the session: `{id, name, kind}`, as its host named it
+    /// (`ursa serve` gives each connection an id). One without an id is
+    /// given one. Gives the client as the session names it.
+    pub fn join(&mut self, client: &Value) -> Value {
+        let Some(mut client) = super::history::clean_client(client) else {
+            return Value::Null;
+        };
+        if client.get("id").is_none() {
+            self.paired.next_client += 1;
+            client["id"] = json!(format!("c{}", self.paired.next_client));
+        }
+        let id = client["id"].as_str().unwrap_or("").to_string();
+        match self.paired.client_mut(&id) {
+            Some(c) => c.client = client.clone(),
+            None => self.paired.clients.push(Presence {
+                client: client.clone(),
+                doing: None,
+                graph: None,
+            }),
+        }
+        self.paired.membership_dirty = true;
+        client
+    }
+
+    /// The client `id` has gone (its connection closed): its presence and
+    /// its selections go with it.
+    pub fn leave(&mut self, id: &str) {
+        let before = self.paired.clients.len();
+        self.paired.clients.retain(|c| c.client["id"] != id);
+        self.paired.membership_dirty |= self.paired.clients.len() != before;
+        for slot in &mut self.paired.graphs {
+            let n = slot.selections.len();
+            slot.selections.retain(|(c, _)| c != id);
+            if slot.selections.len() != n {
+                self.paired.selections_dirty = true;
+            }
+        }
+    }
+
+    /// Whether the agents' requests are held (`agent.pause`): a host holds
+    /// an agent client's requests while it is.
+    pub fn agents_paused(&self) -> bool {
+        self.paired.paused
+    }
+
+    /// The current client started running `summary`, at `at`.
+    pub(super) fn started(&mut self, summary: &str, at: u64) {
+        let me = self.me();
+        if let Some(c) = self.paired.client_mut(&me.id) {
+            c.doing = Some((summary.chars().take(200).collect(), at));
+            self.paired.presence_dirty = true;
+        }
+    }
+
+    /// The current client's request ended.
+    pub(super) fn ended(&mut self) {
+        let me = self.me();
+        if let Some(c) = self.paired.client_mut(&me.id) {
+            if c.doing.take().is_some() {
+                self.paired.presence_dirty = true;
+            }
+        }
+    }
+
+    /// The `presence` event to send now, if presence changed: always when a
+    /// client joined or left, and otherwise only if another client is there
+    /// to see it (a lone client has no use for its own).
+    pub(super) fn take_presence(&mut self) -> Option<Event> {
+        let joined = std::mem::take(&mut self.paired.membership_dirty);
+        let changed = std::mem::take(&mut self.paired.presence_dirty);
+        (joined || changed && self.paired.clients.len() > 1).then(|| Event {
+            name: "presence",
+            fields: self.paired.presences(),
+        })
+    }
+
+    /// The paired-mode events the request caused: `graphs`, `graph`,
+    /// `selection`, `finding`, `proposal`, then `presence`.
+    pub(super) async fn take_paired_events(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        if std::mem::take(&mut self.paired.graphs_dirty) {
+            events.push(Event {
+                name: "graphs",
+                fields: self.graphs_json(),
+            });
+        }
+        events.append(&mut self.paired.events);
+        if std::mem::take(&mut self.paired.selections_dirty) {
+            // The table follows; a failure to register it is no client's.
+            let _ = self.register_selections();
+        }
+        events.extend(self.take_presence());
+        events
+    }
+
+    /// Paired mode's operations, by name; `None` for any other.
+    pub(super) async fn run_paired(
+        &mut self,
+        op: &str,
+        args: &Value,
+    ) -> Option<Result<Reply, Error>> {
+        let a = Args(args);
+        let outcome = match op {
+            "clients" => Ok(Reply::json(self.paired.presences())),
+            "agent.pause" | "agent.resume" => self.human("pause or resume the agents").map(|_| {
+                self.paired.paused = op == "agent.pause";
+                self.paired.presence_dirty = true;
+                Reply::json(json!({"paused": self.paired.paused}))
+            }),
+            "graphs" => Ok(Reply::json(self.graphs_json())),
+            "graph.open" => self.graph_open(args).await,
+            "graph.focus" => self.graph_focus(a.str_opt("graph")),
+            "graph.close" => self.graph_close(args),
+            "selection.set" => self.selection_set(args),
+            "selections" => self.selections(args),
+            "note.post" => self.note_post(args),
+            "finding.post" => self.finding_post(args),
+            "finding.set" => self.finding_set(args),
+            "proposal.post" => self.proposal_post(args),
+            "proposal.preview" => self.proposal_preview(args).await,
+            "proposal.apply" => self.proposal_apply(args).await,
+            "proposal.decline" => self.proposal_decide(args, "declined"),
+            "proposal.restore" => self.proposal_decide(args, "restore"),
+            _ => return None,
+        };
+        Some(outcome)
+    }
+
+    // --- Graph tabs -----------------------------------------------------
+
+    fn graphs_json(&self) -> Value {
+        let graphs: Vec<Value> = self
+            .paired
+            .graphs
+            .iter()
+            .map(|s| self.paired.slot_json(s, self.shown_of(s)))
+            .collect();
+        json!({"graphs": graphs, "limit": GRAPH_LIMIT})
+    }
+
+    /// What graph tab `s` shows: nodes and edges.
+    fn shown_of(&self, s: &Slot) -> (usize, usize) {
+        self.explorer_of(&s.id).map_or((0, 0), |e| e.shown())
+    }
+
+    /// Graph tab `id`'s explore session, wherever it is now.
+    fn explorer_of(&self, id: &str) -> Option<&view::Session> {
+        if self.paired.active.as_deref() == Some(id) {
+            return self.shell.explorer();
+        }
+        self.paired
+            .graphs
+            .iter()
+            .find(|s| s.id == id)?
+            .explorer
+            .as_ref()
+    }
+
+    /// The graph tab a request is about: its `graph`, or the client's
+    /// focused tab, or the one open now. `None` when there is none, and the
+    /// shell's operations then say there is no open graph.
+    pub(super) fn graph_of(&self, args: &Value) -> Result<Option<String>, Error> {
+        if let Some(g) = args.get("graph").and_then(Value::as_str) {
+            self.paired.slot(g)?;
+            return Ok(Some(g.to_string()));
+        }
+        let me = self.me();
+        let focused = self
+            .paired
+            .clients
+            .iter()
+            .find(|c| c.client["id"] == me.id.as_str())
+            .and_then(|c| c.graph.clone())
+            .filter(|g| self.paired.slot(g).is_ok());
+        Ok(focused.or_else(|| self.paired.active.clone()))
+    }
+
+    /// Put the shell's open graph back in its tab: no tab is open in the
+    /// shell after it.
+    fn park(&mut self) {
+        let Some(active) = self.paired.active.take() else {
+            return;
+        };
+        let explorer = self.shell.swap_explorer(None);
+        let (drawing, shown) = self.history.drawing();
+        if let Ok(slot) = self.paired.slot_mut(&active) {
+            slot.explorer = explorer;
+            slot.drawing = drawing;
+            slot.shown = shown;
+        }
+        self.history.set_drawing(0, None);
+    }
+
+    /// Make graph tab `id` the shell's open graph.
+    pub(super) fn activate(&mut self, id: &str) -> Result<(), Error> {
+        self.paired.tick += 1;
+        let tick = self.paired.tick;
+        if self.paired.active.as_deref() == Some(id) {
+            self.paired.slot_mut(id)?.used = tick;
+            return Ok(());
+        }
+        self.paired.slot(id)?;
+        self.park();
+        let slot = self.paired.slot_mut(id)?;
+        slot.used = tick;
+        let (explorer, drawing, shown) = (slot.explorer.take(), slot.drawing, slot.shown);
+        self.shell.swap_explorer(explorer);
+        self.history.set_drawing(drawing, shown);
+        self.paired.active = Some(id.to_string());
+        Ok(())
+    }
+
+    /// Fail unless the current client may change graph tab `id`: a human
+    /// any, an agent its own.
+    fn may_change(&self, id: &str) -> Result<(), Error> {
+        let me = self.me();
+        let slot = self.paired.slot(id)?;
+        if me.agent && slot.owner["id"] != me.id.as_str() {
+            return Err(Error::forbidden(format!(
+                "graph tab {id} is {}'s: an agent changes only its own graph tabs; to change \
+                 this one, post a proposal (proposal.post) and its owner decides",
+                slot.owner["name"].as_str().unwrap_or("another client's")
+            )));
+        }
+        Ok(())
+    }
+
+    /// Graph tab `id` changed: a new version, its stale proposals, and the
+    /// `graph` event.
+    fn changed(&mut self, id: &str) -> Result<u64, Error> {
+        let me = self.me();
+        let shown = self.explorer_of(id).map_or((0, 0), |e| e.shown());
+        let slot = self.paired.slot_mut(id)?;
+        slot.version += 1;
+        let version = slot.version;
+        self.paired.stale(id, Some(version), &mut self.history);
+        self.paired.events.push(Event {
+            name: "graph",
+            fields: json!({
+                "graph": id, "by": me.client, "version": version,
+                "nodes": shown.0, "edges": shown.1,
+            }),
+        });
+        self.paired.graphs_dirty = true;
+        Ok(version)
+    }
+
+    /// The tab a new one replaces when [`GRAPH_LIMIT`] are open: the least
+    /// recently used one no client shows. `Err` if every one is shown.
+    fn evictable(&self) -> Result<Option<String>, Error> {
+        if self.paired.graphs.len() < GRAPH_LIMIT {
+            return Ok(None);
+        }
+        let shown: Vec<&str> = self
+            .paired
+            .clients
+            .iter()
+            .filter_map(|c| c.graph.as_deref())
+            .collect();
+        self.paired
+            .graphs
+            .iter()
+            .filter(|s| !shown.contains(&s.id.as_str()))
+            .min_by_key(|s| s.used)
+            .map(|s| Some(s.id.clone()))
+            .ok_or_else(|| {
+                Error::protocol(format!(
+                    "{GRAPH_LIMIT} graph tabs are open and each is shown: close one first"
+                ))
+            })
+    }
+
+    fn focus(&mut self, me: &Me, graph: Option<String>) {
+        if let Some(c) = self.paired.client_mut(&me.id) {
+            if c.graph != graph {
+                c.graph = graph;
+                self.paired.presence_dirty = true;
+            }
+        }
+    }
+
+    /// `graph.open`: draw in a new tab, in the client's focused tab, or send
+    /// a tab as it is (§4.8).
+    async fn graph_open(&mut self, args: &Value) -> Result<Reply, Error> {
+        let a = Args(args);
+        let me = self.me();
+        let text = a.str_opt("text").unwrap_or("");
+        let result = a.id_opt("result")?.map(String::from);
+        let named = a.str_opt("graph").map(String::from);
+        let new = args.get("new").and_then(Value::as_bool).unwrap_or(false);
+        // A tab as it is now: no change.
+        if let Some(g) = &named {
+            if text.trim().is_empty() && result.is_none() && !new {
+                self.activate(g)?;
+                let data = self.graph_data((0, None));
+                return Ok(self.opened_reply(g, data));
+            }
+        }
+        let target = if new {
+            None
+        } else {
+            match &named {
+                Some(g) => Some(g.clone()),
+                None => self.graph_of(&json!({}))?,
+            }
+        };
+        if let Some(g) = &target {
+            self.may_change(g)?;
+        }
+        let evict = if target.is_none() {
+            self.evictable()?
+        } else {
+            None
+        };
+        if let Some(g) = &target {
+            self.activate(g)?;
+        } else {
+            self.park();
+        }
+        let opened = match &result {
+            Some(id) => self.open_graph_of(text, id).await,
+            None => self.open_graph(text).await.map_err(Error::from),
+        };
+        let data = match opened {
+            Ok(data) => data,
+            Err(e) => {
+                // The tab keeps what it drew: the shell still has it.
+                return Err(e);
+            }
+        };
+        let title = args
+            .get("title")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .unwrap_or_else(|| match (text.trim(), &result) {
+                ("", Some(r)) => format!("result {r}"),
+                (t, _) => t.chars().take(80).collect(),
+            });
+        let id = match target {
+            Some(g) => {
+                let slot = self.paired.slot_mut(&g)?;
+                slot.title = title;
+                slot.result = result;
+                slot.explorer = None;
+                self.changed(&g)?;
+                g
+            }
+            None => {
+                if let Some(old) = evict {
+                    self.close_slot(&old);
+                }
+                self.paired.next_graph += 1;
+                let id = format!("g{}", self.paired.next_graph);
+                self.paired.tick += 1;
+                self.paired.graphs.push(Slot {
+                    id: id.clone(),
+                    owner: me.client.clone(),
+                    title,
+                    result,
+                    version: 1,
+                    explorer: None,
+                    used: self.paired.tick,
+                    drawing: 0,
+                    shown: None,
+                    selections: Vec::new(),
+                });
+                self.paired.active = Some(id.clone());
+                self.paired.graphs_dirty = true;
+                id
+            }
+        };
+        self.focus(&me, Some(id.clone()));
+        self.history.tag("graph", json!(id));
+        Ok(self.opened_reply(&id, data))
+    }
+
+    fn opened_reply(&self, id: &str, data: super::GraphData) -> Reply {
+        let slot = self.paired.slot(id).expect("the tab just opened");
+        let mut parts = vec![Part {
+            name: "ugr",
+            kind: PartKind::Ugr,
+            bytes: data.ugr,
+        }];
+        if let Some(positions) = &data.positions {
+            parts.push(Part::f32s("positions", positions));
+        }
+        Reply {
+            result: json!({
+                "skipped": data.skipped,
+                "graph": id,
+                "owner": slot.owner,
+                "title": slot.title,
+                "version": slot.version,
+            }),
+            parts,
+        }
+    }
+
+    fn graph_focus(&mut self, graph: Option<&str>) -> Result<Reply, Error> {
+        let me = self.me();
+        if let Some(g) = graph {
+            self.paired.slot(g)?;
+            self.paired.tick += 1;
+            let tick = self.paired.tick;
+            self.paired.slot_mut(g)?.used = tick;
+        }
+        self.focus(&me, graph.map(String::from));
+        Ok(Reply::json(json!({"graph": graph})))
+    }
+
+    fn close_slot(&mut self, id: &str) {
+        if self.paired.active.as_deref() == Some(id) {
+            self.shell.close_graph();
+            self.history.closed_drawing();
+            self.paired.active = None;
+        }
+        self.paired.graphs.retain(|s| s.id != id);
+        for c in &mut self.paired.clients {
+            if c.graph.as_deref() == Some(id) {
+                c.graph = None;
+                self.paired.presence_dirty = true;
+            }
+        }
+        self.paired.stale(id, None, &mut self.history);
+        self.paired.graphs_dirty = true;
+        self.paired.selections_dirty = true;
+    }
+
+    fn graph_close(&mut self, args: &Value) -> Result<Reply, Error> {
+        match self.graph_of(args)? {
+            Some(g) => {
+                self.may_change(&g)?;
+                self.close_slot(&g);
+            }
+            None => {
+                self.close_graph();
+                self.history.closed_drawing();
+            }
+        }
+        Ok(Reply::json(json!({})))
+    }
+
+    /// After `graph.explore` ran on tab `graph`: its version, if the drawing
+    /// changed.
+    pub(super) fn explored(&mut self, graph: &str, changed: bool) -> Result<u64, Error> {
+        self.history.tag("graph", json!(graph));
+        if changed {
+            return self.changed(graph);
+        }
+        Ok(self.paired.slot(graph)?.version)
+    }
+
+    /// Before a graph step: the tab it is on, made the open graph, and
+    /// whether the current client may change it (`change`).
+    pub(super) fn graph_step(
+        &mut self,
+        args: &Value,
+        change: bool,
+    ) -> Result<Option<String>, Error> {
+        let Some(g) = self.graph_of(args)? else {
+            return Ok(None);
+        };
+        if change {
+            self.may_change(&g)?;
+        }
+        self.activate(&g)?;
+        Ok(Some(g))
+    }
+
+    // --- Selections -----------------------------------------------------
+
+    fn set_selection(&mut self, graph: &str, me: &Me, nodes: Vec<u32>) -> Result<(), Error> {
+        let n = self.explorer_of(graph).map_or(0, |e| e.result().n_nodes());
+        if let Some(&bad) = nodes.iter().find(|&&i| i as usize >= n) {
+            return Err(Error::protocol(format!(
+                "node {bad} is not in graph tab {graph}, which has {n} nodes"
+            )));
+        }
+        let slot = self.paired.slot_mut(graph)?;
+        slot.selections.retain(|(c, _)| *c != me.id);
+        if !nodes.is_empty() {
+            slot.selections.push((me.id.clone(), nodes.clone()));
+        }
+        self.paired.events.push(Event {
+            name: "selection",
+            fields: json!({"client": me.client, "graph": graph, "nodes": nodes}),
+        });
+        self.paired.selections_dirty = true;
+        Ok(())
+    }
+
+    /// An agent's `.find` selects what it found, in its own selection.
+    pub(super) fn found(&mut self, graph: &str, selected: &[u32]) -> Result<(), Error> {
+        let me = self.me();
+        self.history.tag("graph", json!(graph));
+        if me.agent {
+            self.set_selection(graph, &me, selected.to_vec())?;
+        }
+        Ok(())
+    }
+
+    fn selection_set(&mut self, args: &Value) -> Result<Reply, Error> {
+        let me = self.me();
+        let graph = self
+            .graph_of(args)?
+            .ok_or_else(|| Error::protocol("selection.set needs a graph tab: none is open"))?;
+        let nodes = node_list(args.get("nodes"))?;
+        self.set_selection(&graph, &me, nodes)?;
+        Ok(Reply::json(json!({"graph": graph})))
+    }
+
+    fn selections(&self, args: &Value) -> Result<Reply, Error> {
+        let graph = self
+            .graph_of(args)?
+            .ok_or_else(|| Error::protocol("selections needs a graph tab: none is open"))?;
+        let slot = self.paired.slot(&graph)?;
+        let list: Vec<Value> = slot
+            .selections
+            .iter()
+            .map(|(c, nodes)| json!({"client": self.client_named(c), "nodes": nodes}))
+            .collect();
+        Ok(Reply::json(json!({"graph": graph, "selections": list})))
+    }
+
+    fn client_named(&self, id: &str) -> Value {
+        self.paired
+            .clients
+            .iter()
+            .find(|c| c.client["id"] == id)
+            .map_or_else(|| json!({"id": id}), |c| c.client.clone())
+    }
+
+    /// `explorer.selection`: every selection in the session, by node key.
+    fn register_selections(&self) -> datafusion::error::Result<()> {
+        let (mut client, mut name, mut graph, mut id) = (vec![], vec![], vec![], vec![]);
+        for slot in &self.paired.graphs {
+            let Some(explorer) = self.explorer_of(&slot.id) else {
+                continue;
+            };
+            let keys = explorer.result().node_keys();
+            for (c, nodes) in &slot.selections {
+                let named = self.client_named(c);
+                for &n in nodes {
+                    client.push(c.clone());
+                    name.push(named["name"].as_str().unwrap_or("").to_string());
+                    graph.push(slot.id.clone());
+                    id.push(keys.get(n as usize).to_string());
+                }
+            }
+        }
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("client", DataType::Utf8, false),
+            Field::new("client_name", DataType::Utf8, false),
+            Field::new("graph", DataType::Utf8, false),
+            Field::new("id", DataType::Utf8, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(StringArray::from(client)),
+                Arc::new(StringArray::from(name)),
+                Arc::new(StringArray::from(graph)),
+                Arc::new(StringArray::from(id)),
+            ],
+        )?;
+        let ctx = self.shell.context();
+        let catalog_name = ctx
+            .state()
+            .config()
+            .options()
+            .catalog
+            .default_catalog
+            .clone();
+        if let Some(catalog) = ctx.catalog(&catalog_name) {
+            if catalog.schema("explorer").is_none() {
+                catalog.register_schema("explorer", Arc::new(MemorySchemaProvider::new()))?;
+            }
+        }
+        let table = MemTable::try_new(schema, vec![vec![batch]])?;
+        ctx.deregister_table("explorer.selection")?;
+        ctx.register_table("explorer.selection", Arc::new(table))?;
+        Ok(())
+    }
+
+    // --- Notes and findings ---------------------------------------------
+
+    fn note_post(&mut self, args: &Value) -> Result<Reply, Error> {
+        let text = Args(args).str("text")?.trim().to_string();
+        if text.is_empty() {
+            return Err(Error::protocol("a note needs text"));
+        }
+        let mut note = json!({"text": text});
+        if let Some(anchor) = args.get("anchor").filter(|a| !a.is_null()) {
+            note["anchor"] = anchor.clone();
+        }
+        let id = self
+            .history
+            .record_item("note", text, Map::from_iter([("note".into(), note)]));
+        Ok(Reply::json(json!({"id": id})))
+    }
+
+    fn finding_post(&mut self, args: &Value) -> Result<Reply, Error> {
+        let a = Args(args);
+        let me = self.me();
+        let state = a.str_opt("state").unwrap_or("new");
+        if !matches!(state, "new" | "drafting") {
+            return Err(Error::protocol("a finding is posted as new or drafting"));
+        }
+        let claim = a.str_opt("claim").unwrap_or("").trim().to_string();
+        if claim.is_empty() && state == "new" {
+            return Err(Error::protocol("a finding needs a claim"));
+        }
+        let graph = match a.str_opt("graph") {
+            Some(g) => {
+                self.paired.slot(g)?;
+                Some(g)
+            }
+            None => None,
+        };
+        let id = format!("f{}", self.paired.findings.len() + 1);
+        let value = json!({
+            "id": id,
+            "claim": claim,
+            "body": a.str_opt("body"),
+            "steps": steps(args.get("steps"))?,
+            "graph": graph,
+            "state": state,
+            "by": me.client,
+        });
+        let entry = self.history.record_item(
+            "finding",
+            claim,
+            Map::from_iter([("finding".into(), value.clone())]),
+        );
+        self.paired.findings.push(Finding { value, entry });
+        Ok(Reply::json(json!({"id": id, "entry": entry})))
+    }
+
+    fn finding_set(&mut self, args: &Value) -> Result<Reply, Error> {
+        let a = Args(args);
+        let me = self.me();
+        let id = a.str("id")?;
+        let i = self
+            .paired
+            .findings
+            .iter()
+            .position(|f| f.value["id"] == id)
+            .ok_or_else(|| Error::not_found(format!("no finding {id}")))?;
+        let author = self.paired.findings[i].value["by"]["id"] == me.id.as_str();
+        let edits = ["claim", "body", "steps"]
+            .iter()
+            .any(|k| args.get(*k).is_some());
+        if edits && !author {
+            return Err(Error::forbidden(
+                "only a finding's author may change what it says",
+            ));
+        }
+        let mut value = self.paired.findings[i].value.clone();
+        if let Some(claim) = a.str_opt("claim") {
+            value["claim"] = json!(claim.trim());
+        }
+        if let Some(body) = args.get("body") {
+            value["body"] = body.clone();
+        }
+        if args.get("steps").is_some() {
+            value["steps"] = steps(args.get("steps"))?;
+        }
+        if let Some(state) = a.str_opt("state") {
+            let from = value["state"].as_str().unwrap_or("");
+            let allowed = match state {
+                "new" if from == "drafting" => author,
+                "opened" | "kept" | "dismissed" | "new" => !me.agent,
+                _ => false,
+            };
+            if !allowed {
+                return Err(Error::forbidden(format!(
+                    "a finding cannot go from {from} to {state} by this client: its author \
+                     posts it, and a human opens, keeps or dismisses it"
+                )));
+            }
+            value["state"] = json!(state);
+            if state == "kept" {
+                value["kept_by"] = me.client.clone();
+            }
+            if let Some(note) = a.str_opt("note") {
+                value["note"] = json!(note);
+            }
+        }
+        if value["state"] == "new" && value["claim"].as_str().unwrap_or("").is_empty() {
+            return Err(Error::protocol("a finding needs a claim"));
+        }
+        let entry = self.paired.findings[i].entry;
+        self.paired.findings[i].value = value.clone();
+        self.history.update(entry, "finding", value.clone());
+        if let Some(claim) = value["claim"].as_str() {
+            self.history.update(entry, "summary", json!(claim));
+        }
+        self.paired.events.push(Event {
+            name: "finding",
+            fields: json!({"finding": value}),
+        });
+        Ok(Reply::json(json!({"finding": value})))
+    }
+
+    // --- Proposals ------------------------------------------------------
+
+    fn proposal(&self, id: &str) -> Result<usize, Error> {
+        self.paired
+            .proposals
+            .iter()
+            .position(|p| p.value["id"] == id)
+            .ok_or_else(|| Error::not_found(format!("no proposal {id}")))
+    }
+
+    fn set_proposal(&mut self, i: usize, value: Value) {
+        let entry = self.paired.proposals[i].entry;
+        self.paired.proposals[i].value = value.clone();
+        self.history.update(entry, "proposal", value.clone());
+        self.paired.events.push(Event {
+            name: "proposal",
+            fields: json!({"proposal": value}),
+        });
+        self.paired.presence_dirty = true;
+    }
+
+    fn proposal_post(&mut self, args: &Value) -> Result<Reply, Error> {
+        let a = Args(args);
+        let me = self.me();
+        if !me.agent {
+            return Err(Error::forbidden(
+                "only an agent posts proposals: a human runs the step itself",
+            ));
+        }
+        let summary = a.str("summary")?.trim().to_string();
+        let command = a.str("command")?.trim().to_string();
+        let graph = a.str("graph")?.to_string();
+        let current = self.paired.slot(&graph)?.version;
+        if !is_graph_command(&command) {
+            view::Command::parse(&command)?.ok_or_else(|| {
+                Error::protocol(format!(
+                    "'{command}' is not a graph step: a proposal is .expand, .collapse, .hide, \
+                     .show or .graph"
+                ))
+            })?;
+        }
+        let version = args
+            .get("version")
+            .and_then(Value::as_u64)
+            .unwrap_or(current);
+        let id = format!("p{}", self.paired.proposals.len() + 1);
+        let state = if version == current {
+            "pending"
+        } else {
+            "stale"
+        };
+        let value = json!({
+            "id": id,
+            "summary": summary,
+            "command": command,
+            "graph": graph,
+            "version": version,
+            "state": state,
+            "by": me.client,
+        });
+        let entry = self.history.record_item(
+            "proposal",
+            summary,
+            Map::from_iter([("proposal".into(), value.clone())]),
+        );
+        self.paired.proposals.push(Proposal { value, entry });
+        self.paired.presence_dirty = true;
+        Ok(Reply::json(
+            json!({"id": id, "entry": entry, "state": state}),
+        ))
+    }
+
+    /// Fail unless proposal `i` may still be previewed or applied.
+    fn open_proposal(&self, i: usize) -> Result<Value, Error> {
+        let value = self.paired.proposals[i].value.clone();
+        match value["state"].as_str() {
+            Some("pending" | "previewing") => Ok(value),
+            Some("stale") => Err(Error::protocol(
+                "this proposal is out of date: its graph changed since it was made",
+            )),
+            Some(state) => Err(Error::protocol(format!("this proposal is {state}"))),
+            None => Err(Error::protocol("this proposal has no state")),
+        }
+    }
+
+    async fn proposal_preview(&mut self, args: &Value) -> Result<Reply, Error> {
+        self.human("preview a proposal")?;
+        let a = Args(args);
+        let i = self.proposal(a.str("id")?)?;
+        let on = args.get("on").and_then(Value::as_bool).unwrap_or(true);
+        if !on {
+            let mut value = self.paired.proposals[i].value.clone();
+            if value["state"] == "previewing" {
+                value["state"] = json!("pending");
+                self.set_proposal(i, value);
+            }
+            return Ok(Reply::json(
+                json!({"proposal": self.paired.proposals[i].value}),
+            ));
+        }
+        let value = self.open_proposal(i)?;
+        let command = value["command"].as_str().unwrap_or("").to_string();
+        let graph = value["graph"].as_str().unwrap_or("").to_string();
+        let ctx = self.shell.context().clone();
+        let (counts, part) = if is_graph_command(&command) {
+            let text = command.trim_start_matches(".graph").trim();
+            let drawn = view::of_command(&ctx, &ursa_sql::Sql, text, None).await?;
+            let r = &drawn.result;
+            let counts = json!({"nodes": r.n_nodes(), "edges": r.n_edges()});
+            (
+                counts,
+                Part {
+                    name: "graph",
+                    kind: PartKind::Ugr,
+                    bytes: r.to_bytes(),
+                },
+            )
+        } else {
+            let mut copy = self
+                .explorer_of(&graph)
+                .cloned()
+                .ok_or_else(|| Error::not_found(format!("graph tab {graph} draws nothing")))?;
+            let before = copy.shown();
+            let outcome = copy.run(&ctx, &ursa_sql::Sql, &command).await?;
+            let after = copy.shown();
+            let counts = json!({
+                "nodes": after.0 as i64 - before.0 as i64,
+                "edges": after.1 as i64 - before.1 as i64,
+                "text": outcome.text,
+            });
+            let bytes = outcome.delta.map(|d| d.to_bytes()).unwrap_or_default();
+            (
+                counts,
+                Part {
+                    name: "delta",
+                    kind: PartKind::Ugr,
+                    bytes,
+                },
+            )
+        };
+        // One preview at a time.
+        for j in 0..self.paired.proposals.len() {
+            if j != i && self.paired.proposals[j].value["state"] == "previewing" {
+                let mut other = self.paired.proposals[j].value.clone();
+                other["state"] = json!("pending");
+                self.set_proposal(j, other);
+            }
+        }
+        let mut value = value;
+        value["state"] = json!("previewing");
+        self.set_proposal(i, value.clone());
+        let mut result = counts;
+        result["proposal"] = value;
+        Ok(Reply {
+            result,
+            parts: vec![part],
+        })
+    }
+
+    async fn proposal_apply(&mut self, args: &Value) -> Result<Reply, Error> {
+        let me = self.human("apply a proposal")?;
+        let i = self.proposal(Args(args).str("id")?)?;
+        let value = self.open_proposal(i)?;
+        let command = value["command"].as_str().unwrap_or("").to_string();
+        let graph = value["graph"].as_str().unwrap_or("").to_string();
+        let proposed = json!({"id": value["id"], "client": value["by"]});
+        let reply = if is_graph_command(&command) {
+            let text = command.trim_start_matches(".graph").trim().to_string();
+            let running = self.history.begin_step("graph.open", command.clone(), None);
+            self.notify_now(running);
+            self.history.tag("proposed", proposed);
+            let outcome = self.graph_open(&json!({"text": text, "new": true})).await;
+            let drawn = outcome
+                .is_ok()
+                .then(|| self.shell.explorer().map(|e| e.shown()))
+                .flatten();
+            self.history.finish(&outcome, drawn);
+            outcome?
+        } else {
+            self.activate(&graph)?;
+            let running = self
+                .history
+                .begin_step("graph.explore", command.clone(), None);
+            self.notify_now(running);
+            self.history.tag("proposed", proposed);
+            let e = self.explore(&command).await;
+            let changed = !e.delta.is_empty();
+            let mut reply = super::explored_reply(e);
+            let outcome: Result<Reply, Error> = Ok(reply.clone());
+            // Applied before the version moves, so that it is not stale.
+            let mut applied = value.clone();
+            applied["state"] = json!("applied");
+            applied["decided_by"] = me.client.clone();
+            self.set_proposal(i, applied);
+            let version = self.explored(&graph, changed)?;
+            self.history.finish(&outcome, None);
+            reply.result["graph"] = json!(graph);
+            reply.result["version"] = json!(version);
+            reply
+        };
+        let mut applied = self.paired.proposals[i].value.clone();
+        if applied["state"] != "applied" {
+            applied["state"] = json!("applied");
+            applied["decided_by"] = me.client.clone();
+            self.set_proposal(i, applied.clone());
+        }
+        let mut reply = reply;
+        reply.result["proposal"] = self.paired.proposals[i].value.clone();
+        Ok(reply)
+    }
+
+    fn proposal_decide(&mut self, args: &Value, how: &str) -> Result<Reply, Error> {
+        let me = self.human("decline or restore a proposal")?;
+        let a = Args(args);
+        let i = self.proposal(a.str("id")?)?;
+        let mut value = self.paired.proposals[i].value.clone();
+        let state = value["state"].as_str().unwrap_or("").to_string();
+        if how == "declined" {
+            if !matches!(state.as_str(), "pending" | "previewing" | "stale") {
+                return Err(Error::protocol(format!("this proposal is {state}")));
+            }
+            value["state"] = json!("declined");
+            value["decided_by"] = me.client;
+            if let Some(note) = a.str_opt("note") {
+                value["note"] = json!(note);
+            }
+        } else {
+            if state != "declined" {
+                return Err(Error::protocol(format!(
+                    "only a declined proposal is restored; this one is {state}"
+                )));
+            }
+            let graph = value["graph"].as_str().unwrap_or("");
+            let current = self.paired.slot(graph).ok().map(|s| s.version);
+            let fresh = current.is_some_and(|v| value["version"] == v);
+            value["state"] = json!(if fresh { "pending" } else { "stale" });
+            if let Some(o) = value.as_object_mut() {
+                o.remove("decided_by");
+                o.remove("note");
+            }
+        }
+        self.set_proposal(i, value.clone());
+        Ok(Reply::json(json!({"proposal": value})))
+    }
+}
+
+/// Whether `command` opens a drawing (`.graph …`) rather than changing one.
+fn is_graph_command(command: &str) -> bool {
+    let mut words = command.split_whitespace();
+    words.next() == Some(".graph") && words.next().is_some_and(|w| w != "history")
+}
+
+/// `nodes`: an array of node slots.
+fn node_list(nodes: Option<&Value>) -> Result<Vec<u32>, Error> {
+    let Some(nodes) = nodes.and_then(Value::as_array) else {
+        return Err(Error::protocol("nodes is an array of node slots"));
+    };
+    nodes
+        .iter()
+        .map(|n| {
+            n.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| Error::protocol(format!("{n} is not a node slot")))
+        })
+        .collect()
+}
+
+/// A finding's `steps`: the ids of the history's entries.
+fn steps(steps: Option<&Value>) -> Result<Value, Error> {
+    match steps {
+        None | Some(Value::Null) => Ok(json!([])),
+        Some(Value::Array(ids)) if ids.iter().all(Value::is_u64) => Ok(json!(ids)),
+        Some(other) => Err(Error::protocol(format!(
+            "steps is an array of the history's entry ids, not {other}"
+        ))),
+    }
+}

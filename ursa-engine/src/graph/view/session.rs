@@ -369,7 +369,7 @@ fn pair(a: u32, b: u32) -> (u32, u32) {
 /// The session's edges, by what makes one the same edge: its label and row
 /// where the engine knew the row, else the two nodes it joins (and how many
 /// such edges join them).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct EdgeIndex {
     rows: HashSet<(u16, u64)>,
     pairs: HashMap<(u32, u32), u32>,
@@ -489,7 +489,10 @@ fn model(e: ursa_viz::model::ModelError) -> DataFusionError {
 }
 
 /// The explore session of one drawing. See the [module](self).
-#[derive(Debug)]
+///
+/// It clones, so that a step can be tried on a copy and the copy thrown away:
+/// a console's preview of a proposed step (`design/console.md` §4.8).
+#[derive(Debug, Clone)]
 pub struct Session {
     result: GraphResult,
     steps: Vec<Step>,

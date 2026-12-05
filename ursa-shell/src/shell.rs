@@ -441,6 +441,14 @@ impl<O: Write, E: Write> Shell<O, E> {
         self.explorer = None;
     }
 
+    /// Put `explorer` in the open graph's place and give back the one that
+    /// was there: how a host that keeps several drawings (the console's graph
+    /// tabs, `design/console.md` §4.8) makes one of them the shell's open
+    /// graph, so that the explore commands act on it.
+    pub fn swap_explorer(&mut self, explorer: Option<ExploreSession>) -> Option<ExploreSession> {
+        std::mem::replace(&mut self.explorer, explorer)
+    }
+
     /// The explore session of the open graph: what is shown, and the steps.
     pub fn explorer(&self) -> Option<&ExploreSession> {
         self.explorer.as_ref()

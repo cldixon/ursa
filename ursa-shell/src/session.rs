@@ -84,16 +84,17 @@ pub struct Op {
 pub const OPS: &[Op] = &[
     Op {
         name: "hello",
-        args: "`protocol`, `client?: {name, kind}`, `session?: \"new\" \\| \"shared\"`",
-        result: "`{protocol, version, transport, capabilities, session: {kind}}`",
+        args: "`protocol`, `client?: {id?, name, kind}`, `session?: \"new\" \\| \"shared\"`",
+        result: "`{protocol, version, transport, capabilities, session: {kind}, client}`",
         about: "Must be the first request: any other before it fails with `protocol`. \
                 Refuses a `protocol` other than 1. `session` asks the host for a session \
                 of its own (`new`, the shell's) or the one it shares (`shared`, the \
-                default: the console's and agents')",
+                default: the console's and agents'). `client` is the client as the session \
+                names it, with the `id` its host gave it (or `c1`, `c2`, …)",
     },
     Op {
         name: "cancel",
-        args: "`target`",
+        args: "`target` or `client`",
         result: "`{}`",
         about: "Stops the running request `target`, which then fails with `cancelled`. \
                 A host with capability `cancel` answers it ahead of the queue; a request \
@@ -102,7 +103,7 @@ pub const OPS: &[Op] = &[
     Op {
         name: "history",
         args: "`limit?` (500)",
-        result: "`{entries: [{id, at, client, op, summary, ms, result?, rows?, drawing?, nodes?, edges?, error?}], limit}`",
+        result: "`{entries: [{id, at, client, op, summary, ms, state, result?, rows?, drawing?, graph?, nodes?, edges?, error?, proposed?, note?, finding?, proposal?}], limit}`",
         about: "What the session's clients ran, oldest first: the last `limit` of the \
                 entries the `activity` event sent. The session keeps its last 500 (`limit` \
                 in the result); a client that joins late reads what came before here, and \
@@ -267,42 +268,153 @@ pub const OPS: &[Op] = &[
     },
     Op {
         name: "graph.open",
-        args: "`text?`, `result?`",
-        result: "`{skipped}`; `ugr` (`ugr`), `positions?` (`f32`)",
+        args: "`text?`, `result?`, `graph?`, `new?`, `title?`",
+        result: "`{skipped, graph, owner, title, version}`; `ugr` (`ugr`), `positions?` (`f32`)",
         about: "Opens a graph to draw (`.graph TEXT`). A `text` that names no source \
                 draws the kept `result`, or without it the last result. `positions`, \
-                every `x` then every `y`, only with `POSITIONS`",
+                every `x` then every `y`, only with `POSITIONS`. With `new`, in a graph tab of \
+                its own; else in `graph`, or the client's focused tab (an agent only in its \
+                own). With `graph` alone, sends that tab as it is and changes nothing",
     },
     Op {
         name: "graph.explore",
-        args: "`command`",
-        result: "`{out, err, nodes, edges, delta: null}`; `delta?` (`ugr`)",
+        args: "`command`, `graph?`",
+        result: "`{out, err, nodes, edges, delta: null, graph, version}`; `delta?` (`ugr`)",
         about: "Runs `.expand`, `.hide`, `.show`, `.undo`, `.redo` or `.graph \
-                history` on the open graph; `delta` only when the graph changed",
+                history` on a graph tab (the client's focused one without `graph`); `delta` \
+                only when the graph changed. An agent may change only its own tabs: on another's \
+                it fails with `forbidden`",
     },
     Op {
         name: "graph.find",
-        args: "`command`",
+        args: "`command`, `graph?`",
         result: "`{out, err, matches, notShown, notShownTotal}`; `selected` (`u32`)",
         about: "Runs `.find`: the matches shown, as node slots, the best first",
     },
     Op {
         name: "graph.notShown",
-        args: "—",
+        args: "`graph?`",
         result: "`{}`; `counts` (`u32`)",
         about: "For each node slot, its edges to nodes not shown: the view's `+N`",
     },
     Op {
         name: "graph.inspect",
-        args: "`node, key, neighbours?` or `edge, src, dst`",
+        args: "`node, key, neighbours?` or `edge, src, dst`, `graph?`",
         result: "inspect's JSON, with `ms`",
         about: "What the graph's tables say of a node or an edge",
     },
     Op {
         name: "graph.close",
-        args: "—",
+        args: "`graph?`",
         result: "`{}`",
-        about: "Closes the open graph",
+        about: "Closes a graph tab (an agent only its own), and makes its proposals stale",
+    },
+    Op {
+        name: "clients",
+        args: "—",
+        result: "`{clients: [{id, name, kind, state, doing?, since?, graph?, waiting?}]}`",
+        about: "Who is attached to the session and what each is doing, as the `presence` \
+                event says it. `state` is `idle`, `running`, `paused` or `waiting` (an agent \
+                whose proposals wait on a human)",
+    },
+    Op {
+        name: "agent.pause",
+        args: "—",
+        result: "`{paused: true}`",
+        about: "Holds every agent client's requests that have not started (a human only). \
+                The host runs them, in order, after `agent.resume`",
+    },
+    Op {
+        name: "agent.resume",
+        args: "—",
+        result: "`{paused: false}`",
+        about: "Releases the agents' held requests (a human only)",
+    },
+    Op {
+        name: "graphs",
+        args: "—",
+        result: "`{graphs: [{id, owner, title, result, nodes, edges, version}], limit}`",
+        about: "The open graph tabs: at most `limit` (8); opening one more closes the least \
+                recently used one that no client shows",
+    },
+    Op {
+        name: "graph.focus",
+        args: "`graph`",
+        result: "`{graph}`",
+        about: "Says which graph tab the client shows (`null`: none). The graph operations \
+                act on it when they name none. Never changes another client's",
+    },
+    Op {
+        name: "selection.set",
+        args: "`nodes`, `graph?`",
+        result: "`{graph}`",
+        about: "Sets the client's selection in a graph tab, as node slots, and sends a \
+                `selection` event. `explorer.selection` lists every client's",
+    },
+    Op {
+        name: "selections",
+        args: "`graph?`",
+        result: "`{graph, selections: [{client, nodes}]}`",
+        about: "Every client's selection in a graph tab",
+    },
+    Op {
+        name: "note.post",
+        args: "`text`, `anchor?`",
+        result: "`{id}`",
+        about: "Adds a note to the Record: an entry with `op: \"note\"`. `anchor` says what it \
+                is about (`{selection: {graph, nodes}}`, `{result}`, `{finding}`, `{proposal}`)",
+    },
+    Op {
+        name: "finding.post",
+        args: "`claim`, `body?`, `steps?`, `graph?`, `state?`",
+        result: "`{id, entry}`",
+        about: "Adds a finding to the Record: a claim, the entries that support it (`steps`, \
+                their ids) and the graph tab that shows it. `state` is `new` (the default) or \
+                `drafting`",
+    },
+    Op {
+        name: "finding.set",
+        args: "`id`, `state?`, `claim?`, `body?`, `steps?`, `note?`",
+        result: "`{finding}`",
+        about: "Changes a finding and sends a `finding` event. Its author changes what it says, \
+                and moves it from `drafting` to `new`; a human sets `opened`, `kept`, \
+                `dismissed` or `new` (Undo)",
+    },
+    Op {
+        name: "proposal.post",
+        args: "`summary`, `command`, `graph`, `version?`",
+        result: "`{id, entry, state}`",
+        about: "An agent proposes a graph step on a graph tab: `.expand`, `.collapse`, \
+                `.hide`, `.show`, or a `.graph` that opens a tab. It is stale at once if \
+                `version` is not the tab's. A human posting one fails with `forbidden`",
+    },
+    Op {
+        name: "proposal.preview",
+        args: "`id`, `on?`",
+        result: "`{proposal, nodes, edges}`; `delta` or `graph` (`ugr`)",
+        about: "A human previews a proposal: its step run on a copy of the tab, which changes \
+                nothing, as a delta (or, for a `.graph`, the drawing) and the nodes and edges \
+                it adds. One at a time; `on: false` ends it",
+    },
+    Op {
+        name: "proposal.apply",
+        args: "`id`",
+        result: "`graph.explore`'s or `graph.open`'s result, with `proposal`",
+        about: "A human applies a proposal: its step runs as theirs, and its entry names the \
+                proposal (`proposed`). Fails if the tab changed since it was made",
+    },
+    Op {
+        name: "proposal.decline",
+        args: "`id`, `note?`",
+        result: "`{proposal}`",
+        about: "A human declines a proposal, with a note for the agent if they add one",
+    },
+    Op {
+        name: "proposal.restore",
+        args: "`id`",
+        result: "`{proposal}`",
+        about: "A human takes back declining a proposal (Undo): pending again, or stale if its \
+                tab changed meanwhile",
     },
 ];
 
@@ -331,8 +443,9 @@ pub const EVENTS: &[EventSpec] = &[
     },
     EventSpec {
         name: "activity",
-        fields: "`id`, `at`, `client`, `op`, `summary`, `ms`, `result?`, `rows?`, `drawing?`, \
-                 `nodes?`, `edges?`, `error?`",
+        fields: "`id`, `at`, `client`, `op`, `summary`, `ms?`, `state`, `result?`, `rows?`, \
+                 `drawing?`, `graph?`, `nodes?`, `edges?`, `error?`, `proposed?`, `note?`, \
+                 `finding?`, `proposal?`",
         when: "After each request that ran something: a `query`, a statement `feed` \
                completed (not a host's command, whose own requests make theirs), \
                `sources.attach`, and the graph steps `graph.open`, `graph.explore` and \
@@ -344,7 +457,46 @@ pub const EVENTS: &[EventSpec] = &[
                drawings: a `graph.open` starts one, and the graph steps after it belong to it; \
                `nodes` and `edges` are what it shows after the step. Every client attached to \
                the session gets it, after the request's other events and before its reply; \
-               `history` gives the last 500",
+               `history` gives the last 500. Sent when the request starts too, with `state: \
+               \"running\"` and no `ms`, and when it ends with `state: \"done\"` and the same \
+               `id`. Notes, findings and proposals are entries too (`op` `note`, `finding`, \
+               `proposal`); a step a proposal made names it in `proposed`",
+    },
+    EventSpec {
+        name: "presence",
+        fields: "`clients: [{id, name, kind, state, doing?, since?, graph?, waiting?}]`",
+        when: "Whenever who is attached or what they do changes: a client joins or leaves, a \
+               request starts or ends, the agents are paused, a client shows another graph \
+               tab, an agent's proposals start or stop waiting",
+    },
+    EventSpec {
+        name: "graphs",
+        fields: "`graphs: [{id, owner, title, result, nodes, edges, version}]`, `limit`",
+        when: "A graph tab opened, closed or changed",
+    },
+    EventSpec {
+        name: "graph",
+        fields: "`graph`, `by`, `version`, `nodes`, `edges`",
+        when: "A graph tab's drawing changed: a step, an undo, a new drawing in it. No delta: \
+               a client showing that tab redraws it when its user asks, with `graph.open \
+               {graph}`",
+    },
+    EventSpec {
+        name: "selection",
+        fields: "`client`, `graph`, `nodes`",
+        when: "A client's selection in a graph tab changed: `selection.set`, or an agent's \
+               `graph.find`",
+    },
+    EventSpec {
+        name: "finding",
+        fields: "`finding: {id, claim, body, steps, graph, state, by, kept_by?, note?}`",
+        when: "A finding changed (`finding.set`); its entry in `history` changes with it",
+    },
+    EventSpec {
+        name: "proposal",
+        fields: "`proposal: {id, summary, command, graph, version, state, by, decided_by?, note?}`",
+        when: "A proposal changed state: previewed, applied, declined, restored, or made stale \
+               by a change to its tab",
     },
 ];
 
@@ -560,6 +712,16 @@ impl Error {
         }
     }
 
+    /// The client may not do this (§4.8): an agent applying a proposal, a
+    /// human posting one, an agent changing a graph tab it does not own.
+    pub fn forbidden(message: impl Into<String>) -> Error {
+        Error {
+            kind: "forbidden",
+            message: message.into(),
+            span: None,
+        }
+    }
+
     pub fn not_found(message: impl Into<String>) -> Error {
         Error {
             kind: "not_found",
@@ -688,6 +850,12 @@ pub struct Session {
     catalog_dirty: bool,
     /// What the session's clients ran: `history`, and `activity` events.
     history: history::History,
+    /// Paired mode: clients, graph tabs, selections, findings, proposals.
+    paired: paired::Paired,
+    /// Where events go as soon as they happen ([`Self::set_notify`]), and
+    /// those waiting for [`Self::take_events`] when no host took them.
+    notify: Option<Box<dyn FnMut(Event)>>,
+    early: Vec<Event>,
 }
 
 impl Session {
@@ -725,6 +893,41 @@ impl Session {
             catalog_seen: None,
             catalog_dirty: false,
             history: history::History::default(),
+            paired: paired::Paired::default(),
+            notify: None,
+            early: Vec::new(),
+        }
+    }
+
+    /// Send events that happen while a request runs (`activity` with `state:
+    /// "running"` when it starts, and `presence`) to `notify` at once,
+    /// rather than with the request's other events ([`Self::take_events`]):
+    /// how a host with several clients shows what each is running.
+    pub fn set_notify(&mut self, notify: Box<dyn FnMut(Event)>) {
+        self.notify = Some(notify);
+    }
+
+    /// `event` now: to [`Self::set_notify`]'s function, or else first among
+    /// the request's events.
+    fn emit_now(&mut self, event: Event) {
+        match &mut self.notify {
+            Some(notify) => notify(event),
+            None => self.early.push(event),
+        }
+    }
+
+    /// A request's entry has started: send it, `state: "running"`, and who
+    /// is doing what.
+    fn notify_now(&mut self, entry: Value) {
+        let summary = entry["summary"].as_str().unwrap_or("").to_string();
+        let at = entry["at"].as_u64().unwrap_or(0);
+        self.emit_now(Event {
+            name: "activity",
+            fields: entry,
+        });
+        self.started(&summary, at);
+        if let Some(presence) = self.take_presence() {
+            self.emit_now(presence);
         }
     }
 
@@ -792,8 +995,11 @@ impl Session {
                 "the first request must be hello, not {op}"
             )));
         }
-        self.history.begin(op, &args);
+        if let Some(running) = self.history.begin(op, &args) {
+            self.notify_now(running);
+        }
         let outcome = self.run_op(op, args, parts).await;
+        self.ended();
         // What a new drawing shows, for its entry: counted once, here (an
         // explore step's reply says it; a search changes nothing).
         let drawn = (op == "graph.open" && outcome.is_ok())
@@ -824,6 +1030,9 @@ impl Session {
         if !matches!(op, "hello" | "cancel" | "memory" | "start") {
             self.open_database().await?;
         }
+        if let Some(outcome) = self.run_paired(op, &args).await {
+            return outcome;
+        }
         match op {
             "hello" => {
                 let protocol = args.get("protocol").and_then(Value::as_u64);
@@ -846,13 +1055,21 @@ impl Session {
                     },
                 };
                 self.greeted = true;
-                self.history.hello(&args);
+                // The client joins, with an id if its host gave it none.
+                let client = match args.get("client") {
+                    Some(client) => self.join(client),
+                    None => Value::Null,
+                };
+                let mut said = args.clone();
+                said["client"] = client.clone();
+                self.history.hello(&said);
                 Ok(Reply::json(json!({
                     "protocol": PROTOCOL,
                     "version": self.options.version,
                     "transport": self.options.transport,
                     "capabilities": self.capabilities(),
                     "session": {"kind": kind},
+                    "client": client,
                 })))
             }
             // The host answers `cancel` while `target` runs; here nothing is
@@ -896,11 +1113,15 @@ impl Session {
             "start" => {
                 let mut history = std::mem::take(&mut self.history);
                 history.restarted();
+                let paired = std::mem::take(&mut self.paired).restarted();
                 *self = Session {
                     greeted: true,
                     catalog_seen: self.catalog_seen,
                     catalog_dirty: true,
                     history,
+                    paired,
+                    notify: self.notify.take(),
+                    early: std::mem::take(&mut self.early),
                     ..Session::new(self.options.clone())
                 };
                 // The old session's database is closed: open it here.
@@ -1016,45 +1237,23 @@ impl Session {
                 ))
             }
             "highlight" => Ok(Reply::json(complete::highlight(a.str("sql")?))),
-            "graph.open" => {
-                let text = a.str_opt("text").unwrap_or("");
-                let graph = match a.id_opt("result")? {
-                    Some(id) => self.open_graph_of(text, id).await?,
-                    None => self.open_graph(text).await?,
-                };
-                let mut parts = vec![Part {
-                    name: "ugr",
-                    kind: PartKind::Ugr,
-                    bytes: graph.ugr,
-                }];
-                if let Some(positions) = &graph.positions {
-                    parts.push(Part::f32s("positions", positions));
-                }
-                Ok(Reply {
-                    result: json!({"skipped": graph.skipped}),
-                    parts,
-                })
-            }
             "graph.explore" => {
+                let graph = self.graph_step(&args, true)?;
                 let e = self.explore(a.str("command")?).await;
-                let parts = if e.delta.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![Part {
-                        name: "delta",
-                        kind: PartKind::Ugr,
-                        bytes: e.delta,
-                    }]
-                };
-                Ok(Reply {
-                    result: json!({
-                        "out": e.out, "err": e.err, "nodes": e.nodes, "edges": e.edges, "delta": null,
-                    }),
-                    parts,
-                })
+                let changed = !e.delta.is_empty();
+                let mut reply = explored_reply(e);
+                if let Some(g) = graph {
+                    reply.result["version"] = json!(self.explored(&g, changed)?);
+                    reply.result["graph"] = json!(g);
+                }
+                Ok(reply)
             }
             "graph.find" => {
+                let graph = self.graph_step(&args, false)?;
                 let f = self.find(a.str("command")?).await;
+                if let Some(g) = &graph {
+                    self.found(g, &f.selected)?;
+                }
                 Ok(Reply {
                     result: json!({
                         "out": f.out,
@@ -1066,11 +1265,15 @@ impl Session {
                     parts: vec![Part::u32s("selected", &f.selected)],
                 })
             }
-            "graph.notShown" => Ok(Reply {
-                result: json!({}),
-                parts: vec![Part::u32s("counts", &self.not_shown().await?)],
-            }),
+            "graph.notShown" => {
+                self.graph_step(&args, false)?;
+                Ok(Reply {
+                    result: json!({}),
+                    parts: vec![Part::u32s("counts", &self.not_shown().await?)],
+                })
+            }
             "graph.inspect" => {
+                self.graph_step(&args, false)?;
                 let start = Instant::now();
                 let mut found = if let Some(edge) = args.get("edge").and_then(Value::as_u64) {
                     let what = Inspect::Edge {
@@ -1095,11 +1298,6 @@ impl Session {
                 };
                 found["ms"] = json!(start.elapsed().as_secs_f64() * 1000.0);
                 Ok(Reply::json(found))
-            }
-            "graph.close" => {
-                self.close_graph();
-                self.history.closed_drawing();
-                Ok(Reply::json(json!({})))
             }
             other => unreachable!("{other} is in OPS but not handled"),
         }
@@ -1247,7 +1445,7 @@ impl Session {
     /// calls it after each request, whether it succeeded, failed or was
     /// cancelled.
     pub async fn take_events(&mut self) -> Vec<Event> {
-        let mut events = Vec::new();
+        let mut events = std::mem::take(&mut self.early);
         if std::mem::take(&mut self.catalog_dirty) {
             let now = catalog::fingerprint(self.shell.context()).await;
             let changed = self.catalog_seen.is_some_and(|seen| seen != now);
@@ -1258,6 +1456,7 @@ impl Session {
         }
         // What ran: the request, or, if it was cancelled, what it was.
         events.extend(self.history.take_events());
+        events.extend(self.take_paired_events().await);
         events
     }
 
@@ -1265,6 +1464,7 @@ impl Session {
     /// `sources` for a session with a directory root.
     fn capabilities(&self) -> Vec<&'static str> {
         let mut capabilities = self.options.capabilities.clone();
+        capabilities.extend(paired::CAPABILITIES);
         if matches!(self.options.root, Some(Root::Dir(_))) && !capabilities.contains(&"sources") {
             capabilities.push("sources");
         }
@@ -1867,8 +2067,31 @@ mod complete;
 #[path = "session_history.rs"]
 mod history;
 pub use history::HISTORY_LIMIT;
+#[path = "session_paired.rs"]
+mod paired;
 #[path = "session_sources.rs"]
 mod sources;
+pub use paired::GRAPH_LIMIT;
+
+/// `graph.explore`'s reply: what the step printed, what is shown after it,
+/// and its delta (`delta`, UGR), when it changed the drawing.
+fn explored_reply(e: Explored) -> Reply {
+    let parts = if e.delta.is_empty() {
+        Vec::new()
+    } else {
+        vec![Part {
+            name: "delta",
+            kind: PartKind::Ugr,
+            bytes: e.delta,
+        }]
+    };
+    Reply {
+        result: json!({
+            "out": e.out, "err": e.err, "nodes": e.nodes, "edges": e.edges, "delta": null,
+        }),
+        parts,
+    }
+}
 
 #[cfg(test)]
 #[path = "session_tests.rs"]
@@ -1881,3 +2104,7 @@ mod ops_tests;
 #[cfg(test)]
 #[path = "session_history_tests.rs"]
 mod history_tests;
+
+#[cfg(test)]
+#[path = "session_paired_tests.rs"]
+mod paired_tests;

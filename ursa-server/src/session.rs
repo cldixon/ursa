@@ -18,6 +18,7 @@
 //! cancelled one leaves nothing behind. A graph kernel that runs without
 //! yielding finishes first; its result is then dropped.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -83,7 +84,19 @@ pub(crate) struct SessionHandle {
     jobs: mpsc::UnboundedSender<Job>,
     /// Where the session's events go: every connection attached to it.
     listeners: Listeners,
+    /// The request running now: its client, and what cancels it (a human's
+    /// `cancel {client}`, §4.8).
+    current: Current,
 }
+
+/// The request a session runs now, as [`SessionHandle::cancel_client`]
+/// finds it: its client (`{id, name, kind}`) and its cancel.
+type Current = Arc<Mutex<Option<(Value, watch::Sender<bool>)>>>;
+
+/// The ops a host sends its session for a connection, not for a client:
+/// joining and leaving (§4.8's presence).
+pub(crate) const JOIN: &str = "~join";
+pub(crate) const LEAVE: &str = "~leave";
 
 /// The connections attached to a session, as their writers' queues: weak,
 /// so that a closed connection's writer still ends.
@@ -103,6 +116,19 @@ impl SessionHandle {
         listeners.push(out.downgrade());
     }
 
+    /// Stop the request the agent client `id` runs now, if it runs one: a
+    /// human's `cancel {client}`. Gives whether one was running.
+    pub(crate) fn cancel_client(&self, id: &str) -> bool {
+        let current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        match &*current {
+            Some((client, cancel)) if client["id"] == id && client["kind"] == "agent" => {
+                cancel.send_replace(true);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The session has stopped.
     fn is_closed(&self) -> bool {
         self.jobs.is_closed()
@@ -115,6 +141,8 @@ pub(crate) struct Sessions {
     engine: EngineRuntime,
     shared: Mutex<Option<SessionHandle>>,
     next: AtomicU64,
+    /// The next client's number: connections are `c1`, `c2`, … (§4.8).
+    clients: AtomicU64,
     live: Arc<Live>,
 }
 
@@ -129,8 +157,14 @@ impl Sessions {
             engine: EngineRuntime(Some(engine)),
             shared: Mutex::new(None),
             next: AtomicU64::new(1),
+            clients: AtomicU64::new(1),
             live,
         })
+    }
+
+    /// A new connection's client id.
+    pub(crate) fn client_id(&self) -> String {
+        format!("c{}", self.clients.fetch_add(1, Ordering::Relaxed))
     }
 
     /// A new session, for one connection: it ends when that connection's
@@ -163,6 +197,7 @@ impl Sessions {
         let (jobs, queue) = mpsc::unbounded_channel();
         let engine = self.engine.handle();
         let listeners = Listeners::default();
+        let current = Current::default();
         // The shared session writes its copies to disk; one of a page's
         // own keeps them in memory ([`options`]).
         let options = Options {
@@ -174,6 +209,7 @@ impl Sessions {
             options,
             queue,
             listeners: Arc::clone(&listeners),
+            current: Arc::clone(&current),
             live: self.live.enter(),
         };
         actor.spawn(&id)?;
@@ -189,6 +225,7 @@ impl Sessions {
             root: root.into(),
             jobs,
             listeners,
+            current,
         })
     }
 }
@@ -199,6 +236,7 @@ struct Actor {
     options: Options,
     queue: mpsc::UnboundedReceiver<Job>,
     listeners: Listeners,
+    current: Current,
     live: LiveGuard,
 }
 
@@ -216,6 +254,7 @@ impl Actor {
             options,
             mut queue,
             listeners,
+            current,
             live,
         } = self;
         std::thread::Builder::new()
@@ -225,12 +264,62 @@ impl Actor {
                 let local = tokio::task::LocalSet::new();
                 runtime.block_on(local.run_until(async move {
                     let mut session = Session::new(options);
-                    while let Some(job) = queue.recv().await {
+                    // What starts with a request (its running `activity`,
+                    // `presence`) goes out at once.
+                    let early = Arc::clone(&listeners);
+                    session.set_notify(Box::new(move |event| {
+                        broadcast(&early, &event.to_json());
+                    }));
+                    // An agent's requests, held while the agents are paused.
+                    let mut held: VecDeque<Job> = VecDeque::new();
+                    loop {
+                        let job = match held.pop_front() {
+                            Some(job) if !session.agents_paused() => job,
+                            other => {
+                                if let Some(job) = other {
+                                    held.push_front(job);
+                                }
+                                match queue.recv().await {
+                                    Some(job) => job,
+                                    None => break,
+                                }
+                            }
+                        };
+                        // Joining, leaving and saying hello are never held.
+                        let holdable = !matches!(job.op.as_str(), LEAVE | JOIN | "hello");
+                        if session.agents_paused() && is_agent(&job) && holdable {
+                            held.push_back(job);
+                            continue;
+                        }
                         // The shared session's connections take turns: each
                         // request is its own client's.
-                        session.set_client(job.client);
-                        let outcome =
-                            run(&mut session, job.op, job.args, job.parts, job.cancel).await;
+                        session.set_client(job.client.clone());
+                        let outcome = match job.op.as_str() {
+                            JOIN => {
+                                session.join(&job.args);
+                                Ok(Reply::default())
+                            }
+                            LEAVE => {
+                                session.leave(job.args.as_str().unwrap_or(""));
+                                Ok(Reply::default())
+                            }
+                            _ => {
+                                let (cancel, cancelled) = watch::channel(false);
+                                *current.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    job.client.clone().map(|c| (c, cancel));
+                                let outcome = run(
+                                    &mut session,
+                                    job.op,
+                                    job.args,
+                                    job.parts,
+                                    job.cancel,
+                                    cancelled,
+                                )
+                                .await;
+                                current.lock().unwrap_or_else(|e| e.into_inner()).take();
+                                outcome
+                            }
+                        };
                         for event in session.take_events().await {
                             broadcast(&listeners, &event.to_json());
                         }
@@ -241,6 +330,11 @@ impl Actor {
             })?;
         Ok(())
     }
+}
+
+/// Whether `job` is an agent client's (§4.8: `agent.pause` holds them).
+fn is_agent(job: &Job) -> bool {
+    job.client.as_ref().is_some_and(|c| c["kind"] == "agent")
 }
 
 /// Send `event` to every connection still attached.
@@ -259,6 +353,7 @@ async fn run(
     args: Value,
     parts: Vec<Vec<u8>>,
     mut cancel: watch::Receiver<bool>,
+    mut stopped: watch::Receiver<bool>,
 ) -> Result<Reply, Error> {
     if *cancel.borrow() {
         return Err(cancelled());
@@ -268,6 +363,14 @@ async fn run(
         // Cancelled, or the connection that sent it closed: no one wants
         // the reply.
         _ = cancel.wait_for(|c| *c) => Err(cancelled()),
+        // A human stopped this agent's request.
+        // (A request with no client has no one to stop it: its sender is
+        // gone, which is not a stop.)
+        _ = async {
+            if stopped.wait_for(|c| *c).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        } => Err(cancelled()),
         outcome = session.handle(&op, args, parts) => outcome,
     }
 }

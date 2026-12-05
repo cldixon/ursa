@@ -23,6 +23,17 @@
 //!   `graph.find`) belong to it, until the next; `nodes` and `edges` are
 //!   what the drawing shows after the step;
 //! - `error` says why it failed (`cancelled` for a cancelled request).
+//!
+//! Paired mode (§4.8) adds to it:
+//!
+//! - an entry is sent when its request starts, with `state: "running"`, and
+//!   again when it ends, with `state: "done"` and the same `id`;
+//! - `client` is `{id, name, kind}`;
+//! - `graph` names the graph tab a graph step was on, and `proposed` the
+//!   proposal an applied step came from;
+//! - notes, findings and proposals are entries too (`op` `note`, `finding`,
+//!   `proposal`), whose `finding` and `proposal` objects change in place as
+//!   their state does.
 
 use std::collections::VecDeque;
 
@@ -75,18 +86,27 @@ pub(super) struct History {
 /// A request that makes an entry, while it runs.
 #[derive(Debug)]
 struct Running {
+    /// The entry's id, given when the request starts.
+    id: u64,
     op: &'static str,
     summary: String,
     /// The kept result a `graph.open` draws.
     result: Option<String>,
     at: u64,
     start: Instant,
+    /// More fields for the entry ([`History::tag`]).
+    extra: Map<String, Value>,
 }
 
 impl History {
     /// The client the next requests come from.
     pub(super) fn set_client(&mut self, client: Option<Value>) {
         self.client = client.and_then(|c| clean_client(&c));
+    }
+
+    /// The client the next requests come from, as entries name it.
+    pub(super) fn client(&self) -> Option<&Value> {
+        self.client.as_ref()
     }
 
     /// The client `hello` names, if it names one well.
@@ -96,15 +116,29 @@ impl History {
         }
     }
 
-    /// `op` is about to run with `args`.
-    pub(super) fn begin(&mut self, op: &str, args: &Value) {
+    /// `op` is about to run with `args`. Gives the entry to send now, with
+    /// `state: "running"`, if it makes one.
+    pub(super) fn begin(&mut self, op: &str, args: &Value) -> Option<Value> {
         self.running = None;
         let Some(&op) = RECORDED.iter().find(|&&o| o == op) else {
             if op == "cancelInput" {
                 self.fed.clear();
             }
-            return;
+            return None;
         };
+        // A graph tab sent as it is changes nothing: no entry.
+        let looks = op == "graph.open"
+            && args.get("graph").is_some_and(|g| !g.is_null())
+            && args
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+            && args.get("result").is_none_or(Value::is_null);
+        if looks {
+            return None;
+        }
         let text = |name: &str| args.get(name).and_then(Value::as_str).unwrap_or("");
         let mut result = None;
         let summary = match op {
@@ -129,13 +163,98 @@ impl History {
             }
             _ => text("command").trim().to_string(),
         };
-        self.running = Some(Running {
+        let entry = self.begin_step(op, summary, result);
+        // A statement may be fed over several lines, each a request: the
+        // shell's terminal has no use for a running entry per line.
+        (op != "feed").then_some(entry)
+    }
+
+    /// Start an entry for `op` that no request of its own makes (a
+    /// proposal's step, run by `proposal.apply`), as [`Self::begin`] does.
+    pub(super) fn begin_step(
+        &mut self,
+        op: &'static str,
+        summary: String,
+        result: Option<String>,
+    ) -> Value {
+        self.next += 1;
+        let id = self.next;
+        let running = Running {
+            id,
             op,
             summary,
             result,
             at: now_ms(),
             start: Instant::now(),
+            extra: Map::new(),
+        };
+        let mut entry = json!({
+            "id": running.id,
+            "at": running.at,
+            "client": self.client.clone().unwrap_or(Value::Null),
+            "op": running.op,
+            "summary": cut(&running.summary).0,
+            "state": "running",
         });
+        if let Some(result) = &running.result {
+            entry["result"] = json!(result);
+        }
+        self.running = Some(running);
+        entry
+    }
+
+    /// Add `value` as `key` to the running request's entry.
+    pub(super) fn tag(&mut self, key: &str, value: Value) {
+        if let Some(running) = &mut self.running {
+            running.extra.insert(key.into(), value);
+        }
+    }
+
+    /// The open drawing's number and what it shows, for a host that keeps
+    /// several (graph tabs) to put back with [`Self::set_drawing`].
+    pub(super) fn drawing(&self) -> (u64, Option<(u64, u64)>) {
+        (self.drawing, self.shown)
+    }
+
+    /// Make `drawing`, showing `shown`, the open drawing.
+    pub(super) fn set_drawing(&mut self, drawing: u64, shown: Option<(u64, u64)>) {
+        self.drawing = drawing;
+        self.shown = shown;
+    }
+
+    /// An entry no request runs: a note, a finding or a proposal, by the
+    /// current client. Gives its id.
+    pub(super) fn record_item(
+        &mut self,
+        op: &'static str,
+        summary: String,
+        fields: Map<String, Value>,
+    ) -> u64 {
+        self.next += 1;
+        let running = Running {
+            id: self.next,
+            op,
+            summary,
+            result: None,
+            at: now_ms(),
+            start: Instant::now(),
+            extra: fields,
+        };
+        let id = running.id;
+        self.record(running, Map::new());
+        id
+    }
+
+    /// Set `key` of entry `id` to `value`, in place: a finding's or a
+    /// proposal's state. Gives whether the entry is still kept.
+    pub(super) fn update(&mut self, id: u64, key: &str, value: Value) -> bool {
+        match self.entries.iter_mut().find(|e| e["id"] == id) {
+            Some(entry) => {
+                entry[key] = value;
+                true
+            }
+            None => false,
+        }
     }
 
     /// The request that began has finished with `outcome`; `drawn` is what
@@ -219,28 +338,20 @@ impl History {
     }
 
     fn record(&mut self, running: Running, fields: Map<String, Value>) {
-        self.next += 1;
-        let mut summary = running.summary;
-        let truncated = summary.len() > SUMMARY_MAX;
-        if truncated {
-            let mut cut = SUMMARY_MAX;
-            while !summary.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            summary.truncate(cut);
-        }
+        let (summary, truncated) = cut(&running.summary);
         let mut entry = json!({
-            "id": self.next,
+            "id": running.id,
             "at": running.at,
             "client": self.client.clone().unwrap_or(Value::Null),
             "op": running.op,
             "summary": summary,
             "ms": running.start.elapsed().as_secs_f64() * 1000.0,
+            "state": "done",
         });
         if truncated {
             entry["truncated"] = json!(true);
         }
-        for (k, v) in fields {
+        for (k, v) in running.extra.into_iter().chain(fields) {
             entry[k] = v;
         }
         if self.entries.len() == HISTORY_LIMIT {
@@ -282,16 +393,32 @@ impl History {
     }
 }
 
-/// `client` as an entry names it: `{name, kind}`, strings of at most 64
-/// characters; anything else is no client.
-fn clean_client(client: &Value) -> Option<Value> {
+/// `client` as an entry names it: `{id?, name, kind}`, strings of at most
+/// 64 characters (`id` is the one its host gave it); anything else is no
+/// client.
+pub(super) fn clean_client(client: &Value) -> Option<Value> {
     let field = |name: &str| -> Option<String> {
         let s = client.get(name)?.as_str()?;
         Some(s.chars().take(64).collect())
     };
     let name = field("name")?;
     let kind = field("kind").unwrap_or_else(|| "human".into());
-    Some(json!({"name": name, "kind": kind}))
+    Some(match field("id") {
+        Some(id) => json!({"id": id, "name": name, "kind": kind}),
+        None => json!({"name": name, "kind": kind}),
+    })
+}
+
+/// `summary` cut to [`SUMMARY_MAX`] bytes, and whether it was.
+fn cut(summary: &str) -> (String, bool) {
+    if summary.len() <= SUMMARY_MAX {
+        return (summary.to_string(), false);
+    }
+    let mut end = SUMMARY_MAX;
+    while !summary.is_char_boundary(end) {
+        end -= 1;
+    }
+    (summary[..end].to_string(), true)
 }
 
 /// The first line of what a command printed to its error stream, without

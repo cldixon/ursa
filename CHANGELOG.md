@@ -12,6 +12,20 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
+### Added
+
+- **Paired mode: a human and an agent in one shared session** (URSA-89,
+  URSA-97, `design/console.md` §4.8). `ursa serve` gives each connection a
+  client id and sends `presence` as clients join and leave. Each drawing is
+  a graph tab with an owner, up to eight; an agent explores only its own
+  tabs, and changes a human's only through `proposal.post`, which the human
+  previews, applies or declines. Steps are sent as `running` when they start
+  and `done` when they end. A human can stop an agent's request with
+  `cancel {client}` and hold its requests with `agent.pause`. Selections,
+  notes and findings are shared, and `explorer.selection` queries what each
+  client has selected. The shell's one graph works as before. Covered by
+  `ursa-shell/src/session_paired_tests.rs` and `ursa-server/tests/paired.rs`.
+
 ## [0.15.0] — 2026-12-05
 
 ### Highlights

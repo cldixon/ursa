@@ -531,7 +531,7 @@ async fn saved_positions_round_trip_through_a_session_file() {
         .collect();
     assert_eq!(kinds[1], ("positions", PartKind::F32, 8 * 4));
     assert_eq!(kinds[0].0, "ugr");
-    assert_eq!(reply.result, json!({"skipped": 0}));
+    assert_eq!(reply.result["skipped"], 0);
 }
 
 fn ids(g: &GraphView) -> Vec<&str> {
@@ -896,8 +896,9 @@ async fn hello_comes_first_and_speaks_protocol_1() {
             "protocol": 1,
             "version": env!("CARGO_PKG_VERSION"),
             "transport": "native",
-            "capabilities": [],
+            "capabilities": ["clients", "graphs", "selection", "record", "proposals", "pause"],
             "session": {"kind": "new"},
+            "client": {"id": "c1", "name": "test", "kind": "human"},
         })
     );
     let shared = op(&mut shell, "hello", json!({"protocol": 1})).await;
@@ -1212,7 +1213,7 @@ async fn graph_open_draws_a_kept_result() {
     assert_eq!((view.n_nodes(), view.n_edges()), (5, 5));
     // Without one, the last result.
     let last = op(&mut shell, "graph.open", json!({})).await;
-    assert_eq!(last, json!({"skipped": 0}));
+    assert_eq!(last["skipped"], 0);
     let view = GraphResult::from_bytes(
         &shell
             .handle("graph.open", json!({"text": ""}), Vec::new())
@@ -1373,7 +1374,8 @@ async fn graph_ops_reply_with_named_parts() {
         )
         .await
         .unwrap();
-    assert_eq!(opened.result, json!({"skipped": 0}));
+    assert_eq!(opened.result["skipped"], 0);
+    assert_eq!(opened.result["graph"], "g1");
     // No `positions`: they are only there with POSITIONS.
     let names: Vec<_> = opened.parts.iter().map(|p| (p.name, p.kind)).collect();
     assert_eq!(names, [("ugr", PartKind::Ugr)]);
@@ -1386,7 +1388,10 @@ async fn graph_ops_reply_with_named_parts() {
         .unwrap();
     assert_eq!(
         expanded.result,
-        json!({"out": "+1 node, +1 edge\n", "err": "", "nodes": 4, "edges": 4, "delta": null})
+        json!({
+            "out": "+1 node, +1 edge\n", "err": "", "nodes": 4, "edges": 4, "delta": null,
+            "graph": "g1", "version": 2,
+        })
     );
     assert_eq!(
         (expanded.parts[0].name, expanded.parts[0].kind),
