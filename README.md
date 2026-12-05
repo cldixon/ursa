@@ -4,7 +4,7 @@
 
 Ursa is a SQL engine for graphs, in the spirit of DuckDB. Point the `ursa` command-line tool at an edge list in Parquet, CSV or JSON. Name the edge list as a graph, then run PageRank, Louvain, shortest paths and SQL/PGQ pattern matching as ordinary SQL. There is no server and no load step.
 
-[Website](https://ursagraph.dev) · [Docs](https://ursagraph.dev/docs/) · [Try it in your browser](https://shell.ursagraph.dev/?dataset=tour) · [Releases](https://github.com/cldixon/ursa/releases)
+[Website](https://ursagraph.dev) · [Docs](https://ursagraph.dev/docs/) · [Try it in your browser](https://shell.ursagraph.dev/?example=tour) · [Releases](https://github.com/cldixon/ursa/releases)
 
 ## Install
 

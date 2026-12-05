@@ -5,12 +5,12 @@
 // session. This is the terminal around it, as a real terminal is around the
 // CLI: xterm.js draws the screen (Terminal.svelte), and the line editor here
 // sends the shell each typed line and writes back what it printed. It adds
-// what only a page can do: datasets, Share, Upload, downloads, the Graph view
+// what only a page can do: examples, Share, Upload, downloads, the Graph view
 // (graph-pane.js) and the page's own dot-commands. The bar (Bar.svelte) calls
 // the functions `createShell` returns.
 import type { FitAddon } from "@xterm/addon-fit";
 import type { IMarker, Terminal } from "@xterm/xterm";
-import { DATASETS } from "/datasets.js";
+import { DATASETS, EXAMPLES, findExample } from "/examples.js";
 import { createPane } from "/graph-pane.js";
 import { HELP_FIRST, HIDDEN_COMMANDS, HOST_COMMANDS, LOOKS, SHORTCUTS } from "./commands";
 import { engine, engineStarted, startEngine } from "./engine";
@@ -20,7 +20,10 @@ import { decodeCommands, encodeCommands } from "./share-link";
 import { xtermTheme } from "./theme";
 import { fitLines, formatBytes, visible, wrapWords } from "./text";
 
-export type Dataset = { id: string; title: string; commands: string[] };
+/** A sample graph: what an example sets up first, quietly, and the line shown instead. */
+export type Dataset = { id: string; title: string; example: string; loaded: string; setup: string[] };
+/** An item of the Examples menu: its dataset's setup, then its commands, shown as typed. */
+export type Example = { id: string; title: string; note: string; group?: string; dataset?: string; commands: string[] };
 
 /** The most edges the graph view draws on a phone: ursa.graph_max_edges there (5,000,000 elsewhere, the engine's default). */
 const PHONE_MAX_EDGES = 500_000;
@@ -284,7 +287,7 @@ export function createShell({
   // ---------------------------------------------------------------- running
 
   // Everything that runs does so as a job, one after another: typed lines, the
-  // page's commands, a dataset, Reset. While jobs are waiting the terminal is busy
+  // page's commands, an example, Reset. While jobs are waiting the terminal is busy
   // and keys wait for them (`typeahead`). A job that throws never stops the
   // ones after it: its error is printed, and a crashed engine is replaced.
   let queue: Promise<unknown> = Promise.resolve();
@@ -294,7 +297,7 @@ export function createShell({
   // The lines of the statement being fed, until it runs.
   let statement: string[] = [];
   let uploads: { name: string; url: string; bytes: number }[] = [];
-  // Bumped by every fresh session (Reset, a dataset, a crash): jobs queued for an
+  // Bumped by every fresh session (Reset, an example, a crash): jobs queued for an
   // older session are skipped.
   let generation = 0;
   // What was typed when the page started running its own commands, to put back.
@@ -368,19 +371,25 @@ export function createShell({
    * They are queued at once, so nothing queued later runs between them, and
    * they are skipped if a fresh session starts before they run. What is being
    * typed is put back afterwards. Resolves to whether all of them ran.
+   *
+   * `quiet` commands (an example's setup) run first and are not drawn: `note`
+   * is written once in their place, dimmed. They still count for Share, and
+   * an error in one is printed, as any error is.
    */
-  function runAll(commands: string[], { session = generation, replay = false, fit = false } = {}): Promise<boolean> {
+  function runAll(commands: string[], { session = generation, replay = false, fit = false, quiet = [] as string[], note = "" } = {}): Promise<boolean> {
     let ok = true;
-    const jobs = commands.map((command) =>
+    const all = [...quiet.map((command) => ({ command, echo: false })), ...commands.map((command) => ({ command, echo: true }))];
+    const jobs = all.map(({ command, echo }, i) =>
       enqueue(async () => {
         if (!ok || session !== generation) return (ok = false);
         setAside();
         // A statement left half typed would take this command as its next line.
         if (statement.length) await cancelPending();
-        const lines = fit ? fitLines(command, term.cols - prompt.length - 1) : command.split("\n");
+        if (i === 0 && note) await write(`\x1b[90m${wrapWords(note, term.cols - 1).join("\r\n")}\x1b[0m\r\n`);
+        const lines = echo && fit ? fitLines(command, term.cols - prompt.length - 1) : command.split("\n");
         replaying = replay;
         try {
-          for (const line of lines) ok = (await feed(line, { echo: true })) && ok;
+          for (const line of lines) ok = (await feed(line, { echo })) && ok;
         } finally {
           replaying = false;
         }
@@ -496,17 +505,22 @@ export function createShell({
       }
       case ".tour":
         if (arg) return errorLine("usage: .tour");
-        loadDataset(DATASETS.find((d: Dataset) => d.id === "tour")!);
+        loadExample(findExample("tour")!);
         return true;
+      // .dataset is the name it had before there were examples: it lists the
+      // same, and a dataset's name picks that dataset's first example.
+      case ".example":
       case ".dataset": {
         if (!arg) {
-          const rows = DATASETS.map((d: Dataset) => `('${d.id}', '${d.title.replace(/'/g, "''")}')`).join(", ");
-          return quiet(`SELECT * FROM (VALUES ${rows}) AS datasets(name, title);`);
+          const sq = (t: string) => `'${t.replace(/'/g, "''")}'`;
+          const datasetTitle = (e: Example) => DATASETS.find((d: Dataset) => d.id === (e.dataset ?? "karate"))!.title;
+          const rows = EXAMPLES.map((e: Example) => `(${sq(e.id)}, ${sq(e.title)}, ${sq(datasetTitle(e))})`).join(", ");
+          return quiet(`SELECT * FROM (VALUES ${rows}) AS examples(name, title, dataset);`);
         }
-        const d = DATASETS.find((x: Dataset) => x.id === arg.toLowerCase());
-        if (!d) return errorLine(`no dataset named '${arg}'; .dataset lists them`);
+        const e = findExample(arg);
+        if (!e) return errorLine(`no example named '${arg}'; ${name} lists them`);
         // Queued now, it runs once this line's job has finished.
-        loadDataset(d);
+        loadExample(e);
         return true;
       }
     }
@@ -631,7 +645,7 @@ export function createShell({
 
   // ---------------------------------------------------------------- sessions
 
-  /** A fresh shell (Reset, a dataset, after a crash), and a clear screen. */
+  /** A fresh shell (Reset, an example, after a crash), and a clear screen. */
   async function restart({ clear = true } = {}) {
     const r = await engine("start", { commands: HOST_COMMANDS, hidden: HIDDEN_COMMANDS, shortcuts: SHORTCUTS, graphMaxEdges: onPhone() ? PHONE_MAX_EDGES : undefined, version: __URSA_RELEASE__ });
     prompt = r.prompt;
@@ -643,9 +657,9 @@ export function createShell({
     replaceUrl("");
     if (clear) term.reset();
     cursorRow = 0;
-    // Where to start: the sample graphs. Broken between words when the
-    // terminal is too narrow (a phone) to hold it on one line.
-    const hint = wrapWords("Pick a sample graph from the Datasets menu, or type .dataset karate", term.cols - 1);
+    // Where to start: the examples. Broken between words when the terminal is
+    // too narrow (a phone) to hold it on one line.
+    const hint = wrapWords("Pick an example from the Examples menu, or type .tour", term.cols - 1);
     await write(`Ursa Web Shell running...\r\nUrsa v${r.version}\r\nEnter ".help" for usage hints.\r\n${hint.join("\r\n")}\r\n`);
   }
 
@@ -662,9 +676,11 @@ export function createShell({
     return session;
   }
 
-  function loadDataset(d: Dataset) {
+  /** An example in a fresh session: its dataset set up quietly, then its commands as typed. */
+  function loadExample(e: Example) {
     const session = fresh();
-    return runAll(d.commands, { session, fit: true });
+    const d = DATASETS.find((x: Dataset) => x.id === e.dataset);
+    return runAll(e.commands, { session, fit: true, quiet: d?.setup ?? [], note: d ? `-- ${d.loaded}` : "" });
   }
 
   // ---------------------------------------------------------------- share
@@ -753,9 +769,11 @@ export function createShell({
   engineStarted().then(
     () => {
       const shared = decodeCommands(location.hash);
-      const wanted = DATASETS.find((d: Dataset) => d.id === new URLSearchParams(location.search).get("dataset"));
+      // ?example=pagerank; ?dataset=karate, the older form, still works.
+      const params = new URLSearchParams(location.search);
+      const wanted = findExample(params.get("example") ?? params.get("dataset"));
       if (wanted && !shared.length) {
-        loadDataset(wanted);
+        loadExample(wanted);
       } else {
         const session = fresh();
         if (shared.length) confirmShared(shared, session);
@@ -800,6 +818,7 @@ export function createShell({
     cols: () => term.cols,
     rows: () => term.rows,
     selection: () => term.getSelection(),
+    examples: EXAMPLES,
     datasets: DATASETS,
     // The Graph view: whether it is open, and (once graph.js is loaded) what it
     // draws, a frame's inked pixels, and the node at a canvas pixel.
@@ -858,7 +877,7 @@ export function createShell({
     fresh,
     /** Run a command as if typed (Share and Graph run `.share` and `.graph`). */
     run,
-    loadDataset,
+    loadExample,
     importFiles,
     /** The theme changed: recolour the terminal. */
     retheme: () => {

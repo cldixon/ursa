@@ -5,7 +5,7 @@
 // History, as the console will, and runs them through the pane.
 import { connect, defaultTransport } from "/engine-client.js";
 import { createPane } from "/graph-pane.js";
-import { DATASETS } from "/datasets.js";
+import { DATASETS } from "/examples.js";
 
 const client = connect(defaultTransport(), { name: "pane-host", kind: "human" });
 const history = document.getElementById("history");
@@ -44,10 +44,10 @@ async function exec(command) {
   return r.ok;
 }
 
-/** The karate club's tables and graph: the dataset's CREATEs, fed line by line. */
+/** The karate club's tables and graph: the dataset's setup, fed line by line. */
 async function setup() {
   const karate = DATASETS.find((d) => d.id === "karate");
-  for (const command of karate.commands) {
+  for (const command of karate.setup) {
     if (!/^(--[^\n]*\n)*CREATE/i.test(command)) continue;
     for (const line of command.split("\n")) {
       const r = await client.call("feed", { line });

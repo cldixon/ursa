@@ -66,6 +66,19 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   system until its toggle picks one. The bar's New is now Reset, and Import
   is now Upload, with icons to match: they say what they do.
 
+- **Ursa Shell's Datasets menu is now Examples.** Each item says what it
+  does, with its dataset under it: the tour first, then "PageRank on a
+  karate club", "Several graph algorithms at once", "Communities on a
+  weighted graph" and "Who holds the network together"; "Pattern matching
+  with SQL/PGQ", "A pattern with a condition on its edges" and "Shortest
+  paths"; and, on the million-edge R-MAT graph, PageRank read by range from
+  Parquet and a breadth-first search. An example starts a fresh session and
+  sets up its dataset without showing it, in one line that says what is
+  there; then only its own query runs at the prompt. `?example=pagerank` and
+  `.example pagerank` run one, and `.example` lists them. `?dataset=karate`
+  and `.dataset` still work: a dataset's name runs its first example. The
+  docs' links to the shell use `?example=`.
+
 - **The Ursa Shell names the latest release**, not the development version
   its engine is built at: its banner and `.version` say `Ursa v0.14.0`, not
   `v0.15.0-dev`. The page reads the version from CHANGELOG.md, as the landing
