@@ -53,14 +53,12 @@ const windows = command(INSTALL_WINDOWS);
 				<a class="wordmark" href="/">Ursa</a>
 				<nav aria-label="Site">
 					<a href="/docs/"><BookOpen aria-hidden="true" />Docs</a>
-					<a class="shell" href={SHELL_URL}
-						><SquareTerminal aria-hidden="true" /><span class="ursa-beacon">Shell</span></a
-					>
+					<a class="shell ursa-beacon" href={SHELL_URL}><SquareTerminal aria-hidden="true" />Shell</a>
 					<script is:inline>
-						// The beacon's light runs once a visit (ursa-design/beacon.css), on the
-						// word, not the icon: on later pages the word starts lit.
+						// The beacon's light (ursa-design/beacon.css) crosses the icon and the
+						// word once a visit: on later pages the item starts lit.
 						(() => {
-							const b = document.currentScript.previousElementSibling.querySelector(".ursa-beacon");
+							const b = document.currentScript.previousElementSibling;
 							try {
 								if (sessionStorage.getItem("ursa-beacon")) b.classList.add("ursa-beacon-seen");
 								else sessionStorage.setItem("ursa-beacon", "1");

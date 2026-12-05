@@ -1,16 +1,22 @@
 /* The beacon: one nav item that asks to be clicked (the landing page's
    "Shell"). A slow light, the text colour at full strength (star white on
-   the Night ground, ink on a light page), crosses the word a few times
-   after the page loads, then the word settles, lit, and stays still.
+   the Night ground, ink on a light page), crosses the item a few times
+   after the page loads, then the item settles, lit, and stays still.
 
      <a class="ursa-beacon" href="https://shell.ursagraph.dev">Shell</a>
 
-   The markup is just the word: the light is the text's own background,
-   clipped to the glyphs. Use it on one item at most. With reduced motion
-   there is no light: the word is lit from the start. So it is with
-   .ursa-beacon-seen, which a page sets once the visitor has seen it (the
-   site does, after the first page of a visit), so it does not run again on
-   every page:
+   The item may be a word, or an icon and a word: the light crosses both as
+   one band, since it is a mask over the whole element, not a background
+   clipped to text (which an SVG icon would not catch):
+
+     <a class="ursa-beacon" href="..."><svg>...</svg>Shell</a>
+
+   The item is drawn in the light's colour and dimmed by the mask, to about
+   the nav's muted colour, everywhere but the band. Use it on one item at
+   most. With reduced motion there is no light: the item is lit from the
+   start. So it is with .ursa-beacon-seen, which a page sets once the
+   visitor has seen it (the site does, after the first page of a visit), so
+   it does not run again on every page:
 
      <script>
        if (sessionStorage.getItem("ursa-beacon")) b.classList.add("ursa-beacon-seen");
@@ -18,31 +24,53 @@
      </script>
 
    Timing: after --ursa-beacon-delay, --ursa-beacon-count sweeps, one every
-   --ursa-beacon-period, each crossing the word in the first 45% of its
-   period (2.25 s of 5 s) and resting for the rest. Then the word fades from
-   the nav's colour to the text colour over a second, and holds it. */
+   --ursa-beacon-period, each crossing the item in the first 45% of its
+   period (2.25 s of 5 s) and resting for the rest. Then the item brightens
+   from dim to lit over a second, and holds it. */
+
+/* The mask's dimness, animatable (from dim to 1 as the item settles).
+   Without @property the item still settles, in one step. */
+@property --ursa-beacon-dim {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0.64;
+}
 
 .ursa-beacon {
   --ursa-beacon-delay: 1s;
   --ursa-beacon-period: 5s;
   --ursa-beacon-count: 3;
   --ursa-beacon-light: var(--ursa-fg);
-  display: inline-block;
-  /* The word in its own colour (the nav's), with a soft band of light in
-     it, three times its width, parked off the right edge. */
-  background-image: linear-gradient(
+  /* 0.64 of the text colour over the ground is the nav's muted colour,
+     within a few levels, on the Night and Borealis grounds alike. */
+  --ursa-beacon-dim: 0.64;
+  display: inline-flex;
+  align-items: center;
+  color: var(--ursa-beacon-light);
+  /* A soft band of full opacity in a dim mask, three times the item's
+     width, parked off its edge. */
+  -webkit-mask-image: linear-gradient(
     105deg,
-    currentColor 0%,
-    currentColor 38%,
-    var(--ursa-beacon-light) 50%,
-    currentColor 62%,
-    currentColor 100%
+    rgb(0 0 0 / var(--ursa-beacon-dim)) 0%,
+    rgb(0 0 0 / var(--ursa-beacon-dim)) 38%,
+    #000 50%,
+    rgb(0 0 0 / var(--ursa-beacon-dim)) 62%,
+    rgb(0 0 0 / var(--ursa-beacon-dim)) 100%
   );
-  background-size: 300% 100%;
-  background-position: 100% 0;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
+  mask-image: linear-gradient(
+    105deg,
+    rgb(0 0 0 / var(--ursa-beacon-dim)) 0%,
+    rgb(0 0 0 / var(--ursa-beacon-dim)) 38%,
+    #000 50%,
+    rgb(0 0 0 / var(--ursa-beacon-dim)) 62%,
+    rgb(0 0 0 / var(--ursa-beacon-dim)) 100%
+  );
+  -webkit-mask-size: 300% 100%;
+  mask-size: 300% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: 100% 0;
+  mask-position: 100% 0;
   animation:
     ursa-beacon-sweep var(--ursa-beacon-period) ease-in-out var(--ursa-beacon-delay) var(--ursa-beacon-count) both,
     ursa-beacon-settle 1s ease-out calc(var(--ursa-beacon-delay) + var(--ursa-beacon-period) * var(--ursa-beacon-count))
@@ -51,41 +79,44 @@
 
 .ursa-beacon:hover,
 .ursa-beacon:focus-visible {
-  -webkit-text-fill-color: var(--ursa-fg);
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 
-/* The light crosses from right to left in the first 45% of the period,
-   then waits off the left edge until the next sweep. */
+/* The light crosses the item in the first 45% of the period, then waits
+   off its edge until the next sweep. */
 @keyframes ursa-beacon-sweep {
   0% {
-    background-position: 100% 0;
+    -webkit-mask-position: 100% 0;
+    mask-position: 100% 0;
   }
   45%,
   100% {
-    background-position: 0% 0;
+    -webkit-mask-position: 0% 0;
+    mask-position: 0% 0;
   }
 }
 
-/* After the last sweep: the word lit, and held. */
+/* After the last sweep: the item lit, and held. */
 @keyframes ursa-beacon-settle {
   from {
-    -webkit-text-fill-color: transparent;
+    --ursa-beacon-dim: 0.64;
   }
   to {
-    -webkit-text-fill-color: var(--ursa-fg);
+    --ursa-beacon-dim: 1;
   }
 }
 
 .ursa-beacon.ursa-beacon-seen {
   animation: none;
-  background: none;
-  -webkit-text-fill-color: var(--ursa-fg);
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .ursa-beacon {
     animation: none;
-    background: none;
-    -webkit-text-fill-color: var(--ursa-fg);
+    -webkit-mask-image: none;
+    mask-image: none;
   }
 }

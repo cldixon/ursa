@@ -72,20 +72,9 @@
 	--sl-line-height: var(--ursa-leading-body);
 }
 
-/* The sidebar: "Get started" and "Topics" are small headings over their
-   links, as DuckDB's are; the topic groups under them fold. */
-.sidebar-content ul.top-level > li > details > summary .large {
-	font-size: var(--ursa-text-label);
-	font-weight: 600;
-	letter-spacing: var(--ursa-tracking-label);
-	text-transform: uppercase;
-	color: var(--sl-color-gray-3);
-}
-.sidebar-content ul ul details > summary .large {
-	font-size: var(--sl-text-sm);
-	font-weight: 600;
-	color: var(--sl-color-gray-1);
-}
+/* The sidebar: five sections, one of them a group that folds (Algorithms).
+   Its label takes Starlight's top-level style, the same as the links
+   beside it. */
 .sidebar-content a {
 	border-radius: var(--ursa-radius-sm);
 }

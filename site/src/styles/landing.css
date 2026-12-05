@@ -107,14 +107,12 @@ pre {
 	width: 15px;
 	height: 15px;
 }
-/* Shell: the beacon's light runs on the word, which starts in the nav's
-   colour and settles lit; the icon stays in the nav's colour with the other
-   two. Hovering the icon lights the word too. */
+/* Shell, the beacon: drawn in the text colour and dimmed by the beacon's
+   mask to about the nav's colour, while a light crosses the icon and the
+   word together; then it settles, lit. */
 .bar nav .shell {
+	color: var(--ursa-fg);
 	font-weight: 500;
-}
-.bar nav .shell:hover .ursa-beacon {
-	-webkit-text-fill-color: var(--ursa-fg);
 }
 /* The halftone sweep: beside the text on a wide screen, under it on a
    narrow one, so it never sits behind the words. */

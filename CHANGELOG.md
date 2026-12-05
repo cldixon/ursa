@@ -105,7 +105,10 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   with a title bar, "Install" and the version it installs, "0.14.0
   (latest)", and colours its programs as the shell does. The nav's Docs,
   Shell and GitHub each have an icon (Lucide's book and terminal, and the
-  GitHub mark). The foot of the page is the licence, under a hairline.
+  GitHub mark). Shell's light crosses its icon and its word as one band.
+  The foot of the page is the licence, under a hairline.
+- The docs' sidebar: the Algorithms group's label is set like the sections
+  beside it, not as a small capitalised heading.
 - The "Shell" link in the site's nav (the landing page and the docs) has no
   star. A slow light crosses the word three times when a visit starts, then
   it stays lit; later pages of the visit show it lit from the start, and so
