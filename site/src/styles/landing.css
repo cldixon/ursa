@@ -151,9 +151,11 @@ pre {
 	letter-spacing: var(--ursa-tracking-display);
 	color: var(--ursa-fg);
 }
-/* The subline's last line, the comparison, in the text's full colour. */
+/* The subline's last sentence, the comparison, in the text's full colour,
+   and never broken across lines. */
 .subline .kicker {
 	color: var(--ursa-fg);
+	white-space: nowrap;
 }
 .subline {
 	margin: 28px 0 0;
