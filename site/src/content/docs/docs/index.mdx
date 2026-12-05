@@ -1,66 +1,430 @@
 ---
 title: Documentation
-description: The documentation of Ursa, a SQL engine for graph analytics with a DuckDB-like command-line tool.
-tableOfContents: false
-editUrl: false
+description: Ursa on one page. Install the ursa CLI, define a graph over Parquet, CSV or JSON files, and run graph algorithms and pattern matching in SQL.
+tableOfContents:
+  minHeadingLevel: 2
+  maxHeadingLevel: 2
+editUrl: https://github.com/cldixon/ursa/edit/main/site/src/content/docs/docs/index.mdx
 prev: false
+next: false
 ---
 
-import TopicCard from "../../../components/TopicCard.astro";
-import TopicGrid from "../../../components/TopicGrid.astro";
+import { releaseUrl, version } from "../../../release";
 
-Ursa is a SQL engine for graph analytics: point the `ursa` command-line tool at Parquet, CSV or JSON files and run graph algorithms on them in SQL.
+Ursa is a SQL engine for graph analytics. Point the `ursa` command-line tool at Parquet, CSV or JSON files and run graph algorithms on them in SQL. An edge table is a graph. There is no server and nothing to load first.
 
-## Start here
+This page has what you need to start, top to bottom. The newest release is <a href={releaseUrl}>ursa-cli {version}</a>. The SQL may still change between minor versions; the [changelog](/docs/changelog/) records every change.
 
-<TopicGrid>
-	<TopicCard title="Installation" href="/docs/installation/" icon="download">
-		Install `ursa` on Linux, macOS or Windows, or try a nightly build.
-	</TopicCard>
-	<TopicCard title="Quickstart" href="/docs/quickstart/" icon="rocket">
-		Query a file, define a graph and run PageRank in five minutes.
-	</TopicCard>
-	<TopicCard title="How-to Guides" href="/docs/guides/" icon="list-format">
-		Short answers to common tasks, from reading S3 to shortest paths.
-	</TopicCard>
-</TopicGrid>
+## Try it in your browser
 
-## Topics
-
-<TopicGrid>
-	<TopicCard title="Import & Export" href="/docs/import-export/files/" icon="cloud-download">
-		Files are tables: Parquet, CSV, JSON and Arrow, local or in object storage.
-	</TopicCard>
-	<TopicCard title="SQL" href="/docs/sql/introduction/" icon="document">
-		What Ursa SQL is, and the statements it adds to DataFusion's SQL.
-	</TopicCard>
-	<TopicCard title="Property graphs" href="/docs/graphs/property-graphs/" icon="random">
-		Name an edge table as a graph with `CREATE PROPERTY GRAPH`.
-	</TopicCard>
-	<TopicCard title="Algorithms" href="/docs/graphs/algorithms/" icon="analytics">
-		PageRank, components, communities and more, as table functions.
-	</TopicCard>
-	<TopicCard title="Pattern matching" href="/docs/graphs/pattern-matching/" icon="magnifier">
-		Find patterns and paths with SQL/PGQ's `GRAPH_TABLE`.
-	</TopicCard>
-	<TopicCard title="CLI & Shell" href="/docs/cli/shell/" icon="laptop">
-		The interactive shell, dot-commands, scripts and output modes.
-	</TopicCard>
-	<TopicCard title="Database & Storage" href="/docs/database/database-file/" icon="database">
-		What a `.ursa` file keeps, and how stored graph indexes work.
-	</TopicCard>
-	<TopicCard title="Coming from DuckDB" href="/docs/duckdb/" icon="approve-check-circle">
-		What carries over from DuckDB, and what does not.
-	</TopicCard>
-	<TopicCard title="Function reference" href="/docs/reference/functions/" icon="open-book">
-		Every graph function, its parameters and its output.
-	</TopicCard>
-</TopicGrid>
-
-## Try it without installing
-
-[Ursa Shell](https://shell.ursagraph.dev) is the `ursa` shell in a web page. It runs the same engine, compiled to WebAssembly, in your browser: pick an example from its menu, or upload a file of your own, which stays on your machine.
+[Ursa Shell](https://shell.ursagraph.dev) is the `ursa` shell in a web page. It runs the same engine, compiled to WebAssembly, in your browser. Pick a dataset from **Examples**, or **Upload** a file of your own; it stays on your machine. **Share** gives a link that runs your queries again, and **Reset** starts over.
 
 New to Ursa? **[Take the tour](https://shell.ursagraph.dev/?example=tour)**: four steps on Zachary's karate club, from PageRank and Louvain to shortest paths.
 
-Looking for the Python library, `ursa-graph`? It is on hold; see [its README](https://github.com/cldixon/ursa/tree/main/python).
+## Install
+
+On Linux or macOS:
+
+```bash
+curl -fsSL https://ursagraph.dev/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://ursagraph.dev/install.ps1 | iex
+```
+
+The script downloads the newest `ursa` for your machine from the [releases page](https://github.com/cldixon/ursa/releases), checks its SHA-256 checksum, and puts it in `~/.local/bin` (on Windows, `%LOCALAPPDATA%\ursa\bin`). It needs no `sudo`. Set `URSA_VERSION` or `URSA_INSTALL_DIR` after the pipe to choose the version or the directory.
+
+Ursa is one binary with no dependencies. Prebuilt binaries cover Linux (x86_64 and aarch64), macOS (Intel and Apple silicon) and Windows (x64); you can also download one from the releases page. On anything else, install with Cargo (Rust 1.94 or later):
+
+```bash
+cargo install ursa-cli
+```
+
+Check it runs with `ursa --version`.
+
+**Nightly builds.** `curl -fsSL https://ursagraph.dev/install.sh | URSA_CHANNEL=nightly sh` installs the newest build of `main`. It has features before they are released, and they may still change. Run the installer again without `URSA_CHANNEL` to go back to the stable release.
+
+## A first query
+
+The examples on this page use Zachary's karate club: 34 members of a club, and 78 friendships between them. Download the two files:
+
+```bash
+curl -LO https://raw.githubusercontent.com/cldixon/ursa/main/python/ursa/datasets/data/karate_edges.csv
+curl -LO https://raw.githubusercontent.com/cldixon/ursa/main/python/ursa/datasets/data/karate_nodes.csv
+```
+
+Any file is a table. Name it in `FROM`, in quotes:
+
+```bash
+ursa -c "SELECT * FROM 'karate_edges.csv' LIMIT 3"
+```
+
+```text
+┌───────┬───────┐
+│  src  │  dst  │
+│ Int64 │ Int64 │
+├───────┼───────┤
+│     0 │     1 │
+│     0 │     2 │
+│     0 │     3 │
+└───────┴───────┘
+```
+
+Now start the shell with a database file:
+
+```bash
+ursa club.ursa
+```
+
+The file is created if it does not exist. It keeps the views and graphs you define, and the graph indexes Ursa builds, so the next session starts where this one left off. Without a file name, `ursa` runs in memory and forgets everything when it exits. The rest of this page runs in that shell, in order.
+
+## Define a graph
+
+Name the files as views. A view reads its file each time it is queried; nothing is copied into the database:
+
+```sql
+CREATE VIEW members AS SELECT * FROM 'karate_nodes.csv';
+CREATE VIEW ties    AS SELECT * FROM 'karate_edges.csv';
+```
+
+Then define the graph with `CREATE PROPERTY GRAPH`, from the SQL standard's property graph part (SQL/PGQ):
+
+```sql
+CREATE PROPERTY GRAPH karate
+  VERTEX TABLES (members KEY (id))
+  EDGE TABLES (
+    ties SOURCE KEY (src) REFERENCES members (id)
+         DESTINATION KEY (dst) REFERENCES members (id)
+  );
+```
+
+Every row of `ties` is an edge from `src` to `dst`. Every row of `members` is a node, keyed by `id`, with its other columns as attributes. A member with no ties is still a node. The two key columns must both be integers or both be strings.
+
+The vertex table is optional. Without one, the nodes are the endpoints of the edges:
+
+```sql
+CREATE PROPERTY GRAPH karate_edges_only
+  EDGE TABLES (ties SOURCE KEY (src) DESTINATION KEY (dst));
+```
+
+A graph is a schema with two tables: `karate.edges` holds the edges, and `karate.nodes` one row per node with its attributes:
+
+```sql
+SELECT * FROM karate.nodes LIMIT 3;
+```
+
+```text
+┌───────┬────────┐
+│  id   │  club  │
+│ Int64 │  Utf8  │
+├───────┼────────┤
+│     0 │ Mr. Hi │
+│     1 │ Mr. Hi │
+│     2 │ Mr. Hi │
+└───────┴────────┘
+```
+
+A graph over a view that filters the edges is a subgraph: `CREATE VIEW strong AS SELECT * FROM ties WHERE …`, then a graph over `strong`. `SHOW GRAPHS` lists the graphs, and `DESCRIBE GRAPH karate` lists a graph's columns. To change a graph, write its new definition with `CREATE OR REPLACE PROPERTY GRAPH`; `DROP PROPERTY GRAPH` removes it and leaves its tables alone.
+
+A graph can also have several vertex and edge tables, with labels and properties, as SQL/PGQ allows. A graph definition written for DuckPGQ runs here as it is.
+
+## Run algorithms
+
+An algorithm is a table function. Its first argument is the graph, and it returns one row per node: the node's `id`, and a column named after the algorithm. Parameters are named, with `=>`:
+
+```sql
+SELECT id, round(pagerank, 4) AS pagerank
+FROM pagerank(karate, direction => 'both')
+ORDER BY pagerank DESC
+LIMIT 5;
+```
+
+```text
+┌───────┬──────────┐
+│  id   │ pagerank │
+│ Int64 │ Float64  │
+├───────┼──────────┤
+│    33 │   0.1009 │
+│     0 │    0.097 │
+│    32 │   0.0717 │
+│     2 │   0.0571 │
+│     1 │   0.0529 │
+└───────┴──────────┘
+```
+
+Every edge is stored from `src` to `dst`. Algorithms that walk edges take a `direction`: `'out'` (the default) follows edges from a node, `'in'` edges into it, and `'both'` either way. The karate ties are stored once per friendship, so `'both'` gives the undirected answer. `louvain`, `label_propagation`, `triangle_count` and `clustering_coefficient` always read the graph as undirected.
+
+`algorithms` runs several algorithms over one graph and returns one row per node, with a column for each. Name a column with `name =>`. Join the result to the node table on `id` for the attributes:
+
+```sql
+WITH top AS (
+    SELECT * FROM algorithms(karate,
+                             degree(direction => 'both'),
+                             triangles => triangle_count(),
+                             community => louvain(seed => 1))
+    ORDER BY degree DESC
+    LIMIT 5
+)
+SELECT id, club, degree, triangles, community
+FROM top JOIN karate.nodes USING (id)
+ORDER BY degree DESC;
+```
+
+```text
+┌───────┬─────────┬────────┬───────────┬───────────┐
+│  id   │  club   │ degree │ triangles │ community │
+│ Int64 │  Utf8   │ UInt32 │  UInt32   │  UInt32   │
+├───────┼─────────┼────────┼───────────┼───────────┤
+│    33 │ Officer │     17 │        15 │         2 │
+│     0 │ Mr. Hi  │     16 │        18 │         0 │
+│    32 │ Officer │     12 │        13 │         2 │
+│     2 │ Mr. Hi  │     10 │        11 │         0 │
+│     1 │ Mr. Hi  │      9 │        12 │         0 │
+└───────┴─────────┴────────┴───────────┴───────────┘
+```
+
+All three algorithms run over one index of the graph. Ursa builds it the first time a query needs it and stores it in `club.ursa`, so later queries, in this session or the next, load it instead. If a source file changes, Ursa notices and builds a new one.
+
+**Weights.** A weight is a column of the edge table, or any expression over its columns. Les Misérables has a `weight` column counting how often two characters appear together (download [`lesmis_edges.csv`](https://raw.githubusercontent.com/cldixon/ursa/main/python/ursa/datasets/data/lesmis_edges.csv) the same way):
+
+```sql
+CREATE VIEW lesmis_edges AS SELECT * FROM 'lesmis_edges.csv';
+CREATE PROPERTY GRAPH lesmis
+  EDGE TABLES (lesmis_edges SOURCE KEY (src) DESTINATION KEY (dst));
+
+SELECT id, round(pagerank, 4) AS pagerank
+FROM pagerank(lesmis, weight => weight, direction => 'both')
+ORDER BY pagerank DESC
+LIMIT 3;
+```
+
+```text
+┌─────────┬──────────┐
+│   id    │ pagerank │
+│  Utf8   │ Float64  │
+├─────────┼──────────┤
+│ Valjean │   0.0996 │
+│ Marius  │   0.0517 │
+│ Myriel  │   0.0392 │
+└─────────┴──────────┘
+```
+
+Weights must be non-negative and not null. `weight => log10(1 + weight)` works too, and reuses the same index.
+
+**Traversals** return rows of their own. `hop` returns the nodes within some steps of a set of seeds, and `shortest_path` the edges of a path:
+
+```sql
+SELECT * FROM hop(karate, seeds => [0], steps => 1, direction => 'both');
+```
+
+```sql
+SELECT * FROM shortest_path(karate, source => 0, target => 33, direction => 'both');
+```
+
+```text
+┌───────┬───────┬───────┬─────────┐
+│  src  │  dst  │ step  │  cost   │
+│ Int64 │ Int64 │ Int64 │ Float64 │
+├───────┼───────┼───────┼─────────┤
+│     0 │     8 │     0 │     1.0 │
+│     8 │    33 │     1 │     2.0 │
+└───────┴───────┴───────┴─────────┘
+```
+
+**What there is.** Centrality (PageRank, degree, betweenness, closeness), communities and components (Louvain, label propagation, connected components), triangles and clustering, neighbour aggregation (`neighbors_agg`), force-directed layouts (`layout_fa2`, `layout_fr`), and traversals (`hop`, `random_walk`, `shortest_path`, `induced_edges`). `SELECT * FROM ursa_functions()` lists every function with its parameters, their defaults, and the NetworkX function it matches. The [function reference](/docs/reference/functions/) is the same list as a page.
+
+## Match patterns
+
+`GRAPH_TABLE` finds patterns of nodes and edges and returns them as a table. It is SQL/PGQ's pattern matching, so a query written for another SQL/PGQ engine, such as DuckPGQ, runs here too. Nodes go in parentheses and edges in brackets; `COLUMNS` says what each match returns:
+
+```sql
+SELECT *
+FROM GRAPH_TABLE (karate
+  MATCH (a)-[e]-(b)
+  WHERE a.club = 'Officer' AND b.club = 'Mr. Hi'
+  COLUMNS (a.id AS officer, b.id AS member)
+)
+ORDER BY officer, member
+LIMIT 3;
+```
+
+```text
+┌─────────┬────────┐
+│ officer │ member │
+│  Int64  │ Int64  │
+├─────────┼────────┤
+│       9 │      2 │
+│      27 │      2 │
+│      28 │      2 │
+└─────────┴────────┘
+```
+
+These are friendships between the two clubs. `-[e]-` follows an edge either way; `-[e]->` follows it only as stored, from `a` to `b`. `a.club` is a column of `a`'s vertex table.
+
+A quantifier repeats an edge: `-[e]->{1,3}` is one to three edges, `*` any number, `+` one or more. `ANY SHORTEST` keeps one shortest path, and `path_length`, `vertices` and `edges` describe it:
+
+```sql
+SELECT *
+FROM GRAPH_TABLE (karate
+  MATCH p = ANY SHORTEST (a WHERE a.id = 16)-[e]-*(b WHERE b.id = 26)
+  COLUMNS (path_length(p) AS steps, vertices(p) AS members)
+);
+```
+
+```text
+┌───────┬───────────────────────┐
+│ steps │        members        │
+│ Int64 │ List(non-null Int64)  │
+├───────┼───────────────────────┤
+│     5 │ [16, 5, 0, 8, 33, 26] │
+└───────┴───────────────────────┘
+```
+
+`ALL SHORTEST`, `SHORTEST k` and the path modes (`TRAIL`, `ACYCLIC`, `SIMPLE`) work too. A match is fast when it starts from a few nodes named by their key, as `a.id = 16` does: it follows the graph's index outward from them instead of joining the whole edge table.
+
+The result is a table like any other, so it joins to an algorithm. The most central members tied to member 33:
+
+```sql
+SELECT id, round(pagerank, 4) AS pagerank
+FROM GRAPH_TABLE (karate MATCH (a WHERE a.id = 33)-[]-(b) COLUMNS (b.id AS id))
+JOIN pagerank(karate, direction => 'both') USING (id)
+ORDER BY pagerank DESC
+LIMIT 3;
+```
+
+```text
+┌───────┬──────────┐
+│  id   │ pagerank │
+│ Int64 │ Float64  │
+├───────┼──────────┤
+│    32 │   0.0717 │
+│    31 │   0.0372 │
+│    23 │   0.0315 │
+└───────┴──────────┘
+```
+
+## Files and object storage
+
+A file is a table: name its path or URL in `FROM`, in quotes. The format comes from the extension:
+
+| Extension                    | Format                             |
+| ---------------------------- | ---------------------------------- |
+| `.parquet`                   | Parquet                            |
+| `.csv`                       | CSV, with a header line            |
+| `.json`, `.jsonl`, `.ndjson` | JSON, one object per line          |
+| `.arrow`                     | Arrow IPC                          |
+
+CSV and JSON may be compressed (`.csv.gz`, `.jsonl.zst`). A directory or a glob (`'edges/*.parquet'`) reads every file in it. `read_parquet`, `read_csv` and `read_json` read a file in the format they name, whatever its extension, with options, as in DuckDB:
+
+```sql
+SELECT count(*) AS ties FROM read_csv('karate_edges.csv', header => true, delim => ',');
+```
+
+```text
+┌───────┐
+│ ties  │
+│ Int64 │
+├───────┤
+│    78 │
+└───────┘
+```
+
+`read_csv` takes `header`, `delim`, `quote` and `compression`; `read_json` takes `format => 'array'` for a file that holds one JSON array.
+
+`COPY … TO` writes a query's rows to a file, in the format its extension names, and prints how many rows it wrote:
+
+```sql
+COPY (SELECT * FROM pagerank(karate)) TO 'pagerank.parquet';
+```
+
+```text
+┌────────┐
+│ count  │
+│ UInt64 │
+├────────┤
+│     34 │
+└────────┘
+```
+
+:::tip[Convert large CSV files to Parquet once]
+A view over a CSV or JSON file parses all of it again for every query that reads it. Parquet is much faster to read, and a query reads only the columns it needs. Convert the file once and define the view over the Parquet file: `COPY (FROM 'users.csv.gz') TO 'users.parquet'`.
+:::
+
+**Object storage.** `s3://`, `gs://`, `az://` and `https://` URLs work wherever a path does:
+
+{/* skip */}
+```sql
+CREATE VIEW follows AS
+  SELECT * FROM 's3://my-bucket/social/follows/*.parquet';
+
+CREATE PROPERTY GRAPH social
+  EDGE TABLES (follows SOURCE KEY (follower) DESTINATION KEY (followee));
+
+SELECT * FROM pagerank(social) ORDER BY pagerank DESC LIMIT 10;
+```
+
+Ursa reads only the columns a query needs, and the stored graph index means the second query does not read the edges again. Credentials come from where each cloud's own tools keep them, and nothing is stored in the database file:
+
+- **S3**: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or an AWS profile (`AWS_PROFILE`, SSO logins and assumed roles included), web identity, or the instance's role. The region comes from `AWS_REGION`. For an S3-compatible store (MinIO, R2), set `AWS_ENDPOINT`; for a public bucket, `AWS_SKIP_SIGNATURE=true`.
+- **Google Cloud Storage**: a service account key (`GOOGLE_SERVICE_ACCOUNT`), application default credentials (`gcloud auth application-default login`), or the instance's service account.
+- **Azure Blob Storage**: `AZURE_STORAGE_ACCOUNT_NAME`, then an account key, a service principal, a SAS token, workload or managed identity, or the Azure CLI's login (`AZURE_USE_AZURE_CLI=true`).
+- **HTTPS** URLs need no credentials.
+
+## The database file
+
+A `.ursa` file keeps two things between sessions: the views, external tables and graphs you define (their statements, not their rows), and the graph indexes Ursa builds from them. Opening the database runs the statements again, so a view over a file always sees the file's current contents. Its name must end in `.ursa`.
+
+An index is stored under a key made from the plan that produces the edges and the identity of every file it reads (its path, size and modification time). A changed file means a new index; a different weight reuses the old one. A database moved together with its data still finds its indexes.
+
+One process at a time may have a database open for writing. `ursa club.ursa --readonly` opens it without taking that lock, to query it while another process writes it. Settings start with `ursa.`; set one with `SET` (it lasts for the session) and read it with `SHOW`. `SHOW ALL` lists them.
+
+## The shell and scripts
+
+`ursa` with no SQL to run starts the shell. A statement ends with `;` and may span lines. A line that starts with `.` is a shell command, as in DuckDB: `.help` lists them, `.tables` and `.graphs` list what is defined, `.functions pagerank` shows a function's parameters, `.mode` sets the output format and `.timer on` times each statement. `~/.ursarc` runs when the shell starts.
+
+With SQL to run, `ursa` runs it and exits, as `duckdb -c` does:
+
+```bash
+ursa club.ursa -c "SELECT * FROM degree(karate)"   # one or more statements
+ursa club.ursa -f query.sql                        # a file of SQL and dot-commands
+echo "SHOW GRAPHS;" | ursa club.ursa               # SQL on stdin
+```
+
+If a statement fails, `ursa` prints the error, marking the part of the query to fix, and exits with status 1. `--format` chooses the output: `table` (the default), `csv`, `tsv`, `json`, `ndjson`, `markdown`, `line` or `arrow`. A table shows at most 40 rows; the other formats write every row:
+
+```bash
+ursa club.ursa --format json -c "SELECT * FROM degree(karate) ORDER BY id LIMIT 2"
+```
+
+```text
+[{"id":0,"degree":16},{"id":1,"degree":8}]
+```
+
+**`ursa serve`** opens the Ursa Console in a browser tab, on this machine's engine: a SQL editor, the catalog, result tabs (table, graph view, plan, export) and history. It listens on this machine only, with a one-time token in the link it opens:
+
+```bash
+ursa serve club.ursa
+```
+
+**For coding agents.** `ursa --skill` prints a guide to writing Ursa SQL, built into the binary so it matches the version you run. Save it where your agent loads skills, and have the agent read results as `--format json` or `ndjson`.
+
+## Coming from DuckDB or DuckPGQ
+
+Ursa's SQL works like DuckDB's in the ways you use most: files in `FROM`, `read_csv` and friends, `COPY … TO`, and the shell's flags and dot-commands. The engine underneath is [Apache DataFusion](https://datafusion.apache.org/), so a few things differ:
+
+- An expression without an alias is named the way DataFusion writes it (`SELECT 42` gives a column named `Int64(42)`); name the columns you keep with `AS`.
+- CSV files are read with a header line and a comma, unless `header` or `delim` says otherwise. A `.json` file is read as one object per line.
+- The default catalog and schema are `datafusion` and `public`, not `memory` and `main`.
+- A database file stores views and graphs, not rows, so `CREATE TABLE … AS` is refused in a database session. In memory, it works.
+
+From SQL/PGQ or DuckPGQ, `CREATE PROPERTY GRAPH` and `GRAPH_TABLE … MATCH` run as the standard writes them, and DuckPGQ's algorithm calls, such as `pagerank(pg, Student, know)`, run too.
+
+## Next steps
+
+- The [function reference](/docs/reference/functions/): every graph function, its parameters and its output.
+- The [changelog](/docs/changelog/): every change, newest first.
+- [Ursa on GitHub](https://github.com/cldixon/ursa): the source, issues and releases.
+- Ursa began as a Python library, `ursa-graph`. It is on hold; see [its README](https://github.com/cldixon/ursa/tree/main/python).

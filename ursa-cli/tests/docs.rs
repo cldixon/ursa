@@ -4,7 +4,8 @@
 //!
 //! - **`site_docs_run`**: the SQL on every page of the docs (the website's
 //!   Markdown and MDX pages under `site/src/content/docs/`) runs and prints
-//!   what the page shows.
+//!   what the page shows, and the same for the unpublished pages in
+//!   `site/drafts/`.
 //! - **`readme_examples_run`**: the same for `README.md` and
 //!   `ursa-cli/README.md`.
 //! - **`skill_examples_run`**: the same for `skills/ursa-sql/SKILL.md`.
@@ -297,11 +298,13 @@ fn check(pages: &[PathBuf]) {
     );
 }
 
-/// The docs: the website's pages (site/).
+/// The docs: the website's pages (site/), and the unpublished drafts in
+/// site/drafts/, so a page is still correct when it comes back.
 #[test]
 fn site_docs_run() {
     let mut pages = Vec::new();
     markdown_files(&workspace().join("site/src/content/docs"), &mut pages);
+    markdown_files(&workspace().join("site/drafts"), &mut pages);
     check(&pages);
 }
 

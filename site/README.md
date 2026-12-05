@@ -26,14 +26,22 @@ installers (see [The installers](#the-installers)).
   to `ursa-design/` does not show, run `bun install` here again.
 - `src/content/docs/docs/`: the docs. Starlight serves only this tree: its
   pages are under `docs/` in the collection, so each one's URL starts with
-  `/docs/`. `index.mdx` is the overview, `/docs/`.
-- `astro.config.mjs`: Starlight's settings, the sidebar ("Get started",
-  then "Topics" and its groups) and the code blocks' theme.
+  `/docs/`. For now the docs are one page, `index.mdx` at `/docs/`, plus
+  the two generated pages: the function reference and the changelog.
+- `drafts/docs/`: the topic pages the docs had before they became one page
+  (installation, quickstart, graphs, files, the shell, the database file,
+  DuckDB and DuckPGQ, result metadata), kept but not published. Starlight
+  does not read this folder; the docs test still runs their SQL. To bring one
+  back, move it into `src/content/docs/docs/`, add it to the sidebar and
+  remove its entry from `redirects` in `astro.config.mjs`.
+- `astro.config.mjs`: Starlight's settings, the sidebar (the page, the
+  function reference and the changelog), the redirects from the old topic
+  pages' URLs to sections of the page, and the code blocks' theme.
 - The docs take their fonts, colours and the Shell beacon from the design
   system, `../ursa-design` (a local dependency); `src/styles/docs.css` maps
   Starlight's colours onto its roles, Night palette only.
 - `src/components/`: the docs header (with the Shell link), the site
-  title and the overview's cards.
+  title and the old overview's cards (unused while the docs are one page).
 - `src/styles/`: `docs.css` (the docs' colours and layout) and `landing.css`
   (the landing page's). Both take their fonts from `ursa-design`.
 - `cloudflare.config.ts`: the Worker, `ursa-site`, static assets only.
@@ -47,7 +55,7 @@ The docs pages here are the only copy of Ursa's docs (the old Zensical site's
 checks them:
 
 - `site_docs_run` runs every ```` ```sql ```` block on every page under
-  `src/content/docs/` and compares its output with the ```` ```text ```` block
+  `src/content/docs/` and `drafts/`, and compares its output with the ```` ```text ```` block
   after it. The convention is at the top of `ursa-cli/tests/docs.rs`; in an
   `.mdx` page, skip a block with `{/* skip */}` on the line before it.
 - `src/content/docs/docs/reference/functions.md` is generated from
