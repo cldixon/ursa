@@ -7,7 +7,7 @@
 // screen as text, as a person would. It loads every dataset from the Datasets
 // menu, types SQL at the prompt (one line and several), runs dot-commands (the
 // shell's and the page's), downloads the last result in each format, imports a
-// file, replays a shared link in a fresh page, and checks New, the theme toggle
+// file, replays a shared link in a fresh page, and checks Reset, the theme toggle
 // and history, Shift+Enter, Ctrl+C, overlapping datasets and an engine crash. It
 // also checks the keyboard (Tab out of the terminal, the Datasets menu's keys,
 // the focus after a click), a phone's bar and SQL, and the grey text's
@@ -394,7 +394,7 @@ for (const format of ["csv", "parquet", "json", "arrow"]) {
   check(bytes > 0, `.export ${format}`, `${download.suggestedFilename()} ${bytes} bytes`);
 }
 
-// Import: a file from this computer becomes a view.
+// Upload: a file from this computer becomes a view.
 await page.setInputFiles("#file-input", {
   name: "my_ties.csv",
   mimeType: "text/csv",
@@ -523,12 +523,12 @@ replay = await openShared(linkTo([".print \x1b[2J\x1b[8mhidden\x07\u009b0m", "SE
 }
 await replay.close();
 
-// New: a fresh session and a clear screen.
+// Reset: a fresh session and a clear screen.
 await page.click("#new");
 await idle();
-check((await screen()).startsWith("Ursa Web Shell running"), "New clears the screen");
+check((await screen()).startsWith("Ursa Web Shell running"), "Reset clears the screen");
 await type("SELECT count(*) FROM members;");
-check((await after("SELECT count(*) FROM members")).includes("Error: "), "New starts an empty session");
+check((await after("SELECT count(*) FROM members")).includes("Error: "), "Reset starts an empty session");
 
 // Shift+Enter adds a line to what is typed; it doesn't run it.
 await page.keyboard.type("SELECT 7 AS seven,");
@@ -583,12 +583,12 @@ await idle();
   const text = await screen();
   check(!text.includes("Error: ") && (await tables()) === queries(datasets[2].commands), "a dataset picked during another replaces it cleanly", `${await tables()} tables`);
 }
-// New during a dataset: the dataset stops; the session is empty.
+// Reset during a dataset: the dataset stops; the session is empty.
 await page.click("#datasets");
 await page.click(`#dataset-menu button:has-text("${datasets[1].title}")`);
 await page.click("#new");
 await idle();
-check(!(await screen()).includes("Error: ") && (await tables()) === 0, "New during a dataset stops it", `${await tables()} tables`);
+check(!(await screen()).includes("Error: ") && (await tables()) === 0, "Reset during a dataset stops it", `${await tables()} tables`);
 
 // The line editor: wide characters, wrapping, resizing, colour and its keys.
 {
@@ -802,14 +802,21 @@ if (overSocket) {
   check(lastTable(await after("SELECT 41 + 1 AS answer;")).rows[0]?.[0] === "42", "the shell works after an engine crash");
 }
 
-// The theme toggle, remembered.
+// The bar's buttons say what they do.
+const labels = await page.evaluate(() => [...document.querySelectorAll(".menu > button .label, .menu .dropdown > button")].map((e) => e.textContent!.trim()));
+check(labels.slice(0, 3).join(",") === "Reset,Share,Upload", "the bar says Reset, Share and Upload", labels.join(","));
+
+// The theme: dark until the visitor picks one, though the system (headless
+// Chromium's) is light. The toggle's choice is remembered.
 const theme0 = await page.evaluate(() => document.documentElement.dataset.theme ?? "");
+const ground0 = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--ursa-bg").trim());
+check(theme0 === "dark" && ground0 === "#0b0a0f", "the shell starts dark on a light system", `${theme0 || "system"}, ${ground0}`);
 await page.click("#theme");
 const theme1 = await page.evaluate(() => document.documentElement.dataset.theme ?? "");
 await page.reload();
 await ready(page);
 const theme2 = await page.evaluate(() => document.documentElement.dataset.theme ?? "");
-check(theme1 !== theme0 && theme2 === theme1, "theme toggle", `${theme0 || "system"} → ${theme1} → ${theme2} after reload`);
+check(theme1 === "light" && theme2 === theme1, "theme toggle", `${theme0 || "system"} → ${theme1} → ${theme2} after reload`);
 if (shots) await page.screenshot({ path: `${shots}/shell-start-${theme1}.png` });
 
 // A narrow screen: tables fit it.
@@ -862,6 +869,7 @@ await small.close();
 // terminal's background, in both themes.
 for (const scheme of ["light", "dark"] as const) {
   const ctx = await browser.newContext({ viewport: { width: 1000, height: 700 }, colorScheme: scheme });
+  await pinTheme(ctx, scheme);
   const p = await ctx.newPage();
   await p.goto(base);
   await ready(p);
@@ -876,6 +884,15 @@ for (const scheme of ["light", "dark"] as const) {
 // The Graph view (.graph): a result, a query or a property graph drawn in a
 // pane beside the terminal (under it on a phone), loaded only when first
 // asked for. Headless Chromium draws it with WebGL2 (SwiftShader).
+/** The shell starts dark; a context made for a scheme shows that one, as if the visitor had picked it. */
+async function pinTheme(ctx: Awaited<ReturnType<typeof browser.newContext>>, scheme: "light" | "dark") {
+  await ctx.addInitScript((s) => {
+    try {
+      if (!localStorage.getItem("ursa-theme")) localStorage.setItem("ursa-theme", s);
+    } catch {}
+  }, scheme);
+}
+
 /** A context watched for Content Security Policy violations, as the main one is. */
 async function watchedContext(options: Parameters<typeof browser.newContext>[0]) {
   const ctx = await browser.newContext(options);
@@ -943,6 +960,7 @@ async function settledCols(p: Page) {
 }
 for (const scheme of ["light", "dark"] as const) {
   const gctx = await watchedContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: scheme });
+  await pinTheme(gctx, scheme);
   const g = await gctx.newPage();
   const vizRequests: string[] = [];
   g.on("request", (r) => {
@@ -1418,11 +1436,11 @@ for (const scheme of ["light", "dark"] as const) {
   await g.click("#graph-close");
   check(!(await graphOpen(g)) && (await focused(g)) === "terminal", "the close button closes the pane", await focused(g));
   check((await errors(g)) === 0, "no errors from the graph view (since the dataset cleared the screen)", `${await errors(g)}`);
-  // New, or a dataset, closes the pane.
+  // Reset, or a dataset, closes the pane.
   await type(".graph karate", g);
   await g.click("#new");
   await idle(g);
-  check(!(await graphOpen(g)), "New closes the graph view");
+  check(!(await graphOpen(g)), "Reset closes the graph view");
   await type(".dataset karate", g);
   await type(".graph karate", g);
   check(await graphOpen(g), ".graph karate after a fresh session");
@@ -2047,6 +2065,7 @@ const legendText = (p: Page) =>
   });
 for (const scheme of ["light", "dark"] as const) {
   const sctx = await watchedContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: scheme });
+  await pinTheme(sctx, scheme);
   const s = await sctx.newPage();
   await s.goto(`${base}/?dataset=karate`);
   await ready(s);

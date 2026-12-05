@@ -5,8 +5,8 @@ stored in R2 (#279, part of #277). It is the `ursa` shell itself, in a
 terminal, as DuckDB's web shell is DuckDB's CLI: the shell (dot-commands, SQL a
 line at a time, DuckDB-style tables) is the `ursa-shell` crate, compiled into
 `ursa-wasm` as `WebShell` and run in a Web Worker; the page draws it with
-xterm.js. Around it is a bar laid out after DuckDB's web shell: New, Share,
-Import, a Datasets menu and a light/dark toggle.
+xterm.js. Around it is a bar laid out after DuckDB's web shell: Reset, Share,
+Upload, a Datasets menu and a light/dark toggle.
 
 Ursa Shell is the CLI in a page. The graph view still works (`.graph`), but
 the page does not offer it: no button, no mention in `.help`, the tour or
@@ -24,11 +24,11 @@ static assets and an R2 bucket.
 
 - `shell/`: the page, a Svelte 5 app built with Vite (`vite.config.ts`; no
   SvelteKit). `index.html` links the styles and mounts `src/App.svelte` in
-  the body: `Bar.svelte` (New, Share, Import, the theme toggle),
+  the body: `Bar.svelte` (Reset, Share, Upload, the theme toggle),
   `DatasetsMenu.svelte` and `Terminal.svelte` (xterm.js, with the page's
   cell widths). What has no UI is plain TypeScript in `src/lib/`, without
   Svelte: `shell.ts` (the session: the queue of jobs, feeding the shell,
-  the page's own dot-commands, Share, Import, the Graph view's sink and
+  the page's own dot-commands, Share, Upload, the Graph view's sink and
   `window.ursaShell`), `line-editor.ts` (what each key does to what is
   typed, and the escapes that draw it), `cells.ts` (cell widths and
   graphemes), `history.ts`, `share-link.ts`, `text.ts`, `theme.ts`,
@@ -149,13 +149,13 @@ static assets and an R2 bucket.
   - **Share** copies a link whose fragment holds the session's commands;
     opening it lists them, with control characters shown as escapes, and asks
     `Run N shared commands? [y/N]`: only `y` replays them, and a link's
-    `.export` is skipped, so a link never downloads files. **Import** adds
+    `.export` is skipped, so a link never downloads files. **Upload** adds
     files from this computer (`WebShell.addFile`, at `memory://uploads/<name>`,
     where characters other than ASCII letters, digits, `.`, `_` and `-` become
     `_` and a name so changed gets a hash of the original) and defines a view
     over each, named after the file and quoted (`"données"`, `"order"`).
   - **`COPY … TO 'name.parquet'` writes a file in the session** (#517), at
-    `memory://uploads/name.parquet`, beside the imported ones: a browser has
+    `memory://uploads/name.parquet`, beside the uploaded ones: a browser has
     no disk. `FROM 'name.parquet'` then reads it (a session file is found by
     its name before the datasets' files are), and `.files` lists it as
     `written here`. `.csv`, `.json` and `.arrow` are written too, with
@@ -167,11 +167,12 @@ static assets and an R2 bucket.
     (`ursa_engine::session_files`): DataFusion's file sinks start tokio
     tasks, and the browser has no tokio runtime, so they ended the engine.
     The files last as long as the session; `.export` downloads a result.
-    **New** starts a fresh session. The theme follows the system until the
-    toggle picks one, which is remembered; the terminal's colours follow it.
+    **Reset** starts a fresh session. The theme is dark until the toggle
+    picks one, which is remembered; the terminal's colours follow it. The
+    console keeps following the system until its toggle picks one.
     A click on a bar button hands the focus back to the terminal; pressed from
     the keyboard, the button keeps it. Under 640px the bar is one row: "Ursa"
-    without "Web Shell", and under 420px icons for New, Share and Import.
+    without "Web Shell", and under 420px icons for Reset, Share and Upload.
   - **The Graph view** (`public/graph.js`, `public/graph-worker.js`):
     `.graph` (typed: the page offers no button for it) draws the last result as a graph in a
     pane beside the terminal, or under it under 640px; `.graph QUERY` draws a
@@ -745,7 +746,7 @@ static assets and an R2 bucket.
     (about 1 MB gzipped), so a session that draws nothing downloads neither.
     The terminal keeps the focus and refits to its half (xterm's fit addon,
     then the engine's width); Esc (in the terminal or the pane) or the
-    close button closes the pane, and New or a dataset does too. In the
+    close button closes the pane, and Reset or a dataset does too. In the
     pane, drag or the arrow keys pan, the wheel or `+`/`-` zoom, a
     double-click on empty space or `0` fits, and a double-click on a node
     expands it (#443, above). A click on a node selects it (#438):
@@ -989,9 +990,9 @@ http://localhost:8788.
 `tests/e2e.ts` drives the page in headless Chromium against a running site
 (`bun run preview`, `bun run dev` or a deploy): every dataset in the menu, SQL typed
 at the prompt (one line, several, an error), every dot-command, a long table,
-downloads in each format, Import (with awkward file names), a shared link
+downloads in each format, Upload (with awkward file names), a shared link
 replayed in a fresh page (answered y and N, and a crafted one with escape
-sequences and `.export`), New, the theme toggle and history; the Graph view
+sequences and `.export`), Reset, the theme toggle and history; the Graph view
 (`.graph` on a result, a query and a property graph, its errors, pixels drawn
 in both themes; `SIZE BY` and `COLOR BY` from an algorithm, a vertex column and
 `NODES (…)`, each of their errors, at least two palette colours read back in

@@ -5,7 +5,7 @@
 // session. This is the terminal around it, as a real terminal is around the
 // CLI: xterm.js draws the screen (Terminal.svelte), and the line editor here
 // sends the shell each typed line and writes back what it printed. It adds
-// what only a page can do: datasets, Share, Import, downloads, the Graph view
+// what only a page can do: datasets, Share, Upload, downloads, the Graph view
 // (graph-pane.js) and the page's own dot-commands. The bar (Bar.svelte) calls
 // the functions `createShell` returns.
 import type { FitAddon } from "@xterm/addon-fit";
@@ -52,7 +52,7 @@ export function createShell({
   fit: FitAddon;
   /** Where the Graph view goes, beside the terminal. */
   workspace: HTMLElement;
-  /** Open the file picker (Import, `.files add`). */
+  /** Open the file picker (Upload, `.files add`). */
   pickFiles: () => void;
 }) {
   /** Tables fit the terminal, a column kept free. */
@@ -284,7 +284,7 @@ export function createShell({
   // ---------------------------------------------------------------- running
 
   // Everything that runs does so as a job, one after another: typed lines, the
-  // page's commands, a dataset, New. While jobs are waiting the terminal is busy
+  // page's commands, a dataset, Reset. While jobs are waiting the terminal is busy
   // and keys wait for them (`typeahead`). A job that throws never stops the
   // ones after it: its error is printed, and a crashed engine is replaced.
   let queue: Promise<unknown> = Promise.resolve();
@@ -294,7 +294,7 @@ export function createShell({
   // The lines of the statement being fed, until it runs.
   let statement: string[] = [];
   let uploads: { name: string; url: string; bytes: number }[] = [];
-  // Bumped by every fresh session (New, a dataset, a crash): jobs queued for an
+  // Bumped by every fresh session (Reset, a dataset, a crash): jobs queued for an
   // older session are skipped.
   let generation = 0;
   // What was typed when the page started running its own commands, to put back.
@@ -431,7 +431,7 @@ export function createShell({
       // A plain .help starts with the tour, before the list.
       if (!r.err && /^\s*\.help\s*;?\s*$/.test(line)) await write(HELP_FIRST.flatMap((l) => wrapWords(l, term.cols - 1)).join("\r\n") + "\r\n\r\n");
       await output(r.out + r.err);
-      if (r.flow === "exit") await write("This shell lives in the page: New starts a fresh session.\r\n");
+      if (r.flow === "exit") await write("This shell lives in the page: Reset starts a fresh session.\r\n");
       if (!r.pending) {
         const done = statement.join("\n");
         statement = [];
@@ -631,7 +631,7 @@ export function createShell({
 
   // ---------------------------------------------------------------- sessions
 
-  /** A fresh shell (New, a dataset, after a crash), and a clear screen. */
+  /** A fresh shell (Reset, a dataset, after a crash), and a clear screen. */
   async function restart({ clear = true } = {}) {
     const r = await engine("start", { commands: HOST_COMMANDS, hidden: HIDDEN_COMMANDS, shortcuts: SHORTCUTS, graphMaxEdges: onPhone() ? PHONE_MAX_EDGES : undefined, version: __URSA_RELEASE__ });
     prompt = r.prompt;
@@ -684,7 +684,7 @@ export function createShell({
     } catch {
       await write(`A link that replays ${n} is in the address bar.\r\n`);
     }
-    if (uploads.length) await write("Imported files stay in this browser: whoever opens the link imports them again.\r\n");
+    if (uploads.length) await write("Uploaded files stay in this browser: whoever opens the link uploads them again.\r\n");
     return true;
   }
 
@@ -718,9 +718,9 @@ export function createShell({
     });
   }
 
-  // ---------------------------------------------------------------- import
+  // ---------------------------------------------------------------- upload
 
-  /** Import: each file from this computer becomes a view named after it. */
+  /** Upload: each file from this computer becomes a view named after it. */
   function importFiles(files: File[]) {
     for (const file of files) {
       // Letters (any script) and digits; the rest become _.
@@ -854,7 +854,7 @@ export function createShell({
 
   // What the bar and the page do with the shell.
   return {
-    /** New: a fresh session. */
+    /** Reset: a fresh session. */
     fresh,
     /** Run a command as if typed (Share and Graph run `.share` and `.graph`). */
     run,

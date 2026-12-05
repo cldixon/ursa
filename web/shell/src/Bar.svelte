@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The bar, laid out after DuckDB's web shell: New, Share, Import, the
+  // The bar, laid out after DuckDB's web shell: Reset, Share, Upload, the
   // Datasets menu, the name and the light/dark toggle. A click on a button
   // hands the keys back to the terminal; pressed from the keyboard (a click
   // with no pointer), the button keeps the focus.
@@ -14,7 +14,7 @@
   }: {
     /** The shell, once the terminal is open. */
     shell: Shell | null;
-    /** Import's file picker, which `.files add` opens too. */
+    /** Upload's file picker, which `.files add` opens too. */
     fileInput?: HTMLInputElement;
   } = $props();
 
@@ -42,9 +42,9 @@
 
 <header class="bar">
   <nav class="menu" aria-label="Shell">
-    <button id="new" type="button" title="Start a new session" onclick={press((s) => s.fresh())}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="label">New</span></button>
+    <button id="new" type="button" title="Start a fresh, empty session" onclick={press((s) => s.fresh())}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9M4.5 4.5V9H9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="label">Reset</span></button>
     <button id="share" type="button" title="Copy a link that replays this session" onclick={press((s) => s.run(".share"))}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.3l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="label">Share</span></button>
-    <button id="import" type="button" title="Add a CSV, Parquet or JSON file from your computer" onclick={press(() => fileInput!.click())}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7.5 10.5 12 15l4.5-4.5M5 15v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="label">Import</span></button>
+    <button id="import" type="button" title="Upload a CSV, Parquet or JSON file from your computer" onclick={press(() => fileInput!.click())}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7.5 7.5 12 3l4.5 4.5M5 15v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="label">Upload</span></button>
     <DatasetsMenu
       datasets={DATASETS}
       onpick={(dataset, pointer) => {
