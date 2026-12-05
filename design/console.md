@@ -288,6 +288,64 @@ Every event goes to every connection attached to the session, whichever one's re
 - **Arrow Flight SQL:** browsers can't speak gRPC without a proxy, and it has no notion of graphs, the open graph, or events. A Flight SQL endpoint for BI tools could be added to `ursa-server` later, beside this protocol.
 - **Server-rendered graphs:** the graph view's interactivity (picking, camera, aggregation as you zoom) needs the scene in the browser, and the layout already runs well there.
 
+### 4.8 Paired mode: clients, graph tabs, the Record
+
+C4's additions (URSA-88; the design is the Linear document *Console design: humans and agents in one session*, and its boards in Paper). Each is additive and behind a capability in `hello`'s reply: `clients`, `graphs`, `selection`, `record` (notes and findings), `proposals` and `pause`. A client that knows none of them, such as the shell's page, works as before.
+
+**Clients and presence** (capability `clients`).
+
+- Each connection is a client with an `id` the server gives it (`c1`, `c2`, …). `hello`'s reply says it: `client: {id, name, kind}`. A session with one client (the browser demo's) calls it `c1`.
+- `activity` entries and every event below name a client as `{id, name, kind}`.
+- `clients` gives `{clients: [presence]}`, and a `presence` event `{clients: [presence]}` is sent whenever it changes: a client joins or leaves, a request starts or ends, the agents are paused, a client focuses a graph, an agent's proposals start or stop waiting.
+- A presence is `{id, name, kind, state, doing?, since?, graph?, waiting?}`:
+  - `state` is `idle`, `running`, `paused` (an agent whose requests are held) or `waiting` (an agent with proposals waiting on a human, and nothing running);
+  - `doing` is what runs, as its `activity` summary; `since` is when it started (ms since the epoch), so a page shows "running louvain · 4.2 s";
+  - `graph` is the graph tab the client shows; `waiting` counts its pending proposals.
+
+**Running steps.** `activity` is sent when a request that makes an entry starts, with `state: "running"`, and again when it ends, with `state: "done"` and the same `id`. A client keeps the later one. A cancelled request ends with `error: "cancelled"`.
+
+**Cancelling and pausing** (capability `pause`).
+
+- `cancel {client}` (instead of `target`) stops the request that client is running now. Only a human may cancel another client's request, and only an agent's. Natively only, like `cancel {target}`.
+- `agent.pause` holds every request from an agent client that has not started; `agent.resume` runs them, in the order they came, before anything newer. Only a human may pause or resume. Both send `presence`. A held request may still be cancelled by its own client. While agents are paused, a human's requests run as they come: they overtake the held ones, which is the one exception to §4.5's single order.
+
+**Graph tabs** (capability `graphs`). The session keeps up to 8 open graphs, each a drawing with its own expansions, hides, undo and version.
+
+- A graph is `{id, owner, title, result?, nodes, edges, version}`. `id` is `g1`, `g2`, …; `owner` is the client that opened it.
+- `graph.open` takes `new: true` to open a graph in a tab of its own; without it, it replaces the drawing in the client's focused graph, as before (the shell's page). With `graph` and no `text` or `result`, it changes nothing and sends that graph as it is now: how a page draws a tab it did not open, or redraws one another client changed. Its result gains `graph`, `owner` and `version`.
+- `graph.explore`, `graph.find`, `graph.notShown`, `graph.inspect` and `graph.close` take `graph`. Without it, they act on the client's focused graph.
+- `graph.focus {graph}` says which tab a client shows. `graph.open` focuses the client on the graph it opened. Focus is the client's own: it never changes another's.
+- `graphs` lists the open graphs, and a `graphs` event `{graphs: [...]}` is sent when one opens, closes or is renamed.
+- A `graph` event `{graph, by, version, nodes, edges}` is sent when a graph's drawing changes. It carries no delta: a page showing that graph says it changed and redraws it when its user asks (P3), with `graph.open {graph}`.
+- **Ownership.** A human may explore any graph. An agent's `graph.explore` on a graph it does not own fails with kind `forbidden`, saying to post a proposal.
+- **Limits.** Opening a ninth graph closes the least recently used one that no client is focused on; if every graph is focused, the opening fails. Closing a graph sends `graphs`, and makes its proposals stale.
+- `version` starts at 1 and counts the drawing's changes: a step that changed what is shown, an undo, a redo, a new drawing in the same tab.
+
+**Selections** (capability `selection`).
+
+- `selection.set {graph?, nodes}` sets the client's selection in a graph (node slots, as the view numbers them) and sends a `selection` event `{client, graph, nodes}`.
+- `selections {graph?}` gives every client's selection in a graph: `{graph, selections: [{client, nodes}]}`.
+- An agent's `graph.find` selects what it found in the agent's own selection, and sends `selection`. A human's selection is set by the page, as the user clicks.
+- `explorer.selection` is a table of every selection in the session: `client`, `client_name`, `graph` and `id` (the node's key, as text). It changes as selections do, and is never stored in a database.
+
+**Notes and findings** (capability `record`). They are entries in the Record: the `history` op gives them, and `activity` sends them, with `op` `note` or `finding`.
+
+- `note.post {text, anchor?}` adds a note and gives `{id}`. `anchor` is what it is about: `{selection: {graph, nodes}}`, `{result}`, `{finding}` or `{proposal}`. Anyone may post one.
+- `finding.post {claim, body?, steps, graph?, state?}` adds a finding and gives `{id}`. `steps` are the ids of the entries that support it; `graph` the tab that shows it. `state` is `new` or `drafting` (the claim may then be empty).
+- `finding.set {id, state?, claim?, body?, steps?, note?}` changes one. Its author may change the claim, the body and the steps, and move it from `drafting` to `new`. A human may set `opened`, `kept`, `dismissed`, or `new` again (Undo).
+- A finding's entry carries `finding: {id, claim, body, steps, graph, state, by, kept_by?}`, updated in place, and each change sends a `finding` event `{finding}`.
+
+**Proposals** (capability `proposals`).
+
+- `proposal.post {summary, command, graph, version?}` proposes a graph step on a graph: an explore command (`.expand 33 …`), or a `.graph …` that opens a new tab. Only an agent may post one. `version` defaults to the graph's version now. It gives `{id}`.
+- `proposal.preview {id, on?}` (a human): with `on` (the default), it runs the step on a copy of the graph and replies with its delta (part `delta`, UGR) and `{nodes, edges}` counts, without changing anything. One proposal at a time is previewing; `on: false` ends it.
+- `proposal.apply {id}` (a human) runs the step on the graph as the human who applied it. Its `activity` entry credits both: `client` is the human, and `proposed: {id, client}` names the agent's proposal.
+- `proposal.decline {id, note?}` (a human) declines it; `proposal.restore {id}` (a human) makes a declined one pending again (Undo), or stale if its graph has moved on.
+- States: `pending`, `previewing`, `applied`, `declined`, `stale`. A proposal becomes stale when its graph's version moves past the one it was made for, or its graph closes; a stale proposal cannot be previewed or applied.
+- A proposal's entry carries `proposal: {id, summary, command, graph, version, state, by, decided_by?, note?}`, updated in place, and each change sends a `proposal` event `{proposal}`.
+
+**Errors.** A new kind, `forbidden`: the client may not do this (an agent applying a proposal, a human posting one, an agent exploring a graph it does not own).
+
 ## 5. `ursa serve`
 
 ```
@@ -400,8 +458,8 @@ The protocol makes an agent a second client of the same session. That gives the 
     - `catalog`, `sources`, `graph_open` and `graph_explore`;
     - `graph_snapshot`, a PNG of the graph view as the human sees it, through the view's offscreen read-back (`ursa-viz`'s snapshot), which the page sends on request;
     - `selection`, the nodes the human has selected.
-- **C4, paired mode:**
-  - The agent's requests run on the human's session. They appear in the console's History and the graph pane as they happen (the `activity` and `graph` events), marked as the agent's.
+- **C4, paired mode** (§4.8 has the protocol):
+  - The agent's requests run on the human's session. They appear in the console's Record (History, renamed) as they happen, marked as the agent's. The agent draws in graph tabs of its own, and changes one of the human's only through a proposal the human applies: the human's view changes only when the human acts.
   - The human can pause the agent's queue, and the session can be `--read-only`.
   - `explorer.selection` (graph-explorer.md §4, #447) lets the agent query what the human picked: "why are these five connected?"
 
