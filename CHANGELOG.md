@@ -99,9 +99,10 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   is PowerShell's for a visitor on Windows. The example, the six features
   and the footer are gone; the docs and the shell carry them. The corner
   shows the latest release (not main's `-dev` version), linking to it.
-- The landing page says what Ursa does: "PageRank, communities, shortest
-  paths and graph patterns, over Parquet, CSV and JSON on disk or in object
-  storage. Like DuckDB, for graphs." The install one-liner is a code block
+- The landing page says what Ursa does: "From Parquet to PageRank in
+  seconds, straight from disk or object storage. Community detection,
+  shortest paths, centrality, graph patterns and more. Like DuckDB, for
+  graphs." The install one-liner is a code block
   with a title bar, "Install" and the version it installs, "0.14.0
   (latest)", and colours its programs as the shell does. The nav's Docs,
   Shell and GitHub each have an icon (Lucide's book and terminal, and the

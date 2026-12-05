@@ -322,6 +322,21 @@ pre {
 	}
 }
 
+/* A short window (a 13" laptop, 720px less the browser's chrome): less air
+   around the lead, so the screen still fits without scrolling. */
+@media (max-height: 50rem) {
+	.lead {
+		padding-block: var(--ursa-space-6) var(--ursa-space-8);
+	}
+	.subline {
+		margin-top: 20px;
+	}
+	.actions,
+	.install {
+		margin-top: 24px;
+	}
+}
+
 /* A phone: the same screen, smaller, so it still fits a phone's window.
    The two buttons share a line, and the sweep is a band under the text. */
 @media (max-width: 30rem) {
