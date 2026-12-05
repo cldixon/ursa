@@ -40,9 +40,31 @@ function ursaCodeTheme(type) {
 	};
 }
 
+// The old topic pages' URLs, each to the section it was folded into.
+const redirects = {
+	"/docs/installation": "/docs/get-started/",
+	"/docs/quickstart": "/docs/get-started/",
+	"/docs/guides": "/docs/get-started/",
+	"/docs/sql/introduction": "/docs/get-started/",
+	"/docs/cli/shell": "/docs/get-started/",
+	"/docs/cli/command-line": "/docs/get-started/",
+	"/docs/sql/statements": "/docs/sql/",
+	"/docs/graphs/property-graphs": "/docs/sql/",
+	"/docs/graphs/pattern-matching": "/docs/sql/",
+	"/docs/duckdb": "/docs/sql/",
+	"/docs/duckpgq": "/docs/sql/",
+	"/docs/graphs/algorithms": "/docs/algorithms/",
+	"/docs/graphs/traversals": "/docs/algorithms/",
+	"/docs/import-export/files": "/docs/files/",
+	"/docs/import-export/object-storage": "/docs/files/",
+	"/docs/import-export/output": "/docs/files/",
+	"/docs/database/database-file": "/docs/files/",
+};
+
 export default defineConfig({
 	site: "https://ursagraph.dev",
 	trailingSlash: "always",
+	redirects,
 	integrations: [
 		starlight({
 			title: "Ursa Docs",
@@ -99,81 +121,21 @@ export default defineConfig({
 				// One-click light/dark toggle in place of the Auto/Light/Dark select.
 				ThemeSelect: "./src/components/ThemeToggle.astro",
 			},
+			// Five sections for now. The topic pages that were here are folded
+			// into them or kept, unpublished, in drafts/; their old URLs
+			// redirect (see redirects, above).
 			sidebar: [
+				{ label: "Get started", slug: "docs/get-started" },
+				{ label: "SQL and graphs", slug: "docs/sql" },
 				{
-					label: "Get started",
+					label: "Algorithms",
 					items: [
-						{ label: "Overview", slug: "docs" },
-						{ label: "Installation", slug: "docs/installation" },
-						{ label: "Quickstart", slug: "docs/quickstart" },
-						{ label: "How-to Guides", slug: "docs/guides" },
+						{ label: "Using algorithms", slug: "docs/algorithms" },
+						{ label: "Function reference", slug: "docs/reference/functions" },
 					],
 				},
-				{
-					label: "Topics",
-					items: [
-						{
-							label: "Import & Export",
-							collapsed: true,
-							items: [
-								{ label: "Files", slug: "docs/import-export/files" },
-								{ label: "Object storage", slug: "docs/import-export/object-storage" },
-								{ label: "Output formats", slug: "docs/import-export/output" },
-							],
-						},
-						{
-							label: "SQL",
-							collapsed: true,
-							items: [
-								{ label: "Introduction", slug: "docs/sql/introduction" },
-								{ label: "Statements", slug: "docs/sql/statements" },
-							],
-						},
-						{
-							label: "Graphs",
-							collapsed: true,
-							items: [
-								{ label: "Property graphs", slug: "docs/graphs/property-graphs" },
-								{ label: "Algorithms", slug: "docs/graphs/algorithms" },
-								{ label: "Traversals", slug: "docs/graphs/traversals" },
-								{ label: "Pattern matching", slug: "docs/graphs/pattern-matching" },
-							],
-						},
-						{
-							label: "CLI & Shell",
-							collapsed: true,
-							items: [
-								{ label: "The shell", slug: "docs/cli/shell" },
-								{ label: "Command line", slug: "docs/cli/command-line" },
-							],
-						},
-						{
-							label: "Database & Storage",
-							collapsed: true,
-							items: [
-								{ label: "The database file", slug: "docs/database/database-file" },
-								{ label: "Settings", slug: "docs/database/settings" },
-							],
-						},
-						{
-							label: "Coming from DuckDB",
-							collapsed: true,
-							items: [
-								{ label: "Differences from DuckDB", slug: "docs/duckdb" },
-								{ label: "Coming from SQL/PGQ or DuckPGQ", slug: "docs/duckpgq" },
-							],
-						},
-						{
-							label: "Reference",
-							collapsed: true,
-							items: [
-								{ label: "Function reference", slug: "docs/reference/functions" },
-								{ label: "Result metadata", slug: "docs/reference/metadata" },
-								{ label: "Changelog", slug: "docs/changelog" },
-							],
-						},
-					],
-				},
+				{ label: "Files and storage", slug: "docs/files" },
+				{ label: "Changelog", slug: "docs/changelog" },
 			],
 		}),
 	],
