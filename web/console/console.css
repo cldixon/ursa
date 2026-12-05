@@ -49,9 +49,26 @@
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-.panel:focus-visible,
 .statusbar:focus-visible {
   outline-offset: -2px;
+}
+/* A panel with the keyboard (F6, a skip link) is not a selection, so it
+   takes no violet ring: a 1px inset line in the muted text colour (4.5:1 on
+   the ground, so it is still plainly seen) and a bar before its title in
+   the text colour (URSA-92). */
+.panel:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--muted);
+}
+.panel:focus-visible > .panel-head .panel-toggle { color: var(--fg); }
+.panel:focus-visible > .panel-head::before {
+  content: "";
+  flex: none;
+  width: 3px;
+  height: 14px;
+  margin-right: 2px;
+  border-radius: 2px;
+  background: var(--fg);
 }
 
 /* ---------------------------------------------------------------- skip links */

@@ -41,6 +41,10 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   closed. The engine sends no row counts, so a table still shows its column
   count. `tests/console-panels.ts` checks the order, the flat list and the
   tree's keys.
+- **A focused panel is no longer marked like a selection** (URSA-92). F6 or
+  a skip link marks the panel with a 1px inset line in the muted text
+  colour and a bar before its title, in place of the violet ring, so it
+  stays plainly visible. `tests/console.ts` checks it.
 
 ### Fixed
 

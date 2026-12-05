@@ -186,8 +186,20 @@ const first = await page.evaluate(() => {
 check(first.text === "Skip to the editor" && first.visible && first.outline !== "none", "Tab first reaches a visible skip link, with a focus ring", JSON.stringify(first));
 await page.keyboard.press("Enter");
 check((await page.evaluate(() => document.activeElement?.id)) === "editor", "the skip link moves the keyboard to the editor");
-const focusShown = await page.evaluate(() => getComputedStyle(document.activeElement!).outlineStyle !== "none");
-check(focusShown, "the focused panel shows a focus ring");
+// A panel's focus is its own, quieter mark, not the selection's violet
+// ring: a 1px inset line in the muted text colour, and a bar before its
+// title (URSA-92).
+const focusShown = await page.evaluate(() => {
+  const el = document.activeElement!;
+  const s = getComputedStyle(el);
+  const bar = getComputedStyle(el.querySelector(".panel-head")!, "::before");
+  return { outline: s.outlineStyle, shadow: s.boxShadow, bar: bar.content !== "none" && parseFloat(bar.width) >= 2 };
+});
+check(
+  focusShown.outline === "none" && /inset/.test(focusShown.shadow) && /\b1px\b/.test(focusShown.shadow) && focusShown.bar,
+  "the focused panel shows its focus: a 1px inset line and a bar by its title, not a ring",
+  JSON.stringify(focusShown),
+);
 await page.keyboard.press("F6");
 check((await page.evaluate(() => document.activeElement?.id)) === "results", "F6 moves to the next panel");
 await page.keyboard.press("Shift+F6");
