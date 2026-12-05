@@ -7,16 +7,22 @@ export const HOST_COMMANDS = [
   [".dataset", "?NAME?", "List the sample datasets, or load one in a fresh session"],
   [".export", "FORMAT", "Download the last result: csv, parquet, json or arrow"],
   [".files", "?add?", "List the files you can query by name; add picks some from your computer"],
-  [".graph", "?QUERY|NAME? ?AS …? ?SIZE BY x? ?COLOR BY y? ?GROUP BY z?", "Draw the last result as a graph, by what it is (edges by src and dst or two id columns, nodes by id with the graph's edges among them, a hop's rings, a pattern's matches, or paths), or a query's, or a property graph's, its nodes sized and coloured by a column or an algorithm (.graph karate SIZE BY pagerank COLOR BY louvain); AS edges(x, y) says what the columns are, and .help graph lists every clause; the pane says what it was drawn as; click a node or an edge to select it (Shift+click adds a node) and the inspector shows its row, in a panel the view moves aside for so every node stays in reach; i moves to the inspector; / in the pane finds nodes (.find) and f fits the selection in view; GROUP BY z draws a disc for each group in place of its nodes (.graph karate GROUP BY club, .graph g GROUP BY louvain), and a double-click on a disc opens the group where it is (.expand group:N; again, or .collapse group:N, closes it); a large graph is drawn aggregated once it is laid out, a disc for each group of nodes, opened as the view zooms in (a in the pane, or .graph detail on|off, draws every node and edge instead); double-click a node, or press Enter with nodes selected, to add its neighbours (it runs .expand ID here; Shift adds up to 5,000; .graph echo off stops showing those commands); Esc clears the selection, then closes it"],
+  // Hidden (HIDDEN_COMMANDS): the page still runs it, for the graph view.
+  [".graph", "?QUERY|NAME?", "Draw the last result, a query's or a property graph's as a graph"],
   [".history", "?N?", "Show the last N commands (default 20)"],
   [".share", "", "Copy a link that replays this session's commands"],
-  [".tour", "", "Take the tour: five steps on the karate club, from PageRank to a drawing"],
+  [".tour", "", "Take the tour: four steps on the karate club, from PageRank to shortest paths"],
 ];
 
-// What `.help` says first: where to start, and how to draw a graph.
+// Commands that run but are not offered: .help, completion and "did you mean"
+// leave them out. The graph view's: .graph (above, the page's) and the explore
+// commands the engine adds. The view still works, but it is the console's
+// (ursa serve) to offer; Ursa Shell is the CLI in a page.
+export const HIDDEN_COMMANDS = [".graph", ".find", ".expand", ".collapse", ".hide", ".show", ".undo", ".redo"];
+
+// What `.help` says first: where to start.
 export const HELP_FIRST = [
-  "New here? .tour runs a five-step tour, and .dataset loads a sample graph.",
-  "Draw a graph: .graph karate draws a property graph, and .graph alone the last result.",
+  "New here? .tour runs a four-step tour, and .dataset loads a sample graph.",
 ];
 
 // Every key of the line editor (line-editor.ts); the e2e test checks the keys against it.

@@ -144,6 +144,46 @@ async fn start_is_a_fresh_session_with_the_hosts_commands() {
 }
 
 #[tokio::test]
+async fn hidden_commands_run_but_are_not_offered() {
+    let mut shell = session();
+    let commands = json!([[".graph", "?QUERY?", "Draw the last result as a graph"]]);
+    let hidden = json!([".graph", ".find", ".expand"]);
+    op(
+        &mut shell,
+        "start",
+        json!({"commands": commands, "hidden": hidden}),
+    )
+    .await;
+    // They still run: the host's goes back to the host.
+    let graph = run(&mut shell, ".graph").await;
+    assert_eq!(graph["flow"], "host");
+    assert_eq!(graph["command"], ".graph");
+    assert_eq!(run(&mut shell, ".find 1").await["flow"], "host");
+    // But .help, .help graph and "did you mean" leave them out.
+    let help = run(&mut shell, ".help").await;
+    let help = help["out"].as_str().unwrap();
+    let listed: Vec<&str> = help
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    for name in [".graph", ".find", ".expand"] {
+        assert!(!listed.contains(&name), "{name} is listed: {help}");
+    }
+    assert!(
+        listed.contains(&".hide") && listed.contains(&".graphs"),
+        "{help}"
+    );
+    let graph_help = run(&mut shell, ".help graph").await;
+    let graph_help = graph_help["out"].as_str().unwrap();
+    assert!(
+        graph_help.contains("GRAPH_TABLE") && !graph_help.contains("Draw a graph"),
+        "{graph_help}"
+    );
+    let typo = run(&mut shell, ".expnd").await;
+    assert!(!typo["err"].as_str().unwrap().contains(".expand"), "{typo}");
+}
+
+#[tokio::test]
 async fn operations_fail_with_a_kind_and_a_message() {
     let mut shell = session();
     let unknown = shell

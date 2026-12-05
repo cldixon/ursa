@@ -6,7 +6,13 @@ terminal, as DuckDB's web shell is DuckDB's CLI: the shell (dot-commands, SQL a
 line at a time, DuckDB-style tables) is the `ursa-shell` crate, compiled into
 `ursa-wasm` as `WebShell` and run in a Web Worker; the page draws it with
 xterm.js. Around it is a bar laid out after DuckDB's web shell: New, Share,
-Import, Graph, a Datasets menu and a light/dark toggle. The engine reads Parquet and
+Import, a Datasets menu and a light/dark toggle.
+
+Ursa Shell is the CLI in a page. The graph view still works (`.graph`), but
+the page does not offer it: no button, no mention in `.help`, the tour or
+the datasets, and the shell is started with the graph commands hidden
+(`HIDDEN_COMMANDS` in `shell/src/lib/commands.ts`). The console
+(`ursa serve`) is where the graph view belongs. The engine reads Parquet and
 CSV over HTTP with range requests. The Worker here serves files and does no
 query work.
 
@@ -18,7 +24,7 @@ static assets and an R2 bucket.
 
 - `shell/`: the page, a Svelte 5 app built with Vite (`vite.config.ts`; no
   SvelteKit). `index.html` links the styles and mounts `src/App.svelte` in
-  the body: `Bar.svelte` (New, Share, Import, Graph, the theme toggle),
+  the body: `Bar.svelte` (New, Share, Import, the theme toggle),
   `DatasetsMenu.svelte` and `Terminal.svelte` (xterm.js, with the page's
   cell widths). What has no UI is plain TypeScript in `src/lib/`, without
   Svelte: `shell.ts` (the session: the queue of jobs, feeding the shell,
@@ -123,13 +129,15 @@ static assets and an R2 bucket.
   - **Dot-commands** are the CLI's (`.help`, `.tables`, `.describe`,
     `.functions`, `.maxrows`, `.maxwidth`, `.timer`, `.mode`, …; `.help graph`
     is a page on the graph SQL, whose forms the e2e test runs), and the page's
-    own, which the shell lists in `.help` and hands back to the page:
+    own, which the shell lists in `.help` (all but the hidden `.graph`) and
+    hands back to the page:
     `.clear`, `.dataset ?NAME?`, `.export FORMAT` (downloads the last result as
     CSV, Parquet, JSON or Arrow), `.files ?add?`, `.graph ?QUERY|NAME? ?AS …? ?SIZE BY x? ?COLOR BY y?`
     (`.help graph` lists every clause),
     `.history ?N?` and `.share`. The explore commands (`.expand`, `.find`, `.hide`, `.show`,
     `.undo`, `.redo`, `.graph history`) are the shell's own list
-    (`ursa-shell`'s `EXPLORE_COMMANDS`), handed back the same way.
+    (`ursa-shell`'s `EXPLORE_COMMANDS`), handed back the same way; the page
+    hides them (`start`'s `hidden`), so `.help` and completion leave them out.
   - **Datasets.** Picking one starts a fresh session and runs its commands at
     the prompt, as if typed: its views and `CREATE PROPERTY GRAPH`, then two or
     three queries that show the graph functions, `GRAPH_TABLE` patterns and
@@ -163,10 +171,9 @@ static assets and an R2 bucket.
     toggle picks one, which is remembered; the terminal's colours follow it.
     A click on a bar button hands the focus back to the terminal; pressed from
     the keyboard, the button keeps it. Under 640px the bar is one row: "Ursa"
-    without "Web Shell", and under 420px icons for New, Share, Import and
-    Graph.
+    without "Web Shell", and under 420px icons for New, Share and Import.
   - **The Graph view** (`public/graph.js`, `public/graph-worker.js`):
-    `.graph` (or the Graph button) draws the last result as a graph in a
+    `.graph` (typed: the page offers no button for it) draws the last result as a graph in a
     pane beside the terminal, or under it under 640px; `.graph QUERY` draws a
     query's and `.graph NAME` a property graph's (or a table's). The engine
     makes the graph (`ursa-engine`'s `graph::view`, through `WebShell.graph`

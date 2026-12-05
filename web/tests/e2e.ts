@@ -288,9 +288,14 @@ check(help.includes(".describe NAME") && help.includes(".share") && help.include
 await type(".help graph");
 check((await after(".help graph")).includes("ANY SHORTEST | ALL SHORTEST | SHORTEST k"), ".help graph");
 {
-  // .help starts with where to begin: the tour, and how to draw a graph.
+  // .help starts with where to begin: the tour. The graph view is the
+  // console's: .help offers none of its commands, though they still run.
   const first = help.split("\n.clear")[0];
-  check(first.includes(".tour") && first.includes(".graph karate"), ".help names .tour and .graph before the list", JSON.stringify(first.slice(0, 120)));
+  check(first.includes(".tour") && !first.includes(".graph"), ".help names .tour before the list, and not .graph", JSON.stringify(first.slice(0, 120)));
+  const listed = help.split("\n").map((l) => l.split(/\s+/)[0]);
+  const offered = [".graph", ".find", ".expand", ".collapse", ".hide", ".show", ".undo", ".redo"].filter((c) => listed.includes(c));
+  check(offered.length === 0 && listed.includes(".graphs"), ".help hides the graph view's commands", offered.join(", "));
+  check((await page.locator("#graph").count()) === 0, "the bar has no Graph button");
 }
 await type(".help shortcuts");
 check((await after(".help shortcuts")).includes("Shift+Enter"), ".help shortcuts (the page's keys)");
@@ -1403,13 +1408,11 @@ for (const scheme of ["light", "dark"] as const) {
   await g.keyboard.press("Escape");
   check(!(await graphOpen(g)) && (await focused(g)) === "terminal", "Esc in the pane, with nothing selected, closes it, focus back in the terminal", await focused(g));
 
-  // The Graph button draws the last result; a click hands the keys back to the terminal.
+  // .graph alone, though .help no longer offers it, draws the last result.
   await type("SELECT * FROM ties;", g);
-  await g.click("#graph");
+  await type(".graph", g);
   await idle(g);
-  check((await after(".graph", g)).startsWith("Drawing 78 edges, 34 nodes") && (await graphOpen(g)) && (await focused(g)) === "terminal", "the Graph button draws the last result", (await after(".graph", g)).split("\n")[0]);
-  const buttonLabel = await g.evaluate(() => document.getElementById("graph")!.textContent!.trim());
-  check(buttonLabel === "Graph", "the Graph button is named", buttonLabel);
+  check((await after(".graph", g)).startsWith("Drawing 78 edges, 34 nodes") && (await graphOpen(g)), ".graph draws the last result", (await after(".graph", g)).split("\n")[0]);
   // The close button closes it.
   await g.click("#graph-close");
   check(!(await graphOpen(g)) && (await focused(g)) === "terminal", "the close button closes the pane", await focused(g));
@@ -1581,14 +1584,10 @@ for (const scheme of ["light", "dark"] as const) {
         out.split("\n").slice(-6).join(" "),
       );
     }
-    // .help graph lists the clauses.
+    // .help graph is the graph SQL only: .graph is hidden, so its clauses are not listed.
     await type(".help graph", s);
     const help = await after(".help graph", s);
-    check(
-      ["AS edges(src, dst [, weight])", "AS nodes(id)", "AS path(nodes [, edges])", "AS hops(seed, id, distance)", "ON graph", "LAYOUT force|rings|layers"].every((part) => help.includes(part)),
-      ".help graph lists .graph's clauses",
-      help.slice(-600),
-    );
+    check(help.includes("GRAPH_TABLE") && !help.includes("Draw a graph") && !help.includes("AS edges(src, dst"), ".help graph leaves out .graph's clauses", help.slice(-600));
   }
   // The explore session (#440): commands typed in the terminal change the
   // engine's graph, which answers with what changed and a delta. (Drawing the
@@ -3438,7 +3437,7 @@ for (const phone of [false, true]) {
 // The tour (`.tour`, ?dataset=tour, the first item of the Datasets menu): on a
 // phone, it runs end to end with no error, its tables fit the screen, its
 // Louvain step matches the club's real split but for one member, and it draws
-// the club.
+// nothing: the graph view is the console's.
 {
   const tctx = await watchedContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   const p = await tctx.newPage();
@@ -3455,11 +3454,7 @@ for (const phone of [false, true]) {
   const factions = lastTable(lines.slice(0, lines.findIndex((l) => l.includes("Step 4"))).join("\n"));
   check(JSON.stringify(factions.rows) === '[["0","Mr. Hi","16"],["1","Mr. Hi","1"],["1","Officer","17"]]', "the tour's factions match the club's split", JSON.stringify(factions.rows));
   check(JSON.stringify(lastTable(text).rows.map((r) => r[1])) === '["[0, 8, 33]","[0, 13, 33]","[0, 19, 33]","[0, 31, 33]"]', "the tour's shortest paths", JSON.stringify(lastTable(text).rows));
-  await graphSettled(p);
-  const info = await graphInfo(p);
-  check((await graphOpen(p)) && info.nodes === 34 && info.edges === 78, "the tour draws the club", JSON.stringify(info));
-  const tourLegend = await legendText(p);
-  check(/colou?r: club/.test(tourLegend) && tourLegend.includes("Mr. Hi (17)") && tourLegend.includes("Officer (17)") && /size: pagerank/.test(tourLegend), "the tour colours the club by side and sizes it by PageRank", tourLegend);
+  check(!(await graphOpen(p)) && !text.includes(".graph"), "the tour draws nothing and mentions no .graph");
   if (shots) await p.screenshot({ path: `${shots}/tour-phone.png` });
   // .tour runs it again, in a fresh session.
   await p.click("#terminal");

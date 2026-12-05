@@ -12,7 +12,7 @@ import type { FitAddon } from "@xterm/addon-fit";
 import type { IMarker, Terminal } from "@xterm/xterm";
 import { DATASETS } from "/datasets.js";
 import { createPane } from "/graph-pane.js";
-import { HELP_FIRST, HOST_COMMANDS, LOOKS, SHORTCUTS } from "./commands";
+import { HELP_FIRST, HIDDEN_COMMANDS, HOST_COMMANDS, LOOKS, SHORTCUTS } from "./commands";
 import { engine, engineStarted, startEngine } from "./engine";
 import { History } from "./history";
 import { drawInput, editKey, eraseInput, insert as inserted } from "./line-editor";
@@ -428,7 +428,7 @@ export function createShell({
       statement = [];
       ok = (await hostCommand(r.command)) !== false;
     } else {
-      // A plain .help starts with the tour and .graph, before the list.
+      // A plain .help starts with the tour, before the list.
       if (!r.err && /^\s*\.help\s*;?\s*$/.test(line)) await write(HELP_FIRST.flatMap((l) => wrapWords(l, term.cols - 1)).join("\r\n") + "\r\n\r\n");
       await output(r.out + r.err);
       if (r.flow === "exit") await write("This shell lives in the page: New starts a fresh session.\r\n");
@@ -633,7 +633,7 @@ export function createShell({
 
   /** A fresh shell (New, a dataset, after a crash), and a clear screen. */
   async function restart({ clear = true } = {}) {
-    const r = await engine("start", { commands: HOST_COMMANDS, shortcuts: SHORTCUTS, graphMaxEdges: onPhone() ? PHONE_MAX_EDGES : undefined });
+    const r = await engine("start", { commands: HOST_COMMANDS, hidden: HIDDEN_COMMANDS, shortcuts: SHORTCUTS, graphMaxEdges: onPhone() ? PHONE_MAX_EDGES : undefined });
     prompt = r.prompt;
     promptColor = r.promptColor;
     sendWidth();
