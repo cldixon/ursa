@@ -84,15 +84,37 @@ pre {
 	font-size: 15px;
 	line-height: 18px;
 }
+/* Each item an icon and a word: a book (reading), a terminal (a live
+   prompt), the GitHub mark (source). Lucide's glyphs at 16px take its
+   2px stroke as 1.33px; the filled GitHub mark is a pixel smaller, so the
+   three weigh the same. */
 .bar nav a {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--ursa-space-2);
 	color: var(--ursa-muted);
 	text-decoration: none;
 }
 .bar nav a:hover {
 	color: var(--ursa-fg);
 }
-.bar nav .ursa-beacon {
+.bar nav svg {
+	flex: none;
+	width: 16px;
+	height: 16px;
+}
+.bar nav a[href*="github.com"] svg {
+	width: 15px;
+	height: 15px;
+}
+/* Shell: the beacon's light runs on the word, which starts in the nav's
+   colour and settles lit; the icon stays in the nav's colour with the other
+   two. Hovering the icon lights the word too. */
+.bar nav .shell {
 	font-weight: 500;
+}
+.bar nav .shell:hover .ursa-beacon {
+	-webkit-text-fill-color: var(--ursa-fg);
 }
 /* The halftone sweep: beside the text on a wide screen, under it on a
    narrow one, so it never sits behind the words. */
@@ -179,25 +201,35 @@ pre {
 	border-radius: var(--ursa-radius-full);
 }
 
-/* The install command and, beside it, the version it installs (a pill that
-   opens that release's notes, as DuckDB's install page labels its command).
-   On a phone the pill wraps under the command. */
-.get {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: var(--ursa-space-3);
-	margin-top: 28px;
-}
+/* The install command, framed as a code block with a title bar: "Install"
+   on the left and the version it installs on the right (always the latest;
+   there is no picker), as DuckDB's install page heads its command. */
 .install {
+	width: fit-content;
+	max-width: 100%;
+	margin-top: 28px;
+	border-radius: var(--ursa-radius-md);
+	background: var(--ursa-surface);
+}
+.install-head {
+	display: flex;
+	justify-content: space-between;
+	gap: var(--ursa-space-6);
+	padding: 8px 14px 8px var(--ursa-space-4);
+	border-bottom: 1px solid color-mix(in srgb, var(--ursa-fg) 8%, transparent);
+	font-size: 13px;
+	line-height: 18px;
+	color: var(--ursa-muted);
+}
+.install-head .version {
+	font-family: var(--ursa-font-mono);
+	color: var(--ursa-fg);
+}
+.install-body {
 	display: flex;
 	align-items: flex-start;
 	gap: var(--ursa-space-3);
-	width: fit-content;
-	max-width: 100%;
 	padding: var(--ursa-space-1) var(--ursa-space-2) var(--ursa-space-1) var(--ursa-space-4);
-	border-radius: var(--ursa-radius-md);
-	background: var(--ursa-surface);
 	font-family: var(--ursa-font-mono);
 	font-size: var(--ursa-text-code);
 	line-height: 20px;
@@ -222,32 +254,6 @@ pre {
 }
 .install .program {
 	color: var(--ursa-code-command);
-}
-.version {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	height: 28px;
-	padding-inline: 12px 10px;
-	border-radius: var(--ursa-radius-full);
-	background: color-mix(in srgb, var(--ursa-fg) 8%, transparent);
-	color: var(--ursa-fg);
-	font-family: var(--ursa-font-mono);
-	font-size: 13px;
-	line-height: 16px;
-	text-decoration: none;
-	transition: background-color 0.15s;
-}
-.version:hover {
-	background: color-mix(in srgb, var(--ursa-fg) 14%, transparent);
-}
-.version svg {
-	width: 12px;
-	height: 12px;
-	color: var(--ursa-muted);
-}
-.version:focus-visible {
-	border-radius: var(--ursa-radius-full);
 }
 #copy {
 	position: relative;
@@ -345,11 +351,9 @@ pre {
 		font-size: 15px;
 		white-space: nowrap;
 	}
-	.get {
-		margin-top: 20px;
-	}
 	.install {
 		width: 100%;
+		margin-top: 20px;
 	}
 	.sweep {
 		height: 80px;

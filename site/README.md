@@ -18,11 +18,12 @@ installers (see [The installers](#the-installers)).
   (`src/styles/landing.css` imports `ursa-design`). It is one screen with no
   scrolling, after the Paper file's Landing page ("AS BUILT · Landing"):
   what Ursa is, the shell and the docs, the install one-liner (PowerShell's
-  on Windows) with a pill beside it for the version it installs, and the
+  on Windows) under a title bar naming the version it installs, and the
   licence along the foot. Anything more belongs in the docs. The version is
   the latest release, never main's `-dev` version: the first released
-  heading in `CHANGELOG.md`, read at build time (`src/release.ts`), linking
-  to that release's notes in the docs' Changelog. bun copies a
+  heading in `CHANGELOG.md`, read at build time (`src/release.ts`). Icons
+  are Lucide's (`@lucide/astro`, one import per icon) and, for brands such
+  as GitHub, Simple Icons' official paths; no hand-drawn glyphs. bun copies a
   `file:` dependency into `node_modules` rather than linking it: if a change
   to `ursa-design/` does not show, run `bun install` here again.
 - `src/content/docs/docs/`: the docs. Starlight serves only this tree: its

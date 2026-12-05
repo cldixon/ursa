@@ -3,11 +3,17 @@
 // system (ursa-design, the Night palette), dark only. One screen, no scrolling
 // (the Paper file's Landing page, the "AS BUILT · Landing" frame): the nav,
 // what Ursa is, the two ways in (the browser shell and the docs), the install
-// one-liner with the version it installs beside it, the halftone sweep, and
-// the licence along the foot. Everything else is one click away, in the docs
+// one-liner under a header naming the version it installs (the latest: there
+// is no picker), the halftone sweep, and the licence along the foot. Everything else is one click away, in the docs
 // or the shell.
 import { ANALYTICS_BEACON, GITHUB_URL, INSTALL, INSTALL_WINDOWS, SHELL_URL, TOUR_URL } from "../consts";
-import { releaseNotes, version } from "../release";
+import { version } from "../release";
+// Icons: Lucide for the interface's glyphs, one set on one 24px grid; the
+// GitHub mark is the brand's own path (Simple Icons), unmodified.
+import BookOpen from "@lucide/astro/icons/book-open";
+import Copy from "@lucide/astro/icons/copy";
+import SquareTerminal from "@lucide/astro/icons/square-terminal";
+import { siGithub } from "simple-icons";
 import "../styles/landing.css";
 
 // The install command, coloured as the shell colours a command: the programs
@@ -46,20 +52,25 @@ const windows = command(INSTALL_WINDOWS);
 			<header class="bar">
 				<a class="wordmark" href="/">Ursa</a>
 				<nav aria-label="Site">
-					<a href="/docs/">Docs</a>
-					<a class="ursa-beacon" href={SHELL_URL}>Shell</a>
+					<a href="/docs/"><BookOpen aria-hidden="true" />Docs</a>
+					<a class="shell" href={SHELL_URL}
+						><SquareTerminal aria-hidden="true" /><span class="ursa-beacon">Shell</span></a
+					>
 					<script is:inline>
-						// The beacon's light runs once a visit (ursa-design/beacon.css): on later
-						// pages the word starts lit.
+						// The beacon's light runs once a visit (ursa-design/beacon.css), on the
+						// word, not the icon: on later pages the word starts lit.
 						(() => {
-							const b = document.currentScript.previousElementSibling;
+							const b = document.currentScript.previousElementSibling.querySelector(".ursa-beacon");
 							try {
 								if (sessionStorage.getItem("ursa-beacon")) b.classList.add("ursa-beacon-seen");
 								else sessionStorage.setItem("ursa-beacon", "1");
 							} catch {}
 						})();
 					</script>
-					<a href={GITHUB_URL}>GitHub</a>
+					<a href={GITHUB_URL}
+						><svg viewBox="0 0 24 24" aria-hidden="true"><path d={siGithub.path} fill="currentColor"></path></svg
+						>GitHub</a
+					>
 				</nav>
 			</header>
 
@@ -73,8 +84,12 @@ const windows = command(INSTALL_WINDOWS);
 					<a class="button primary" href={TOUR_URL}>Try it in your browser</a>
 					<a class="button" href="/docs/">Read the docs</a>
 				</div>
-				<div class="get">
-					<div class="install">
+				<section class="install" aria-label="Install">
+					<header class="install-head">
+						<span>Install</span>
+						<span><span class="version">{version}</span> (latest)</span>
+					</header>
+					<div class="install-body">
 						<span class="prompt" aria-hidden="true">$</span>
 						<code id="install"
 							><span class="program">{unix.program}</span> {unix.head}<wbr />{unix.tail} <span class="program"
@@ -87,27 +102,11 @@ const windows = command(INSTALL_WINDOWS);
 							></code
 						>
 						<button type="button" id="copy" aria-label="Copy the install command" title="Copy">
-							<svg viewBox="0 0 24 24" aria-hidden="true"
-								><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"
-									><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"
-									></path></g
-								></svg
-							>
+							<Copy aria-hidden="true" />
 							<span class="copied" hidden>Copied</span>
 						</button>
 					</div>
-					<a class="version" href={releaseNotes} title={`What's new in Ursa ${version}`}
-						>v{version}<svg viewBox="0 0 12 12" aria-hidden="true"
-							><path
-								d="M3.5 8.5l5-5M4.5 3.5h4v4"
-								fill="none"
-								stroke="currentColor"
-								stroke-width="1.3"
-								stroke-linecap="round"
-								stroke-linejoin="round"></path></svg
-						></a
-					>
-				</div>
+				</section>
 			</section>
 
 			<canvas class="sweep" aria-hidden="true"></canvas>
