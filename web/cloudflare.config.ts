@@ -15,6 +15,8 @@ export default defineConfig({
 		env: {
 			ASSETS: bindings.assets(),
 			DATA: bindings.r2({ name: "ursa-graph" }),
+			// Page loads, counted by the Worker (src/analytics.ts).
+			ANALYTICS: bindings.analyticsEngineDataset({ name: "ursa_shell_views" }),
 		},
 		// For now the shell lives on the account's workers.dev URL; a domain comes
 		// later (#279). Uploaded versions also get preview URLs.

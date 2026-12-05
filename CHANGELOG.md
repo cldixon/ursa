@@ -14,6 +14,14 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ### Added
 
+- **Visitor analytics for the Ursa Shell, with no script on the page.** The
+  shell's Worker counts each page load on shell.ursagraph.dev in a Workers
+  Analytics Engine dataset (`ursa_shell_views`): how the visitor came in (the
+  shell, the tour or a sample dataset), their country, the referring site and
+  phone or desktop. Nothing identifies a visitor, and nothing they type
+  reaches the Worker. The shell's Content Security Policy is unchanged:
+  no third-party code runs next to the terminal.
+
 - **Errors point at the query** (URSA-24). An error about the SQL shows the
   line it is on and marks the part to fix, as rustc does, and keeps the
   hint:

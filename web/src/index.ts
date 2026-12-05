@@ -21,10 +21,14 @@
  * cross-origin isolated). A path that does not decode (a
  * malformed `%` escape) is not found.
  *
- * `Env` (the `ASSETS` and R2 `DATA` bindings) is generated from
+ * Each page load on shell.ursagraph.dev is counted in a Workers Analytics
+ * Engine dataset (analytics.ts): no analytics script runs on the page.
+ *
+ * `Env` (the `ASSETS`, R2 `DATA` and Analytics Engine `ANALYTICS` bindings) is generated from
  * cloudflare.config.ts by `cf workers types` into .cloudflare/types/.
  */
 
+import { pageView } from "./analytics";
 import { withSecurityHeaders } from "./headers";
 
 const DATA_PREFIX = "/data/";
@@ -163,6 +167,14 @@ async function route(request: Request, env: Env): Promise<Response> {
 
 export default {
 	async fetch(request, env): Promise<Response> {
+		// A page load is counted (analytics.ts); the page itself runs no
+		// analytics script. Writing never delays or fails the response.
+		const view = pageView(request, request.cf?.country as string | undefined);
+		if (view) {
+			try {
+				env.ANALYTICS.writeDataPoint(view);
+			} catch {}
+		}
 		return withSecurityHeaders(await route(request, env));
 	},
 } satisfies ExportedHandler<Env>;
