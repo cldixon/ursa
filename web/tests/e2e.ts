@@ -3549,13 +3549,14 @@ for (const phone of [false, true]) {
   await tctx.close();
 }
 
-// The docs' "Try it live" links (README, the SQL docs, the website): each
+// The docs' "Try it live" links (README, every published docs page, the website): each
 // opens here, and a Share link replays its example after y, with no error.
 {
   const { linkCommands } = await import("../scripts/share-link.ts");
   const root = `${import.meta.dir}/../..`;
   const links = new Set<string>();
-  for (const file of ["README.md", "site/src/content/docs/docs/sql/introduction.md", "site/src/content/docs/docs/index.mdx", "site/src/content/docs/docs/quickstart.md", "site/src/pages/index.astro", "site/src/consts.ts"]) {
+  const docs = [...new Bun.Glob("site/src/content/docs/**/*.{md,mdx}").scanSync(root)];
+  for (const file of ["README.md", ...docs, "site/src/pages/index.astro", "site/src/consts.ts"]) {
     const text = await Bun.file(`${root}/${file}`).text();
     for (const m of text.matchAll(/https:\/\/shell\.ursagraph\.dev\/(#run=[A-Za-z0-9_-]+|\?(?:example|dataset)=[\w-]+)/g)) links.add(m[1]);
   }
