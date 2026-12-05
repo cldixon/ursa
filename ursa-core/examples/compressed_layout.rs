@@ -206,7 +206,7 @@ fn main() {
             "shortest_path" => {
                 shortest_path(&t, far, hub, Direction::Both).map_or(0, |p| p.len() as u64)
             }
-            "triangles" => fnv(triangle_count(&t, None).iter().map(|&x| u64::from(x))),
+            "triangles" => fnv(triangle_count(&t, None).iter().copied()),
             "louvain" => fnv(louvain(&t, None, 1.0, Some(1), false)
                 .iter()
                 .map(|&x| u64::from(x))),

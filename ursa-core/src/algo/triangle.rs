@@ -17,6 +17,10 @@
 //! The lists are stored by rank in that ordering, a long list is intersected
 //! through a per-thread position table, and each node's credits are added once
 //! per list, not once per triangle (#420).
+//!
+//! The counts are `u64`: a hub of a large graph can be in more than `u32::MAX`
+//! triangles (URSA-68). What stays `u32` inside the pass is argued where it is
+//! declared (`Scratch::credit`).
 
 use crate::blocks::Blocks;
 use crate::parallel::*;
@@ -79,8 +83,11 @@ pub fn undirected_view<'a>(topo: &'a Topology, mask: Option<&EdgeMask>) -> Undir
 /// triangle and is no common neighbour of two nodes, so it has no rank and no
 /// list: the pass runs over the other nodes only, and its working memory does
 /// not grow with the nodes that have no edge (#326).
-pub fn per_node_triangles(adj: &UndirectedCsr) -> Vec<u32> {
-    use std::sync::atomic::{AtomicU32, Ordering};
+///
+/// A count is a `u64`: a node of degree `d` is in up to `d(d - 1)/2` triangles,
+/// which passes `u32::MAX` from a degree of 92,683 (URSA-68).
+pub fn per_node_triangles(adj: &UndirectedCsr) -> Vec<u64> {
+    use std::sync::atomic::AtomicU64;
 
     let n = adj.offsets.len().saturating_sub(1);
     let fwd = Forward::build(adj);
@@ -91,7 +98,7 @@ pub fn per_node_triangles(adj: &UndirectedCsr) -> Vec<u32> {
         .find(|&u| fwd.list(u as u32).len() >= MARK_MIN)
         .unwrap_or(n_ranked);
 
-    let counts: Vec<AtomicU32> = (0..n_ranked).map(|_| AtomicU32::new(0)).collect();
+    let counts: Vec<AtomicU64> = (0..n_ranked).map(|_| AtomicU64::new(0)).collect();
     // One scratch per block being counted, so at most one per thread.
     let pool = std::sync::Mutex::new(Vec::<Scratch>::new());
     (0..n_ranked.div_ceil(BLOCK)).into_par_iter().for_each(|b| {
@@ -116,7 +123,10 @@ pub fn per_node_triangles(adj: &UndirectedCsr) -> Vec<u32> {
                 }
             }
             let last = nu[nu.len() - 1];
-            let mut found_u = 0u32;
+            // The triangles with u as their lowest corner: up to one per pair
+            // of entries of its list, so it can pass `u32::MAX` where no single
+            // `found_v` or credit can (see `Scratch::credit`).
+            let mut found_u = 0u64;
             for k in 0..nu.len() - 1 {
                 // A common entry w of the lists of u and v closes the triangle
                 // {u, v, w}. The list of v holds ranks above v only, so w is
@@ -130,8 +140,7 @@ pub fn per_node_triangles(adj: &UndirectedCsr) -> Vec<u32> {
                         }
                         let p = pos[w as usize - base];
                         if p != 0 {
-                            let c = &mut credit[p as usize - 1];
-                            *c = c.wrapping_add(1);
+                            credit[p as usize - 1] += 1;
                             found += 1;
                         }
                     }
@@ -139,8 +148,8 @@ pub fn per_node_triangles(adj: &UndirectedCsr) -> Vec<u32> {
                 } else {
                     intersect(above, nv, &mut credit[k + 1..])
                 };
-                credit[k] = credit[k].wrapping_add(found_v);
-                found_u = found_u.wrapping_add(found_v);
+                credit[k] += found_v;
+                found_u += u64::from(found_v);
             }
             if mark {
                 for &w in nu {
@@ -150,23 +159,43 @@ pub fn per_node_triangles(adj: &UndirectedCsr) -> Vec<u32> {
             // One add per corner, not one per triangle: the corners above u
             // are mostly hubs, which every thread would otherwise write to
             // all the time.
-            if found_u > 0 {
-                counts[u].fetch_add(found_u, Ordering::Relaxed);
-                for (&w, &c) in nu.iter().zip(credit.iter()) {
-                    if c > 0 {
-                        counts[w as usize].fetch_add(c, Ordering::Relaxed);
-                    }
-                }
-            }
+            add_corner(&counts, u, found_u, nu, credit);
         }
         pool.lock().unwrap().push(scratch);
     });
 
-    let mut result = vec![0u32; n];
+    let mut result = vec![0u64; n];
     for (&v, c) in fwd.order.iter().zip(counts) {
         result[v as usize] = c.into_inner();
     }
     result
+}
+
+/// Adds what one lowest corner `u` found to the totals: `found_u` triangles to
+/// `u` itself and `credit[i]` to `list[i]`, the corners above it.
+///
+/// The totals are where the counts of many lowest corners meet, so they are
+/// `u64`: a node is the upper corner of triangles found at any number of lower
+/// ones, and its total is bounded only by `d(d - 1)/2` for its degree `d`
+/// (URSA-68). A `u64` total cannot wrap: node ids are `u32`, so `d < 2^32` and
+/// `d(d - 1)/2 < 2^63`.
+#[inline]
+fn add_corner(
+    counts: &[std::sync::atomic::AtomicU64],
+    u: usize,
+    found_u: u64,
+    list: &[u32],
+    credit: &[u32],
+) {
+    use std::sync::atomic::Ordering;
+    if found_u > 0 {
+        counts[u].fetch_add(found_u, Ordering::Relaxed);
+        for (&w, &c) in list.iter().zip(credit) {
+            if c > 0 {
+                counts[w as usize].fetch_add(u64::from(c), Ordering::Relaxed);
+            }
+        }
+    }
 }
 
 /// A list at least this long is marked in the thread's position table while its
@@ -189,6 +218,16 @@ const BLOCK: usize = 256;
 #[derive(Default)]
 struct Scratch {
     /// The triangles found at the current lowest corner, per entry of its list.
+    ///
+    /// A `u32` holds it. With `u` the lowest corner and `list` its list,
+    /// `credit[i]` counts the triangles `{u, list[i], w}`, one per other entry
+    /// `w` of the list at most, so it is under `list.len()`; and a list is
+    /// distinct `u32` ranks, all above `u`'s, so it is shorter than `2^32`. The
+    /// same holds for what one middle corner finds (`found_v`, the return of
+    /// [`intersect`]): one triangle per entry after it at most. So the adds to
+    /// a credit are plain adds, which a debug build checks. Their sum over the
+    /// list is another matter: up to `len(len - 1)/2`, past `u32::MAX` for a
+    /// list of 92,683, so `found_u` and the totals are `u64`.
     credit: Vec<u32>,
     /// For rank `base + i`, at index `i`: its position in the marked list plus
     /// one, or 0. All 0 between nodes. Empty until a list is first marked:
@@ -301,11 +340,14 @@ impl Forward {
 
 /// How many values are in both `a` and `b`, each ascending and distinct; adds 1
 /// to `credit[i]` for each `a[i]` that is.
+///
+/// The count is at most `a.len()`, and a credit gets at most one from each
+/// call, so neither add can pass a `u32` (see [`Scratch::credit`]).
 #[inline]
 fn intersect(a: &[u32], b: &[u32], credit: &mut [u32]) -> u32 {
     let mut found = 0u32;
     let mut hit = |i: usize| {
-        credit[i] = credit[i].wrapping_add(1);
+        credit[i] += 1;
         found += 1;
     };
     let (mut i, mut j) = (0usize, 0usize);
@@ -369,7 +411,7 @@ fn lower_bound(list: &[u32], from: usize, x: u32) -> usize {
 /// Per-node triangle count, dense-indexed. A subgraph `mask` restricts triangles
 /// to kept edges — computed over the masked undirected view (built per subgraph;
 /// no CSR/id rebuild).
-pub fn triangle_count(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<u32> {
+pub fn triangle_count(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<u64> {
     if topo.n_nodes() == 0 {
         return Vec::new();
     }
@@ -401,7 +443,7 @@ mod tests {
             let t = Topology::build(n as usize, src, dst);
             let adj = t.undirected();
             let linked = |a: u32, b: u32| adj.neighbors(a).binary_search(&b).is_ok();
-            let mut expect = vec![0u32; n as usize];
+            let mut expect = vec![0u64; n as usize];
             for a in 0..n {
                 for b in a + 1..n {
                     for c in b + 1..n {
@@ -420,7 +462,7 @@ mod tests {
     /// The kernel as it was before #420: lists of the higher-ranked neighbours
     /// sorted by node id, a merge of two whole lists per edge, and one credit
     /// per corner per triangle.
-    fn reference(adj: &UndirectedCsr) -> Vec<u32> {
+    fn reference(adj: &UndirectedCsr) -> Vec<u64> {
         let n = adj.offsets.len().saturating_sub(1);
         let ranks_above = |u: u32, v: u32| {
             let (du, dv) = (adj.degree(u), adj.degree(v));
@@ -432,7 +474,7 @@ mod tests {
                 ups.filter(|&v| ranks_above(u, v)).collect()
             })
             .collect();
-        let mut counts = vec![0u32; n];
+        let mut counts = vec![0u64; n];
         for u in 0..n {
             for &v in &fwd[u] {
                 let (a, b) = (&fwd[u], &fwd[v as usize]);
@@ -565,6 +607,32 @@ mod tests {
                 assert_eq!(lower_bound(&list, from, x), expect);
             }
         }
+    }
+
+    /// A node's total passes `u32::MAX` and is exact (URSA-68): no graph
+    /// small enough to build has such a node, so the step that adds a lowest
+    /// corner's counts to the totals is fed them directly. As `u32` totals
+    /// these wrapped, silently.
+    #[test]
+    fn totals_past_u32_max_are_exact() {
+        use std::sync::atomic::AtomicU64;
+        let max = u32::MAX;
+        let wide = u64::from(max);
+        let counts: Vec<AtomicU64> = (0..4).map(|_| AtomicU64::new(0)).collect();
+        // Rank 0 is the lowest corner of more triangles than a `u32` holds
+        // (a list of 92,683 can close 4,295,022,903), all with rank 3.
+        add_corner(&counts, 0, 4_295_022_903, &[2, 3], &[7, max]);
+        // Rank 3 is an upper corner again, at two more lowest corners.
+        add_corner(&counts, 1, wide + 5, &[3], &[max]);
+        add_corner(&counts, 2, 1, &[3], &[1]);
+        // A corner that found nothing adds nothing.
+        add_corner(&counts, 2, 0, &[3], &[0]);
+        let totals: Vec<u64> = counts.into_iter().map(AtomicU64::into_inner).collect();
+        assert_eq!(totals, [4_295_022_903, wide + 5, 8, 2 * wide + 1]);
+        assert!(totals[0] > wide && totals[1] > wide && totals[3] > wide);
+        // What the `u32` totals held instead.
+        assert_eq!(totals[3] as u32, max);
+        assert_eq!(totals[0] as u32, 55_607);
     }
 
     #[test]

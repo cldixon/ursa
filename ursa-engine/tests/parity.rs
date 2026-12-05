@@ -25,7 +25,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use datafusion::arrow::array::{
-    Array, ArrayRef, Float32Array, Float64Array, Int64Array, StringArray, UInt32Array,
+    Array, ArrayRef, Float32Array, Float64Array, Int64Array, StringArray, UInt32Array, UInt64Array,
 };
 use datafusion::arrow::compute::cast;
 use datafusion::arrow::datatypes::DataType;
@@ -56,6 +56,7 @@ fn pyarrow_name(t: &DataType) -> &'static str {
         DataType::Float64 => "double",
         DataType::Float32 => "float",
         DataType::UInt32 => "uint32",
+        DataType::UInt64 => "uint64",
         other => panic!("unexpected column type {other}"),
     }
 }
@@ -80,6 +81,9 @@ fn sql_cell(column: &ArrayRef, row: usize) -> Cell {
         DataType::UInt32 => Cell::Int(i64::from(
             any.downcast_ref::<UInt32Array>().unwrap().value(row),
         )),
+        DataType::UInt64 => {
+            Cell::Int(i64::try_from(any.downcast_ref::<UInt64Array>().unwrap().value(row)).unwrap())
+        }
         DataType::Utf8 => Cell::Str(
             any.downcast_ref::<StringArray>()
                 .unwrap()

@@ -104,7 +104,7 @@ SELECT * FROM GRAPH_TABLE (club
 
 ## Status
 
-Ursa is pre-1.0. The newest release is `ursa-cli` 0.14.0. The SQL surface may still change between minor versions. The [changelog](CHANGELOG.md) records every change.
+Ursa is pre-1.0. The newest release is `ursa-cli` 0.15.0. The SQL surface may still change between minor versions. The [changelog](CHANGELOG.md) records every change.
 
 **The Python library is on hold.** Ursa started as a Python package, [`ursa-graph`](https://pypi.org/project/ursa-graph/), with a Polars-shaped API over the same engine. It still builds and its tests still run, but it gets no new features and may not be maintained. See [`python/README.md`](python/README.md).
 

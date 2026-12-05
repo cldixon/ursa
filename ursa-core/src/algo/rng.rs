@@ -4,6 +4,8 @@
 //! `ursa-core`. (The frame-valued `random_walk` verb, which needs a
 //! general-purpose stream, uses the `rand` crate instead.)
 
+use crate::prefetch::prefetch;
+
 /// Default seed for the `seed=None` case, so an unseeded run is still fully
 /// deterministic (deterministic-by-default, per the spec).
 pub(crate) const DEFAULT_SEED: u64 = 0x5EED_5EED_5EED_5EED;
@@ -58,16 +60,41 @@ pub fn sample_indices(r: usize, k: usize, seed: Option<u64>) -> Vec<usize> {
     chosen
 }
 
+/// How many swaps ahead [`shuffled_order`] draws its random places, so it can
+/// ask for each one to be fetched into cache before the swap reads it.
+const SHUFFLE_AHEAD: usize = 32;
+
 /// A deterministic, seed-derived permutation of `0..n` (Fisher–Yates). Community
 /// kernels sweep nodes in this order so the `seed` knob reproducibly perturbs the
 /// outcome.
+///
+/// Each swap reads a random place of an array that, for a large graph, is far
+/// bigger than the cache: a miss per swap, which is most of the time (URSA-59:
+/// about 0.2 s for 37M nodes, once per Louvain level). The places depend on
+/// the generator alone, never on the array, so they are drawn
+/// [`SHUFFLE_AHEAD`] swaps early and prefetched. The draws and the swaps are
+/// each in the order they always were, so the permutation is the same.
 pub(crate) fn shuffled_order(n: usize, seed: u64) -> Vec<u32> {
     let mut order: Vec<u32> = (0..n as u32).collect();
     // Fold in a constant so seed 0 isn't a degenerate all-zero state.
     let mut rng = SplitMix64::new(seed ^ 0xD1B5_4A32_D192_ED03);
-    for i in (1..n).rev() {
-        let j = rng.below(i + 1);
-        order.swap(i, j);
+    // Swap `t` exchanges place `n - 1 - t` with a place drawn below `n - t`.
+    let swaps = n.saturating_sub(1);
+    let mut draw = |t: usize, order: &[u32]| {
+        let j = rng.below(n - t);
+        prefetch(order, j);
+        j
+    };
+    let mut ahead = [0usize; SHUFFLE_AHEAD];
+    for (t, slot) in ahead.iter_mut().enumerate().take(swaps) {
+        *slot = draw(t, &order);
+    }
+    for t in 0..swaps {
+        let j = ahead[t % SHUFFLE_AHEAD];
+        if t + SHUFFLE_AHEAD < swaps {
+            ahead[t % SHUFFLE_AHEAD] = draw(t + SHUFFLE_AHEAD, &order);
+        }
+        order.swap(n - 1 - t, j);
     }
     order
 }
@@ -75,6 +102,53 @@ pub(crate) fn shuffled_order(n: usize, seed: u64) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shuffle as it was before it drew its places ahead: one draw, one
+    /// swap, from the last place down.
+    fn shuffled_one_by_one(n: usize, seed: u64) -> Vec<u32> {
+        let mut order: Vec<u32> = (0..n as u32).collect();
+        let mut rng = SplitMix64::new(seed ^ 0xD1B5_4A32_D192_ED03);
+        for i in (1..n).rev() {
+            let j = rng.below(i + 1);
+            order.swap(i, j);
+        }
+        order
+    }
+
+    /// Drawing ahead changes no permutation: sizes around the look-ahead,
+    /// and one well past it.
+    #[test]
+    fn shuffle_drawn_ahead_is_the_one_by_one_shuffle() {
+        let around = SHUFFLE_AHEAD;
+        let sizes = [0, 1, 2, 3, around - 1, around, around + 1, around + 2];
+        for n in sizes.into_iter().chain([2 * around + 1, 100_003]) {
+            for seed in [0, 1, 42, DEFAULT_SEED] {
+                assert_eq!(
+                    shuffled_order(n, seed),
+                    shuffled_one_by_one(n, seed),
+                    "n {n}, seed {seed}"
+                );
+            }
+        }
+    }
+
+    /// Times both shuffles (`cargo test --release -- --ignored --nocapture
+    /// shuffle_timing`).
+    #[test]
+    #[ignore = "a timing, not a check"]
+    fn shuffle_timing() {
+        let n = 37_200_000;
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let a = shuffled_one_by_one(n, 1);
+            let one = t.elapsed();
+            let t = std::time::Instant::now();
+            let b = shuffled_order(n, 1);
+            let ahead = t.elapsed();
+            assert_eq!(a, b);
+            println!("{n} nodes: one by one {one:.2?}, drawn ahead {ahead:.2?}");
+        }
+    }
 
     #[test]
     fn shuffle_is_a_permutation() {

@@ -221,7 +221,7 @@ impl Saved {
                 size,
                 grows_to: Some(grown),
             } => format!(
-                "stored in {database} ({}; about {} once an algorithm adds the reverse \
+                "stored in {database} ({}; about {} if an algorithm adds the reverse \
                  adjacency)",
                 notices::size(*size),
                 notices::size(*grown)
@@ -1372,7 +1372,7 @@ mod tests {
                 grows_to: Some(3 * gib / 2)
             }
             .describe("club.ursa"),
-            "stored in club.ursa (768.0 MiB; about 1.5 GiB once an algorithm adds the reverse \
+            "stored in club.ursa (768.0 MiB; about 1.5 GiB if an algorithm adds the reverse \
              adjacency)"
         );
         assert_eq!(

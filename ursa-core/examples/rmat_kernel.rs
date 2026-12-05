@@ -46,19 +46,29 @@
 //! hub with the most out-edges, then nodes with an edge, evenly strided).
 //! `--kernel hop --hops N` is `k_hop_distances_masked` to depth `N` from the
 //! same sources (`--sources 1`: the hub alone), its rows hashed sorted, as
-//! their order is not defined. `--kernel apl` is `avg_path_length` from about
-//! `--sources K` sources. Each follows `--direction` (#452):
+//! their order is not defined (and again in the order returned, which must
+//! not depend on the thread count). `--kernel apl` is `avg_path_length` from
+//! about `--sources K` sources. `--kernel path` is `shortest_path` from the
+//! hub to each other source and to the last node id. Each follows
+//! `--direction` (#452). `--cold` runs the kernel on a graph whose transpose
+//! is not built, as a graph just loaded is: a search in direction `out` then
+//! stays top-down (URSA-81). `--top-down-min E` reads a top-down level in
+//! parallel from `E` frontier edges on, in place of the default (a number
+//! above the edge count: never). `--repeat R` runs the kernel `R` times
+//! on the one graph and prints each time:
 //!
 //! ```text
 //! cargo run --release -p ursa-core --example rmat_kernel -- \
 //!     --kernel hop --hops 2 --sources 1 --edges 64000000 --scale 22
+//! cargo run --release -p ursa-core --example rmat_kernel -- \
+//!     --kernel bfs --edges 64000000 --scale 22 --cold
 //! ```
 
 use std::time::Instant;
 
 use ursa_core::algo::{
     betweenness, bfs_distances, closeness_directed, k_hop_distances_masked, label_propagation,
-    louvain, triangle_count,
+    louvain, shortest_path, triangle_count,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, Topology};
@@ -165,16 +175,24 @@ fn arg(args: &[String], name: &str) -> Option<String> {
     Some(args.get(i + 1).expect("a value").replace('_', ""))
 }
 
-/// CPU seconds this process has used, user plus system, on every thread
-/// (Linux: `/proc/self/stat`, in ticks of 1/100 s; elsewhere not known).
+/// The process's CPU time so far, user plus system, on every thread, in
+/// seconds: C's `clock()`, which counts microseconds on Linux and on macOS
+/// alike (`/proc/self/stat`, read before, is Linux's only, so a Mac printed
+/// 0.0 CPU-s). Elsewhere it is not known.
 fn cpu_seconds() -> Option<f64> {
-    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
-    // The fields after the command name, which may itself hold spaces.
-    let rest = stat.rsplit_once(')')?.1;
-    let mut fields = rest.split_whitespace().skip(11);
-    let utime: f64 = fields.next()?.parse().ok()?;
-    let stime: f64 = fields.next()?.parse().ok()?;
-    Some((utime + stime) / 100.0)
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn clock() -> std::ffi::c_ulong;
+        }
+        // SAFETY: `clock` takes nothing and reads only the process's times.
+        let ticks = unsafe { clock() };
+        // `(clock_t)-1` says the time is not available.
+        if ticks != std::ffi::c_ulong::MAX {
+            return Some(ticks as f64 / 1e6);
+        }
+    }
+    None
 }
 
 /// FNV-1a over 64-bit words.
@@ -201,6 +219,10 @@ fn main() {
     );
     let sources = number("--sources").unwrap_or(105);
     let parallel = args.iter().any(|a| a == "--parallel");
+    let cold = args.iter().any(|a| a == "--cold");
+    if let Some(edges) = number("--top-down-min") {
+        ursa_core::set_top_down_parallel_min_edges(Some(edges as u64));
+    }
     let hops = number("--hops").unwrap_or(2) as u32;
     let dir = match arg(&args, "--direction").as_deref() {
         None | Some("out") => Direction::Out,
@@ -209,9 +231,8 @@ fn main() {
         Some(other) => panic!("--direction is out, in or both, not {other}"),
     };
 
-    let t = if let Some(percent) = number("--planted") {
-        let (n, src, dst) = planted(edges, percent);
-        Topology::build(n, src, dst)
+    let (vertices, src, dst) = if let Some(percent) = number("--planted") {
+        planted(edges, percent)
     } else {
         let (mut src, mut dst) = rmat(edges, scale, 42);
         let step = (vertices / slots) as u32;
@@ -220,99 +241,133 @@ fn main() {
                 .chain(dst.iter_mut())
                 .for_each(|v| *v *= step);
         }
-        Topology::build(vertices, src, dst)
+        (vertices, src, dst)
     };
-    let vertices = t.n_nodes();
+    // `--cold` builds the graph again below, after the sources are picked.
+    let again = cold.then(|| (src.clone(), dst.clone()));
+    let mut t = Topology::build(vertices, src, dst);
     // Built before timing, as an index read from storage has them.
     t.incoming();
     if kernel == "triangles" {
         t.undirected();
     }
-    let mut communities = None;
     // The sources of `bfs` and `hop`, picked before the clock starts.
     let picked = search_sources(&t, sources);
-    // Where `bfs` and `hop` stop the clock: before hashing their output.
-    let mut stop = None;
-    let (start, cpu) = (Instant::now(), cpu_seconds());
-    let mut result = match kernel.as_str() {
-        "none" => String::new(),
-        "triangles" => {
-            let counts = triangle_count(&t, None);
-            let total: u64 = counts.iter().map(|&c| u64::from(c)).sum();
-            let hash = fnv(counts.iter().map(|&c| u64::from(c)));
-            format!("{} triangles, result hash {hash:016x}", total / 3)
-        }
-        "betweenness" => {
-            // A fraction that samples exactly `sources` nodes.
-            let frac = (sources as f64 - 0.5) / vertices as f64;
-            let bc = betweenness(&t, None, Some(frac), Some(42));
-            let hash = fnv(bc.iter().map(|x| x.to_bits()));
-            format!("{sources} sources, result hash {hash:016x}")
-        }
-        "label-propagation" => {
-            // Described after the clock stops: the modularity takes a pass.
-            communities = Some(label_propagation(&t, None, 20, Some(1), parallel));
-            String::new()
-        }
-        "louvain" => {
-            communities = Some(louvain(&t, None, 1.0, Some(1), parallel));
-            String::new()
-        }
-        "bfs" => {
-            let dists: Vec<Vec<i32>> = picked.iter().map(|&s| bfs_distances(&t, s, dir)).collect();
-            stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
-            let reached: usize = dists.iter().flatten().filter(|&&x| x > 0).count();
-            let hash = fnv(dists.iter().flatten().map(|&x| x as i64 as u64));
-            format!("{dir:?}, {sources} sources, {reached} reached, result hash {hash:016x}")
-        }
-        "hop" => {
-            let seeds = &picked;
-            let (s, r, d) = k_hop_distances_masked(&t, None, seeds, hops, dir);
-            stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
-            let mut rows: Vec<(u32, u32, u32)> = (0..s.len()).map(|i| (s[i], r[i], d[i])).collect();
-            rows.sort_unstable();
-            let hash = fnv(rows
-                .iter()
-                .map(|&(s, r, d)| (u64::from(s) << 32 | u64::from(r)) ^ (u64::from(d) << 56)));
-            format!(
-                "{dir:?}, n={hops}, {} seeds, {} rows, result hash {hash:016x}",
-                seeds.len(),
-                rows.len()
-            )
-        }
-        "apl" => {
-            let frac = (sources as f64 - 0.5) / vertices as f64;
-            let apl = avg_path_length(&t, None, Some(frac), dir);
-            format!("{dir:?}, {sources} sources, avg path length {apl}")
-        }
-        "closeness" => {
-            let c = closeness_directed(&t, None, dir);
-            let hash = fnv(c.iter().map(|x| x.to_bits()));
-            format!("{dir:?}, result hash {hash:016x}")
-        }
-        other => {
-            panic!(
-                "--kernel is triangles, betweenness, label-propagation, louvain, closeness, \
-                 bfs, hop, apl or none, not {other}"
-            )
-        }
-    };
-    let (wall, cpu_end) = stop.unwrap_or_else(|| (start.elapsed().as_secs_f64(), cpu_seconds()));
-    let cpu = cpu
-        .zip(cpu_end)
-        .map_or_else(|| "?".into(), |(a, b)| format!("{:.2}", b - a));
-    if let Some(labels) = communities {
-        let hash = fnv(labels.iter().map(|&l| u64::from(l)));
-        let mut distinct = labels.clone();
-        distinct.sort_unstable();
-        distinct.dedup();
-        result = format!(
-            "{}, {} communities, modularity {:.5}, result hash {hash:016x}",
-            if parallel { "parallel" } else { "serial" },
-            distinct.len(),
-            modularity(&t, &labels)
-        );
+    if let Some((src, dst)) = again {
+        // The same graph with no transpose built.
+        t = Topology::build(vertices, src, dst);
     }
-    println!("{kernel}: {edges} edges, {vertices} nodes: {wall:.2} s wall, {cpu} CPU-s");
-    println!("{result}");
+    // `--repeat R`: the kernel R times over on the same graph, each timed.
+    for _ in 0..number("--repeat").unwrap_or(1) {
+        let mut communities = None;
+        // Where `bfs` and `hop` stop the clock: before hashing their output.
+        let mut stop = None;
+        let (start, cpu) = (Instant::now(), cpu_seconds());
+        let mut result = match kernel.as_str() {
+            "none" => String::new(),
+            "triangles" => {
+                let counts = triangle_count(&t, None);
+                let total: u64 = counts.iter().sum();
+                let hash = fnv(counts.iter().copied());
+                format!("{} triangles, result hash {hash:016x}", total / 3)
+            }
+            "betweenness" => {
+                // A fraction that samples exactly `sources` nodes.
+                let frac = (sources as f64 - 0.5) / vertices as f64;
+                let bc = betweenness(&t, None, Some(frac), Some(42));
+                let hash = fnv(bc.iter().map(|x| x.to_bits()));
+                format!("{sources} sources, result hash {hash:016x}")
+            }
+            "label-propagation" => {
+                // Described after the clock stops: the modularity takes a pass.
+                communities = Some(label_propagation(&t, None, 20, Some(1), parallel));
+                String::new()
+            }
+            "louvain" => {
+                communities = Some(louvain(&t, None, 1.0, Some(1), parallel));
+                String::new()
+            }
+            "bfs" => {
+                let dists: Vec<Vec<i32>> =
+                    picked.iter().map(|&s| bfs_distances(&t, s, dir)).collect();
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let reached: usize = dists.iter().flatten().filter(|&&x| x > 0).count();
+                let hash = fnv(dists.iter().flatten().map(|&x| x as i64 as u64));
+                format!("{dir:?}, {sources} sources, {reached} reached, result hash {hash:016x}")
+            }
+            "hop" => {
+                let seeds = &picked;
+                let (s, r, d) = k_hop_distances_masked(&t, None, seeds, hops, dir);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let mut rows: Vec<(u32, u32, u32)> =
+                    (0..s.len()).map(|i| (s[i], r[i], d[i])).collect();
+                rows.sort_unstable();
+                let hash = fnv(rows
+                    .iter()
+                    .map(|&(s, r, d)| (u64::from(s) << 32 | u64::from(r)) ^ (u64::from(d) << 56)));
+                let in_order = fnv((0..s.len())
+                    .map(|i| (u64::from(s[i]) << 32 | u64::from(r[i])) ^ (u64::from(d[i]) << 56)));
+                format!(
+                    "{dir:?}, n={hops}, {} seeds, {} rows, result hash {hash:016x}, \
+                 in order {in_order:016x}",
+                    seeds.len(),
+                    rows.len()
+                )
+            }
+            "path" => {
+                // The last node id is often isolated: a search that ends nowhere.
+                let last = vertices as u32 - 1;
+                let targets = picked[1..].iter().copied().chain([last]);
+                let paths: Vec<Option<Vec<u32>>> = targets
+                    .map(|d| shortest_path(&t, picked[0], d, dir))
+                    .collect();
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let found = paths.iter().flatten().count();
+                // A path's nodes, then a mark for its end (or for no path).
+                let hash = fnv(paths.iter().flat_map(|p| {
+                    let nodes = p.iter().flatten().map(|&v| u64::from(v));
+                    nodes.chain([u64::MAX - u64::from(p.is_some())])
+                }));
+                format!(
+                    "{dir:?}, {} targets, {found} found, result hash {hash:016x}",
+                    paths.len()
+                )
+            }
+            "apl" => {
+                let frac = (sources as f64 - 0.5) / vertices as f64;
+                let apl = avg_path_length(&t, None, Some(frac), dir);
+                format!("{dir:?}, {sources} sources, avg path length {apl}")
+            }
+            "closeness" => {
+                let c = closeness_directed(&t, None, dir);
+                let hash = fnv(c.iter().map(|x| x.to_bits()));
+                format!("{dir:?}, result hash {hash:016x}")
+            }
+            other => {
+                panic!(
+                    "--kernel is triangles, betweenness, label-propagation, louvain, closeness, \
+                 bfs, hop, apl, path or none, not {other}"
+                )
+            }
+        };
+        let (wall, cpu_end) =
+            stop.unwrap_or_else(|| (start.elapsed().as_secs_f64(), cpu_seconds()));
+        let cpu = cpu
+            .zip(cpu_end)
+            .map_or_else(|| "?".into(), |(a, b)| format!("{:.2}", b - a));
+        if let Some(labels) = communities {
+            let hash = fnv(labels.iter().map(|&l| u64::from(l)));
+            let mut distinct = labels.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            result = format!(
+                "{}, {} communities, modularity {:.5}, result hash {hash:016x}",
+                if parallel { "parallel" } else { "serial" },
+                distinct.len(),
+                modularity(&t, &labels)
+            );
+        }
+        println!("{kernel}: {edges} edges, {vertices} nodes: {wall:.2} s wall, {cpu} CPU-s");
+        println!("{result}");
+    }
 }

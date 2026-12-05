@@ -12,6 +12,34 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-05
+
+### Highlights
+
+Measured on the full Bluesky follows graph (2.42B edges, 39.65M nodes, 16
+Graviton3 cores) against 0.13.0, and on a 95.7M-edge cut against 0.14.0
+(round 7, `benchmarks/bluesky_cloud/reports/`):
+
+- **PageRank is ten times faster at full scale** (URSA-69, URSA-86): 32.5 s
+  where it took 329 s, in 1.9 GB where it took 22 GB. It no longer builds a
+  reverse adjacency, so a stored index stays at 19.0 GiB where it grew to
+  37.3 GiB. Its last digits change once.
+- **Connected components use every core** (URSA-67): weak in 2.7 s where it
+  took 12.9 s, strong in 6.8 s where it took 35.8 s, with the same labels.
+- **Louvain is faster, and parallel by default on a large graph**
+  (URSA-66): the serial run takes 22.8 min where it took 37.4, and from 10
+  million edges `louvain(g)` runs in parallel sub-rounds, 2.8 min on the
+  full graph, unless `parallel => false`.
+- **What follows a graph function runs on every core** (URSA-76):
+  `count(DISTINCT …)` over 39.65M component labels is 65 to 77% faster,
+  and a query builds only the columns it reads.
+- **Errors point at the query** (URSA-24): the line, a caret under the part
+  to fix, and the hint.
+
+**Behaviour changes:** PageRank's last digits (plain, filtered and
+weighted); `triangle_count` is `UInt64`; a seeded `random_walk` gives other
+walks; `louvain`'s default on a graph of 10 million edges or more.
+
 ### Added
 
 - **Visitor analytics for the Ursa Shell, with no script on the page.** The
@@ -126,6 +154,273 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   them. Typed, the commands still work. `ursa serve`'s console still offers
   them. The session protocol's `start` takes `hidden`, the commands that run
   but are not offered.
+
+- **Louvain's prefetches now work on ARM** (URSA-66). Serial `louvain(g)`
+  asks the CPU for the next node's adjacency and each neighbour's community
+  a few steps ahead (#268). The hint was only compiled on x86-64: on
+  aarch64 (Graviton, Apple silicon) it was nothing, so those builds never
+  had it. It is now a `prfm` there. A prefetch reads and changes nothing,
+  so communities are the same bit for bit. On an M2 Pro each level-0 visit
+  takes 0.92 µs where it took 1.16 (95.7M edges); on the full Bluesky graph
+  on Graviton3, serial Louvain takes 22.8 min where 0.13.0 took 37.4.
+
+- **The seeded visit order is drawn faster, and is the same order**
+  (URSA-59). Louvain and label propagation shuffle the nodes for their
+  visit order, and Louvain does it again at every level, over every node
+  with no edge too: about 0.2 s a level on a graph of 37M nodes, whatever
+  the level's size. Each swap of the shuffle read a random place and
+  missed the cache. The places depend on the seed alone, so they are now
+  drawn 32 swaps early and prefetched: 0.60 s to 0.36 s for 37.2M nodes
+  on a shared 4-core x86-64 machine. The draws and the swaps keep their
+  order, so every permutation, and every result, is the same. A level
+  still costs a shuffle of the whole node count: this makes it cheaper,
+  not proportional to the level.
+
+- **Weak and strong components have no serial part** (URSA-67). The labels
+  are canonical (a component's smallest original id), so the parallel
+  kernels only need to find the components, not the serial kernels' roots.
+  `connected_components_weak` now joins every edge in one union-find shared
+  by all threads, in place of per-thread forests, their merges and a serial
+  replay; `connected_components_strong` no longer runs a serial depth-first
+  search to pick each component's root. The labels are unchanged. On a
+  64-million-edge R-MAT graph on 4 busy x86-64 cores, weak components took
+  about 0.9 s, down from 1.8 s, with 53 MiB of working memory, down from
+  94 MiB; strong components took the same time there (one giant component,
+  which the search that is gone found early). Not yet measured on 16 cores.
+
+- **A path search without a selector uses every core** (URSA-75). A
+  `GRAPH_TABLE` walk with no `ANY` or `SHORTEST` kept a table of the states
+  it had reached, which it wrote and never read: it keeps every path. On a
+  large graph the table's size left the search one thread (634 MB at 40
+  million nodes for `{1,n}`), and each path paid a write to it. The search
+  now has no table and runs one walker per thread. Its rows and their order
+  are unchanged. Not shown on the Bluesky graph: its searches with no
+  selector finish in under half a second, on one walker or many.
+
+- **What follows a graph function runs on every core** (URSA-76). An
+  algorithm or traversal (`pagerank(g)`, `connected_components(g)`,
+  `hop(…)`) gave its whole result as one batch, so an aggregate or sort
+  over it, such as `count(DISTINCT connected_components)`, ran on one
+  thread. The result now comes in batches of
+  `datafusion.execution.batch_size` rows, which share its memory, in the
+  same order. On 4 million nodes on 4 busy cores, the count went from
+  0.51–0.57 s to 0.41–0.44 s.
+
+- **`shortest_path` no longer writes scratch for the whole graph**
+  (URSA-77). The unweighted and weighted searches kept a parent (and a
+  distance) per node, filled before the search started: 8 to 16 bytes
+  written per node of the graph, 317 MB at 40M nodes, for a search that may
+  reach a few thousand. The arrays now start zeroed, and only the pages a
+  search reaches are written. On a 40M-node graph a 1000-hop path went from
+  134 ms to 0.01 ms unweighted and from 287 ms to 0.02 ms weighted. Paths
+  and costs are unchanged.
+
+- **`degree` runs in parallel** (URSA-42). Every direction, with or without
+  a subgraph mask, counted its nodes on one thread; with a mask that is a
+  pass over every edge. The nodes are now counted in parallel, in blocks of
+  about equal degree when masked. On 16M edges with 4 threads, masked
+  degree took 71 to 121 ms, against 187 to 196 ms on one thread.
+
+- **`k_hop` over many seeds keeps one search state per thread** (URSA-42).
+  It, and the sampled `avg_path_length` and `diameter`, built a search
+  state (a flag per node) for every piece the parallel loop was split into:
+  136 of them for 3000 sources on 4 threads. They now share at most one per
+  thread. Rows and their order are unchanged.
+
+- **Neighbour aggregates do only the work their kind needs** (URSA-42).
+  Every aggregate computed the count, sum, minimum and maximum, and checked
+  its kind on every edge. Each kind now has its own loop. Over both
+  directions on 16M edges, `mean`, `sum`, `min` and `count` ran about 1.3
+  to 2 times faster; over one direction `count` is faster and the others
+  about the same. Results are the same bit for bit.
+
+- **A graph function's columns are put in order on every core** (URSA-76).
+  On a graph of 65,536 edges or more, whose index numbers its nodes by
+  in-degree, every per-node result (`pagerank(g)`,
+  `connected_components(g)`, `louvain(g)`…) put all its columns back in
+  first-seen order on one core, the id strings included, after copying the
+  order itself. They are now gathered in parallel, straight from the
+  order. The rows are unchanged.
+
+- **A graph function builds only the columns the query reads** (URSA-76).
+  `SELECT count(*) FROM pagerank(g)` or `count(DISTINCT
+  connected_components)` no longer builds the `id` column, a traversal
+  reads no ids for a column that is not selected, and a `GRAPH_TABLE` path
+  search whose paths are only counted or grouped by `path_length` builds
+  no start or end ids and keeps no path. `EXPLAIN` shows the columns kept:
+  `GraphAlgorithmExec: graph=g, outputs=[…], projection=[pagerank]`
+  (`projection=[]` for `count(*)`); a query that reads every column shows
+  the operator as before. The algorithm itself still runs whichever
+  columns are read, so its errors, notices and time do not change, and the
+  rows and their order are the same. Not yet timed on a large graph.
+
+- **Reading string node ids back uses every core** (URSA-71). The id
+  column of a result (`IdMap::gather_user`) and the copy of a `LargeUtf8`
+  or `Utf8View` stored id column were built on one thread, in two passes.
+  Naming the 40M ends of 20M edges over 2M 32-byte ids takes 0.93 to
+  1.02 s instead of 2.1 to 2.4 s on a shared 4-core machine. The node
+  order of a relabelled index read from a file is inverted in parallel
+  too (40M nodes: 0.26 to 0.35 s instead of 0.46 to 0.48 s). The results
+  are the same.
+
+- **`random_walk` runs in parallel, and a seed gives other walks than
+  before** (URSA-44). Every step of every walk drew from one random stream,
+  on one core. Each walk now has a stream of its own (the ChaCha stream
+  numbered by its `walk_id`, under the one seed), and the walks are taken
+  on every core. A seeded call's walks change once with this release; they
+  are still the same on every run, machine and thread count, and in the
+  browser. Rows keep their order and `walk_id` and `step` their meaning.
+
+- **`triangle_count` is unsigned 64-bit** (behaviour change, URSA-68). A
+  node of degree d is in up to d(d - 1)/2 triangles, more than a `UInt32`
+  holds from a degree of 92,683, and the kernel added its per-node counts
+  in 32 bits, so a hub's count could wrap and be silently wrong. The counts
+  are now 64-bit from the kernel out: `triangle_count`'s column is `UInt64`
+  in SQL (`triangle_count(g)` and inside `algorithms`) and in the Python
+  frames, where it was `UInt32`. No count that fitted changes: the pinned
+  per-node hashes are the same. `clustering_coefficient` reads the same
+  counts and stays `Float64`. In `ursa-core`, `triangle_count` and
+  `per_node_triangles` return `Vec<u64>` and `clustering_from_triangles`
+  takes `&[u64]`. On R-MAT scale 20 with 16M edges the pass takes 2.55 s
+  where it took 2.45 s (4 shared cores, noisy) and 8 MB more: 4 bytes per
+  node. No count on the full Bluesky graph had wrapped: its largest is
+  952,283,242, and the total is unchanged.
+
+- **PageRank no longer builds the reverse adjacency, and its last digits
+  change once** (behaviour change, URSA-69). Unweighted, unfiltered
+  `pagerank(g)` pulled over the reverse adjacency, which it had to build
+  first (most of a first run, and 18 GiB stored at 2.4B edges), and added
+  each node's shares in row order. It now adds them by ascending source,
+  and reads only the forward adjacency. Up to about 4M nodes with an edge
+  it pulls over its own copy of the in-neighbours, sorted, made for the run
+  (4 bytes an edge); above that it bins each source's share by target and
+  sums each bin in cache (propagation blocking), a chunk of edges at a
+  time, in at most 1 GiB of buffers whatever the edge count.
+
+  **Scores differ from 0.14.0 in their last digits** (largest relative
+  difference seen 3.7e-13, on the full Bluesky graph) unless the index is compressed; weighted and
+  filtered PageRank are unchanged. The scores are the same on either
+  layout, on any thread count, and whether or not a reverse adjacency
+  exists. They follow the node numbering in their last digits, as the
+  dangling sum already did: the same edges with and without a vertex
+  table, or with `ursa.relabel` off, can differ in the 17th digit.
+
+  A graph that only runs PageRank never gets a reverse adjacency, so none
+  is stored for it. Each call now makes its own working copy; nothing is
+  kept between calls, so a repeated PageRank on a graph of mostly isolated
+  nodes can take longer than it did with the reverse adjacency already
+  built.
+
+  R-MAT, nodes by in-degree, 4 threads of a shared x86-64 machine with a
+  260 MiB cache, seconds per iteration before and after: 0.031 and 0.010 to
+  0.015 (16M edges), 0.17 to 0.19 and 0.055 to 0.070 (64M), 0.46 to 0.49
+  and 0.24 to 0.26 (128M); 256M uniform edges over 67M nodes, 1.32 to 1.35
+  and 0.87 to 0.89. A first run takes 0.29 s where it took 0.54, 1.3 where
+  2.8, 2.0 where 4.7 and 6.5 where 14.7, and holds 0.09, 0.37, 0.30 and
+  2.6 GiB above the graph where it held 0.16, 0.62, 1.2 and 4.2.
+
+  On the full Bluesky graph (2.42B edges, 16 Graviton3 cores) PageRank
+  takes 32.5 s at 12 cores busy and 1.9 GB, where 0.13.0 took 329 s and
+  22 GB, and the stored index stays at 19.0 GiB where it grew to 37.3. On
+  95.7M edges a first run is 40 to 51% faster than 0.14.0.
+
+  **What it costs:** a repeated PageRank over a small, dense graph whose
+  reverse adjacency 0.14.0 had already stored is slower, because each
+  process makes its sorted copy again: 1.14 s against 0.94 s on 95.7M
+  edges over 2.5M nodes, and 0.61 GB against 0.12. On Apple silicon an
+  iteration is about 30% slower than a pull over a stored reverse
+  adjacency (0.100 s against 0.077 s at 128M edges). A stored reverse
+  adjacency cannot be read instead: its segments are in row order, which
+  gives other last digits. With `ursa.notices = 'all'`, PageRank says how
+  many iterations it ran and why it stopped.
+
+- **Filtered and weighted PageRank add in the same order as plain
+  PageRank, and their last digits change once** (behaviour change, URSA-86,
+  URSA-41). Since URSA-69 an unweighted, unfiltered run adds a node's
+  shares by ascending source and reads no reverse adjacency; filtered and
+  weighted runs still pulled over it in row order, so a view over a graph
+  and a graph built from the view's rows differed in the last digit. Every
+  run now adds by ascending source, then edge row. A view scores as the
+  graph of its kept rows does, bit for bit, with the same node numbering;
+  the SQL engine and the Python library agree on views again exactly. A
+  weighted run reads its weights in adjacency order, copied once per call,
+  where it read one at random per edge per iteration, and no longer builds
+  the reverse adjacency on the plain layout. A weighted edge adds
+  `w * (rank / out_strength)`, one division per node, where it added
+  `w * rank / out_strength`. **Scores change in their last digits:**
+  filtered runs on the plain layout, and every weighted run. Not timed
+  here.
+
+- **A breadth-first search reads its large top-down levels on every
+  thread** (URSA-81). Only the bottom-up step of `bfs_distances`, `k_hop`
+  and the path search was parallel, and a search in direction `out` over a
+  graph whose in-adjacency is not built never goes bottom-up: it ran on one
+  thread from end to end. A top-down level of 64Ki frontier edges or more
+  is now cut into blocks of frontier nodes, and each node goes to the
+  earliest frontier node with an edge to it, whatever the threads do:
+  distances, `k_hop`'s rows and their order, and the path `shortest_path`
+  returns are unchanged, on any thread count. The visited flags are a bit
+  per node, not a byte. On an idle M2 Pro a search of 64M edges with no
+  in-adjacency built takes 10.0 to 11.3 s where it took 19.1 to 21.8 s on
+  one thread, about 1.9 times faster, with the same result;
+  `shortest_path`'s time is unchanged.
+
+- **Closeness does less work per search, and none for isolated nodes**
+  (URSA-82). Its 64-source passes are cut from the nodes that have an
+  edge, where a graph of mostly isolated nodes left most of each pass
+  idle; a level's discoveries are counted in bit planes, not one bit at a
+  time; a node's two state words sit side by side; and scratch comes from
+  a pool of at most one per thread, where each piece of the parallel loop
+  allocated 16 bytes per node. Betweenness runs over the nodes that have
+  an edge too, when most have none. Every score is the same bit for bit.
+  Not timed here.
+
+- **The index build writes its arrays as they lie** (URSA-72). The stored
+  index and the build's spill of sources were written a value at a time;
+  on a little-endian machine an array's bytes are already the file's, and
+  are written in large pieces. The transposes and the relabel merge their
+  per-thread counts in parallel, where they looped over threads times
+  nodes on one core. The index and its file are the same bytes. Not timed
+  here.
+
+- **The index build says its phases** (URSA-39). With
+  `SET ursa.notices = 'all'`, a build says, besides its total, how long it
+  read and interned the edges (and how much of that was interning, the
+  rest waiting for rows), how long the relabel and the adjacency took (and
+  how much of that was writing edge rows to the temporary directory), the
+  compression if any, and renumbering the ids. The file is written after,
+  in the background, and is not in these times.
+
+- The notice that an index is stored says "about 2.3 GiB **if** an
+  algorithm adds the reverse adjacency", where it said "once": PageRank
+  and connected components no longer add one. Label propagation, triangles
+  and clustering, betweenness, in-degree and a search in direction `in` or
+  `both` still do.
+
+- **Triangles after PageRank hold more memory than in 0.14.0**, though
+  the kernel is unchanged apart from its 64-bit counts. `triangle_count`
+  reads the reverse adjacency to build its undirected view. In 0.14.0 a
+  PageRank before it had stored one, read from the file; now none is
+  stored, so triangles transpose the edges for their own build, in memory:
+  2.91 GB against 2.50 GB on 95.7M edges, 29.4 GB against 25.8 GB on the
+  full Bluesky graph. A query that builds and stores the reverse adjacency
+  first (label propagation, in-degree) brings it back to the file. Building
+  the undirected view without a transpose is URSA-43.
+
+- **Louvain runs in parallel on a large graph, unless told not to**
+  (behaviour change). `louvain(g)` on a graph of 10 million edges or more
+  now moves its nodes in parallel sub-rounds, as `parallel => true` did;
+  `parallel => false` gives the serial run's communities, and a smaller
+  graph is serial as before. `parallel` is `NULL` by default, which means
+  this choice; it follows the graph's edge count alone, never the thread
+  count, so a graph's communities are the same on every machine. On the
+  full Bluesky graph (2.42B edges, 16 cores) the parallel run takes
+  2.8 min where the serial one takes 22.8, with slightly higher modularity
+  (0.6321 against 0.6313); on 95.7M edges, 5.0 s against 11.9.
+  **A large graph's default communities differ from 0.14.0's.** In Python,
+  `ur.louvain(parallel=None)` is the same default. With
+  `ursa.notices = 'all'` the run says when it made this choice. Label
+  propagation's `parallel` is unchanged: `false` unless asked.
 
 ## [0.14.0] — 2026-12-01
 
@@ -4248,7 +4543,8 @@ Fixed a missing Arrow dependency.
 
 Initial release.
 
-[Unreleased]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.14.0...HEAD
+[Unreleased]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.15.0...HEAD
+[0.15.0]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.14.0...ursa-cli-v0.15.0
 [0.14.0]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.13.0...ursa-cli-v0.14.0
 [0.13.0]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.12.0...ursa-cli-v0.13.0
 [0.12.0]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.11.0...ursa-cli-v0.12.0

@@ -404,11 +404,11 @@ fn main() {
             }
             "triangles" => {
                 let c = in_original(&t, &triangle_count(&t, None));
-                let total: u64 = c.iter().map(|&x| u64::from(x)).sum();
+                let total: u64 = c.iter().sum();
                 format!(
                     "{} triangles, hash {:016x}",
                     total / 3,
-                    fnv(c.iter().map(|&x| u64::from(x)))
+                    fnv(c.iter().copied())
                 )
             }
             "wcc" => partition(&t, &connected_components_weak(&t, None)),

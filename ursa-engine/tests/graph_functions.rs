@@ -82,6 +82,61 @@ async fn run_an_algorithm_matches_getting_started() {
     );
 }
 
+/// An algorithm's rows come in batches of the session's batch size, not as
+/// one batch (URSA-76): over a graph with more nodes than that, several, of
+/// that many rows at most, which together are the one batch's rows in its
+/// order. A result of no more rows than the batch size is one batch.
+#[tokio::test]
+async fn an_algorithm_gives_its_rows_in_batches_of_the_batch_size() {
+    use datafusion::arrow::compute::concat_batches;
+
+    async fn session(batch_size: Option<usize>) -> SessionContext {
+        let ctx = karate().await;
+        // String ids: a slice of a string column reads the same too.
+        let lesmis = data("lesmis_edges.csv");
+        define(&ctx, "lesmis", "lesmis_edges", &lesmis).await;
+        if let Some(rows) = batch_size {
+            ctx.sql(&format!("SET datafusion.execution.batch_size = {rows}"))
+                .await
+                .unwrap();
+        }
+        ctx
+    }
+    let (whole, small) = (session(None).await, session(Some(8)).await);
+    for (sql, nodes) in [
+        ("SELECT * FROM pagerank(karate)", 34),
+        ("SELECT * FROM connected_components(karate)", 34),
+        (
+            "SELECT * FROM algorithms(karate, pagerank(), degree(direction => 'both'))",
+            34,
+        ),
+        ("SELECT * FROM degree(lesmis, direction => 'both')", 77),
+        ("SELECT * FROM describe(karate)", 1),
+    ] {
+        let one = whole.sql(sql).await.unwrap().collect().await.unwrap();
+        assert_eq!(one.len(), 1, "{sql}");
+        assert_eq!(one[0].num_rows(), nodes, "{sql}");
+        let many = small.sql(sql).await.unwrap().collect().await.unwrap();
+        assert_eq!(many.len(), nodes.div_ceil(8), "{sql}");
+        assert!(many.iter().all(|b| b.num_rows() <= 8), "{sql}");
+        assert!(
+            many[..many.len() - 1].iter().all(|b| b.num_rows() == 8),
+            "{sql}"
+        );
+        assert_eq!(
+            concat_batches(&one[0].schema(), &many).unwrap(),
+            one[0],
+            "{sql}"
+        );
+    }
+    // The operators above it see every row.
+    let sql = "SELECT count(*) AS n, count(DISTINCT id) AS ids FROM pagerank(karate)";
+    assert_eq!(
+        table(&small, sql).await.unwrap(),
+        table(&whole, sql).await.unwrap()
+    );
+}
+
 /// `louvain(g, parallel => true)` (#387): a community per node, the same as
 /// a column of `algorithms()`, and only a boolean is accepted.
 #[tokio::test]
@@ -111,7 +166,7 @@ async fn louvain_runs_in_parallel_on_request() {
     assert!(count.contains("| 34 | true  |"), "{count}");
     assert_eq!(
         error(&ctx, "SELECT * FROM louvain(karate, parallel => 1)").await,
-        "louvain(parallel =>) must be a boolean; got 1"
+        "louvain(parallel =>) must be a boolean or NULL; got 1"
     );
 }
 
@@ -323,6 +378,41 @@ async fn aliases_and_schema() {
     );
     // Function and graph names are identifiers, normalized as table names are.
     table(&ctx, "SELECT * FROM PageRank(KARATE)").await.unwrap();
+}
+
+/// A hub of a large graph is in more triangles than a `u32` counts, so the
+/// column is unsigned 64-bit, as planned and as returned, from the function
+/// and from `algorithms` (URSA-68).
+#[tokio::test]
+async fn triangle_counts_are_unsigned_64_bit() {
+    use datafusion::arrow::array::UInt64Array;
+    use datafusion::arrow::datatypes::DataType;
+    let ctx = karate().await;
+    for (sql, column) in [
+        ("SELECT * FROM triangle_count(karate)", "triangle_count"),
+        (
+            "SELECT * FROM algorithms(karate, triangles => triangle_count())",
+            "triangles",
+        ),
+    ] {
+        let frame = ctx.sql(sql).await.unwrap();
+        let planned = frame.schema().as_arrow().clone();
+        assert_eq!(
+            planned.field_with_name(column).unwrap().data_type(),
+            &DataType::UInt64,
+            "{sql}"
+        );
+        let batches = frame.collect().await.unwrap();
+        let mut total = 0;
+        for batch in &batches {
+            let counts = batch.column_by_name(column).unwrap();
+            assert_eq!(counts.data_type(), &DataType::UInt64, "{sql}");
+            let counts = counts.as_any().downcast_ref::<UInt64Array>().unwrap();
+            total += counts.values().iter().sum::<u64>();
+        }
+        // The karate club has 45 triangles, each counted at its three nodes.
+        assert_eq!(total, 3 * 45, "{sql}");
+    }
 }
 
 #[tokio::test]
@@ -658,4 +748,154 @@ async fn directions_in_any_case_and_in_for_pagerank() {
             "{function}"
         );
     }
+}
+
+/// The line of `sql`'s physical plan that runs the graph function.
+async fn operator(ctx: &SessionContext, sql: &str) -> String {
+    let plan = table(ctx, &format!("EXPLAIN {sql}")).await.unwrap();
+    let line = plan
+        .lines()
+        .find(|line| line.contains("GraphAlgorithmExec: "))
+        .unwrap_or_else(|| panic!("no graph operator in {plan}"));
+    let line = &line[line.find("GraphAlgorithmExec: ").expect("found above")..];
+    line.trim_end_matches(|c: char| c == '|' || c.is_whitespace())
+        .to_string()
+}
+
+/// A graph function builds only the columns the query reads (URSA-76): the
+/// plan's operator says which (`projection=[...]`), for `count(*)` none, and
+/// says nothing when the query reads them all, as before. What it gives is
+/// what the whole result has in those columns, rows in the same order,
+/// integer and string ids alike.
+#[tokio::test]
+async fn a_graph_function_builds_only_the_columns_the_query_reads() {
+    use datafusion::arrow::compute::concat_batches;
+
+    let ctx = karate().await;
+    define(&ctx, "lesmis", "lesmis_edges", &data("lesmis_edges.csv")).await;
+    let pagerank = "GraphAlgorithmExec: graph=karate, outputs=[pagerank(damping => 0.85, \
+                    max_iter => 30, tol => 1e-6, direction => 'out')]";
+    for (sql, projection) in [
+        ("SELECT count(*) FROM pagerank(karate)", ", projection=[]"),
+        (
+            "SELECT pagerank FROM pagerank(karate)",
+            ", projection=[pagerank]",
+        ),
+        ("SELECT id FROM pagerank(karate)", ", projection=[id]"),
+        (
+            "SELECT count(DISTINCT pagerank) FROM pagerank(karate)",
+            ", projection=[pagerank]",
+        ),
+        (
+            "SELECT pagerank FROM pagerank(karate) ORDER BY pagerank DESC LIMIT 3",
+            ", projection=[pagerank]",
+        ),
+        (
+            "SELECT pagerank * 2 AS twice FROM pagerank(karate) WHERE pagerank > 0.05",
+            ", projection=[pagerank]",
+        ),
+        // Every column is read: the operator is as it was.
+        ("SELECT * FROM pagerank(karate)", ""),
+        ("SELECT pagerank, id FROM pagerank(karate)", ""),
+        (
+            "SELECT * FROM pagerank(karate) ORDER BY pagerank DESC LIMIT 3",
+            "",
+        ),
+        (
+            "SELECT id FROM pagerank(karate) ORDER BY pagerank DESC LIMIT 3",
+            "",
+        ),
+        ("SELECT id FROM pagerank(karate) WHERE pagerank > 0.05", ""),
+    ] {
+        assert_eq!(
+            operator(&ctx, sql).await,
+            format!("{pagerank}{projection}"),
+            "{sql}"
+        );
+    }
+    // Some of several functions' columns, in the function's order.
+    let several = "algorithms(karate, pagerank(), degree(direction => 'both'), triangle_count())";
+    for (columns, projection) in [
+        ("degree", "projection=[degree]"),
+        ("triangle_count, id", "projection=[id, triangle_count]"),
+        ("pagerank + degree AS x", "projection=[pagerank, degree]"),
+    ] {
+        let line = operator(&ctx, &format!("SELECT {columns} FROM {several}")).await;
+        assert!(
+            line.ends_with(&format!("triangle_count()], {projection}")),
+            "{line}"
+        );
+    }
+    let line = operator(&ctx, &format!("SELECT * FROM {several}")).await;
+    assert!(line.ends_with("triangle_count()]"), "{line}");
+    // A result of one row that is not per node.
+    let line = operator(&ctx, "SELECT n_edges FROM describe(karate)").await;
+    assert!(line.ends_with(", projection=[n_edges]"), "{line}");
+
+    // The rows: those of the whole result, in its order.
+    let collect = |sql: String| {
+        let ctx = ctx.clone();
+        async move {
+            let frame = ctx.sql(&sql).await.unwrap();
+            let schema = std::sync::Arc::new(frame.schema().as_arrow().clone());
+            concat_batches(&schema, &frame.collect().await.unwrap()).unwrap()
+        }
+    };
+    for (function, nodes) in [
+        ("pagerank(karate)", 34),
+        (
+            "algorithms(karate, pagerank(), degree(direction => 'both'), triangle_count())",
+            34,
+        ),
+        ("connected_components(lesmis)", 77),
+        ("algorithms(lesmis, degree(), louvain(seed => 1))", 77),
+        ("describe(karate)", 1),
+    ] {
+        let whole = collect(format!("SELECT * FROM {function}")).await;
+        assert_eq!(whole.num_rows(), nodes, "{function}");
+        let schema = whole.schema();
+        for (i, field) in schema.fields().iter().enumerate() {
+            let one = collect(format!("SELECT \"{}\" FROM {function}", field.name())).await;
+            assert_eq!(one.num_columns(), 1, "{function}");
+            assert_eq!(
+                one.column(0),
+                whole.column(i),
+                "{function}: {}",
+                field.name()
+            );
+        }
+        let count = table(&ctx, &format!("SELECT count(*) AS n FROM {function}"))
+            .await
+            .unwrap();
+        assert!(count.contains(&format!("| {nodes}")), "{function}: {count}");
+    }
+    // Under the operators of the queries above.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT pagerank FROM pagerank(karate) ORDER BY pagerank DESC LIMIT 3"
+        )
+        .await
+        .unwrap(),
+        table(
+            &ctx,
+            "SELECT pagerank FROM (SELECT id, pagerank FROM pagerank(karate) \
+             ORDER BY pagerank DESC, id LIMIT 3)"
+        )
+        .await
+        .unwrap()
+    );
+    let both = "SELECT count(*) AS n, count(DISTINCT connected_components) AS c \
+                FROM connected_components(lesmis)";
+    let table_of = table(&ctx, both).await.unwrap();
+    assert!(table_of.contains("| 77 | 1 |"), "{table_of}");
+    // A batch of no column is cut into batches of the batch size as any
+    // other is.
+    ctx.sql("SET datafusion.execution.batch_size = 8")
+        .await
+        .unwrap();
+    let count = table(&ctx, "SELECT count(*) AS n FROM pagerank(lesmis)")
+        .await
+        .unwrap();
+    assert!(count.contains("| 77 |"), "{count}");
 }

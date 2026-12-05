@@ -435,7 +435,7 @@ mod tests {
         ];
         let batch = query_batch(&topo, &ids, &columns, None).unwrap();
         assert_eq!(batch.num_rows(), 0);
-        assert_eq!(batch.schema().field(1).data_type(), &DataType::UInt32);
+        assert_eq!(batch.schema().field(1).data_type(), &DataType::UInt64);
         assert_eq!(batch.schema().field(2).data_type(), &DataType::Float64);
     }
 }

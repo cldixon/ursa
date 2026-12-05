@@ -152,7 +152,14 @@ def steps(before: str | None) -> list[Step]:
                 g,
                 exp(3 * 1229699618),
             ),
-            Step(f"louvain_{g}", f"SELECT count(*) FROM louvain({g}, seed => 1)", "algorithm", g),
+            # The serial run, as every round timed it: from 10M edges
+            # `louvain` is parallel unless told not to.
+            Step(
+                f"louvain_{g}",
+                f"SELECT count(*) FROM louvain({g}, seed => 1, parallel => false)",
+                "algorithm",
+                g,
+            ),
         ]
     s += [
         Step(
@@ -261,7 +268,7 @@ def steps(before: str | None) -> list[Step]:
         ),
         Step(
             "check_louvain_ge",
-            "SELECT count(DISTINCT louvain) FROM louvain(ge, seed => 1)",
+            "SELECT count(DISTINCT louvain) FROM louvain(ge, seed => 1, parallel => false)",
             "check",
             "ge",
             # Recorded before #172: since then the index numbers its nodes by

@@ -96,6 +96,9 @@ impl SpilledRows {
         Self::write_in(&std::env::temp_dir(), sources)
     }
 
+    /// The bytes one write or read call moves, at most.
+    const PIECE: usize = 4 << 20;
+
     /// [`Self::write`], in the directory `dir`.
     pub fn write_in(dir: &std::path::Path, sources: &[u32]) -> std::io::Result<SpilledRows> {
         use std::io::Write;
@@ -116,15 +119,28 @@ impl SpilledRows {
             .open(&path)?;
         // Unlinked now: the open handle keeps the data until it is dropped.
         let removed = std::fs::remove_file(&path);
-        let mut writer = std::io::BufWriter::with_capacity(1 << 20, &file);
-        let mut bytes = Vec::with_capacity(1 << 16);
-        for chunk in sources.chunks(1 << 14) {
-            bytes.clear();
-            bytes.extend(chunk.iter().flat_map(|s| s.to_le_bytes()));
-            writer.write_all(&bytes)?;
+        // The file is little-endian. On a little-endian machine that is the
+        // slice as it lies in memory, so it is written as it is, a few MiB a
+        // call, with no copy and no conversion: the spill runs on one thread
+        // inside the build (URSA-72).
+        let mut writer = &file;
+        if cfg!(target_endian = "little") {
+            // SAFETY: a `u32` is four initialized bytes, and the view spans
+            // the slice exactly.
+            let bytes: &[u8] = unsafe {
+                std::slice::from_raw_parts(sources.as_ptr().cast(), size_of_val(sources))
+            };
+            for piece in bytes.chunks(Self::PIECE) {
+                writer.write_all(piece)?;
+            }
+        } else {
+            let mut bytes = Vec::with_capacity(Self::PIECE);
+            for chunk in sources.chunks(Self::PIECE / 4) {
+                bytes.clear();
+                bytes.extend(chunk.iter().flat_map(|s| s.to_le_bytes()));
+                writer.write_all(&bytes)?;
+            }
         }
-        writer.flush()?;
-        drop(writer);
         removed?;
         Ok(SpilledRows {
             file,
@@ -145,8 +161,21 @@ impl RowSource for SpilledRows {
             start + out.len() <= self.len,
             "reading past the spilled rows"
         );
-        // A MiB of bytes at a time.
-        const PER: usize = 1 << 18;
+        // Little-endian values are read straight into `out` (URSA-72).
+        if cfg!(target_endian = "little") {
+            // SAFETY: any four bytes are a `u32`, and the view spans `out`
+            // exactly.
+            let bytes: &mut [u8] = unsafe {
+                std::slice::from_raw_parts_mut(out.as_mut_ptr().cast(), size_of_val(out))
+            };
+            for (i, piece) in bytes.chunks_mut(Self::PIECE).enumerate() {
+                self.file
+                    .read_exact_at(piece, (start * 4 + i * Self::PIECE) as u64)
+                    .unwrap_or_else(|e| panic!("reading back the spilled edge rows failed: {e}"));
+            }
+            return;
+        }
+        const PER: usize = SpilledRows::PIECE / 4;
         let mut bytes = vec![0u8; out.len().min(PER) * 4];
         for (i, chunk) in out.chunks_mut(PER).enumerate() {
             let buf = &mut bytes[..chunk.len() * 4];
@@ -497,20 +526,7 @@ pub(crate) fn rows_by_key(offsets: &[u64], keys: &[u32], node: Option<&[u32]>) -
             h
         })
         .collect();
-    const NODES: usize = 1 << 16;
-    let mut running: Vec<u32> = offsets[..n].par_iter().map(|&o| o as u32).collect();
-    for h in hists.iter_mut() {
-        h.par_chunks_mut(NODES)
-            .zip(running.par_chunks_mut(NODES))
-            .for_each(|(h, running)| {
-                for (slot, run) in h.iter_mut().zip(running) {
-                    let cnt = *slot;
-                    *slot = *run;
-                    *run += cnt;
-                }
-            });
-    }
-    drop(running);
+    crate::topology::hist_cursors(&mut hists, n, |k| offsets[k] as u32, false);
     let addr = ids.as_mut_ptr() as usize;
     hists.into_par_iter().enumerate().for_each(|(c, mut base)| {
         let ptr = addr as *mut u32;
@@ -627,18 +643,7 @@ pub(crate) fn transpose_rows(
             ranges.par_iter().map(|&r| f(r)).collect()
         }
     };
-    // Each chunk's counts per node, made in place its cursors into every
-    // segment that `starts` gives, in chunk order.
-    let to_cursors = |hists: &mut [Vec<u32>], starts: &dyn Fn(usize) -> u32| {
-        let mut running: Vec<u32> = (0..n).map(starts).collect();
-        for h in hists.iter_mut() {
-            for (slot, run) in h.iter_mut().zip(running.iter_mut()) {
-                let cnt = *slot;
-                *slot = *run;
-                *run += cnt;
-            }
-        }
-    };
+    use crate::topology::{hist_cursors, hist_offsets};
 
     // Pass 1: each chunk's rows per source, made its cursors into the
     // out-segments.
@@ -647,7 +652,7 @@ pub(crate) fn transpose_rows(
         each(r, &mut |_, s| h[s] += 1);
         h
     });
-    to_cursors(&mut outs, &|v| out_offsets[v] as u32);
+    hist_cursors(&mut outs, n, |v| out_offsets[v] as u32, serial);
     // Pass 2: each row's target, read off its source's next out-slot (a
     // transient column, 4 B/edge, so the scatter reads it in order rather
     // than gathering it again), and each chunk's rows per target.
@@ -669,16 +674,8 @@ pub(crate) fn transpose_rows(
     } else {
         outs.into_par_iter().enumerate().map(targets_of).collect()
     };
-    let mut offsets = vec![0u64; n + 1];
-    for h in &ins {
-        for (v, &c) in h.iter().enumerate() {
-            offsets[v + 1] += u64::from(c);
-        }
-    }
-    for v in 0..n {
-        offsets[v + 1] += offsets[v];
-    }
-    to_cursors(&mut ins, &|v| offsets[v] as u32);
+    let offsets = hist_offsets(&ins, n, serial);
+    hist_cursors(&mut ins, n, |v| offsets[v] as u32, serial);
     // Pass 3: a stable counting sort of the rows by target. Each chunk owns
     // its cursors' slots (they partition every segment), so the writes
     // never overlap.
@@ -704,4 +701,36 @@ pub(crate) fn transpose_rows(
         ins.into_par_iter().enumerate().for_each(scatter);
     }
     (offsets, slots)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// URSA-72: the spill file is the sources as little-endian `u32`s, and
+    /// any range of them reads back, across more than one write or read
+    /// call's worth.
+    #[test]
+    fn spilled_rows_are_little_endian_and_read_back() {
+        use std::os::unix::fs::FileExt;
+        let n = SpilledRows::PIECE / 4 * 2 + 12_345;
+        let sources: Vec<u32> = (0..n as u32)
+            .map(|i| i.wrapping_mul(0x9E37_79B9) ^ 0x0102_0304)
+            .collect();
+        let spilled = SpilledRows::write(&sources).unwrap();
+        assert_eq!(RowSource::len(&spilled), n);
+        assert_eq!(spilled.file.metadata().unwrap().len(), 4 * n as u64);
+        let mut bytes = vec![0u8; 4 * n];
+        spilled.file.read_exact_at(&mut bytes, 0).unwrap();
+        let expect: Vec<u8> = sources.iter().flat_map(|s| s.to_le_bytes()).collect();
+        assert!(bytes == expect, "the file is not the little-endian sources");
+        assert!(spilled.sources() == sources);
+        for (start, len) in [(0, 0), (0, 1), (7, 3), (n - 5, 5), (3, n - 4)] {
+            let mut out = vec![0u32; len];
+            spilled.read(start, &mut out);
+            assert!(out == sources[start..start + len], "{start}+{len}");
+        }
+        let empty = SpilledRows::write(&[]).unwrap();
+        assert!(empty.sources().is_empty());
+    }
 }

@@ -6,15 +6,17 @@
 //! embedding pipelines. A walk that reaches a node with no out-neighbour stops
 //! early (its last emitted step is a dead end).
 //!
-//! Determinism (spec §Determinism): walks are generated sequentially from a
-//! single seeded ChaCha stream, so a given `seed` reproduces the exact same walks
-//! regardless of machine or thread count. `seed = None` uses a fixed default, so
-//! an unseeded run is reproducible too.
+//! Determinism (spec §Determinism): each walk draws from a stream of its own,
+//! the ChaCha stream numbered by its `walk_id` under the one seed, so a given
+//! `seed` reproduces the exact same walks on any machine and any thread count,
+//! and the walks are taken in parallel (URSA-44). `seed = None` uses a fixed
+//! default, so an unseeded run is reproducible too.
 
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 use super::rng::DEFAULT_SEED;
+use crate::parallel::*;
 use crate::topology::{EdgeMask, Topology};
 
 /// A flat column-oriented walk table; the three vectors are row-aligned. `node`
@@ -52,50 +54,82 @@ pub fn random_walk_masked(
 ) -> Walks {
     let n = topo.n_nodes();
     let out = topo.out();
-    let mut rng = ChaCha8Rng::seed_from_u64(seed.unwrap_or(DEFAULT_SEED));
+    let seed = seed.unwrap_or(DEFAULT_SEED);
+    let starts: Vec<u32> = starts
+        .iter()
+        .copied()
+        .filter(|&s| (s as usize) < n)
+        .collect();
+    let per_start = walks_per_node as usize;
+    let walks = starts.len() * per_start;
+    // A masked walk reads edge rows: build them before the loop, not inside
+    // a worker.
+    if mask.is_some() {
+        let _ = &out.edge_ids[..];
+    }
 
-    let mut walk_id = Vec::new();
-    let mut step_col = Vec::new();
-    let mut node_col = Vec::new();
-    let mut next_id = 0i64;
-    let mut kept: Vec<u32> = Vec::new();
-
-    for &start in starts {
-        if (start as usize) >= n {
-            continue;
-        }
-        for _ in 0..walks_per_node {
-            let mut cur = start;
-            walk_id.push(next_id);
-            step_col.push(0);
-            node_col.push(cur);
-            for s in 1..=steps {
-                let nbrs = match mask {
-                    None => out.neighbors_in(cur, &mut kept),
-                    Some(m) => {
-                        kept.clear();
-                        out.for_each_neighbor_row(cur, |v, e| {
-                            if m.keep(e) {
-                                kept.push(v);
-                            }
-                        });
-                        &kept
-                    }
-                };
-                if nbrs.is_empty() {
-                    break; // dead end — the walk stops here
+    // The nodes of walk `id`, its start first, appended to `nodes`.
+    let walk = |id: usize, nodes: &mut Vec<u32>, kept: &mut Vec<u32>| {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        rng.set_stream(id as u64);
+        let mut cur = starts[id / per_start];
+        nodes.push(cur);
+        for _ in 0..steps {
+            let nbrs = match mask {
+                None => out.neighbors_in(cur, kept),
+                Some(m) => {
+                    kept.clear();
+                    out.for_each_neighbor_row(cur, |v, e| {
+                        if m.keep(e) {
+                            kept.push(v);
+                        }
+                    });
+                    &kept[..]
                 }
-                // Sampled as a u64, not a usize: `gen_range` over usize draws
-                // 64 bits on 64-bit targets and 32 on wasm32, so the same seed
-                // would walk differently in the browser. On 64-bit targets this
-                // is the same draw as before, so native walks are unchanged.
-                cur = nbrs[rng.gen_range(0..nbrs.len() as u64) as usize];
-                walk_id.push(next_id);
-                step_col.push(s as i64);
-                node_col.push(cur);
+            };
+            if nbrs.is_empty() {
+                break; // dead end — the walk stops here
             }
-            next_id += 1;
+            // Sampled as a u64, not a usize: `gen_range` over usize draws
+            // 64 bits on 64-bit targets and 32 on wasm32, so the same seed
+            // would walk differently in the browser.
+            cur = nbrs[rng.gen_range(0..nbrs.len() as u64) as usize];
+            nodes.push(cur);
         }
+    };
+
+    // Runs of consecutive walks, each run one task: its walks' nodes end to
+    // end, and each walk's length. The runs are joined in order, so the rows
+    // are those of taking the walks one after another.
+    let runs: Vec<(Vec<u32>, Vec<u32>)> = (0..walks.div_ceil(WALKS_PER_TASK))
+        .into_par_iter()
+        .map(|r| {
+            let lo = r * WALKS_PER_TASK;
+            let hi = (lo + WALKS_PER_TASK).min(walks);
+            let mut nodes = Vec::with_capacity((hi - lo) * (steps as usize + 1));
+            let mut lens = Vec::with_capacity(hi - lo);
+            let mut kept = Vec::new();
+            for id in lo..hi {
+                let before = nodes.len();
+                walk(id, &mut nodes, &mut kept);
+                lens.push((nodes.len() - before) as u32);
+            }
+            (nodes, lens)
+        })
+        .collect();
+
+    let rows = runs.iter().map(|(nodes, _)| nodes.len()).sum();
+    let mut walk_id = Vec::with_capacity(rows);
+    let mut step_col = Vec::with_capacity(rows);
+    let mut node_col = Vec::with_capacity(rows);
+    let mut id = 0i64;
+    for (nodes, lens) in runs {
+        for len in lens {
+            walk_id.extend(std::iter::repeat_n(id, len as usize));
+            step_col.extend(0..i64::from(len));
+            id += 1;
+        }
+        node_col.extend_from_slice(&nodes);
     }
 
     Walks {
@@ -104,6 +138,10 @@ pub fn random_walk_masked(
         node: node_col,
     }
 }
+
+/// How many consecutive walks one task takes. A constant: the walks do not
+/// depend on it (each has its own stream), only how the work is shared.
+const WALKS_PER_TASK: usize = 256;
 
 #[cfg(test)]
 mod tests {
@@ -146,6 +184,50 @@ mod tests {
         let a = random_walk(&t, &[0], 1, 10, Some(99));
         let b = random_walk(&t, &[0], 1, 10, Some(99));
         assert_eq!(a.node, b.node);
+    }
+
+    /// Each walk has its own stream: a walk is the same whatever walks are
+    /// taken with it, so many starts give the walks each start gives alone
+    /// under the walk ids it has there, and a pool of any size gives the
+    /// same rows.
+    #[test]
+    fn walks_have_their_own_streams_on_any_thread_count() {
+        // A ring with chords: every node has three out-neighbours.
+        let n = 500u32;
+        let (src, dst): (Vec<u32>, Vec<u32>) = (0..n)
+            .flat_map(|u| {
+                [
+                    (u, (u + 1) % n),
+                    (u, (u * 7 + 3) % n),
+                    (u, (u * 13 + 5) % n),
+                ]
+            })
+            .unzip();
+        let t = Topology::build(n as usize, src, dst);
+        let starts: Vec<u32> = (0..n).collect();
+        let all = random_walk(&t, &starts, 6, 3, Some(11));
+        assert_eq!(all.node.len(), n as usize * 3 * 7);
+        // The same rows from pools of one and of five threads.
+        for threads in [1, 5] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let again = pool.install(|| random_walk(&t, &starts, 6, 3, Some(11)));
+            assert_eq!(again.node, all.node, "{threads} threads");
+            assert_eq!(again.walk_id, all.walk_id);
+            assert_eq!(again.step, all.step);
+        }
+        // Walk ids and steps count up as the walks are listed.
+        assert!(all
+            .walk_id
+            .chunks(7)
+            .enumerate()
+            .all(|(i, c)| c == [i as i64; 7]));
+        assert!(all.step.chunks(7).all(|c| c == [0, 1, 2, 3, 4, 5, 6]));
+        // Another seed walks differently; not every walk of a start is the same.
+        assert_ne!(random_walk(&t, &starts, 6, 3, Some(12)).node, all.node);
+        assert_ne!(all.node[..7], all.node[7..14]);
     }
 
     #[test]

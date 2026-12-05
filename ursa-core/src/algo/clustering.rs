@@ -25,7 +25,7 @@ use crate::topology::{EdgeMask, Topology, UndirectedCsr};
 /// naming both kernels resolves the view and counts triangles once, then calls
 /// this. `triangles` must be indexed by the same dense node ids as `adj` — pair it
 /// with `per_node_triangles(adj)`, not with counts from a different view.
-pub fn clustering_from_triangles(adj: &UndirectedCsr, triangles: &[u32]) -> Vec<f64> {
+pub fn clustering_from_triangles(adj: &UndirectedCsr, triangles: &[u64]) -> Vec<f64> {
     (0..triangles.len())
         .into_par_iter()
         .map(|u| {
