@@ -101,7 +101,7 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   shows the latest release (not main's `-dev` version), linking to it.
 - The landing page says what Ursa does: "From Parquet to PageRank in
   seconds, straight from disk or object storage. Community detection,
-  shortest paths, centrality, graph patterns and more. Like DuckDB, for
+  shortest paths, graph patterns and more. Like DuckDB, for
   graphs." The install one-liner is a code block
   with a title bar, "Install" and the version it installs, "0.14.0
   (latest)", and colours its programs as the shell does. The nav's Docs,
