@@ -70,6 +70,10 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   star. A slow light crosses the word three times when a visit starts, then
   it stays lit; later pages of the visit show it lit from the start, and so
   does reduced motion.
+- No logo, for now: the Big Dipper mark is gone from Ursa Shell's bar,
+  `ursa serve`'s console and the favicons of the shell and the website. The
+  bar says "Ursa Web Shell" (on a phone, "Ursa"), and the console "Ursa
+  Console".
 
 ## [0.14.0] — 2026-12-01
 

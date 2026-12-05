@@ -162,8 +162,8 @@ static assets and an R2 bucket.
     **New** starts a fresh session. The theme follows the system until the
     toggle picks one, which is remembered; the terminal's colours follow it.
     A click on a bar button hands the focus back to the terminal; pressed from
-    the keyboard, the button keeps it. Under 640px the bar is one row: the
-    logo without its name, and under 420px icons for New, Share, Import and
+    the keyboard, the button keeps it. Under 640px the bar is one row: "Ursa"
+    without "Web Shell", and under 420px icons for New, Share, Import and
     Graph.
   - **The Graph view** (`public/graph.js`, `public/graph-worker.js`):
     `.graph` (or the Graph button) draws the last result as a graph in a

@@ -1,6 +1,6 @@
 <script lang="ts">
   // The bar, laid out after DuckDB's web shell: New, Share, Import, Graph, the
-  // Datasets menu, the logo and the light/dark toggle. A click on a button
+  // Datasets menu, the name and the light/dark toggle. A click on a button
   // hands the keys back to the terminal; pressed from the keyboard (a click
   // with no pointer), the button keeps the focus.
   import { DATASETS } from "/datasets.js";
@@ -56,17 +56,7 @@
     <input bind:this={fileInput} id="file-input" type="file" multiple hidden accept=".csv,.tsv,.parquet,.json,.jsonl,.ndjson,.gz,.zst,.bz2,.xz" onchange={imported} />
   </nav>
   <a class="brand" href="https://github.com/cldixon/ursa" title="Ursa on GitHub">
-    <svg class="logo" viewBox="1 2.2 20.4 8.6" aria-hidden="true">
-      <!-- The Big Dipper: Ursa Major's seven bright stars, sized by magnitude. -->
-      <path class="logo-line" d="M19.4 4.2 19.2 8.4 15.1 9.1 15.3 5.2 Z M15.3 5.2 11.2 6.0 7.6 4.9 3.2 6.7"/>
-      <g class="logo-star">
-        <circle cx="19.4" cy="4.2" r="1.5"/><circle cx="15.3" cy="5.2" r="1.0"/>
-        <circle cx="15.1" cy="9.1" r="1.15"/><circle cx="19.2" cy="8.4" r="1.2"/>
-        <circle cx="11.2" cy="6.0" r="1.85"/><circle cx="7.6" cy="4.9" r="1.3"/>
-        <circle cx="3.2" cy="6.7" r="1.7"/>
-      </g>
-    </svg>
-    <span class="label"><b>Ursa</b> Web Shell</span>
+    <span class="label"><b>Ursa</b> <span class="label-rest">Web Shell</span></span>
   </a>
   <div class="right">
     <button id="theme" type="button" class="theme" title="Switch between light and dark" aria-label="Switch between light and dark" onclick={theme}>

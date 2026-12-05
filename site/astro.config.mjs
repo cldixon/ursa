@@ -47,7 +47,8 @@ export default defineConfig({
 		starlight({
 			title: "Ursa Docs",
 			description: "Graph analytics in SQL: a SQL engine and a DuckDB-like CLI over Parquet, CSV and JSON.",
-			favicon: "/favicon.svg",
+			// No favicon for now (there is no logo): Starlight still links
+			// /favicon.svg, its default, which 404s until there is one.
 			// Cloudflare Web Analytics on every docs page (src/consts.ts).
 			head: [
 				{

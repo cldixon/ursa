@@ -3638,7 +3638,6 @@ for (const path of [
     "/graph.js",
     "/style.css",
     "/fonts/geist-mono-latin-wght-normal.woff2",
-    "/favicon.svg",
     "/engine/engine.json",
     engine.wasm,
     "/viz/viz.json",
