@@ -15,7 +15,7 @@
 
 use crate::parallel::*;
 
-use super::frontier::Frontier;
+use super::frontier::{Frontier, FrontierPool};
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// For each seed, gather the nodes reachable within `k` hops (`k >= 1`).
@@ -35,7 +35,7 @@ use crate::topology::{Direction, EdgeMask, Topology};
 /// on the graph, the mask and the arguments, never on the thread count.
 ///
 /// Each seed's BFS is independent, so the seed set is swept in parallel (rayon)
-/// with a per-worker reusable search state; one seed alone splits its large
+/// with a reusable search state per thread; one seed alone splits its large
 /// levels across threads instead. Per-seed outputs are concatenated in seed
 /// order, so the result is byte-for-byte identical to a serial sweep.
 pub fn k_hop(topo: &Topology, seeds: &[u32], k: u32, dir: Direction) -> (Vec<u32>, Vec<u32>) {
@@ -81,15 +81,16 @@ pub fn k_hop_distances_masked(
             bfs_seed(topo, mask, seed, k, dir, &mut Frontier::new(n).parallel());
         vec![(seed, reached, distance)]
     } else {
+        // One search state per thread, not per piece of the split loop (see
+        // `FrontierPool`).
+        let pool = FrontierPool::new(n);
         seeds
             .par_iter()
-            .map_init(
-                || Frontier::new(n),
-                |search, &seed| {
-                    let (reached, distance) = bfs_seed(topo, mask, seed, k, dir, search);
-                    (seed, reached, distance)
-                },
-            )
+            .map(|&seed| {
+                let (reached, distance) =
+                    pool.with(|search| bfs_seed(topo, mask, seed, k, dir, search));
+                (seed, reached, distance)
+            })
             .collect()
     };
 
@@ -241,6 +242,31 @@ mod tests {
         let t = path();
         let (s, d) = k_hop(&t, &[0, 2], 1, Direction::Out);
         assert_eq!(pairs(&s, &d), vec![(0, 1), (2, 3)]);
+    }
+
+    #[test]
+    fn many_seeds_give_each_seed_its_own_rows_in_seed_order() {
+        // A ring with chords; more seeds than the loop has threads, some
+        // repeated and some unknown.
+        let n = 500u32;
+        let src: Vec<u32> = (0..n).chain(0..n).collect();
+        let dst: Vec<u32> = (0..n)
+            .map(|i| (i + 1) % n)
+            .chain((0..n).map(|i| (i * 7 + 3) % n))
+            .collect();
+        let t = Topology::build(n as usize, src, dst);
+        let seeds: Vec<u32> = (0..2 * n).map(|i| (i * 13) % (n + 20)).collect();
+        for dir in [Direction::Out, Direction::Both] {
+            let got = k_hop_distances_masked(&t, None, &seeds, 3, dir);
+            let mut want = (Vec::new(), Vec::new(), Vec::new());
+            for &seed in &seeds {
+                let (s, d, h) = k_hop_distances_masked(&t, None, &[seed], 3, dir);
+                want.0.extend(s);
+                want.1.extend(d);
+                want.2.extend(h);
+            }
+            assert_eq!(got, want, "{dir:?}");
+        }
     }
 
     #[test]

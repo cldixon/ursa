@@ -109,6 +109,7 @@ impl GraphVerb {
                     Expected::CountOrNull => "a non-negative integer below 2**32, or None",
                     Expected::Seed => "a non-negative integer",
                     Expected::Bool => "a bool",
+                    Expected::BoolOrNull => "a bool or None",
                 };
                 DataFusionError::Execution(format!("{call}({name}=) must be {want}; got {shown}"))
             }

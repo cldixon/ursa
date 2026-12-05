@@ -45,6 +45,8 @@ pub enum Expected {
     Seed,
     /// A boolean ([`ParamType::Bool`]).
     Bool,
+    /// A boolean or null ([`ParamType::OptionalBool`]).
+    BoolOrNull,
 }
 
 /// What is wrong with an argument.
@@ -95,6 +97,7 @@ impl fmt::Display for ParamError {
                     Expected::CountOrNull => "a non-negative integer below 2^32, or null",
                     Expected::Seed => "a non-negative integer or null",
                     Expected::Bool => "a boolean",
+                    Expected::BoolOrNull => "a boolean or null",
                 };
                 write!(f, "{function}(): '{param}' must be {want}")
             }
@@ -176,8 +179,9 @@ pub enum Call {
         resolution: f64,
         seed: Option<u64>,
         /// Local moving in parallel sub-rounds (#387): deterministic, but not
-        /// the serial run's communities.
-        parallel: bool,
+        /// the serial run's communities. `None` is the kernel's own choice,
+        /// by the graph's size ([`crate::algo::louvain_parallel_by_default`]).
+        parallel: Option<bool>,
     },
     LayoutFa2 {
         /// Coarse to fine ([`crate::algo::layout_fa2_multilevel`]); flat
@@ -321,8 +325,10 @@ impl Call {
                 "seed",
             ) => opt_u64(*seed),
             (Call::Louvain { resolution, .. }, "resolution") => Value::Float(*resolution),
-            (Call::Louvain { parallel, .. }, "parallel")
-            | (Call::LabelPropagation { parallel, .. }, "parallel") => Value::Bool(*parallel),
+            (Call::Louvain { parallel, .. }, "parallel") => {
+                parallel.map_or(Value::Null, Value::Bool)
+            }
+            (Call::LabelPropagation { parallel, .. }, "parallel") => Value::Bool(*parallel),
             (Call::LayoutFr { iterations, .. }, "iterations") => {
                 Value::UInt(u64::from(*iterations))
             }
@@ -475,6 +481,13 @@ impl Values {
         }
     }
 
+    pub(crate) fn opt_bool(&self, name: &str) -> Option<bool> {
+        match self.get(name) {
+            Value::Bool(b) => Some(b),
+            _ => None,
+        }
+    }
+
     pub(crate) fn bool(&self, name: &str) -> bool {
         match self.get(name) {
             Value::Bool(b) => b,
@@ -540,6 +553,11 @@ fn check_type(param: &ParamSpec, arg: Arg) -> Result<Value, ParamErrorKind> {
         ParamType::Bool => match arg {
             Arg::Bool(b) => Ok(Value::Bool(b)),
             _ => expected(Expected::Bool),
+        },
+        ParamType::OptionalBool => match arg {
+            Arg::Null => Ok(Value::Null),
+            Arg::Bool(b) => Ok(Value::Bool(b)),
+            _ => expected(Expected::BoolOrNull),
         },
         ParamType::Choice(_) | ParamType::Direction(_) | ParamType::Dtype => {
             let choices = param.ty.choices();

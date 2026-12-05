@@ -64,6 +64,7 @@
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use datafusion::arrow::array::{new_empty_array, Array, ArrayRef, BooleanArray, Float64Array};
@@ -71,7 +72,7 @@ use datafusion::arrow::buffer::BooleanBuffer;
 use datafusion::arrow::compute::SortOptions;
 use datafusion::arrow::compute::{cast, cast_with_options, concat, CastOptions};
 use datafusion::arrow::compute::{filter, filter_record_batch};
-use datafusion::arrow::datatypes::{DataType, SchemaRef};
+use datafusion::arrow::datatypes::DataType;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::catalog::Session;
 use datafusion::common::config::ConfigOptions;
@@ -93,6 +94,7 @@ use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
 use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
 use datafusion::physical_plan::filter::FilterExec;
 use datafusion::physical_plan::metrics::{ExecutionPlanMetricsSet, MetricBuilder, MetricsSet};
+use datafusion::physical_plan::projection::ProjectionExec;
 use datafusion::physical_plan::repartition::RepartitionExec;
 use datafusion::physical_plan::replace_children_if_necessary;
 use datafusion::physical_plan::sorts::sort::SortExec;
@@ -117,7 +119,8 @@ use super::node::{
     weight_column, GraphAlgorithmNode, GraphTraversalNode, Output, WEIGHTED_DESTINATION,
     WEIGHTED_SOURCE,
 };
-use super::path_search::{self, PathColumns, PathSearchNode, Search};
+use super::path_search::{self, PathSearchNode, Search};
+use super::projection::{self, Columns};
 use super::schema_metadata::{SchemaMetadataExec, SchemaMetadataNode};
 use super::traversal::{self, Traversal, TraversalParam, TraversalParamType};
 use crate::notices::{NoticeLevel, Notifier};
@@ -197,7 +200,7 @@ impl ExtensionPlanner for GraphPlanner {
                 outputs: node.outputs.clone(),
                 per_node: node.per_node,
                 display: node.display_outputs(),
-                schema: Arc::new(node.schema().as_arrow().clone()),
+                columns: Columns::all(Arc::new(node.schema().as_arrow().clone())),
             },
             Arc::clone(&physical_inputs[0]),
             weighted,
@@ -332,7 +335,7 @@ fn plan_traversal(
             traversal: node.traversal,
             from_query: node.from_query.clone(),
             display: node.display_call(),
-            schema: Arc::new(node.schema().as_arrow().clone()),
+            columns: Columns::all(Arc::new(node.schema().as_arrow().clone())),
         },
         Arc::clone(&physical_inputs[0]),
         weighted,
@@ -384,9 +387,8 @@ fn plan_path_search(
                 vertices,
             },
             search: node.search,
-            columns: node.columns,
             known_only: node.known_only,
-            schema: Arc::new(node.schema().as_arrow().clone()),
+            columns: Columns::all(Arc::new(node.schema().as_arrow().clone())),
         },
         Arc::clone(&physical_inputs[0]),
         Arc::clone(&physical_inputs[starts]),
@@ -400,9 +402,9 @@ fn plan_path_search(
 struct PathShape {
     edges: Edges,
     search: Search,
-    columns: PathColumns,
     known_only: bool,
-    schema: SchemaRef,
+    /// The columns of the result it gives (see [`super::projection`]).
+    columns: Columns,
 }
 
 /// Builds or fetches a graph index from its first child's edge rows, reads
@@ -438,7 +440,7 @@ impl PathSearchExec {
         targets: Option<Arc<dyn ExecutionPlan>>,
     ) -> Self {
         let properties = Arc::new(PlanProperties::new(
-            EquivalenceProperties::new(Arc::clone(&shape.schema)),
+            EquivalenceProperties::new(Arc::clone(shape.columns.schema())),
             Partitioning::UnknownPartitioning(1),
             EmissionType::Final,
             Boundedness::Bounded,
@@ -516,6 +518,7 @@ impl DisplayAs for PathSearchExec {
                 ""
             }
         )?;
+        write!(f, "{}", self.shape.columns)?;
         if let Some(held) = self.held {
             write!(f, ", index={held}, sources: {}, not read", self.sources())?;
         }
@@ -589,6 +592,29 @@ impl ExecutionPlan for PathSearchExec {
         Ok(Arc::new(exec))
     }
 
+    /// Only the columns the projection above reads are built (URSA-76; see
+    /// [`super::projection`]).
+    fn try_swapping_with_projection(
+        &self,
+        projection: &ProjectionExec,
+    ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+        projection::swap(projection, &self.shape.columns, |columns| {
+            let shape = PathShape {
+                columns,
+                ..self.shape.clone()
+            };
+            let mut exec = Self::new(
+                shape,
+                Arc::clone(&self.input),
+                Arc::clone(&self.starts),
+                self.targets.clone(),
+            );
+            exec.held = self.held;
+            exec.collapsed = self.collapsed;
+            Arc::new(exec)
+        })
+    }
+
     fn execute(
         &self,
         partition: usize,
@@ -603,7 +629,7 @@ impl ExecutionPlan for PathSearchExec {
         let input = Arc::clone(&self.input);
         let starts = Arc::clone(&self.starts);
         let targets = self.targets.clone();
-        let schema = Arc::clone(&shape.schema);
+        let schema = Arc::clone(shape.columns.schema());
         let expanded = MetricBuilder::new(&self.metrics).counter("expanded", partition);
         let max_paths = crate::options::max_paths(context.session_config());
         let notifier = crate::notices::Notifier::of(context.session_config());
@@ -619,9 +645,8 @@ impl ExecutionPlan for PathSearchExec {
                 Some(t) => Some(search_keys(t, "target nodes", &shape, &context).await?),
                 None => None,
             };
-            let out_schema = Arc::clone(&shape.schema);
             let (batches, n) = crate::run_blocking(move || {
-                path_search::run(
+                path_search::run_given(
                     &index.topology,
                     &index.ids,
                     &|e| index.edge_row(e),
@@ -629,8 +654,7 @@ impl ExecutionPlan for PathSearchExec {
                     &starts,
                     targets.as_ref(),
                     shape.known_only,
-                    shape.columns,
-                    out_schema,
+                    &shape.columns,
                     max_paths,
                 )
             })
@@ -756,7 +780,8 @@ struct Shape {
     per_node: bool,
     /// The outputs as `EXPLAIN` shows them.
     display: String,
-    schema: SchemaRef,
+    /// The columns of the result it gives (see [`super::projection`]).
+    columns: Columns,
 }
 
 /// The weighted edge plan, and where its columns are.
@@ -791,7 +816,7 @@ impl GraphAlgorithmExec {
         values: Option<Arc<dyn ExecutionPlan>>,
     ) -> Self {
         let properties = Arc::new(PlanProperties::new(
-            EquivalenceProperties::new(Arc::clone(&shape.schema)),
+            EquivalenceProperties::new(Arc::clone(shape.columns.schema())),
             Partitioning::UnknownPartitioning(1),
             EmissionType::Final,
             Boundedness::Bounded,
@@ -810,8 +835,8 @@ impl DisplayAs for GraphAlgorithmExec {
     fn fmt_as(&self, _t: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
         write!(
             f,
-            "GraphAlgorithmExec: graph={}, outputs=[{}]",
-            self.shape.edges.graph, self.shape.display
+            "GraphAlgorithmExec: graph={}, outputs=[{}]{}",
+            self.shape.edges.graph, self.shape.display, self.shape.columns
         )
     }
 }
@@ -875,6 +900,26 @@ impl ExecutionPlan for GraphAlgorithmExec {
         Ok(Arc::new(Self::new(shape, input, weighted, values)))
     }
 
+    /// Only the columns the projection above reads are built (URSA-76; see
+    /// [`super::projection`]).
+    fn try_swapping_with_projection(
+        &self,
+        projection: &ProjectionExec,
+    ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+        projection::swap(projection, &self.shape.columns, |columns| {
+            let shape = Shape {
+                columns,
+                ..self.shape.clone()
+            };
+            Arc::new(Self::new(
+                shape,
+                Arc::clone(&self.input),
+                self.weighted.clone(),
+                self.values.clone(),
+            ))
+        })
+    }
+
     fn execute(
         &self,
         partition: usize,
@@ -889,7 +934,8 @@ impl ExecutionPlan for GraphAlgorithmExec {
         let input = Arc::clone(&self.input);
         let weighted = self.weighted.clone();
         let values_plan = self.values.clone();
-        let schema = Arc::clone(&shape.schema);
+        let schema = Arc::clone(shape.columns.schema());
+        let batch_size = context.session_config().batch_size();
         let run = async move {
             let (index, weights) = verified_index(&shape.edges, input, weighted, &context).await?;
             let values = match values_plan {
@@ -902,7 +948,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
             // The kernels are CPU-bound and parallel (rayon): keep them off
             // the async workers (inline in the browser, which has none).
             let notifier = Notifier::of(context.session_config());
-            crate::run_blocking(move || {
+            let batch = crate::run_blocking(move || {
                 let weights = weights.as_deref().map_or(&[][..], Vec::as_slice);
                 let run = || {
                     kernels::batch(
@@ -911,7 +957,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
                         weights,
                         values.as_ref(),
                         shape.per_node,
-                        shape.schema,
+                        &shape.columns,
                     )
                 };
                 // A kernel's own statistics (Louvain's levels) at
@@ -925,13 +971,26 @@ impl ExecutionPlan for GraphAlgorithmExec {
                 }
             })
             .await
-            .map_err(|e| DataFusionError::Execution(format!("a graph kernel failed: {e}")))?
+            .map_err(|e| DataFusionError::Execution(format!("a graph kernel failed: {e}")))??;
+            Ok::<_, DataFusionError>(sliced(batch, batch_size))
         };
         Ok(Box::pin(RecordBatchStreamAdapter::new(
             schema,
-            futures::stream::once(run),
+            futures::stream::once(run).try_flatten(),
         )))
     }
+}
+
+/// A kernel's `batch` as batches of `rows` rows at most (the session's
+/// `datafusion.execution.batch_size`), in its order. A kernel computes its
+/// result whole; given as one batch, the operators above would run on one
+/// core, because a repartition hands out whole batches (URSA-76). Each batch
+/// is a slice: it shares the result's buffers, and nothing is copied.
+fn sliced(batch: RecordBatch, rows: usize) -> impl futures::Stream<Item = Result<RecordBatch>> {
+    let (n, rows) = (batch.num_rows(), rows.max(1));
+    // A result of no rows is still one batch, as it was.
+    let starts = (0..n.max(1)).step_by(rows);
+    futures::stream::iter(starts.map(move |at| Ok(batch.slice(at, rows.min(n - at)))))
 }
 
 /// The index (and the weight columns, for a weighted node) for an algorithm
@@ -998,7 +1057,8 @@ struct TraversalShape {
     from_query: Vec<bool>,
     /// The call as `EXPLAIN` shows it.
     display: String,
-    schema: SchemaRef,
+    /// The columns of the result it gives (see [`super::projection`]).
+    columns: Columns,
 }
 
 /// Builds or fetches a graph index from its first child's edge rows, reads
@@ -1021,7 +1081,7 @@ impl GraphTraversalExec {
         nodes: Vec<Arc<dyn ExecutionPlan>>,
     ) -> Self {
         let properties = Arc::new(PlanProperties::new(
-            EquivalenceProperties::new(Arc::clone(&shape.schema)),
+            EquivalenceProperties::new(Arc::clone(shape.columns.schema())),
             Partitioning::UnknownPartitioning(1),
             EmissionType::Final,
             Boundedness::Bounded,
@@ -1040,8 +1100,8 @@ impl DisplayAs for GraphTraversalExec {
     fn fmt_as(&self, _t: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
         write!(
             f,
-            "GraphTraversalExec: graph={}, call={}",
-            self.shape.edges.graph, self.shape.display
+            "GraphTraversalExec: graph={}, call={}{}",
+            self.shape.edges.graph, self.shape.display, self.shape.columns
         )
     }
 }
@@ -1107,6 +1167,26 @@ impl ExecutionPlan for GraphTraversalExec {
         )))
     }
 
+    /// Only the columns the projection above reads are built (URSA-76; see
+    /// [`super::projection`]).
+    fn try_swapping_with_projection(
+        &self,
+        projection: &ProjectionExec,
+    ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+        projection::swap(projection, &self.shape.columns, |columns| {
+            let shape = TraversalShape {
+                columns,
+                ..self.shape.clone()
+            };
+            Arc::new(Self::new(
+                shape,
+                Arc::clone(&self.input),
+                self.weighted.clone(),
+                self.nodes.clone(),
+            ))
+        })
+    }
+
     fn execute(
         &self,
         partition: usize,
@@ -1121,7 +1201,8 @@ impl ExecutionPlan for GraphTraversalExec {
         let input = Arc::clone(&self.input);
         let weighted = self.weighted.clone();
         let node_plans = self.nodes.clone();
-        let schema = Arc::clone(&shape.schema);
+        let schema = Arc::clone(shape.columns.schema());
+        let batch_size = context.session_config().batch_size();
         let run = async move {
             let (index, weights) = match weighted {
                 None => (unweighted_index(&shape.edges, input, &context).await?, None),
@@ -1140,24 +1221,25 @@ impl ExecutionPlan for GraphTraversalExec {
                     &shape, param, &index, batches, from_query, &notifier,
                 )?);
             }
-            crate::run_blocking(move || {
+            let batch = crate::run_blocking(move || {
                 let weights = weights.as_ref().map(|w| w[0].as_slice());
-                traversal::batch(
+                traversal::batch_of(
                     &index.topology,
                     &index.ids,
                     &shape.traversal,
                     &nodes,
                     weights,
                     &|e| index.edge_row(e),
-                    shape.schema,
+                    &shape.columns,
                 )
             })
             .await
-            .map_err(|e| DataFusionError::Execution(format!("a graph kernel failed: {e}")))?
+            .map_err(|e| DataFusionError::Execution(format!("a graph kernel failed: {e}")))??;
+            Ok::<_, DataFusionError>(sliced(batch, batch_size))
         };
         Ok(Box::pin(RecordBatchStreamAdapter::new(
             schema,
-            futures::stream::once(run),
+            futures::stream::once(run).try_flatten(),
         )))
     }
 }
@@ -1993,6 +2075,12 @@ fn spill_in(
     }
 }
 
+/// Now, if the build's phases are said (`ursa.notices = 'all'`): the clock is
+/// not read otherwise, and never in the browser, whose build is silent.
+fn phase_clock(notifier: &Notifier) -> Option<Instant> {
+    (notifier.level() >= NoticeLevel::All).then(Instant::now)
+}
+
 /// The fewest edges an index relabels its nodes for (#172): a smaller graph's
 /// arrays fit in cache in any order, so it keeps its first-seen numbering.
 const RELABEL_MIN_EDGES: usize = 1 << 16;
@@ -2017,22 +2105,57 @@ fn relabelled(
         true => NodeOrder::InDegree,
         false => NodeOrder::AsGiven,
     };
+    // The phases after the last row, said at `ursa.notices = 'all'`
+    // (URSA-39). The spill of edge rows happens inside the topology's build.
+    let since = |started: Option<Instant>| started.map_or(Duration::ZERO, |s| s.elapsed());
+    let mut spilling = Duration::ZERO;
+    let mut timed_spill = |rows: &[u32]| {
+        let started = phase_clock(notifier);
+        let spilled = spill(rows, notifier);
+        spilling += since(started);
+        spilled
+    };
+    let started = phase_clock(notifier);
     let targets = match build.layout {
         IndexLayout::Plain => None,
-        IndexLayout::Compressed => spill(&destination, notifier),
+        IndexLayout::Compressed => timed_spill(&destination),
     };
     let topology =
-        Topology::build_with_rows(ids.len(), source, destination, order, &mut |sources| {
-            spill(sources, notifier)
-        });
+        Topology::build_with_rows(ids.len(), source, destination, order, &mut timed_spill);
+    let building = since(started);
+    let started = phase_clock(notifier);
     let topology = match build.layout {
         IndexLayout::Plain => topology,
         IndexLayout::Compressed => topology.compressed(targets),
     };
+    let compressing = since(started);
+    let started = phase_clock(notifier);
     let ids = match topology.original_ids() {
         Some(original) => ids.reordered(original),
         None => ids,
     };
+    let renumbering = since(started);
+    if phase_clock(notifier).is_some() {
+        notifier.say(NoticeLevel::All, || {
+            let duration = crate::notices::duration;
+            let relabel = match order {
+                NodeOrder::InDegree => "relabel and adjacency",
+                NodeOrder::AsGiven => "adjacency",
+            };
+            let compressed = match build.layout {
+                IndexLayout::Plain => String::new(),
+                IndexLayout::Compressed => format!("; compressed in {}", duration(compressing)),
+            };
+            format!(
+                "index build: {relabel} in {} (of it {} writing edge rows to the temporary \
+                 directory){compressed}; ids renumbered in {}; the file is written after, in \
+                 the background",
+                duration(building),
+                duration(spilling),
+                duration(renumbering)
+            )
+        });
+    }
     (topology, ids)
 }
 
@@ -2330,15 +2453,35 @@ fn intern_edges(
 ) -> Result<Option<GraphIndex>> {
     let error = |e| build_error(graph, e);
     let mut side = EdgeSide::new(nodes, hint);
+    // The build's phases, said at `ursa.notices = 'all'` (URSA-39): this
+    // thread's time from the first chunk to the last, and how much of it
+    // was interning (the rest is waiting for the scan to bring rows).
+    let phases = phase_clock(notifier);
+    let mut interning = Duration::ZERO;
     while let Some(chunk) = rx.blocking_recv() {
         if !side.take_nodes(false).map_err(error)? {
             return Ok(None);
         }
         match chunk {
-            Chunk::Edges(src, dst) => side.push(src.as_ref(), dst.as_ref()).map_err(error)?,
+            Chunk::Edges(src, dst) => {
+                let pushed = phase_clock(notifier);
+                side.push(src.as_ref(), dst.as_ref()).map_err(error)?;
+                interning += pushed.map_or(Duration::ZERO, |p| p.elapsed());
+            }
             Chunk::End => {
                 if !side.take_nodes(true).map_err(error)? {
                     return Ok(None);
+                }
+                if let Some(started) = phases {
+                    let read = started.elapsed();
+                    notifier.say(NoticeLevel::All, || {
+                        format!(
+                            "index build of {graph}: read and interned the edges in {} \
+                             ({} interning, the rest waiting for rows)",
+                            crate::notices::duration(read),
+                            crate::notices::duration(interning)
+                        )
+                    });
                 }
                 let interner = side.interner.take().expect("the node set is taken in");
                 return Ok(Some(finish_index(interner, id_type, notifier, build)));

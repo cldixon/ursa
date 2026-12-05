@@ -54,6 +54,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use datafusion::arrow::array::ArrayRef;
 use datafusion::arrow::buffer::BooleanBuffer;
 use datafusion::catalog::default_table_source::source_as_provider;
 use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
@@ -134,6 +135,22 @@ impl GraphIndex {
             weights: WeightCache::default(),
             stored: None,
             unverified: None,
+        }
+    }
+
+    /// The id of every node, in original (first-seen) order: the `id` column
+    /// of a per-node result.
+    ///
+    /// An index that was not relabelled gives its id map's own column,
+    /// shared. A relabelled one (#172) holds that column in its own node
+    /// order, so each result that reads `id` gathers it into the original
+    /// order, on every core (URSA-76). It is not kept between results: a
+    /// second copy of every id, held as long as the index is (about 1.5 GB at
+    /// 40M 32-byte ids), costs more than gathering it again.
+    pub fn ids_in_original_order(&self) -> Result<ArrayRef> {
+        match self.topology.nodes_in_original_order() {
+            None => Ok(self.ids.user_id_array()),
+            Some(order) => super::gather::column(&self.ids.user_id_array(), order),
         }
     }
 

@@ -397,6 +397,40 @@ impl Data<'_> {
     }
 }
 
+impl Data<'_> {
+    /// The section's bytes where they lie in memory, when those are the
+    /// bytes it is written as: bytes anywhere, and on a little-endian
+    /// machine every array of numbers (but string offsets that do not start
+    /// at 0, which are written less their first). Such a section is
+    /// checksummed and written in place, with no copy and no conversion
+    /// (URSA-72).
+    fn in_place(&self) -> Option<&[u8]> {
+        /// The bytes of `values`, which are plain numbers.
+        fn bytes_of<T: Copy>(values: &[T]) -> &[u8] {
+            // SAFETY: `T` is a primitive number here (u64, u32, i64, i32,
+            // f64): every byte of it is initialized, and the view spans the
+            // slice exactly.
+            unsafe { std::slice::from_raw_parts(values.as_ptr().cast(), size_of_val(values)) }
+        }
+        let little = cfg!(target_endian = "little");
+        match self {
+            Data::StrBytes(a) => Some(str_bytes(a)),
+            Data::Bytes(b) => Some(b.as_slice()),
+            _ if !little => None,
+            Data::U64(v) => Some(bytes_of(v)),
+            Data::F64(v) => Some(bytes_of(v)),
+            Data::U32(v) => Some(bytes_of(v)),
+            Data::Ints(a) => Some(bytes_of(a.values())),
+            Data::StrOffsets(a) => {
+                let offsets = a.value_offsets();
+                (offsets[0] == 0).then(|| bytes_of(offsets))
+            }
+            Data::IdTable(t) => Some(bytes_of(t.slots())),
+            Data::EdgeIds(ids, built) => Some(bytes_of(ids_of(ids, built))),
+        }
+    }
+}
+
 /// The bytes of `strings` its offsets span.
 fn str_bytes(strings: &StringArray) -> &[u8] {
     let offsets = strings.value_offsets();
@@ -606,6 +640,13 @@ impl<'a> Encoded<'a> {
 
     /// Write the main part to `out`. Returns its identity.
     pub fn write_to(&self, out: impl Write) -> io::Result<MainPart> {
+        self.write(out, true)
+    }
+
+    /// [`Self::write_to`], its arrays written in place where they can be
+    /// ([`Data::in_place`]) if `in_place`, else a value at a time: the same
+    /// bytes either way, which a test checks.
+    fn write(&self, out: impl Write, in_place: bool) -> io::Result<MainPart> {
         let v2 = self.version == VERSION_2;
         for (_, data, _) in &self.sections {
             if let Data::IdTable(table) = data {
@@ -624,6 +665,7 @@ impl<'a> Encoded<'a> {
             crc: crc32fast::Hasher::new(),
             at: 0,
             hash: true,
+            in_place,
         };
         let mut header = Vec::with_capacity(HEADER_LEN as usize);
         header.extend_from_slice(&MAGIC);
@@ -785,11 +827,17 @@ impl<'a> EncodedChunk<'a> {
 
     /// Write the chunk to `out`, which is at its start.
     pub fn write_to(&self, out: impl Write) -> io::Result<()> {
+        self.write(out, true)
+    }
+
+    /// [`Self::write_to`], in place or not, as [`Encoded::write`].
+    fn write(&self, out: impl Write, in_place: bool) -> io::Result<()> {
         let mut sink = Sink {
             out,
             crc: crc32fast::Hasher::new(),
             at: self.start,
             hash: true,
+            in_place,
         };
         let mut header = Vec::with_capacity(CHUNK_HEADER_LEN as usize);
         header.extend_from_slice(&CHUNK_MAGIC);
@@ -841,35 +889,17 @@ fn section_entry(kind: u32, data: &Data<'_>, offset: u64, crc: Option<u32>) -> V
 
 /// The CRC-32 of the bytes `data` is written as.
 fn data_crc(data: &Data<'_>) -> u32 {
-    /// The bytes of `values`, which are plain numbers.
-    fn bytes_of<T: Copy>(values: &[T]) -> &[u8] {
-        // SAFETY: `T` is a primitive number here (u64, u32, i64, f64): every
-        // byte of it is initialized, and the view spans the slice exactly.
-        unsafe { std::slice::from_raw_parts(values.as_ptr().cast(), size_of_val(values)) }
-    }
-    // On a little-endian machine an array is written as it is in memory, so
-    // its CRC is computed in place, in parallel.
-    if cfg!(target_endian = "little") {
-        let bytes = match data {
-            Data::U64(v) => Some(bytes_of(v)),
-            Data::F64(v) => Some(bytes_of(v)),
-            Data::U32(v) => Some(bytes_of(v)),
-            Data::Ints(a) => Some(bytes_of(a.values())),
-            Data::StrBytes(a) => Some(str_bytes(a)),
-            Data::Bytes(b) => Some(b.as_slice()),
-            Data::IdTable(t) => Some(bytes_of(t.slots())),
-            Data::EdgeIds(ids, built) => Some(bytes_of(ids_of(ids, built))),
-            Data::StrOffsets(_) => None,
-        };
-        if let Some(bytes) = bytes {
-            return super::mapped::crc(bytes);
-        }
+    // An array that is written as it is in memory has its CRC computed in
+    // place, in parallel.
+    if let Some(bytes) = data.in_place() {
+        return super::mapped::crc(bytes);
     }
     let mut sink = Sink {
         out: io::sink(),
         crc: crc32fast::Hasher::new(),
         at: 0,
         hash: true,
+        in_place: false,
     };
     sink.put_data(data)
         .expect("writing to io::sink does not fail");
@@ -882,7 +912,13 @@ struct Sink<W> {
     crc: crc32fast::Hasher,
     at: u64,
     hash: bool,
+    /// Whether an array is written where it lies when it can be (see
+    /// [`Data::in_place`]); a test turns it off to compare the bytes.
+    in_place: bool,
 }
+
+/// The bytes one write call is handed of an array written in place, at most.
+const WRITE_PIECE: usize = 8 << 20;
 
 impl<W: Write> Sink<W> {
     fn put(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -903,8 +939,30 @@ impl<W: Write> Sink<W> {
         Ok(())
     }
 
+    /// Write `bytes`, a section's array as it lies in memory, with no copy
+    /// (URSA-72): each piece goes straight to `out`, which a `BufWriter`
+    /// passes on as it is, being larger than its buffer. The running CRC,
+    /// when kept, takes the array's CRC, computed in parallel pieces, as if
+    /// it had read the bytes: the same value as hashing them here.
+    fn put_array(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.hash {
+            let crc = super::mapped::crc(bytes);
+            self.crc.combine(&crc32fast::Hasher::new_with_initial_len(
+                crc,
+                bytes.len() as u64,
+            ));
+        }
+        self.at += bytes.len() as u64;
+        bytes
+            .chunks(WRITE_PIECE)
+            .try_for_each(|piece| self.out.write_all(piece))
+    }
+
     /// Write one section's array.
     fn put_data(&mut self, data: &Data<'_>) -> io::Result<()> {
+        if let Some(bytes) = data.in_place().filter(|_| self.in_place) {
+            return self.put_array(bytes);
+        }
         match data {
             Data::U64(v) => self.put_all(v, |x| x.to_le_bytes()),
             Data::F64(v) => self.put_all(v, |x| x.to_le_bytes()),
@@ -2765,5 +2823,150 @@ mod tests {
         v5[at..at + 4].copy_from_slice(&crc.to_le_bytes());
         let e = decode(&v5, &key()).unwrap_err();
         assert!(e.contains("is not one of version 5"), "{e}");
+    }
+
+    /// URSA-72: an array written where it lies in memory gives the bytes
+    /// that writing it a value at a time gives (what every target did
+    /// before, and a big-endian one still does), CRCs included: in every
+    /// version's main part, in both layouts, and in the chunks.
+    #[test]
+    fn arrays_written_in_place_are_the_bytes_written_a_value_at_a_time() {
+        fn both(write: impl Fn(&mut Vec<u8>, bool)) -> Vec<u8> {
+            let (mut converted, mut in_place) = (Vec::new(), Vec::new());
+            write(&mut converted, false);
+            write(&mut in_place, true);
+            assert!(!converted.is_empty());
+            assert!(converted == in_place, "the bytes differ");
+            in_place
+        }
+        let main = |encoded: Encoded<'_>| {
+            let bytes = both(|out, in_place| {
+                encoded.write(out, in_place).unwrap();
+            });
+            assert_eq!(bytes.len() as u64, encoded.file_size());
+        };
+        let chunk = |chunk: EncodedChunk<'_>| {
+            let bytes = both(|out, in_place| chunk.write(out, in_place).unwrap());
+            assert_eq!(bytes.len() as u64, chunk.size());
+        };
+        let mut cases: Vec<(Topology, IdMap)> = relabelled().into();
+        for (topology, ids) in graphs() {
+            let out = topology.out().clone();
+            let topology = Topology::from_parts(topology.n_nodes(), out, None).unwrap();
+            cases.push((topology, (*ids).clone()));
+        }
+        for (topology, ids) in cases {
+            let relabelled = topology.original_ids().is_some();
+            let encoded = || Encoded::new(&key(), &topology, &ids).unwrap();
+            main(encoded());
+            main(encoded().as_version_5());
+            if !relabelled {
+                main(encoded().as_version_4());
+                main(encoded().as_version_3());
+                // Version 2 keeps one CRC over every byte, the arrays too.
+                main(encoded().as_version_2());
+            }
+            // Some rows left out: the kept rows' bitmap is a section.
+            let kept = BooleanBuffer::collect_bool(topology.n_edges() + 3, |i| i % 5 != 0);
+            main(Encoded::with_dropped(&key(), &topology, &ids, 3, Some(&kept)).unwrap());
+            chunk(EncodedChunk::incoming(topology.incoming(), 4096));
+            let compressed = topology.compressed(None);
+            main(Encoded::new(&key(), &compressed, &ids).unwrap());
+            chunk(EncodedChunk::incoming(compressed.incoming(), 1 << 20));
+        }
+        // A chunk's CRC runs over its arrays: one long enough that its CRC
+        // is computed in pieces and combined, and one of a few values.
+        let long: Vec<f64> = (0..(40 << 20) / 8).map(|i| f64::from(i) * 0.37).collect();
+        let short = [0.5, -1.0, f64::MAX];
+        chunk(EncodedChunk::weights("w", &[&long, &short, &long], 123_456));
+    }
+
+    /// A measurement, not a check (URSA-72): the time to write a stored
+    /// index and its in-adjacency as `IndexStore::write` does, and the CRC
+    /// of the file, so that two builds can be compared and shown to write
+    /// the same bytes.
+    ///
+    /// ```text
+    /// cargo test -p ursa-engine --release --lib -- --ignored --nocapture \
+    ///     writing_a_large_index_is_timed
+    /// ```
+    ///
+    /// `URSA_BENCH_EDGES` (default 32,000,000) R-MAT edges over
+    /// `2^URSA_BENCH_SCALE` (default 21) node slots, from a seeded stream.
+    /// With `URSA_BENCH_DIR` the file is written there and kept (as
+    /// `bench.idx`), to be hashed; otherwise in a temporary directory.
+    #[test]
+    #[ignore = "a measurement: it builds and writes tens of millions of edges"]
+    fn writing_a_large_index_is_timed() {
+        use std::time::Instant;
+        let var = |name: &str, default: usize| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(default)
+        };
+        let (edges, scale) = (
+            var("URSA_BENCH_EDGES", 32_000_000),
+            var("URSA_BENCH_SCALE", 21),
+        );
+        // splitmix64, and the Graph500 quadrants.
+        let mut state = 42u64;
+        let mut next = move || {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        let (src, dst): (Vec<i64>, Vec<i64>) = (0..edges)
+            .map(|_| {
+                let (mut s, mut d) = (0i64, 0i64);
+                for _ in 0..scale {
+                    let r = (next() >> 11) as f64 / (1u64 << 53) as f64;
+                    s = s << 1 | i64::from(r >= 0.76);
+                    d = d << 1 | i64::from((0.57..0.76).contains(&r) || r >= 0.95);
+                }
+                (s, d)
+            })
+            .unzip();
+        let (topology, ids) = built(
+            Arc::new(Int64Array::from(src)),
+            Arc::new(Int64Array::from(dst)),
+        );
+        let incoming = topology.incoming();
+        let kept = std::env::var_os("URSA_BENCH_DIR").map(std::path::PathBuf::from);
+        let temp = tempfile::tempdir().unwrap();
+        let path = kept.as_deref().unwrap_or(temp.path()).join("bench.idx");
+        for _ in 0..3 {
+            let started = Instant::now();
+            let encoded = Encoded::new(&key(), &topology, &ids).unwrap();
+            let chunk = EncodedChunk::incoming(incoming, encoded.file_size());
+            let out = File::create(&path).unwrap();
+            let mut writer = BufWriter::with_capacity(1 << 20, out);
+            encoded.write_to(&mut writer).unwrap();
+            let main = started.elapsed().as_secs_f64();
+            chunk.write_to(&mut writer).unwrap();
+            let out = writer.into_inner().unwrap();
+            let written = started.elapsed().as_secs_f64();
+            out.sync_all().unwrap();
+            let synced = started.elapsed().as_secs_f64();
+            println!(
+                "{edges} edges, {} nodes, {} bytes: main part {main:.3} s, chunk {:.3} s, \
+                 sync {:.3} s, {synced:.3} s in all",
+                topology.n_nodes(),
+                chunk.end(),
+                written - main,
+                synced - written
+            );
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        println!(
+            "{} bytes, CRC-32 {:08x}",
+            bytes.len(),
+            super::super::mapped::crc(&bytes)
+        );
+        let stored = read_file(&path, &key()).unwrap();
+        assert_eq!(stored.chunks.len(), 1);
+        same(&topology, &stored.topology);
     }
 }

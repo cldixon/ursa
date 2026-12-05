@@ -29,8 +29,11 @@ pub mod edge_ids;
 pub mod id_map;
 pub mod packed;
 pub(crate) mod parallel;
+pub(crate) mod prefetch;
 pub mod topology;
 
+#[doc(hidden)]
+pub use algo::frontier::set_top_down_parallel_min_edges;
 #[doc(hidden)]
 pub use blocks::set_block_count;
 

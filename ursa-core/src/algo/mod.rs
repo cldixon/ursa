@@ -33,12 +33,14 @@ mod louvain;
 mod multilevel;
 mod neighbor_agg;
 mod pagerank;
+mod propagation;
 /// Public because it is independently useful — a deterministic spatial index over
 /// 2-D positions — and because `examples/layout_scaling.rs` times the build
 /// separately from the traversal, which is how we know which half to optimize.
 pub mod quadtree;
 mod random_walk;
 mod rng;
+mod slot_weights;
 mod subrounds;
 pub mod trace;
 pub use rng::sample_indices;
@@ -67,13 +69,15 @@ pub use layout::{
     LayoutParams, Positions,
 };
 pub use levels::{layout_layers, layout_rings, LayersParams, RingsParams, NO_LEVEL};
-pub use louvain::{louvain, louvain_weighted};
+pub use louvain::{louvain, louvain_parallel_by_default, louvain_weighted, PARALLEL_FROM_EDGES};
 pub use multilevel::{
     edge_of_key, edge_order_by_degree, edge_order_by_degree_keys, layout_fa2_multilevel,
     Fa2Multilevel, LevelEdges, MultilevelParams, OrderKeys, ReadEdges,
 };
 pub use neighbor_agg::{neighbor_aggregate, AggKind};
 pub use pagerank::{pagerank, pagerank_weighted, PageRankParams};
+#[doc(hidden)]
+pub use pagerank::{pagerank_pull, pagerank_with_budget};
 pub use random_walk::{random_walk, random_walk_masked, Walks};
 pub use triangle::{per_node_triangles, triangle_count, undirected_view, UndirectedView};
 pub use undirected::{symmetric_view, symmetric_view_weighted};

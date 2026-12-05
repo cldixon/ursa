@@ -64,11 +64,13 @@ fn index_files(path: &Path) -> Vec<u64> {
 async fn the_in_adjacency_is_stored_once_built_and_read_only_when_needed() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("club.ursa");
-    let pagerank = "SELECT id, arrow_cast(pagerank, 'Utf8') AS bits FROM pagerank(g) ORDER BY id";
+    // In-degree reads the in-adjacency. (Unmasked PageRank no longer does:
+    // URSA-69.)
+    let in_degree = "SELECT * FROM degree(g, direction => 'in') ORDER BY id";
     let out_degree = "SELECT * FROM degree(g, direction => 'out') ORDER BY id";
 
     // The first session builds the index (stored in the background, before
-    // pagerank builds the in-adjacency), then appends the in-adjacency when
+    // in-degree builds the in-adjacency), then appends the in-adjacency when
     // it closes.
     let (expected, expected_degree, before) = {
         let ctx = session(&path).await;
@@ -76,7 +78,7 @@ async fn the_in_adjacency_is_stored_once_built_and_read_only_when_needed() {
         database::flush(&ctx.state());
         let before = index_files(&path);
         assert_eq!(before.len(), 1);
-        let ranks = rows(&ctx, pagerank).await;
+        let ranks = rows(&ctx, in_degree).await;
         assert_eq!(index_builds(&ctx), 1);
         database::flush(&ctx.state());
         (ranks, degree, before)
@@ -92,8 +94,8 @@ async fn the_in_adjacency_is_stored_once_built_and_read_only_when_needed() {
     assert_eq!(rows(&ctx, out_degree).await, expected_degree);
     assert_eq!((index_builds(&ctx), index_loads(&ctx)), (0, 1));
     assert_eq!(incoming_reads(), reads);
-    // PageRank reads it rather than building it, with the same results.
-    assert_eq!(rows(&ctx, pagerank).await, expected);
+    // In-degree reads it rather than building it, with the same results.
+    assert_eq!(rows(&ctx, in_degree).await, expected);
     assert_eq!(incoming_reads(), reads + 1);
     // Closing does not write it again.
     database::flush(&ctx.state());
@@ -115,7 +117,7 @@ async fn the_in_adjacency_is_stored_once_built_and_read_only_when_needed() {
         .set_len(before[0])
         .unwrap();
     let ctx = session(&path).await;
-    assert_eq!(rows(&ctx, pagerank).await, expected);
+    assert_eq!(rows(&ctx, in_degree).await, expected);
     assert_eq!(index_loads(&ctx), 1);
     assert_eq!(incoming_reads(), reads + 1);
     database::flush(&ctx.state());

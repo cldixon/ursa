@@ -269,6 +269,7 @@ pub fn sql_type(name: &str, ty: ParamType) -> &'static str {
         ParamType::OptionalCount => "integer or NULL",
         ParamType::Seed => "integer or NULL",
         ParamType::Bool => "boolean",
+        ParamType::OptionalBool => "boolean or NULL",
         ParamType::Choice(_) | ParamType::Direction(_) | ParamType::Dtype => "string",
         ParamType::Attribute if name == VALUES.name => "query",
         ParamType::Weight | ParamType::Attribute => "expression",
@@ -317,6 +318,7 @@ pub fn takes(name: &str, ty: ParamType, given: Given) -> bool {
         ParamType::Count => given == Integer,
         ParamType::OptionalCount | ParamType::Seed => matches!(given, Integer | Null),
         ParamType::Bool => given == Boolean,
+        ParamType::OptionalBool => matches!(given, Boolean | Null),
         ParamType::Choice(_) | ParamType::Direction(_) | ParamType::Dtype => given == String,
         ParamType::Attribute if name == VALUES.name => given == Query,
         ParamType::Weight => matches!(given, Integer | Number | Null | Expression),
@@ -538,6 +540,7 @@ pub(crate) fn expected_text(want: Expected) -> &'static str {
         Expected::Seed => "a non-negative integer or NULL",
         Expected::NumberOrNull => "a number or NULL",
         Expected::Bool => "a boolean",
+        Expected::BoolOrNull => "a boolean or NULL",
     }
 }
 
@@ -710,7 +713,7 @@ mod tests {
             Call::Louvain {
                 resolution: 1.0,
                 seed: None,
-                parallel: false
+                parallel: None
             }
         );
         assert_eq!(call("triangle_count", &[]).unwrap(), Call::TriangleCount);
@@ -771,7 +774,7 @@ mod tests {
             Call::Louvain {
                 resolution: 0.5,
                 seed: Some(7),
-                parallel: false
+                parallel: None
             }
         );
         assert_eq!(
@@ -1115,7 +1118,7 @@ mod tests {
         );
         assert_eq!(
             nested_signature(lookup("louvain").unwrap()),
-            "louvain(weight => NULL, resolution => 1.0, seed => NULL, parallel => false)"
+            "louvain(weight => NULL, resolution => 1.0, seed => NULL, parallel => NULL)"
         );
     }
 
@@ -1133,7 +1136,7 @@ mod tests {
         );
         assert_eq!(
             display_call(&call("louvain", &[]).unwrap(), None),
-            "louvain(resolution => 1.0, seed => NULL, parallel => false)"
+            "louvain(resolution => 1.0, seed => NULL, parallel => NULL)"
         );
         assert_eq!(
             display_call(&call("triangle_count", &[]).unwrap(), None),

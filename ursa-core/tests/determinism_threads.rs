@@ -21,15 +21,15 @@ use rayon::ThreadPoolBuilder;
 use ursa_core::algo::{
     betweenness, betweenness_weighted, closeness_directed, closeness_weighted,
     connected_components_strong, connected_components_weak, label_propagation, layout_fa2,
-    layout_fa2_multilevel, layout_fr, louvain, louvain_weighted, pagerank, pagerank_weighted,
-    symmetric_view_weighted, Fa2Multilevel, Fa2Params, LayoutParams, MultilevelParams,
-    PageRankParams,
+    layout_fa2_multilevel, layout_fr, louvain, louvain_weighted, pagerank, pagerank_pull,
+    pagerank_weighted, pagerank_with_budget, symmetric_view_weighted, Fa2Multilevel, Fa2Params,
+    LayoutParams, MultilevelParams, PageRankParams,
 };
 use ursa_core::algo::{
     bfs_distances, fa2_grow, layout_layers, layout_rings, Fa2State, LayersParams, RingsParams,
     WarmParams, NO_LEVEL,
 };
-use ursa_core::topology::Direction;
+use ursa_core::topology::{Direction, NodeOrder};
 use ursa_core::Topology;
 
 /// A deterministic pseudo-random directed graph via a hand-rolled LCG, so the test
@@ -80,6 +80,77 @@ fn pagerank_is_thread_count_independent() {
             reference,
             "pagerank diverged at {threads} threads"
         );
+    }
+}
+
+/// Unmasked PageRank is one function of the graph and the parameters
+/// (URSA-69): whichever way it runs (a pull over its own sorted
+/// in-neighbours or over a compressed transpose, or propagation blocking in
+/// chunks of any budget, down to one edge per chunk), on the plain or the
+/// compressed layout, on any thread count, it gives the bits of the pull
+/// over in-segments sorted by source.
+#[test]
+fn unmasked_pagerank_is_one_function_of_the_graph() {
+    let params = PageRankParams {
+        damping: 0.85,
+        max_iter: 30,
+        tol: 1e-12,
+    };
+    // `m` rows over `n` node slots, skewed towards a few nodes scattered
+    // over the ids: hubs with more out-edges than a small chunk holds,
+    // parallel edges, self-loops, and (with `spare`) slots never used.
+    let rows = |n: u32, m: usize, spare: u32| {
+        let mut st: u64 = 0x5EED;
+        let mut pick = move || {
+            st = st
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let x = (st >> 33) as f64 / (1u64 << 31) as f64;
+            let rank = (x * x * x * (n - spare) as f64) as u64;
+            (rank.wrapping_mul(0x9E37_79B9) % n as u64) as u32
+        };
+        (0..m)
+            .map(|e| {
+                let s = pick();
+                (s, if e % 16 == 5 { s } else { pick() })
+            })
+            .unzip::<u32, u32, Vec<u32>, Vec<u32>>()
+    };
+    // (nodes, rows, slots never used, budgets): one edge per chunk only on
+    // the small graph; the default budget pulls, the others push.
+    let cases: [(u32, usize, u32, &[Option<usize>]); 3] = [
+        (200, 600, 0, &[None, Some(10), Some(300)]),
+        (400, 4000, 0, &[None, Some(2000), Some(15_000)]),
+        (
+            6000,
+            60_000,
+            2000,
+            &[None, Some(50_000), Some(250_000), Some(700_000)],
+        ),
+    ];
+    for (n, m, spare, budgets) in cases {
+        for order in [NodeOrder::AsGiven, NodeOrder::InDegree] {
+            let build = || {
+                let (src, dst) = rows(n, m, spare);
+                Topology::build_ordered(n as usize, src, dst, order)
+            };
+            let reference = on_pool(1, || pagerank_pull(&build().with_sorted_segments(), params));
+            for threads in [1, 2, 3, 4, 8] {
+                for &budget in budgets {
+                    let got = on_pool(threads, || {
+                        let run = |t: &Topology| match budget {
+                            None => pagerank(t, None, params),
+                            Some(bytes) => pagerank_with_budget(t, params, bytes),
+                        };
+                        // Fresh topologies: nothing built on another pool.
+                        (run(&build()), run(&build().compressed(None)))
+                    });
+                    let what = format!("{n} nodes, {order:?}, {threads} threads, {budget:?}");
+                    assert!(got.0 == reference, "plain: {what}");
+                    assert!(got.1 == reference, "compressed: {what}");
+                }
+            }
+        }
     }
 }
 
@@ -855,6 +926,49 @@ fn the_relabelled_build_is_thread_count_independent() {
         assert!(
             on_pool(threads, || kernels(&parallel)) == reference,
             "a kernel over the relabelled topology diverged at {threads} threads"
+        );
+    }
+}
+
+/// The searches read a large top-down level on every thread (URSA-81): the
+/// distances, `k_hop`'s rows in the order returned and the path
+/// `shortest_path` picks are those of one thread.
+#[test]
+fn searches_are_thread_count_independent() {
+    use ursa_core::algo::{k_hop_distances_masked, shortest_path};
+    // Levels over the threshold for a parallel top-down step (64Ki frontier
+    // edges), and over a wave of it (64Ki edges per thread). Each run builds
+    // the graph afresh: with no transpose built, a search in direction `Out`
+    // stays top-down to the end.
+    let n = 40_000;
+    let (src, dst) = seeded_edges(n, 1_200_000);
+    let cold = || Topology::build(n, src.clone(), dst.clone());
+    // A node as far from node 0 as any: the search for it reads the large
+    // levels on its way.
+    let from_0 = bfs_distances(&cold(), 0, Direction::Out);
+    let far = (0..n as u32).max_by_key(|&v| from_0[v as usize]).unwrap();
+    assert!(from_0[far as usize] > 3);
+    let run = || {
+        let last = n as u32 - 1;
+        (
+            bfs_distances(&cold(), 0, Direction::Out),
+            k_hop_distances_masked(&cold(), None, &[0], 1000, Direction::Out),
+            shortest_path(&cold(), 0, far, Direction::Out),
+            shortest_path(&cold(), last, 7, Direction::Both),
+            bfs_distances(&cold(), 5, Direction::Both),
+            k_hop_distances_masked(&cold(), None, &[last], 3, Direction::In),
+        )
+    };
+    let reference = on_pool(1, run);
+    assert_eq!(reference.0, from_0);
+    assert_eq!(
+        reference.2.as_ref().map(Vec::len),
+        Some(from_0[far as usize] as usize + 1)
+    );
+    for &threads in &THREADS {
+        assert!(
+            on_pool(threads, run) == reference,
+            "a search diverged at {threads} threads"
         );
     }
 }

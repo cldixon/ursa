@@ -85,7 +85,7 @@ Per-node triangle count, reading edges as undirected.
 triangle_count(graph)
 ```
 
-**Returns:** One row per node: `id` (the node), `triangle_count` (UInt32)
+**Returns:** One row per node: `id` (the node), `triangle_count` (UInt64)
 
 **NetworkX:** `nx.triangles(U)`
 
@@ -164,7 +164,7 @@ label_propagation(graph, max_iter => 20, seed => NULL, parallel => false)
 Community labels by Louvain modularity optimization. A node with no edges is a community of its own: count communities of more than one member with GROUP BY louvain HAVING count(*) > 1.
 
 ```text
-louvain(graph, weight => NULL, resolution => 1.0, seed => NULL, parallel => false)
+louvain(graph, weight => NULL, resolution => 1.0, seed => NULL, parallel => NULL)
 ```
 
 | Parameter | Type | Default | Choices | Description |
@@ -172,7 +172,7 @@ louvain(graph, weight => NULL, resolution => 1.0, seed => NULL, parallel => fals
 | `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
 | `resolution` | number | `1.0` | – | Modularity resolution; larger gives smaller communities. Must be above 0. |
 | `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
-| `parallel` | boolean | `false` | – | Move nodes in parallel sub-rounds: faster on many cores, and the same labels on any thread count, but different communities from the serial default, with no NetworkX equivalent. |
+| `parallel` | boolean or NULL | `NULL` | – | Move nodes in parallel sub-rounds: faster on many cores, and the same labels on any thread count, but different communities from the serial run, with no NetworkX equivalent. NULL, the default, is true for a graph of 10 million edges or more and false for a smaller one. |
 
 **Returns:** One row per node: `id` (the node), `louvain` (UInt32)
 

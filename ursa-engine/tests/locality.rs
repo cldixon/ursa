@@ -10,7 +10,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use datafusion::arrow::array::{Array, ArrayRef, Float64Array, Int64Array, UInt32Array};
+use datafusion::arrow::array::{
+    Array, ArrayRef, Float64Array, Int64Array, UInt32Array, UInt64Array,
+};
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::TableReference;
@@ -62,7 +64,11 @@ async fn by_id<T: Copy>(
 }
 
 fn label(a: &ArrayRef, i: usize) -> u32 {
-    a.as_any().downcast_ref::<UInt32Array>().unwrap().value(i)
+    // Triangle counts are 64-bit (URSA-68); the ones here fit 32.
+    match a.as_any().downcast_ref::<UInt64Array>() {
+        Some(wide) => u32::try_from(wide.value(i)).unwrap(),
+        None => a.as_any().downcast_ref::<UInt32Array>().unwrap().value(i),
+    }
 }
 
 #[tokio::test]
@@ -111,7 +117,12 @@ async fn results_by_user_id_are_those_of_an_unrelabelled_index() {
         (
             "SELECT * FROM triangle_count(g)",
             "triangle_count",
-            keyed(triangle_count(&plain, None)),
+            keyed(
+                triangle_count(&plain, None)
+                    .into_iter()
+                    .map(|c| u32::try_from(c).unwrap())
+                    .collect(),
+            ),
         ),
     ] {
         assert_eq!(by_id(&ctx, sql, column, label).await, expected, "{sql}");
@@ -203,4 +214,109 @@ async fn results_by_user_id_are_those_of_an_unrelabelled_index() {
         .map(|(&r, &d)| (user.value(r as usize), i64::from(d)))
         .collect();
     assert_eq!(got, expected);
+}
+
+/// The `id` column of a relabelled index (URSA-76): every per-node result
+/// has the rows, in the order, of an index that was not relabelled, string
+/// ids and several columns included; and each result gathers its own id
+/// column into that order (the index keeps no second copy of the ids).
+#[tokio::test]
+async fn a_relabelled_index_gives_each_result_its_ids_in_original_order() {
+    use datafusion::arrow::array::StringArray;
+    use datafusion::arrow::compute::concat_batches;
+
+    let (src, dst) = edges();
+    let named = |ids: Vec<i64>| -> ArrayRef {
+        Arc::new(StringArray::from_iter_values(
+            ids.iter().map(|id| format!("n{id}")),
+        ))
+    };
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("src", DataType::Utf8, false),
+        Field::new("dst", DataType::Utf8, false),
+    ]));
+    let batch = RecordBatch::try_new(schema, vec![named(src), named(dst)]).unwrap();
+    let ctx = new_session();
+    ctx.register_batch("rows", batch).unwrap();
+    // The edges are a Parquet file, not a table in memory: an index over a
+    // file is kept for the session, one over a table in memory is not.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("edges.parquet");
+    for sql in [
+        format!("COPY rows TO '{}' STORED AS PARQUET", path.display()),
+        format!("CREATE VIEW e AS SELECT * FROM '{}'", path.display()),
+    ] {
+        ctx.sql(&sql).await.unwrap().collect().await.unwrap();
+    }
+    registry_of(&ctx).put(GraphDef {
+        name: "g".into(),
+        edges: EdgeTable::new(TableReference::bare("e"), "src", "dst"),
+        vertices: None,
+    });
+    let run = |sql: &'static str| {
+        let ctx = ctx.clone();
+        async move {
+            let frame = ctx.sql(sql).await.unwrap();
+            let schema = Arc::new(frame.schema().as_arrow().clone());
+            concat_batches(&schema, &frame.collect().await.unwrap()).unwrap()
+        }
+    };
+    let queries = [
+        "SELECT * FROM degree(g, direction => 'both')",
+        "SELECT * FROM connected_components(g)",
+        "SELECT * FROM triangle_count(g)",
+        "SELECT * FROM algorithms(g, degree(direction => 'in'), triangle_count(), \
+         connected_components(mode => 'strong'))",
+        // Strings with nulls (a node with no neighbour).
+        "SELECT * FROM neighbors_agg(g, values => (SELECT DISTINCT src, src AS name FROM e), \
+         agg => 'max')",
+    ];
+    let mut relabelled = Vec::new();
+    for sql in queries {
+        relabelled.push(run(sql).await);
+    }
+    let builds = ursa_engine::graph::index_builds(&ctx);
+    let relabel = |value: &str| {
+        let state = ctx.state_ref();
+        let mut state = state.write();
+        let options = state.config_mut().options_mut();
+        options.set("ursa.relabel", value).unwrap();
+    };
+    relabel("false");
+    for (sql, relabelled) in queries.into_iter().zip(&relabelled) {
+        let plain = run(sql).await;
+        assert!(plain.num_rows() > 5_000, "{sql}");
+        assert_eq!(&plain, relabelled, "{sql}");
+    }
+    assert!(ursa_engine::graph::index_builds(&ctx) > builds);
+
+    // The index keeps no id column in original order: each result gathers
+    // its own (equal ids, at another address), so nothing holds a second copy
+    // of every id once the results are gone.
+    relabel("true");
+    let bytes = |batch: &RecordBatch| batch.column(0).to_data().buffers()[1].as_ptr();
+    let again = run(queries[0]).await;
+    assert_eq!(again, relabelled[0]);
+    assert_ne!(bytes(&again), bytes(&relabelled[0]));
+    assert_ne!(bytes(&again), bytes(&relabelled[1]));
+
+    // A query that reads some of the columns (URSA-76) has them as the whole
+    // result does, in its order.
+    let several = &relabelled[3];
+    let some = run(
+        "SELECT triangle_count, degree FROM algorithms(g, degree(direction => 'in'), \
+         triangle_count(), connected_components(mode => 'strong'))",
+    )
+    .await;
+    assert_eq!(some.column(0), several.column(2));
+    assert_eq!(some.column(1), several.column(1));
+    let ids = run("SELECT id FROM triangle_count(g)").await;
+    assert_eq!(ids.column(0), several.column(0));
+    let count = run("SELECT count(*) FROM connected_components(g)").await;
+    let count = count
+        .column(0)
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap();
+    assert_eq!(count.value(0) as usize, several.num_rows());
 }

@@ -15,8 +15,8 @@ use ursa_core::algo::{
     betweenness, betweenness_weighted, bfs_distances, closeness_directed, closeness_weighted,
     clustering_coefficient, connected_components_strong, connected_components_weak, degree,
     dijkstra_distances, induced_edges, k_hop_distances_masked, label_propagation, louvain,
-    louvain_weighted, neighbor_aggregate, pagerank, pagerank_weighted, random_walk_masked,
-    symmetric_view_weighted, triangle_count, AggKind, PageRankParams,
+    louvain_weighted, neighbor_aggregate, pagerank, pagerank_pull, pagerank_weighted,
+    random_walk_masked, symmetric_view_weighted, triangle_count, AggKind, PageRankParams,
 };
 use ursa_core::topology::{Direction, EdgeMask, NodeOrder, RowSource, Topology};
 
@@ -328,7 +328,8 @@ fn plain_kernels_never_build_ids_or_read_the_rows_whole() {
         let eager = build(n, &rows, order, Ids::Eager);
 
         // Out-adjacency kernels, and the undirected view: the rows are not
-        // read at all, and no in-adjacency is built.
+        // read at all, and no in-adjacency is built. Unmasked PageRank is
+        // one of them since URSA-69.
         let (t, source) = counted(n, &rows, order);
         assert_eq!(
             triangle_count(&t, None),
@@ -347,22 +348,29 @@ fn plain_kernels_never_build_ids_or_read_the_rows_whole() {
             louvain(&t, None, 1.0, Some(1), true),
             louvain(&eager, None, 1.0, Some(1), true)
         );
+        assert_eq!(
+            format!("{:?}", pagerank(&t, None, params)),
+            format!("{:?}", pagerank(&eager, None, params)),
+            "{name}"
+        );
         assert!(t.incoming_if_built().is_none(), "{name}");
         assert_eq!(source.reads(), (0, 0), "{name}");
         assert!(no_ids(&t), "{name}");
 
         // The first in-direction kernel transposes: it streams the rows
         // (three passes) once and builds no ids; later ones read nothing.
-        for first in ["pagerank", "bfs in", "bfs both"] {
+        // PageRank's pull is the kernel that transposed before URSA-69.
+        for first in ["pagerank pull", "bfs in", "bfs both"] {
             let (t, source) = counted(n, &rows, order);
             let run = |t: &Topology, which: &str| match which {
                 "pagerank" => format!("{:?}", pagerank(t, None, params)),
+                "pagerank pull" => format!("{:?}", pagerank_pull(t, params)),
                 "bfs in" => format!("{:?}", bfs_distances(t, 0, Direction::In)),
                 _ => format!("{:?}", bfs_distances(t, 0, Direction::Both)),
             };
             assert_eq!(run(&t, first), run(&eager, first), "{name} {first}");
             assert_eq!(source.reads(), (0, 3 * m), "{name} {first}");
-            for then in ["pagerank", "bfs in", "bfs both"] {
+            for then in ["pagerank", "pagerank pull", "bfs in", "bfs both"] {
                 assert_eq!(run(&t, then), run(&eager, then), "{name} {then}");
             }
             assert_eq!(triangle_count(&t, None), triangle_count(&eager, None));

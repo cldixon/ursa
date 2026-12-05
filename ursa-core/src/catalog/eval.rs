@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, Float32Array, Float64Array, Int64Array, UInt32Array};
+use arrow::array::{ArrayRef, Float32Array, Float64Array, Int64Array, UInt32Array, UInt64Array};
 use arrow::datatypes::DataType;
 
 use super::call::Call;
@@ -124,7 +124,7 @@ pub struct Evaluator<'a> {
     /// Computed outputs, by call and weight address.
     pub(super) memo: HashMap<(Call, Option<usize>), Arc<[ArrayRef]>>,
     /// The undirected view and its per-node triangle counts.
-    pub(super) triangles: Option<(UndirectedView<'a>, Vec<u32>)>,
+    pub(super) triangles: Option<(UndirectedView<'a>, Vec<u64>)>,
     /// The masked unweighted symmetric view (unmasked, the topology caches it).
     symmetric: Option<Topology>,
     /// The weighted symmetric views and their per-row weights, by the address of
@@ -260,7 +260,7 @@ impl<'a> Evaluator<'a> {
     }
 
     /// The undirected view and per-node triangle counts, computed on first use.
-    fn triangles(&mut self) -> &(UndirectedView<'a>, Vec<u32>) {
+    fn triangles(&mut self) -> &(UndirectedView<'a>, Vec<u64>) {
         if self.triangles.is_none() {
             let view = undirected_view(self.topo, self.mask);
             let counts = per_node_triangles(view.get());
@@ -371,10 +371,10 @@ impl<'a> Evaluator<'a> {
             // whichever is asked for first pays for the intersection pass.
             Call::TriangleCount => {
                 if topo.n_nodes() == 0 {
-                    return one(Arc::new(UInt32Array::from(Vec::<u32>::new())));
+                    return one(Arc::new(UInt64Array::from(Vec::<u64>::new())));
                 }
                 let (_, counts) = self.triangles();
-                one(Arc::new(UInt32Array::from(counts.clone())))
+                one(Arc::new(UInt64Array::from(counts.clone())))
             }
             Call::ClusteringCoefficient => {
                 if topo.n_nodes() == 0 {
@@ -436,6 +436,9 @@ impl<'a> Evaluator<'a> {
                 seed,
                 parallel,
             } => {
+                // Unsaid, a large graph's nodes move in parallel sub-rounds.
+                let parallel =
+                    parallel.unwrap_or_else(|| crate::algo::louvain_parallel_by_default(topo));
                 let labels = match weights {
                     Some(w) => louvain_weighted(topo, w, mask, resolution, seed, parallel),
                     None => louvain(topo, mask, resolution, seed, parallel),

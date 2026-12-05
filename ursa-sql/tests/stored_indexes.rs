@@ -639,13 +639,26 @@ async fn notices_say_each_build_store_skip_and_eviction() {
     .await;
     ok(&ctx, "SELECT count(*) FROM degree(g)").await;
     let lines = taken(&said);
-    assert_eq!(lines.len(), 2, "{lines:?}");
+    // The announcement, the build's two phase lines (URSA-39), the outcome.
+    assert_eq!(lines.len(), 4, "{lines:?}");
     assert_eq!(lines[0], "building the index for g (20.0K edges)…");
     assert!(
-        lines[1].starts_with("built the index for g (20.0K edges) in ")
-            && lines[1].contains(" s; stored in ")
+        lines[1].starts_with("index build of g: read and interned the edges in ")
+            && lines[1].ends_with(" interning, the rest waiting for rows)"),
+        "{lines:?}"
+    );
+    assert!(
+        // Under 65,536 edges: no relabel, and no edge rows written.
+        lines[2].starts_with("index build: adjacency in ")
+            && lines[2].contains("; ids renumbered in ")
+            && lines[2].ends_with("; the file is written after, in the background"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[3].starts_with("built the index for g (20.0K edges) in ")
+            && lines[3].contains(" s; stored in ")
             // Out-degree does not build the reverse adjacency (N32).
-            && lines[1].ends_with(" once an algorithm adds the reverse adjacency)"),
+            && lines[3].ends_with(" if an algorithm adds the reverse adjacency)"),
         "{lines:?}"
     );
     close(ctx);
@@ -750,8 +763,9 @@ async fn a_filtered_build_says_the_rows_it_reads() {
     let edges = ok(&ctx, "SELECT count(*) FROM ties WHERE src % 1000 = 0").await;
     let edges: u64 = edges[0].parse().unwrap();
     assert!(edges < 1_000, "{edges}");
+    let built = lines.last().unwrap();
     assert!(
-        lines[1].starts_with(&format!("built the index for f ({edges} edges) in ")),
+        built.starts_with(&format!("built the index for f ({edges} edges) in ")),
         "{lines:?}"
     );
     // Unfiltered, the statistics are exact.
@@ -1415,7 +1429,7 @@ async fn storing_the_reverse_adjacency_is_said() {
     ursa_engine::database::flush(&ctx.state());
     let before = read_manifest(&fixture.index_dir())[0].size;
     taken(&said);
-    ok(&ctx, "SELECT count(*) FROM pagerank(g)").await;
+    ok(&ctx, "SELECT count(*) FROM degree(g, direction => 'in')").await;
     ursa_engine::database::flush(&ctx.state());
     let after = read_manifest(&fixture.index_dir())[0].size;
     assert!(after > before);
@@ -1430,7 +1444,7 @@ async fn storing_the_reverse_adjacency_is_said() {
         ok(&ctx, &format!("SET ursa.index_storage_limit = {limit}")).await;
         ok(&ctx, "SELECT count(*) FROM degree(g)").await;
         ursa_engine::database::flush(&ctx.state());
-        ok(&ctx, "SELECT count(*) FROM pagerank(g)").await;
+        ok(&ctx, "SELECT count(*) FROM degree(g, direction => 'in')").await;
         ursa_engine::database::flush(&ctx.state());
         let lines = taken(&said);
         if heard {

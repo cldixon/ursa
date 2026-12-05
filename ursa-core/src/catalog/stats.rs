@@ -13,7 +13,7 @@
 //! dropped) — which is what NetworkX reports for `G.to_undirected()`.
 
 use crate::algo::connected_components_weak;
-use crate::algo::frontier::Frontier;
+use crate::algo::frontier::{Frontier, FrontierPool};
 use crate::parallel::*;
 use crate::topology::{Direction, EdgeMask, Topology};
 
@@ -232,7 +232,7 @@ fn bfs_fold_one(
 /// Run BFS from each source and fold the finite distances `>= 1`. Returns
 /// `(sum, count, max)` over all reachable ordered pairs from the sources.
 ///
-/// The sources run in parallel, each worker reusing one [`ScanScratch`]; the
+/// The sources run in parallel, each thread reusing one search state; the
 /// per-source partials are collected in source order and folded sequentially,
 /// so the sum is reduced in a fixed order whatever the thread count.
 pub(crate) fn bfs_source_scan(
@@ -245,13 +245,12 @@ pub(crate) fn bfs_source_scan(
         // Build the cached transpose once, before the parallel scan requests it.
         topo.incoming();
     }
-    let n = topo.n_nodes();
+    // One search state per thread, not per piece of the split loop (see
+    // `FrontierPool`).
+    let pool = FrontierPool::new(topo.n_nodes());
     let partials: Vec<(f64, u64, i32)> = sources
         .par_iter()
-        .map_init(
-            || Frontier::new(n),
-            |search, &s| bfs_fold_one(topo, s, dir, mask, search),
-        )
+        .map(|&s| pool.with(|search| bfs_fold_one(topo, s, dir, mask, search)))
         .collect();
 
     let mut sum = 0.0f64;

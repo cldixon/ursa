@@ -62,6 +62,7 @@ use ursa_core::{Direction, IdMap, Topology};
 use super::functions::{
     direction_arg, expected_text, plan, sql_value, takes, unknown_param_text, Given, Literal,
 };
+use super::projection::Columns;
 use super::provenance;
 
 /// What a traversal parameter takes.
@@ -733,18 +734,37 @@ pub fn batch(
     edge_row: &dyn Fn(u32) -> u64,
     schema: Arc<Schema>,
 ) -> Result<RecordBatch> {
+    let columns = Columns::all(schema);
+    batch_of(topology, ids, traversal, nodes, weights, edge_row, &columns)
+}
+
+/// [`batch`], of the columns `columns` gives: the traversal is the same, and
+/// a column not given is not built (the ids of its nodes are not read,
+/// URSA-76).
+pub(crate) fn batch_of(
+    topology: &Topology,
+    ids: &IdMap,
+    traversal: &Traversal,
+    nodes: &[Vec<Option<u32>>],
+    weights: Option<&[f64]>,
+    edge_row: &dyn Fn(u32) -> u64,
+    columns: &Columns,
+) -> Result<RecordBatch> {
+    // A column, built when it is asked for.
+    type Build<'a> = Box<dyn FnOnce() -> ArrayRef + 'a>;
+    let node = |dense: Vec<u32>| -> Build { Box::new(move || ids.gather_user(&dense)) };
+    let int = |values: Vec<i64>| -> Build { Box::new(move || Arc::new(Int64Array::from(values))) };
     // An id not in the graph reaches nothing (#225), as in ursa-plan.
     let known = |i: usize| -> Vec<u32> { nodes[i].iter().flatten().copied().collect() };
-    let columns: Vec<ArrayRef> = match *traversal {
+    let (rows, builds): (usize, Vec<Build>) = match *traversal {
         Traversal::Hop { steps, direction } => {
             let (seed, reached, distance) =
                 k_hop_distances_masked(topology, None, &known(0), steps, direction);
             let distance: Vec<i64> = distance.into_iter().map(i64::from).collect();
-            vec![
-                ids.gather_user(&seed),
-                ids.gather_user(&reached),
-                Arc::new(Int64Array::from(distance)),
-            ]
+            (
+                distance.len(),
+                vec![node(seed), node(reached), int(distance)],
+            )
         }
         Traversal::ShortestPath { direction } => {
             let one = |i: usize| nodes[i].first().copied().flatten();
@@ -773,12 +793,15 @@ pub fn batch(
                     });
                 }
             }
-            vec![
-                ids.gather_user(&src),
-                ids.gather_user(&dst),
-                Arc::new(Int64Array::from(step)),
-                Arc::new(Float64Array::from(cost)),
-            ]
+            (
+                step.len(),
+                vec![
+                    node(src),
+                    node(dst),
+                    int(step),
+                    Box::new(move || Arc::new(Float64Array::from(cost))),
+                ],
+            )
         }
         Traversal::RandomWalk {
             steps,
@@ -793,25 +816,28 @@ pub fn batch(
                 walks_per_node,
                 random_seed,
             );
-            vec![
-                Arc::new(Int64Array::from(walks.walk_id)),
-                Arc::new(Int64Array::from(walks.step)),
-                ids.gather_user(&walks.node),
-            ]
+            (
+                walks.step.len(),
+                vec![int(walks.walk_id), int(walks.step), node(walks.node)],
+            )
         }
         Traversal::InducedEdges => {
             // An id not in the graph is on no edge (#225), as for `hop`.
             let edges = induced_edges(topology, &known(0));
             let rows: Vec<i64> = edges.edge.iter().map(|&e| edge_row(e) as i64).collect();
-            vec![
-                ids.gather_user(&edges.src),
-                ids.gather_user(&edges.dst),
-                Arc::new(Int64Array::from(rows)),
-            ]
+            (
+                rows.len(),
+                vec![node(edges.src), node(edges.dst), int(rows)],
+            )
         }
     };
-    RecordBatch::try_new(schema, columns)
-        .map_err(|e| DataFusionError::ArrowError(Box::new(e), None))
+    let mut builds: Vec<Option<Build>> = builds.into_iter().map(Some).collect();
+    columns.batch(rows, |i| {
+        let build = builds.get_mut(i).and_then(Option::take).ok_or_else(|| {
+            DataFusionError::Internal(format!("a traversal has no column {i} to give"))
+        })?;
+        Ok(build())
+    })
 }
 
 #[cfg(test)]

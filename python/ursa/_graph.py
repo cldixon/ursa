@@ -383,7 +383,7 @@ def connected_components(edges: EdgeFrame, mode: str = "weak") -> GraphExpr:
 
 
 def triangle_count(edges: EdgeFrame) -> GraphExpr:
-    """Per-node triangle count (treats edges as undirected)."""
+    """Per-node triangle count (UInt64; treats edges as undirected)."""
     return _graph_expr("triangle_count", edges=_ir.check_edges(edges, "triangle_count"))
 
 
@@ -472,14 +472,16 @@ def louvain(
     weight: Expr | None = None,
     resolution: float = 1.0,
     seed: int | None = None,
-    parallel: bool = False,
+    parallel: bool | None = None,
 ) -> GraphExpr:
     """Community detection via Louvain modularity optimization.
 
     ``parallel=True`` moves nodes in parallel sub-rounds: faster on many cores,
     and a given ``seed`` still gives the same communities on any thread count,
-    but not the ones the serial default finds. It has no NetworkX equivalent
-    (the default matches ``nx.community.louvain_communities``)."""
+    but not the ones the serial run finds. It has no NetworkX equivalent
+    (``parallel=False`` matches ``nx.community.louvain_communities``).
+    ``None``, the default, is ``True`` for a graph of 10 million edges or more
+    and ``False`` for a smaller one."""
     return _graph_expr(
         "louvain",
         edges=_ir.check_edges(edges, "louvain"),
