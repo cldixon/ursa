@@ -21,9 +21,7 @@
 //!
 //! `--layout` is `utf8`, `large` or `view` (the Arrow string type of the
 //! chunks); `--order grouped` or `--order shuffled` times that order alone,
-//! and `--gather no` leaves the reading back out. `--reserve yes` tells the
-//! interner the node count first ([`EdgeInterner::reserve_nodes`]), as a
-//! caller that knows it can.
+//! and `--gather no` leaves the reading back out.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -137,14 +135,8 @@ fn hash_strings(h: u64, array: &ArrayRef) -> u64 {
 /// it alone (`valgrind --tool=callgrind --toggle-collect='intern_strings::intern'`
 /// counts its instructions, which no other load on the machine changes).
 #[inline(never)]
-fn intern(
-    src: &[ArrayRef],
-    dst: &[ArrayRef],
-    edges: usize,
-    reserve: usize,
-) -> (IdMap, Vec<u32>, Vec<u32>) {
+fn intern(src: &[ArrayRef], dst: &[ArrayRef], edges: usize) -> (IdMap, Vec<u32>, Vec<u32>) {
     let mut interner = EdgeInterner::with_capacity(edges);
-    interner.reserve_nodes(reserve);
     for (s, d) in src.iter().zip(dst) {
         interner.push(s.as_ref(), d.as_ref()).expect("string ids");
     }
@@ -200,10 +192,6 @@ fn main() {
     let layout = arg("--layout").unwrap_or_else(|| "utf8".to_string());
     let only = arg("--order");
     let gather = arg("--gather").is_none_or(|v| v != "no");
-    let reserve = match arg("--reserve").as_deref() {
-        Some("yes") => nodes as usize,
-        _ => 0,
-    };
 
     let (src, dst) = grouped(edges, nodes);
     let runs = 1 + src.windows(2).filter(|w| w[0] != w[1]).count();
@@ -225,7 +213,7 @@ fn main() {
         let mut times = Vec::new();
         let mut built = None;
         for _ in 0..reps {
-            built = Some(timed(&mut times, || intern(&src, &dst, edges, reserve)));
+            built = Some(timed(&mut times, || intern(&src, &dst, edges)));
         }
         let (map, sd, dd) = built.expect("at least one rep");
         let hash = hash_strings(hash_u32s(hash_u32s(0, &sd), &dd), &map.user_id_array());

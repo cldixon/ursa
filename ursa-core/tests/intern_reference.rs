@@ -1,8 +1,8 @@
 //! String ids are interned exactly as a plain map would intern them (URSA-71).
 //!
 //! The interner skips work for a row whose id is the previous row's, looks
-//! ids up in parallel on a long chunk, keeps a hash beside each id, and can
-//! be told how many nodes to make room for. None of that may show: the dense ids, the id column, the dropped rows and every
+//! ids up in parallel on a long chunk, and keeps a hash beside each id. None
+//! of that may show: the dense ids, the id column, the dropped rows and every
 //! lookup must be those of the reference here, a `HashMap` that gives each id
 //! its first-seen number, reading the rows in order and a row's source before
 //! its destination.
@@ -333,18 +333,10 @@ fn edges_are_interned_as_a_plain_map_interns_them() {
         let mut rng = Rng(case.seed ^ 0xA11A);
         let mut reference = Reference::default();
         let mut interner = EdgeInterner::with_capacity(0);
-        // Room made for nodes is only a hint: asked for in some cases, before
-        // the first chunk and between two, too little and too much.
-        if case.seed % 2 == 0 {
-            interner.reserve_nodes(case.pool * 2);
-        }
-        for (c, (src, dst)) in chunks.iter().enumerate() {
+        for (src, dst) in &chunks {
             reference.push_open(&pool, src, dst);
             let (s, d) = (array(&mut rng, &pool, src), array(&mut rng, &pool, dst));
             interner.push(s.as_ref(), d.as_ref()).expect("no nulls");
-            if c == 3 && case.seed % 3 == 0 {
-                interner.reserve_nodes(17);
-            }
         }
         assert_same(interner, &reference, &pool, &format!("case {}", case.seed));
     }
