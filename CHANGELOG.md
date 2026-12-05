@@ -35,6 +35,16 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   system's `--ursa-font-mono` in place of IBM Plex Mono, which the build no
   longer copies and the page no longer loads.
 
+### Fixed
+
+- **The console's first run no longer fails** (URSA-92). The editor began
+  with a query of `karate_edges.parquet`, which most roots do not have. It
+  now starts empty, and the empty editor says what to do: pick a file in
+  Sources or a table in the Catalog, or type SQL, with the keys to run it.
+  The keys are no longer shown over the editor at all times, and the old
+  starter text, kept untouched, reads as empty. `tests/console-editor.ts`
+  checks the empty state, that it goes with text, and the old text.
+
 ## [0.15.0] — 2026-12-05
 
 ### Highlights

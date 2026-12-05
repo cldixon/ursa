@@ -10,6 +10,8 @@
 // it), and checks:
 //
 // - the editor is in the Editor panel, labelled, with its keys described;
+// - a first visit starts empty, and the empty editor says what to do and
+//   the keys, only while it is empty (URSA-92);
 // - its colours are `highlight`'s spans, exactly, and each kind is drawn as
 //   the shell's terminal draws it, in light and dark;
 // - typing part of a table's name offers it (with its kind and detail),
@@ -17,11 +19,13 @@
 // - Shift+Ctrl+Enter runs every statement and stops at the first error;
 // - an error shows at its statement: a squiggle under what it names, and the
 //   message with the engine's hint; editing the statement clears it; the
-//   squiggle is where the error's span says (URSA-24);
+//   squiggle is where the error's span says (URSA-24); the Results panel
+//   says only that it failed, not the message again (URSA-92);
 // - a dot-command runs through `feed`;
 // - the statement running is marked, and the status bar's Cancel stops it;
 // - Esc then Tab leaves the editor;
-// - the text survives a reload, kept per server port;
+// - the text survives a reload, kept per server port; the old starter
+//   query, kept untouched, reads as empty;
 // - ursaConsole.editor.insert() for the other panels: SQL ends with `;`, a
 //   dot-command with none;
 // - no page errors and no CSP violations.
@@ -135,6 +139,33 @@ const placed = await page.evaluate(() => {
 });
 check(placed.inPanel && placed.placeholder, "the editor fills the Editor panel");
 check(placed.label === "SQL editor" && /Enter/.test(placed.described) && /Esc/.test(placed.described), "it is labelled for a screen reader, with its keys described", JSON.stringify(placed));
+
+// ---------------------------------------------------------------- empty
+
+const emptyState = () =>
+  page.evaluate(() => {
+    const box = document.querySelector("#editor-body .editor-empty") as HTMLElement | null;
+    const keys = document.getElementById("editor-keys")!;
+    return {
+      text: (window as any).ursaConsole.editor.text,
+      shown: Boolean(box && box.offsetParent),
+      says: box?.innerText ?? "",
+      keysSeen: keys.getBoundingClientRect().width > 2,
+      empty: document.querySelector("#editor-body")!.classList.contains("empty"),
+    };
+  });
+const first = await emptyState();
+check(
+  first.text === "" && first.shown && /Pick a file in Sources or a table in the Catalog, or type SQL/.test(first.says) && /Enter/.test(first.says) && first.empty,
+  "a first visit starts empty, and the empty editor says what to do and the keys",
+  JSON.stringify(first),
+);
+check(!first.keysSeen, "the keys are not shown over the editor as well", JSON.stringify(first));
+await screenshot("editor-light-1440x900-empty.png");
+await page.evaluate(() => (window as any).ursaConsole.editor.setText("SELECT 1"));
+const typed = await emptyState();
+check(!typed.shown && !typed.empty, "with text, the empty state goes", JSON.stringify(typed));
+await page.evaluate(() => (window as any).ursaConsole.editor.setText(""));
 
 // ---------------------------------------------------------------- colour
 
@@ -431,6 +462,18 @@ const firstPaint = await page.evaluate(() => [...document.querySelectorAll(".cm-
 check(firstPaint >= 3, "and is coloured at once, from the colours kept with it", String(firstPaint));
 const stored = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("ursa-console-editor:")));
 check(stored.length === 1 && stored[0] === `ursa-console-editor:${port}`, "kept per server port", stored.join(" "));
+
+// The starter query earlier consoles began with, kept untouched: it named a
+// file most roots lack, so it reads as empty now.
+const OLD_WELCOME = "-- Ctrl+Enter runs the statement at the cursor; Shift+Ctrl+Enter runs them all.\nSELECT * FROM 'karate_edges.parquet' LIMIT 10;\n";
+await page.evaluate(([key, text]) => {
+  // The page saves its own text as it goes: put the old text back after it.
+  addEventListener("pagehide", () => localStorage.setItem(key, JSON.stringify({ text, anchor: 0, head: 0 })));
+}, [`ursa-console-editor:${port}`, OLD_WELCOME]);
+await page.reload();
+await page.waitForFunction(() => (window as any).ursaConsole?.editor, null, { timeout: 30_000 });
+const migrated = await emptyState();
+check(migrated.text === "" && migrated.shown, "the old starter query, kept untouched, reads as empty", JSON.stringify(migrated));
 
 check(violations.length === 0, "no Content Security Policy violations", violations.join(" | "));
 check(errors.length === 0, "no page errors", errors.join(" | "));

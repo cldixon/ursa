@@ -77,17 +77,24 @@
 .editor-run svg { width: 14px; height: 14px; color: var(--prompt); }
 .editor-run:hover { border-color: var(--faint); }
 .editor-run:disabled { opacity: 0.55; cursor: default; }
-.editor-keys {
-  margin-left: 6px;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+/* The empty editor's words (CodeMirror's placeholder): what to do, then
+   the keys. They go once there is text (URSA-92). */
+.editor-host .cm-placeholder { white-space: normal; }
+.editor-empty {
+  max-width: 62ch;
   color: var(--muted);
+  font-family: var(--ursa-font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.editor-empty p { margin: 0 0 6px; }
+.editor-empty .editor-empty-what { color: var(--fg); font-size: 14px; }
+.editor-empty kbd,
+.editor-empty code {
+  font-family: var(--mono);
   font-size: 12px;
 }
-.editor-keys kbd {
-  font: inherit;
+.editor-empty kbd {
   padding: 0 4px;
   border: 1px solid var(--border);
   border-radius: 4px;
