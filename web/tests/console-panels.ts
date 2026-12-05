@@ -11,7 +11,9 @@
 // checkout's pages (`bun run build` first; the binary as tests/console.ts
 // finds it), and checks:
 //
-// - Catalog: a CREATE TABLE shows without a reload, on this page and on a
+// - Catalog: graphs lead, then the user's tables, at the top level, with no
+//   datafusion › public folders (URSA-92); a CREATE TABLE shows without a
+//   reload, on this page and on a
 //   second page on the shared session; what was open stays open across a
 //   refetch; tables, views and graphs are marked by kind, columns have
 //   their types; the filter; the ARIA tree's keys; choosing a table puts
@@ -127,8 +129,12 @@ check(
   (await page.locator("#catalog .placeholder").count()) === 0 && (await page.locator('#catalog [role="tree"]').count()) === 2,
   "the Catalog panel is mounted: a tree for tables and one for graphs",
 );
-await page.waitForSelector('#catalog [data-key="d/datafusion"]');
-check((await treeRows(page, "tables")).join("|") === "1 datafusion|2 public", "an empty session: its database and schema", (await treeRows(page, "tables")).join("|"));
+await page.waitForSelector('#catalog .catalog-state[data-kind="empty"]');
+check(
+  (await treeRows(page, "tables")).length === 0 && /Nothing here yet/.test((await page.locator("#catalog .catalog-state").textContent()) ?? ""),
+  "an empty session: no datafusion › public folders, and the panel says what to do",
+  (await treeRows(page, "tables")).join("|"),
+);
 
 check((await sql(page, "CREATE TABLE karate_nodes AS SELECT * FROM 'data/karate/karate_nodes.parquet'")) === "ok", "CREATE TABLE runs");
 for (const [p, name] of [[page, "this page"], [second, "a second page on the shared session"]] as const) {
@@ -141,7 +147,7 @@ for (const [p, name] of [[page, "this page"], [second, "a second page on the sha
 
 // What is open stays open, and the scroll stays, across a refetch.
 await row(page, "t/datafusion/public/karate_nodes").locator(".twisty").click();
-check((await treeRows(page, "tables")).join("|") === "1 datafusion|2 public|3 karate_nodes|4 id|4 club", "a table opens to its columns", (await treeRows(page, "tables")).join("|"));
+check((await treeRows(page, "tables")).join("|") === "1 karate_nodes|2 id|2 club", "a table, at the top level, opens to its columns", (await treeRows(page, "tables")).join("|"));
 const types = await page.$$eval('#catalog .type-column .detail', (els) => els.map((e) => e.textContent));
 check(types.join(" ").includes("bigint") && types.join(" ").includes("varchar"), "columns show their types", types.join(" "));
 await sql(page, "CREATE TABLE karate_edges AS SELECT * FROM 'data/karate/karate_edges.parquet'");
@@ -149,7 +155,9 @@ await sql(page, "CREATE VIEW hubs AS SELECT * FROM karate_nodes WHERE id < 5");
 await sql(page, "CREATE PROPERTY GRAPH karate VERTEX TABLES (karate_nodes AS person KEY (id)) EDGE TABLES (karate_edges AS knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id))");
 await page.waitForSelector('#catalog [data-key="g/karate"]', { timeout: 10_000 }).catch(() => {});
 const afterRefetch = (await treeRows(page, "tables")).join("|");
-check(afterRefetch === "1 datafusion|2 public|3 hubs|3 karate_edges|3 karate_nodes|4 id|4 club", "a refetch keeps what was open", afterRefetch);
+check(afterRefetch === "1 hubs|1 karate_edges|1 karate_nodes|2 id|2 club", "a refetch keeps what was open", afterRefetch);
+const order = await page.$$eval("#catalog .tree-head", (els) => els.map((e) => e.textContent));
+check(order.join("|") === "Property graphs|Tables", "graphs come first, then tables", order.join("|"));
 check((await row(page, "t/datafusion/public/hubs").locator(".kind-chip").textContent()) === "view" && (await row(page, "t/datafusion/public/karate_edges").locator(".kind-chip").count()) === 0, "a view is marked as one");
 check((await treeRows(page, "graphs")).join("|") === "1 karate|2 person|2 knows", "the graph has a section of its own, with its vertex and edge tables", (await treeRows(page, "graphs")).join("|"));
 check((await row(page, "g/karate/e/knows").locator(".detail").textContent()) === "src → dst", "an edge table says what it joins", (await row(page, "g/karate/e/knows").locator(".detail").textContent()) ?? "");
@@ -178,7 +186,7 @@ const aria = await page.evaluate(() => {
     label: document.querySelector('#catalog [data-tree="tables"]')!.getAttribute("aria-labelledby"),
   };
 });
-check(aria.expanded === "true" && aria.level === "3" && aria.set === "3/3" && aria.stops === 1 && aria.label === "catalog-tables-head", "treeitems carry aria-expanded, -level, -posinset and -setsize, with one Tab stop in the tree", JSON.stringify(aria));
+check(aria.expanded === "true" && aria.level === "1" && aria.set === "3/3" && aria.stops === 1 && aria.label === "catalog-tables-head", "treeitems carry aria-expanded, -level, -posinset and -setsize, with one Tab stop in the tree", JSON.stringify(aria));
 
 // Keys: Home, Down, Right (go in), Left (out, close), End, a letter.
 await page.locator('#catalog [data-tree="tables"] [role="treeitem"][tabindex="0"]').focus();
@@ -204,15 +212,15 @@ const k7 = await focusedKey();
 await page.keyboard.press("End");
 const k8 = await focusedKey();
 check(
-  k1 === "d/datafusion" && k2 === "t/datafusion/public/hubs" && k3 === "t/datafusion/public/karate_edges" && opened === "true" && k4 === k3 && k5 === "c/datafusion/public/karate_edges/src" && k6 === k3 && closed === "false" && k7 === "s/datafusion/public" && k8 === "c/datafusion/public/karate_nodes/club",
-  "the tree's keys: Home, Down, a letter, Right opens then goes in, Left goes out, closes, then up; End",
+  k1 === "t/datafusion/public/hubs" && k2 === "t/datafusion/public/karate_nodes" && k3 === "t/datafusion/public/karate_edges" && opened === "true" && k4 === k3 && k5 === "c/datafusion/public/karate_edges/src" && k6 === k3 && closed === "false" && k7 === k3 && k8 === "c/datafusion/public/karate_nodes/club",
+  "the tree's keys: Home, Down, a letter, Right opens then goes in, Left goes out, closes, and stays at the top; End",
   [k1, k2, k3, opened, k4, k5, k6, closed, k7, k8].join(" "),
 );
 
 // The filter.
 await page.fill("#catalog .filter-input", "club");
 const filtered = (await treeRows(page, "tables")).join("|");
-check(filtered === "1 datafusion|2 public|3 hubs|4 club|3 karate_nodes|4 club" && (await page.locator('#catalog [data-tree="graphs"]').isHidden()), "the filter keeps what matches, with what is above it", filtered);
+check(filtered === "1 hubs|2 club|1 karate_nodes|2 club" && (await page.locator('#catalog [data-tree="graphs"]').isHidden()), "the filter keeps what matches, with what is above it", filtered);
 check((await page.locator("#catalog mark").first().textContent()) === "club", "and marks the match");
 await page.fill("#catalog .filter-input", "zzz");
 check((await page.locator("#catalog .catalog-state").textContent())?.includes("Nothing matches") ?? false, "a filter with no match says so");
@@ -316,7 +324,7 @@ const attached = await page
   .then(() => true)
   .catch(() => false);
 const clubRows = (await treeRows(page, "tables")).filter((r) => /members|ties|club/.test(r));
-check(attached && clubRows.includes("3 members") && clubRows.includes("3 ties"), "attaching club.ursa shows its views and graph in the Catalog", `${attached} ${clubRows.join("|")} ${await noteOf(page, "sources").textContent()}`);
+check(attached && clubRows.includes("1 members") && clubRows.includes("1 ties"), "attaching club.ursa shows its views (at the top level) and graph in the Catalog", `${attached} ${clubRows.join("|")} ${await noteOf(page, "sources").textContent()}`);
 check(/Attached club\.ursa/.test(await noteSays(page, "sources", /Attached|Cannot/)), "and the panel says so");
 
 // A bucket that cannot be reached: the error is in the panel.

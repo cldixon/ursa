@@ -34,6 +34,13 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   (URSA-92). Its editor, results, panels and Inspector use the design
   system's `--ursa-font-mono` in place of IBM Plex Mono, which the build no
   longer copies and the page no longer loads.
+- **The Catalog leads with graphs and your tables** (URSA-92). Property
+  graphs come first, then the tables and views, at the top level: the
+  engine's `datafusion › public` folders are no longer shown. Other schemas
+  and attached databases follow as folders, and system schemas come last,
+  closed. The engine sends no row counts, so a table still shows its column
+  count. `tests/console-panels.ts` checks the order, the flat list and the
+  tree's keys.
 
 ### Fixed
 
