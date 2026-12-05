@@ -99,6 +99,12 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   is PowerShell's for a visitor on Windows. The example, the six features
   and the footer are gone; the docs and the shell carry them. The corner
   shows the latest release (not main's `-dev` version), linking to it.
+- The landing page says what Ursa does: "PageRank, communities, shortest
+  paths and graph patterns, over Parquet, CSV and JSON on disk or in object
+  storage. Like DuckDB, for graphs." The install one-liner colours its
+  programs as the shell does, and a pill beside it shows the version it
+  installs, linking to that release's notes in the docs' Changelog. The foot
+  of the page is the licence, under a hairline.
 - The "Shell" link in the site's nav (the landing page and the docs) has no
   star. A slow light crosses the word three times when a visit starts, then
   it stays lit; later pages of the visit show it lit from the start, and so

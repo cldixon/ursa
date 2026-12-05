@@ -131,6 +131,10 @@ pre {
 	letter-spacing: var(--ursa-tracking-display);
 	color: var(--ursa-fg);
 }
+/* The subline's last line, the comparison, in the text's full colour. */
+.subline .kicker {
+	color: var(--ursa-fg);
+}
 .subline {
 	margin: 28px 0 0;
 	font-size: var(--ursa-text-h3);
@@ -175,13 +179,22 @@ pre {
 	border-radius: var(--ursa-radius-full);
 }
 
+/* The install command and, beside it, the version it installs (a pill that
+   opens that release's notes, as DuckDB's install page labels its command).
+   On a phone the pill wraps under the command. */
+.get {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--ursa-space-3);
+	margin-top: 28px;
+}
 .install {
 	display: flex;
 	align-items: flex-start;
 	gap: var(--ursa-space-3);
 	width: fit-content;
 	max-width: 100%;
-	margin-top: 28px;
 	padding: var(--ursa-space-1) var(--ursa-space-2) var(--ursa-space-1) var(--ursa-space-4);
 	border-radius: var(--ursa-radius-md);
 	background: var(--ursa-surface);
@@ -203,6 +216,38 @@ pre {
 	min-width: 0;
 	color: var(--ursa-fg);
 	font-size: inherit;
+}
+.install code[hidden] {
+	display: none;
+}
+.install .program {
+	color: var(--ursa-code-command);
+}
+.version {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 28px;
+	padding-inline: 12px 10px;
+	border-radius: var(--ursa-radius-full);
+	background: color-mix(in srgb, var(--ursa-fg) 8%, transparent);
+	color: var(--ursa-fg);
+	font-family: var(--ursa-font-mono);
+	font-size: 13px;
+	line-height: 16px;
+	text-decoration: none;
+	transition: background-color 0.15s;
+}
+.version:hover {
+	background: color-mix(in srgb, var(--ursa-fg) 14%, transparent);
+}
+.version svg {
+	width: 12px;
+	height: 12px;
+	color: var(--ursa-muted);
+}
+.version:focus-visible {
+	border-radius: var(--ursa-radius-full);
 }
 #copy {
 	position: relative;
@@ -238,24 +283,23 @@ pre {
 	font-size: var(--ursa-text-label);
 }
 
-/* The strip along the foot of the page. */
+/* The strip along the foot of the page: the licence, under a hairline. */
 .strip {
 	position: relative;
 	z-index: 1;
 	display: flex;
 	flex-wrap: wrap;
-	justify-content: flex-end;
-	padding-bottom: 40px;
-	font-family: var(--ursa-font-mono);
-	font-size: 13px;
-	line-height: 16px;
+	padding-block: 26px;
+	border-top: 1px solid color-mix(in srgb, var(--ursa-fg) 12%, transparent);
+	font-size: 14px;
+	line-height: 20px;
 	color: var(--ursa-muted);
 }
 .strip p {
 	margin: 0;
 }
 .strip a {
-	color: inherit;
+	color: var(--ursa-fg);
 	text-decoration: none;
 }
 .strip a:hover {
@@ -301,17 +345,19 @@ pre {
 		font-size: 15px;
 		white-space: nowrap;
 	}
+	.get {
+		margin-top: 20px;
+	}
 	.install {
 		width: 100%;
-		margin-top: 20px;
 	}
 	.sweep {
 		height: 80px;
 		margin-bottom: var(--ursa-space-4);
 	}
 	.strip {
-		padding-bottom: var(--ursa-space-6);
-		font-size: 12px;
+		padding-block: var(--ursa-space-4) var(--ursa-space-6);
+		font-size: 13px;
 	}
 }
 /* The smallest phones (320px): the buttons do not fit side by side. */

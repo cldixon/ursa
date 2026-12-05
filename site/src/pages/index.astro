@@ -1,16 +1,25 @@
 ---
 // The landing page: an ordinary Astro page, not a Starlight one, on the design
 // system (ursa-design, the Night palette), dark only. One screen, no scrolling
-// (the "Landing · Current" artboard): the nav, what Ursa is, the two ways in
-// (the browser shell and the docs), the install one-liner, the halftone sweep,
-// and the version and licence in the corner. Everything else is one click
-// away, in the docs or the shell.
+// (the Paper file's Landing page, the "AS BUILT · Landing" frame): the nav,
+// what Ursa is, the two ways in (the browser shell and the docs), the install
+// one-liner with the version it installs beside it, the halftone sweep, and
+// the licence along the foot. Everything else is one click away, in the docs
+// or the shell.
 import { ANALYTICS_BEACON, GITHUB_URL, INSTALL, INSTALL_WINDOWS, SHELL_URL, TOUR_URL } from "../consts";
-import { releaseUrl, version } from "../release";
+import { releaseNotes, version } from "../release";
 import "../styles/landing.css";
 
-// The install command may wrap on a phone: at its spaces, or after the host.
-const [installHead, installTail] = INSTALL.split(/(?<=ursagraph\.dev\/)/);
+// The install command, coloured as the shell colours a command: the programs
+// (the first word and the last, curl and sh, or irm and iex) in the command
+// colour. On a phone it may wrap at its spaces, or after the host.
+const command = (line: string) => {
+	const words = line.split(" ");
+	const [head, tail = ""] = words.slice(1, -1).join(" ").split(/(?<=ursagraph\.dev\/)/);
+	return { program: words[0], head, tail, last: words.at(-1) };
+};
+const unix = command(INSTALL);
+const windows = command(INSTALL_WINDOWS);
 
 ---
 
@@ -22,7 +31,7 @@ const [installHead, installTail] = INSTALL.split(/(?<=ursagraph\.dev\/)/);
 		<title>Ursa: graph analytics in SQL</title>
 		<meta
 			name="description"
-			content="Ursa is a SQL engine for graph analytics, with a DuckDB-like command-line tool over Parquet, CSV and JSON."
+			content="Graph analytics in SQL: PageRank, communities, shortest paths and graph patterns, over Parquet, CSV and JSON on disk or in object storage. Like DuckDB, for graphs."
 		/>
 		<link rel="canonical" href="https://ursagraph.dev/" />
 		<script
@@ -57,33 +66,54 @@ const [installHead, installTail] = INSTALL.split(/(?<=ursagraph\.dev\/)/);
 			<section class="lead" aria-label="Ursa">
 				<h1>Graph analytics,<br />in SQL.</h1>
 				<p class="subline">
-					A graph engine in a single binary. Point it at edges in Parquet or CSV and query them in SQL.
+					PageRank, communities, shortest paths and graph patterns, over Parquet, CSV and JSON on disk or in
+					object storage.<br /><span class="kicker">Like DuckDB, for graphs.</span>
 				</p>
 				<div class="actions">
 					<a class="button primary" href={TOUR_URL}>Try it in your browser</a>
 					<a class="button" href="/docs/">Read the docs</a>
 				</div>
-				<div class="install">
-					<span class="prompt" aria-hidden="true">$</span>
-					<code id="install" data-windows={INSTALL_WINDOWS}>{installHead}<wbr />{installTail}</code>
-					<button type="button" id="copy" aria-label="Copy the install command" title="Copy">
-						<svg viewBox="0 0 24 24" aria-hidden="true"
-							><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"
-								><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"
-								></path></g
-							></svg
+				<div class="get">
+					<div class="install">
+						<span class="prompt" aria-hidden="true">$</span>
+						<code id="install"
+							><span class="program">{unix.program}</span> {unix.head}<wbr />{unix.tail} <span class="program"
+								>{unix.last}</span
+							></code
 						>
-						<span class="copied" hidden>Copied</span>
-					</button>
+						<code id="install-windows" hidden
+							><span class="program">{windows.program}</span> {windows.head}<wbr />{windows.tail} <span
+								class="program">{windows.last}</span
+							></code
+						>
+						<button type="button" id="copy" aria-label="Copy the install command" title="Copy">
+							<svg viewBox="0 0 24 24" aria-hidden="true"
+								><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"
+									><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"
+									></path></g
+								></svg
+							>
+							<span class="copied" hidden>Copied</span>
+						</button>
+					</div>
+					<a class="version" href={releaseNotes} title={`What's new in Ursa ${version}`}
+						>v{version}<svg viewBox="0 0 12 12" aria-hidden="true"
+							><path
+								d="M3.5 8.5l5-5M4.5 3.5h4v4"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="1.3"
+								stroke-linecap="round"
+								stroke-linejoin="round"></path></svg
+						></a
+					>
 				</div>
 			</section>
 
 			<canvas class="sweep" aria-hidden="true"></canvas>
 
 			<footer class="strip">
-				<p>
-					<a href={releaseUrl}>v{version}</a> · <a href={`${GITHUB_URL}#license`}>MIT / Apache-2.0</a>
-				</p>
+				<p>Open source under <a href={`${GITHUB_URL}#license`}>MIT or Apache-2.0</a></p>
 			</footer>
 		</main>
 
@@ -91,14 +121,17 @@ const [installHead, installTail] = INSTALL.split(/(?<=ursagraph\.dev\/)/);
 			import { drawHalftone } from "ursa-design/halftone.js";
 
 			// The install command for the visitor's system: PowerShell's on Windows.
-			const install = document.getElementById("install");
-			if (install && /Windows/.test(navigator.userAgent)) {
-				install.textContent = install.dataset.windows ?? install.textContent;
+			const unix = document.getElementById("install");
+			const windows = document.getElementById("install-windows");
+			if (unix && windows && /Windows/.test(navigator.userAgent)) {
+				unix.hidden = true;
+				windows.hidden = false;
 			}
 
 			const copy = document.getElementById("copy");
 			copy?.addEventListener("click", async () => {
-				const text = document.getElementById("install")?.textContent ?? "";
+				const shown = [unix, windows].find((code) => code && !code.hidden);
+				const text = shown?.textContent?.replace(/\s+/g, " ").trim() ?? "";
 				try {
 					await navigator.clipboard.writeText(text);
 					const note = copy.querySelector<HTMLElement>(".copied");
