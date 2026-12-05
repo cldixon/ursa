@@ -53,7 +53,9 @@ const windows = command(INSTALL_WINDOWS);
 				<a class="wordmark" href="/">Ursa</a>
 				<nav aria-label="Site">
 					<a href="/docs/"><BookOpen aria-hidden="true" />Docs</a>
-					<a class="shell ursa-beacon" href={SHELL_URL}><SquareTerminal aria-hidden="true" />Shell</a>
+					<a class="shell ursa-beacon" href={SHELL_URL} target="_blank" rel="noopener"
+						><SquareTerminal aria-hidden="true" />Shell<span class="visually-hidden"> (opens in a new tab)</span></a
+					>
 					<script is:inline>
 						// The beacon's light (ursa-design/beacon.css) crosses the icon and the
 						// word once a visit: on later pages the item starts lit.
@@ -79,7 +81,9 @@ const windows = command(INSTALL_WINDOWS);
 					paths, graph&nbsp;patterns and more. <span class="kicker">Like DuckDB, for graphs.</span>
 				</p>
 				<div class="actions">
-					<a class="button primary" href={TOUR_URL}>Try it in your browser</a>
+					<a class="button primary" href={TOUR_URL} target="_blank" rel="noopener"
+						>Try it in your browser<span class="visually-hidden"> (opens in a new tab)</span></a
+					>
 					<a class="button" href="/docs/">Read the docs</a>
 				</div>
 				<section class="install" aria-label="Install">

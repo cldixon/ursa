@@ -8,7 +8,9 @@ import { SHELL_URL } from "../consts";
 
 <div class="docs-header">
 	<Default />
-	<a class="shell ursa-beacon" href={SHELL_URL}>Shell</a>
+	<a class="shell ursa-beacon" href={SHELL_URL} target="_blank" rel="noopener"
+		>Shell<span class="sr-only"> (opens in a new tab)</span></a
+	>
 	<script is:inline>
 		// The beacon's light runs once a visit (ursa-design/beacon.css): on later
 		// pages the word starts lit.
