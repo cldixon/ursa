@@ -1224,6 +1224,12 @@ pub struct Theme {
     pub highlight: u32,
     pub selection: u32,
     pub pin: u32,
+    /// Another client's selection (paired mode: the agent's), drawn as a
+    /// dashed ring.
+    pub agent: u32,
+    /// A proposal's preview: the nodes and edges a delta would add, and
+    /// the marks on those it would take away, all dashed.
+    pub ghost: u32,
 }
 
 impl Theme {
@@ -1237,6 +1243,8 @@ impl Theme {
             highlight: 0xd9480fff,
             selection: 0x0b63ceff,
             pin: 0x7a3fc0ff,
+            agent: 0x0e7a5cff,
+            ghost: 0x3e8f75ff,
         }
     }
 
@@ -1250,6 +1258,8 @@ impl Theme {
             highlight: 0xffa94dff,
             selection: 0x6cb2ffff,
             pin: 0xc9a3ffff,
+            agent: 0x34d6a6ff,
+            ghost: 0x2f6f5cff,
         }
     }
 

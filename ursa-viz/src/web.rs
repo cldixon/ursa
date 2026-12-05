@@ -740,6 +740,8 @@ impl GraphView {
             ("highlight", &mut next.highlight),
             ("selection", &mut next.selection),
             ("pin", &mut next.pin),
+            ("agent", &mut next.agent),
+            ("ghost", &mut next.ghost),
         ] {
             let value = field(name)?;
             if !value.is_undefined() && !value.is_null() {
@@ -1034,6 +1036,97 @@ impl GraphView {
     pub fn set_hidden(&mut self, nodes: &[u32]) -> Result<(), JsValue> {
         self.highlight(|h| h.set_only(flag::HIDDEN, nodes))?;
         self.keep_interaction()
+    }
+
+    /// Another client's selection (paired mode: the agent's): exactly these
+    /// nodes, each with a dashed ring in the theme's agent colour, outside
+    /// the selection ring, so a node can carry both. The user's selection
+    /// is not changed, nothing is dimmed, and the camera does not move. An
+    /// empty array clears it. Only the flags that changed are uploaded.
+    #[wasm_bindgen(js_name = setOtherSelection)]
+    pub fn set_other_selection(&mut self, nodes: &[u32]) -> Result<(), JsValue> {
+        self.check_nodes(nodes)?;
+        self.highlight(|h| h.set_only(flag::OTHER, nodes))
+    }
+
+    /// No other client's selection: [`GraphView::set_other_selection`] of
+    /// none.
+    #[wasm_bindgen(js_name = clearOtherSelection)]
+    pub fn clear_other_selection(&mut self) -> Result<(), JsValue> {
+        self.highlight(|h| h.set_only(flag::OTHER, &[]))
+    }
+
+    /// The nodes of another client's selection that are shown, in index
+    /// order.
+    #[wasm_bindgen(js_name = otherSelection)]
+    pub fn other_selection(&self) -> Vec<u32> {
+        self.view.highlight().other_nodes().collect()
+    }
+
+    /// Where another client's selection is drawn, for a label beside it
+    /// ("Claude is looking at 3"): `[left, top, right, bottom, count]`, the
+    /// box around its nodes and their dashed rings in canvas pixels from
+    /// the top left (divide by the device pixel ratio for CSS pixels), and
+    /// how many shown nodes it has; `undefined` with none. It moves with
+    /// the camera and the layout: ask again after a frame.
+    #[wasm_bindgen(js_name = otherSelectionBox)]
+    pub fn other_selection_box(&self) -> Option<Vec<f32>> {
+        let ((l, t, r, b), count) = self.view.other_selection_box()?;
+        Some(vec![l, t, r, b, count as f32])
+    }
+
+    /// Preview a delta (paired mode's proposal: `bytes` is the UGR delta
+    /// `graph.explore` would return for it): the nodes and edges it would
+    /// add, and the removed nodes it would show again, are drawn as ghosts
+    /// (hollow, dashed, in the theme's ghost colour) and the nodes it would
+    /// remove struck through, over the view, until
+    /// [`GraphView::clear_ghost`]. A new node is drawn where applying the
+    /// delta would start it ([`GraphView::apply_delta`]: beside a node a
+    /// new edge joins it to). Nothing is written to the result, the
+    /// positions, the selection or the camera, so clearing it leaves the
+    /// view exactly as it was. One preview at a time: this replaces the
+    /// last; applying a delta clears it.
+    ///
+    /// Returns `{nodes, edges, removedNodes, removedEdges}`: what would
+    /// appear, and the shown nodes and edges that would go (removed edges
+    /// are counted, not drawn). Throws, changing nothing, if the delta
+    /// names a node or an edge that is not there, or the view was not made
+    /// from a result.
+    #[wasm_bindgen(js_name = setGhost)]
+    pub fn set_ghost(&mut self, bytes: &[u8]) -> Result<JsValue, JsValue> {
+        let delta = GraphDelta::from_bytes(bytes).map_err(js_err)?;
+        let counts = self
+            .view
+            .set_ghost(&self.device, &self.queue, &delta)
+            .map_err(js_err)?;
+        js_sys::JSON::parse(&serde_json::to_string(&counts).map_err(js_err)?)
+    }
+
+    /// Stop previewing ([`GraphView::set_ghost`]). Returns whether a
+    /// preview was drawn.
+    #[wasm_bindgen(js_name = clearGhost)]
+    pub fn clear_ghost(&mut self) -> bool {
+        self.view.clear_ghost(&self.device, &self.queue)
+    }
+
+    /// What the preview shows, as [`GraphView::set_ghost`] returned it, or
+    /// `undefined` with none.
+    #[wasm_bindgen(js_name = ghostCounts)]
+    pub fn ghost_counts(&self) -> Result<JsValue, JsValue> {
+        match self.view.ghost_counts() {
+            Some(counts) => js_sys::JSON::parse(&serde_json::to_string(&counts).map_err(js_err)?),
+            None => Ok(JsValue::UNDEFINED),
+        }
+    }
+
+    /// Put the camera where [`GraphView::camera`] said it was: `x`, `y`
+    /// the point of the layout at the middle of the canvas, and
+    /// `pixelsPerUnit`. The view then stops following the layout, as after
+    /// a pan; [`GraphView::fit`] follows it again. Not finite, or a zoom
+    /// of 0 or less: nothing changes.
+    #[wasm_bindgen(js_name = setCamera)]
+    pub fn set_camera(&mut self, x: f32, y: f32, pixels_per_unit: f32) {
+        self.view.set_camera((x, y), pixels_per_unit);
     }
 
     /// Bytes of flags written to the GPU so far: 4 for each node whose
@@ -1679,6 +1772,7 @@ pub enum NodeFlag {
     Highlighted = 16,
     Hidden = 32,
     Seed = 64,
+    Other = 128,
 }
 
 // The JavaScript enum is the Rust constants.
@@ -1690,6 +1784,7 @@ const _: () = {
     assert!(NodeFlag::Highlighted as u8 == flag::HIGHLIGHTED);
     assert!(NodeFlag::Hidden as u8 == flag::HIDDEN);
     assert!(NodeFlag::Seed as u8 == flag::SEED);
+    assert!(NodeFlag::Other as u8 == flag::OTHER);
 };
 
 /// `x` then `y` in a new `Float32Array`: each copied once, from this

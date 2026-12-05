@@ -30,7 +30,7 @@ later, in a notebook widget or a native window through the same `View`.
 | `pace` (feature `render`) | making a view in pieces, with a turn of the event loop between them. |
 | `render` (feature, on by default) | drawing with wgpu: WebGPU, else WebGL2, in the browser; Vulkan, Metal or DX12 natively. |
 | `view` (feature `render`) | a scene and its renderer, for a platform binding to drive; offscreen snapshots. |
-| `web` (feature) | the wasm-bindgen API: `createView` and `createViewFromResult` for a canvas (`applyDelta`), `Layout` for a worker (`step`, `grow`, `rings`, `layers`, `edgeOrder`). |
+| `web` (feature) | the wasm-bindgen API: `createView` and `createViewFromResult` for a canvas (`applyDelta`; paired mode's `setOtherSelection` and `setGhost`), `Layout` for a worker (`step`, `grow`, `rings`, `layers`, `edgeOrder`). |
 
 With `default-features = false` the crate is `model`, `scene`, `highlight`, `interact`, `spatial` and `live`, with
 no wgpu in its dependencies: what an engine needs to produce a graph, and
@@ -571,6 +571,7 @@ JavaScript):
 | 16 | highlighted | a halo in the highlight colour |
 | 32 | hidden | nothing: not the node, not its edges; it cannot be picked |
 | 64 | seed | a ring in the highlight colour: a seed, or a route's end |
+| 128 | other | a dashed ring in the agent colour, outside the selection ring: another client's selection ([paired mode](#paired-mode-another-clients-selection-and-a-proposals-ghosts)) |
 
 **Highlighted edges** are drawn wide (3 px, round ends) in the highlight
 colour, over the other edges and under the nodes in front.
@@ -670,6 +671,88 @@ and checks all of it: the path's width and colour, the dimming, the rings,
 the hidden node and the bytes uploaded. Under WebGPU, whose frames cannot be
 read back headless, it checks that the same calls draw with no error from
 the device.
+
+## Paired mode: another client's selection, and a proposal's ghosts
+
+In paired mode a person and an agent (Claude) share one session. Violet is
+you and mint the agent; dashed means "not yet" (proposed, previewing,
+running) and solid that it happened. The view draws the agent's side
+without touching the person's (C4).
+
+**Another client's selection** is the flags' last bit (`flag::OTHER`, 128):
+a dashed ring in the theme's `agent` colour round each of its nodes, 2.5 px
+wide and outside every other mark (from 9.5 to 12 px past the disc), so a
+node can carry the person's solid selection ring and the agent's dashed one
+at once. It is never a fill, it dims nothing, and it never changes the
+selection. Its nodes are drawn in front, as the selection's are. One other
+selection is drawn; a second client would need a colour and a bit of its
+own (the byte is full).
+
+```js
+view.setOtherSelection(Uint32Array.of(0, 3, 5));  // exactly these; an empty array clears
+view.clearOtherSelection();
+view.otherSelection();                            // its shown nodes, in index order
+view.otherSelectionBox();                         // [left, top, right, bottom, count] in canvas pixels, rings included; or undefined
+```
+
+`otherSelectionBox` is for a label beside the group ("Claude is looking at
+3"): ask again after each frame, as the camera and the layout move it.
+
+**A proposal's preview** draws a delta's effect as ghosts over the view,
+with nothing applied: what `graph.explore` would return for a step not yet
+taken (an `.expand 33` the agent proposes).
+
+```js
+const counts = view.setGhost(deltaBytes);  // {nodes, edges, removedNodes, removedEdges}
+view.ghostCounts();                        // the same, or undefined with no preview
+view.clearGhost();                         // true if there was one: the frame is as it was, bit for bit
+```
+
+- **What would come** (new nodes, and removed nodes shown again) is drawn
+  hollow: the background over what is under it, faintly tinted, with a
+  dashed rim in the theme's `ghost` colour, at least 7 px in radius. Its
+  edges (new, or shown again) are dashed 2 px lines in the same colour,
+  stopping 8 px short of their ends.
+- **What would go** (shown nodes the delta removes) is faded toward the
+  background and struck through. Removed edges are counted
+  (`removedEdges`), not drawn: a node that goes takes its edges with it.
+- **Where a new node goes:** where the delta puts it, else by the rule a
+  delta's new nodes start from when it is applied
+  (`live::place_beside`, the one `applyDelta` uses): beside the node a new
+  edge joins it to, the `k`-th on a golden-angle spiral round it, else
+  round the middle of the drawing. The layout would then move it; a preview
+  runs none. Its size is the drawing's mean radius. The ghosts are placed
+  again whenever the positions change, so they follow the nodes they hang
+  from.
+- **Nothing is written** to the result, the positions, the flags, the
+  selection or the camera: the ghosts are two small instance buffers of the
+  renderer's own (20 bytes a node, 16 an edge), drawn after the nodes in
+  front, over the detail texture as the highlight layer is. Clearing them
+  draws the frame as it was. One preview at a time: `setGhost` replaces the
+  last, and `applyDelta` clears it (its indexes were of the result before).
+- A delta naming a node or an edge the result has not got is refused,
+  changing nothing; the rest of what `applyDelta` checks is not checked.
+- Neither is drawn while a level of the hierarchy or an aggregated cut is
+  drawn in place of the graph (#497, #498): both are of the graph's nodes.
+
+Nothing of either moves, so there is no animation to turn off under
+`prefers-reduced-motion`.
+
+**A drawing's state**, for graph tabs: `view.positions()` (x then y, one
+copy), `view.camera()` (`[x, y, pixelsPerUnit, width, height]`),
+`view.following()`, `view.selection()` and `view.otherSelection()` save
+it; `setPositions`, `setCamera(x, y, pixelsPerUnit)` (it stops following, as
+a pan does; `fit()` follows again), `setSelection` and `setOtherSelection`
+put it back. `resultBytes()` is the drawing itself, as UGR, for a view made
+again. `graph.js` wraps them as `snapshotState()` and `restoreState()`.
+
+In Rust: `highlight::flag::OTHER`, `HighlightState::other_nodes`,
+`View::other_selection_box`, `View::set_ghost`, `View::clear_ghost`,
+`View::ghost_counts`, `View::set_camera`, and the `ghost` module (no GPU:
+`Ghost::plan` reads a delta against a result, `Ghost::instances` places the
+ghosts), which is tested natively: a preview places new nodes exactly where
+applying the delta starts them, shows what goes and what comes back, refuses
+a delta that does not fit, and shows an undo's popped nodes going.
 
 ## The spatial grid: pick, hover and culling
 
@@ -837,15 +920,18 @@ tests) the wasm has `resultFromEdges` and a small `DeltaBuilder`.
 
 ## Colours
 
-`setTheme({background, edge, node, palette, highlight, selection, pin})`
+`setTheme({background, edge, node, palette, highlight, selection, pin, agent, ghost})`
 takes CSS hex colours, each optional: the background, the edges' ink (their
 opacity is `edgeAlpha` times its alpha), the nodes' colour when not coloured
 by category, the categories' colours (`colorBy(categories)` gives category
 `c` the colour `palette[c % palette.length]`), and the highlight layer's:
 `highlight` for highlighted edges, halos and a route's ends, `selection` for
-the rings of selected and hovered nodes, `pin` for the pins' rings. The
-built-in themes' three are at least 3:1 against their background (light:
-`#d9480f`, `#0b63ce`, `#7a3fc0`; dark: `#ffa94d`, `#6cb2ff`, `#c9a3ff`). The view keeps the categories, so a new theme
+the rings of selected and hovered nodes, `pin` for the pins' rings;
+`agent` for another client's dashed rings and `ghost` for a preview's ghosts
+([paired mode](#paired-mode-another-clients-selection-and-a-proposals-ghosts)).
+The built-in themes' five are at least 3:1 against their background (light:
+`#d9480f`, `#0b63ce`, `#7a3fc0`, `#0e7a5c`, `#3e8f75`; dark: `#ffa94d`,
+`#6cb2ff`, `#c9a3ff`, `#34d6a6`, `#2f6f5c`). The view keeps the categories, so a new theme
 recolours them. `setThemeNamed("light" | "dark")` takes the built-in ones
 (`Theme::light()`, `Theme::dark()`): ink on white, and light on near-black,
 with an eight-hue palette (`PALETTE`, `DARK_PALETTE`: blue, orange, aqua,
@@ -1249,4 +1335,10 @@ HEADED=1 CHROME=/path/to/chrome bun run bench         # a real GPU
   all); a width or a colour per edge would be 8 more bytes an instance.
 - **A group flag.** The design lists "group" among the per-node flags; it
   comes with groups (Phase 3). Three bytes a node are free for it.
+- **Paired mode's marks in the browser harness.** `view.ts` does not read
+  the dashed rings or the ghosts back yet; a page check over the pane
+  does (screenshots, and the frame after a preview ends equal to the frame
+  before it). One other client's selection is drawn, in one colour; a
+  removed edge in a preview is counted, not drawn; and a preview's ghosts
+  are not drawn over a level or a cut.
 - **The DataFrame API:** a notebook widget over the same view.

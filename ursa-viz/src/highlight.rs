@@ -1,6 +1,6 @@
 //! What the view points at: a flags byte per node (selected, hovered,
-//! pinned, dimmed, highlighted, hidden, a route's end) and the highlighted
-//! edges.
+//! pinned, dimmed, highlighted, hidden, a route's end, another client's
+//! selection) and the highlighted edges.
 //!
 //! None of this touches the GPU. [`crate::render`] draws it: a halo or a ring
 //! from each node's flags, the highlighted edges as wide lines over the
@@ -31,10 +31,14 @@ pub mod flag {
     /// A seed, or the first or last node of a path: a ring in the highlight
     /// colour.
     pub const SEED: u8 = 1 << 6;
+    /// Another client's selection (paired mode: the agent's): a dashed
+    /// ring in the agent colour, outside the selection ring, so a node can
+    /// carry both. Never a fill, and it dims nothing.
+    pub const OTHER: u8 = 1 << 7;
 
     /// Drawn over everything else, at full strength while the rest is
     /// dimmed, and never smaller than [`super::MIN_FRONT_RADIUS`].
-    pub const FRONT: u8 = SELECTED | HOVERED | HIGHLIGHTED | SEED;
+    pub const FRONT: u8 = SELECTED | HOVERED | HIGHLIGHTED | SEED | OTHER;
     /// A highlight is set: everything not in [`FRONT`] is dimmed. A seed
     /// alone does not dim: a hop's seed gets its ring, and the neighbourhood
     /// drawn around it (and what is expanded from it) stays at full strength.
@@ -53,6 +57,10 @@ pub const MIN_FRONT_RADIUS: f32 = 3.0;
 
 /// How far a node's marks (halo and rings) reach past its disc, in pixels.
 pub const MARK_REACH: f32 = 8.0;
+
+/// How far another client's dashed ring ([`flag::OTHER`]) reaches past a
+/// node's disc, in pixels: it lies outside every other mark.
+pub const OTHER_REACH: f32 = 14.0;
 
 /// Changed nodes closer than this are uploaded as one run.
 const MERGE_GAP: usize = 8;
@@ -234,6 +242,16 @@ impl HighlightState {
             .iter()
             .enumerate()
             .filter(|(_, &f)| f & flag::FRONT != 0 && f & flag::HIDDEN == 0)
+            .map(|(i, _)| i as u32)
+    }
+
+    /// The nodes in another client's selection ([`flag::OTHER`]) and not
+    /// hidden, in index order.
+    pub fn other_nodes(&self) -> impl Iterator<Item = u32> + '_ {
+        self.flags
+            .iter()
+            .enumerate()
+            .filter(|(_, &f)| f & flag::OTHER != 0 && f & flag::HIDDEN == 0)
             .map(|(i, _)| i as u32)
     }
 
@@ -518,15 +536,67 @@ mod tests {
                 ("highlight", theme.highlight),
                 ("selection", theme.selection),
                 ("pin", theme.pin),
+                ("agent", theme.agent),
+                ("ghost", theme.ghost),
             ] {
                 let ratio = contrast(color, theme.background);
                 assert!(ratio >= 3.0, "{name} {color:08x}: {ratio:.2}:1");
             }
-            // The three are told apart from each other and from the nodes.
+            // They are told apart from each other and from the nodes: the
+            // agent's selection from the user's, a ghost from the agent's.
             assert_ne!(theme.highlight, theme.selection);
             assert_ne!(theme.selection, theme.pin);
             assert_ne!(theme.highlight, theme.node);
+            for (name, color) in [("agent", theme.agent), ("ghost", theme.ghost)] {
+                for other in [theme.selection, theme.highlight, theme.pin, theme.node] {
+                    assert_ne!(color, other, "{name} {color:08x}");
+                }
+            }
+            assert_ne!(theme.agent, theme.ghost);
         }
+    }
+
+    #[test]
+    fn another_clients_selection_is_its_own_bit_drawn_in_front_and_dims_nothing() {
+        // The bits are distinct, and the byte is full.
+        let bits = [
+            flag::SELECTED,
+            flag::HOVERED,
+            flag::PINNED,
+            flag::DIMMED,
+            flag::HIGHLIGHTED,
+            flag::HIDDEN,
+            flag::SEED,
+            flag::OTHER,
+        ];
+        assert_eq!(bits.iter().fold(0u8, |a, &b| a | b), 0xff);
+        assert_eq!(bits.iter().map(|b| b.count_ones()).sum::<u32>(), 8);
+
+        let mut h = HighlightState::new(6);
+        h.set_only(flag::SELECTED, &[1, 2]).unwrap();
+        h.set_only(flag::OTHER, &[2, 3, 4]).unwrap();
+        // A node can be in both; the user's selection is untouched.
+        assert_eq!(h.flags()[2], flag::SELECTED | flag::OTHER);
+        assert_eq!(h.flags()[1], flag::SELECTED);
+        // In front, so it is drawn at full strength over a highlight, but
+        // it dims nothing itself.
+        assert!(!h.dims_the_rest());
+        assert_eq!(h.front_nodes().collect::<Vec<_>>(), [1, 2, 3, 4]);
+        // A hidden node carries no ring.
+        h.set_bits(flag::HIDDEN, &[4], true).unwrap();
+        assert_eq!(h.other_nodes().collect::<Vec<_>>(), [2, 3]);
+        // Clearing it leaves the user's selection as it was.
+        h.set_only(flag::OTHER, &[]).unwrap();
+        assert_eq!(
+            h.flags(),
+            &[0, flag::SELECTED, flag::SELECTED, 0, flag::HIDDEN, 0]
+        );
+        // The user's selection changing leaves the other's as it was.
+        h.set_only(flag::OTHER, &[3]).unwrap();
+        h.set_only(flag::SELECTED, &[]).unwrap();
+        assert_eq!(h.other_nodes().collect::<Vec<_>>(), [3]);
+        // The marks reach out past the selection ring.
+        const { assert!(OTHER_REACH > MARK_REACH) };
     }
 
     #[test]

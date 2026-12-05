@@ -62,7 +62,7 @@ use std::ops::Range;
 use bytemuck::{Pod, Zeroable};
 
 use crate::budget::prefix_alpha;
-use crate::highlight::{DIM_LEVEL, HIGHLIGHT_WIDTH, MARK_REACH, MIN_FRONT_RADIUS};
+use crate::highlight::{DIM_LEVEL, HIGHLIGHT_WIDTH, MARK_REACH, MIN_FRONT_RADIUS, OTHER_REACH};
 use crate::pace::{ready, Pace};
 use crate::scene::{rgba, Camera, NodeStyle, Theme};
 
@@ -83,6 +83,10 @@ struct Uniforms {
     highlight_color: [f32; 4],
     selection_color: [f32; 4],
     pin_color: [f32; 4],
+    /// Another client's dashed rings ([`crate::highlight::flag::OTHER`]).
+    agent_color: [f32; 4],
+    /// A preview's ghosts ([`Renderer::set_ghost`]).
+    ghost_color: [f32; 4],
     /// What a dimmed node fades toward.
     background: [f32; 4],
     /// How strongly the edges and the nodes not in front are drawn: 1, or
@@ -107,8 +111,8 @@ fn shader_source() -> String {
     format!(
         "const SELECTED: u32 = {}u;\nconst HOVERED: u32 = {}u;\nconst PINNED: u32 = {}u;\n\
          const DIMMED: u32 = {}u;\nconst HIGHLIGHTED: u32 = {}u;\nconst HIDDEN: u32 = {}u;\n\
-         const SEED: u32 = {}u;\nconst FRONT: u32 = {}u;\nconst MARKED: u32 = {}u;\n\
-         const MARK_REACH: f32 = {:?};\n{SHADER}",
+         const SEED: u32 = {}u;\nconst OTHER: u32 = {}u;\nconst FRONT: u32 = {}u;\n\
+         const MARKED: u32 = {}u;\nconst MARK_REACH: f32 = {:?};\nconst OTHER_REACH: f32 = {:?};\n{SHADER}",
         flag::SELECTED,
         flag::HOVERED,
         flag::PINNED,
@@ -116,9 +120,11 @@ fn shader_source() -> String {
         flag::HIGHLIGHTED,
         flag::HIDDEN,
         flag::SEED,
+        flag::OTHER,
         flag::FRONT,
         marked,
         MARK_REACH,
+        OTHER_REACH,
     )
 }
 
@@ -133,6 +139,8 @@ struct Uniforms {
     highlight_color: vec4<f32>,
     selection_color: vec4<f32>,
     pin_color: vec4<f32>,
+    agent_color: vec4<f32>,
+    ghost_color: vec4<f32>,
     background: vec4<f32>,
     dim_rest: f32,
     dim_level: f32,
@@ -199,6 +207,8 @@ struct NodeOut {
     // hovered), the pin's ring: each 0 without.
     @location(3) marks: vec4<f32>,
     @location(4) fade: f32,
+    // Another client's selection: 1, else 0.
+    @location(5) other: f32,
 };
 
 fn has(flags: u32, bits: u32) -> f32 {
@@ -235,7 +245,7 @@ fn node(
     if (front) {
         scaled = max(scaled, u.min_front_radius);
     }
-    let r = scaled + 1.0 + has(flags, MARKED) * MARK_REACH;
+    let r = scaled + 1.0 + max(has(flags, MARKED) * MARK_REACH, has(flags, OTHER) * OTHER_REACH);
     out.position = vec4<f32>(clip(x, y) + c * r * u.pixel, 0.0, 1.0);
     out.local = c * r;
     out.color = color;
@@ -246,6 +256,7 @@ fn node(
         max(has(flags, SELECTED), 0.5 * has(flags, HOVERED)),
         has(flags, PINNED),
     );
+    out.other = has(flags, OTHER);
     out.fade = 1.0;
     if (!front) {
         out.fade = mix(u.dim_rest, u.dim_level, has(flags, DIMMED));
@@ -288,6 +299,18 @@ fn over(below: vec4<f32>, color: vec4<f32>, coverage: f32) -> vec4<f32> {
     return vec4<f32>(color.rgb * a, a) + below * (1.0 - a);
 }
 
+// A dashed ring from `lo` to `hi`, its dashes about `period` pixels apart
+// (a whole number of them round it), each a little over half that long.
+fn dashed(local: vec2<f32>, lo: f32, hi: f32, period: f32) -> f32 {
+    let around = 6.2831853 * max(0.5 * (lo + hi), 1.0);
+    let n = max(4.0, round(around / period));
+    let turn = atan2(local.y, local.x) / 6.2831853 + 0.5;
+    let along = fract(turn * n) * around / n;
+    let on = 0.55 * around / n;
+    let dash = clamp(min(along, on - along) + 0.5, 0.0, 1.0);
+    return ring(length(local), lo, hi) * dash;
+}
+
 @fragment
 fn node_fs(in: NodeOut) -> @location(0) vec4<f32> {
     let d = length(in.local);
@@ -306,6 +329,11 @@ fn node_fs(in: NodeOut) -> @location(0) vec4<f32> {
     let s = r + 3.0 + 3.0 * in.marks.y;
     let width = 1.0 + step(0.75, in.marks.z);
     c = over(c, u.selection_color, step(0.25, in.marks.z) * ring(d, s, s + width));
+    // Another client's selection: a dashed ring outside all of those, so
+    // a node can carry both. Never a fill.
+    if (in.other > 0.0) {
+        c = over(c, u.agent_color, dashed(in.local, r + 9.5, r + 12.0, 7.0));
+    }
     if (c.a <= 0.0) {
         discard;
     }
@@ -367,6 +395,87 @@ fn wide_fs(in: WideOut) -> @location(0) vec4<f32> {
     return vec4<f32>(u.highlight_color.rgb * a, a);
 }
 
+// A preview's ghosts (`Renderer::set_ghost`): what a delta would do, drawn
+// over everything, in the ghost colour, and dashed: "not yet".
+const GHOST_MIN_RADIUS: f32 = 7.0;
+// Where a ghost edge stops short of its ends, in pixels: clear of a node.
+const GHOST_EDGE_GAP: f32 = 8.0;
+
+struct GhostOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) local: vec2<f32>,
+    @location(1) radius_px: f32,
+    // 1 for a node that would go, 0 for one that would come.
+    @location(2) going: f32,
+};
+
+@vertex
+fn ghost_node_vs(
+    @builtin(vertex_index) corner: u32,
+    @location(0) x: f32,
+    @location(1) y: f32,
+    @location(2) radius: f32,
+    @location(4) flags: vec4<u32>,
+) -> GhostOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+    );
+    let c = corners[corner];
+    let scaled = max(radius * u.radius_scale, GHOST_MIN_RADIUS);
+    let r = scaled + 6.0;
+    var out: GhostOut;
+    out.position = vec4<f32>(clip(x, y) + c * r * u.pixel, 0.0, 1.0);
+    out.local = c * r;
+    out.radius_px = scaled;
+    out.going = f32(flags.y == 2u);
+    return out;
+}
+
+@fragment
+fn ghost_node_fs(in: GhostOut) -> @location(0) vec4<f32> {
+    let d = length(in.local);
+    let r = in.radius_px;
+    var c = vec4<f32>(0.0);
+    if (in.going > 0.5) {
+        // Going: faded toward the background, and struck through, past
+        // its rim.
+        c = over(c, u.background, 0.6 * clamp(r + 1.5 - d, 0.0, 1.0));
+        let across = abs(in.local.x + in.local.y) * 0.70710678;
+        let inside = clamp(r + 4.5 - d, 0.0, 1.0);
+        c = over(c, u.ghost_color, clamp(1.75 - across, 0.0, 1.0) * inside);
+    } else {
+        // Coming: hollow, the background over what is under it, tinted,
+        // with a dashed rim.
+        let disc = clamp(r + 0.5 - d, 0.0, 1.0);
+        c = over(c, u.background, 0.9 * disc);
+        c = over(c, u.ghost_color, 0.15 * disc);
+        c = over(c, u.ghost_color, dashed(in.local, r - 1.5, r + 1.5, 6.0));
+    }
+    if (c.a <= 0.0) {
+        discard;
+    }
+    return c;
+}
+
+// A ghost edge: a dashed line, 2 px, along the highlighted edges' quad,
+// stopping short of its ends.
+@fragment
+fn ghost_edge_fs(in: WideOut) -> @location(0) vec4<f32> {
+    let along = in.at.x;
+    let across = clamp(1.5 - abs(in.at.y), 0.0, 1.0);
+    let inside = clamp(min(along, in.len - along) - GHOST_EDGE_GAP + 0.5, 0.0, 1.0);
+    let period = 8.0;
+    let p = (along / period - floor(along / period)) * period;
+    let dash = clamp(min(p, 4.5 - p) + 0.5, 0.0, 1.0);
+    let coverage = across * inside * dash;
+    if (coverage <= 0.0) {
+        discard;
+    }
+    let a = u.ghost_color.a * coverage;
+    return vec4<f32>(u.ghost_color.rgb * a, a);
+}
+
 // The detail texture: everything under the highlighted edges, drawn
 // before, as a quad where the camera now puts what it shows.
 @group(1) @binding(0) var detail_texture: texture_2d<f32>;
@@ -413,6 +522,9 @@ pub struct Renderer {
     culled_nodes: wgpu::RenderPipeline,
     front_nodes: wgpu::RenderPipeline,
     wide_edges: wgpu::RenderPipeline,
+    /// A preview's ghosts ([`Renderer::set_ghost`]).
+    ghost_nodes: wgpu::RenderPipeline,
+    ghost_edges: wgpu::RenderPipeline,
     /// The detail texture onto a frame: texel for texel, and moved and
     /// scaled.
     detail_copy: wgpu::RenderPipeline,
@@ -446,6 +558,10 @@ pub struct Renderer {
     /// The nodes drawn over the detail texture, which has no copy of
     /// them ([`Renderer::set_patch_nodes`]), each a [`FrontNode`].
     patch: Instances,
+    /// A preview's ghost nodes, each a [`FrontNode`], and its ghost edges,
+    /// each `[x, y, x, y]` ([`Renderer::set_ghost`]).
+    ghost: Instances,
+    ghost_wide: Instances,
     n_nodes: u32,
     n_indices: u32,
     /// How many nodes and edges the buffers have room for.
@@ -466,6 +582,9 @@ pub struct Renderer {
     pub highlight_color: u32,
     pub selection_color: u32,
     pub pin_color: u32,
+    /// Another client's selection, and a preview's ghosts, `0xRRGGBBAA`.
+    pub agent_color: u32,
+    pub ghost_color: u32,
     /// Edge opacity, from 0 to 1; lower for dense graphs.
     pub edge_alpha: f32,
     /// How strongly the rest is drawn while a highlight is set, from 0 to 1.
@@ -576,7 +695,26 @@ pub struct FrontNode {
     pub flags: [u8; 4],
 }
 
+/// A ghost node's second flags byte ([`Renderer::set_ghost`]): one a
+/// delta would add (or show again), drawn hollow with a dashed rim.
+pub const GHOST_COMING: u8 = 1;
+/// One it would remove: faded, and struck through.
+pub const GHOST_GOING: u8 = 2;
+
 impl FrontNode {
+    /// A preview's ghost node ([`Renderer::set_ghost`]): its kind in the
+    /// second flags byte, no flag of the node's in the first.
+    pub fn ghost(x: f32, y: f32, radius: f32, going: bool) -> Self {
+        let kind = if going { GHOST_GOING } else { GHOST_COMING };
+        Self {
+            x,
+            y,
+            radius,
+            color: [0; 4],
+            flags: [0, kind, 0, 0],
+        }
+    }
+
     pub fn new(x: f32, y: f32, radius: f32, color: u32, flags: u8) -> Self {
         Self {
             x,
@@ -922,6 +1060,22 @@ impl Renderer {
             &wide_buffers,
         );
         pace.breathe().await;
+        let ghost_edges = pipeline(
+            "ghost edges",
+            "wide_vs",
+            "ghost_edge_fs",
+            triangles,
+            &wide_buffers,
+        );
+        pace.breathe().await;
+        let ghost_nodes = pipeline(
+            "ghost nodes",
+            "ghost_node_vs",
+            "ghost_node_fs",
+            triangles,
+            &front_buffers,
+        );
+        pace.breathe().await;
         // The detail texture onto a frame: no vertex buffer, and no
         // blending (it replaces the background it was cleared with).
         let detail_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1016,6 +1170,8 @@ impl Renderer {
             culled_nodes,
             front_nodes,
             wide_edges,
+            ghost_nodes,
+            ghost_edges,
             detail_copy,
             detail_scaled,
             detail_layout,
@@ -1037,6 +1193,8 @@ impl Renderer {
             culled: Instances::new(device, "nodes in view", FRONT_STRIDE),
             culling: false,
             patch: Instances::new(device, "nodes over the detail", FRONT_STRIDE),
+            ghost: Instances::new(device, "ghost nodes", FRONT_STRIDE),
+            ghost_wide: Instances::new(device, "ghost edges", WIDE_STRIDE),
             n_nodes: n_nodes as u32,
             n_indices: 2 * n_edges as u32,
             node_capacity: node_capacity as u32,
@@ -1049,6 +1207,8 @@ impl Renderer {
             highlight_color: theme.highlight,
             selection_color: theme.selection,
             pin_color: theme.pin,
+            agent_color: theme.agent,
+            ghost_color: theme.ghost,
             edge_alpha: default_edge_alpha(n_nodes, n_edges),
             dim_level: DIM_LEVEL,
             highlight_width: HIGHLIGHT_WIDTH,
@@ -1078,6 +1238,8 @@ impl Renderer {
         self.highlight_color = theme.highlight;
         self.selection_color = theme.selection;
         self.pin_color = theme.pin;
+        self.agent_color = theme.agent;
+        self.ghost_color = theme.ghost;
     }
 
     /// Upload new radii and colours.
@@ -1337,6 +1499,27 @@ impl Renderer {
         self.front.set(device, queue, nodes);
     }
 
+    /// Draw a preview's ghosts over everything (the graph's own buffers are
+    /// never touched): `nodes`, each a [`FrontNode::ghost`], hollow with a
+    /// dashed rim, or struck through if it would go; and `edges`, each
+    /// `[x, y, x, y]`, dashed. Empty arrays draw none. Call it again when
+    /// the positions change.
+    pub fn set_ghost(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        nodes: &[FrontNode],
+        edges: &[[f32; 4]],
+    ) {
+        self.ghost.set(device, queue, nodes);
+        self.ghost_wide.set(device, queue, edges);
+    }
+
+    /// How many ghost nodes and edges are drawn.
+    pub fn ghosts(&self) -> (u32, u32) {
+        (self.ghost.len, self.ghost_wide.len)
+    }
+
     /// The nodes for a frame that does not draw them all
     /// ([`Renderer::draw_prefix`]), most important first: such a frame draws
     /// the first of these. 20 bytes each; call it again when their
@@ -1494,6 +1677,8 @@ impl Renderer {
             highlight_color: rgba(self.highlight_color),
             selection_color: rgba(self.selection_color),
             pin_color: rgba(self.pin_color),
+            agent_color: rgba(self.agent_color),
+            ghost_color: rgba(self.ghost_color),
             background: [
                 self.background.r as f32,
                 self.background.g as f32,
@@ -1681,10 +1866,20 @@ impl Renderer {
                 pass.set_vertex_buffer(0, self.wide.slice());
                 pass.draw(0..6, 0..self.wide.len);
             }
+            if self.ghost_wide.len > 0 {
+                pass.set_pipeline(&self.ghost_edges);
+                pass.set_vertex_buffer(0, self.ghost_wide.slice());
+                pass.draw(0..6, 0..self.ghost_wide.len);
+            }
             if draw_nodes && self.front.len > 0 {
                 pass.set_pipeline(&self.front_nodes);
                 pass.set_vertex_buffer(0, self.front.slice());
                 pass.draw(0..6, 0..self.front.len);
+            }
+            if self.ghost.len > 0 {
+                pass.set_pipeline(&self.ghost_nodes);
+                pass.set_vertex_buffer(0, self.ghost.slice());
+                pass.draw(0..6, 0..self.ghost.len);
             }
         }
         queue.submit([encoder.finish()]);
@@ -1852,15 +2047,17 @@ mod tests {
     fn the_uniforms_are_laid_out_as_wgsl_lays_them_out() {
         // vec4 aligns to 16 bytes: edge_color follows radius_scale at 32,
         // and the four scalars after the colours fill the last 16.
-        assert_eq!(std::mem::size_of::<Uniforms>(), 144);
-        assert_eq!(std::mem::offset_of!(Uniforms, detail), 128);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 176);
+        assert_eq!(std::mem::offset_of!(Uniforms, detail), 160);
         assert_eq!(std::mem::offset_of!(Uniforms, edge_color), 32);
         assert_eq!(std::mem::offset_of!(Uniforms, highlight_color), 48);
         assert_eq!(std::mem::offset_of!(Uniforms, selection_color), 64);
         assert_eq!(std::mem::offset_of!(Uniforms, pin_color), 80);
-        assert_eq!(std::mem::offset_of!(Uniforms, background), 96);
-        assert_eq!(std::mem::offset_of!(Uniforms, dim_rest), 112);
-        assert_eq!(std::mem::offset_of!(Uniforms, min_front_radius), 124);
+        assert_eq!(std::mem::offset_of!(Uniforms, agent_color), 96);
+        assert_eq!(std::mem::offset_of!(Uniforms, ghost_color), 112);
+        assert_eq!(std::mem::offset_of!(Uniforms, background), 128);
+        assert_eq!(std::mem::offset_of!(Uniforms, dim_rest), 144);
+        assert_eq!(std::mem::offset_of!(Uniforms, min_front_radius), 156);
     }
 
     #[test]
@@ -1881,6 +2078,9 @@ mod tests {
             "node_fs",
             "wide_vs",
             "wide_fs",
+            "ghost_node_vs",
+            "ghost_node_fs",
+            "ghost_edge_fs",
         ] {
             assert!(names.contains(&name), "{name} is missing from {names:?}");
         }
@@ -1893,6 +2093,13 @@ mod tests {
         let bytes: &[u8] = bytemuck::bytes_of(&node);
         assert_eq!(&bytes[8..12], &3.0f32.to_ne_bytes());
         assert_eq!(&bytes[12..], &[0x11, 0x22, 0x33, 0x44, 0x50, 0, 0, 0]);
+        // A ghost's kind is its second flags byte: no flag of the node's.
+        let ghost = FrontNode::ghost(1.0, 2.0, 3.0, true);
+        assert_eq!(ghost.flags, [0, GHOST_GOING, 0, 0]);
+        assert_eq!(
+            FrontNode::ghost(0.0, 0.0, 1.0, false).flags[1],
+            GHOST_COMING
+        );
     }
 
     #[test]
