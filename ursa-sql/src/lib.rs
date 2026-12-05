@@ -33,6 +33,7 @@ mod duckdb;
 mod from_first;
 mod graph_ddl;
 pub mod graph_table;
+mod order_by_input;
 mod parser;
 mod paths;
 pub mod property_graph;
@@ -216,7 +217,17 @@ pub(crate) async fn run(ctx: &SessionContext, statement: UrsaStatement) -> Resul
                     Some(rewritten) => plan_and_run(ctx, rewritten)
                         .await
                         .map_err(|e| duckdb::explain(ctx, &written, e)),
-                    None => Err(duckdb::explain(ctx, &written, e)),
+                    // An input column in ORDER BY that an alias shadows
+                    // (URSA-96), with its sort keys carried under names of
+                    // their own. If that fails too, the error is the
+                    // statement's own, not the rewrite's.
+                    None => match order_by_input::retry(&written, &e) {
+                        Some(rewritten) => match plan_and_run(ctx, rewritten).await {
+                            Ok(frame) => Ok(frame),
+                            Err(_) => Err(duckdb::explain(ctx, &written, e)),
+                        },
+                        None => Err(duckdb::explain(ctx, &written, e)),
+                    },
                 },
             }
         }
