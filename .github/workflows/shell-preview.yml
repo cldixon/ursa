@@ -107,7 +107,7 @@ jobs:
           script: |
             const marker = "<!-- ursa-shell-preview -->";
             const sha = context.payload.pull_request.head.sha.slice(0, 7);
-            const body = `${marker}\n**Ursa Shell preview:** ${process.env.URL}\n\nBuilt from ${sha}. It updates on every push to this PR; production (shell.ursagraph.dev) changes only with the next release.`;
+            const body = `${marker}\n**Ursa Shell preview:** ${process.env.URL}\n\nBuilt from ${sha}. It updates on every push to this PR; production is unchanged until merge.`;
             const { owner, repo } = context.repo;
             const issue_number = context.payload.pull_request.number;
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
