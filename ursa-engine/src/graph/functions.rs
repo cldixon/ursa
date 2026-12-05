@@ -1118,7 +1118,7 @@ mod tests {
         );
         assert_eq!(
             nested_signature(lookup("louvain").unwrap()),
-            "louvain(weight => NULL, resolution => 1.0, seed => NULL, parallel => false)"
+            "louvain(weight => NULL, resolution => 1.0, seed => NULL, parallel => NULL)"
         );
     }
 
@@ -1136,7 +1136,7 @@ mod tests {
         );
         assert_eq!(
             display_call(&call("louvain", &[]).unwrap(), None),
-            "louvain(resolution => 1.0, seed => NULL, parallel => false)"
+            "louvain(resolution => 1.0, seed => NULL, parallel => NULL)"
         );
         assert_eq!(
             display_call(&call("triangle_count", &[]).unwrap(), None),

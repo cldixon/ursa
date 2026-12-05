@@ -166,7 +166,7 @@ async fn louvain_runs_in_parallel_on_request() {
     assert!(count.contains("| 34 | true  |"), "{count}");
     assert_eq!(
         error(&ctx, "SELECT * FROM louvain(karate, parallel => 1)").await,
-        "louvain(parallel =>) must be a boolean; got 1"
+        "louvain(parallel =>) must be a boolean or NULL; got 1"
     );
 }
 

@@ -143,7 +143,7 @@ fn defaults_are_the_python_apis() {
             ("weight", Null),
             ("resolution", Float(1.0)),
             ("seed", Null),
-            ("parallel", Bool(false))
+            ("parallel", Null)
         ]
     );
     assert_eq!(
