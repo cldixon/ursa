@@ -12,7 +12,6 @@
   --rs-current: color-mix(in srgb, var(--dot) 6%, transparent);
   --rs-warn: var(--state-wait);
   --rs-ok: var(--state-ok);
-  --mono: "IBM Plex Mono", ui-monospace, monospace;
 }
 
 /* The two mount points fill their panels: the table and the box scroll

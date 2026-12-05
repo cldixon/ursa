@@ -4,8 +4,8 @@
 // (ursa-viz, built here by scripts/viz.ts into dist/viz/) and its reader of
 // the engine's graphs (ursa-viz/ui/ugr.js, as dist/ugr.js), the design
 // system's tokens and fonts (ursa-design: tokens.css, fonts.css and Geist and
-// Geist Mono, SIL OFL 1.1) and the console's font, IBM Plex Mono (SIL OFL
-// 1.1). xterm.js (MIT), the terminal, is in the page's bundle. Then the
+// Geist Mono, SIL OFL 1.1). xterm.js (MIT), the terminal, is in the page's
+// bundle. Then the
 // console, `ursa serve`'s page, into dist-console/ (scripts/console.ts).
 //
 //   bun scripts/build.ts [--no-engine]
@@ -41,7 +41,7 @@ cpSync(VIZ_DIR, join(dist, "viz"), { recursive: true });
 cpSync(join(REPO, "ursa-viz", "ui", "ugr.js"), join(dist, "ugr.js"));
 
 // The design system (ursa-design): its tokens, and Geist and Geist Mono, the
-// bar's and the terminal's fonts. fonts.css points at ./fonts/ beside itself,
+// fonts of the bar, the terminal and the console. fonts.css points at ./fonts/ beside itself,
 // so the faces go into dist/fonts/ with the others.
 const DESIGN = join(REPO, "ursa-design");
 mkdirSync(join(dist, "fonts"), { recursive: true });
@@ -50,16 +50,6 @@ cpSync(join(DESIGN, "fonts.css"), join(dist, "fonts.css"));
 for (const file of readdirSync(join(DESIGN, "fonts")))
   if (file.endsWith(".woff2")) cpSync(join(DESIGN, "fonts", file), join(dist, "fonts", file));
 cpSync(join(DESIGN, "fonts", "LICENSE-OFL.txt"), join(dist, "fonts", "LICENSE-geist.txt"));
-
-// The console's monospace font (its editor, results and panels: style.css
-// declares it), in the weights and styles it uses, Latin and Latin Extended.
-const FONT = join(WEB, "node_modules", "@fontsource", "ibm-plex-mono");
-for (const subset of ["latin", "latin-ext"])
-  for (const face of ["400-normal", "500-normal", "600-normal", "400-italic"]) {
-    const file = `ibm-plex-mono-${subset}-${face}.woff2`;
-    cpSync(join(FONT, "files", file), join(dist, "fonts", file));
-  }
-cpSync(join(FONT, "LICENSE"), join(dist, "fonts", "LICENSE.txt"));
 
 // The licences of what the page's bundle holds (the minifier drops their
 // comments): xterm.js and its fit addon, and Svelte.

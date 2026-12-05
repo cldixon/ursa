@@ -30,6 +30,10 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   #7FC4F2 by night), which the agent now owns: `--graph-agent` for its
   nodes and `--graph-ghost` for a proposal's ghost nodes. The ground test
   checks each mark is 3:1 on the ground and its own colour.
+- **The console is set in Geist Mono, as the shell and the site are**
+  (URSA-92). Its editor, results, panels and Inspector use the design
+  system's `--ursa-font-mono` in place of IBM Plex Mono, which the build no
+  longer copies and the page no longer loads.
 
 ## [0.15.0] — 2026-12-05
 

@@ -12,6 +12,8 @@
   --chip-bg: color-mix(in srgb, var(--accent) 12%, var(--bg));
   --chip-fg: color-mix(in srgb, var(--accent) 80%, var(--fg));
   --status-bg: var(--side-bg);
+  /* The console's monospace: the design system's Geist Mono. */
+  --mono: var(--ursa-font-mono);
   /* The connection's dot: the state is in words beside it too. */
   --state-ok: #1d8a5f;
   --state-wait: #b7791f;
@@ -174,7 +176,7 @@
   border-radius: 999px;
   background: var(--chip-bg);
   color: var(--chip-fg);
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: var(--mono);
   font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.02em;
@@ -217,7 +219,7 @@ body.resizing-rows { cursor: row-resize; user-select: none; }
   border-top: 1px solid var(--border);
   background: var(--status-bg);
   color: var(--muted);
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: var(--mono);
   font-size: 12px;
   white-space: nowrap;
 }

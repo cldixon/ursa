@@ -152,7 +152,7 @@
 
 .editor-host .cm-tooltip.cm-tooltip-autocomplete { padding: 4px; }
 .editor-host .cm-tooltip.cm-tooltip-autocomplete > ul {
-  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: 12.5px;
   max-height: 18em;
   min-width: 300px;

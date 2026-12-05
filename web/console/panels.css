@@ -7,7 +7,6 @@
   --row-hover: color-mix(in srgb, var(--fg) 5%, transparent);
   --row-active: color-mix(in srgb, var(--dot) 11%, transparent);
   --icon-fg: color-mix(in srgb, var(--fg) 55%, var(--bg));
-  --mono: "IBM Plex Mono", ui-monospace, monospace;
   --input-bg: var(--bg);
   --mark-bg: color-mix(in srgb, #eda100 32%, transparent);
   /* Icons by kind: muted, with a hue each so they read at a glance. */
