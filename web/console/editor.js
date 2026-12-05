@@ -536,9 +536,10 @@ async function runOne(s) {
     return reply;
   }
   if (typeof results === "function") {
-    // results.js's run resolves to {tab}, {notices} or {error}: it shows the
-    // error in the Results panel too; the editor shows it at the statement.
-    const reply = await results(s.text);
+    // results.js's run resolves to {tab}, {notices} or {error}. The editor
+    // shows the error at the statement, so the Results panel says only that
+    // it failed, once (URSA-92).
+    const reply = await results(s.text, { errorShownBy: "editor" });
     if (reply?.error) throw reply.error;
     output({ kind: "query", text: s.text, reply, shown: true });
     return reply;

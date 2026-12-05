@@ -377,6 +377,15 @@ check(/srcc/.test(shown.message) && shown.role === "alert", "the error shows at 
 check(shown.under === "srcc", "a squiggle under what it names", shown.under);
 check(shown.after === "SELECT srcc FROM karate_club;", "below the statement that failed", shown.after ?? "");
 check(/Hint: /.test(shown.message) || /did you mean|Valid fields/i.test(shown.message), "with the engine's hint", shown.message);
+const elsewhere = await page.evaluate(() => {
+  const m = document.querySelector(".rs-message") as HTMLElement;
+  return { hidden: m.hidden, kind: m.dataset.kind, text: m.innerText };
+});
+check(
+  !elsewhere.hidden && elsewhere.kind === "error" && /^Failed: SELECT srcc FROM karate_club\b/.test(elsewhere.text) && /shown in the editor/.test(elsewhere.text) && !/srcc.*(field|column)|No field/i.test(elsewhere.text),
+  "the Results panel says it failed, in one line, and leaves the message to the editor",
+  JSON.stringify(elsewhere),
+);
 await screenshot("editor-light-1440x900-error.png");
 await theme("dark");
 await screenshot("editor-dark-1440x900-error.png");

@@ -44,6 +44,12 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   The keys are no longer shown over the editor at all times, and the old
   starter text, kept untouched, reads as empty. `tests/console-editor.ts`
   checks the empty state, that it goes with text, and the old text.
+- **A failed statement's error is shown once** (URSA-92). The editor shows
+  it at the statement, as before; the Results panel no longer repeats the
+  message, but says in one line that the statement failed and that the
+  error is in the editor. History keeps its summary line. A query run from
+  History, with no editor in the way, still shows the whole error over the
+  results. `tests/console-editor.ts` checks the Results panel's line.
 
 ## [0.15.0] — 2026-12-05
 

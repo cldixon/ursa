@@ -135,7 +135,7 @@ session.start();
 // The Results panel (URSA-14). `ursaConsole.run(sql)` is what the editor
 // (URSA-13, editor.js) calls to run SQL into it.
 const results = createResults({ mount: layout.panels.results, session });
-const run = (sql) => results.run(sql);
+const run = (sql, options) => results.run(sql, options);
 
 window.ursaConsole = { session, panels: layout.panels, layout, results, run };
 
