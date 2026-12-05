@@ -645,7 +645,7 @@ async fn notices_say_each_build_store_skip_and_eviction() {
         lines[1].starts_with("built the index for g (20.0K edges) in ")
             && lines[1].contains(" s; stored in ")
             // Out-degree does not build the reverse adjacency (N32).
-            && lines[1].ends_with(" once an algorithm adds the reverse adjacency)"),
+            && lines[1].ends_with(" if an algorithm adds the reverse adjacency)"),
         "{lines:?}"
     );
     close(ctx);

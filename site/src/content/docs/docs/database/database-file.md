@@ -135,7 +135,7 @@ The limit decides only whether a *new* index is stored. Changing it never remove
 
 The reverse adjacency and stored weights, added when the database closes, make room in the same way.
 
-An index grows by about three quarters once an algorithm adds its reverse adjacency: the index of a 95.7M-edge graph takes 1.3 GiB, then 2.3 GiB. The notice that an index is stored says how large it will grow. To keep the indexes of several graphs that large on a small disk, set a higher limit before the first query.
+An index grows by about three quarters if an algorithm adds its reverse adjacency: the index of a 95.7M-edge graph takes 1.3 GiB, then 2.3 GiB. The algorithms that follow edges backwards add it: label propagation, triangles and clustering, betweenness, in-degree, and a search in direction `in` or `both`. PageRank and connected components do not. The notice that an index is stored says how large it will grow. To keep the indexes of several graphs that large on a small disk, set a higher limit before the first query.
 
 Ursa 0.8 and 0.9 stored a `SET ursa.index_storage_limit` in a writable database. That saved value is no longer applied. Opening such a database says so, once, and a writable open removes it from the catalog:
 
@@ -149,7 +149,7 @@ Some of this work takes a while, or loses work a later process does again. Ursa 
 
 ```text
 ursa: building the index for bsky (95.7M edges)…
-ursa: built the index for bsky (95.7M edges) in 30.7 s; stored in club.ursa (1.3 GiB; about 2.3 GiB once an algorithm adds the reverse adjacency)
+ursa: built the index for bsky (95.7M edges) in 30.7 s; stored in club.ursa (1.3 GiB; about 2.3 GiB if an algorithm adds the reverse adjacency)
 ursa: built the index for big (812.0M edges) in 4 min 5 s; not stored: it takes 12.1 GiB, more than ursa.index_storage_limit (8GiB); SET ursa.index_storage_limit = '32GiB' to keep it
 ursa: evicted the stored index for old (1.4 GiB, the least recently used) from club.ursa to stay within ursa.index_storage_limit (8GiB)
 ursa: built the index for bsky (95.7M edges) in 30.7 s; not stored: club.ursa is open read-only

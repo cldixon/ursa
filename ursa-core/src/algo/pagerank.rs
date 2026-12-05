@@ -58,6 +58,7 @@ use crate::parallel::*;
 use super::linked::{add_repeated, Linked, ISOLATED_SHARE};
 use super::propagation::{Carried, Pushed, BUDGET};
 use super::slot_weights::{slot_mask, slot_weights, SlotMask};
+use super::trace::{self, Stopwatch};
 use crate::blocks::{for_each_task, Blocks};
 use crate::topology::{Adjacency, EdgeMask, Topology};
 
@@ -260,6 +261,11 @@ fn power_iterate(
     // Every isolated node's rank (see `Isolated`).
     let mut iso_rank = 1.0 / nf;
 
+    // How many iterations ran and why they stopped, said to a host that asks
+    // (`trace`): a time per iteration cannot be told without the count.
+    let clock = Stopwatch::start();
+    let (mut iterations, mut last_delta) = (0u32, f64::NAN);
+
     for _iter in 0..params.max_iter {
         // Rank stranded on dangling nodes, spread uniformly to everyone. Summed over
         // this fixed ascending-index list (a parallel filter-sum is not deterministic).
@@ -300,10 +306,25 @@ fn power_iterate(
 
         std::mem::swap(&mut rank, &mut next);
         iso_rank = iso_next;
+        (iterations, last_delta) = (iterations + 1, delta);
         if delta < params.tol {
             break;
         }
     }
+    trace::say(|| {
+        let secs = clock.secs();
+        let why = match last_delta < params.tol {
+            true => format!(
+                "converged: change {last_delta:.3e} is under tol {:e}",
+                params.tol
+            ),
+            false => format!("stopped at max_iter; last change {last_delta:.3e}"),
+        };
+        format!(
+            "pagerank: {iterations} iterations in {secs:.2} s ({:.3} s each; {why})",
+            secs / f64::from(iterations.max(1))
+        )
+    });
 
     match linked {
         None => rank,

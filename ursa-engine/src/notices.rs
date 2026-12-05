@@ -11,7 +11,7 @@
 //! - `on` (the default): a build that has run for a second announces itself
 //!   (`building the index for g (95.7M edges)…`) and says when it is done and
 //!   what became of it (`built the index for g in 30.7 s; stored in club.ursa
-//!   (768.0 MiB; about 1.5 GiB once an algorithm adds the reverse
+//!   (768.0 MiB; about 1.5 GiB if an algorithm adds the reverse
 //!   adjacency)`); and every stored-index decision that loses work is said,
 //!   however quick: an index not stored (too large for
 //!   `ursa.index_storage_limit`, the stored indexes already over it, or no

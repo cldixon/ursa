@@ -64,6 +64,7 @@
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use datafusion::arrow::array::{new_empty_array, Array, ArrayRef, BooleanArray, Float64Array};
@@ -2074,6 +2075,12 @@ fn spill_in(
     }
 }
 
+/// Now, if the build's phases are said (`ursa.notices = 'all'`): the clock is
+/// not read otherwise, and never in the browser, whose build is silent.
+fn phase_clock(notifier: &Notifier) -> Option<Instant> {
+    (notifier.level() >= NoticeLevel::All).then(Instant::now)
+}
+
 /// The fewest edges an index relabels its nodes for (#172): a smaller graph's
 /// arrays fit in cache in any order, so it keeps its first-seen numbering.
 const RELABEL_MIN_EDGES: usize = 1 << 16;
@@ -2098,22 +2105,57 @@ fn relabelled(
         true => NodeOrder::InDegree,
         false => NodeOrder::AsGiven,
     };
+    // The phases after the last row, said at `ursa.notices = 'all'`
+    // (URSA-39). The spill of edge rows happens inside the topology's build.
+    let since = |started: Option<Instant>| started.map_or(Duration::ZERO, |s| s.elapsed());
+    let mut spilling = Duration::ZERO;
+    let mut timed_spill = |rows: &[u32]| {
+        let started = phase_clock(notifier);
+        let spilled = spill(rows, notifier);
+        spilling += since(started);
+        spilled
+    };
+    let started = phase_clock(notifier);
     let targets = match build.layout {
         IndexLayout::Plain => None,
-        IndexLayout::Compressed => spill(&destination, notifier),
+        IndexLayout::Compressed => timed_spill(&destination),
     };
     let topology =
-        Topology::build_with_rows(ids.len(), source, destination, order, &mut |sources| {
-            spill(sources, notifier)
-        });
+        Topology::build_with_rows(ids.len(), source, destination, order, &mut timed_spill);
+    let building = since(started);
+    let started = phase_clock(notifier);
     let topology = match build.layout {
         IndexLayout::Plain => topology,
         IndexLayout::Compressed => topology.compressed(targets),
     };
+    let compressing = since(started);
+    let started = phase_clock(notifier);
     let ids = match topology.original_ids() {
         Some(original) => ids.reordered(original),
         None => ids,
     };
+    let renumbering = since(started);
+    if phase_clock(notifier).is_some() {
+        notifier.say(NoticeLevel::All, || {
+            let duration = crate::notices::duration;
+            let relabel = match order {
+                NodeOrder::InDegree => "relabel and adjacency",
+                NodeOrder::AsGiven => "adjacency",
+            };
+            let compressed = match build.layout {
+                IndexLayout::Plain => String::new(),
+                IndexLayout::Compressed => format!("; compressed in {}", duration(compressing)),
+            };
+            format!(
+                "index build: {relabel} in {} (of it {} writing edge rows to the temporary \
+                 directory){compressed}; ids renumbered in {}; the file is written after, in \
+                 the background",
+                duration(building),
+                duration(spilling),
+                duration(renumbering)
+            )
+        });
+    }
     (topology, ids)
 }
 
@@ -2411,15 +2453,35 @@ fn intern_edges(
 ) -> Result<Option<GraphIndex>> {
     let error = |e| build_error(graph, e);
     let mut side = EdgeSide::new(nodes, hint);
+    // The build's phases, said at `ursa.notices = 'all'` (URSA-39): this
+    // thread's time from the first chunk to the last, and how much of it
+    // was interning (the rest is waiting for the scan to bring rows).
+    let phases = phase_clock(notifier);
+    let mut interning = Duration::ZERO;
     while let Some(chunk) = rx.blocking_recv() {
         if !side.take_nodes(false).map_err(error)? {
             return Ok(None);
         }
         match chunk {
-            Chunk::Edges(src, dst) => side.push(src.as_ref(), dst.as_ref()).map_err(error)?,
+            Chunk::Edges(src, dst) => {
+                let pushed = phase_clock(notifier);
+                side.push(src.as_ref(), dst.as_ref()).map_err(error)?;
+                interning += pushed.map_or(Duration::ZERO, |p| p.elapsed());
+            }
             Chunk::End => {
                 if !side.take_nodes(true).map_err(error)? {
                     return Ok(None);
+                }
+                if let Some(started) = phases {
+                    let read = started.elapsed();
+                    notifier.say(NoticeLevel::All, || {
+                        format!(
+                            "index build of {graph}: read and interned the edges in {} \
+                             ({} interning, the rest waiting for rows)",
+                            crate::notices::duration(read),
+                            crate::notices::duration(interning)
+                        )
+                    });
                 }
                 let interner = side.interner.take().expect("the node set is taken in");
                 return Ok(Some(finish_index(interner, id_type, notifier, build)));
