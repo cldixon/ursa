@@ -15,8 +15,13 @@ installers (see [The installers](#the-installers)).
 - `src/pages/index.astro`: the landing page, an ordinary Astro page on the
   design system, `ursa-design` (a local dependency, `file:../ursa-design`):
   its Night palette, Geist, the Shell beacon and the halftone sweep
-  (`src/styles/landing.css` imports `ursa-design`). The version in the hero's
-  strip is read from `ursa-cli/Cargo.toml` at build time. bun copies a
+  (`src/styles/landing.css` imports `ursa-design`). It is one screen with no
+  scrolling, after the Paper file's "Landing · Current" artboard: what Ursa
+  is, the shell and the docs, the install one-liner (PowerShell's on
+  Windows) and the version and licence in the corner. Anything more belongs
+  in the docs. The version is the latest release, never main's `-dev`
+  version: the first released heading in `CHANGELOG.md`, read at build time,
+  linking to that release on GitHub. bun copies a
   `file:` dependency into `node_modules` rather than linking it: if a change
   to `ursa-design/` does not show, run `bun install` here again.
 - `src/content/docs/docs/`: the docs. Starlight serves only this tree: its

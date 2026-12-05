@@ -1,8 +1,8 @@
 /* The landing page, on the design system (ursa-design): the Night palette,
    Geist and Geist Mono, and the role tokens only. Dark only: data-theme="dark"
-   on <html> puts the whole page on the Night ground, the hero as
-   .ursa-ground and the sections below it alike. There is no light mode and
-   no toggle; the docs keep theirs. */
+   on <html> puts the page on the Night ground. There is no light mode and
+   no toggle; the docs keep theirs. One screen: the hero is the whole page,
+   and on a desktop or laptop it fits the window without scrolling. */
 @import "ursa-design";
 
 * {
@@ -46,7 +46,10 @@ pre {
 	padding-inline: max(var(--ursa-space-4), calc((100% - 1200px) / 2));
 }
 
-/* The hero: the whole first screen. */
+/* The page: one screen. The rows are the bar, the lead (which takes the
+   space left), the sweep (under the lead on a narrow screen; beside it,
+   out of the flow, on a wide one) and the strip. min-height, not height: a
+   window too short for the content scrolls rather than clips. */
 .hero {
 	position: relative;
 	display: grid;
@@ -111,8 +114,10 @@ pre {
 	display: flex;
 	flex-direction: column;
 	justify-content: center;
-	/* More below than above: the mock-up sets the headline at 250px of 900. */
-	padding-block: var(--ursa-space-12) 90px;
+	/* More below than above: the mock-up sets the headline at 250px of 900.
+	   Less of both on a short window (a 13" laptop's 768px, less the
+	   browser's chrome), so the screen still fits. */
+	padding-block: clamp(var(--ursa-space-6), 6vh, var(--ursa-space-12)) clamp(var(--ursa-space-8), 10vh, 90px);
 }
 .lead > * {
 	max-width: 600px;
@@ -233,14 +238,13 @@ pre {
 	font-size: var(--ursa-text-label);
 }
 
-/* The strip along the foot of the hero. */
+/* The strip along the foot of the page. */
 .strip {
 	position: relative;
 	z-index: 1;
 	display: flex;
 	flex-wrap: wrap;
-	justify-content: space-between;
-	gap: var(--ursa-space-2) var(--ursa-space-8);
+	justify-content: flex-end;
 	padding-bottom: 40px;
 	font-family: var(--ursa-font-mono);
 	font-size: 13px;
@@ -249,6 +253,14 @@ pre {
 }
 .strip p {
 	margin: 0;
+}
+.strip a {
+	color: inherit;
+	text-decoration: none;
+}
+.strip a:hover {
+	color: var(--ursa-fg);
+	text-decoration: underline;
 }
 
 @media (min-width: 60rem) {
@@ -262,158 +274,49 @@ pre {
 	}
 }
 
+/* A phone: the same screen, smaller, so it still fits a phone's window.
+   The two buttons share a line, and the sweep is a band under the text. */
 @media (max-width: 30rem) {
+	.bar {
+		height: 64px;
+	}
 	.bar nav {
 		gap: var(--ursa-space-4);
 	}
-	/* Room for the beacon's star before the next word. */
-	.bar nav .ursa-beacon {
-		margin-right: var(--ursa-space-1);
+	.lead {
+		padding-block: var(--ursa-space-4) var(--ursa-space-6);
 	}
 	.subline {
-		font-size: 1.125rem;
+		margin-top: 20px;
+		font-size: 1.0625rem;
+	}
+	.actions {
+		flex-wrap: nowrap;
+		gap: var(--ursa-space-2);
+		margin-top: 24px;
+	}
+	.button {
+		height: 44px;
+		padding-inline: 18px;
+		font-size: 15px;
+		white-space: nowrap;
 	}
 	.install {
 		width: 100%;
+		margin-top: 20px;
 	}
-	.lead {
-		padding-block: var(--ursa-space-8);
+	.sweep {
+		height: 80px;
+		margin-bottom: var(--ursa-space-4);
 	}
-}
-
-/* Below the hero: plain sections on the page's own ground. */
-.section {
-	padding-top: var(--ursa-space-24);
-}
-.section h2 {
-	max-width: 40rem;
-	margin: 0 0 var(--ursa-space-8);
-	font-size: var(--ursa-text-h2);
-	font-weight: var(--ursa-weight-h2);
-	line-height: var(--ursa-leading-h2);
-	letter-spacing: var(--ursa-tracking-h2);
-	text-wrap: balance;
-}
-.section p {
-	max-width: 40rem;
-	margin: 0 0 var(--ursa-space-4);
-	color: var(--ursa-muted);
-}
-.section p:last-child {
-	margin-bottom: 0;
-}
-.section .intro {
-	color: var(--ursa-fg);
-	font-size: var(--ursa-text-h3);
-	line-height: 1.55;
-}
-
-.panes {
-	display: grid;
-	grid-template-columns: 1fr;
-	gap: var(--ursa-space-4);
-	margin: 0 0 var(--ursa-space-6);
-}
-@media (min-width: 60rem) {
-	.panes {
-		grid-template-columns: 1.45fr 1fr;
+	.strip {
+		padding-bottom: var(--ursa-space-6);
+		font-size: 12px;
 	}
 }
-.pane {
-	min-width: 0;
-	margin: 0;
-	border-radius: var(--ursa-radius-md);
-	background: var(--ursa-code-bg);
-}
-.pane figcaption {
-	padding: var(--ursa-space-4) var(--ursa-space-6) 0;
-	font-size: var(--ursa-text-label);
-	font-weight: var(--ursa-weight-label);
-	line-height: var(--ursa-leading-label);
-	letter-spacing: var(--ursa-tracking-label);
-	text-transform: uppercase;
-	color: var(--ursa-muted);
-}
-.pane pre {
-	margin: 0;
-	padding: var(--ursa-space-3) var(--ursa-space-6) var(--ursa-space-6);
-	overflow-x: auto;
-	color: var(--ursa-code-fg);
-	font-size: var(--ursa-text-code);
-	line-height: var(--ursa-leading-code);
-}
-/* Geist Mono's box-drawing strokes join at a line height of 1.3 or less. */
-.pane pre.result {
-	line-height: 1.3;
-}
-.pane .kw {
-	color: var(--ursa-code-keyword);
-	font-weight: 600;
-}
-.pane .str {
-	color: var(--ursa-code-string);
-}
-
-.features {
-	display: grid;
-	grid-template-columns: 1fr;
-	gap: var(--ursa-space-8) var(--ursa-space-12);
-	margin: 0;
-	padding: 0;
-	list-style: none;
-}
-@media (min-width: 40rem) {
-	.features {
-		grid-template-columns: repeat(2, 1fr);
+/* The smallest phones (320px): the buttons do not fit side by side. */
+@media (max-width: 24rem) {
+	.actions {
+		flex-wrap: wrap;
 	}
-}
-@media (min-width: 60rem) {
-	.features {
-		grid-template-columns: repeat(3, 1fr);
-	}
-}
-.features h3 {
-	margin: 0 0 var(--ursa-space-2);
-	font-size: var(--ursa-text-h3);
-	font-weight: var(--ursa-weight-h3);
-	line-height: var(--ursa-leading-h3);
-	letter-spacing: var(--ursa-tracking-h3);
-}
-.features h3 a {
-	color: var(--ursa-fg);
-	text-decoration: none;
-}
-.features h3 a:hover {
-	color: var(--ursa-link);
-	text-decoration: underline;
-}
-.features p {
-	margin: 0;
-	font-size: var(--ursa-text-small);
-	line-height: var(--ursa-leading-small);
-}
-
-.python p {
-	font-size: var(--ursa-text-small);
-	line-height: var(--ursa-leading-small);
-}
-
-footer {
-	display: flex;
-	flex-wrap: wrap;
-	justify-content: space-between;
-	gap: var(--ursa-space-2) var(--ursa-space-6);
-	margin-top: var(--ursa-space-24);
-	padding-block: var(--ursa-space-6) var(--ursa-space-12);
-	border-top: 1px solid var(--ursa-rule);
-	font-size: var(--ursa-text-small);
-	color: var(--ursa-muted);
-}
-footer a {
-	color: inherit;
-	text-decoration: none;
-}
-footer a:hover {
-	color: var(--ursa-fg);
-	text-decoration: underline;
 }

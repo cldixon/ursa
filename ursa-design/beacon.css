@@ -1,25 +1,41 @@
 /* The beacon: one nav item that asks to be clicked (the landing page's
-   "Shell"). A light sweeps across the word now and then, and a small
-   four-point star beside it twinkles, brightest as the sweep passes.
+   "Shell"). A slow light, the text colour at full strength (star white on
+   the Night ground, ink on a light page), crosses the word a few times
+   after the page loads, then the word settles, lit, and stays still.
 
      <a class="ursa-beacon" href="https://shell.ursagraph.dev">Shell</a>
 
-   The markup is just the word: the sweep is the text's own background and
-   the star is ::after. Use it on one item at most. With reduced motion there
-   is no sweep and no twinkle; the star stays, still. */
+   The markup is just the word: the light is the text's own background,
+   clipped to the glyphs. Use it on one item at most. With reduced motion
+   there is no light: the word is lit from the start. So it is with
+   .ursa-beacon-seen, which a page sets once the visitor has seen it (the
+   site does, after the first page of a visit), so it does not run again on
+   every page:
+
+     <script>
+       if (sessionStorage.getItem("ursa-beacon")) b.classList.add("ursa-beacon-seen");
+       else sessionStorage.setItem("ursa-beacon", "1");
+     </script>
+
+   Timing: after --ursa-beacon-delay, --ursa-beacon-count sweeps, one every
+   --ursa-beacon-period, each crossing the word in the first 45% of its
+   period (2.25 s of 5 s) and resting for the rest. Then the word fades from
+   the nav's colour to the text colour over a second, and holds it. */
 
 .ursa-beacon {
-  --ursa-beacon-period: 7s;
-  --ursa-beacon-glint: #ffffff;
-  position: relative;
+  --ursa-beacon-delay: 1s;
+  --ursa-beacon-period: 5s;
+  --ursa-beacon-count: 3;
+  --ursa-beacon-light: var(--ursa-fg);
   display: inline-block;
+  /* The word in its own colour (the nav's), with a soft band of light in
+     it, three times its width, parked off the right edge. */
   background-image: linear-gradient(
-    100deg,
+    105deg,
     currentColor 0%,
-    currentColor 40%,
-    var(--ursa-beacon-glint) 47%,
-    var(--ursa-accent) 53%,
-    currentColor 60%,
+    currentColor 38%,
+    var(--ursa-beacon-light) 50%,
+    currentColor 62%,
     currentColor 100%
   );
   background-size: 300% 100%;
@@ -27,79 +43,49 @@
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
-  animation: ursa-beacon-sweep var(--ursa-beacon-period) ease-in-out infinite;
-}
-
-.ursa-beacon::after {
-  content: "";
-  position: absolute;
-  top: -0.5em;
-  right: -0.8em;
-  width: 0.7em;
-  height: 0.7em;
-  background: var(--ursa-accent);
-  -webkit-mask: var(--ursa-star) center / contain no-repeat;
-  mask: var(--ursa-star) center / contain no-repeat;
-  opacity: 0.6;
-  transform: scale(0.85);
-  transition: transform 0.3s ease, background-color 0.3s ease;
-  animation: ursa-beacon-twinkle var(--ursa-beacon-period) ease-in-out infinite;
-  pointer-events: none;
+  animation:
+    ursa-beacon-sweep var(--ursa-beacon-period) ease-in-out var(--ursa-beacon-delay) var(--ursa-beacon-count) both,
+    ursa-beacon-settle 1s ease-out calc(var(--ursa-beacon-delay) + var(--ursa-beacon-period) * var(--ursa-beacon-count))
+      forwards;
 }
 
 .ursa-beacon:hover,
 .ursa-beacon:focus-visible {
-  -webkit-text-fill-color: currentColor;
-  color: var(--ursa-fg);
+  -webkit-text-fill-color: var(--ursa-fg);
 }
 
-.ursa-beacon:hover::after,
-.ursa-beacon:focus-visible::after {
-  background: var(--ursa-link);
-  opacity: 1;
-  transform: rotate(45deg) scale(1);
-  animation: none;
-}
-
-:root {
-  /* A four-point star: the beacon's, and the brand's smallest mark. */
-  --ursa-star: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1C12.8 7.5 16.5 11.2 23 12 16.5 12.8 12.8 16.5 12 23 11.2 16.5 7.5 12.8 1 12 7.5 11.2 11.2 7.5 12 1Z'/%3E%3C/svg%3E");
-}
-
-/* Rest for 80% of the period, then a 1.2 s sweep (at 7 s). */
+/* The light crosses from right to left in the first 45% of the period,
+   then waits off the left edge until the next sweep. */
 @keyframes ursa-beacon-sweep {
-  0%,
-  80% {
+  0% {
     background-position: 100% 0;
   }
-  97%,
+  45%,
   100% {
     background-position: 0% 0;
   }
 }
 
-@keyframes ursa-beacon-twinkle {
-  0%,
-  78%,
-  100% {
-    opacity: 0.6;
-    transform: scale(0.85);
+/* After the last sweep: the word lit, and held. */
+@keyframes ursa-beacon-settle {
+  from {
+    -webkit-text-fill-color: transparent;
   }
-  88% {
-    opacity: 1;
-    transform: scale(1.1);
+  to {
+    -webkit-text-fill-color: var(--ursa-fg);
   }
+}
+
+.ursa-beacon.ursa-beacon-seen {
+  animation: none;
+  background: none;
+  -webkit-text-fill-color: var(--ursa-fg);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .ursa-beacon {
     animation: none;
     background: none;
-    -webkit-text-fill-color: currentColor;
-  }
-  .ursa-beacon::after {
-    animation: none;
-    opacity: 0.8;
-    transform: none;
+    -webkit-text-fill-color: var(--ursa-fg);
   }
 }

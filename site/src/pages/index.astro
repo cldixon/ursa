@@ -1,92 +1,25 @@
 ---
 // The landing page: an ordinary Astro page, not a Starlight one, on the design
-// system (ursa-design, the Night palette), dark only: the Night ground
-// throughout, whatever the docs' light/dark choice. In order: the hero (what Ursa is,
-// the two ways in, the install one-liner, the halftone sweep), what Ursa is at
-// more length, a short example (its output is real: run it with `ursa` on
-// karate_edges.csv), the capabilities, and a note on versions.
+// system (ursa-design, the Night palette), dark only. One screen, no scrolling
+// (the "Landing · Current" artboard): the nav, what Ursa is, the two ways in
+// (the browser shell and the docs), the install one-liner, the halftone sweep,
+// and the version and licence in the corner. Everything else is one click
+// away, in the docs or the shell.
 import { ANALYTICS_BEACON, GITHUB_URL, INSTALL, INSTALL_WINDOWS, SHELL_URL, TOUR_URL } from "../consts";
-import cargo from "../../../ursa-cli/Cargo.toml?raw";
+import changelog from "../../../CHANGELOG.md?raw";
 import "../styles/landing.css";
 
-// The released version: the `ursa` CLI's, which every release bumps (the
-// workspace's own version is only for the crates that inherit it).
-const version = cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
-if (!version) throw new Error("no version in ursa-cli/Cargo.toml");
+// The latest release, never main's development version (0.15.0-dev, say):
+// the first released heading in CHANGELOG.md, "## [0.14.0] — 2026-12-01".
+// A release adds it in the same change that sets ursa-cli/Cargo.toml's
+// version, and tags the commit ursa-cli-v<version>.
+const version = changelog.match(/^## \[(\d+\.\d+\.\d+)\]/m)?.[1];
+if (!version) throw new Error("no released version in CHANGELOG.md");
+const releaseUrl = `${GITHUB_URL}/releases/tag/ursa-cli-v${version}`;
 
 // The install command may wrap on a phone: at its spaces, or after the host.
 const [installHead, installTail] = INSTALL.split(/(?<=ursagraph\.dev\/)/);
 
-const query = `CREATE PROPERTY GRAPH club
-  EDGE TABLES ('karate_edges.csv' SOURCE KEY (src) DESTINATION KEY (dst));
-
-SELECT id, round(pagerank, 4) AS pagerank
-FROM pagerank(club, direction => 'both')
-ORDER BY pagerank DESC
-LIMIT 5;`;
-// The query above as a Share link, which the shell shows and runs on y. Made
-// with web/scripts/share-link.ts: make it again when the query changes.
-const queryLive =
-	"https://shell.ursagraph.dev/#run=WyJDUkVBVEUgUFJPUEVSVFkgR1JBUEggY2x1YlxuICBFREdFIFRBQkxFUyAoJ2thcmF0ZV9lZGdlcy5jc3YnIFNPVVJDRSBLRVkgKHNyYykgREVTVElOQVRJT04gS0VZIChkc3QpKTsiLCJTRUxFQ1QgaWQsIHJvdW5kKHBhZ2VyYW5rLCA0KSBBUyBwYWdlcmFua1xuRlJPTSBwYWdlcmFuayhjbHViLCBkaXJlY3Rpb24gPT4gJ2JvdGgnKVxuT1JERVIgQlkgcGFnZXJhbmsgREVTQ1xuTElNSVQgNTsiXQ";
-
-// The query in the system's code colours: keywords keep the text colour and
-// gain weight, strings take the accent.
-const keywords = new Set(
-	"CREATE PROPERTY GRAPH EDGE TABLES SOURCE KEY DESTINATION SELECT AS FROM ORDER BY DESC LIMIT".split(" "),
-);
-const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const queryHtml = query
-	.split(/('[^']*')/)
-	.map((part) =>
-		part.startsWith("'")
-			? `<span class="str">${escape(part)}</span>`
-			: escape(part).replace(/\b[A-Z]+\b/g, (w) => (keywords.has(w) ? `<span class="kw">${w}</span>` : w)),
-	)
-	.join("");
-
-const output = `┌───────┬──────────┐
-│  id   │ pagerank │
-│ Int64 │ Float64  │
-├───────┼──────────┤
-│    33 │   0.1009 │
-│     0 │    0.097 │
-│    32 │   0.0717 │
-│     2 │   0.0571 │
-│     1 │   0.0529 │
-└───────┴──────────┘`;
-
-const features = [
-	{
-		title: "Files are tables",
-		text: "Query Parquet, CSV, JSON and Arrow where they are, on your disk or in S3, GCS and Azure. Nothing to load first.",
-		href: "/docs/import-export/files/",
-	},
-	{
-		title: "A graph is an edge table",
-		text: "CREATE PROPERTY GRAPH, from the SQL standard, names an edge table and its endpoints. Node attributes are optional.",
-		href: "/docs/graphs/property-graphs/",
-	},
-	{
-		title: "Algorithms are table functions",
-		text: "PageRank, components, Louvain, betweenness, shortest paths and more. Join them to anything on id.",
-		href: "/docs/graphs/algorithms/",
-	},
-	{
-		title: "Patterns in SQL/PGQ",
-		text: "GRAPH_TABLE matches nodes, edges and paths of any length, and runs DuckPGQ's examples as written.",
-		href: "/docs/graphs/pattern-matching/",
-	},
-	{
-		title: "Like DuckDB",
-		text: "One binary, no server, a familiar shell and dot-commands, and a .ursa database file that keeps your work and graph indexes. ursa serve opens the shell in a browser tab.",
-		href: "/docs/duckdb/",
-	},
-	{
-		title: "Results you can check",
-		text: "Parallel, deterministic Rust kernels, each pinned to the NetworkX function it matches.",
-		href: "/docs/reference/functions/",
-	},
-];
 ---
 
 <!doctype html>
@@ -109,17 +42,28 @@ const features = [
 		></script>
 	</head>
 	<body>
-		<header class="hero ursa-ground wrap">
-			<div class="bar">
+		<main class="hero ursa-ground wrap">
+			<header class="bar">
 				<a class="wordmark" href="/">Ursa</a>
 				<nav aria-label="Site">
 					<a href="/docs/">Docs</a>
 					<a class="ursa-beacon" href={SHELL_URL}>Shell</a>
+					<script is:inline>
+						// The beacon's light runs once a visit (ursa-design/beacon.css): on later
+						// pages the word starts lit.
+						(() => {
+							const b = document.currentScript.previousElementSibling;
+							try {
+								if (sessionStorage.getItem("ursa-beacon")) b.classList.add("ursa-beacon-seen");
+								else sessionStorage.setItem("ursa-beacon", "1");
+							} catch {}
+						})();
+					</script>
 					<a href={GITHUB_URL}>GitHub</a>
 				</nav>
-			</div>
+			</header>
 
-			<div class="lead">
+			<section class="lead" aria-label="Ursa">
 				<h1>Graph analytics,<br />in SQL.</h1>
 				<p class="subline">
 					A graph engine in a single binary. Point it at edges in Parquet or CSV and query them in SQL.
@@ -130,7 +74,7 @@ const features = [
 				</div>
 				<div class="install">
 					<span class="prompt" aria-hidden="true">$</span>
-					<code id="install">{installHead}<wbr />{installTail}</code>
+					<code id="install" data-windows={INSTALL_WINDOWS}>{installHead}<wbr />{installTail}</code>
 					<button type="button" id="copy" aria-label="Copy the install command" title="Copy">
 						<svg viewBox="0 0 24 24" aria-hidden="true"
 							><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"
@@ -141,95 +85,25 @@ const features = [
 						<span class="copied" hidden>Copied</span>
 					</button>
 				</div>
-			</div>
+			</section>
 
 			<canvas class="sweep" aria-hidden="true"></canvas>
 
-			<div class="strip">
-				<p>SQL/PGQ · PageRank, Louvain and paths as table functions · Parquet, CSV, JSON · Rust</p>
-				<p>v{version} · MIT / Apache-2.0</p>
-			</div>
-		</header>
-
-		<main class="wrap">
-			<section class="section" aria-labelledby="about-title">
-				<h2 id="about-title">A SQL engine for graphs</h2>
-				<p class="intro">
-					Point the <code>ursa</code> command-line tool at an edge list in Parquet, CSV or JSON, name it as a graph,
-					and run PageRank, Louvain, shortest paths and the rest as table functions. It works like DuckDB: one binary,
-					no server.
-				</p>
+			<footer class="strip">
 				<p>
-					The one-liner above is for Linux or macOS. On Windows, in PowerShell: <code>{INSTALL_WINDOWS}</code>.
-					Or <code>cargo install ursa-cli</code>; see <a href="/docs/installation/">Installation</a>.
+					<a href={releaseUrl}>v{version}</a> · <a href={`${GITHUB_URL}#license`}>MIT / Apache-2.0</a>
 				</p>
-				<p>
-					<a href={SHELL_URL}>Ursa Shell</a> is the <code>ursa</code> shell in a web page: the same engine, compiled to
-					WebAssembly, runs in your browser, with nothing to install. <a href={TOUR_URL}>Try it in your browser</a> starts
-					its five-step tour.
-				</p>
-			</section>
-
-			<section class="section" aria-labelledby="example-title">
-				<h2 id="example-title">A file is a table. Name it as a graph, then run an algorithm.</h2>
-				<div class="panes">
-					<figure class="pane">
-						<figcaption>Query</figcaption>
-						<pre><code set:html={queryHtml} /></pre>
-					</figure>
-					<figure class="pane">
-						<figcaption>Result</figcaption>
-						<pre class="result"><code>{output}</code></pre>
-					</figure>
-				</div>
-				<p>
-					Zachary's karate club: 78 friendships between 34 members (the <a href="/docs/quickstart/">Quickstart</a> downloads <code
-						>karate_edges.csv</code
-					>). <a href={queryLive}>Try this query live</a> in Ursa Shell, or go on from here with
-					the Quickstart.
-				</p>
-			</section>
-
-			<section class="section" aria-labelledby="features-title">
-				<h2 id="features-title">What it does</h2>
-				<ul class="features">
-					{
-						features.map((f) => (
-							<li>
-								<h3>
-									<a href={f.href}>{f.title}</a>
-								</h3>
-								<p>{f.text}</p>
-							</li>
-						))
-					}
-				</ul>
-			</section>
-
-			<section class="section python" aria-label="Versions">
-				<p>
-					Ursa is pre-1.0: the SQL may still change between minor versions, and the <a
-						href={`${GITHUB_URL}/blob/main/CHANGELOG.md`}>changelog</a
-					> records every change. The Python library, <code>ursa-graph</code>, is on hold; see <a
-						href={`${GITHUB_URL}/tree/main/python`}>its README</a
-					>.
-				</p>
-			</section>
-		</main>
-
-		<div class="wrap">
-			<footer>
-				<span>Ursa is open source, MIT or Apache-2.0.</span>
-				<span>
-					<a href="/docs/">Docs</a> · <a href="/docs/installation/">Install</a> · <a href={SHELL_URL}>Ursa Shell</a> · <a
-						href={GITHUB_URL}>GitHub</a
-					> · <a href={`${GITHUB_URL}/releases`}>Releases</a>
-				</span>
 			</footer>
-		</div>
+		</main>
 
 		<script>
 			import { drawHalftone } from "ursa-design/halftone.js";
+
+			// The install command for the visitor's system: PowerShell's on Windows.
+			const install = document.getElementById("install");
+			if (install && /Windows/.test(navigator.userAgent)) {
+				install.textContent = install.dataset.windows ?? install.textContent;
+			}
 
 			const copy = document.getElementById("copy");
 			copy?.addEventListener("click", async () => {
