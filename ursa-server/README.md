@@ -25,7 +25,7 @@ let config = ursa_server::Config {
     read_only: false,          // true: the sessions write no files
     port: ursa_server::DEFAULT_PORT,
     assets: ursa_server::Assets::Dirs(vec!["web/dist-console".into(), "web/dist".into()]),
-    version: "0.14.0".into(),
+    version: "0.15.0".into(),
 };
 let bound = ursa_server::bind(config).await?;
 println!("{}", bound.url());

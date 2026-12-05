@@ -12,6 +12,34 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-05
+
+### Highlights
+
+Measured on the full Bluesky follows graph (2.42B edges, 39.65M nodes, 16
+Graviton3 cores) against 0.13.0, and on a 95.7M-edge cut against 0.14.0
+(round 7, `benchmarks/bluesky_cloud/reports/`):
+
+- **PageRank is ten times faster at full scale** (URSA-69, URSA-86): 32.5 s
+  where it took 329 s, in 1.9 GB where it took 22 GB. It no longer builds a
+  reverse adjacency, so a stored index stays at 19.0 GiB where it grew to
+  37.3 GiB. Its last digits change once.
+- **Connected components use every core** (URSA-67): weak in 2.7 s where it
+  took 12.9 s, strong in 6.8 s where it took 35.8 s, with the same labels.
+- **Louvain is faster, and parallel by default on a large graph**
+  (URSA-66): the serial run takes 22.8 min where it took 37.4, and from 10
+  million edges `louvain(g)` runs in parallel sub-rounds, 2.8 min on the
+  full graph, unless `parallel => false`.
+- **What follows a graph function runs on every core** (URSA-76):
+  `count(DISTINCT …)` over 39.65M component labels is 65 to 77% faster,
+  and a query builds only the columns it reads.
+- **Errors point at the query** (URSA-24): the line, a caret under the part
+  to fix, and the hint.
+
+**Behaviour changes:** PageRank's last digits (plain, filtered and
+weighted); `triangle_count` is `UInt64`; a seeded `random_walk` gives other
+walks; `louvain`'s default on a graph of 10 million edges or more.
+
 ### Added
 
 - **Visitor analytics for the Ursa Shell, with no script on the page.** The
@@ -4504,7 +4532,8 @@ Fixed a missing Arrow dependency.
 
 Initial release.
 
-[Unreleased]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.14.0...HEAD
+[Unreleased]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.15.0...HEAD
+[0.15.0]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.14.0...ursa-cli-v0.15.0
 [0.14.0]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.13.0...ursa-cli-v0.14.0
 [0.13.0]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.12.0...ursa-cli-v0.13.0
 [0.12.0]: https://github.com/cldixon/ursa/compare/ursa-cli-v0.11.0...ursa-cli-v0.12.0
