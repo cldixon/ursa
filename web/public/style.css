@@ -230,7 +230,7 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
 }
 
 .chevron { width: 12px; height: 12px; vertical-align: -1px; margin-left: 2px; }
-/* New, Share and Import show these instead of their labels on a phone. */
+/* Reset, Share and Upload show these instead of their labels on a phone. */
 .menu .icon { display: none; width: 18px; height: 18px; }
 
 .dropdown { position: relative; }
@@ -323,7 +323,7 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
 
 /* A phone: one row, the name first ("Ursa" alone, the rest left to screen
    readers). Under
-   420px, New, Share and Import are icons, their labels still naming them. */
+   420px, Reset, Share and Upload are icons, their labels still naming them. */
 @media (max-width: 640px) {
   .bar { display: flex; gap: 6px; padding: 0 10px; }
   .brand { order: -1; flex: none; padding: 4px; }

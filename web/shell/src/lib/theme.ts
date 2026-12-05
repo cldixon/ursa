@@ -1,5 +1,5 @@
-// The theme: light or dark, the one picked (remembered here) or else the
-// system's; theme.js sets the picked one before the first paint.
+// The theme: light or dark, the one picked (remembered here) or else dark,
+// which index.html sets; theme.js sets the picked one before the first paint.
 //
 // The terminal's colours: the design system's code tokens (--ursa-code-*,
 // tokens.css), read from the page as the theme is now, so the terminal

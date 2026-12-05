@@ -52,6 +52,12 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ### Changed
 
+- **Ursa Shell starts dark.** A visitor who has not picked a theme gets the
+  dark one, whatever the system says; the toggle still switches, and the
+  choice is still remembered. The console (`ursa serve`) still follows the
+  system until its toggle picks one. The bar's New is now Reset, and Import
+  is now Upload, with icons to match: they say what they do.
+
 - **The Ursa Shell names the latest release**, not the development version
   its engine is built at: its banner and `.version` say `Ursa v0.14.0`, not
   `v0.15.0-dev`. The page reads the version from CHANGELOG.md, as the landing
