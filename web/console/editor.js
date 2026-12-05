@@ -22,7 +22,10 @@
 //   (`.tables`, `.graph …`) go to `feed`, as the shell's do. The statement
 //   running is marked; the status bar's Cancel stops it. An error is shown at
 //   its statement: a squiggle under what it names, and the message below.
-// - The text (and the cursor) are kept in localStorage, per server port.
+// - The text (and the cursor) are kept in localStorage, per server port. A
+//   first visit starts empty, and the empty editor says what to do: pick a
+//   file or a table, or type SQL (URSA-92). The keys are said there too, and
+//   only there.
 // - The keyboard: Tab indents (and accepts a completion); Esc then Tab, or
 //   Ctrl+M, leaves the editor, as CodeMirror's guidance has it.
 import {
@@ -70,14 +73,19 @@ const mount = document.querySelector('[data-mount="editor"]');
 const PORT = location.port || (location.protocol === "https:" ? "443" : "80");
 /** Where the text is kept: per server port, so two `ursa serve`s keep their own. */
 const STORE = `ursa-console-editor:${PORT}`;
-const WELCOME = `-- Ctrl+Enter runs the statement at the cursor; Shift+Ctrl+Enter runs them all.
+/**
+ * The starter text earlier consoles began with. It named a file most roots
+ * do not have, so its first run failed; kept untouched, it now reads as
+ * empty.
+ */
+const OLD_WELCOME = `-- Ctrl+Enter runs the statement at the cursor; Shift+Ctrl+Enter runs them all.
 SELECT * FROM 'karate_edges.parquet' LIMIT 10;
 `;
 
 function load() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORE) ?? "null");
-    if (saved && typeof saved.text === "string") return saved;
+    if (saved && typeof saved.text === "string" && saved.text !== OLD_WELCOME) return saved;
   } catch {}
   return null;
 }
@@ -528,9 +536,10 @@ async function runOne(s) {
     return reply;
   }
   if (typeof results === "function") {
-    // results.js's run resolves to {tab}, {notices} or {error}: it shows the
-    // error in the Results panel too; the editor shows it at the statement.
-    const reply = await results(s.text);
+    // results.js's run resolves to {tab}, {notices} or {error}. The editor
+    // shows the error at the statement, so the Results panel says only that
+    // it failed, once (URSA-92).
+    const reply = await results(s.text, { errorShownBy: "editor" });
     if (reply?.error) throw reply.error;
     output({ kind: "query", text: s.text, reply, shown: true });
     return reply;
@@ -593,7 +602,7 @@ function say(text) {
 const look = EditorView.theme({
   "&": { height: "100%", color: "var(--fg)", backgroundColor: "var(--bg)", fontSize: "13px" },
   "&.cm-focused": { outline: "none" },
-  ".cm-scroller": { fontFamily: '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', lineHeight: "1.55" },
+  ".cm-scroller": { fontFamily: "var(--mono)", lineHeight: "1.55" },
   ".cm-content": { caretColor: "var(--fg)", padding: "8px 0" },
   ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--fg)", borderLeftWidth: "1.5px" },
   "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
@@ -610,10 +619,21 @@ const look = EditorView.theme({
   ".cm-placeholder": { color: "var(--faint)" },
 });
 
+/** The empty editor's words: what to do, and the keys (URSA-92). */
+function emptyState() {
+  const mod = isMac() ? "⌘" : "Ctrl+";
+  const box = document.createElement("div");
+  box.className = "editor-empty";
+  box.innerHTML = `
+    <p class="editor-empty-what">Pick a file in Sources or a table in the Catalog, or type SQL here.</p>
+    <p><kbd>${mod}Enter</kbd> runs the statement at the cursor; <kbd>Shift+${mod}Enter</kbd> runs them all. SQL/PGQ and dot-commands (<code>.tables</code>, <code>.graph</code>) run too.</p>`;
+  return box;
+}
+
 const startText = load();
 const state = EditorState.create({
-  doc: startText?.text ?? WELCOME,
-  selection: startText ? EditorSelection.single(Math.min(startText.anchor ?? 0, startText.text.length), Math.min(startText.head ?? 0, startText.text.length)) : EditorSelection.cursor(WELCOME.length),
+  doc: startText?.text ?? "",
+  selection: startText ? EditorSelection.single(Math.min(startText.anchor ?? 0, startText.text.length), Math.min(startText.head ?? 0, startText.text.length)) : EditorSelection.cursor(0),
   extensions: [
     lineNumbers(),
     highlightActiveLineGutter(),
@@ -652,7 +672,7 @@ const state = EditorState.create({
     runningTracker,
     errors,
     errorSync,
-    placeholder("SQL, SQL/PGQ or a dot-command (.tables, .graph …). Ctrl+Enter runs it."),
+    placeholder(emptyState()),
     Prec.highest(
       keymap.of([
         { key: "Mod-Enter", run: runCurrent, preventDefault: true },
@@ -671,6 +691,7 @@ const state = EditorState.create({
     }),
     EditorView.updateListener.of((update) => {
       if (update.docChanged || update.selectionSet) saveSoon(update.view);
+      if (update.docChanged) markEmpty(update.state);
     }),
   ],
 });
@@ -687,12 +708,17 @@ keys.innerHTML = `
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 3.2v9.6L12.6 8z" fill="currentColor"/></svg>Run
   </button>
   <button type="button" class="editor-run all" data-run="all" title="Run every statement, stopping at the first error (Shift+Ctrl+Enter)">Run all</button>
-  <span id="editor-keys" class="editor-keys"><kbd>${isMac() ? "⌘" : "Ctrl"}</kbd>+<kbd>Enter</kbd> runs the statement at the cursor or the selection; with <kbd>Shift</kbd>, all of them. <kbd>Esc</kbd> then <kbd>Tab</kbd> leaves the editor.</span>`;
+  <span id="editor-keys" class="visually-hidden"><kbd>${isMac() ? "⌘" : "Ctrl"}</kbd>+<kbd>Enter</kbd> runs the statement at the cursor or the selection; with <kbd>Shift</kbd>, all of them. <kbd>Esc</kbd> then <kbd>Tab</kbd> leaves the editor.</span>`;
 const host = document.createElement("div");
 host.className = "editor-host";
 mount.append(keys, host, live);
 
 const view = new EditorView({ state, parent: host });
+/** The mount says when the editor is empty: its empty state shows then. */
+function markEmpty(s) {
+  mount.classList.toggle("empty", s.doc.length === 0);
+}
+markEmpty(state);
 if (highlighted.text === state.doc.toString()) view.dispatch({ effects: setColours.of(decorate(highlighted.spans, highlighted.text.length)) });
 keys.querySelector('[data-run="current"]').addEventListener("click", () => (runCurrent(view), view.focus()));
 keys.querySelector('[data-run="all"]').addEventListener("click", () => (runAll(view), view.focus()));

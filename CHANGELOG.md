@@ -25,6 +25,61 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   notes and findings are shared, and `explorer.selection` queries what each
   client has selected. The shell's one graph works as before. Covered by
   `ursa-shell/src/session_paired_tests.rs` and `ursa-server/tests/paired.rs`.
+- **The design system names who did a thing: you or the agent**
+  (URSA-91). `ursa-design` gains actor tokens that follow the mode but not
+  the palette: `--ursa-actor-you` (violet), and the agent's mint in
+  `--ursa-actor-agent`, `-fill`, `-tint`, `-rule` and `-dash`, with
+  `--ursa-on-actor-agent` for text on the fill. Their contrast floors join
+  the token tests, and `web/tests/app-ground.test.ts` checks them on the
+  apps' black ground too.
+
+### Changed
+
+- **The graph view's selection is your colour, and its pins are sky**
+  (URSA-91). Selection rings take `--ursa-actor-you`, so selected and mine
+  are one idea; pins leave mint for Borealis's sky (#1450B4 by day,
+  #7FC4F2 by night), which the agent now owns: `--graph-agent` for its
+  nodes and `--graph-ghost` for a proposal's ghost nodes. The ground test
+  checks each mark is 3:1 on the ground and its own colour.
+- **The console is set in Geist Mono, as the shell and the site are**
+  (URSA-92). Its editor, results, panels and Inspector use the design
+  system's `--ursa-font-mono` in place of IBM Plex Mono, which the build no
+  longer copies and the page no longer loads.
+- **The Catalog leads with graphs and your tables** (URSA-92). Property
+  graphs come first, then the tables and views, at the top level: the
+  engine's `datafusion › public` folders are no longer shown. Other schemas
+  and attached databases follow as folders, and system schemas come last,
+  closed. The engine sends no row counts, so a table still shows its column
+  count. `tests/console-panels.ts` checks the order, the flat list and the
+  tree's keys.
+- **A focused panel is no longer marked like a selection** (URSA-92). F6 or
+  a skip link marks the panel with a 1px inset line in the muted text
+  colour and a bar before its title, in place of the violet ring, so it
+  stays plainly visible. `tests/console.ts` checks it.
+
+### Fixed
+
+- **The console's first run no longer fails** (URSA-92). The editor began
+  with a query of `karate_edges.parquet`, which most roots do not have. It
+  now starts empty, and the empty editor says what to do: pick a file in
+  Sources or a table in the Catalog, or type SQL, with the keys to run it.
+  The keys are no longer shown over the editor at all times, and the old
+  starter text, kept untouched, reads as empty. `tests/console-editor.ts`
+  checks the empty state, that it goes with text, and the old text.
+- **A failed statement's error is shown once** (URSA-92). The editor shows
+  it at the statement, as before; the Results panel no longer repeats the
+  message, but says in one line that the statement failed and that the
+  error is in the editor. History keeps its summary line. A query run from
+  History, with no editor in the way, still shows the whole error over the
+  results. `tests/console-editor.ts` checks the Results panel's line.
+- **Floats no longer print binary noise in the console** (URSA-92). The
+  result table and the Inspector show numbers by type: integers grouped in
+  thousands (`1,234,567`), floats to six significant digits with trailing
+  zeros dropped (`0.3`, not `0.30000000000000004`), and an exponent only
+  below 0.0001 or from 10^15. The whole value is in the tooltip, and Ctrl+C
+  and Export are unchanged. `tests/numbers.test.ts` covers the rules, and
+  the results and Inspector e2e tests check what is shown, the tooltip and
+  the copy.
 
 ## [0.15.0] — 2026-12-05
 

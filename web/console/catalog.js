@@ -1,7 +1,12 @@
 // The Catalog panel (URSA-15, design/console.md §6): what the session has
-// defined, as a tree. Databases, then their schemas, then tables and views
-// (each marked by its kind), then columns with their types; property graphs
-// in a section of their own, with their vertex and edge tables.
+// defined, as a tree. Property graphs first, with their vertex and edge
+// tables; then the tables and views (each marked by its kind), with their
+// columns and types. The engine's default database and schema
+// (datafusion.public) are not shown as folders: their tables lead the list
+// at the top level, as the user named them. Other schemas and attached
+// databases follow as folders, and system schemas come last, closed
+// (URSA-92). The engine sends no row counts, so a table's detail is its
+// column count.
 //
 // - It asks the session (`catalog`) when the page connects and again on
 //   every `catalog` event, which the session sends every connection after
@@ -24,6 +29,8 @@ import { useQuery, describe, quoteIdent, makeNote } from "./actions.js";
 /** The engine's default database and schema: tables there need no prefix. */
 const DEFAULT_DB = "datafusion";
 const DEFAULT_SCHEMA = "public";
+/** Schemas the engine keeps for itself: listed last, and closed. */
+const SYSTEM_SCHEMAS = new Set(["information_schema", "pg_catalog"]);
 
 const ICONS = {
   database: '<svg viewBox="0 0 16 16"><ellipse cx="8" cy="4" rx="5.25" ry="2"/><path d="M2.75 4v8c0 1.1 2.35 2 5.25 2s5.25-.9 5.25-2V4M2.75 8c0 1.1 2.35 2 5.25 2s5.25-.9 5.25-2"/></svg>',
@@ -50,10 +57,10 @@ export function mountCatalog(mount) {
       </label>
     </div>
     <div class="catalog-state" role="status"></div>
-    <h3 class="tree-head" id="catalog-tables-head" hidden>Tables</h3>
-    <div class="tree" role="tree" aria-labelledby="catalog-tables-head" data-tree="tables"></div>
     <h3 class="tree-head" id="catalog-graphs-head" hidden>Property graphs</h3>
-    <div class="tree" role="tree" aria-labelledby="catalog-graphs-head" data-tree="graphs"></div>`;
+    <div class="tree" role="tree" aria-labelledby="catalog-graphs-head" data-tree="graphs"></div>
+    <h3 class="tree-head" id="catalog-tables-head" hidden>Tables</h3>
+    <div class="tree" role="tree" aria-labelledby="catalog-tables-head" data-tree="tables"></div>`;
   const filterInput = mount.querySelector(".filter-input");
   const stateLine = mount.querySelector(".catalog-state");
   const trees = { tables: mount.querySelector('[data-tree="tables"]'), graphs: mount.querySelector('[data-tree="graphs"]') };
@@ -83,21 +90,39 @@ export function mountCatalog(mount) {
       keys.set(key, n);
       return n;
     };
-    const tables = (catalog.databases ?? []).map((db) => {
-      const d = node(`d/${db.name}`, { type: "database", name: db.name }, null);
-      d.children = (db.schemas ?? []).map((sc) => {
-        const s = node(`s/${db.name}/${sc.name}`, { type: "schema", name: sc.name }, d);
-        s.children = (sc.tables ?? []).map((t) => {
-          const kind = SPOKEN[t.kind] ? t.kind : "table";
-          const tn = node(`t/${db.name}/${sc.name}/${t.name}`, { type: kind, name: t.name, sql: selectFrom(qualify(db.name, sc.name, t.name)), detail: columnsLabel(t.columns) }, s);
-          tn.children = (t.columns ?? []).map((c) => node(`c/${db.name}/${sc.name}/${t.name}/${c.name}`, { type: "column", name: c.name, detail: shortType(c.type), title: `${c.type}${c.nullable ? "" : ", not null"}`, notNull: !c.nullable }, tn));
-          return tn;
-        });
-        s.detail = String(s.children.length);
-        return s;
+    const tableNodes = (db, sc, parent) =>
+      (sc.tables ?? []).map((t) => {
+        const kind = SPOKEN[t.kind] ? t.kind : "table";
+        const tn = node(`t/${db.name}/${sc.name}/${t.name}`, { type: kind, name: t.name, sql: selectFrom(qualify(db.name, sc.name, t.name)), detail: columnsLabel(t.columns) }, parent);
+        tn.children = (t.columns ?? []).map((c) => node(`c/${db.name}/${sc.name}/${t.name}/${c.name}`, { type: "column", name: c.name, detail: shortType(c.type), title: `${c.type}${c.nullable ? "" : ", not null"}`, notNull: !c.nullable }, tn));
+        return tn;
       });
-      return d;
-    });
+    const schemaNode = (db, sc, parent) => {
+      const s = node(`s/${db.name}/${sc.name}`, { type: "schema", name: sc.name, system: SYSTEM_SCHEMAS.has(sc.name) }, parent);
+      s.children = tableNodes(db, sc, s);
+      s.detail = String(s.children.length);
+      return s;
+    };
+    // The default schema's tables at the top; the default database's other
+    // schemas; other databases; system schemas last.
+    const mine = [];
+    const schemas = [];
+    const others = [];
+    const system = [];
+    for (const db of catalog.databases ?? []) {
+      if (db.name !== DEFAULT_DB) {
+        const d = node(`d/${db.name}`, { type: "database", name: db.name }, null);
+        d.children = (db.schemas ?? []).map((sc) => schemaNode(db, sc, d));
+        others.push(d);
+        continue;
+      }
+      for (const sc of db.schemas ?? []) {
+        if (sc.name === DEFAULT_SCHEMA) mine.push(...tableNodes(db, sc, null));
+        else if (SYSTEM_SCHEMAS.has(sc.name)) system.push(schemaNode(db, sc, null));
+        else if (sc.tables?.length) schemas.push(schemaNode(db, sc, null));
+      }
+    }
+    const tables = [...mine, ...schemas, ...others, ...system];
     const graphs = (catalog.graphs ?? []).map((g) => {
       const gn = node(`g/${g.name}`, { type: "graph", name: g.name, command: `.graph ${g.name}`, error: g.error, detail: g.error ? "unavailable" : `${(g.vertices ?? []).length} V · ${(g.edges ?? []).length} E` }, null);
       gn.children = [
@@ -106,11 +131,12 @@ export function mountCatalog(mount) {
       ];
       return gn;
     });
-    // Databases, schemas and graphs open the first time they are seen.
+    // Databases, schemas and graphs open the first time they are seen; a
+    // system schema stays closed.
     for (const [key, n] of keys) {
       if (seen.has(key)) continue;
       seen.add(key);
-      if (n.type === "database" || n.type === "schema" || n.type === "graph") open.add(key);
+      if ((n.type === "database" || n.type === "schema" || n.type === "graph") && !n.system) open.add(key);
     }
     model = { tables, graphs };
     byKey = keys;
@@ -187,7 +213,7 @@ export function mountCatalog(mount) {
     const scroll = mount.scrollTop;
     const hadFocus = mount.contains(document.activeElement) && document.activeElement.getAttribute("role") === "treeitem";
     let total = 0;
-    for (const which of ["tables", "graphs"]) {
+    for (const which of ["graphs", "tables"]) {
       const rows = visible(model[which]);
       total += rows.length;
       const frag = document.createDocumentFragment();

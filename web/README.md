@@ -925,9 +925,8 @@ static assets and an R2 bucket.
   a hash of its glue and `.wasm`; `dist/viz/viz.json` names the build.
   The build also copies the design system's `tokens.css` and `fonts.css`,
   and its fonts, Geist and Geist Mono (SIL OFL 1.1), from `../ursa-design`
-  into `dist/` and `dist/fonts/`, and the console's monospace font, IBM Plex
-  Mono (SIL OFL 1.1, from `@fontsource/ibm-plex-mono`), into `dist/fonts/`,
-  so the page loads nothing from other hosts. `Terminal.svelte` waits for Geist Mono
+  into `dist/` and `dist/fonts/`, so the page loads nothing from other
+  hosts; the console's monospace is Geist Mono too. `Terminal.svelte` waits for Geist Mono
   (regular, bold, italic and its box-drawing subset) before xterm.js
   measures its cell, and `index.html` preloads those files. Geist Mono has
   its own box-drawing characters, on the same advance as every other glyph,

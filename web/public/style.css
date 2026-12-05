@@ -40,13 +40,21 @@
   --graph-c7: #e34948;
   --graph-other: #a3a097;
   /* The highlight layer's: a path and its halos (orange), the selection's
-     rings (blue) and the pins' (aurora green, Borealis's #34D6A6 by night and
-     a deeper step of it by day). Each is at least 3:1 against the ground,
-     and each a hue of its own, apart from the violet or lilac nodes they
-     mark and from one another. */
+     rings (your actor colour, so selected and mine are one idea: violet by
+     day, #9B85FF by night) and the pins' (Borealis's sky: its link blue by
+     day, #7FC4F2 by night). Each is at least 3:1 against the ground, and
+     each a hue of its own, apart from one another. By night the rings'
+     violet stands apart from the lilac nodes; by day the rings and plain
+     nodes share Ursa Violet, and a ring reads by its shape and gap.
+     The agent's marks in a paired session (URSA-91), from the actor
+     tokens: its nodes in mint, and a proposal's ghost nodes in the dashed
+     "not yet" mint, 3.4:1 on white and 3.3:1 on the apps' black (3.1:1 on
+     Night's own ground). Mint is no other mark's hue now the pins are sky. */
   --graph-highlight: #d9480f;
-  --graph-selection: #0b63ce;
-  --graph-pin: #0f7b5f;
+  --graph-selection: var(--ursa-actor-you);
+  --graph-pin: #1450b4;
+  --graph-agent: var(--ursa-actor-agent);
+  --graph-ghost: var(--ursa-actor-agent-dash);
 }
 
 /* The apps' ground. By night the shell and the console sit on a muted black,
@@ -81,8 +89,7 @@
     --graph-c7: #e66767;
     --graph-other: #6b6963;
     --graph-highlight: #ffa94d;
-    --graph-selection: #6cb2ff;
-    --graph-pin: #34d6a6;
+    --graph-pin: #7fc4f2;
   }
 }
 
@@ -98,77 +105,11 @@
   --graph-c7: #e66767;
   --graph-other: #6b6963;
   --graph-highlight: #ffa94d;
-  --graph-selection: #6cb2ff;
-  --graph-pin: #34d6a6;
+  --graph-pin: #7fc4f2;
 }
 
-/* The bar's font is Geist and the terminal's Geist Mono, from fonts.css.
-   IBM Plex Mono (SIL OFL 1.1), below, is the console's monospace font (its
-   editor, results and panels), served with the page: see scripts/build.ts. */
-@font-face {
-  font-family: "IBM Plex Mono";
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url("/fonts/ibm-plex-mono-latin-ext-400-normal.woff2") format("woff2");
-  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
-}
-@font-face {
-  font-family: "IBM Plex Mono";
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url("/fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
-  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
-}
-@font-face {
-  font-family: "IBM Plex Mono";
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url("/fonts/ibm-plex-mono-latin-ext-500-normal.woff2") format("woff2");
-  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
-}
-@font-face {
-  font-family: "IBM Plex Mono";
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url("/fonts/ibm-plex-mono-latin-500-normal.woff2") format("woff2");
-  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
-}
-@font-face {
-  font-family: "IBM Plex Mono";
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url("/fonts/ibm-plex-mono-latin-ext-600-normal.woff2") format("woff2");
-  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
-}
-@font-face {
-  font-family: "IBM Plex Mono";
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url("/fonts/ibm-plex-mono-latin-600-normal.woff2") format("woff2");
-  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
-}
-@font-face {
-  font-family: "IBM Plex Mono";
-  font-style: italic;
-  font-weight: 400;
-  font-display: swap;
-  src: url("/fonts/ibm-plex-mono-latin-ext-400-italic.woff2") format("woff2");
-  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
-}
-@font-face {
-  font-family: "IBM Plex Mono";
-  font-style: italic;
-  font-weight: 400;
-  font-display: swap;
-  src: url("/fonts/ibm-plex-mono-latin-400-italic.woff2") format("woff2");
-  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
-}
+/* Every font is the design system's, from fonts.css: Geist for the bar and
+   Geist Mono (--ursa-font-mono) for the terminal and the console. */
 
 * { box-sizing: border-box; }
 

@@ -60,6 +60,20 @@ for documentation and rare cases; reach for a role first.
 | `--ursa-accent` | accent | accent-on-ground | strings, highlights |
 | `--ursa-error` | | | errors |
 
+Actors, for a paired session: who did a thing. They do not follow
+`data-palette`; they are the same over Night and Borealis and change only
+with the mode.
+
+| token | light mode | dark mode | for |
+|---|---|---|---|
+| `--ursa-actor-you` | #6A4CF0 | #9B85FF | your marks: text, rings, selection |
+| `--ursa-actor-agent` | #0E7A5C | #34D6A6 | the agent's text and borders |
+| `--ursa-actor-agent-fill` | #0E7A5C | #34D6A6 | a solid agent fill (Apply) |
+| `--ursa-on-actor-agent` | #FFFFFF | #062A22 | text on that fill |
+| `--ursa-actor-agent-tint` | #EAF8F3 | #0F1F1B | the agent's quiet background |
+| `--ursa-actor-agent-rule` | #A8DCCB | #2A5A4B | the agent's hairline (decoration) |
+| `--ursa-actor-agent-dash` | #5A9783 | #2F6F5C | the dashed "not yet" border |
+
 Code and the shell: `--ursa-code-bg`, `-fg`, `-prompt`, `-keyword` (the text
 colour, set bold), `-string`, `-comment`, `-command` (dot-commands), `-error`.
 
@@ -78,6 +92,11 @@ Space: `--ursa-space-{1,2,3,4,6,8,12,16,24}` (4 to 96 px). Radius:
   ground, so text there uses `--ursa-link` (a lighter violet). Borealis's
   mint is 1.9:1 on white, so it is never text on a light page, and its
   buttons take navy text.
+- Actor text meets 4.5:1 on `bg` and `surface`, and on the agent's tint;
+  the dashed border and the fill's edge meet 3:1 on `bg`. Two hold only
+  over Night (and the apps' black ground): Borealis's dark ground is a
+  bright navy, where your violet on its panel is 3.8:1 and the dash on its
+  ground 2.3:1. Dark mode's mint is a fill only behind dark text.
 - Keywords stay in the text colour and gain weight, not colour.
 - The halftone's colours are for the motif only, never text.
 

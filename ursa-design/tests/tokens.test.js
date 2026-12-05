@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tokensCss, resolve } from "../src/css.js";
-import { palettes, roles, contrastFloors } from "../src/tokens.js";
+import { palettes, roles, actors, contrastFloors } from "../src/tokens.js";
 import { contrast } from "../src/contrast.js";
 import { bandStrength } from "../src/halftone.js";
 
@@ -32,12 +32,28 @@ test("every role points at a slot that exists", () => {
   }
 });
 
+test("every actor has a light and a dark colour, and is not also a role", () => {
+  for (const [name, values] of Object.entries(actors)) {
+    expect(roles[name]).toBeUndefined();
+    expect(values).toHaveLength(2);
+    for (const v of values) expect(v).toMatch(/^#[0-9A-F]{6}$/);
+  }
+});
+
+test("every contrast floor names roles or actors that exist", () => {
+  for (const [fg, bg, , only] of contrastFloors) {
+    for (const r of [fg, bg]) expect(r in roles || r in actors).toBe(true);
+    for (const p of only ?? []) expect(palettes[p]).toBeDefined();
+  }
+});
+
 for (const name of Object.keys(palettes)) {
   for (const [mode, label] of [
     [0, "light"],
     [1, "dark"],
   ]) {
-    for (const [fg, bg, floor] of contrastFloors) {
+    for (const [fg, bg, floor, only] of contrastFloors) {
+      if (only && !only.includes(name)) continue;
       test(`${name} ${label}: ${fg} on ${bg} is at least ${floor}:1`, () => {
         const ratio = contrast(resolve(name, fg, mode), resolve(name, bg, mode));
         expect(ratio).toBeGreaterThanOrEqual(floor);

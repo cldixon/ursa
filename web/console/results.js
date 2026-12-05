@@ -406,10 +406,12 @@ export function createResults({ mount, session }) {
 
   /**
    * Run `sql`: a tab for its result, or its notices for a statement with no
-   * columns. With `replace`, the new tab takes that tab's place. Resolves to
+   * columns. With `replace`, the new tab takes that tab's place. With
+   * `errorShownBy` ("editor"), an error is shown in full there, so the line
+   * here only says what failed and where to look (URSA-92). Resolves to
    * {tab} or {notices} or {error}.
    */
-  async function run(sql, { replace = null } = {}) {
+  async function run(sql, { replace = null, errorShownBy = null } = {}) {
     sql = String(sql ?? "");
     if (!sql.trim()) return { error: new Error("nothing to run") };
     const label = shorten(sql, 48);
@@ -418,8 +420,12 @@ export function createResults({ mount, session }) {
       reply = await session.run("query", { sql, rows: PAGE }, { label: `query ${label}` });
     } catch (e) {
       const cancelled = e.kind === "cancelled";
-      showMessage({ kind: cancelled ? "info" : "error", text: cancelled ? `Cancelled: ${label}` : e.message });
-      if (!cancelled) say(`Error: ${e.message}`);
+      if (cancelled) showMessage({ kind: "info", text: `Cancelled: ${label}` });
+      else if (errorShownBy) showMessage({ kind: "error", text: `Failed: ${label}. The error is shown in the ${errorShownBy}.` });
+      else {
+        showMessage({ kind: "error", text: e.message });
+        say(`Error: ${e.message}`);
+      }
       return { error: e };
     }
     const ms = reply.ms < 10 ? reply.ms.toFixed(1) : Math.round(reply.ms).toLocaleString("en-US");

@@ -146,6 +146,35 @@ export async function resultsChecks(page: Page, context: BrowserContext, check: 
     return { text: cells[2].textContent, null: cells[2].classList.contains("null"), graph: !!panel.querySelector('[data-view="graph"]'), cut: long.scrollWidth > long.clientWidth, whole: long.textContent!.length };
   });
   check(nulls.text === "NULL" && nulls.null && !nulls.graph, "results: NULL is shown distinctly, and a result that is no graph has no Graph view", JSON.stringify(nulls));
+  // Numbers by type (URSA-92): integers grouped, floats without binary
+  // noise, right-aligned in tabular figures; the whole value in the title,
+  // and Ctrl+C copies it whole.
+  await ev(() => (window as any).ursaConsole.run("SELECT 1234567 AS i, 0.1 + 0.2 AS f, 1e-9 AS tiny"));
+  await page.waitForFunction(() => document.querySelectorAll(".rs-panel:not([hidden]) .rt-body .rt-row:not([hidden]) .rt-cell").length >= 4, null, { timeout: 30_000 });
+  const nums = await ev(() => {
+    const panel = document.querySelector<HTMLElement>(".rs-panel:not([hidden])")!;
+    const cells = ([...panel.querySelectorAll(".rt-body .rt-row:not([hidden]) .rt-cell")] as HTMLElement[]).slice(1, 4);
+    return cells.map((c) => {
+      const s = getComputedStyle(c);
+      return { text: c.textContent, title: c.title, right: s.textAlign === "right", tabular: s.fontVariantNumeric.includes("tabular-nums") };
+    });
+  });
+  check(
+    JSON.stringify(nums.map((n) => [n.text, n.title])) === JSON.stringify([["1,234,567", "1234567"], ["0.3", "0.30000000000000004"], ["1e-9", ""]]) && nums.every((n) => n.right && n.tabular),
+    "results: numbers are shown by type, right-aligned in tabular figures, the whole value in the title",
+    JSON.stringify(nums),
+  );
+  await page.locator(".rs-panel:not([hidden]) [role=grid]").focus();
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Control+c");
+  await page.waitForTimeout(200);
+  const wholeFloat = await ev(() => (window as any).ursaConsole.results.selected().table.copied());
+  check(wholeFloat === "0.30000000000000004", "results: and Ctrl+C copies a float whole", JSON.stringify(wholeFloat));
+  // Its tab closes, and the one before (the NULL's) is shown again.
+  await ev(() => (window as any).ursaConsole.results.selected().close());
+  await page.waitForFunction(() => /^SELECT 1 AS n/.test(document.querySelector(".rs-tab[aria-selected=true] .rs-tab-label")?.textContent ?? ""), null, { timeout: 10_000 });
+
   // The long text: cut short, whole on focus (the strip under the table) and on hover (its title).
   await page.locator(".rs-panel:not([hidden]) [role=grid]").focus();
   await page.keyboard.press("End");
@@ -314,7 +343,7 @@ export async function resultsChecks(page: Page, context: BrowserContext, check: 
   const reached = await page
     .waitForFunction(() => {
       const t = (window as any).ursaConsole.results.selected().table.state();
-      return t.shown.some((r: string[]) => r[0] === "100000" && r[1] === "99999");
+      return t.shown.some((r: string[]) => r[0] === "100000" && r[1] === "99,999");
     }, null, { timeout: 30_000 })
     .then(() => true, () => false);
   const end = await ev(() => {
@@ -325,7 +354,7 @@ export async function resultsChecks(page: Page, context: BrowserContext, check: 
     const g = grid.getBoundingClientRect();
     return { active: t.active, text: active?.textContent, onScreen: !!box && box.top >= g.top && box.bottom <= g.bottom + 1, pages: t.pages, index: active?.parentElement?.getAttribute("aria-rowindex") };
   });
-  check(reached && end.text === "99999" && end.onScreen && end.index === "100001", "results: Ctrl+End reaches the last row: paged in with fetch, on screen, the active cell", JSON.stringify(end));
+  check(reached && end.text === "99,999" && end.onScreen && end.index === "100001", "results: Ctrl+End reaches the last row: paged in with fetch, on screen, the active cell", JSON.stringify(end));
   // Halfway, for the screenshot.
   await ev(() => (window as any).ursaConsole.results.selected().table.goTo(49_990));
   await page.waitForFunction(() => (window as any).ursaConsole.results.selected().table.state().shown.some((r: string[]) => r[1] === "49990"), null, { timeout: 30_000 }).catch(() => {});
@@ -343,7 +372,7 @@ export async function resultsChecks(page: Page, context: BrowserContext, check: 
     return { note: panel.querySelector(".rt-note")!.textContent, sort: t.sort, first: t.shown[0], rows: t.viewRows, aria: panel.querySelector(".rt-th")!.getAttribute("aria-sort") };
   });
   check(
-    /only the [\d,]+ rows loaded of 100,000/.test(sorted.note!) && sorted.first?.[1] === "99999" && sorted.rows < 100000 && sorted.aria === "descending",
+    /only the [\d,]+ rows loaded of 100,000/.test(sorted.note!) && sorted.first?.[1] === "99,999" && sorted.rows < 100000 && sorted.aria === "descending",
     "results: a column's header sorts the loaded rows only, and says so",
     JSON.stringify(sorted),
   );

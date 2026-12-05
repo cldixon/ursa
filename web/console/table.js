@@ -21,7 +21,10 @@
 // selects everything, and Ctrl+C copies the cell or the range as
 // tab-separated text. A pointer selects too: click, Shift+click, drag.
 //
-// Numbers are right-aligned; NULL is shown as the shell shows it, dimmed;
+// Numbers are right-aligned in tabular figures, and shown by type
+// (numbers.js: integers grouped, floats to six significant digits), with the
+// whole value in the cell's tooltip; Ctrl+C copies it whole, and the
+// Inspector's `fields` carry it. NULL is shown as the shell shows it, dimmed;
 // long text is cut short with its whole value in the cell's tooltip, and in
 // a strip under the table while its cell is active. A column's header sorts
 // by it (ascending, descending, as it came): only the rows loaded, which the
@@ -35,6 +38,7 @@
 // `fields` [{name, type, text}] with each value's whole text (null for
 // NULL). The console's Inspector shows it.
 import { tableFromIPC } from "./vendor/arrow.mjs";
+import { shownNumber } from "./numbers.js";
 
 /** Rows a fetch asks for. */
 export const PAGE = 1000;
@@ -333,7 +337,7 @@ export function createTable({ container, columns, rows: total, first, fetch, lab
     const page = pages.get(0);
     for (let i = 0; i < Math.min(page?.rows ?? 0, 200); i++) {
       const t = cellText(i, c);
-      chars = Math.max(chars, t === null ? 4 : t.length);
+      chars = Math.max(chars, t === null ? 4 : (numeric[c] ? shownNumber(t, col.type) : t).length);
     }
     const min = numeric[c] ? 64 : 80;
     return Math.round(Math.min(numeric[c] ? 220 : 340, Math.max(min, chars * CHAR + 26)));
@@ -491,9 +495,12 @@ export function createTable({ container, columns, rows: total, first, fetch, lab
         const cell = cells[c + 1];
         const t = ready ? cellText(r, c) : undefined;
         const isNull = t === null;
-        cell.textContent = t === undefined ? "" : isNull ? "NULL" : t.length > 2000 ? `${t.slice(0, 2000)}…` : t;
+        const shown = numeric[c] && typeof t === "string" ? shownNumber(t, columns[c].type) : t;
+        cell.textContent = t === undefined ? "" : isNull ? "NULL" : shown.length > 2000 ? `${shown.slice(0, 2000)}…` : shown;
         cell.classList.toggle("null", isNull);
-        cell.removeAttribute("title");
+        // A number shown shorter than it is: its whole value on hover.
+        if (shown !== t && typeof t === "string") cell.title = t;
+        else cell.removeAttribute("title");
         const selected = inRange(v, c);
         cell.classList.toggle("selected", selected && multi);
         cell.setAttribute("aria-selected", String(selected));
