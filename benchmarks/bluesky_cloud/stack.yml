@@ -3,8 +3,10 @@ Description: >-
   Ursa Bluesky benchmark: a private S3 bucket for the data and results, an ECR
   repository for the image, a small VPC with no NAT gateway, an ECS cluster
   with a Fargate (Graviton) task definition, the EC2 instance role for the
-  live phase, and an IAM role GitHub Actions assumes through OIDC.
-  Nothing here runs or costs per hour until a task or instance is started.
+  live phase, an IAM role GitHub Actions assumes through OIDC, an operator
+  IAM user for Claude Code cloud sessions, and a scheduled reaper that
+  terminates benchmark instances past their time limit.
+  Nothing here costs per hour until a task or instance is started.
   See benchmarks/bluesky_cloud/README.md.
 
 Parameters:
@@ -57,9 +59,32 @@ Parameters:
     Type: String
     Default: use1-az2
     Description: An Availability Zone ID for the second subnet.
+  CreateOperatorUser:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "true"
+    Description: >-
+      Create an IAM user with the operator policy, for running EC2 benchmarks
+      from a Claude Code cloud session. It has no access key; create one in the
+      IAM console. The policy is created either way.
+  OperatorInstanceTypes:
+    Type: CommaDelimitedList
+    Default: "r7g.*,t4g.*"
+    Description: >-
+      Instance types (wildcards allowed) the operator may launch: r7g for the
+      benchmark, t4g for smoke tests.
+  HardMaxHours:
+    Type: Number
+    Default: 12
+    MinValue: 1
+    MaxValue: 72
+    Description: >-
+      The reaper terminates any benchmark instance this many hours after launch,
+      whatever its ursa-bench-expires tag says.
 
 Conditions:
   MakeOidcProvider: !Equals [!Ref CreateGitHubOidcProvider, "true"]
+  MakeOperatorUser: !Equals [!Ref CreateOperatorUser, "true"]
 
 Resources:
   # --- storage ---------------------------------------------------------------
@@ -309,6 +334,269 @@ Resources:
     Properties:
       Roles: [!Ref InstanceRole]
 
+  # --- the operator: EC2 benchmarks from a Claude Code cloud session -------------
+  #
+  # A cloud session has no SSO and no OIDC, so it signs in with a long-lived
+  # access key for this user. The policy lets it start, command and stop
+  # benchmark instances and move data and results, and nothing else: no IAM or
+  # CloudFormation writes, no ECS. Every instance it starts carries the
+  # ursa-bench tag (so the reaper sees it) and an ursa-bench-expires tag, set at
+  # launch and never changeable afterwards (CreateTags only inside RunInstances).
+
+  OperatorPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Run the Ursa Bluesky benchmark on EC2 over SSM (bench-cloud.sh ec2-*).
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: WhoAmI
+            Effect: Allow
+            Action: sts:GetCallerIdentity
+            Resource: "*"
+          - Sid: ReadStack
+            Effect: Allow
+            Action: cloudformation:DescribeStacks
+            Resource: !Ref AWS::StackId
+          - Sid: FindAmi
+            Effect: Allow
+            Action: ssm:GetParameter
+            Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}::parameter/aws/service/ami-amazon-linux-latest/*"
+          # RunInstances is authorized against every resource it touches; each
+          # gets its own statement. No key-pair resource: instances get no SSH key.
+          - Sid: LaunchBenchInstance
+            Effect: Allow
+            Action: ec2:RunInstances
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+            Condition:
+              StringLike:
+                ec2:InstanceType: !Ref OperatorInstanceTypes
+              StringEquals:
+                aws:RequestTag/ursa-bench: !Ref AWS::StackName
+                ec2:MetadataHttpTokens: required
+              ArnEquals:
+                ec2:InstanceProfile: !GetAtt InstanceProfile.Arn
+              "Null":
+                aws:RequestTag/ursa-bench-expires: "false"
+              ForAllValues:StringEquals:
+                aws:TagKeys: [ursa-bench, ursa-bench-expires, Name]
+          - Sid: LaunchWithAmazonImage
+            Effect: Allow
+            Action: ec2:RunInstances
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}::image/*"
+            Condition:
+              StringEquals:
+                ec2:Owner: amazon
+          - Sid: LaunchInStackNetwork
+            Effect: Allow
+            Action: ec2:RunInstances
+            Resource:
+              - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${SubnetA}"
+              - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${SubnetB}"
+              - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/${SecurityGroup.GroupId}"
+              # Created by the launch, in the subnet above.
+              - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*"
+              # ec2-up ... spot
+              - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:spot-instances-request/*"
+          - Sid: LaunchVolume
+            Effect: Allow
+            Action: ec2:RunInstances
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+            Condition:
+              NumericLessThanEquals:
+                ec2:VolumeSize: 500
+          - Sid: TagOnlyAtLaunch
+            Effect: Allow
+            Action: ec2:CreateTags
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+            Condition:
+              StringEquals:
+                ec2:CreateAction: RunInstances
+          - Sid: SeeInstances
+            Effect: Allow
+            Action:
+              - ec2:DescribeInstances
+              - ssm:DescribeInstanceInformation
+            Resource: "*"
+          - Sid: TerminateBenchInstances
+            Effect: Allow
+            Action: ec2:TerminateInstances
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+            Condition:
+              StringEquals:
+                aws:ResourceTag/ursa-bench: !Ref AWS::StackName
+          - Sid: PassInstanceRole
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !GetAtt InstanceRole.Arn
+            Condition:
+              StringEquals:
+                iam:PassedToService: ec2.amazonaws.com
+          # SendCommand is authorized on the document and on each instance.
+          - Sid: RunShellScriptDocument
+            Effect: Allow
+            Action: ssm:SendCommand
+            Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript"
+          - Sid: CommandBenchInstances
+            Effect: Allow
+            Action: ssm:SendCommand
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+            Condition:
+              StringEquals:
+                ssm:resourceTag/ursa-bench: !Ref AWS::StackName
+          - Sid: ReadCommandResults
+            Effect: Allow
+            Action:
+              - ssm:GetCommandInvocation
+              - ssm:ListCommandInvocations
+            Resource: "*"
+          - Sid: ReadDataAndResults
+            Effect: Allow
+            Action: s3:GetObject
+            Resource:
+              - !Sub "${Bucket.Arn}/data/*"
+              - !Sub "${Bucket.Arn}/results/*"
+          - Sid: WriteToolsAndResults
+            Effect: Allow
+            Action: s3:PutObject
+            Resource:
+              - !Sub "${Bucket.Arn}/data/tools/*"
+              - !Sub "${Bucket.Arn}/results/*"
+          - Sid: ListBucket
+            Effect: Allow
+            Action: s3:ListBucket
+            Resource: !GetAtt Bucket.Arn
+
+  # No access key and no console password here: the maintainer creates the key
+  # in the IAM console, so the secret never passes through CloudFormation.
+  OperatorUser:
+    Type: AWS::IAM::User
+    Condition: MakeOperatorUser
+    Properties:
+      Path: /ursa-bench/
+      ManagedPolicyArns: [!Ref OperatorPolicy]
+
+  # --- the reaper: no benchmark instance outlives its time limit ---------------
+  #
+  # Every 15 minutes, terminate this stack's ursa-bench instances that are past
+  # their ursa-bench-expires tag, or older than HardMaxHours whatever the tag
+  # says (or with no tag). ~2,900 short invocations a month: inside the free tier.
+
+  ReaperLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 30
+
+  ReaperRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: reap
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ec2:DescribeInstances
+                Resource: "*"
+              - Effect: Allow
+                Action: ec2:TerminateInstances
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/ursa-bench: !Ref AWS::StackName
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt ReaperLogGroup.Arn
+
+  Reaper:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Terminate Ursa benchmark instances past their time limit.
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: index.handler
+      MemorySize: 128
+      Timeout: 60
+      Role: !GetAtt ReaperRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ReaperLogGroup
+      Environment:
+        Variables:
+          STACK: !Ref AWS::StackName
+          HARD_MAX_HOURS: !Ref HardMaxHours
+      Code:
+        ZipFile: |
+          import datetime as dt
+          import os
+
+          import boto3
+
+          ec2 = boto3.client("ec2")
+          STACK = os.environ["STACK"]
+          HARD_MAX = dt.timedelta(hours=float(os.environ["HARD_MAX_HOURS"]))
+          LIVE = ["pending", "running", "stopping", "stopped"]
+
+
+          def expiry(value):
+              try:
+                  t = dt.datetime.strptime(value or "", "%Y-%m-%dT%H:%M:%SZ")
+              except ValueError:
+                  return None
+              return t.replace(tzinfo=dt.timezone.utc)
+
+
+          def handler(event, context):
+              now = dt.datetime.now(dt.timezone.utc)
+              doomed = []
+              pages = ec2.get_paginator("describe_instances").paginate(Filters=[
+                  {"Name": "tag:ursa-bench", "Values": [STACK]},
+                  {"Name": "instance-state-name", "Values": LIVE},
+              ])
+              for page in pages:
+                  for reservation in page["Reservations"]:
+                      for inst in reservation["Instances"]:
+                          iid = inst["InstanceId"]
+                          tags = {t["Key"]: t["Value"] for t in inst.get("Tags", [])}
+                          tag = tags.get("ursa-bench-expires")
+                          deadline = inst["LaunchTime"] + HARD_MAX
+                          exp = expiry(tag)
+                          if exp is not None and exp < deadline:
+                              deadline = exp
+                          verdict = "terminate" if now >= deadline else "keep"
+                          print(f"{verdict} {iid}: launched {inst['LaunchTime']:%Y-%m-%dT%H:%M:%SZ}, "
+                                f"expires tag {tag!r}, deadline {deadline:%Y-%m-%dT%H:%M:%SZ}")
+                          if verdict == "terminate":
+                              doomed.append(iid)
+              if doomed:
+                  ec2.terminate_instances(InstanceIds=doomed)
+              return {"terminated": doomed}
+
+  ReaperSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Run the Ursa benchmark reaper every 15 minutes.
+      ScheduleExpression: rate(15 minutes)
+      State: ENABLED
+      Targets:
+        - Id: reaper
+          Arn: !GetAtt Reaper.Arn
+
+  ReaperPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Reaper
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt ReaperSchedule.Arn
+
   # --- GitHub Actions ------------------------------------------------------------
 
   GitHubOidcProvider:
@@ -427,3 +715,12 @@ Outputs:
     Value: !Ref InstanceProfile
   GitHubRoleArn:
     Value: !GetAtt GitHubRole.Arn
+  OperatorPolicyArn:
+    Value: !Ref OperatorPolicy
+  OperatorUserName:
+    Condition: MakeOperatorUser
+    Value: !Ref OperatorUser
+  ReaperHardMaxHours:
+    Value: !Ref HardMaxHours
+  Reaper:
+    Value: !Ref Reaper
