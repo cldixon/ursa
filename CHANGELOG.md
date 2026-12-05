@@ -61,8 +61,9 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   a few steps ahead (#268). The hint was only compiled on x86-64: on
   aarch64 (Graviton, Apple silicon) it was nothing, so those builds never
   had it. It is now a `prfm` there. A prefetch reads and changes nothing,
-  so communities are the same bit for bit. Not yet measured on ARM: the
-  x86-64 code is unchanged, and the next Bluesky round times it.
+  so communities are the same bit for bit. On an M2 Pro each level-0 visit
+  takes 0.92 µs where it took 1.16 (95.7M edges); on the full Bluesky graph
+  on Graviton3, serial Louvain takes 22.8 min where 0.13.0 took 37.4.
 
 - **The seeded visit order is drawn faster, and is the same order**
   (URSA-59). Louvain and label propagation shuffle the nodes for their
@@ -94,7 +95,8 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   large graph the table's size left the search one thread (634 MB at 40
   million nodes for `{1,n}`), and each path paid a write to it. The search
   now has no table and runs one walker per thread. Its rows and their order
-  are unchanged. Not yet timed on a large graph.
+  are unchanged. Not shown on the Bluesky graph: its searches with no
+  selector finish in under half a second, on one walker or many.
 
 - **What follows a graph function runs on every core** (URSA-76). An
   algorithm or traversal (`pagerank(g)`, `connected_components(g)`,
@@ -162,20 +164,6 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   too (40M nodes: 0.26 to 0.35 s instead of 0.46 to 0.48 s). The results
   are the same.
 
-- **Building an index over string ids does less work per row**
-  (URSA-71), with the same dense ids and the same stored index. A row
-  whose source or destination id repeats the row before it is not hashed
-  and looked up again (an edge list grouped by source: 10 to 14% fewer
-  instructions; one with no runs: 2 to 3% more). The id table keeps 32
-  bits of each id's hash beside its index, so it grows without reading
-  every id again (ids that are mostly new: 7% fewer instructions, 10%
-  fewer cache misses in simulation). That costs 4 more bytes per table
-  slot, 268 MB on a graph of 39.65M ids. Wall time for 20M edges over 2M
-  ids did not change measurably on a shared 4-core machine: whether these
-  two pay at full scale is for the next Bluesky round to say.
-  `EdgeInterner::reserve_nodes` is new: a hint of the node count, which
-  sizes the id tables once. Nothing calls it yet.
-
 - **`random_walk` runs in parallel, and a seed gives other walks than
   before** (URSA-44). Every step of every walk drew from one random stream,
   on one core. Each walk now has a stream of its own (the ChaCha stream
@@ -196,8 +184,8 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   `per_node_triangles` return `Vec<u64>` and `clustering_from_triangles`
   takes `&[u64]`. On R-MAT scale 20 with 16M edges the pass takes 2.55 s
   where it took 2.45 s (4 shared cores, noisy) and 8 MB more: 4 bytes per
-  node. Whether any count on the full Bluesky graph had wrapped is not
-  known yet: the next round's triangle total says.
+  node. No count on the full Bluesky graph had wrapped: its largest is
+  952,283,242, and the total is unchanged.
 
 - **PageRank no longer builds the reverse adjacency, and its last digits
   change once** (behaviour change, URSA-69). Unweighted, unfiltered
@@ -211,7 +199,7 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   time, in at most 1 GiB of buffers whatever the edge count.
 
   **Scores differ from 0.14.0 in their last digits** (largest relative
-  difference seen 5e-14) unless the index is compressed; weighted and
+  difference seen 3.7e-13, on the full Bluesky graph) unless the index is compressed; weighted and
   filtered PageRank are unchanged. The scores are the same on either
   layout, on any thread count, and whether or not a reverse adjacency
   exists. They follow the node numbering in their last digits, as the
@@ -230,8 +218,22 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   and 0.24 to 0.26 (128M); 256M uniform edges over 67M nodes, 1.32 to 1.35
   and 0.87 to 0.89. A first run takes 0.29 s where it took 0.54, 1.3 where
   2.8, 2.0 where 4.7 and 6.5 where 14.7, and holds 0.09, 0.37, 0.30 and
-  2.6 GiB above the graph where it held 0.16, 0.62, 1.2 and 4.2. Not
-  measured on the Bluesky graph, on ARM, or on more than 4 threads.
+  2.6 GiB above the graph where it held 0.16, 0.62, 1.2 and 4.2.
+
+  On the full Bluesky graph (2.42B edges, 16 Graviton3 cores) PageRank
+  takes 32.5 s at 12 cores busy and 1.9 GB, where 0.13.0 took 329 s and
+  22 GB, and the stored index stays at 19.0 GiB where it grew to 37.3. On
+  95.7M edges a first run is 40 to 51% faster than 0.14.0.
+
+  **What it costs:** a repeated PageRank over a small, dense graph whose
+  reverse adjacency 0.14.0 had already stored is slower, because each
+  process makes its sorted copy again: 1.14 s against 0.94 s on 95.7M
+  edges over 2.5M nodes, and 0.61 GB against 0.12. On Apple silicon an
+  iteration is about 30% slower than a pull over a stored reverse
+  adjacency (0.100 s against 0.077 s at 128M edges). A stored reverse
+  adjacency cannot be read instead: its segments are in row order, which
+  gives other last digits. With `ursa.notices = 'all'`, PageRank says how
+  many iterations it ran and why it stopped.
 
 - **Filtered and weighted PageRank add in the same order as plain
   PageRank, and their last digits change once** (behaviour change, URSA-86,
@@ -259,13 +261,10 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   earliest frontier node with an edge to it, whatever the threads do:
   distances, `k_hop`'s rows and their order, and the path `shortest_path`
   returns are unchanged, on any thread count. The visited flags are a bit
-  per node, not a byte. **The gain is not shown yet.** The parallel step
-  takes about 1.3 times the CPU time of the serial one (1.4 for
-  `shortest_path`), and the shared machine it was measured on had about one
-  core free, where a search of 64M edges took 2.0 to 2.6 s against 1.6 to
-  1.8 s. It needs timing on idle cores before a release;
-  `ursa_core::set_top_down_parallel_min_edges` turns it off without
-  changing a result.
+  per node, not a byte. On an idle M2 Pro a search of 64M edges with no
+  in-adjacency built takes 10.0 to 11.3 s where it took 19.1 to 21.8 s on
+  one thread, about 1.9 times faster, with the same result;
+  `shortest_path`'s time is unchanged.
 
 - **Closeness does less work per search, and none for isolated nodes**
   (URSA-82). Its 64-source passes are cut from the nodes that have an
@@ -284,6 +283,30 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   per-thread counts in parallel, where they looped over threads times
   nodes on one core. The index and its file are the same bytes. Not timed
   here.
+
+- **The index build says its phases** (URSA-39). With
+  `SET ursa.notices = 'all'`, a build says, besides its total, how long it
+  read and interned the edges (and how much of that was interning, the
+  rest waiting for rows), how long the relabel and the adjacency took (and
+  how much of that was writing edge rows to the temporary directory), the
+  compression if any, and renumbering the ids. The file is written after,
+  in the background, and is not in these times.
+
+- The notice that an index is stored says "about 2.3 GiB **if** an
+  algorithm adds the reverse adjacency", where it said "once": PageRank
+  and connected components no longer add one. Label propagation, triangles
+  and clustering, betweenness, in-degree and a search in direction `in` or
+  `both` still do.
+
+- **Triangles after PageRank hold more memory than in 0.14.0**, though
+  the kernel is unchanged apart from its 64-bit counts. `triangle_count`
+  reads the reverse adjacency to build its undirected view. In 0.14.0 a
+  PageRank before it had stored one, read from the file; now none is
+  stored, so triangles transpose the edges for their own build, in memory:
+  2.91 GB against 2.50 GB on 95.7M edges, 29.4 GB against 25.8 GB on the
+  full Bluesky graph. A query that builds and stores the reverse adjacency
+  first (label propagation, in-degree) brings it back to the file. Building
+  the undirected view without a transpose is URSA-43.
 
 ## [0.14.0] — 2026-12-01
 
