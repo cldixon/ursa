@@ -596,7 +596,7 @@ mod tests {
         h.set_only(flag::SELECTED, &[]).unwrap();
         assert_eq!(h.other_nodes().collect::<Vec<_>>(), [3]);
         // The marks reach out past the selection ring.
-        assert!(OTHER_REACH > MARK_REACH);
+        const { assert!(OTHER_REACH > MARK_REACH) };
     }
 
     #[test]
