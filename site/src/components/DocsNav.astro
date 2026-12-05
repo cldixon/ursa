@@ -1,0 +1,66 @@
+---
+// The docs' nav, in Starlight's SocialIcons slot: Starlight puts it at the
+// header's right on a wide screen and in the menu's foot on a narrow one. It
+// is the landing page's nav less Docs (this is the docs): Shell, the beacon
+// (ursa-design/beacon.css), opening the shell in a new tab, then GitHub, with
+// the same icons (Lucide's terminal, the GitHub mark from Simple Icons).
+import SquareTerminal from "@lucide/astro/icons/square-terminal";
+import { siGithub } from "simple-icons";
+import { GITHUB_URL, SHELL_URL } from "../consts";
+---
+
+<nav class="docs-nav" aria-label="Site">
+	<a class="shell ursa-beacon" href={SHELL_URL} target="_blank" rel="noopener"
+		><SquareTerminal aria-hidden="true" />Shell<span class="sr-only"> (opens in a new tab)</span></a
+	>
+	<script is:inline>
+		// The beacon's light runs once a visit: on later pages the item starts lit.
+		(() => {
+			const b = document.currentScript.previousElementSibling;
+			try {
+				if (sessionStorage.getItem("ursa-beacon")) b.classList.add("ursa-beacon-seen");
+				else sessionStorage.setItem("ursa-beacon", "1");
+			} catch {}
+		})();
+	</script>
+	<a href={GITHUB_URL}
+		><svg viewBox="0 0 24 24" aria-hidden="true"><path d={siGithub.path} fill="currentColor"></path></svg
+		>GitHub</a
+	>
+</nav>
+
+<style>
+	.docs-nav {
+		display: flex;
+		align-items: center;
+		gap: 1.75rem;
+		font-size: 0.9375rem;
+		line-height: 18px;
+	}
+	a {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		color: var(--ursa-muted);
+		text-decoration: none;
+		white-space: nowrap;
+	}
+	a:hover {
+		color: var(--ursa-fg);
+	}
+	svg {
+		flex: none;
+		width: 16px;
+		height: 16px;
+	}
+	a[href*="github.com"] svg {
+		width: 15px;
+		height: 15px;
+	}
+	/* The beacon owns Shell's colour: the text colour, dimmed by its mask
+	   until it settles. */
+	.shell {
+		color: var(--ursa-fg);
+		font-weight: 500;
+	}
+</style>

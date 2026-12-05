@@ -86,12 +86,9 @@
 	font-weight: 600;
 }
 
-/* Header icons in ink, not the accent. */
-.social-icons a {
-	color: var(--sl-color-gray-3);
-}
-.social-icons a:hover {
-	color: var(--sl-color-white);
+/* The header's nav (DocsNav.astro) ends the header: no divider after it. */
+.header .social-icons::after {
+	content: none;
 }
 
 /* Headings: the system's weights and tracking. */

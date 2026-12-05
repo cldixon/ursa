@@ -138,6 +138,12 @@ walks; `louvain`'s default on a graph of 10 million edges or more.
   The foot of the page is the licence, under a hairline.
 - The docs' sidebar: the Algorithms group's label is set like the sections
   beside it, not as a small capitalised heading.
+- The docs' header ends with the landing page's nav: Shell, with its
+  terminal icon and light, then GitHub, with its mark and name, in place of
+  the GitHub icon, the theme toggle and a plain "Shell". The docs are dark,
+  as the landing page and the shell are, whatever the system's scheme, unless
+  the reader switches to light at the foot of the sidebar (on a phone, the
+  foot of the menu), and they keep that choice.
 - The "Shell" link in the site's nav (the landing page and the docs) has no
   star. A slow light crosses the word three times when a visit starts, then
   it stays lit; later pages of the visit show it lit from the start, and so

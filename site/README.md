@@ -48,8 +48,13 @@ installers (see [The installers](#the-installers)).
 - The docs take their fonts, colours and the Shell beacon from the design
   system, `../ursa-design` (a local dependency); `src/styles/docs.css` maps
   Starlight's colours onto its roles, Night palette only.
-- `src/components/`: the docs header (with the Shell link), the site
-  title and the home page's cards.
+- `src/components/`: Starlight's parts the docs replace, and the home
+  page's cards. The header's right is the landing page's nav, Shell (the
+  beacon) and GitHub, in Starlight's SocialIcons slot (`DocsNav.astro`),
+  which is also the phone menu's foot. The docs are dark unless the reader
+  chooses light, whatever the system's scheme (`ThemeProvider.astro`); the
+  switch is at the foot of the sidebar (`Sidebar.astro`, `ThemeToggle.astro`),
+  not in the header.
 - `src/styles/`: `docs.css` (the docs' colours and layout) and `landing.css`
   (the landing page's). Both take their fonts from `ursa-design`.
 - `cloudflare.config.ts`: the Worker, `ursa-site`, static assets only.
