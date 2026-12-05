@@ -29,10 +29,10 @@ On Windows, in PowerShell:
 irm https://ursagraph.dev/install.ps1 | iex
 ```
 
-The script downloads the newest `ursa` for your machine from the [releases page](https://github.com/cldixon/ursa/releases), checks it against its SHA-256 checksum, and puts it in `~/.local/bin` (on Windows, `%LOCALAPPDATA%\ursa\bin`, added to your user `PATH`). It needs no `sudo`. If `~/.local/bin` is not on your `PATH`, it prints the line to add. To choose the version or the directory, set `URSA_VERSION` or `URSA_INSTALL_DIR` after the pipe:
+The script downloads the newest `ursa` for your machine from the [releases page](https://github.com/cldixon/ursa/releases), checks it against its SHA-256 checksum, and puts it in `~/.local/bin` (on Windows, `%LOCALAPPDATA%\ursa\bin`, added to your user `PATH`). It needs no `sudo`. If `~/.local/bin` is not on your `PATH`, it prints the line to add. To choose the directory, set `URSA_INSTALL_DIR` after the pipe (and `URSA_VERSION`, e.g. `URSA_VERSION=0.13.0`, for an older release):
 
 ```bash
-curl -fsSL https://ursagraph.dev/install.sh | URSA_VERSION=0.14.0 URSA_INSTALL_DIR=/opt/bin sh
+curl -fsSL https://ursagraph.dev/install.sh | URSA_INSTALL_DIR=/opt/bin sh
 ```
 
 Ursa is one binary, with no server and no dependencies. The prebuilt binaries cover Linux (x86_64 and aarch64, glibc 2.35 or later), macOS (Intel and Apple silicon) and Windows (x64), and you can also download them from the releases page yourself, each with a `.sha256` file next to it. On anything else, install with Cargo. You need Rust 1.94 or later:
