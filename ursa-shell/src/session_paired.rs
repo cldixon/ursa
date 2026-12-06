@@ -466,9 +466,9 @@ impl Session {
         let slot = self.paired.slot(id)?;
         if me.agent && slot.owner["id"] != me.id.as_str() {
             return Err(Error::forbidden(format!(
-                "graph tab {id} is {}'s: an agent changes only its own graph tabs; to change \
-                 this one, post a proposal (proposal.post) and its owner decides",
-                slot.owner["name"].as_str().unwrap_or("another client's")
+                "graph tab {id} was opened by {}: an agent changes only its own graph tabs; \
+                 to change this one, post a proposal (proposal.post) and its owner decides",
+                slot.owner["name"].as_str().unwrap_or("another client")
             )));
         }
         Ok(())
