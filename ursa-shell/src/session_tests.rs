@@ -1390,7 +1390,7 @@ async fn graph_ops_reply_with_named_parts() {
         expanded.result,
         json!({
             "out": "+1 node, +1 edge\n", "err": "", "nodes": 4, "edges": 4, "delta": null,
-            "graph": "g1", "version": 2,
+            "graph": "g1", "version": 2, "entry": 2,
         })
     );
     assert_eq!(

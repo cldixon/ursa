@@ -903,6 +903,19 @@ impl Session {
     /// "running"` when it starts, and `presence`) to `notify` at once,
     /// rather than with the request's other events ([`Self::take_events`]):
     /// how a host with several clients shows what each is running.
+    /// The request [`Self::handle`] was running has been dropped before
+    /// it ended (its host cancelled it): its client is no longer running
+    /// it, and its entry ends as cancelled. Nothing if it had ended.
+    pub fn dropped(&mut self) {
+        self.ended();
+        let cancelled = Error {
+            kind: "cancelled",
+            message: "cancelled".into(),
+            span: None,
+        };
+        self.history.finish(&Err(cancelled), None);
+    }
+
     pub fn set_notify(&mut self, notify: Box<dyn FnMut(Event)>) {
         self.notify = Some(notify);
     }
@@ -995,10 +1008,24 @@ impl Session {
                 "the first request must be hello, not {op}"
             )));
         }
+        let mut entry = None;
         if let Some(running) = self.history.begin(op, &args) {
+            entry = running.get("id").cloned();
             self.notify_now(running);
         }
-        let outcome = self.run_op(op, args, parts).await;
+        let mut outcome = self.run_op(op, args, parts).await;
+        // The Record's entry for it, so a client can cite it (a finding's
+        // `steps`) without waiting for its `activity`.
+        if let (
+            Some(id),
+            Ok(Reply {
+                result: Value::Object(result),
+                ..
+            }),
+        ) = (entry, &mut outcome)
+        {
+            result.entry("entry").or_insert(id);
+        }
         self.ended();
         // What a new drawing shows, for its entry: counted once, here (an
         // explore step's reply says it; a search changes nothing).

@@ -412,7 +412,16 @@ impl Session {
             .find(|c| c.client["id"] == me.id.as_str())
             .and_then(|c| c.graph.clone())
             .filter(|g| self.paired.slot(g).is_ok());
-        Ok(focused.or_else(|| self.paired.active.clone()))
+        // The open tab, failing that: a human's to explore, but an agent's
+        // only if it opened it (another agent's tab is not its focus).
+        let active = self.paired.active.clone().filter(|g| {
+            !me.agent
+                || self
+                    .paired
+                    .slot(g)
+                    .is_ok_and(|s| s.owner["id"] == me.id.as_str())
+        });
+        Ok(focused.or(active))
     }
 
     /// Put the shell's open graph back in its tab: no tab is open in the
@@ -457,9 +466,9 @@ impl Session {
         let slot = self.paired.slot(id)?;
         if me.agent && slot.owner["id"] != me.id.as_str() {
             return Err(Error::forbidden(format!(
-                "graph tab {id} is {}'s: an agent changes only its own graph tabs; to change \
-                 this one, post a proposal (proposal.post) and its owner decides",
-                slot.owner["name"].as_str().unwrap_or("another client's")
+                "graph tab {id} was opened by {}: an agent changes only its own graph tabs; \
+                 to change this one, post a proposal (proposal.post) and its owner decides",
+                slot.owner["name"].as_str().unwrap_or("another client")
             )));
         }
         Ok(())
@@ -631,6 +640,8 @@ impl Session {
                 "owner": slot.owner,
                 "title": slot.title,
                 "version": slot.version,
+                "nodes": self.shown_of(slot).0,
+                "edges": self.shown_of(slot).1,
             }),
             parts,
         }
@@ -698,6 +709,9 @@ impl Session {
         change: bool,
     ) -> Result<Option<String>, Error> {
         let Some(g) = self.graph_of(args)? else {
+            // No tab of this client's: the shell's open graph (another's
+            // tab) goes back in its tab, and the shell says none is open.
+            self.park();
             return Ok(None);
         };
         if change {
