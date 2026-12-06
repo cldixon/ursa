@@ -14,6 +14,23 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ### Added
 
+- **The console's History is the Record: what you and an agent did, and
+  said, in one list** (URSA-93, URSA-94, `design/console.md` §4.8). Each
+  entry has a bar in its author's colour, violet for you and mint for the
+  agent, and says "You" for this page and the agent by name. A running step
+  shows as running, its time ticking, with Cancel (`cancel {client}` for an
+  agent's), and is replaced in place when it ends. Filters (All, You, the
+  agent, Findings) are kept in the browser. A composer under the list posts
+  a note, with your selection attached if you choose, or runs SQL or a
+  dot-command. Findings and proposals are cards that change in place with
+  their state: a finding is drafting, new, opened (its graph shown), kept or
+  dismissed, with Undo; a proposal is pending, previewing, applied (its step
+  credits both: "Claude proposed · you applied"), declined, with Undo, or
+  out of date, with Ask Claude to redo. New findings and proposals are
+  announced politely. Copy as SQL keeps applied steps and kept findings (as
+  `-- finding:` lines) and leaves out notes, dismissed findings and declined
+  proposals. Covered by `web/tests/console-record.ts`, which drives an agent
+  over a WebSocket of its own, and `web/tests/console-history.ts`.
 - **Paired mode: a human and an agent in one shared session** (URSA-89,
   URSA-97, `design/console.md` §4.8). `ursa serve` gives each connection a
   client id and sends `presence` as clients join and leave. Each drawing is

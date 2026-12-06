@@ -122,7 +122,7 @@ const PANELS: [string, string, string][] = [
   ["editor", "Editor", ""],
   ["results", "Results", ""],
   ["inspector", "Inspector", ""],
-  ["history", "History", "URSA-17"],
+  ["history", "Record", "URSA-17"],
 ];
 for (const [id, title, issue] of PANELS) {
   const panel = page.locator(`#${id}`);

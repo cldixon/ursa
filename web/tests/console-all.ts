@@ -10,7 +10,9 @@
 //   Cancel, the shell at /) and tests/console-results.ts (the result tabs);
 // - `editor`: tests/console-editor.ts (the SQL editor);
 // - `panels`: tests/console-panels.ts (Catalog and Sources);
-// - `history`: tests/console-history.ts (the History panel);
+// - `history`: tests/console-history.ts (the Record, as History: what ran);
+// - `record`: tests/console-record.ts (the Record in paired mode: an agent,
+//   notes, findings and proposals);
 // - `inspector`: tests/console-inspector.ts (the Inspector panel).
 //
 // Each starts `ursa serve` itself (four of them on a root of their own), so
@@ -37,6 +39,7 @@ const SUITES: Record<string, string> = {
   editor: "console-editor.ts",
   panels: "console-panels.ts",
   history: "console-history.ts",
+  record: "console-record.ts",
   inspector: "console-inspector.ts",
 };
 /** A suite that has not finished in this long has hung. */

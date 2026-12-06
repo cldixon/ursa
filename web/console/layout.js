@@ -1,5 +1,5 @@
 // The console's layout (design/console.md §6): three columns, sources and
-// catalog | the editor over the results | the inspector over History, each
+// catalog | the editor over the results | the inspector over the Record, each
 // panel a mount point (`panels.editor` and the rest: the panel's body) for
 // the issue that fills it.
 //

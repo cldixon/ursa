@@ -15,7 +15,7 @@ import { setupLayout } from "./layout.js";
 import { createResults } from "./results.js";
 import { mountCatalog } from "./catalog.js";
 import { mountSources } from "./sources.js";
-import { mountHistory } from "./history.js";
+import { mountRecord } from "./history.js";
 import { mountInspector } from "./inspector.js";
 import { paired } from "./paired.js";
 
@@ -146,6 +146,8 @@ window.ursaConsole.sources = mountSources(layout.panels.sources); // URSA-16
 // The Inspector (URSA-23): the selected row, node or edge; the graph pane's
 // inspector docks in it.
 window.ursaConsole.inspector = mountInspector(layout.panels.inspector, { results });
-// History (URSA-17): the session's, and the graph pane's commands go there.
-window.ursaConsole.history = mountHistory(layout.panels.history, { session, results });
+// The Record (URSA-17, URSA-93): the session's, with paired mode's notes,
+// findings and proposals; the graph pane's commands go there. It is
+// ursaConsole.history too, by its older name.
+window.ursaConsole.record = window.ursaConsole.history = mountRecord(layout.panels.history, { session, results, paired });
 results.setCommandsSink(window.ursaConsole.history.sink);

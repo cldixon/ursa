@@ -1,38 +1,63 @@
-// The History panel (URSA-17, design/console.md §6 and §9): what ran in the
-// session, who ran it, and how it went, to open again, run again or replay.
+// The Record (URSA-17, URSA-93, URSA-94; design/console.md §4.8, §6 and §9):
+// what ran in the session, who ran it and how it went, and in paired mode
+// (C4) what a human and an agent said to each other about it: notes,
+// findings and proposals. It was the History panel; the module keeps its
+// name, and mountHistory its export.
 //
-//   import { mountHistory } from "/console/history.js";
-//   const history = mountHistory(panels.history, { session, results });
-//   results.setCommandsSink(history.sink);   // the graph pane's commands
+//   import { mountRecord } from "/console/history.js";
+//   const record = mountRecord(panels.history, { session, results });
+//   results.setCommandsSink(record.sink);   // the graph pane's commands
 //
 // - The list is the session's, not the page's: the session sends every
-//   connection an `activity` event after each request that ran something (a
-//   query, a statement, a graph step), naming the client that ran it
-//   (`hello`'s `{name, kind}`), and keeps the last 500 for `history`, which
-//   this panel asks for on every (re)connect. So a second tab on the shared
-//   session, or an agent's steps (paired mode, C4), show here as they
+//   connection an `activity` event when a request that runs something (a
+//   query, a statement, a graph step) starts, with `state: "running"`, and
+//   again when it ends, with `state: "done"` and the same `id`, naming the
+//   client that ran it (`hello`'s `{id, name, kind}`). It keeps the last 500
+//   for `history`, which this panel asks for on every (re)connect. So a
+//   second tab on the shared session, or an agent's steps, show here as they
 //   happen, and a page opened later sees what came before. Entries merge by
-//   their `id`.
-// - Each entry: the statement or command, its client, when it started and
-//   how long it took, its rows or its error. Graph steps (a double-click's
-//   `.expand 33`) are grouped under the drawing they belong to (`drawing`,
-//   which `graph.open` starts), and a drawing under the query whose result
-//   it drew.
+//   their `id`: a running entry is replaced in place by its end.
+// - Each entry has a bar in its author's colour (violet for you, mint for an
+//   agent; dashed while it runs) and says the statement or command, then who
+//   ran it, when, what it gave and how long it took. A running one ticks and
+//   has Cancel: `cancel {client}` for an agent's, the status bar's cancel for
+//   this page's own. Graph steps (a double-click's `.expand 33`) are grouped
+//   under the drawing they belong to (`drawing`, which `graph.open` starts),
+//   and a drawing under the query whose result it drew.
+// - Notes, findings and proposals (§4.8) are entries too (`op` `note`,
+//   `finding`, `proposal`), shown as cards. A finding and a proposal change
+//   in place, on the `finding` and `proposal` events (paired.js keeps them):
+//     finding:  drafting → new → opened → kept or dismissed (Undo: new);
+//     proposal: pending ⇄ previewing → applied, declined (Undo), or stale.
+//   Opening a finding shows its graph; Preview, Apply and Dismiss act on a
+//   proposal (through the Results panel's previewProposal, applyProposal and
+//   exitPreview where it has them, else paired.js directly); an applied
+//   step's entry credits both ("Claude proposed · you applied").
+// - The filters (All, You, the agent, Findings) are kept in the browser.
+// - The composer under the list takes a note (`# …`, or any text that is not
+//   SQL or a dot-command), SQL (run as the editor runs it) or a dot-command
+//   (`feed`). A note can be anchored to the human's selection on the graph
+//   they show (attach selection), or to the finding or proposal it replies to.
 // - Choosing an entry (click, Enter) shows its result's tab if the page
 //   still has it (a drawing's or a step's: its Graph view); else it offers
 //   to run it again, or to put it in the editor.
-// - Copy as SQL copies the history as a script the shell replays: the
+// - Copy as SQL copies the Record as a script the shell replays: the
 //   statements and graph steps that succeeded and changed something, in
 //   order, as the shell's share link keeps them (`.tables` and other
 //   commands that only look are left out; a drawing is `.graph`, or `.graph
-//   <query>` when it is not of the result just before it).
+//   <query>` when it is not of the result just before it). An applied
+//   proposal is its step; a kept finding is a `-- finding: <claim>` line.
+//   Notes, other findings and proposals not applied are left out.
 // - The graph pane's commands come here (`sink`, given to the Results
 //   panel's setCommandsSink): each runs in the pane, and its entry says what
 //   asked for it (the graph, its inspector, the search).
 // - Keyboard: one Tab stop for the list; Up and Down move between entries
-//   (steps included), Home and End, Enter or Space chooses, Escape closes an
-//   offer. New entries are announced politely.
+//   (steps and cards included), Home and End, Enter or Space chooses, Tab
+//   from a card reaches its buttons, Escape closes an offer or ends a
+//   preview. New entries are announced politely, and an agent's findings
+//   and proposals by what they say ("Claude found: …").
 import { shorten } from "./results.js";
+import { paired as sessionPaired } from "./paired.js";
 
 /** Commands that only look: Copy as SQL leaves them out, as the shell's Share does (app.js's LOOKS). */
 const LOOKS = /^\s*\.(help|tables|graphs|describe|functions|version|print|history|files|share|quit|exit|dataset|schema|indexes|show)\b/i;
@@ -40,20 +65,26 @@ const LOOKS = /^\s*\.(help|tables|graphs|describe|functions|version|print|histor
 const REPLAYS = /^\s*\.(expand|collapse|hide|show|undo|redo)\b/i;
 /** What asked for a pane command, in words. */
 const VIA = { view: "from the graph", inspector: "from the inspector", search: "from the search" };
+/** The ops that are the Record's own items, not something that ran. */
+const ITEMS = new Set(["note", "finding", "proposal"]);
+/** Where the filter is kept. */
+const FILTER_KEY = "ursa-console-record-filter";
+/** What the composer runs as SQL rather than posting as a note. */
+const SQL_START = /^\s*(select|with|create|drop|insert|update|delete|explain|describe|show|set|attach|detach|copy|values|from|alter|use|pragma|call|load|install|summarize|pivot|unpivot)\b/i;
+/** What Ask Claude to redo says. */
+const REDO = "Please redo this on the graph as it is now";
 
 const svg = (inner, box = 16) => `<svg viewBox="0 0 ${box} ${box}" aria-hidden="true">${inner}</svg>`;
 const ICON = {
   query: svg('<g fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M2 6.5h12M6 6.5V13"/></g>'),
-  feed: svg('<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m3 4.5 3.5 3.5L3 11.5M8.5 12h4.5"/></g>'),
-  attach: svg('<g fill="none" stroke="currentColor" stroke-width="1.3"><ellipse cx="8" cy="4" rx="5" ry="1.9"/><path d="M3 4v8c0 1 2.2 1.9 5 1.9s5-.9 5-1.9V4M3 8c0 1 2.2 1.9 5 1.9s5-.9 5-1.9"/></g>'),
   graph: svg('<g fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4.5 11 8 4.5l3.5 6.5M4.5 11h7"/></g><g fill="currentColor"><circle cx="8" cy="4.5" r="1.9"/><circle cx="4.5" cy="11" r="1.9"/><circle cx="11.5" cy="11" r="1.9"/></g>'),
   step: svg('<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="5" cy="8" r="2"/><path d="M7 8h6M10.5 5.5 13 8l-2.5 2.5"/></g>'),
-  find: svg('<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="7" cy="7" r="4"/><path d="m10 10 3.5 3.5"/></g>'),
   copy: svg('<g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/></g>'),
   again: svg('<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 8a4.5 4.5 0 1 1-1.3-3.2M12.5 2.8v2.4h-2.4"/></g>'),
   edit: svg('<g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M3 13l.6-2.6L10.4 3.6a1.3 1.3 0 0 1 1.9 0l.1.1a1.3 1.3 0 0 1 0 1.9L5.6 12.4Z"/></g>'),
-  agent: svg('<g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><rect x="3" y="5" width="10" height="8" rx="2"/><path d="M8 5V2.8M6 9h0M10 9h0" stroke-linecap="round" stroke-width="1.8"/></g>'),
-  error: svg('<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.5M8 10.9v.1"/></g>'),
+  ring: svg('<circle cx="8" cy="8" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/>'),
+  dot: svg('<circle cx="8" cy="8" r="4.5" fill="currentColor"/>'),
+  close: svg('<path d="m4.5 4.5 7 7m0-7-7 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>'),
 };
 
 const el = (tag, className, attrs = {}) => {
@@ -69,6 +100,8 @@ const text = (tag, className, value, attrs) => {
 };
 
 const count = (n, one, many = `${one}s`) => `${Number(n).toLocaleString("en-US")} ${n === 1 ? one : many}`;
+/** A change in a count, signed: +46, −3. */
+const signed = (n) => (n >= 0 ? `+${Number(n).toLocaleString("en-US")}` : `−${Number(-n).toLocaleString("en-US")}`);
 
 /** How long it took: 4.2 ms, 312 ms, 1.4 s, 2 min 5 s. */
 export function duration(ms) {
@@ -79,14 +112,19 @@ export function duration(ms) {
   return `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`;
 }
 
-/** When it started, as a clock: 14:02:31. */
-function clock(at) {
-  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+/** How long it has run, ticking: 0.4 s, 4.2 s, 1 min 5 s. */
+function elapsed(ms) {
+  ms = Math.max(0, ms);
+  return ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${Math.floor((ms % 60_000) / 1000)} s`;
 }
 
-/** Who ran it, in words. */
-function who(client) {
-  return client?.name ?? "an unnamed client";
+/** When it started, as a clock: 14:02. */
+function clock(at) {
+  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+/** And to the second, for its title and a screen reader: 14:02:31. */
+function clockFull(at) {
+  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 }
 
 /** `sql`'s last statement, without the `;`: what `.graph <query>` takes. */
@@ -102,7 +140,7 @@ function lastStatement(sql) {
 const terminated = (s) => (s.trim().startsWith(".") || /;\s*$/.test(s) ? s.trim() : `${s.trim()};`);
 
 /**
- * The history `entries` (oldest first) as a script the shell replays: see
+ * The Record's `entries` (oldest first) as a script the shell replays: see
  * the top of this file. Returns {script, commands}.
  */
 export function scriptOf(entries) {
@@ -113,7 +151,13 @@ export function scriptOf(entries) {
   /** The drawings the script opened: only their steps replay. */
   const drawn = new Set();
   for (const e of entries) {
-    if (e.error) continue;
+    if (e.error || e.state === "running") continue;
+    if (e.op === "finding") {
+      // A kept finding, as a comment where it was found.
+      const claim = (e.finding?.claim ?? e.summary ?? "").replace(/\s+/g, " ").trim();
+      if (e.finding?.state === "kept" && claim) commands.push(`-- finding: ${claim}`);
+      continue;
+    }
     const summary = (e.summary ?? "").trim();
     if (!summary) continue;
     switch (e.op) {
@@ -127,7 +171,7 @@ export function scriptOf(entries) {
       case "feed":
         if (LOOKS.test(summary)) break;
         commands.push(terminated(summary));
-        // The shell's last result is now that statement's; History knows no id for it.
+        // The shell's last result is now that statement's; the Record knows no id for it.
         lastResult = null;
         break;
       case "sources.attach":
@@ -152,29 +196,63 @@ export function scriptOf(entries) {
   return { script: commands.length ? `${commands.join("\n")}\n` : "", commands };
 }
 
-/** The History panel in `mount`: see the top of this file. */
-export function mountHistory(mount, { session, results = null } = {}) {
+/** Two letters for a client's disc: "Claude" C, "Chris Lee" CL. */
+function initials(name) {
+  const words = String(name ?? "?").trim().split(/\s+/).filter(Boolean);
+  if (words.length > 1) return (words[0][0] + words[1][0]).toUpperCase();
+  return (words[0]?.[0] ?? "?").toUpperCase();
+}
+
+/** The Record in `mount`: see the top of this file. */
+export function mountRecord(mount, { session, results = null, paired = sessionPaired } = {}) {
   mount.replaceChildren();
-  mount.classList.add("history-panel");
+  mount.classList.add("history-panel", "record-panel");
+
+  // ---------------------------------------------------------------- the frame
 
   const tools = el("div", "panel-tools hx-tools");
-  const summaryLine = text("span", "hx-count", "", { "aria-hidden": "true" });
-  const copyButton = el("button", "tool-button hx-copy", { type: "button", title: "Copy the history as a script the shell replays: its statements and graph steps, in order" });
+  const filters = el("div", "hx-filters", { role: "group", "aria-label": "Show" });
+  const FILTERS = [
+    ["all", "All"],
+    ["you", "You"],
+    ["agent", "Agents"],
+    ["findings", "Findings"],
+  ];
+  for (const [key, label] of FILTERS) {
+    const b = text("button", "hx-filter", label, { type: "button", "data-filter": key, "aria-pressed": "false" });
+    b.addEventListener("click", () => setFilter(key));
+    filters.append(b);
+  }
+  const copyButton = el("button", "tool-button hx-copy", { type: "button", title: "Copy the Record as a script the shell replays: its statements and graph steps, in order" });
   copyButton.innerHTML = `${ICON.copy}<span>Copy as SQL</span>`;
-  tools.append(summaryLine, copyButton);
+  tools.append(filters, copyButton);
 
-  const list = el("ol", "hx-list", { "aria-label": "History: queries and graph steps, oldest first" });
+  const list = el("ol", "hx-list", { "aria-label": "Record: queries, graph steps, notes, findings and proposals, oldest first" });
   const empty = el("div", "hx-empty");
-  empty.innerHTML = `
-    <div class="hx-empty-art" aria-hidden="true">${ICON.query}${ICON.graph}${ICON.step}</div>
-    <p class="hx-empty-what">Nothing has run yet</p>
-    <p>Queries and graph steps run in this session show here as they happen, with who ran them: this page, another tab, or an agent.</p>`;
   const live = el("div", "visually-hidden", { role: "status", "aria-live": "polite" });
   const scroller = el("div", "hx-scroll");
   scroller.append(list, empty);
-  mount.append(tools, scroller, live);
 
-  /** Every entry, by id; and `via`, what in this page asked for a pane command. */
+  // The composer: a note, SQL or a dot-command.
+  const composer = el("form", "hx-compose", { "aria-label": "Post a note, or run SQL or a command" });
+  const chips = el("div", "hx-chips");
+  const anchorChip = el("span", "hx-chip hx-anchor-chip");
+  const attachChip = el("button", "hx-chip hx-attach", { type: "button", "aria-pressed": "false" });
+  chips.append(anchorChip, attachChip);
+  const field = el("div", "hx-field");
+  const input = el("input", "hx-input", {
+    type: "text",
+    placeholder: "SQL, a .command, or # a note",
+    "aria-label": "A note, SQL or a dot-command: Enter posts or runs it",
+    autocomplete: "off",
+    spellcheck: "false",
+  });
+  const send = el("button", "hx-send", { type: "submit" });
+  field.append(input, send);
+  composer.append(chips, field);
+  mount.append(tools, scroller, composer, live);
+
+  /** Every entry, by id. */
   const entries = new Map();
   /** The session the entries are of (hello's session id), and the highest id seen. */
   let sessionId;
@@ -183,20 +261,66 @@ export function mountHistory(mount, { session, results = null } = {}) {
   let offering = null;
   /** The pane commands this page is running, waiting for their entries: [{command, via}]. */
   const pendingVia = [];
+  /** A proposal's preview counts, by its id: {nodes, edges}. */
+  const previews = new Map();
+  /** The proposal this page previews, by id, or null. */
+  let previewing = null;
+  /** What the next note replies to: {finding} or {proposal}, or null. */
+  let replyTo = null;
+  /** Whether the next note carries the selection. */
+  let attach = false;
+  /** The filter: all, you, agent or findings. */
+  let filter = "all";
+  try {
+    const kept = localStorage.getItem(FILTER_KEY);
+    if (FILTERS.some(([k]) => k === kept)) filter = kept;
+  } catch {}
+
+  // ---------------------------------------------------------------- who
+
+  const mine = (client) => paired.isMe(client);
+  /** Who, in words: "You" for this page, else the client's name. */
+  const who = (client) => (mine(client) ? "You" : (client?.name ?? "an unnamed client"));
+  /** Whose colour: you, agent or other. */
+  const actor = (client) => (mine(client) ? "you" : client?.kind === "agent" ? "agent" : "other");
+  /** The agents' name for the filter: one agent's own, else "Agents". */
+  function agentName() {
+    const names = new Set(paired.agents.map((c) => c.name).filter(Boolean));
+    if (!names.size) for (const e of entries.values()) if (e.client?.kind === "agent" && e.client.name) names.add(e.client.name);
+    return names.size === 1 ? [...names][0] : "Agents";
+  }
 
   // ---------------------------------------------------------------- data
 
+  /** Whether `entry` replaces `old`, of the same id: a running entry's end, or an item's later state. */
+  function newer(old, entry) {
+    if (old.state === "running") return true;
+    if (entry.state === "running") return false;
+    return ITEMS.has(entry.op);
+  }
+
   function add(entry, { announce = false } = {}) {
     if (!entry || typeof entry.id !== "number") return;
-    if (entries.has(entry.id)) return;
-    const mine = pendingVia.findIndex((p) => p.command === entry.summary && entry.op.startsWith("graph."));
-    if (mine >= 0) {
-      entry.via = pendingVia[mine].via;
-      pendingVia.splice(mine, 1);
+    const old = entries.get(entry.id);
+    if (old && !newer(old, entry)) return;
+    if (old?.via) entry.via = old.via;
+    else if (entry.op?.startsWith("graph.")) {
+      const mineVia = pendingVia.findIndex((p) => p.command === entry.summary);
+      if (mineVia >= 0) {
+        entry.via = pendingVia[mineVia].via;
+        // Its end comes with the same summary: keep it for that.
+        if (entry.state !== "running") pendingVia.splice(mineVia, 1);
+      }
     }
+    // A finding or proposal its event has moved on keeps the later state.
+    if (old?.finding && entry.finding) entry.finding = paired.findings.get(entry.finding.id) ?? entry.finding;
+    if (old?.proposal && entry.proposal) entry.proposal = paired.proposals.get(entry.proposal.id) ?? entry.proposal;
     entries.set(entry.id, entry);
     highest = Math.max(highest, entry.id);
-    if (announce) say(spoken(entry));
+    // Said once, when done: a running step is said by its end, a note,
+    // finding or proposal when it first comes (its later states have their
+    // own words, from the `finding` and `proposal` events).
+    if (announce && entry.state !== "running" && (!old || old.state === "running")) say(spoken(entry, true));
     schedule();
   }
 
@@ -208,10 +332,39 @@ export function mountHistory(mount, { session, results = null } = {}) {
     add(entry, { announce: true });
   });
 
+  /** The entry of finding or proposal `id` (`key` "finding" or "proposal"). */
+  function itemEntry(key, id) {
+    for (const e of entries.values()) if (e[key]?.id === id) return e;
+    return null;
+  }
+
+  paired.on("finding", ({ finding }) => {
+    const e = itemEntry("finding", finding.id);
+    if (!e) return;
+    const was = e.finding?.state;
+    e.finding = finding;
+    if (finding.claim) e.summary = finding.claim;
+    if (was === "drafting" && finding.state === "new") say(spoken(e, true));
+    schedule();
+  });
+  paired.on("proposal", ({ proposal }) => {
+    const e = itemEntry("proposal", proposal.id);
+    if (proposal.state !== "previewing" && previewing === proposal.id) previewing = null;
+    if (!e) return;
+    const was = e.proposal?.state;
+    e.proposal = proposal;
+    if (proposal.state === "pending" && was && was !== "pending" && was !== "previewing" && was !== "declined") say(spoken(e, true));
+    schedule();
+  });
+  // Presence names the agents (the filter) and the graph this page shows (attach selection).
+  paired.on("presence", () => schedule());
+  paired.on("selection", () => schedule());
+  paired.on("connect", () => schedule());
+
   async function load(hello) {
     const id = hello?.session?.id ?? null;
     if (id !== sessionId) {
-      // Another session (the server restarted): its own history.
+      // Another session (the server restarted): its own Record.
       sessionId = id;
       entries.clear();
       highest = 0;
@@ -230,21 +383,47 @@ export function mountHistory(mount, { session, results = null } = {}) {
       entries.clear();
       highest = 0;
     }
-    for (const entry of got) add(entry);
+    for (const entry of got) {
+      // paired.js keeps the findings and proposals the Record replays.
+      paired.entry?.(entry);
+      add(entry);
+    }
     schedule();
   }
   session.on("connect", load);
   if (session.client && session.hello) load(session.hello);
 
-  // ---------------------------------------------------------------- the tree
+  // ---------------------------------------------------------------- what shows
+
+  /** Whether an applied proposal has its step's entry here, which stands for it. */
+  function appliedStep(p) {
+    for (const e of entries.values()) if (e.proposed?.id === p.id) return e;
+    return null;
+  }
+
+  /** Whether the filter shows `e`. */
+  function shows(e) {
+    if (e.op === "proposal" && e.proposal?.state === "applied" && appliedStep(e.proposal)) return false;
+    switch (filter) {
+      case "you":
+        return mine(e.client);
+      case "agent":
+        return e.client?.kind === "agent" || e.proposed?.client?.kind === "agent";
+      case "findings":
+        return e.op === "finding";
+      default:
+        return true;
+    }
+  }
 
   /**
-   * The entries as a tree: queries (and other statements) at the top, each
-   * query's drawings under it, each drawing's steps under that. A drawing or
-   * step whose parent is not in the list stands at the top.
+   * The entries shown as a tree: queries (and other statements, and the
+   * Record's items) at the top, each query's drawings under it, each
+   * drawing's steps under that. A drawing or step whose parent is not shown
+   * stands at the top.
    */
   function tree() {
-    const all = ordered();
+    const all = ordered().filter(shows);
     const byResult = new Map();
     const drawings = new Map();
     const top = [];
@@ -291,40 +470,63 @@ export function mountHistory(mount, { session, results = null } = {}) {
     if (e.op === "graph.find") return "search";
     if (e.op === "sources.attach") return "attach";
     if (e.op === "feed") return e.summary?.trim().startsWith(".") ? "command" : "statement";
+    if (ITEMS.has(e.op)) return e.op;
     return "query";
-  }
-  function icon(e) {
-    if (e.op === "graph.open") return ICON.graph;
-    if (e.op === "graph.explore") return ICON.step;
-    if (e.op === "graph.find") return ICON.find;
-    if (e.op === "sources.attach") return ICON.attach;
-    if (e.op === "feed") return ICON.feed;
-    return ICON.query;
   }
   /** Its outcome, short: 34 rows, 37 nodes · 84 edges, OK. */
   function outcome(e) {
+    if (e.state === "running") return "running";
     if (e.error) return e.error === "cancelled" ? "cancelled" : "failed";
     if (e.op === "query") return typeof e.rows === "number" ? count(e.rows, "row") : "OK";
     if (e.op.startsWith("graph.") && typeof e.nodes === "number") return `${count(e.nodes, "node")} · ${count(e.edges, "edge")}`;
     return "OK";
   }
-  function spoken(e) {
+  /** An entry in words, for its label and the live region; `news` words an agent's item as news. */
+  function spoken(e, news = false) {
+    const by = who(e.client);
+    if (e.op === "note") return `${by} ${news ? "posted a note" : "noted"}: ${shorten(e.note?.text ?? e.summary ?? "", 120)}`;
+    if (e.op === "finding") {
+      const f = e.finding ?? {};
+      if (f.state === "drafting") return `${by} is drafting a finding`;
+      return news ? `${by} found: ${f.claim ?? e.summary}` : `Finding by ${by}, ${findingState(f)}: ${f.claim ?? e.summary}`;
+    }
+    if (e.op === "proposal") {
+      const p = e.proposal ?? {};
+      return news ? `${by} proposes: ${p.summary ?? e.summary}` : `Proposal by ${by}, ${p.state}: ${p.summary ?? e.summary}, ${p.command ?? ""}`;
+    }
     const what = e.op === "graph.open" && e.summary === ".graph" && e.result ? `a drawing of ${e.result}` : `${kind(e)} ${shorten(e.summary ?? "", 60)}`;
+    if (e.state === "running") return `${by} ${mine(e.client) ? "are" : "is"} running ${what}`;
     const how = e.error ? (e.error === "cancelled" ? "cancelled" : `failed: ${e.error}`) : outcome(e);
-    return `${who(e.client)} ran ${what}: ${how}, in ${duration(e.ms)}`;
+    const proposed = e.proposed ? `, proposed by ${who(e.proposed.client)}` : "";
+    return `${by} ran ${what}${proposed}: ${how}, in ${duration(e.ms)}`;
   }
+  const findingState = (f) => ({ new: "new", opened: "open", kept: "kept", dismissed: "dismissed", drafting: "drafting" })[f.state] ?? f.state;
 
+  const sep = () => text("span", "hx-sep", "·", { "aria-hidden": "true" });
+  const time = (at) => {
+    const t = text("time", "hx-time", clock(at), { datetime: new Date(at).toISOString() });
+    t.title = new Date(at).toLocaleString();
+    return t;
+  };
+  /** The author's name, in their colour. */
+  const author = (client) => {
+    const span = text("span", `hx-client ${actor(client)}${client?.kind === "agent" ? " agent" : " human"}`, who(client));
+    span.title = client ? `${client.name} (${client.kind})` : "Its client gave no name";
+    return span;
+  };
+
+  /** A row for something that ran: a query, a statement, a graph step. */
   function row(e, depth) {
     const key = String(e.id);
-    const li = el("li", `hx-item depth-${depth}`, { "data-id": key });
+    const li = el("li", `hx-item depth-${depth} by-${actor(e.proposed?.client ?? e.client)}`, { "data-id": key });
+    if (e.state === "running") li.classList.add("running");
     if (e.error) li.classList.add(e.error === "cancelled" ? "cancelled" : "failed");
+    if (e.proposed) li.classList.add("proposed");
     if (e.id > shownUpTo && shownUpTo > 0) li.classList.add("new");
     li.dataset.op = e.op;
     const button = el("button", "hx-row", { type: "button", tabindex: "-1", "data-key": key, "aria-expanded": offering === key ? "true" : null, "aria-controls": offering === key ? `hx-offer-${key}` : null });
-    button.setAttribute("aria-label", `${spoken(e)}, at ${clock(e.at)}`);
+    button.setAttribute("aria-label", `${spoken(e)}, at ${clockFull(e.at)}`);
 
-    const mark = el("span", `hx-icon k-${kind(e).replace(" ", "-")}`, { "aria-hidden": "true" });
-    mark.innerHTML = e.error && e.error !== "cancelled" ? ICON.error : icon(e);
     const body = el("span", "hx-body");
     const statement = el("span", "hx-statement");
     if (e.op === "graph.open" && e.summary === ".graph" && e.result) {
@@ -333,29 +535,374 @@ export function mountHistory(mount, { session, results = null } = {}) {
       statement.append(text("code", "", e.summary ?? ""));
     }
     if (e.truncated) statement.append(text("span", "hx-of", " (cut)"));
+    if (e.via) statement.append(text("span", "hx-via", ` · ${VIA[e.via] ?? e.via}`));
     statement.title = e.summary ?? "";
 
     const meta = el("span", "hx-meta");
-    const client = el("span", `hx-client ${e.client?.kind === "agent" ? "agent" : "human"}`);
-    if (e.client?.kind === "agent") client.innerHTML = ICON.agent;
-    else client.append(el("span", "hx-dot", { "aria-hidden": "true" }));
-    client.append(text("span", "", who(e.client)));
-    client.title = e.client ? `Run by ${e.client.name} (${e.client.kind})` : "Its client gave no name";
-    const time = text("time", "hx-time", clock(e.at), { datetime: new Date(e.at).toISOString() });
-    time.title = new Date(e.at).toLocaleString();
-    const took = text("span", "hx-ms", duration(e.ms));
-    const result = text("span", "hx-outcome", outcome(e));
-    meta.append(client, sep(), time, sep(), took, result);
-    if (e.result && e.op === "query") result.title = `Kept by the session as ${e.result}`;
-    if (e.via) statement.append(text("span", "hx-via", ` · ${VIA[e.via] ?? e.via}`));
+    if (e.proposed) {
+      // "Claude proposed · you applied · 10:47"
+      const by = author(e.proposed.client);
+      by.textContent = `${who(e.proposed.client)} proposed`;
+      const applied = author(e.client);
+      applied.textContent = `${mine(e.client) ? "you" : who(e.client)} applied`;
+      meta.append(by, sep(), applied, sep(), time(e.at));
+    } else {
+      meta.append(author(e.client), sep(), time(e.at));
+    }
+    if (e.state === "running") {
+      const running = text("span", "hx-elapsed", `running ${elapsed(Date.now() - e.at)}`, { "data-at": String(e.at) });
+      meta.append(sep(), running);
+    } else {
+      const result = text("span", "hx-outcome", outcome(e));
+      if (e.result && e.op === "query") result.title = `Kept by the session as ${e.result}`;
+      meta.append(sep(), result);
+      if (e.ms >= 0) meta.append(sep(), text("span", "hx-ms", duration(e.ms)));
+    }
     body.append(statement, meta);
     if (e.error && e.error !== "cancelled") body.append(text("span", "hx-error", e.error));
-    button.append(mark, body);
+    button.append(body);
     li.append(button);
+    if (e.state === "running" && cancellable(e)) {
+      const cancel = text("button", "hx-link hx-cancel", "Cancel", { type: "button", tabindex: "-1", "aria-label": `Cancel ${shorten(e.summary ?? "", 40)}, run by ${who(e.client)}` });
+      cancel.addEventListener("click", () => cancelEntry(e, cancel));
+      const actions = el("div", "hx-actions hx-run-actions");
+      actions.append(cancel);
+      li.append(actions);
+    }
     if (offering === key) li.append(offer(e));
     return li;
   }
-  const sep = () => text("span", "hx-sep", "·", { "aria-hidden": "true" });
+
+  /** Whether this page may stop a running entry: its own, or an agent's (§4.8: a human stops an agent's). */
+  function cancellable(e) {
+    if (mine(e.client)) return session.canCancel;
+    return e.client?.kind === "agent" && paired.me?.kind !== "agent" && paired.capable("pause");
+  }
+  async function cancelEntry(e, button) {
+    button.disabled = true;
+    button.textContent = "Cancelling…";
+    try {
+      if (mine(e.client)) await session.cancel();
+      else await paired.stop(e.client.id);
+      say(`Cancelling ${who(e.client) === "You" ? "your" : `${who(e.client)}'s`} ${kind(e)}`);
+    } catch (err) {
+      say(`Could not cancel: ${err.message}`);
+    }
+  }
+
+  /** A note: its author's disc, who and when, its text and what it is about. */
+  function noteCard(e) {
+    const key = String(e.id);
+    const note = e.note ?? { text: e.summary };
+    const li = el("li", `hx-item depth-0 hx-note by-${actor(e.client)}`, { "data-id": key, "data-op": "note" });
+    if (e.id > shownUpTo && shownUpTo > 0) li.classList.add("new");
+    const button = el("button", "hx-row", { type: "button", tabindex: "-1", "data-key": key });
+    button.setAttribute("aria-label", `${spoken(e)}${note.anchor ? `, ${anchorWords(note.anchor, e.client)}` : ""}, at ${clockFull(e.at)}`);
+    const disc = text("span", "hx-disc", initials(e.client?.name), { "aria-hidden": "true" });
+    const body = el("span", "hx-body");
+    const head = el("span", "hx-meta");
+    head.append(author(e.client), sep(), time(e.at), sep(), text("span", "", "note"));
+    body.append(head, text("span", "hx-note-text", note.text ?? ""));
+    if (note.anchor) {
+      const chip = el("span", "hx-chip hx-on");
+      chip.innerHTML = ICON.ring;
+      chip.append(text("span", "", anchorWords(note.anchor, e.client)));
+      body.append(chip);
+    }
+    button.append(disc, body);
+    li.append(button);
+    return li;
+  }
+
+  /** What a note is about, in words: on your selection · 4 nodes. */
+  function anchorWords(anchor, client = paired.me) {
+    if (anchor.selection) {
+      const n = anchor.selection.nodes?.length ?? 0;
+      const whose = mine(client) ? "your" : `${who(client)}'s`;
+      return `on ${whose} selection · ${count(n, "node")} in ${anchor.selection.graph}`;
+    }
+    if (anchor.finding) {
+      const f = itemEntry("finding", anchor.finding)?.finding;
+      return `on the finding${f?.claim ? ` · ${shorten(f.claim, 48)}` : ""}`;
+    }
+    if (anchor.proposal) {
+      const p = itemEntry("proposal", anchor.proposal)?.proposal;
+      return `on the proposal${p?.summary ? ` · ${shorten(p.summary, 48)}` : ""}`;
+    }
+    if (anchor.result) return `on ${anchor.result}`;
+    return "on something";
+  }
+
+  /** A card's head: a small-caps label, and who and when on the right. */
+  function cardHead(label, right) {
+    const head = el("span", "hx-card-head");
+    head.append(text("span", "hx-kicker", label));
+    if (right) head.append(right);
+    return head;
+  }
+  const whoWhen = (e) => {
+    const span = el("span", "hx-who-when");
+    span.append(author(e.client), sep(), time(e.at));
+    return span;
+  };
+  const actionButton = (label, className, fn, attrs = {}) => {
+    const b = text("button", `hx-act ${className}`, label, { type: "button", tabindex: "-1", ...attrs });
+    b.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      fn(b);
+    });
+    return b;
+  };
+
+  /** A finding, as its state shows it (H3). */
+  function findingCard(e) {
+    const key = String(e.id);
+    const f = e.finding ?? { state: "new", claim: e.summary, steps: [] };
+    const steps = f.steps ?? [];
+    const li = el("li", `hx-item depth-0 hx-card hx-finding by-${actor(e.client)} state-${f.state}`, { "data-id": key, "data-op": "finding", "data-finding": f.id ?? "" });
+    if (e.id > shownUpTo && shownUpTo > 0) li.classList.add("new");
+    const button = el("button", "hx-row", { type: "button", tabindex: "-1", "data-key": key });
+    button.setAttribute("aria-label", `${spoken(e)}, at ${clockFull(e.at)}`);
+    const actions = el("div", "hx-actions");
+    const authorName = who(e.client);
+    switch (f.state) {
+      case "drafting": {
+        const last = entries.get(steps.at(-1));
+        const word = last?.summary?.trim().split(/\s+/)[0] ?? "";
+        button.append(
+          cardHead("Finding · drafting", whoWhen(e)),
+          el("span", "hx-skeleton", { "aria-hidden": "true" }),
+          el("span", "hx-skeleton short", { "aria-hidden": "true" }),
+          text("span", "hx-foot", steps.length ? `step ${steps.length}${word ? ` · ${word}` : ""}` : "starting"),
+        );
+        li.append(button);
+        return li;
+      }
+      case "dismissed": {
+        button.append(text("span", "hx-struck", f.claim || e.summary || "A finding"));
+        li.classList.add("hx-line");
+        li.append(button, actions);
+        actions.append(actionButton("Undo", "hx-link", () => act(() => paired.setFinding(f.id, { state: "new" }), "Undone: the finding is new again")));
+        return li;
+      }
+      case "kept": {
+        const keeper = f.kept_by;
+        const by = text("span", `hx-kept-by ${actor(keeper)}`, `by ${mine(keeper) ? "you" : (keeper?.name ?? "someone")}`);
+        button.append(cardHead("Finding", by), text("span", "hx-claim", f.claim), text("span", "hx-foot", `${authorName} found it · ${count(steps.length, "step")}`));
+        li.append(button);
+        return li;
+      }
+      case "opened": {
+        button.append(cardHead("Finding", whoWhen(e)), text("span", "hx-claim", f.claim));
+        li.append(button);
+        const more = el("div", "hx-card-more");
+        if (f.body) more.append(text("p", "hx-card-body", f.body));
+        if (steps.length) {
+          const evidence = el("ol", "hx-evidence", { "aria-label": "Its steps" });
+          for (const id of steps) {
+            const s = entries.get(id);
+            const item = el("li", "");
+            item.append(text("code", "", s?.summary ?? `entry ${id}`), text("span", "hx-figure", s ? [outcome(s), duration(s.ms)].filter(Boolean).join(" · ") : "gone from the Record"));
+            evidence.append(item);
+          }
+          more.append(evidence);
+        }
+        li.append(more, actions);
+        actions.append(
+          actionButton("Keep", "solid", () => act(() => paired.setFinding(f.id, { state: "kept" }), `Kept: ${f.claim}`)),
+          actionButton("Dismiss", "", () => act(() => paired.setFinding(f.id, { state: "dismissed" }), "Dismissed the finding")),
+          actionButton("Replay", "", () => replay(f), { title: "Put its steps in the editor, to run them again" }),
+          actionButton("Copy as SQL", "", () => copy(stepsOf(f), f)),
+          actionButton("Reply with a note", "hx-link", () => reply({ finding: f.id })),
+        );
+        return li;
+      }
+      default: {
+        // new: unread, until a human opens it.
+        const right = whoWhen(e);
+        button.append(cardHead("Finding", right), text("span", "hx-claim", f.claim), text("span", "hx-foot", `${count(steps.length, "step")}${f.graph ? " · snapshot" : ""}`));
+        li.append(el("span", "hx-unread", { "aria-hidden": "true" }), button, actions);
+        actions.append(actionButton("Open →", "hx-link hx-open", () => openFinding(f)));
+        return li;
+      }
+    }
+  }
+
+  /** A proposal, as its state shows it (H3). */
+  function proposalCard(e) {
+    const key = String(e.id);
+    const p = e.proposal ?? { state: "pending", summary: e.summary };
+    const li = el("li", `hx-item depth-0 hx-card hx-proposal by-${actor(e.client)} state-${p.state}`, { "data-id": key, "data-op": "proposal", "data-proposal": p.id ?? "" });
+    if (e.id > shownUpTo && shownUpTo > 0) li.classList.add("new");
+    const button = el("button", "hx-row", { type: "button", tabindex: "-1", "data-key": key });
+    button.setAttribute("aria-label", `${spoken(e)}, at ${clockFull(e.at)}`);
+    const actions = el("div", "hx-actions");
+    const authorName = who(e.client);
+    const head = (words) => {
+      const h = el("span", "hx-card-head");
+      const disc = text("span", "hx-disc small", initials(e.client?.name), { "aria-hidden": "true" });
+      const line = el("span", "hx-meta");
+      const by = author(e.client);
+      by.textContent = `${authorName} proposes`;
+      line.append(by, sep(), time(e.at));
+      if (words) line.append(sep(), text("span", "", words));
+      h.append(disc, line);
+      return h;
+    };
+    switch (p.state) {
+      case "declined": {
+        li.classList.add("hx-line");
+        button.append(text("span", "hx-struck", p.summary || e.summary));
+        li.append(button, actions);
+        actions.append(actionButton("Undo", "hx-link", () => act(() => paired.restore(p.id), "Undone: the proposal is back")));
+        return li;
+      }
+      case "applied": {
+        // Its step's entry is not here (the Record dropped it): a line says what became of it.
+        li.classList.add("hx-line");
+        const line = el("span", "hx-meta");
+        const by = author(e.client);
+        by.textContent = `${authorName} proposed`;
+        const decided = author(p.decided_by);
+        decided.textContent = `${mine(p.decided_by) ? "you" : who(p.decided_by)} applied`;
+        line.append(by, sep(), decided);
+        button.append(text("span", "hx-statement", ""), line);
+        button.firstChild.append(text("code", "", p.command ?? ""));
+        li.append(button);
+        return li;
+      }
+      case "stale": {
+        button.append(text("span", "hx-warn", "Out of date · the graph changed"), text("span", "hx-summary muted", p.summary), text("code", "hx-command muted", p.command ?? ""));
+        li.append(button, actions);
+        actions.append(
+          actionButton(`Ask ${authorName} to redo`, "", () => act(() => paired.note(REDO, { proposal: p.id }), `Asked ${authorName} to redo it`)),
+          actionButton("Dismiss", "", () => act(() => paired.decline(p.id), "Dismissed the proposal")),
+        );
+        return li;
+      }
+      case "previewing": {
+        const counts = previews.get(p.id);
+        button.append(head("previewing in canvas"), text("span", "hx-summary", p.summary));
+        const cmd = el("span", "hx-command-line");
+        cmd.append(text("code", "hx-command", p.command ?? ""));
+        if (counts) cmd.append(text("span", "hx-delta", `${signed(counts.nodes)} nodes · ${signed(counts.edges)} edges · ghosted`));
+        button.append(cmd);
+        li.append(button, actions);
+        actions.append(
+          actionButton("Apply", "solid agent", () => apply(p)),
+          actionButton("Dismiss", "", () => decline(p)),
+          actionButton("End preview", "hx-link", () => endPreview(p), { title: "End the preview (Esc)" }),
+        );
+        return li;
+      }
+      default: {
+        button.append(head(), text("span", "hx-summary", p.summary), text("code", "hx-command", p.command ?? ""));
+        li.append(button, actions);
+        actions.append(actionButton("Preview", "", () => preview(p)), actionButton("Apply", "solid agent", () => apply(p)), actionButton("Dismiss", "", () => decline(p)));
+        return li;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- acts
+
+  /** Run an act of the human's, saying `done` when it has; a refusal is said. */
+  async function act(fn, done) {
+    try {
+      await fn();
+      if (done) say(done);
+    } catch (e) {
+      say(`Could not: ${e.message}`);
+    }
+  }
+
+  /** Show graph tab `graph`, where the Results panel can. */
+  function showGraph(graph) {
+    if (!graph) return false;
+    if (typeof results?.showGraph === "function") {
+      try {
+        results.showGraph(graph);
+        return true;
+      } catch (e) {
+        console.warn(`showGraph ${graph}: ${e.message}`);
+      }
+    }
+    return false;
+  }
+
+  function openFinding(f) {
+    act(() => paired.setFinding(f.id, { state: "opened" }), `Opened the finding: ${f.claim}`);
+    showGraph(f.graph);
+  }
+
+  /** The entries a finding's steps are, oldest first. */
+  const stepsOf = (f) => (f.steps ?? []).map((id) => entries.get(id)).filter(Boolean);
+
+  function replay(f) {
+    const { script } = scriptOf(stepsOf(f));
+    if (!script) return say("Nothing to replay: its steps have gone from the Record");
+    if (window.ursaConsole?.editor?.insert) {
+      window.ursaConsole.editor.insert(script.trimEnd(), {});
+      say("Its steps are in the editor");
+    } else {
+      input.value = script.split("\n")[0];
+      input.focus();
+    }
+  }
+
+  async function preview(p) {
+    try {
+      let counts;
+      if (typeof results?.previewProposal === "function") counts = await results.previewProposal(p);
+      else counts = await paired.preview(p.id);
+      previewing = p.id;
+      if (counts && typeof counts.nodes === "number") previews.set(p.id, { nodes: counts.nodes, edges: counts.edges });
+      if (p.graph) showGraph(p.graph);
+      say(`Previewing: ${p.summary}${counts ? `, ${signed(counts.nodes)} nodes and ${signed(counts.edges)} edges` : ""}. Esc ends it`);
+      schedule();
+    } catch (e) {
+      say(`Could not preview: ${e.message}`);
+    }
+  }
+  async function endPreview(p = null) {
+    const id = p?.id ?? previewing ?? [...paired.proposals.values()].find((x) => x.state === "previewing")?.id;
+    previewing = null;
+    if (typeof results?.exitPreview === "function") {
+      try {
+        await results.exitPreview();
+      } catch (e) {
+        console.warn(`exitPreview: ${e.message}`);
+      }
+    }
+    // The session's state too, if the Results panel left it previewing.
+    if (id && paired.proposals.get(id)?.state === "previewing") await paired.preview(id, false).catch(() => {});
+    say("Ended the preview");
+  }
+  async function apply(p) {
+    try {
+      if (typeof results?.applyProposal === "function") await results.applyProposal(p);
+      else await paired.apply(p.id);
+      previewing = null;
+      say(`Applied: ${p.summary}`);
+    } catch (e) {
+      say(`Could not apply: ${e.message}`);
+    }
+  }
+  async function decline(p) {
+    if (p.state === "previewing" || previewing === p.id) await endPreview(p);
+    act(() => paired.decline(p.id), "Dismissed the proposal");
+  }
+
+  // Esc ends a preview this page started: in the Record, or anywhere that has not taken it.
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape" || ev.defaultPrevented || !previewing) return;
+    const t = ev.target;
+    if (t?.closest?.("input, textarea, [contenteditable], dialog, .cm-editor") && !mount.contains(t)) return;
+    ev.preventDefault();
+    endPreview();
+  });
+
+  // ---------------------------------------------------------------- the offer
 
   /** What choosing `e` offers when its result is not shown here: run again, edit. */
   function offer(e) {
@@ -445,17 +992,21 @@ export function mountHistory(mount, { session, results = null } = {}) {
     if (refocus && was) list.querySelector(`.hx-row[data-key="${was}"]`)?.focus();
   }
 
+  // ---------------------------------------------------------------- render
+
   function render() {
-    const focused = list.contains(document.activeElement) ? document.activeElement : null;
+    const focused = mount.contains(document.activeElement) && list.contains(document.activeElement) ? document.activeElement : null;
     const focusKey = focused?.closest(".hx-item")?.dataset.id ?? null;
     const focusWasRow = focused?.classList.contains("hx-row");
+    const focusLabel = focused && !focusWasRow ? focused.textContent : null;
     const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24;
     const top = tree();
     const build = (nodes, depth, into) => {
       for (const n of nodes) {
-        const li = row(n.entry, depth);
+        const e = n.entry;
+        const li = e.op === "note" ? noteCard(e) : e.op === "finding" ? findingCard(e) : e.op === "proposal" ? proposalCard(e) : row(e, depth);
         if (n.children.length) {
-          const what = n.entry.op === "graph.open" ? `Steps of drawing ${n.entry.drawing ?? ""}` : `Drawings of ${n.entry.result ?? "it"}`;
+          const what = e.op === "graph.open" ? `Steps of drawing ${e.drawing ?? ""}` : `Drawings of ${e.result ?? "it"}`;
           const sub = el("ol", "hx-children", { "aria-label": what.trim() });
           build(n.children, depth + 1, sub);
           li.append(sub);
@@ -467,32 +1018,87 @@ export function mountHistory(mount, { session, results = null } = {}) {
     build(top, 0, fresh);
     list.replaceChildren(fresh);
     const n = entries.size;
-    empty.hidden = n > 0;
-    list.hidden = n === 0;
+    const shown = list.querySelectorAll(".hx-item").length;
+    empty.hidden = shown > 0;
+    list.hidden = shown === 0;
+    empty.innerHTML = n
+      ? `<p class="hx-empty-what">Nothing here</p><p>${filter === "findings" ? "No findings yet: when an agent finds something, it shows here." : "Nothing in the Record is theirs yet."}</p>`
+      : `<div class="hx-empty-art" aria-hidden="true">${ICON.query}${ICON.graph}${ICON.step}</div>
+         <p class="hx-empty-what">Nothing has run yet</p>
+         <p>Queries, graph steps and notes in this session show here as they happen, with who made them: you, another tab, or an agent.</p>`;
     copyButton.disabled = n === 0;
-    summaryLine.textContent = n ? count(n, "entry", "entries") : "";
+    // The filters: the agent's by its name.
+    const agentTab = filters.querySelector('[data-filter="agent"]');
+    agentTab.textContent = agentName();
+    for (const b of filters.querySelectorAll(".hx-filter")) b.setAttribute("aria-pressed", String(b.dataset.filter === filter));
     // One Tab stop: the focused entry's, else the newest.
     const rows = [...list.querySelectorAll(".hx-row")];
     const stopKey = focusKey ?? current?.dataset.key;
     const keep = rows.find((r) => r.dataset.key === stopKey) ?? rows.at(-1);
-    if (keep) keep.tabIndex = 0;
-    current = keep ?? null;
+    setCurrent(keep ?? null);
     if (focusKey) {
       const item = list.querySelector(`.hx-item[data-id="${focusKey}"]`);
-      const target = focusWasRow ? item?.querySelector(".hx-row") : item?.querySelector(".hx-offer button") ?? item?.querySelector(".hx-row");
+      const sameButton = focusLabel ? [...(item?.querySelectorAll(":scope > .hx-actions button, :scope > .hx-offer button") ?? [])].find((b) => b.textContent === focusLabel) : null;
+      const target = focusWasRow ? item?.querySelector(".hx-row") : (sameButton ?? item?.querySelector(".hx-offer button") ?? item?.querySelector(".hx-row"));
       target?.focus({ preventScroll: true });
     }
     if (atBottom) scroller.scrollTop = scroller.scrollHeight;
     shownUpTo = Math.max(shownUpTo, highest);
+    renderComposer();
+    tick();
   }
   let current = null;
   /** The highest id drawn so far: newer entries flash once. */
   let shownUpTo = 0;
 
+  // Running entries tick.
+  let ticker = null;
+  function tick() {
+    const running = list.querySelectorAll(".hx-elapsed[data-at]");
+    if (!running.length) {
+      clearInterval(ticker);
+      ticker = null;
+      return;
+    }
+    const update = () => {
+      for (const span of list.querySelectorAll(".hx-elapsed[data-at]")) span.textContent = `running ${elapsed(Date.now() - Number(span.dataset.at))}`;
+    };
+    update();
+    ticker ??= setInterval(() => (list.querySelector(".hx-elapsed[data-at]") ? update() : tick()), 100);
+  }
+
+  // ---------------------------------------------------------------- filters
+
+  function setFilter(key) {
+    filter = key;
+    try {
+      localStorage.setItem(FILTER_KEY, key);
+    } catch {}
+    render();
+    const label = key === "agent" ? agentName() : FILTERS.find(([k]) => k === key)[1];
+    say(`Showing ${key === "all" ? "everything" : label === "You" ? "yours" : key === "findings" ? "the findings" : `${label}'s`}: ${count(list.querySelectorAll(".hx-item").length, "entry", "entries")}`);
+  }
+
   // ---------------------------------------------------------------- choosing
 
   function choose(e) {
     const key = String(e.id);
+    if (e.op === "finding") {
+      const f = e.finding ?? {};
+      if (f.state === "new") openFinding(f);
+      else if (f.state === "opened" || f.state === "kept") showGraph(f.graph) && say(`Showing the graph of the finding`);
+      return;
+    }
+    if (e.op === "proposal") {
+      if (e.proposal?.graph) showGraph(e.proposal.graph);
+      return;
+    }
+    if (e.op === "note") {
+      const g = e.note?.anchor?.selection?.graph;
+      if (g) showGraph(g);
+      return;
+    }
+    if (e.state === "running") return;
     if (offering === key) return close(true);
     // A query's tab, or a drawing's and a step's: its query's tab, as a graph.
     const q = e.op === "query" ? e : e.op.startsWith("graph.") ? queryOf(e) : null;
@@ -510,6 +1116,8 @@ export function mountHistory(mount, { session, results = null } = {}) {
       render();
       return;
     }
+    // Another tab's graph (paired mode): show it, where the Results panel can.
+    if (e.graph && showGraph(e.graph)) return;
     offering = key;
     render();
     list.querySelector(`#hx-offer-${key} .hx-again, #hx-offer-${key} button`)?.focus();
@@ -524,13 +1132,27 @@ export function mountHistory(mount, { session, results = null } = {}) {
     choose(e);
   });
 
+  // However a row gets the keyboard (a click, the arrows, a skip link, a
+  // script), it is the Tab stop, and its card's buttons come after it.
+  list.addEventListener("focusin", (ev) => {
+    if (ev.target.classList?.contains("hx-row") && ev.target !== current) setCurrent(ev.target);
+  });
+
+  /** Make `button` the list's Tab stop; its card's buttons follow it in the Tab order. */
   function setCurrent(button) {
     for (const r of list.querySelectorAll(".hx-row")) r.tabIndex = r === button ? 0 : -1;
+    const item = button?.closest(".hx-item");
+    for (const b of list.querySelectorAll(".hx-actions button")) b.tabIndex = b.closest(".hx-item") === item ? 0 : -1;
     current = button;
   }
 
   list.addEventListener("keydown", (ev) => {
     const button = ev.target.closest?.(".hx-row");
+    if (ev.key === "Escape" && previewing) {
+      ev.preventDefault();
+      endPreview();
+      return;
+    }
     if (!button) return;
     const rows = [...list.querySelectorAll(".hx-row")];
     const at = rows.indexOf(button);
@@ -549,10 +1171,129 @@ export function mountHistory(mount, { session, results = null } = {}) {
     next.focus();
   });
 
+  // ---------------------------------------------------------------- the composer
+
+  /** This page's selection on the graph it shows: {graph, nodes}, or null. */
+  function mySelection() {
+    if (!paired.me) return null;
+    const shown = paired.client(paired.me.id)?.graph;
+    // Presence may not have said yet which graph this page shows: then the
+    // one graph it has a selection on.
+    const graph = shown ?? [...paired.selections].find(([, by]) => by.get(paired.me.id)?.length)?.[0];
+    if (!graph) return null;
+    const nodes = paired.selections.get(graph)?.get(paired.me.id) ?? [];
+    return nodes.length ? { graph, nodes: [...nodes] } : null;
+  }
+
+  /** What the composer's text is: {kind: note|sql|command, text}. */
+  function intent(raw) {
+    const t = raw.trim();
+    if (t.startsWith("#")) return { kind: "note", text: t.replace(/^#\s*/, "") };
+    if (t.startsWith(".")) return { kind: "command", text: t };
+    if (SQL_START.test(t)) return { kind: "sql", text: t };
+    return { kind: "note", text: t };
+  }
+
+  function renderComposer() {
+    const can = paired.capable("record");
+    const what = intent(input.value);
+    send.innerHTML = "";
+    send.append(text("span", "", what.kind === "note" && input.value.trim() ? "Post" : "Run"), text("kbd", "", what.kind === "note" && input.value.trim() ? "↵" : "⌘↵"));
+    send.setAttribute("aria-label", what.kind === "note" && input.value.trim() ? "Post the note" : "Run it");
+    send.disabled = !input.value.trim() || (what.kind === "note" && !can);
+    input.placeholder = can ? "SQL, a .command, or # a note" : "SQL or a .command";
+    // What the note replies to.
+    anchorChip.hidden = !replyTo;
+    if (replyTo) {
+      anchorChip.replaceChildren();
+      anchorChip.innerHTML = ICON.ring;
+      anchorChip.append(text("span", "", anchorWords(replyTo)));
+      const drop = el("button", "hx-chip-x", { type: "button", "aria-label": "Not a reply" });
+      drop.innerHTML = ICON.close;
+      drop.addEventListener("click", () => {
+        replyTo = null;
+        renderComposer();
+        input.focus();
+      });
+      anchorChip.append(drop);
+    }
+    // Attach the selection: shown while this page has one on the graph it shows.
+    const sel = can && !replyTo ? mySelection() : null;
+    attachChip.hidden = !sel;
+    if (!sel) attach = false;
+    if (sel) {
+      attachChip.innerHTML = attach ? ICON.dot : ICON.ring;
+      attachChip.append(text("span", "", `attach selection · ${count(sel.nodes.length, "node")}`));
+      attachChip.setAttribute("aria-pressed", String(attach));
+      attachChip.title = attach ? "The note will carry your selection: click to leave it off" : "Attach your selection to the note";
+    }
+    chips.hidden = anchorChip.hidden && attachChip.hidden;
+  }
+  attachChip.addEventListener("click", () => {
+    attach = !attach;
+    renderComposer();
+  });
+  input.addEventListener("input", renderComposer);
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.isComposing) {
+      ev.preventDefault();
+      submit();
+    } else if (ev.key === "Escape" && replyTo) {
+      ev.preventDefault();
+      replyTo = null;
+      renderComposer();
+    }
+  });
+  composer.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    submit();
+  });
+
+  /** Reply to a finding or proposal: the composer, anchored to it. */
+  function reply(anchor) {
+    replyTo = anchor;
+    renderComposer();
+    input.focus();
+  }
+
+  async function submit() {
+    const what = intent(input.value);
+    if (!what.text) return;
+    const before = input.value;
+    input.value = "";
+    renderComposer();
+    try {
+      if (what.kind === "note") {
+        const anchor = replyTo ?? (attach && mySelection() ? { selection: mySelection() } : undefined);
+        await paired.note(what.text, anchor);
+        replyTo = null;
+        attach = false;
+        say("Posted the note");
+      } else if (what.kind === "command") {
+        await session.run("feed", { line: what.text }, { label: shorten(what.text, 40) });
+      } else if (typeof window.ursaConsole?.run === "function") {
+        await window.ursaConsole.run(what.text);
+      } else {
+        await session.run("query", { sql: what.text, rows: 0 }, { label: shorten(what.text, 40) });
+      }
+    } catch (e) {
+      input.value = before;
+      say(`Could not: ${e.message}`);
+    }
+    renderComposer();
+  }
+
   // ---------------------------------------------------------------- copy as SQL
 
-  async function copy() {
-    const { script, commands } = scriptOf(ordered());
+  /** Copy `from`'s script (the whole Record's by default); `finding` heads it with its claim. */
+  async function copy(from = null, finding = null) {
+    const source = Array.isArray(from) ? from : ordered();
+    let { script, commands } = scriptOf(source);
+    if (finding && script) {
+      const claim = (finding.claim ?? "").replace(/\s+/g, " ").trim();
+      script = `-- finding: ${claim}\n${script}`;
+      commands = [`-- finding: ${claim}`, ...commands];
+    }
     if (!script) {
       say("Nothing to copy: no statement or graph step has succeeded yet");
       return { script, commands };
@@ -573,18 +1314,20 @@ export function mountHistory(mount, { session, results = null } = {}) {
       } catch {}
       area.remove();
     }
-    const label = copyButton.querySelector("span");
-    label.textContent = copied ? "Copied" : "Could not copy";
-    copyButton.classList.toggle("done", copied);
-    clearTimeout(copy.timer);
-    copy.timer = setTimeout(() => {
-      label.textContent = "Copy as SQL";
-      copyButton.classList.remove("done");
-    }, 1600);
+    if (!finding) {
+      const label = copyButton.querySelector("span");
+      label.textContent = copied ? "Copied" : "Could not copy";
+      copyButton.classList.toggle("done", copied);
+      clearTimeout(copy.timer);
+      copy.timer = setTimeout(() => {
+        label.textContent = "Copy as SQL";
+        copyButton.classList.remove("done");
+      }, 1600);
+    }
     say(copied ? `Copied a script of ${count(commands.length, "command")}` : "Could not copy the script");
     return { script, commands, copied };
   }
-  copyButton.addEventListener("click", copy);
+  copyButton.addEventListener("click", () => copy());
 
   // ---------------------------------------------------------------- the graph pane's commands
 
@@ -617,6 +1360,16 @@ export function mountHistory(mount, { session, results = null } = {}) {
     requestAnimationFrame(() => (live.textContent = words));
   }
 
+  // The Results panel's preview, where it has one: a preview it ends, ends here.
+  try {
+    results?.on?.("preview", (proposal) => {
+      previewing = proposal?.id ?? null;
+      schedule();
+    });
+  } catch {
+    // A Results panel without previews.
+  }
+
   render();
 
   return {
@@ -625,12 +1378,19 @@ export function mountHistory(mount, { session, results = null } = {}) {
     entries: ordered,
     /** The script Copy as SQL copies: {script, commands}. */
     script: () => scriptOf(ordered()),
-    copy,
+    copy: () => copy(),
     /** Choose the entry `id`, as a click does. */
     choose: (id) => {
       const e = entries.get(id);
       if (e) choose(e);
     },
+    /** Show only `key`'s entries: all, you, agent or findings. */
+    filter: (key) => (key === undefined ? filter : setFilter(key)),
+    /** The proposal this page previews, or null. */
+    previewing: () => previewing,
     element: mount,
   };
 }
+
+/** The History panel's name before it was the Record (console.js and the tests use it). */
+export const mountHistory = mountRecord;
