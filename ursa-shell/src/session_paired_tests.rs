@@ -729,3 +729,25 @@ async fn the_shell_keeps_one_graph_as_before() {
     let events = shell.take_events().await;
     assert!(events.iter().filter(|e| e.name == "presence").count() <= 1);
 }
+
+#[tokio::test]
+async fn an_agent_without_focus_does_not_borrow_a_humans_tab() {
+    let mut pair = Pair::new().await;
+    let opened = pair
+        .you("graph.open", json!({"text": "club", "new": true}))
+        .await
+        .unwrap();
+    // Its replies say how big the drawing is, and which entry they made.
+    assert!(opened["nodes"].as_u64().unwrap() > 0, "{opened}");
+    assert!(opened["entry"].is_u64(), "{opened}");
+    let before = pair.shown("g1").await;
+    // The agent focused nothing: a step without `graph` is not on g1.
+    let step = pair
+        .claude("graph.explore", json!({"command": ".hide 1"}))
+        .await;
+    assert!(
+        step.is_err() || step.as_ref().unwrap()["graph"] != "g1",
+        "{step:?}"
+    );
+    assert_eq!(pair.shown("g1").await, before);
+}
