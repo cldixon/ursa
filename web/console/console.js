@@ -17,6 +17,7 @@ import { mountCatalog } from "./catalog.js";
 import { mountSources } from "./sources.js";
 import { mountHistory } from "./history.js";
 import { mountInspector } from "./inspector.js";
+import { paired } from "./paired.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -137,7 +138,7 @@ session.start();
 const results = createResults({ mount: layout.panels.results, session });
 const run = (sql, options) => results.run(sql, options);
 
-window.ursaConsole = { session, panels: layout.panels, layout, results, run };
+window.ursaConsole = { session, paired, panels: layout.panels, layout, results, run };
 
 // The panels (each module's header says what it does).
 window.ursaConsole.catalog = mountCatalog(layout.panels.catalog); // URSA-15

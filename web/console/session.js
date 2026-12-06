@@ -20,7 +20,14 @@
 import { connect, defaultTransport } from "/engine-client.js";
 import { servedOverSocket } from "/socket-transport.js";
 
-const CLIENT = { name: "console", kind: "human" };
+/** This page's client: its name is the user's (Settings: `ursa-console-name`), "You" until they give one. */
+function clientName() {
+  try {
+    return localStorage.getItem("ursa-console-name")?.trim() || "You";
+  } catch {
+    return "You";
+  }
+}
 /** The waits between tries, in ms; the last repeats. */
 const BACKOFF = [500, 1000, 2000, 4000, 7000, 10000];
 
@@ -99,7 +106,7 @@ class Session {
     this.setState(this.tries === 0 && !this.hello ? "connecting" : "reconnecting");
     let client;
     const transport = watched(defaultTransport(), (message) => this.lost(client, message));
-    client = connect(transport, CLIENT, { session: "shared" });
+    client = connect(transport, { name: clientName(), kind: "human" }, { session: "shared" });
     this.opening = client;
     for (const [event, fns] of this.eventListeners) for (const fn of fns) client.on(event, fn);
     try {
