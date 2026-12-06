@@ -71,8 +71,8 @@
 use std::time::Instant;
 
 use ursa_core::algo::{
-    betweenness, bfs_distances, closeness_directed, k_hop_distances_masked, label_propagation,
-    louvain, shortest_path, shortest_path_counted, triangle_count,
+    betweenness, bfs_distances, closeness_directed, clustering_coefficient, k_hop_distances_masked,
+    label_propagation, louvain, shortest_path, shortest_path_counted, triangle_count,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, Topology};
@@ -183,6 +183,27 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 /// seconds: C's `clock()`, which counts microseconds on Linux and on macOS
 /// alike (`/proc/self/stat`, read before, is Linux's only, so a Mac printed
 /// 0.0 CPU-s). Elsewhere it is not known.
+/// A line of `/proc/self/status` in KiB (`VmRSS:`, `VmHWM:`), where there is
+/// one.
+fn status_kib(key: &str) -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with(key))?;
+    line[key.len()..]
+        .trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Resets the process's peak resident memory to what it holds now (Linux:
+/// `clear_refs` 5) and returns that, so `VmHWM` after a kernel is its own
+/// peak. `None` where that cannot be done.
+fn reset_peak() -> Option<u64> {
+    std::fs::write("/proc/self/clear_refs", "5").ok()?;
+    status_kib("VmRSS:")
+}
+
 fn cpu_seconds() -> Option<f64> {
     #[cfg(unix)]
     {
@@ -251,9 +272,14 @@ fn main() {
     let again = cold.then(|| (src.clone(), dst.clone()));
     let mut t = Topology::build(vertices, src, dst);
     // Built before timing, as an index read from storage has them.
-    t.incoming();
-    if kernel == "triangles" {
-        t.undirected();
+    // Not for `--cold` triangles or clustering: their graph is read with
+    // neither the transpose nor the undirected view built.
+    let triangle_family = kernel == "triangles" || kernel == "clustering";
+    if !(cold && triangle_family) {
+        t.incoming();
+        if triangle_family {
+            t.undirected();
+        }
     }
     // The sources of `bfs` and `hop`, picked before the clock starts.
     let picked = search_sources(&t, sources);
@@ -279,6 +305,7 @@ fn main() {
         let mut communities = None;
         // Where `bfs` and `hop` stop the clock: before hashing their output.
         let mut stop = None;
+        let rss_before = reset_peak();
         let (start, cpu) = (Instant::now(), cpu_seconds());
         let mut result = match kernel.as_str() {
             "none" => String::new(),
@@ -287,6 +314,11 @@ fn main() {
                 let total: u64 = counts.iter().sum();
                 let hash = fnv(counts.iter().copied());
                 format!("{} triangles, result hash {hash:016x}", total / 3)
+            }
+            "clustering" => {
+                let c = clustering_coefficient(&t, None);
+                let hash = fnv(c.iter().map(|x| x.to_bits()));
+                format!("result hash {hash:016x}")
             }
             "betweenness" => {
                 // A fraction that samples exactly `sources` nodes.
@@ -414,6 +446,15 @@ fn main() {
             );
         }
         println!("{kernel}: {edges} edges, {vertices} nodes: {wall:.2} s wall, {cpu} CPU-s");
+        if let (Some(before), Some(peak)) = (rss_before, status_kib("VmHWM:")) {
+            // The kernel's own peak, above what the process held before it.
+            println!(
+                "peak RSS during the kernel: {} MiB ({} MiB before it, +{:.2} B/edge)",
+                peak / 1024,
+                before / 1024,
+                (peak.saturating_sub(before) * 1024) as f64 / edges as f64
+            );
+        }
         println!("{result}");
     }
 }

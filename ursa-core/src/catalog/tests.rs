@@ -770,11 +770,11 @@ fn the_triangle_family_shares_one_pass_and_matches_the_kernels() {
         let tri = eval
             .evaluate(&Call::TriangleCount, Inputs::default())
             .unwrap();
-        let first = eval.triangles.as_ref().unwrap().1.as_ptr();
+        let first = eval.triangles.as_ref().unwrap().0.as_ptr();
         let cc = eval
             .evaluate(&Call::ClusteringCoefficient, Inputs::default())
             .unwrap();
-        let second = eval.triangles.as_ref().unwrap().1.as_ptr();
+        let second = eval.triangles.as_ref().unwrap().0.as_ptr();
         assert_eq!(first, second, "clustering re-ran the triangle pass");
         assert_eq!(u64s(&tri[0]), triangle_count(&t, mask));
         // Exact: the shared path runs the identical float operations.

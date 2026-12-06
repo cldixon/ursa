@@ -11,11 +11,11 @@ use super::call::Call;
 use super::stats;
 use crate::algo::{
     betweenness, betweenness_weighted, closeness_directed, closeness_weighted_directed,
-    clustering_from_triangles, connected_components_strong, connected_components_weak, degree,
+    clustering_from_degrees, connected_components_strong, connected_components_weak, degree,
     label_propagation, layout_circle, layout_fa2, layout_fa2_multilevel, layout_fr, layout_random,
-    louvain, louvain_weighted, neighbor_aggregate, pagerank, pagerank_weighted, per_node_triangles,
-    symmetric_view, symmetric_view_weighted, undirected_view, Fa2Multilevel, Fa2Params,
-    LayoutParams, MultilevelParams, PageRankParams, UndirectedView,
+    louvain, louvain_weighted, neighbor_aggregate, pagerank, pagerank_weighted, symmetric_view,
+    symmetric_view_weighted, triangles_and_degrees, undirected_view, Fa2Multilevel, Fa2Params,
+    LayoutParams, MultilevelParams, PageRankParams,
 };
 use crate::topology::{Direction, EdgeMask, Topology};
 
@@ -123,8 +123,9 @@ pub struct Evaluator<'a> {
     mask: Option<&'a EdgeMask>,
     /// Computed outputs, by call and weight address.
     pub(super) memo: HashMap<(Call, Option<usize>), Arc<[ArrayRef]>>,
-    /// The undirected view and its per-node triangle counts.
-    pub(super) triangles: Option<(UndirectedView<'a>, Vec<u64>)>,
+    /// The per-node triangle counts and undirected degrees (not the
+    /// undirected view: see [`triangles_and_degrees`]).
+    pub(super) triangles: Option<(Vec<u64>, Vec<u32>)>,
     /// The masked unweighted symmetric view (unmasked, the topology caches it).
     symmetric: Option<Topology>,
     /// The weighted symmetric views and their per-row weights, by the address of
@@ -259,12 +260,11 @@ impl<'a> Evaluator<'a> {
         self.transposed.get_or_insert_with(|| topo.transposed())
     }
 
-    /// The undirected view and per-node triangle counts, computed on first use.
-    fn triangles(&mut self) -> &(UndirectedView<'a>, Vec<u64>) {
+    /// The per-node triangle counts and undirected degrees, computed on
+    /// first use.
+    fn triangles(&mut self) -> &(Vec<u64>, Vec<u32>) {
         if self.triangles.is_none() {
-            let view = undirected_view(self.topo, self.mask);
-            let counts = per_node_triangles(view.get());
-            self.triangles = Some((view, counts));
+            self.triangles = Some(triangles_and_degrees(self.topo, self.mask));
         }
         self.triangles
             .as_ref()
@@ -373,17 +373,16 @@ impl<'a> Evaluator<'a> {
                 if topo.n_nodes() == 0 {
                     return one(Arc::new(UInt64Array::from(Vec::<u64>::new())));
                 }
-                let (_, counts) = self.triangles();
+                let (counts, _) = self.triangles();
                 one(Arc::new(UInt64Array::from(counts.clone())))
             }
             Call::ClusteringCoefficient => {
                 if topo.n_nodes() == 0 {
                     return one(Arc::new(Float64Array::from(Vec::<f64>::new())));
                 }
-                let (view, counts) = self.triangles();
-                one(Arc::new(Float64Array::from(clustering_from_triangles(
-                    view.get(),
-                    counts,
+                let (counts, degree) = self.triangles();
+                one(Arc::new(Float64Array::from(clustering_from_degrees(
+                    degree, counts,
                 ))))
             }
             Call::Closeness { direction } => {
