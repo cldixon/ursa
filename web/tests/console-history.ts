@@ -118,7 +118,7 @@ check(
   await page.locator("#history").innerText(),
 );
 const list = await page.locator("#history ol.hx-list").getAttribute("aria-label");
-check(/History/.test(list ?? ""), "History is a list, labelled", String(list));
+check(/Record/.test(list ?? ""), "the Record is a list, labelled", String(list));
 
 // ---------------------------------------------------------------- two queries and a step
 

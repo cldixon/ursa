@@ -357,8 +357,14 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     schedule();
   });
   // Presence names the agents (the filter) and the graph this page shows (attach selection).
-  paired.on("presence", () => schedule());
-  paired.on("selection", () => schedule());
+  // They change often (each click selects): only the composer and the
+  // filter's name follow them, not the list.
+  const light = () => {
+    renderComposer();
+    filters.querySelector('[data-filter="agent"]').textContent = agentName();
+  };
+  paired.on("presence", light);
+  paired.on("selection", light);
   paired.on("connect", () => schedule());
 
   async function load(hello) {
