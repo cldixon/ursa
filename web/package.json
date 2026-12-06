@@ -35,6 +35,7 @@
     "test:console-editor": "bun tests/console-editor.ts",
     "test:console-history": "bun tests/console-history.ts",
     "test:console-inspector": "bun tests/console-inspector.ts",
+    "test:console-paired": "bun tests/console-paired.ts",
     "test:console-all": "bun tests/console-all.ts",
     "preview": "bun scripts/preview.ts"
   }

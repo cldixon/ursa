@@ -25,6 +25,16 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   notes and findings are shared, and `explorer.selection` queries what each
   client has selected. The shell's one graph works as before. Covered by
   `ursa-shell/src/session_paired_tests.rs` and `ursa-server/tests/paired.rs`.
+- **A scripted agent pairs with the console** (URSA-90). `web/scripts/agent.ts`
+  joins `ursa serve`'s shared session as an agent, with the token in the
+  socket's address and the page's `Origin`, and runs a script of protocol
+  steps, logging each reply and event. Its demo, `agent-demo.json`, tells
+  the karate club's "Bridges" story: a tab of its own, `.expand` and
+  `.find`, a selection, a note, a finding from drafting to new, and a
+  proposal on the human's tab. `web/tests/console-paired.ts` runs it beside a
+  human client and checks presence, `forbidden`, that the human's tab
+  changes only when a proposal is applied, preview, apply, `cancel {client}`
+  and pause; `console-all.ts` runs it as `paired`.
 - **The design system names who did a thing: you or the agent**
   (URSA-91). `ursa-design` gains actor tokens that follow the mode but not
   the palette: `--ursa-actor-you` (violet), and the agent's mint in

@@ -1118,8 +1118,8 @@ dot-command through `feed`; the running mark and Cancel; Esc then Tab
 leaving the editor; `insert()`; and the text kept across a reload. With a
 screenshot dir it saves `editor-*.png`.
 
-`tests/console-all.ts` runs these four (with `tests/console-history.ts`
-and `tests/console-inspector.ts`, below) in turn, each a process of its own
+`tests/console-all.ts` runs these four (with `tests/console-history.ts`,
+`tests/console-inspector.ts` and `tests/console-paired.ts`, below) in turn, each a process of its own
 with its own `ursa serve` (the first on PORT, the next on PORT + 1, ...),
 then prints a summary of each suite's checks and every failed one, and exits
 1 if any check failed or any suite stopped early:
@@ -1130,7 +1130,7 @@ bun run test:console-all -- 9100 "" "" --only panels             # or --skip edi
 ```
 
 With an out dir, each suite's screenshots and output go to
-`OUT/<suite>/` (`console`, `editor`, `panels`, `history`, `inspector`). Each runs in a process
+`OUT/<suite>/` (`console`, `editor`, `panels`, `history`, `inspector`, `paired`). Each runs in a process
 group of its own, killed once it exits, so a suite that throws cannot leave
 its server running. CI runs it as a third leg of `shell-e2e.yml`, "Ursa
 Console (browser e2e over ursa serve)", built exactly as the socket leg is
@@ -1162,6 +1162,63 @@ the polite announcements; and the fallback to the other selection, then the
 empty state. It waits for conditions, never a fixed time. With a screenshot
 dir it saves `inspector-node-{light,dark}-1440x900.png` and
 `inspector-row-{light,dark}-1440x900.png`.
+
+`tests/console-paired.ts` (`bun run test:console-paired -- 9141`, the same
+arguments) tests paired mode at the protocol, with no browser: a human
+client opens a tab of Mr. Hi's circle and the scripted agent runs
+`scripts/agent-demo.json`. It checks client ids and presence; that the agent
+cannot explore the human's tab (`forbidden`), pause the agents or stop the
+human; that the demo's note, finding (drafting, then new) and proposal are
+in the Record; that nothing the agent does changes the human's tab; that a
+preview replies with a delta and changes nothing, and applying it bumps the
+tab's version as the human's step; and `cancel {client}`, `agent.pause` and
+`agent.resume`. With an out dir it saves the agent's transcript,
+`agent.log`. The console page's side of it (the agent's tab and presence on
+screen) is a TODO in the suite, for when that UI lands.
+
+### The scripted agent
+
+`scripts/agent.ts` is a client of `ursa serve`'s shared session that says
+hello as `{name: "Claude", kind: "agent"}` and runs a script of protocol
+steps, logging each reply and the events it hears, one line each:
+
+```sh
+ursa serve .data                      # prints http://127.0.0.1:4280/console/?token=…
+bun scripts/agent.ts "http://127.0.0.1:4280/console/?token=…"            # runs scripts/agent-demo.json
+bun scripts/agent.ts 4280 my-script.json --step-ms 0 --token "$TOKEN"   # or URSA_TOKEN=
+```
+
+A client that is not a browser gets in as the page does, with two
+differences: it sends the token as `?token=` in the socket's address
+(`ws://127.0.0.1:PORT/session?token=…`) instead of in the page's cookie, and
+it must send the page's `Origin` itself (`http://127.0.0.1:PORT`), as
+`/session` refuses an upgrade without it. The link `ursa serve` prints has
+the token; the agent reads it from there.
+
+A script is `{name, about, steps}`. A step is one request, `{op, args}`,
+with `say` (a line for the log), `pause` (ms after it; `--step-ms` by
+default, 800), `save` (keep its result under a name, with `entry`, the id of
+the Record entry it made) and `expect` (an error kind it should fail with).
+In `args`, `"$name.path"` is a saved value: `"$found.selected"`, or
+`"$who.clients[kind=human].graph"` for the tab the human shows.
+
+The demo, "Bridges", needs the karate club's graph and a tab the human
+shows. In the console, run
+
+```sql
+CREATE VIEW members AS SELECT * FROM 'karate_nodes.parquet';
+CREATE VIEW ties AS SELECT * FROM 'karate_edges.parquet';
+CREATE PROPERTY GRAPH karate VERTEX TABLES (members KEY (id)) EDGE TABLES (ties SOURCE KEY (src) REFERENCES members (id) DESTINATION KEY (dst) REFERENCES members (id));
+SELECT * FROM hop(karate, seeds => [0], steps => 1, direction => 'both');
+```
+
+and draw the last result, then start the agent. It looks up who is here and
+which tab the human shows, counts the ties that cross from Mr. Hi's side to
+the Officer's, opens a tab of its own on the Officer's circle, expands 32
+(which brings in 2), finds Mr. Hi's members there and keeps them as its
+selection, checks betweenness, posts a note on the selection, drafts a
+finding and makes it new ("Member 2 is the club's bridge"), and proposes
+`.expand 2` in the human's tab, with a note on what the preview will show.
 
 ## Datasets
 

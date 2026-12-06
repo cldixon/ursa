@@ -11,9 +11,11 @@
 // - `editor`: tests/console-editor.ts (the SQL editor);
 // - `panels`: tests/console-panels.ts (Catalog and Sources);
 // - `history`: tests/console-history.ts (the History panel);
-// - `inspector`: tests/console-inspector.ts (the Inspector panel).
+// - `inspector`: tests/console-inspector.ts (the Inspector panel);
+// - `paired`: tests/console-paired.ts (paired mode: a human and the scripted
+//   agent, scripts/agent.ts, on one session).
 //
-// Each starts `ursa serve` itself (four of them on a root of their own), so
+// Each starts `ursa serve` itself (five of them on a root of their own), so
 // each runs as a process of its own, on a port of its own: the first on PORT,
 // the next on PORT + 1, and so on. The binary is a build with `--features
 // serve` (by default $CARGO_TARGET_DIR/release/ursa; URSA_BIN= also names
@@ -38,6 +40,7 @@ const SUITES: Record<string, string> = {
   panels: "console-panels.ts",
   history: "console-history.ts",
   inspector: "console-inspector.ts",
+  paired: "console-paired.ts",
 };
 /** A suite that has not finished in this long has hung. */
 const TIMEOUT_MS = 15 * 60_000;
