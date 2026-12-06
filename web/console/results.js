@@ -400,7 +400,8 @@ export function createResults({ mount, session }) {
     tab.reply.rows = g.nodes ?? tab.reply.rows;
     tab.parts.text.textContent = tab.label;
     tab.parts.rows.textContent = compact(tab.reply.rows);
-    const whose = ownerKind(tab.owner) === "you" ? "Your" : `${tab.owner?.name ?? "Another client"}'s`;
+    // (A tab this page opened before a reconnect is another client id's, but still "You".)
+    const whose = ownerKind(tab.owner) === "you" || tab.owner?.name === "You" ? "Your" : `${tab.owner?.name ?? "Another client"}'s`;
     const what = tab.kind === "preview" ? `${whose} proposed graph, previewed: nothing is applied yet` : `${whose} graph tab ${tab.graph}`;
     tab.button.setAttribute("aria-label", `${tab.label}, ${count(tab.reply.rows, "node")}, ${whose.toLowerCase()} graph`);
     tab.button.title = `${tab.title}\n${count(tab.reply.rows, "node")}${g.edges != null ? `, ${count(g.edges, "edge")}` : ""} · ${what}`;
