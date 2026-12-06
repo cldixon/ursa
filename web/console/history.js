@@ -188,7 +188,16 @@ export function mountHistory(mount, { session, results = null } = {}) {
 
   function add(entry, { announce = false } = {}) {
     if (!entry || typeof entry.id !== "number") return;
-    if (entries.has(entry.id)) return;
+    // An entry comes again when its step ends (`running`, then `done`, with
+    // the same id: §4.8), and when a note, finding or proposal changes: the
+    // later one is kept, with the pane command it came from.
+    const known = entries.get(entry.id);
+    if (known) {
+      entries.set(entry.id, { ...entry, via: known.via });
+      if (announce && entry.state !== "running") say(spoken(entry));
+      schedule();
+      return;
+    }
     const mine = pendingVia.findIndex((p) => p.command === entry.summary && entry.op.startsWith("graph."));
     if (mine >= 0) {
       entry.via = pendingVia[mine].via;
@@ -196,7 +205,7 @@ export function mountHistory(mount, { session, results = null } = {}) {
     }
     entries.set(entry.id, entry);
     highest = Math.max(highest, entry.id);
-    if (announce) say(spoken(entry));
+    if (announce && entry.state !== "running") say(spoken(entry));
     schedule();
   }
 
