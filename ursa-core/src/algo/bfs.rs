@@ -119,13 +119,15 @@ fn reversed(dir: Direction) -> Direction {
 /// Whether a search from the target, against `dir`, costs nothing to set
 /// up. In direction `in` or `both` the one-ended search reads the
 /// in-adjacency anyway, so the transpose is built either way; in direction
-/// `out` it is used only if it is already in memory: a point query never
-/// builds it, nor reads a stored one (URSA-104). With a mask, the edge ids
-/// of the adjacency only the backward side reads must be built as well,
-/// as building them is a pass over every edge.
+/// `out` it is used only if it is in memory or stored in the index file
+/// ([`Topology::incoming_is_cheap`], the rule the frontier kernels use): a
+/// point query never builds it (URSA-104). With a mask, the adjacency only
+/// the backward side reads must be in memory with its edge ids built as
+/// well, as building them is a pass over every edge.
 fn reverse_at_hand(topo: &Topology, mask: Option<&EdgeMask>, dir: Direction) -> bool {
     let ids_ready = |adj: &crate::topology::Adjacency| mask.is_none() || adj.edge_ids.is_built();
     match dir {
+        Direction::Out if mask.is_none() => topo.incoming_is_cheap(),
         Direction::Out => topo.incoming_if_built().is_some_and(ids_ready),
         Direction::In => ids_ready(topo.out()),
         Direction::Both => true,
