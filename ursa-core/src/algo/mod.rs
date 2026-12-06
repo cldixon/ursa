@@ -50,8 +50,9 @@ mod warm;
 
 pub use betweenness::{betweenness, betweenness_weighted};
 pub use bfs::{
-    bfs_distances, dijkstra_distances, shortest_path, shortest_path_masked, shortest_path_weighted,
-    shortest_path_weighted_with_cost, shortest_path_weighted_with_cost_masked,
+    bfs_distances, dijkstra_distances, shortest_path, shortest_path_counted, shortest_path_masked,
+    shortest_path_weighted, shortest_path_weighted_with_cost,
+    shortest_path_weighted_with_cost_masked,
 };
 pub use closeness::{
     closeness, closeness_directed, closeness_weighted, closeness_weighted_directed,

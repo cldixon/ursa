@@ -12,6 +12,22 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
+### Changed
+
+- **Unweighted `shortest_path` searches from both ends** (URSA-104):
+  forward from the source and backward from the target, a level at a time
+  on the side with fewer frontier edges, until the two meet. It returns
+  the same path as before, ties included, on any thread count: the path
+  is walked from the source, taking at each node the first neighbour one
+  step nearer the target, which is the path the one-ended search picks.
+  In direction `out` the backward side needs the in-adjacency; when it is
+  not in memory (a graph just loaded) the search stays one-ended rather
+  than build or read a transpose for one lookup. Directions `in` and
+  `both` read it anyway. On a 4M-edge R-MAT graph (262K nodes, 300 random
+  pairs, 4 shared cores) a search reaches 30 to 45 times fewer nodes and takes
+  0.15 ms where it took 4.0 ms on one thread and 12 ms on four
+  (`rmat_kernel --kernel pairs`).
+
 ## [0.15.0] — 2026-12-05
 
 ### Highlights

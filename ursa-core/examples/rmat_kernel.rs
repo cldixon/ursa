@@ -50,7 +50,11 @@
 //! not depend on the thread count). `--kernel apl` is `avg_path_length` from
 //! about `--sources K` sources. `--kernel path` is `shortest_path` from the
 //! hub to each other source and to the last node id. Each follows
-//! `--direction` (#452). `--cold` runs the kernel on a graph whose transpose
+//! `--direction` (#452). `--kernel pairs --pairs P` is `shortest_path`
+//! between `P` random pairs of nodes with an edge, searched from both ends
+//! and then from the source alone, with the time and the nodes reached of
+//! each (URSA-104; with `--cold` and direction `out`, both are one-ended).
+//! `--cold` runs the kernel on a graph whose transpose
 //! is not built, as a graph just loaded is: a search in direction `out` then
 //! stays top-down (URSA-81). `--top-down-min E` reads a top-down level in
 //! parallel from `E` frontier edges on, in place of the default (a number
@@ -68,7 +72,7 @@ use std::time::Instant;
 
 use ursa_core::algo::{
     betweenness, bfs_distances, closeness_directed, k_hop_distances_masked, label_propagation,
-    louvain, shortest_path, triangle_count,
+    louvain, shortest_path, shortest_path_counted, triangle_count,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, Topology};
@@ -253,6 +257,19 @@ fn main() {
     }
     // The sources of `bfs` and `hop`, picked before the clock starts.
     let picked = search_sources(&t, sources);
+    // The pairs of `pairs`: random nodes with an edge.
+    let mut pairs = Vec::new();
+    if kernel == "pairs" {
+        let n = t.n_nodes() as u64;
+        let has_edge = |u: u32| t.out().degree(u) + t.incoming().degree(u) > 0;
+        let mut st = 104u64;
+        while pairs.len() < number("--pairs").unwrap_or(200) {
+            let (s, d) = ((next(&mut st) % n) as u32, (next(&mut st) % n) as u32);
+            if has_edge(s) && has_edge(d) {
+                pairs.push((s, d));
+            }
+        }
+    }
     if let Some((src, dst)) = again {
         // The same graph with no transpose built.
         t = Topology::build(vertices, src, dst);
@@ -331,6 +348,35 @@ fn main() {
                 format!(
                     "{dir:?}, {} targets, {found} found, result hash {hash:016x}",
                     paths.len()
+                )
+            }
+            "pairs" => {
+                // `--pairs P` random pairs of nodes with an edge, searched
+                // from both ends and then from the source alone (URSA-104):
+                // the same paths, the time and the nodes reached of each.
+                let run = |two: bool| {
+                    let start = Instant::now();
+                    let got: Vec<_> = pairs
+                        .iter()
+                        .map(|&(s, d)| shortest_path_counted(&t, None, s, d, dir, two))
+                        .collect();
+                    (start.elapsed().as_secs_f64(), got)
+                };
+                let (t2, two) = run(true);
+                let (t1, one) = run(false);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let same = two.iter().zip(&one).all(|(a, b)| a.0 == b.0);
+                let found = one.iter().filter(|r| r.0.is_some()).count();
+                let reached =
+                    |r: &[(Option<Vec<u32>>, usize)]| r.iter().map(|x| x.1).sum::<usize>();
+                format!(
+                    "{dir:?}, {} pairs, {found} connected, same paths {same}; two-ended \
+                     {:.3} ms/pair, {} nodes reached; one-ended {:.3} ms/pair, {} reached",
+                    pairs.len(),
+                    t2 * 1e3 / pairs.len() as f64,
+                    reached(&two),
+                    t1 * 1e3 / pairs.len() as f64,
+                    reached(&one),
                 )
             }
             "apl" => {
