@@ -908,7 +908,11 @@ static assets and an R2 bucket.
   and a drawing under its query. Choosing an entry shows its result's tab,
   or offers to run it again; Copy as SQL copies a script the shell replays.
   It takes the graph pane's commands (`results.setCommandsSink`), so the
-  Results panel's Steps list under the graph shows only without it.
+  Results panel's Steps list under the graph shows only without it. In paired mode (`design/console.md` §4.8),
+  `paired.js` keeps the session's clients, graph tabs, selections, findings
+  and proposals; `presence.js` shows the agents in the header, with Pause;
+  and the Results panel draws each graph tab with its owner, the agent's
+  selection as halos, and a proposal's preview (`results.previewProposal`).
   `bun run build` (or
   `bun run console` alone) copies it, with apache-arrow bundled as
   `vendor/arrow.mjs` and CodeMirror (MIT, pinned in `package.json`, from

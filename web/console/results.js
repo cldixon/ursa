@@ -34,8 +34,28 @@
 // - The session keeps 16 results, within 256 MB: a tab whose result has gone
 //   (`not_found`, from fetch, export or graph.open) says so and offers to run
 //   its statement again, in its place.
+// - Paired mode (§4.8, C4: a human and an agent in one session), with the
+//   session's `graphs` capability: a result's first drawing opens a graph
+//   tab of its own (`graph.open {result, new: true}`), whose id the tab
+//   keeps and names in every graph op (explore, find, inspect, notShown,
+//   close), and `graph.focus` when it is shown. Leaving a tab keeps its
+//   drawing (the pane's snapshotState: positions, camera, selections), and
+//   coming back puts it back with no engine call (showSent, restoreState).
+//   An agent's graph tabs are tabs here too, with a mint dot (yours are
+//   violet), drawn with `graph.open {graph}`. Another client's change to a
+//   tab never redraws it: a shown tab says "Claude changed this graph ·
+//   Update", a hidden one gets an unread dot. A tab the session closed (it
+//   keeps 8) says so. The agent's selection is drawn as dashed mint halos,
+//   with "Claude is looking at 3" beside it and a legend; the user's own
+//   selection goes to the session (`selection.set`).
+// - Proposals (URSA-94), for the Record: previewProposal(p) shows its tab
+//   and draws its delta as ghosts, with a banner (Apply, Exit preview; Esc
+//   leaves it); a `.graph` proposal's new graph is shown in a tab of its own
+//   meanwhile. exitPreview(), applyProposal(p) (the change is drawn: the one
+//   agent change the human chose), showGraph(id), and on("preview", fn).
 import { createTable, PAGE } from "./table.js";
 import { createPane } from "/graph-pane.js";
+import { paired } from "./paired.js";
 
 const FORMATS = [
   { format: "csv", name: "CSV", ext: "csv", type: "text/csv" },
@@ -178,7 +198,7 @@ export function createResults({ mount, session }) {
   /** A tab for `sql`'s result (`reply`, query's result), before `before`. */
   function addTab(sql, reply, before = null) {
     const n = ++made;
-    const tab = { n, sql, reply, id: reply.result, view: "table", dropped: false, plan: null };
+    const tab = { n, kind: "result", sql, reply, id: reply.result, view: "table", dropped: false, plan: null, graph: null, owner: paired.me, saved: null, sent: null, behind: null, unread: false };
     const label = shorten(sql);
     tab.label = label;
 
@@ -190,17 +210,7 @@ export function createResults({ mount, session }) {
     text.textContent = label;
     const rows = el("span", "rs-tab-count");
     rows.textContent = compact(reply.rows);
-    const close = el("span", "rs-tab-close", { "aria-hidden": "true", title: "Close (Delete)" }, ICON.close);
-    close.addEventListener("pointerdown", (e) => e.stopPropagation());
-    close.addEventListener("click", (e) => {
-      e.stopPropagation();
-      closeTab(tab);
-    });
-    button.append(text, rows, close);
-    button.addEventListener("click", () => select(tab));
-    // A middle click closes, as in a browser.
-    button.addEventListener("auxclick", (e) => e.button === 1 && closeTab(tab));
-    tab.button = button;
+    tabControls(tab, button, text, rows);
 
     // Its panel: the views' tabs, the result's numbers, Export; then the views.
     const panel = el("div", "rs-panel", { role: "tabpanel", id: `rs-panel-${n}`, "aria-labelledby": `rs-tab-${n}`, hidden: "" });
@@ -315,6 +325,93 @@ export function createResults({ mount, session }) {
     return tab;
   }
 
+  /**
+   * The parts every tab's button has: the owner's dot before its label
+   * (violet yours, mint an agent's), the count after it, its ×, and the
+   * unread dot an unseen change sets.
+   */
+  function tabControls(tab, button, text, rows) {
+    const owner = el("span", "rs-tab-owner", { "aria-hidden": "true" });
+    owner.dataset.owner = ownerKind(tab.owner);
+    const unread = el("span", "rs-tab-unread", { hidden: "", title: "Changed since you last looked" });
+    const close = el("span", "rs-tab-close", { "aria-hidden": "true", title: "Close (Delete)" }, ICON.close);
+    close.addEventListener("pointerdown", (e) => e.stopPropagation());
+    close.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeTab(tab);
+    });
+    button.append(owner, text, rows, unread, close);
+    button.addEventListener("click", () => select(tab));
+    // A middle click closes, as in a browser.
+    button.addEventListener("auxclick", (e) => e.button === 1 && closeTab(tab));
+    tab.button = button;
+    tab.parts = { owner, text, rows, unread };
+  }
+
+  /** Whose a tab is, for its dot: "you", "agent" or "other" (another human). */
+  function ownerKind(owner) {
+    if (!owner || paired.isMe(owner)) return "you";
+    return owner.kind === "agent" ? "agent" : "other";
+  }
+
+  /**
+   * A tab of a graph tab the session has and this page did not draw from a
+   * result (`g`, as `graphs` lists it): an agent's, or a proposal's new
+   * graph, previewed (`preview`: it has no tab in the session, and nothing
+   * in it can be changed). It has the Graph view only.
+   */
+  function addGraphTab(g, { preview = false } = {}) {
+    const n = ++made;
+    const tab = { n, kind: preview ? "preview" : "graph", sql: "", reply: { rows: g.nodes ?? 0, columns: [], graph: "graph" }, id: null, view: "graph", dropped: false, plan: null, graph: preview ? null : g.id, owner: g.owner ?? null, saved: null, sent: null, behind: null, unread: false, title: g.title ?? g.id };
+    const button = el("div", "rs-tab rs-graph-tab", { role: "tab", id: `rs-tab-${n}`, "aria-controls": `rs-panel-${n}`, "aria-selected": "false", tabindex: "-1", "aria-keyshortcuts": "Delete" });
+    if (preview) button.classList.add("preview");
+    const text = el("span", "rs-tab-label");
+    const rows = el("span", "rs-tab-count");
+    tabControls(tab, button, text, rows);
+    const panel = el("div", "rs-panel", { role: "tabpanel", id: `rs-panel-${n}`, "aria-labelledby": `rs-tab-${n}`, hidden: "" });
+    const tools = el("div", "rs-tools");
+    const meta = el("span", "rs-meta");
+    tools.append(meta);
+    const graphView = el("div", "rs-view rs-graph-view", { role: "tabpanel", "aria-label": "Graph" });
+    const idle = el("div", "rs-idle");
+    const idleText = el("p");
+    const draw = el("button", "rs-button", { type: "button" }, `${ICON.graph}<span>Draw the graph</span>`);
+    draw.addEventListener("click", () => drawGraph(tab, { fresh: true }));
+    idle.append(idleText, draw);
+    graphView.append(idle);
+    tab.idle = { box: idle, text: idleText, draw };
+    tab.views = { graph: graphView };
+    tab.viewTabs = {};
+    tab.meta = meta;
+    panel.append(tools, graphView);
+    tab.panel = panel;
+    labelGraphTab(tab, g);
+    tablist.append(button);
+    panels.append(panel);
+    tabs.push(tab);
+    update();
+    return tab;
+  }
+
+  /** A graph tab's label, count and line, from its entry in `graphs` (`g`). */
+  function labelGraphTab(tab, g) {
+    tab.title = g.title ?? tab.title;
+    tab.label = shorten(tab.title, 34);
+    tab.reply.rows = g.nodes ?? tab.reply.rows;
+    tab.parts.text.textContent = tab.label;
+    tab.parts.rows.textContent = compact(tab.reply.rows);
+    const whose = ownerKind(tab.owner) === "you" ? "Your" : `${tab.owner?.name ?? "Another client"}'s`;
+    const what = tab.kind === "preview" ? `${whose} proposed graph, previewed: nothing is applied yet` : `${whose} graph tab ${tab.graph}`;
+    tab.button.setAttribute("aria-label", `${tab.label}, ${count(tab.reply.rows, "node")}, ${whose.toLowerCase()} graph`);
+    tab.button.title = `${tab.title}\n${count(tab.reply.rows, "node")}${g.edges != null ? `, ${count(g.edges, "edge")}` : ""} · ${what}`;
+    tab.meta.innerHTML = "";
+    const b = el("b");
+    b.textContent = what;
+    const rest = el("span");
+    rest.textContent = `${count(tab.reply.rows, "node")}${g.edges != null ? ` · ${count(g.edges, "edge")}` : ""}`;
+    tab.meta.append(b, " ", el("span", "sep", {}, "·"), " ", rest);
+  }
+
   /** Show `tab`'s result. */
   function select(tab) {
     if (!tab) return;
@@ -331,6 +428,11 @@ export function createResults({ mount, session }) {
 
   /** Show `tab` as its table, its graph or its plan. */
   function showView(tab, name) {
+    if (tab.kind !== "result") {
+      tab.view = "graph";
+      if (tab === selected) return openGraph(tab);
+      return Promise.resolve(false);
+    }
     if (!tab.viewTabs[name]) name = "table";
     tab.view = name;
     for (const [view, b] of Object.entries(tab.viewTabs)) {
@@ -340,30 +442,38 @@ export function createResults({ mount, session }) {
       b.tabIndex = on ? 0 : -1;
       tab.views[view].hidden = !on;
     }
-    if (tab !== selected) return;
-    if (name === "graph") openGraph(tab);
+    if (tab !== selected) return Promise.resolve(false);
     if (name === "plan") showPlan(tab);
+    return name === "graph" ? openGraph(tab) : Promise.resolve(false);
   }
 
-  /** Close `tab`: the session frees its result. */
-  function closeTab(tab) {
+  /** Close `tab`: the session frees its result. `next`: the tab to show, if it was shown (by default the one beside it). */
+  function closeTab(tab, { next: then = undefined } = {}) {
     const at = tabs.indexOf(tab);
     if (at < 0) return Promise.resolve();
     const hadFocus = root.contains(document.activeElement);
+    if (previewing?.tab === tab) exitPreview();
     if (drawnFor === tab) {
+      // Its graph tab closes with the pane (graph.close {graph}), if it is this page's.
       pane?.close();
       drawnFor = null;
       parking.append(paneWrap);
+    } else if (tab.graph && ownerKind(tab.owner) === "you") {
+      direct("graph.close", { graph: tab.graph }).catch(() => {});
     }
+    // An agent's graph tab is the agent's: closing it here only stops showing it.
+    if (tab.graph && tab.kind === "graph") dismissed.add(tab.graph);
+    tab.graph = null;
+    tab.saved = null;
     tabs.splice(at, 1);
     tab.button.remove();
     tab.panel.remove();
     tab.closed = true;
-    const freed = tab.dropped ? Promise.resolve() : direct("close", { result: tab.id }).catch(() => {});
+    const freed = tab.dropped || !tab.id ? Promise.resolve() : direct("close", { result: tab.id }).catch(() => {});
     if (selected === tab) {
       selected = null;
-      const next = tabs[Math.min(at, tabs.length - 1)];
-      if (next) select(next);
+      const next = then === undefined ? tabs[Math.min(at, tabs.length - 1)] : then;
+      if (next && !next.closed) select(next);
     }
     if (hadFocus) (selected?.button ?? document.getElementById("results"))?.focus();
     update();
@@ -515,15 +625,71 @@ export function createResults({ mount, session }) {
   paneWrap.append(stepsBox);
   parking.append(paneWrap);
 
-  /** The pane's engine: graph.open draws the target's kept result. */
+  /** Whether the session has graph tabs (§4.8): a result's drawing is a tab of its own. */
+  const tabbed = () => paired.capable("graphs");
+
+  /** The ops that act on one graph tab: they name the tab drawn. */
+  const ON_GRAPH = new Set(["graph.explore", "graph.find", "graph.notShown", "graph.inspect", "graph.close"]);
+
+  /**
+   * The pane's engine. graph.open draws the target tab: a result's first
+   * drawing opens a graph tab of its own (`{result, new: true}`), and a tab
+   * the session has is sent as it is (`{graph}`). Every other op names the
+   * tab drawn (`graph`), so that another client's focus never changes what
+   * it acts on.
+   */
   const paneEngine = {
     call(op, args = {}) {
-      if (op === "graph.open" && target) {
+      if (op === "graph.open") {
+        // Only ever a tab's drawing: a bare graph.open would draw in this
+        // client's focused tab, changing it.
+        if (!target) return Promise.reject(Object.assign(new Error("no tab to draw"), { kind: "cancelled" }));
         const tab = target;
-        return session.run(op, { ...args, result: tab.id }, { label: `graph of ${tab.id}` }).catch((e) => {
-          openError = e;
-          throw e;
-        });
+        const which = !tabbed() ? { result: tab.id } : tab.graph ? { graph: tab.graph } : { result: tab.id, new: true };
+        return session.run(op, { ...args, ...which }, { label: `graph of ${tab.id ?? tab.graph}` }).then(
+          (r) => {
+            if (tabbed() && r.graph) {
+              tab.graph = r.graph;
+              tab.owner = r.owner ?? tab.owner;
+              tab.version = r.version ?? null;
+              tab.behind = null;
+            }
+            return r;
+          },
+          (e) => {
+            openError = e;
+            throw e;
+          },
+        );
+      }
+      const tab = drawnFor;
+      if (tab?.kind === "preview") {
+        // A proposed graph, previewed: it is not in the session.
+        if (op === "graph.close") return Promise.resolve({});
+        return Promise.reject(Object.assign(new Error("this graph is a proposal, previewed: apply it to explore it"), { kind: "protocol" }));
+      }
+      if (tabbed() && ON_GRAPH.has(op)) {
+        if (op === "graph.close") {
+          // Its own tab closes with the pane; an agent's is the agent's, and
+          // one the session closed already has nothing to close.
+          const graph = tab?.graph;
+          if (tab) {
+            tab.graph = tab.kind === "graph" ? graph : null;
+            tab.saved = null;
+          }
+          if (!graph || ownerKind(tab.owner) !== "you") return Promise.resolve({});
+          return direct(op, { ...args, graph });
+        }
+        if (!tab?.graph) return Promise.reject(Object.assign(new Error("this graph's tab was closed in the session: draw it again"), { kind: "not_found" }));
+        args = { ...args, graph: tab.graph };
+        if (op === "graph.explore") {
+          if (tab.behind) {
+            const who = tab.behind.by?.name ?? "Another client";
+            return Promise.reject(Object.assign(new Error(`${who} changed this graph: Update it first, then explore`), { kind: "protocol" }));
+          }
+          // A step ends a preview of a proposal on this tab: the drawing moves on.
+          if (previewing?.tab === tab) exitPreview();
+        }
       }
       if (op === "graph.explore") return session.run(op, args, { label: args.command ?? op });
       return direct(op, args);
@@ -593,20 +759,26 @@ export function createResults({ mount, session }) {
       engine: paneEngine,
       prefix: "results-graph",
       inspector: inspectorDock,
-      commands: (command, { via, current }) => sink(command, { via, current, result: drawnFor?.id ?? null, sql: drawnFor?.sql ?? null, exec }),
+      commands: (command, { via, current }) => sink(command, { via, current, result: drawnFor?.id ?? null, graph: drawnFor?.graph ?? null, sql: drawnFor?.sql ?? null, exec }),
       status: (text) => {
         if (drawnFor) idleSay(drawnFor, `The graph view stopped: ${text}`, true);
       },
       focus: () => (drawnFor?.viewTabs.graph ?? selected?.button)?.focus(),
+      selection: (slots) => selectionChanged(slots),
     });
     // The steps under the pane, the pane over them.
     paneWrap.prepend(pane.element);
     // Closed by its own button or Esc: the view says so, and how to draw again.
     new MutationObserver(() => {
-      if (drawnFor && pane.element.hidden && !drawing) idleSay(drawnFor, "The graph is closed.", false);
+      if (!pane.element.hidden) return;
+      overlayGone();
+      if (drawnFor && !drawing) idleSay(drawnFor, closedText ?? "The graph is closed.", false);
+      closedText = null;
     }).observe(pane.element, { attributes: true, attributeFilter: ["hidden"] });
     return pane;
   }
+  /** What the idle view says once the pane closes, if not that it is closed. */
+  let closedText = null;
 
   function idleSay(tab, text, error) {
     tab.idle.box.hidden = false;
@@ -617,19 +789,49 @@ export function createResults({ mount, session }) {
 
   /** The Graph view of `tab` is shown: draw its result, unless the pane already does. */
   function openGraph(tab) {
+    if (tab.pending) return tab.pending;
     if (drawnFor === tab && pane?.isOpen()) {
       tab.views.graph.append(paneWrap);
+      seen(tab);
       return Promise.resolve(true);
     }
     if (tab.idle.box.classList.contains("error") && drawnFor !== tab && tab.drawnOnce) return Promise.resolve(false);
     return drawGraph(tab);
   }
 
+  /** Keep the drawing of the tab the pane leaves: its positions, camera and selections, to put back. */
+  function keep(tab) {
+    if (!tab || !pane?.isOpen() || tab.kind === "preview" || tab.closed) return;
+    try {
+      tab.saved = pane.snapshotState({ result: true });
+    } catch (e) {
+      tab.saved = null;
+    }
+  }
+
   let drawing = null;
-  /** Draw `tab`'s result in the pane, moving the pane to its Graph view. */
-  async function drawGraph(tab) {
+  /**
+   * Draw `tab`'s graph in the pane, moving the pane to its Graph view. A tab
+   * drawn before is put back as it was left (its kept drawing: no engine
+   * call, no layout); `fresh` draws the session's graph as it is now
+   * (`graph.open {graph}`), as Update does.
+   */
+  function drawGraph(tab, { fresh = false } = {}) {
+    const run = drawTab(tab, fresh).finally(() => {
+      if (tab.pending === run) tab.pending = null;
+    });
+    tab.pending = run;
+    return run;
+  }
+
+  async function drawTab(tab, fresh) {
     ensurePane();
-    if (drawnFor && drawnFor !== tab && drawnFor.idle) idleSay(drawnFor, "The graph is drawn in another tab: one graph is drawn at a time.", false);
+    if (previewing && previewing.tab !== tab) await exitPreview({ goBack: false });
+    if (drawnFor && drawnFor !== tab) {
+      keep(drawnFor);
+      if (drawnFor.idle) idleSay(drawnFor, tabbed() ? "Shown again as you left it once you come back." : "The graph is drawn in another tab: one graph is drawn at a time.", false);
+    }
+    overlayGone();
     tab.views.graph.append(paneWrap);
     tab.idle.box.hidden = false;
     tab.idle.box.classList.remove("error");
@@ -639,23 +841,411 @@ export function createResults({ mount, session }) {
     target = tab;
     openError = null;
     tab.drawnOnce = true;
-    const run = (drawing = exec(".graph"));
-    const r = await run;
-    if (drawing === run) drawing = null;
+    mine = 0;
+    let r;
+    let from = "engine";
+    const saved = fresh ? null : tab.saved;
+    tab.saved = null;
+    if (fresh) tab.sent = null;
+    const sent = tab.sent;
+    if (saved?.result) {
+      from = "saved";
+      r = await (drawing = pane.showSent({ ugr: saved.result, positions: saved.positions }, saved).catch((e) => ({ ok: false, error: e.message })));
+      // A drawing that could not be put back is drawn from the session.
+      if (!r.ok && tab.graph) r = null;
+      else if (r.ok) mine = saved.selection?.length ?? 0;
+    } else if (sent) {
+      from = "sent";
+      tab.sent = null;
+      r = await (drawing = pane.showSent(sent).catch((e) => ({ ok: false, error: e.message })));
+    }
+    // Another tab's drawing took the pane meanwhile.
+    if (drawnFor !== tab) return false;
+    if (!r) {
+      if (fresh) tab.behind = null;
+      target = tab;
+      r = await (drawing = exec(".graph"));
+      // The session closed its graph tab meanwhile: a result draws a new one.
+      if (!r.ok && openError?.kind === "not_found" && tab.graph && tab.kind === "result" && drawnFor === tab) {
+        tab.graph = null;
+        openError = null;
+        r = await (drawing = exec(".graph"));
+      }
+    }
+    drawing = null;
     target = null;
     if (drawnFor !== tab) return false;
     if (!r.ok) {
-      if (openError?.kind === "not_found") dropped(tab);
+      if (openError?.kind === "not_found" && tab.kind === "result" && !tab.graph) dropped(tab);
+      else if (openError?.kind === "not_found" && tab.kind === "graph") graphClosed(tab);
       idleSay(tab, `Not drawn: ${r.error ?? r.err}`, true);
       drawnFor = null;
       return false;
     }
     tab.idle.box.hidden = pane.isOpen();
+    if (tab.graph) paired.focus(tab.graph);
+    seen(tab);
+    overlayBack();
+    if (from !== "engine") return true;
     // History, once it has the sink, lists the drawing itself (the session's `activity`).
-    if (sink === listCommands) logStep({ command: `.graph`, via: "results", result: tab.id, answer: r.out.trim().split(/\r?\n/)[0], dropped: false, error: false });
+    if (sink === listCommands) logStep({ command: `.graph`, via: "results", result: tab.id ?? tab.graph, answer: r.out.trim().split(/\r?\n/)[0], dropped: false, error: false });
     say(r.out.trim().split(/\r?\n/)[0]);
     return true;
   }
+
+  // ---------------------------------------------------------------- paired mode (§4.8)
+
+  // Graph tabs: the session keeps up to 8, each with its owner. An agent's
+  // are tabs here too; one this page closed is only no longer shown here
+  // (`dismissed`), as it is the agent's.
+  const dismissed = new Set();
+
+  /** The tab drawing graph tab `id`, or null. */
+  const tabOfGraph = (id) => tabs.find((t) => t.graph === id) ?? null;
+
+  /** Whether `tab` is drawn in the pane and shown now. */
+  const shownNow = (tab) => tab === selected && tab.view === "graph" && drawnFor === tab && Boolean(pane?.isOpen());
+
+  /** `tab` is looked at: its unread dot goes; a change it has not drawn says so. */
+  function seen(tab) {
+    tab.unread = false;
+    tab.parts.unread.hidden = true;
+    tab.button.classList.remove("unread");
+    showBehind();
+  }
+
+  function markUnread(tab) {
+    tab.unread = true;
+    tab.parts.unread.hidden = false;
+    tab.button.classList.add("unread");
+  }
+
+  /** The session's graph tabs changed: an agent's new one is a tab here; a closed one says so. */
+  function syncGraphs() {
+    if (!tabbed()) return;
+    const open = new Set(paired.graphs.map((g) => g.id));
+    for (const tab of [...tabs]) if (tab.graph && !open.has(tab.graph)) graphClosed(tab);
+    for (const g of paired.graphs) {
+      const tab = tabOfGraph(g.id);
+      if (tab) {
+        if (tab.kind === "graph") labelGraphTab(tab, g);
+        continue;
+      }
+      if (g.owner?.kind !== "agent" || paired.isMe(g.owner) || dismissed.has(g.id)) continue;
+      const added = addGraphTab(g);
+      markUnread(added);
+      say(`${g.owner.name ?? "An agent"} opened a graph tab: ${g.title}`);
+    }
+  }
+
+  /** `tab`'s graph tab is no longer in the session: closed, or the least recently used of 8. */
+  function graphClosed(tab) {
+    const was = tab.graph;
+    tab.graph = null;
+    tab.saved = null;
+    tab.behind = null;
+    const name = tab.kind === "result" ? tab.id : `“${tab.label}”`;
+    const text = `The graph of ${name} was closed in the session: it keeps 8 graph tabs open, and closes the least recently used.`;
+    if (tab.kind === "graph") {
+      tab.button.classList.add("dropped");
+      tab.idle.draw.hidden = true;
+      tab.meta.querySelector("b").textContent = `Graph tab ${was} was closed`;
+    }
+    if (drawnFor === tab && pane?.isOpen()) {
+      closedText = text;
+      pane.close();
+    } else if (tab.idle) {
+      idleSay(tab, text, false);
+      if (tab.kind === "graph") tab.idle.draw.hidden = true;
+    }
+    showMessage({ kind: "info", text });
+  }
+
+  /** A graph tab's drawing changed (a `graph` event): by another client, this page says so and waits. */
+  function graphChanged(e) {
+    const g = paired.graph(e.graph);
+    const tab = tabOfGraph(e.graph);
+    if (!tab) return;
+    if (tab.kind === "graph" && g) labelGraphTab(tab, g);
+    if (paired.isMe(e.by)) return;
+    // The human's view never changes by another's act alone: the tab is
+    // behind until its user asks for the change (Update).
+    tab.behind = { by: e.by, version: e.version };
+    if (shownNow(tab)) showBehind();
+    else markUnread(tab);
+  }
+
+  // The layer over the drawing (in the pane's stage): the bar saying the
+  // graph changed, the preview's banner, the label beside the agent's
+  // selection, and the legend of what the rings mean.
+  const overlay = el("div", "rs-paired");
+  const behindBar = el("div", "rs-behind", { role: "status", hidden: "" });
+  const behindText = el("span");
+  const behindUpdate = el("button", "rs-link", { type: "button" }, "Update");
+  behindUpdate.addEventListener("click", () => {
+    if (drawnFor) drawGraph(drawnFor, { fresh: true });
+  });
+  behindBar.append(el("span", "rs-behind-mark", { "aria-hidden": "true" }), behindText, el("span", "sep", { "aria-hidden": "true" }, "·"), behindUpdate);
+  const banner = el("div", "rs-preview", { role: "status", hidden: "" });
+  const bannerText = el("span", "rs-preview-text");
+  const bannerApply = el("button", "rs-button agent", { type: "button" }, "Apply");
+  const bannerExit = el("button", "rs-button", { type: "button", "aria-keyshortcuts": "Escape", title: "Exit the preview (Esc)" }, "Exit preview");
+  bannerApply.addEventListener("click", () => previewing && applyProposal(previewing.proposal).catch((e) => showMessage({ kind: "error", text: `Could not apply the proposal: ${e.message}` })));
+  bannerExit.addEventListener("click", () => exitPreview());
+  banner.append(el("span", "rs-preview-mark", { "aria-hidden": "true" }), bannerText, bannerApply, bannerExit);
+  const looking = el("div", "rs-looking", { hidden: "", "aria-hidden": "true" });
+  const legend = el("div", "rs-legend", { hidden: "", "aria-label": "What the rings mean" });
+  overlay.append(behindBar, banner, looking, legend);
+
+  /** How many nodes the user has selected in the drawing shown. */
+  let mine = 0;
+  let offFrame = () => {};
+  let selectTimer = null;
+
+  /** The drawing is new: the layer goes into its stage, with the others' selection on it. */
+  function overlayBack() {
+    if (!pane?.isOpen()) return;
+    pane.element.querySelector(".graph-stage")?.append(overlay);
+    offFrame();
+    offFrame = pane.onFrame(placeLooking);
+    showOthers();
+    showBehind();
+    showLegend();
+  }
+  function overlayGone() {
+    offFrame();
+    offFrame = () => {};
+    looking.hidden = true;
+    behindBar.hidden = true;
+  }
+
+  /** The user's selection changed: the session hears it (selection.set), once it settles. */
+  function selectionChanged(slots) {
+    mine = slots.length;
+    showLegend();
+    const tab = drawnFor;
+    if (!tab?.graph || !paired.capable("selection")) return;
+    clearTimeout(selectTimer);
+    selectTimer = setTimeout(() => {
+      if (drawnFor === tab && tab.graph) paired.select(tab.graph, slots);
+    }, 120);
+  }
+
+  /** The other clients' selections in the tab drawn, as dashed mint halos. */
+  function showOthers() {
+    const tab = drawnFor;
+    if (!pane?.isOpen() || !tab) return;
+    const slots = tab.graph && paired.capable("selection") ? paired.othersSelection(tab.graph) : [];
+    pane.setOtherSelection(slots);
+    placeLooking();
+    showLegend();
+  }
+
+  /** Who the others' selection is: the first client with one in the tab drawn. */
+  function lookerName() {
+    const tab = drawnFor;
+    for (const [client, nodes] of paired.selections.get(tab?.graph) ?? []) {
+      if (paired.isMe(client) || !nodes.length) continue;
+      return paired.client(client)?.name ?? "Another client";
+    }
+    return null;
+  }
+
+  /** The label beside the others' selection, where it is drawn now (each frame). */
+  function placeLooking() {
+    const box = pane?.otherSelectionBox();
+    const name = box?.count ? lookerName() : null;
+    if (!name) {
+      looking.hidden = true;
+      return;
+    }
+    const text = `${name} is looking at ${box.count.toLocaleString("en-US")}`;
+    if (looking.textContent !== text) looking.textContent = text;
+    looking.hidden = false;
+    const w = overlay.clientWidth;
+    const h = overlay.clientHeight;
+    const lw = looking.offsetWidth;
+    // Right of the selection, level with its top; left of it if there is no room.
+    let x = box.right + 8;
+    if (x + lw > w - 6) x = Math.max(6, box.left - 8 - lw);
+    const y = Math.min(Math.max(6, box.top - 2), h - 30);
+    looking.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  }
+
+  /** The legend: only what applies. */
+  function showLegend() {
+    const other = pane?.isOpen() ? (pane.otherSelectionBox()?.count ?? 0) : 0;
+    const name = other ? lookerName() : null;
+    const items = [];
+    if (mine) items.push(["you", "Your selection"]);
+    if (other && name) items.push(["agent", `${name}'s`]);
+    if (previewing && !previewing.temp) items.push(["ghost", "Proposed, not applied"]);
+    legend.hidden = items.length === 0;
+    legend.replaceChildren(
+      ...items.map(([kind, text]) => {
+        const item = el("span", `rs-legend-item ${kind}`);
+        item.append(el("span", "rs-legend-ring", { "aria-hidden": "true" }), text);
+        return item;
+      }),
+    );
+  }
+
+  /** The quiet bar on a drawn tab whose graph another client changed. */
+  function showBehind() {
+    const tab = drawnFor;
+    const behind = tab && shownNow(tab) ? tab.behind : null;
+    behindBar.hidden = !behind;
+    if (!behind) return;
+    behindText.textContent = `${behind.by?.name ?? "Another client"} changed this graph`;
+    behindUpdate.setAttribute("aria-label", `Update: draw the graph as ${behind.by?.name ?? "they"} left it`);
+  }
+
+  paired.on("graphs", syncGraphs);
+  paired.on("connect", syncGraphs);
+  paired.on("graph", graphChanged);
+  paired.on("selection", (e) => {
+    if (drawnFor?.graph && e.graph === drawnFor.graph) showOthers();
+  });
+  paired.on("presence", () => placeLooking());
+
+  // ---------------------------------------------------------------- proposals (URSA-94)
+
+  /** The proposal previewed: {proposal, tab, temp (its own tab, a new graph's), back (the tab to go back to), nodes, edges}. */
+  let previewing = null;
+  const previewListeners = new Set();
+  const emitPreview = (p) => previewListeners.forEach((fn) => fn(p));
+
+  /** A proposal's command opens a new graph (`.graph …`), not a step on one. */
+  const opensGraph = (proposal) => /^\s*\.graph\b/i.test(proposal.command ?? "");
+
+  /**
+   * Preview `proposal`: show its graph tab, ask the session for its delta
+   * (proposal.preview), and draw that as ghosts over the drawing, with the
+   * banner. Nothing is applied. A `.graph` proposal's new graph is shown in
+   * a tab of its own while it is previewed. Resolves to {nodes, edges}.
+   */
+  async function previewProposal(proposal) {
+    if (previewing) await exitPreview();
+    const back = selected;
+    let tab = null;
+    if (!opensGraph(proposal)) {
+      tab = await showGraph(proposal.graph);
+      if (!tab) throw Object.assign(new Error(`graph tab ${proposal.graph} is not open`), { kind: "not_found" });
+      tab = tabOfGraph(proposal.graph);
+      if (tab.behind) await drawGraph(tab, { fresh: true });
+    }
+    const r = await paired.preview(proposal.id);
+    const counts = { nodes: r.nodes ?? 0, edges: r.edges ?? 0 };
+    if (opensGraph(proposal)) {
+      tab = addGraphTab({ title: proposal.summary || proposal.command.replace(/^\s*\.graph\s*/i, ""), nodes: r.nodes, edges: r.edges, owner: proposal.by }, { preview: true });
+      tab.sent = { ugr: r.graph };
+      previewing = { proposal, tab, temp: true, back, ...counts };
+      select(tab);
+      await tab.pending;
+    } else {
+      previewing = { proposal, tab, temp: false, back, ...counts };
+      try {
+        if (r.delta?.byteLength) pane.preview(r.delta);
+      } catch (e) {
+        previewing = null;
+        paired.preview(proposal.id, false).catch(() => {});
+        throw e;
+      }
+    }
+    showBanner();
+    showLegend();
+    emitPreview(proposal);
+    return counts;
+  }
+
+  function showBanner() {
+    banner.hidden = !previewing;
+    if (!previewing) return;
+    const who = previewing.proposal.by?.name ?? "the agent";
+    const n = previewing.nodes;
+    const nodes = n < 0 ? `−${count(-n, "node")}` : `+${count(n, "node")}`;
+    bannerText.innerHTML = "";
+    const b = el("b");
+    b.textContent = `Previewing ${who}'s proposal`;
+    bannerText.append(b, ` · ${nodes}${previewing.temp ? " in a new graph tab" : ""} · nothing applied yet`);
+    bannerApply.setAttribute("aria-label", `Apply ${who}'s proposal: ${previewing.proposal.summary ?? previewing.proposal.command}`);
+  }
+
+  /** End the preview: the ghosts and the banner go, and the session hears it (proposal.preview {on: false}). */
+  async function exitPreview({ goBack = true } = {}) {
+    const p = previewing;
+    if (!p) return false;
+    previewing = null;
+    banner.hidden = true;
+    if (p.temp) closeTab(p.tab, { next: goBack ? p.back : null });
+    else pane?.exitPreview();
+    showLegend();
+    emitPreview(null);
+    await paired.preview(p.proposal.id, false).catch(() => {});
+    return true;
+  }
+
+  /**
+   * Apply `proposal` (proposal.apply): the one change from an agent that the
+   * human chose. The preview ends, and the tab draws the change: a step's
+   * delta applied to its drawing, or a new graph in a tab of its own.
+   */
+  async function applyProposal(proposal) {
+    const p = previewing?.proposal.id === proposal.id ? previewing : null;
+    const r = await paired.apply(proposal.id);
+    if (p) {
+      previewing = null;
+      banner.hidden = true;
+      if (!p.temp) pane?.exitPreview();
+      emitPreview(null);
+    }
+    if (r.graph && r.ugr) {
+      // A new graph: a tab of its own, the applier's.
+      const g = paired.graph(r.graph) ?? { id: r.graph, title: r.title, owner: paired.me };
+      const tab = addGraphTab({ ...g, owner: r.owner ?? g.owner });
+      tab.sent = { ugr: r.ugr, positions: r.positions, skipped: r.skipped };
+      if (p?.temp) closeTab(p.tab, { next: null });
+      select(tab);
+      await tab.pending;
+    } else {
+      const tab = tabOfGraph(proposal.graph);
+      if (tab && drawnFor === tab && pane?.isOpen() && !tab.behind) await pane.applyExplored(r, proposal.command);
+      else if (tab) {
+        tab.saved = null;
+        if (shownNow(tab) || tab === selected) await drawGraph(tab, { fresh: true });
+      }
+    }
+    showLegend();
+    say(`Applied ${proposal.by?.name ?? "the agent"}'s proposal`);
+    return r;
+  }
+
+  /** Show the tab drawing graph tab `id` (a tab here for it if it has none); resolves once drawn, to the tab, or null. */
+  async function showGraph(id) {
+    let tab = tabOfGraph(id);
+    if (!tab) {
+      const g = paired.graph(id);
+      if (!g) return null;
+      dismissed.delete(id);
+      tab = addGraphTab(g);
+    }
+    select(tab);
+    await showView(tab, "graph");
+    return api(tab);
+  }
+
+  // Esc leaves a preview, from anywhere but a text field.
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key !== "Escape" || !previewing || e.defaultPrevented) return;
+      if (e.target.closest?.("input, textarea, select, .cm-editor, [role=menu]")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      exitPreview();
+    },
+    true,
+  );
 
   // ---------------------------------------------------------------- the connection
 
@@ -702,12 +1292,35 @@ export function createResults({ mount, session }) {
       get label() {
         return tab.label;
       },
-      table: tab.table,
+      /** "result" (a query's), "graph" (a graph tab the session has: an agent's) or "preview" (a proposed graph). */
+      kind: tab.kind,
+      /** The session's graph tab it draws (`g1`, …), once drawn, or null. */
+      get graphTab() {
+        return tab.graph;
+      },
+      /** Who opened it: {id, name, kind}, or null before the session says. */
+      get owner() {
+        return tab.owner ?? null;
+      },
+      /** Whether another client changed its graph since it was drawn here (the Update bar). */
+      get behind() {
+        return Boolean(tab.behind);
+      },
+      get unread() {
+        return tab.unread;
+      },
+      /** The version of its graph tab drawn here (graph.open's), or null. */
+      get version() {
+        return tab.version ?? null;
+      },
+      table: tab.table ?? null,
       element: tab.panel,
       button: tab.button,
       select: () => select(tab),
       show: (view) => (select(tab), showView(tab, view)),
-      draw: () => drawGraph(tab),
+      draw: () => drawGraph(tab, { fresh: true }),
+      /** Draw it again as the session has it now (Update). */
+      update: () => drawGraph(tab, { fresh: true }),
       plan: () => showPlan(tab),
       export: (format) => exportAs(tab, FORMATS.find((f) => f.format === format)),
       close: () => closeTab(tab),
@@ -743,7 +1356,25 @@ export function createResults({ mount, session }) {
       inspectorDock = element;
     },
     /** Hear "row" (fn({tab, row, view, ready, fields})) or "close" (fn(tab)); returns how to stop. */
-    on: (name, fn) => (listeners[name].add(fn), () => listeners[name].delete(fn)),
+    on: (name, fn) => {
+      const set = name === "preview" ? previewListeners : listeners[name];
+      set.add(fn);
+      return () => set.delete(fn);
+    },
+    // Paired mode (§4.8): proposals previewed and applied, for the Record.
+    previewProposal,
+    exitPreview: () => exitPreview(),
+    applyProposal,
+    showGraph,
+    /** The proposal previewed now, or null. */
+    previewing: () => previewing?.proposal ?? null,
+    /** For tests: the layer over the drawing ({behind, banner, looking, legend}: their text, or null when hidden). */
+    overlay: () => ({
+      behind: behindBar.hidden || !overlay.isConnected ? null : behindBar.textContent,
+      banner: banner.hidden ? null : banner.textContent,
+      looking: looking.hidden || !overlay.isConnected ? null : looking.textContent,
+      legend: legend.hidden || !overlay.isConnected ? null : legend.textContent,
+    }),
     /** The graph pane, once made. */
     pane: () => pane,
     /** The tab the pane draws, or null. */

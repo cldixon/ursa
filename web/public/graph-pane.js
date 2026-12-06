@@ -62,7 +62,10 @@
 // to keep the label there), a proposal's delta as ghosts over the drawing
 // (preview, exitPreview: nothing is applied), and a drawing's state saved
 // and put back (snapshotState, restoreState), for graph tabs. graph.js says
-// what each does; each is null (or false) while nothing is drawn.
+// what each does; each is null (or false) while nothing is drawn. A host
+// draws a tab again from what it kept with showSent({ugr, positions}, saved)
+// (no engine call), applies a proposal's delta with applyExplored(reply), and
+// hears the user's selection with the `selection(slots)` option.
 import { setup as setupSearch } from "./graph-search.js";
 
 /** The commands exec() runs, by their first word. */
@@ -102,7 +105,7 @@ function markup(container, prefix) {
 }
 
 /** The graph pane in `container`, for a host: see the top of this file. */
-export function createPane({ container, engine, commands, status: report, focus = () => {}, prefix = "graph", inspector = null }) {
+export function createPane({ container, engine, commands, status: report, focus = () => {}, prefix = "graph", inspector = null, selection = null }) {
   const ui = markup(container, prefix);
   const call = (op, args = {}) => engine.call(op, args);
 
@@ -204,7 +207,7 @@ export function createPane({ container, engine, commands, status: report, focus 
    * however long the engine took to say so (URSA-11). Once downloaded, its
    * layout worker starts with the pane, while the engine still works.
    */
-  async function draw(text, line = `.graph ${text}`) {
+  async function draw(text, line = `.graph ${text}`, fetch = () => call("graph.open", { text })) {
     const t = (times = { enter: performance.now(), command: `.graph ${text}`.trim() });
     const wasOpen = isOpen();
     const before = ui.status.textContent;
@@ -219,7 +222,7 @@ export function createPane({ container, engine, commands, status: report, focus 
     const soon = setTimeout(open, 150);
     let graph;
     try {
-      graph = await call("graph.open", { text });
+      graph = await fetch();
       t.engine = performance.now();
     } catch (e) {
       clearTimeout(soon);
@@ -247,6 +250,7 @@ export function createPane({ container, engine, commands, status: report, focus 
         run: (command) => commands(command, { via: "inspector", current: () => true }),
         inspect: (args) => call("graph.inspect", args),
         inspector,
+        onSelect: selection,
       });
     } catch (e) {
       // Closed (Esc) before it was drawn: nothing went wrong.
@@ -284,6 +288,43 @@ export function createPane({ container, engine, commands, status: report, focus 
         `The ursa CLI runs the same COPY on every core, and .files add brings its file here.\r\n`;
     countNotShown();
     return result({ out, replay });
+  }
+
+  /**
+   * Draw `sent` ({ugr, positions?, skipped?}: what graph.open gives) with no
+   * engine call: a graph tab drawn again from what the page kept of it, or a
+   * proposal's new graph, previewed. With `saved` (snapshotState's), the
+   * drawing is put back as it was: its positions, camera and selections.
+   * Resolves as exec() does, with no `replay`: nothing ran.
+   */
+  async function showSent(sent, saved = null) {
+    const r = await draw("", ".graph", async () => sent);
+    if (!r.ok || !saved || !isOpen()) return { ...r, replay: null };
+    try {
+      view.restoreState(saved);
+    } catch (e) {
+      return { ...r, replay: null, restored: false, error: null, why: String(e?.message ?? e) };
+    }
+    return { ...r, replay: null, restored: true };
+  }
+
+  /**
+   * Apply a change the page did not ask for through exec(): an explore
+   * reply ({delta, out, err}, as graph.explore gives it) the session sent
+   * for a step run another way (a proposal applied). False if nothing is
+   * drawn.
+   */
+  async function applyExplored(r, command = "") {
+    if (!r?.delta || !isOpen()) return false;
+    const at = performance.now();
+    try {
+      (await load()).applyDelta(r.delta, { kind: "step", command, at, engine: 0 });
+    } catch (e) {
+      close();
+      return false;
+    }
+    countNotShown();
+    return true;
   }
 
   /** The view failed while drawing (a lost GPU, a layout that stopped): close, and tell the host. */
@@ -429,6 +470,10 @@ export function createPane({ container, engine, commands, status: report, focus 
     snapshotState: (options) => (isOpen() ? (view?.snapshotState(options) ?? null) : null),
     /** Put them back (the same drawing). */
     restoreState: (saved) => (isOpen() ? (view?.restoreState(saved) ?? false) : false),
+    /** Draw what the page kept ({ugr, positions}), and put `saved` back: see showSent. */
+    showSent,
+    /** Apply an explore reply's delta the session gave another way (a proposal applied). */
+    applyExplored,
     /** Call `listener` after each frame drawn; returns a function that stops it. */
     onFrame: (listener) => view?.onFrame(listener) ?? (() => {}),
   };

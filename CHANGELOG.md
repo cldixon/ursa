@@ -35,6 +35,21 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   human client and checks presence, `forbidden`, that the human's tab
   changes only when a proposal is applied, preview, apply, `cancel {client}`
   and pause; `console-all.ts` runs it as `paired`.
+- **The console is a workspace a human and an agent share** (URSA-97,
+  URSA-94, C4). A result's drawing is a graph tab of its own, and switching
+  tabs puts each drawing back as it was left, positions and camera, with no
+  call to the engine. The agent's graph tabs are tabs too, with a mint dot
+  beside your violet ones. Its changes never redraw what you see: a shown
+  tab says "Claude changed this graph · Update", and a hidden one gets an
+  unread dot. The header shows what the agent is doing ("running louvain ·
+  4.2 s", with Cancel), Pause and Resume, and your initials; the status bar
+  says how many share the session. The agent's selection is drawn as dashed
+  mint halos with "Claude is looking at 3", and yours is sent to the
+  session. A proposal can be previewed as ghosts under a banner (Apply, Exit
+  preview, Esc), with nothing applied until you choose; the Record calls
+  `results.previewProposal`, `exitPreview`, `applyProposal` and `showGraph`.
+  `web/tests/console-workspace.ts` checks it in the browser, with
+  `scripts/agent.ts` as the agent; `console-all.ts` runs it as `workspace`.
 - **The design system names who did a thing: you or the agent**
   (URSA-91). `ursa-design` gains actor tokens that follow the mode but not
   the palette: `--ursa-actor-you` (violet), and the agent's mint in

@@ -1,4 +1,6 @@
-/* The Results panel (results.js, table.js): URSA-14. On top of style.css's tokens and console.css's. */
+/* The Results panel (results.js, table.js): URSA-14. On top of style.css's tokens and console.css's.
+   Paired mode (C4): the tabs' owner dots, and the layer over the drawing (halo label, legend,
+   Update bar, a proposal's preview banner), in the actor tokens: violet you, mint the agent. */
 
 :root {
   --rs-tabs-bg: var(--side-bg);
@@ -115,6 +117,16 @@
 .rs-tab-close:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 9%, transparent); }
 .rs-tab.dropped .rs-tab-label { text-decoration: line-through; text-decoration-color: var(--rs-warn); }
 .rs-tab.dropped .rs-tab-count { background: color-mix(in srgb, var(--rs-warn) 18%, transparent); }
+
+/* Paired mode (§4.8): each tab's owner, as a dot before its label (violet
+   yours, mint an agent's); a dot after it once its graph changed unseen. */
+.rs-tab-owner { flex: none; width: 7px; height: 7px; margin-right: -2px; border-radius: 50%; background: var(--ursa-actor-you); }
+.rs-tab-owner[data-owner="agent"] { background: var(--ursa-actor-agent); }
+.rs-tab-owner[data-owner="other"] { background: var(--muted); }
+.rs-tab-unread { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ursa-actor-agent); }
+.rs-tab.preview { color: var(--ursa-actor-agent); }
+.rs-tab.preview .rs-tab-owner { background: none; box-shadow: inset 0 0 0 1.5px var(--ursa-actor-agent); }
+.rs-tab.preview .rs-tab-label { font-style: italic; }
 
 /* A statement's notices, or what went wrong. */
 .rs-message {
@@ -478,6 +490,99 @@
 .rs-plan:focus-visible { outline-offset: -2px; }
 .rs-plan-wait, .rs-plan-error { margin: 14px 16px; color: var(--muted); font-size: 13px; }
 .rs-plan-error { color: var(--error); font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
+
+/* ---------------------------------------------------------------- paired mode, over the drawing */
+
+/* The layer over the pane's stage: what the rings mean, who is looking, a
+   graph another client changed, and a proposal previewed. Mint is the
+   agent, violet you; dashed is "not yet". */
+.rs-paired { position: absolute; inset: 0; z-index: 3; pointer-events: none; font-size: 12px; }
+.rs-paired > * { pointer-events: auto; }
+.rs-paired [hidden] { display: none !important; }
+.rs-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.rs-behind {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 20px);
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--muted);
+  box-shadow: 0 2px 8px #00000014;
+  white-space: nowrap;
+}
+.rs-behind-mark { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ursa-actor-agent); }
+.rs-behind .sep { color: var(--faint); }
+.rs-preview {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding: 4px 6px 4px 12px;
+  border: 1.5px dashed var(--ursa-actor-agent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--ursa-actor-agent-tint) 94%, transparent);
+  color: var(--fg);
+}
+.rs-preview-mark { flex: none; width: 10px; height: 10px; border-radius: 50%; border: 1.5px dashed var(--ursa-actor-agent); }
+.rs-preview-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rs-preview-text b { color: var(--ursa-actor-agent); font-weight: 600; }
+.rs-preview .rs-button { height: 26px; background: var(--bg); }
+.rs-button.agent { background: var(--ursa-actor-agent-fill) !important; border-color: var(--ursa-actor-agent-fill); color: var(--ursa-on-actor-agent); font-weight: 600; }
+.rs-button.agent:hover { opacity: 0.9; }
+.rs-looking {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--ursa-actor-agent-fill);
+  color: var(--ursa-on-actor-agent);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+  pointer-events: none !important;
+}
+.rs-legend {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  max-width: calc(100% - 20px);
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  color: var(--muted);
+  pointer-events: none !important;
+}
+.rs-legend-item { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.rs-legend-ring { flex: none; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--ursa-actor-you); }
+.rs-legend-item.agent .rs-legend-ring { border: 1.5px dashed var(--ursa-actor-agent); }
+.rs-legend-item.ghost .rs-legend-ring { border: 1.5px dashed var(--graph-ghost); }
 
 @media (max-width: 640px) {
   .rs-meta { display: none; }

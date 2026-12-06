@@ -165,7 +165,7 @@ check(stepped && step?.via === "view" && !step.error && step.drawing === opened?
 
 const q1 = all.find((e: any) => e.summary === Q1);
 const q2 = all.find((e: any) => e.summary === Q2);
-const human = (e: any) => e?.client?.name === "console" && e?.client?.kind === "human";
+const human = (e: any) => e?.client?.name === "You" && e?.client?.kind === "human";
 check(
   human(q1) && human(q2) && human(step) && human(opened),
   "the two queries, the drawing and the step are the console's",
@@ -191,7 +191,7 @@ check(
   JSON.stringify(shown.map((r) => `${r.depth} ${r.text.slice(0, 40)}`)),
 );
 check(
-  /console/.test(q1Row(shown)) && /34 rows/.test(q1Row(shown)) && /\d\d:\d\d:\d\d/.test(q1Row(shown)) && /ms|s\b/.test(q1Row(shown)) && /nodes/.test(stepRow?.text ?? ""),
+  /You/.test(q1Row(shown)) && /34 rows/.test(q1Row(shown)) && /\d\d:\d\d:\d\d/.test(q1Row(shown)) && /ms|s\b/.test(q1Row(shown)) && /nodes/.test(stepRow?.text ?? ""),
   "a row says who ran it, when, how long it took and what it gave",
   q1Row(shown),
 );
@@ -199,7 +199,7 @@ function q1Row(rows: { text: string }[]) {
   return rows.find((r) => r.text.includes("pagerank(karate)"))?.text ?? "";
 }
 const label = await rowFor(page, "pagerank(karate)").getAttribute("aria-label");
-check(/console ran query .*pagerank.*34 rows/.test(label ?? ""), "a row's label says it all to a screen reader", String(label));
+check(/You ran query .*pagerank.*34 rows/.test(label ?? ""), "a row's label says it all to a screen reader", String(label));
 
 // An error shows as one.
 await run(page, "SELECT nope FROM members");

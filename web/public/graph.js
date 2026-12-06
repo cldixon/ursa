@@ -337,13 +337,16 @@ export function positionsHint(edges, graph) {
  * worker's `inspect`): the inspector's buttons and rows.
  * `inspector`, if given, is the host's place for the inspector (an element):
  * the panel is docked there, not floated over the view (see mountInspector).
+ * `onSelect(slots)`, if given, hears the user's selection each time it
+ * changes (node slots, in the order selected): paired mode's page sends it
+ * to the session (selection.set).
  * `times` gets the moments each step ended (performance.now()), for
  * graphTimings. Resolves once the view is made (it draws when the layout's
  * first positions come), to {nodes, edges, backend, drawnAs, saved, graph}:
  * `saved` whether it is drawn at saved positions, `graph` the property
  * graph drawn, if it is one.
  */
-export async function show(stage, sent, { status, legend, onError, onCommand, times = {}, run, inspect, inspector = null }) {
+export async function show(stage, sent, { status, legend, onError, onCommand, times = {}, run, inspect, inspector = null, onSelect = null }) {
   close();
   // What is drawn: read again from the view's result after each delta.
   let graph = drawingOf(readResult(sent.ugr), sent.skipped);
@@ -1190,6 +1193,14 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     header();
     redraw();
     state.inspector.selectionChanged();
+    // Paired mode: the host sends the user's selection to the session.
+    if (onSelect && current === state) {
+      try {
+        onSelect(state.selection.slice());
+      } catch (e) {
+        console.warn(`a selection listener failed: ${String(e?.message ?? e)}`);
+      }
+    }
   };
 
   // Room for the inspector (#493). Its panel is over part of the view, and
