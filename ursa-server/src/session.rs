@@ -317,6 +317,10 @@ impl Actor {
                                 )
                                 .await;
                                 current.lock().unwrap_or_else(|e| e.into_inner()).take();
+                                // Dropped halfway: the session hears that it ended.
+                                if matches!(&outcome, Err(e) if e.kind == "cancelled") {
+                                    session.dropped();
+                                }
                                 outcome
                             }
                         };

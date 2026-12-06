@@ -163,6 +163,18 @@ async fn a_human_stops_an_agents_request() {
     let (reply, _) = receive(&mut claude).await;
     assert_eq!(reply["error"]["kind"], "cancelled", "{reply}");
     assert!(started.elapsed() < Duration::from_secs(10));
+    // Its entry ends, cancelled, and it is no longer running.
+    let done = event(&mut you, "activity", |a| a["state"] == "done").await;
+    assert_eq!(done["error"], "cancelled", "{done}");
+    let idle = event(&mut you, "presence", |p| {
+        p["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == agent["id"] && c["state"] == "idle")
+    })
+    .await;
+    assert!(idle["clients"].is_array());
     // An agent may not stop another client.
     let (refused, _) = call(&mut claude, 2, "cancel", json!({"client": "c1"}), &[]).await;
     assert_eq!(refused["error"]["kind"], "forbidden", "{refused}");

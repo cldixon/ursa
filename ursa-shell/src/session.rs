@@ -903,6 +903,19 @@ impl Session {
     /// "running"` when it starts, and `presence`) to `notify` at once,
     /// rather than with the request's other events ([`Self::take_events`]):
     /// how a host with several clients shows what each is running.
+    /// The request [`Self::handle`] was running has been dropped before
+    /// it ended (its host cancelled it): its client is no longer running
+    /// it, and its entry ends as cancelled. Nothing if it had ended.
+    pub fn dropped(&mut self) {
+        self.ended();
+        let cancelled = Error {
+            kind: "cancelled",
+            message: "cancelled".into(),
+            span: None,
+        };
+        self.history.finish(&Err(cancelled), None);
+    }
+
     pub fn set_notify(&mut self, notify: Box<dyn FnMut(Event)>) {
         self.notify = Some(notify);
     }
