@@ -1558,6 +1558,82 @@ impl UndirectedCsr {
     }
 }
 
+/// Lists gathered from the edges, one per key, each sorted and deduplicated
+/// but left where it was gathered: the list of key `k` is the first
+/// `lens[k]` of the slots `bounds[k]..bounds[k + 1]` (see
+/// [`Topology::gather_lists`]).
+pub(crate) struct KeyLists {
+    bounds: Vec<u64>,
+    lens: Vec<u32>,
+    targets: Vec<u32>,
+}
+
+impl KeyLists {
+    /// The list of key `k`, ascending and distinct.
+    #[inline]
+    pub(crate) fn list(&self, k: usize) -> &[u32] {
+        let s = self.bounds[k] as usize;
+        &self.targets[s..s + self.lens[k] as usize]
+    }
+
+    /// The length of each list.
+    pub(crate) fn lens(&self) -> &[u32] {
+        &self.lens
+    }
+
+    /// `f(scratch, k)` for every key, in parallel over blocks of keys of
+    /// about equal slots (see [`each_node`]).
+    pub(crate) fn each_key<S: Send>(
+        &self,
+        init: impl Fn() -> S + Sync + Send,
+        f: impl Fn(&mut S, usize) + Sync + Send,
+    ) {
+        each_node(&self.bounds, init, f);
+    }
+
+    /// The lists as a CSR: each slid left over the slots the earlier lists
+    /// gave up, in one serial pass, and the buffer shrunk to fit.
+    pub(crate) fn compact(self) -> (Vec<u64>, Vec<u32>) {
+        let KeyLists {
+            bounds: mut offsets,
+            lens,
+            mut targets,
+        } = self;
+        let mut write = 0usize;
+        for (k, &len) in lens.iter().enumerate() {
+            // The start is read before it is overwritten; the next key's is
+            // not touched until its turn.
+            let (start, len) = (offsets[k] as usize, len as usize);
+            offsets[k] = write as u64;
+            targets.copy_within(start..start + len, write);
+            write += len;
+        }
+        offsets[lens.len()] = write as u64;
+        drop(lens);
+        targets.truncate(write);
+        targets.shrink_to_fit();
+        (offsets, targets)
+    }
+}
+
+/// `f(w)` for each neighbour `w != u` of `u` in `adj` whose edge `mask`
+/// keeps.
+#[inline(always)]
+fn for_each_kept(adj: &Adjacency, u: u32, mask: Option<&EdgeMask>, mut f: impl FnMut(u32)) {
+    match mask {
+        None => adj.for_each_neighbor(u, |w| {
+            if w != u {
+                f(w)
+            }
+        }),
+        Some(m) => adj.for_each_neighbor_row(u, |w, e| {
+            if w != u && m.keep(e) {
+                f(w)
+            }
+        }),
+    }
+}
+
 /// Reads a stored in-adjacency on first demand: see
 /// [`Topology::with_incoming_loader`]. `None` means it could not be read, and
 /// the transpose is built instead.
@@ -2675,10 +2751,165 @@ impl Topology {
     }
 
     /// Undirected sorted adjacency (`out ∪ in`, self-loops dropped, deduplicated),
-    /// built and cached on first call. Shared by `triangle_count` and
-    /// `clustering_coefficient` so a pipeline computing both pays the build once.
+    /// built and cached on first call. Shared by the kernels that read the
+    /// undirected neighbours (layouts, the `direction => 'both'` views);
+    /// `triangle_count` and `clustering_coefficient` read it when it is
+    /// already here and otherwise do without it (URSA-43).
     pub fn undirected(&self) -> &UndirectedCsr {
         self.undirected.get_or_init(|| self.build_undirected(None))
+    }
+
+    /// The undirected adjacency if it has been built, without building it.
+    pub fn undirected_if_built(&self) -> Option<&UndirectedCsr> {
+        self.undirected.get()
+    }
+
+    /// Lists gathered from the out-adjacency alone, with no transpose: every
+    /// edge `(u, w)` with `u != w` that `mask` keeps is handed to `route`,
+    /// which names up to two `(key, value)` pairs for it (`key < n_keys`); a
+    /// key's list holds the values routed to it, sorted and deduplicated.
+    ///
+    /// A key's list is a set, so the result does not depend on the order the
+    /// edges are routed in, nor on the thread count: the pairs are counted
+    /// and placed by a counting sort, in parallel over chunks of source
+    /// nodes (as [`transpose_parts`] places its slots), and each list is
+    /// sorted afterwards. The peak, beside the out-adjacency, is one slot
+    /// per pair routed and the chunks' counts, about a byte a slot at most
+    /// (URSA-43).
+    pub(crate) fn gather_lists(
+        &self,
+        mask: Option<&EdgeMask>,
+        n_keys: usize,
+        route: impl Fn(u32, u32) -> [Option<(u32, u32)>; 2] + Sync,
+    ) -> KeyLists {
+        use crate::parallel::*;
+        let (out, n) = (&self.out, self.n_nodes);
+        if mask.is_some() {
+            // Built once here, not on first read inside the parallel passes.
+            let _ = out.edge_ids.get();
+        }
+        // Chunks of source nodes of about equal slots, each with a count of
+        // its pairs per key, as `transpose_parts` cuts the slots (serial on
+        // a rayon worker; see `parallel::in_worker`). The counts take 4
+        // bytes a key a chunk, so there are no more chunks than keep them
+        // to about a byte a slot.
+        const PARALLEL_MIN_EDGES: usize = 1 << 16;
+        let m = self.n_edges;
+        let threads = current_num_threads();
+        let serial = m < PARALLEL_MIN_EDGES || threads <= 1 || in_worker();
+        let n_chunks = if serial {
+            1
+        } else {
+            threads.min((m / (4 * n_keys.max(1))).max(2))
+        };
+        // Cut here, not by `Blocks`, whose count a test may fix (to as many
+        // blocks as nodes): the counts are a chunk's memory.
+        let slots = out.offsets[n];
+        let cuts: Vec<usize> = (0..=n_chunks)
+            .map(|c| out.offsets[..n].partition_point(|&o| o < slots * c as u64 / n_chunks as u64))
+            .collect();
+        let mut chunks: Vec<std::ops::Range<usize>> = cuts.windows(2).map(|w| w[0]..w[1]).collect();
+        if let Some(last) = chunks.last_mut() {
+            last.end = n;
+        }
+        let hist = |nodes: &std::ops::Range<usize>| {
+            let mut h = vec![0u32; n_keys];
+            for u in nodes.clone() {
+                for_each_kept(out, u as u32, mask, |w| {
+                    for (k, _) in route(u as u32, w).into_iter().flatten() {
+                        h[k as usize] += 1;
+                    }
+                });
+            }
+            h
+        };
+        let mut hists: Vec<Vec<u32>> = if serial {
+            chunks.iter().map(hist).collect()
+        } else {
+            chunks.par_iter().map(hist).collect()
+        };
+        let bounds = hist_offsets(&hists, n_keys, serial);
+        // Each chunk's counts become its cursors, from the start of each
+        // key's segment, the chunks in order. A key's pairs are at most the
+        // edges at one node, which a `u32` counts (the transpose's cursors
+        // are `u32` too).
+        hist_cursors(&mut hists, n_keys, |_| 0, serial);
+        let mut targets = vec![0u32; bounds[n_keys] as usize];
+        let addr = targets.as_mut_ptr() as usize;
+        let scatter = |(nodes, mut at): (&std::ops::Range<usize>, Vec<u32>)| {
+            for u in nodes.clone() {
+                for_each_kept(out, u as u32, mask, |w| {
+                    for (k, v) in route(u as u32, w).into_iter().flatten() {
+                        let pos = bounds[k as usize] + u64::from(at[k as usize]);
+                        at[k as usize] += 1;
+                        // SAFETY: the chunks' cursors partition each key's
+                        // segment, inside `targets`, so each slot is written
+                        // once, by one chunk.
+                        unsafe { *(addr as *mut u32).add(pos as usize) = v };
+                    }
+                })
+            }
+        };
+        if serial {
+            chunks.iter().zip(hists).for_each(scatter);
+        } else {
+            chunks.par_iter().zip(hists).for_each(scatter);
+        }
+        // Each segment sorted and deduplicated in place.
+        let mut lens = vec![0u32; n_keys];
+        let lens_addr = lens.as_mut_ptr() as usize;
+        each_node(
+            &bounds,
+            || (),
+            |_, k| {
+                let (s, e) = (bounds[k] as usize, bounds[k + 1] as usize);
+                // SAFETY: the segments are disjoint and inside `targets`,
+                // and each key writes only its own length.
+                let seg =
+                    unsafe { std::slice::from_raw_parts_mut((addr as *mut u32).add(s), e - s) };
+                seg.sort_unstable();
+                let mut kept = 0;
+                for i in 0..seg.len() {
+                    if kept == 0 || seg[i] != seg[kept - 1] {
+                        seg[kept] = seg[i];
+                        kept += 1;
+                    }
+                }
+                // A list is distinct `u32` values, so it is shorter than 2^32.
+                unsafe { *(lens_addr as *mut u32).add(k) = kept as u32 };
+            },
+        );
+        KeyLists {
+            bounds,
+            lens,
+            targets,
+        }
+    }
+
+    /// Each node's undirected degree (its distinct neighbours other than
+    /// itself over the edges `mask` keeps): the degree of
+    /// [`Topology::undirected`], or of [`Topology::undirected_masked`], without
+    /// building either, nor the transpose. The peak, beside the
+    /// out-adjacency, is one slot per kept edge (URSA-43).
+    pub(crate) fn undirected_degrees(&self, mask: Option<&EdgeMask>) -> Vec<u32> {
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        // Each unordered pair once, at its lower end: the node's neighbours
+        // above it.
+        let upper = self.gather_lists(mask, self.n_nodes, |u, w| {
+            [Some((u.min(w), u.max(w))), None]
+        });
+        // The neighbours above, and once in each list a node is in, one
+        // below. A degree is below `n_nodes`, a `u32`.
+        let degree: Vec<AtomicU32> = upper.lens().iter().map(|&l| AtomicU32::new(l)).collect();
+        upper.each_key(
+            || (),
+            |_, a| {
+                for &b in upper.list(a) {
+                    degree[b as usize].fetch_add(1, Relaxed);
+                }
+            },
+        );
+        degree.into_iter().map(AtomicU32::into_inner).collect()
     }
 
     /// The unmasked symmetric view — one `u -> v` and one `v -> u` row per
@@ -2700,13 +2931,23 @@ impl Topology {
     /// lists (self-loops filtered), written straight into one buffer. With a
     /// `mask`, only kept edges contribute (the per-subgraph view).
     ///
-    /// Each node first gets an upper-bound segment of `out_deg + in_deg` slots,
-    /// fills it with its neighbours, then sorts and deduplicates it in place
-    /// (parallel, disjoint segments). One serial pass then slides the deduplicated
-    /// prefixes left into a contiguous buffer. There are no per-node allocations,
-    /// and the peak is one `2m`-slot buffer rather than per-node vectors plus their
-    /// flattened copy.
+    /// Each edge is placed in the segments of both its ends from the
+    /// out-adjacency alone ([`Topology::gather_lists`]): no transpose is built
+    /// for it or read (URSA-43). Each segment is sorted and deduplicated in
+    /// place, and one serial pass slides them left into a contiguous buffer.
+    /// The peak, beside the out-adjacency, is one `2m`-slot buffer.
     fn build_undirected(&self, mask: Option<&EdgeMask>) -> UndirectedCsr {
+        let (offsets, targets) = self
+            .gather_lists(mask, self.n_nodes, |u, w| [Some((u, w)), Some((w, u))])
+            .compact();
+        UndirectedCsr { offsets, targets }
+    }
+
+    /// The construction [`Topology::build_undirected`] replaced (URSA-43),
+    /// kept as the reference it is tested against: the in-neighbours read
+    /// from a transpose, built for the call when none is at hand.
+    #[cfg(test)]
+    pub(crate) fn build_undirected_reference(&self, mask: Option<&EdgeMask>) -> UndirectedCsr {
         use crate::parallel::*;
         let n = self.n_nodes;
         let out = &self.out;
@@ -2888,7 +3129,7 @@ impl Topology {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// 0 -> 1, 0 -> 2, 1 -> 2, 2 -> 0
@@ -3338,6 +3579,105 @@ mod tests {
             let (offsets, targets) = reference(n, &src, &dst);
             assert_eq!(built.offsets, offsets);
             assert_eq!(built.targets, targets);
+        }
+    }
+
+    /// Random multigraphs for the undirected constructions (URSA-43): self
+    /// loops, repeated and reciprocal edges, a hub, nodes with no edge (the
+    /// ids above `n - n / 8` are never drawn), and sizes on both sides of the
+    /// parallel threshold. Each with a mask keeping about two edges in three.
+    pub(crate) fn undirected_cases() -> Vec<(Topology, EdgeMask)> {
+        let mut state = 0x5DEE_CE66_D1CE_4E5Bu64;
+        let mut next = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as u32
+        };
+        let mut cases = Vec::new();
+        for (n, m) in [(1usize, 3usize), (9, 30), (300, 2_000), (5_000, 150_000)] {
+            let drawn = (n - n / 8).max(1);
+            let (mut src, mut dst) = (Vec::new(), Vec::new());
+            while src.len() < m {
+                let (a, b) = (next(drawn), next(drawn));
+                let (s, d): (&[u32], &[u32]) = match next(8) {
+                    // A self loop.
+                    0 => (&[a], &[a]),
+                    // Both directions.
+                    1 => (&[a, b], &[b, a]),
+                    // A repeat.
+                    2 => (&[a, a], &[b, b]),
+                    // The hub, either way round.
+                    3 => (&[0], &[b]),
+                    4 => (&[b], &[0]),
+                    _ => (&[a], &[b]),
+                };
+                src.extend_from_slice(s);
+                dst.extend_from_slice(d);
+            }
+            let keep: Vec<bool> = (0..src.len()).map(|_| next(3) != 0).collect();
+            cases.push((Topology::build(n, src, dst), EdgeMask::from_bools(&keep)));
+        }
+        cases
+    }
+
+    #[test]
+    fn undirected_is_the_reference_construction() {
+        // Built from the out-adjacency alone (URSA-43), the views are the
+        // ones built with the transpose: unmasked and masked, plain and
+        // compressed, relabelled or not, with a transpose at hand or not.
+        for (t, mask) in undirected_cases() {
+            let n = t.n_nodes();
+            let reference = t.build_undirected_reference(None);
+            let masked = t.build_undirected_reference(Some(&mask));
+            let check = |t: &Topology, what: &str| {
+                for (mask, reference) in [(None, &reference), (Some(&mask), &masked)] {
+                    let built = t.build_undirected(mask);
+                    assert_eq!(built.offsets, reference.offsets, "{what}, {n} nodes");
+                    assert_eq!(built.targets, reference.targets, "{what}, {n} nodes");
+                    let degree: Vec<u32> =
+                        (0..n as u32).map(|u| reference.degree(u) as u32).collect();
+                    assert_eq!(t.undirected_degrees(mask), degree, "{what}, {n} nodes");
+                }
+            };
+            check(&t, "plain");
+            assert_eq!(t.undirected().offsets, reference.offsets);
+            assert_eq!(t.undirected().targets, reference.targets);
+            let _ = t.incoming();
+            check(&t, "with the transpose");
+            let (src, dst): (Vec<u32>, Vec<u32>) = (0..n as u32)
+                .flat_map(|u| t.out().neighbors(u).iter().map(move |&v| (u, v)))
+                .unzip();
+            // The same rows grouped by source, so the mask (by row) still
+            // applies, compressed.
+            let rows: Vec<usize> = (0..n as u32)
+                .flat_map(|u| t.out().edge_ids(u).iter().map(|&e| e as usize))
+                .collect();
+            let keep: Vec<bool> = rows.iter().map(|&e| mask.keep(e as u32)).collect();
+            let regrouped = EdgeMask::from_bools(&keep);
+            // No transpose is built for any of it.
+            let fresh = Topology::build(n, src.clone(), dst.clone());
+            for mask in [None, Some(&regrouped)] {
+                let _ = (fresh.build_undirected(mask), fresh.undirected_degrees(mask));
+            }
+            let _ = fresh.undirected();
+            assert!(fresh.incoming_if_built().is_none());
+            let compressed = Topology::build(n, src.clone(), dst.clone()).compressed(None);
+            assert!(compressed.is_compressed());
+            for (mask, reference) in [(None, &reference), (Some(&regrouped), &masked)] {
+                let built = compressed.build_undirected(mask);
+                assert_eq!(built.offsets, reference.offsets, "compressed, {n} nodes");
+                assert_eq!(built.targets, reference.targets, "compressed, {n} nodes");
+            }
+            // Relabelled by in-degree: the view of the relabelled graph is
+            // its reference construction too.
+            let relabelled = Topology::build_ordered(n, src, dst, NodeOrder::InDegree);
+            for mask in [None, Some(&regrouped)] {
+                let built = relabelled.build_undirected(mask);
+                let reference = relabelled.build_undirected_reference(mask);
+                assert_eq!(built.offsets, reference.offsets, "relabelled, {n} nodes");
+                assert_eq!(built.targets, reference.targets, "relabelled, {n} nodes");
+            }
         }
     }
 
