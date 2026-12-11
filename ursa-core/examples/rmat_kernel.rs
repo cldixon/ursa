@@ -50,7 +50,11 @@
 //! not depend on the thread count). `--kernel apl` is `avg_path_length` from
 //! about `--sources K` sources. `--kernel path` is `shortest_path` from the
 //! hub to each other source and to the last node id. Each follows
-//! `--direction` (#452). `--cold` runs the kernel on a graph whose transpose
+//! `--direction` (#452). `--kernel pairs --pairs P` is `shortest_path`
+//! between `P` random pairs of nodes with an edge, searched from both ends
+//! and then from the source alone, with the time and the nodes reached of
+//! each (URSA-104; with `--cold` and direction `out`, both are one-ended).
+//! `--cold` runs the kernel on a graph whose transpose
 //! is not built, as a graph just loaded is: a search in direction `out` then
 //! stays top-down (URSA-81). `--top-down-min E` reads a top-down level in
 //! parallel from `E` frontier edges on, in place of the default (a number
@@ -67,8 +71,8 @@
 use std::time::Instant;
 
 use ursa_core::algo::{
-    betweenness, bfs_distances, closeness_directed, k_hop_distances_masked, label_propagation,
-    louvain, shortest_path, triangle_count,
+    betweenness, bfs_distances, closeness_directed, clustering_coefficient, k_hop_distances_masked,
+    label_propagation, louvain, shortest_path, shortest_path_counted, triangle_count,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, Topology};
@@ -179,6 +183,27 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 /// seconds: C's `clock()`, which counts microseconds on Linux and on macOS
 /// alike (`/proc/self/stat`, read before, is Linux's only, so a Mac printed
 /// 0.0 CPU-s). Elsewhere it is not known.
+/// A line of `/proc/self/status` in KiB (`VmRSS:`, `VmHWM:`), where there is
+/// one.
+fn status_kib(key: &str) -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with(key))?;
+    line[key.len()..]
+        .trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Resets the process's peak resident memory to what it holds now (Linux:
+/// `clear_refs` 5) and returns that, so `VmHWM` after a kernel is its own
+/// peak. `None` where that cannot be done.
+fn reset_peak() -> Option<u64> {
+    std::fs::write("/proc/self/clear_refs", "5").ok()?;
+    status_kib("VmRSS:")
+}
+
 fn cpu_seconds() -> Option<f64> {
     #[cfg(unix)]
     {
@@ -247,12 +272,30 @@ fn main() {
     let again = cold.then(|| (src.clone(), dst.clone()));
     let mut t = Topology::build(vertices, src, dst);
     // Built before timing, as an index read from storage has them.
-    t.incoming();
-    if kernel == "triangles" {
-        t.undirected();
+    // Not for `--cold` triangles or clustering: their graph is read with
+    // neither the transpose nor the undirected view built.
+    let triangle_family = kernel == "triangles" || kernel == "clustering";
+    if !(cold && triangle_family) {
+        t.incoming();
+        if triangle_family {
+            t.undirected();
+        }
     }
     // The sources of `bfs` and `hop`, picked before the clock starts.
     let picked = search_sources(&t, sources);
+    // The pairs of `pairs`: random nodes with an edge.
+    let mut pairs = Vec::new();
+    if kernel == "pairs" {
+        let n = t.n_nodes() as u64;
+        let has_edge = |u: u32| t.out().degree(u) + t.incoming().degree(u) > 0;
+        let mut st = 104u64;
+        while pairs.len() < number("--pairs").unwrap_or(200) {
+            let (s, d) = ((next(&mut st) % n) as u32, (next(&mut st) % n) as u32);
+            if has_edge(s) && has_edge(d) {
+                pairs.push((s, d));
+            }
+        }
+    }
     if let Some((src, dst)) = again {
         // The same graph with no transpose built.
         t = Topology::build(vertices, src, dst);
@@ -262,6 +305,7 @@ fn main() {
         let mut communities = None;
         // Where `bfs` and `hop` stop the clock: before hashing their output.
         let mut stop = None;
+        let rss_before = reset_peak();
         let (start, cpu) = (Instant::now(), cpu_seconds());
         let mut result = match kernel.as_str() {
             "none" => String::new(),
@@ -270,6 +314,11 @@ fn main() {
                 let total: u64 = counts.iter().sum();
                 let hash = fnv(counts.iter().copied());
                 format!("{} triangles, result hash {hash:016x}", total / 3)
+            }
+            "clustering" => {
+                let c = clustering_coefficient(&t, None);
+                let hash = fnv(c.iter().map(|x| x.to_bits()));
+                format!("result hash {hash:016x}")
             }
             "betweenness" => {
                 // A fraction that samples exactly `sources` nodes.
@@ -333,6 +382,35 @@ fn main() {
                     paths.len()
                 )
             }
+            "pairs" => {
+                // `--pairs P` random pairs of nodes with an edge, searched
+                // from both ends and then from the source alone (URSA-104):
+                // the same paths, the time and the nodes reached of each.
+                let run = |two: bool| {
+                    let start = Instant::now();
+                    let got: Vec<_> = pairs
+                        .iter()
+                        .map(|&(s, d)| shortest_path_counted(&t, None, s, d, dir, two))
+                        .collect();
+                    (start.elapsed().as_secs_f64(), got)
+                };
+                let (t2, two) = run(true);
+                let (t1, one) = run(false);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let same = two.iter().zip(&one).all(|(a, b)| a.0 == b.0);
+                let found = one.iter().filter(|r| r.0.is_some()).count();
+                let reached =
+                    |r: &[(Option<Vec<u32>>, usize)]| r.iter().map(|x| x.1).sum::<usize>();
+                format!(
+                    "{dir:?}, {} pairs, {found} connected, same paths {same}; two-ended \
+                     {:.3} ms/pair, {} nodes reached; one-ended {:.3} ms/pair, {} reached",
+                    pairs.len(),
+                    t2 * 1e3 / pairs.len() as f64,
+                    reached(&two),
+                    t1 * 1e3 / pairs.len() as f64,
+                    reached(&one),
+                )
+            }
             "apl" => {
                 let frac = (sources as f64 - 0.5) / vertices as f64;
                 let apl = avg_path_length(&t, None, Some(frac), dir);
@@ -368,6 +446,15 @@ fn main() {
             );
         }
         println!("{kernel}: {edges} edges, {vertices} nodes: {wall:.2} s wall, {cpu} CPU-s");
+        if let (Some(before), Some(peak)) = (rss_before, status_kib("VmHWM:")) {
+            // The kernel's own peak, above what the process held before it.
+            println!(
+                "peak RSS during the kernel: {} MiB ({} MiB before it, +{:.2} B/edge)",
+                peak / 1024,
+                before / 1024,
+                (peak.saturating_sub(before) * 1024) as f64 / edges as f64
+            );
+        }
         println!("{result}");
     }
 }

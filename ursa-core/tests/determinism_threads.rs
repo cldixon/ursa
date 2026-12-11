@@ -20,17 +20,17 @@
 use rayon::ThreadPoolBuilder;
 use ursa_core::algo::{
     betweenness, betweenness_weighted, closeness_directed, closeness_weighted,
-    connected_components_strong, connected_components_weak, label_propagation, layout_fa2,
-    layout_fa2_multilevel, layout_fr, louvain, louvain_weighted, pagerank, pagerank_pull,
-    pagerank_weighted, pagerank_with_budget, symmetric_view_weighted, Fa2Multilevel, Fa2Params,
-    LayoutParams, MultilevelParams, PageRankParams,
+    clustering_coefficient, connected_components_strong, connected_components_weak,
+    label_propagation, layout_fa2, layout_fa2_multilevel, layout_fr, louvain, louvain_weighted,
+    pagerank, pagerank_pull, pagerank_weighted, pagerank_with_budget, symmetric_view_weighted,
+    triangle_count, Fa2Multilevel, Fa2Params, LayoutParams, MultilevelParams, PageRankParams,
 };
 use ursa_core::algo::{
     bfs_distances, fa2_grow, layout_layers, layout_rings, Fa2State, LayersParams, RingsParams,
     WarmParams, NO_LEVEL,
 };
 use ursa_core::topology::{Direction, NodeOrder};
-use ursa_core::Topology;
+use ursa_core::{EdgeMask, Topology};
 
 /// A deterministic pseudo-random directed graph via a hand-rolled LCG, so the test
 /// pulls in no RNG dependency and the graph is identical on every run and platform.
@@ -182,6 +182,33 @@ fn symmetric_views_are_thread_count_independent() {
         assert!(
             on_pool(threads, run) == reference,
             "symmetric views diverged at {threads} threads"
+        );
+    }
+}
+
+#[test]
+fn triangles_and_clustering_are_thread_count_independent() {
+    // On a fresh topology per pool, with no transpose and no undirected view
+    // built, so the oriented lists are gathered from the out-adjacency on
+    // the pool under test (URSA-43); unmasked and masked.
+    let run = || {
+        let t = seeded_graph(2000, 100_000);
+        let keep: Vec<bool> = (0..t.n_edges()).map(|e| e % 3 != 0).collect();
+        let mask = EdgeMask::from_bools(&keep);
+        let bits = |c: Vec<f64>| c.into_iter().map(f64::to_bits).collect::<Vec<_>>();
+        (
+            triangle_count(&t, None),
+            triangle_count(&t, Some(&mask)),
+            bits(clustering_coefficient(&t, None)),
+            bits(clustering_coefficient(&t, Some(&mask))),
+            t.undirected().targets.clone(),
+        )
+    };
+    let reference = on_pool(1, run);
+    for &threads in &THREADS {
+        assert!(
+            on_pool(threads, run) == reference,
+            "triangles or clustering diverged at {threads} threads"
         );
     }
 }

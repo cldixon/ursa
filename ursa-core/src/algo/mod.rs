@@ -50,13 +50,14 @@ mod warm;
 
 pub use betweenness::{betweenness, betweenness_weighted};
 pub use bfs::{
-    bfs_distances, dijkstra_distances, shortest_path, shortest_path_masked, shortest_path_weighted,
-    shortest_path_weighted_with_cost, shortest_path_weighted_with_cost_masked,
+    bfs_distances, dijkstra_distances, shortest_path, shortest_path_counted, shortest_path_masked,
+    shortest_path_weighted, shortest_path_weighted_with_cost,
+    shortest_path_weighted_with_cost_masked,
 };
 pub use closeness::{
     closeness, closeness_directed, closeness_weighted, closeness_weighted_directed,
 };
-pub use clustering::{clustering_coefficient, clustering_from_triangles};
+pub use clustering::{clustering_coefficient, clustering_from_degrees, clustering_from_triangles};
 pub use components::{connected_components_strong, connected_components_weak};
 pub use degree::degree;
 pub use hop::{
@@ -79,7 +80,9 @@ pub use pagerank::{pagerank, pagerank_weighted, PageRankParams};
 #[doc(hidden)]
 pub use pagerank::{pagerank_pull, pagerank_with_budget};
 pub use random_walk::{random_walk, random_walk_masked, Walks};
-pub use triangle::{per_node_triangles, triangle_count, undirected_view, UndirectedView};
+pub use triangle::{
+    per_node_triangles, triangle_count, triangles_and_degrees, undirected_view, UndirectedView,
+};
 pub use undirected::{symmetric_view, symmetric_view_weighted};
 pub use warm::{fa2_grow, place_new_nodes, warm_iterations, WarmParams};
 
