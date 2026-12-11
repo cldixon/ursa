@@ -1,7 +1,10 @@
 name: CI
 
-# Skip the run when every changed file is docs or prose. The SQL in the docs
-# pages still runs on those changes: docs.yml's `sql-examples` job covers it.
+# Skip the run when every changed file is docs, prose or the website (site/,
+# which no crate builds or embeds). The SQL in the docs pages still runs on
+# those changes: docs.yml's `sql-examples` job covers it. web/ is not skipped:
+# `ursa serve` embeds web/dist and web/dist-console, and ursa-server's tests
+# read web/src/headers.ts.
 on:
   push:
     branches: [main]
@@ -10,6 +13,7 @@ on:
       - "design/**"
       - "**/*.md"
       - "LICENSE-*"
+      - "site/**"
       - ".github/workflows/docs.yml"
   pull_request:
     paths-ignore:
@@ -17,6 +21,7 @@ on:
       - "design/**"
       - "**/*.md"
       - "LICENSE-*"
+      - "site/**"
       - ".github/workflows/docs.yml"
 
 # Cancel superseded runs on the same ref.
