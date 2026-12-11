@@ -19,6 +19,10 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   alone as in the docs. Its name links to ursagraph.dev, not GitHub. Every
   link out opens a new tab, so the session is kept. Reset, Share and Upload
   take Lucide's icons on a phone.
+- The docs' home page leads to the docs' four sections, as the sidebar
+  does: Get started, SQL and graphs, Algorithms, and Files and storage.
+  Its cards had pointed at Installation, Quickstart and How-to Guides,
+  which are now parts of Get started.
 - **Unweighted `shortest_path` searches from both ends** (URSA-104):
   forward from the source and backward from the target, a level at a time
   on the side with fewer frontier edges, until the two meet. It returns

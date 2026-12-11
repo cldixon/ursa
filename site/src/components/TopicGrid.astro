@@ -1,5 +1,6 @@
 ---
-// A grid of TopicCards: three wide on a wide screen, as on duckdb.org/docs.
+// A grid of TopicCards: two wide on a wide screen, the docs' four sections
+// in two rows.
 ---
 
 <div class="topic-grid not-content"><slot /></div>
@@ -14,11 +15,6 @@
 	@media (min-width: 40rem) {
 		.topic-grid {
 			grid-template-columns: repeat(2, 1fr);
-		}
-	}
-	@media (min-width: 72rem) {
-		.topic-grid {
-			grid-template-columns: repeat(3, 1fr);
 		}
 	}
 </style>
