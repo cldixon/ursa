@@ -16,12 +16,14 @@ installers (see [The installers](#the-installers)).
   design system, `ursa-design` (a local dependency, `file:../ursa-design`):
   its Night palette, Geist, the Shell beacon and the halftone sweep
   (`src/styles/landing.css` imports `ursa-design`). It is one screen with no
-  scrolling, after the Paper file's "Landing · Current" artboard: what Ursa
-  is, the shell and the docs, the install one-liner (PowerShell's on
-  Windows) and the version and licence in the corner. Anything more belongs
-  in the docs. The version is the latest release, never main's `-dev`
-  version: the first released heading in `CHANGELOG.md`, read at build time,
-  linking to that release on GitHub. bun copies a
+  scrolling, after the Paper file's Landing page ("AS BUILT · Landing"):
+  what Ursa is, the shell and the docs, the install one-liner (PowerShell's
+  on Windows) under a title bar naming the version it installs, and the
+  licence along the foot. Anything more belongs in the docs. The version is
+  the latest release, never main's `-dev` version: the first released
+  heading in `CHANGELOG.md`, read at build time (`src/release.ts`). Icons
+  are Lucide's (`@lucide/astro`, one import per icon) and, for brands such
+  as GitHub, Simple Icons' official paths; no hand-drawn glyphs. bun copies a
   `file:` dependency into `node_modules` rather than linking it: if a change
   to `ursa-design/` does not show, run `bun install` here again.
 - `src/content/docs/docs/`: the docs. Starlight serves only this tree: its
@@ -46,8 +48,13 @@ installers (see [The installers](#the-installers)).
 - The docs take their fonts, colours and the Shell beacon from the design
   system, `../ursa-design` (a local dependency); `src/styles/docs.css` maps
   Starlight's colours onto its roles, Night palette only.
-- `src/components/`: the docs header (with the Shell link), the site
-  title and the home page's cards.
+- `src/components/`: Starlight's parts the docs replace, and the home
+  page's cards. The header's right is the landing page's nav, Shell (the
+  beacon) and GitHub, in Starlight's SocialIcons slot (`DocsNav.astro`),
+  which is also the phone menu's foot. The docs are dark unless the reader
+  chooses light, whatever the system's scheme (`ThemeProvider.astro`); the
+  switch is at the foot of the sidebar (`Sidebar.astro`, `ThemeToggle.astro`),
+  not in the header.
 - `src/styles/`: `docs.css` (the docs' colours and layout) and `landing.css`
   (the landing page's). Both take their fonts from `ursa-design`.
 - `cloudflare.config.ts`: the Worker, `ursa-site`, static assets only.

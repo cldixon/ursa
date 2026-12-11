@@ -34,6 +34,19 @@ pre {
 	font-size: 0.9em;
 }
 
+/* Read aloud, not shown: "(opens in a new tab)" on the links to the shell. */
+.visually-hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	padding: 0;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+	border: 0;
+}
+
 :focus-visible {
 	outline: 2px solid var(--ursa-primary);
 	outline-offset: 3px;
@@ -84,14 +97,34 @@ pre {
 	font-size: 15px;
 	line-height: 18px;
 }
+/* Each item an icon and a word: a book (reading), a terminal (a live
+   prompt), the GitHub mark (source). Lucide's glyphs at 16px take its
+   2px stroke as 1.33px; the filled GitHub mark is a pixel smaller, so the
+   three weigh the same. */
 .bar nav a {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--ursa-space-2);
 	color: var(--ursa-muted);
 	text-decoration: none;
 }
 .bar nav a:hover {
 	color: var(--ursa-fg);
 }
-.bar nav .ursa-beacon {
+.bar nav svg {
+	flex: none;
+	width: 16px;
+	height: 16px;
+}
+.bar nav a[href*="github.com"] svg {
+	width: 15px;
+	height: 15px;
+}
+/* Shell, the beacon: drawn in the text colour and dimmed by the beacon's
+   mask to about the nav's colour, while a light crosses the icon and the
+   word together; then it settles, lit. */
+.bar nav .shell {
+	color: var(--ursa-fg);
 	font-weight: 500;
 }
 /* The halftone sweep: beside the text on a wide screen, under it on a
@@ -130,6 +163,12 @@ pre {
 	line-height: var(--ursa-leading-display);
 	letter-spacing: var(--ursa-tracking-display);
 	color: var(--ursa-fg);
+}
+/* The subline's last sentence, the comparison, in the text's full colour,
+   and never broken across lines. */
+.subline .kicker {
+	color: var(--ursa-fg);
+	white-space: nowrap;
 }
 .subline {
 	margin: 28px 0 0;
@@ -175,16 +214,35 @@ pre {
 	border-radius: var(--ursa-radius-full);
 }
 
+/* The install command, framed as a code block with a title bar: "Install"
+   on the left and the version it installs on the right (always the latest;
+   there is no picker), as DuckDB's install page heads its command. */
 .install {
-	display: flex;
-	align-items: flex-start;
-	gap: var(--ursa-space-3);
 	width: fit-content;
 	max-width: 100%;
 	margin-top: 28px;
-	padding: var(--ursa-space-1) var(--ursa-space-2) var(--ursa-space-1) var(--ursa-space-4);
 	border-radius: var(--ursa-radius-md);
 	background: var(--ursa-surface);
+}
+.install-head {
+	display: flex;
+	justify-content: space-between;
+	gap: var(--ursa-space-6);
+	padding: 8px 14px 8px var(--ursa-space-4);
+	border-bottom: 1px solid color-mix(in srgb, var(--ursa-fg) 8%, transparent);
+	font-size: 13px;
+	line-height: 18px;
+	color: var(--ursa-muted);
+}
+.install-head .version {
+	font-family: var(--ursa-font-mono);
+	color: var(--ursa-fg);
+}
+.install-body {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--ursa-space-3);
+	padding: var(--ursa-space-1) var(--ursa-space-2) var(--ursa-space-1) var(--ursa-space-4);
 	font-family: var(--ursa-font-mono);
 	font-size: var(--ursa-text-code);
 	line-height: 20px;
@@ -203,6 +261,12 @@ pre {
 	min-width: 0;
 	color: var(--ursa-fg);
 	font-size: inherit;
+}
+.install code[hidden] {
+	display: none;
+}
+.install .program {
+	color: var(--ursa-code-command);
 }
 #copy {
 	position: relative;
@@ -238,24 +302,23 @@ pre {
 	font-size: var(--ursa-text-label);
 }
 
-/* The strip along the foot of the page. */
+/* The strip along the foot of the page: the licence, under a hairline. */
 .strip {
 	position: relative;
 	z-index: 1;
 	display: flex;
 	flex-wrap: wrap;
-	justify-content: flex-end;
-	padding-bottom: 40px;
-	font-family: var(--ursa-font-mono);
-	font-size: 13px;
-	line-height: 16px;
+	padding-block: 26px;
+	border-top: 1px solid color-mix(in srgb, var(--ursa-fg) 12%, transparent);
+	font-size: 14px;
+	line-height: 20px;
 	color: var(--ursa-muted);
 }
 .strip p {
 	margin: 0;
 }
 .strip a {
-	color: inherit;
+	color: var(--ursa-fg);
 	text-decoration: none;
 }
 .strip a:hover {
@@ -271,6 +334,21 @@ pre {
 		width: 100%;
 		height: 80%;
 		margin: 0;
+	}
+}
+
+/* A short window (a 13" laptop, 720px less the browser's chrome): less air
+   around the lead, so the screen still fits without scrolling. */
+@media (max-height: 50rem) {
+	.lead {
+		padding-block: var(--ursa-space-6) var(--ursa-space-8);
+	}
+	.subline {
+		margin-top: 20px;
+	}
+	.actions,
+	.install {
+		margin-top: 24px;
 	}
 }
 
@@ -310,8 +388,8 @@ pre {
 		margin-bottom: var(--ursa-space-4);
 	}
 	.strip {
-		padding-bottom: var(--ursa-space-6);
-		font-size: 12px;
+		padding-block: var(--ursa-space-4) var(--ursa-space-6);
+		font-size: 13px;
 	}
 }
 /* The smallest phones (320px): the buttons do not fit side by side. */
