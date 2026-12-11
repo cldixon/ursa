@@ -11,7 +11,7 @@
 //
 // - the editor is in the Editor panel, labelled, with its keys described;
 // - its colours are `highlight`'s spans, exactly, and each kind is drawn as
-//   the shell's terminal draws it, in light and dark;
+//   the shell's terminal draws it, in dark (the shell is dark only);
 // - typing part of a table's name offers it (with its kind and detail),
 //   Tab or Enter accepts it, and Ctrl+Enter runs the statement at the cursor;
 // - Shift+Ctrl+Enter runs every statement and stops at the first error;
@@ -177,7 +177,7 @@ await shell.waitForFunction(() => (window as any).ursaShell?.screen().includes("
  * once `typed` is coloured: the highlighter's answer is in the terminal's
  * buffer (its first character bold or coloured), and drawn, a frame later.
  */
-async function shellLook(themeName: string, typed: string) {
+async function shellLook(typed: string) {
   await shell.waitForFunction(
     (typed) => {
       const sh = (window as any).ursaShell;
@@ -188,11 +188,7 @@ async function shellLook(themeName: string, typed: string) {
     typed,
     { timeout: 30_000 },
   );
-  await shell.evaluate((n) => {
-    const now = document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-    if (now !== n) (document.getElementById("theme") as HTMLElement).click();
-  }, themeName);
-  // xterm draws what changed (the colours, the theme) on its next frame.
+  // xterm draws what changed (the colours) on its next frame.
   await shell.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   return shell.evaluate(() => {
     const want: Record<string, string> = { keyword: "SELECT", string: "'s'", comment: "--c", command: ".tables", arguments: "karate" };
@@ -213,19 +209,16 @@ await shell.locator(".xterm").click();
 const COMMAND_LINE = ".tables karate";
 const SQL_LINE = "SELECT 's' --c";
 await shell.keyboard.type(COMMAND_LINE);
-const shellCommandLight = await shellLook("light", COMMAND_LINE);
-const shellCommandDark = await shellLook("dark", COMMAND_LINE);
+const shellCommandDark = await shellLook(COMMAND_LINE);
 await shell.keyboard.press("Control+c");
 await shell.keyboard.type(SQL_LINE);
-const shellSqlDark = await shellLook("dark", SQL_LINE);
-const shellSqlLight = await shellLook("light", SQL_LINE);
+const shellSqlDark = await shellLook(SQL_LINE);
 await shell.keyboard.press("Control+c");
 const shellTerm: Record<string, Record<string, string>> = {
-  light: { ...shellSqlLight, ...shellCommandLight },
   dark: { ...shellSqlDark, ...shellCommandDark },
 };
 await shell.close();
-for (const name of ["light", "dark"]) {
+for (const name of ["dark"]) {
   await theme(name);
   const mine = await editorLook();
   const want = shellTerm[name];
