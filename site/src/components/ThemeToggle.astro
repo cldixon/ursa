@@ -4,38 +4,43 @@
 // the Night ground the landing page and the shell share, unless the reader
 // asks for light; the choice is kept under Starlight's own key,
 // `starlight-theme`, which ThemeProvider.astro applies before the page
-// paints. The button names what it switches to.
+// paints. The button is the icon of what it switches to (a sun in dark, a
+// moon in light); its name, read aloud and shown on hover, says so.
 import Moon from "@lucide/astro/icons/moon";
 import Sun from "@lucide/astro/icons/sun";
 ---
 
 <ursa-theme-toggle>
 	<button type="button">
-		<span class="to-light"><Sun aria-hidden="true" />Switch to light mode</span>
-		<span class="to-dark"><Moon aria-hidden="true" />Switch to dark mode</span>
+		<span class="to-light" title="Switch to light mode"
+			><Sun aria-hidden="true" /><span class="sr-only">Switch to light mode</span></span
+		>
+		<span class="to-dark" title="Switch to dark mode"
+			><Moon aria-hidden="true" /><span class="sr-only">Switch to dark mode</span></span
+		>
 	</button>
 </ursa-theme-toggle>
 
 <style>
+	/* A 32px target, the icon at its left edge, in line with the links above. */
 	button {
-		margin-inline: -0.5rem;
-		padding: 0.375rem 0.5rem;
+		margin-inline-start: -0.5rem;
+		padding: 0;
 		border: 0;
 		border-radius: var(--ursa-radius-sm);
 		background: none;
 		color: var(--ursa-muted);
-		font: inherit;
-		font-size: var(--sl-text-sm);
-		line-height: 1.25rem;
 		cursor: pointer;
 	}
 	button:hover {
 		color: var(--ursa-fg);
 	}
-	span {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.5rem;
+	.to-light,
+	.to-dark {
+		display: grid;
+		place-items: center;
+		width: 2rem;
+		height: 2rem;
 	}
 	svg {
 		flex: none;
