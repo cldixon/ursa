@@ -14,6 +14,11 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ### Changed
 
+- Ursa Shell's bar has the site's ways out on its right: Docs and GitHub,
+  with the landing page's icons, beside the light/dark toggle, now the icon
+  alone as in the docs. Its name links to ursagraph.dev, not GitHub. Every
+  link out opens a new tab, so the session is kept. Reset, Share and Upload
+  take Lucide's icons on a phone.
 - **Unweighted `shortest_path` searches from both ends** (URSA-104):
   forward from the source and backward from the target, a level at a time
   on the side with fewer frontier edges, until the two meet. It returns
