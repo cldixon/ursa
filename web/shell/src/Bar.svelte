@@ -2,9 +2,10 @@
   // The bar, as the docs' header: on the left the name, "Ursa Shell" ("Ursa"
   // linking home, as "Ursa Docs" does), then, past a rule, what the shell does
   // (Reset, Share, Upload, the Examples menu); on the right the ways out
-  // (Docs, GitHub) and the light/dark toggle. A click on a button hands the
-  // keys back to the terminal; pressed from the keyboard (a click with no
-  // pointer), the button keeps the focus.
+  // (Docs, GitHub), as on the landing page. The shell is dark only: there is
+  // no theme toggle. A click on a button hands the keys back to the terminal;
+  // pressed from the keyboard (a click with no pointer), the button keeps the
+  // focus.
   //
   // Every link out opens a new tab: the session (its tables, files and
   // output) lives in this page, and leaving it would lose them.
@@ -14,15 +15,12 @@
   // scoped to the shell: the console shares style.css and its class names.
   import BookOpen from "@lucide/svelte/icons/book-open";
   import Link from "@lucide/svelte/icons/link";
-  import Moon from "@lucide/svelte/icons/moon";
   import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
-  import Sun from "@lucide/svelte/icons/sun";
   import Upload from "@lucide/svelte/icons/upload";
   import { siGithub } from "simple-icons";
   import { EXAMPLES } from "/examples.js";
   import ExamplesMenu from "./ExamplesMenu.svelte";
   import type { Shell } from "./lib/shell";
-  import { toggleTheme } from "./lib/theme";
 
   const HOME_URL = "https://ursagraph.dev/";
   const DOCS_URL = "https://ursagraph.dev/docs/";
@@ -46,12 +44,6 @@
     action(shell);
     if (byPointer(e)) shell.focus();
   };
-
-  function theme(e: MouseEvent) {
-    toggleTheme();
-    shell?.retheme();
-    if (byPointer(e)) shell?.focus();
-  }
 
   function imported() {
     const files = [...fileInput!.files!];
@@ -89,10 +81,6 @@
         ><span class="sr-only"> (opens in a new tab)</span></a
       >
     </nav>
-    <button id="theme" type="button" class="theme" title="Switch between light and dark" aria-label="Switch between light and dark" onclick={theme}>
-      <Moon class="moon" aria-hidden="true" />
-      <Sun class="sun" aria-hidden="true" />
-    </button>
   </div>
 </header>
 
@@ -165,20 +153,6 @@
   .links .mark {
     width: 15px;
     height: 15px;
-  }
-  /* The theme toggle: the icon alone, as in the docs, on a 32px target. */
-  .bar .theme {
-    display: grid;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--ursa-muted);
-  }
-  .bar .theme:hover {
-    color: var(--ursa-fg);
   }
   .sr-only {
     position: absolute;
