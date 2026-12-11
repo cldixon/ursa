@@ -5,9 +5,9 @@ stored in R2 (#279, part of #277). It is the `ursa` shell itself, in a
 terminal, as DuckDB's web shell is DuckDB's CLI: the shell (dot-commands, SQL a
 line at a time, DuckDB-style tables) is the `ursa-shell` crate, compiled into
 `ursa-wasm` as `WebShell` and run in a Web Worker; the page draws it with
-xterm.js. Around it is a bar laid out after DuckDB's web shell: Reset, Share,
-Upload and an Examples menu, the name, then Docs, GitHub and a light/dark
-toggle.
+xterm.js. Above it is a bar laid out as the docs' header: "Ursa Shell", then
+Reset, Share, Upload and an Examples menu, and on the right Docs, GitHub and a
+light/dark toggle.
 
 Ursa Shell is the CLI in a page. The graph view still works (`.graph`), but
 the page does not offer it: no button, no mention in `.help`, the tour or
@@ -179,13 +179,14 @@ static assets and an R2 bucket.
     picks one, which is remembered; the terminal's colours follow it. The
     console keeps following the system until its toggle picks one.
     A click on a bar button hands the focus back to the terminal; pressed from
-    the keyboard, the button keeps it. The bar's right side is the ways out,
-    Docs and GitHub, beside the toggle, and its name links to ursagraph.dev;
-    every link out opens a new tab, since leaving the page would lose the
+    the keyboard, the button keeps it. The bar starts with its name, "Ursa
+    Shell", in the docs' "Ursa Docs" size and weights, "Ursa" linking to
+    ursagraph.dev; past a rule are the shell's actions. Its right side is the
+    ways out, Docs and GitHub, beside the toggle; every link out opens a new tab, since leaving the page would lose the
     session. Its icons are Lucide's (`@lucide/svelte`) and the GitHub mark
     Simple Icons', as on the landing page and the docs, and its styles are
     scoped to `Bar.svelte`: the console shares `style.css`'s class names.
-    Under 640px the bar is one row: "Ursa" without "Web Shell", Docs and
+    Under 640px the bar is one row: "Ursa" without "Shell", Docs and
     GitHub as icons; under 420px icons for Reset, Share and Upload too; under
     360px no Docs and GitHub.
   - **The Graph view** (`public/graph.js`, `public/graph-worker.js`):

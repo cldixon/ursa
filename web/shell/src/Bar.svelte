@@ -1,9 +1,10 @@
 <script lang="ts">
-  // The bar, laid out after DuckDB's web shell: on the left what the shell
-  // does (Reset, Share, Upload, the Examples menu), in the middle its name,
-  // on the right the ways out (Docs, GitHub) and the light/dark toggle. A
-  // click on a button hands the keys back to the terminal; pressed from the
-  // keyboard (a click with no pointer), the button keeps the focus.
+  // The bar, as the docs' header: on the left the name, "Ursa Shell" ("Ursa"
+  // linking home, as "Ursa Docs" does), then, past a rule, what the shell does
+  // (Reset, Share, Upload, the Examples menu); on the right the ways out
+  // (Docs, GitHub) and the light/dark toggle. A click on a button hands the
+  // keys back to the terminal; pressed from the keyboard (a click with no
+  // pointer), the button keeps the focus.
   //
   // Every link out opens a new tab: the session (its tables, files and
   // output) lives in this page, and leaving it would lose them.
@@ -60,6 +61,10 @@
 </script>
 
 <header class="bar">
+  <div class="title">
+    <a class="name" href={HOME_URL} target="_blank" rel="noopener" title="ursagraph.dev" translate="no">Ursa<span class="sr-only"> (opens in a new tab)</span></a>
+    <span class="shell-name">Shell</span>
+  </div>
   <nav class="menu" aria-label="Shell">
     <button id="new" type="button" title="Start a fresh, empty session" onclick={press((s) => s.fresh())}><RotateCcw class="icon" aria-hidden="true" /><span class="label">Reset</span></button>
     <button id="share" type="button" title="Copy a link that replays this session" onclick={press((s) => s.run(".share"))}><Link class="icon" aria-hidden="true" /><span class="label">Share</span></button>
@@ -73,10 +78,6 @@
     />
     <input bind:this={fileInput} id="file-input" type="file" multiple hidden accept=".csv,.tsv,.parquet,.json,.jsonl,.ndjson,.gz,.zst,.bz2,.xz" onchange={imported} />
   </nav>
-  <a class="brand" href={HOME_URL} target="_blank" rel="noopener" title="ursagraph.dev">
-    <span class="label"><b>Ursa</b> <span class="label-rest">Web Shell</span></span>
-    <span class="sr-only"> (opens in a new tab)</span>
-  </a>
   <div class="right">
     <nav class="links" aria-label="Site">
       <a href={DOCS_URL} target="_blank" rel="noopener" title="Docs"
@@ -96,6 +97,43 @@
 </header>
 
 <style>
+  /* One row: the name, the shell's actions past a rule, the ways out. The
+     shared .bar (style.css) is the console's too, so this is scoped. */
+  .bar {
+    display: flex;
+    gap: 16px;
+  }
+  /* The docs' "Ursa Docs", in the same size and weights. */
+  .title {
+    display: flex;
+    flex: none;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 22px;
+    line-height: 28px;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+  .name {
+    font-weight: 600;
+    color: var(--ursa-fg);
+    text-decoration: none;
+  }
+  .shell-name {
+    color: var(--ursa-muted);
+  }
+  .menu {
+    flex: 1;
+    min-width: 0;
+  }
+  .menu::before {
+    content: "";
+    flex: none;
+    width: 1px;
+    height: 24px;
+    margin-right: 6px;
+    background: var(--ursa-rule);
+  }
   /* The ways out: the landing page's nav, in the bar's size. Muted, apart
      from the shell's own actions on the left. */
   .right {
@@ -152,6 +190,25 @@
   }
   /* A phone: the links are their icons, their names still read aloud. */
   @media (max-width: 640px) {
+    .bar {
+      gap: 6px;
+    }
+    .title {
+      font-size: 18px;
+      line-height: 24px;
+      padding: 0 4px;
+    }
+    .shell-name {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .menu::before {
+      margin-right: 2px;
+    }
     .right,
     .links {
       gap: 4px;

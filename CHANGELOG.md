@@ -14,11 +14,12 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ### Changed
 
-- Ursa Shell's bar has the site's ways out on its right: Docs and GitHub,
-  with the landing page's icons, beside the light/dark toggle, now the icon
-  alone as in the docs. Its name links to ursagraph.dev, not GitHub. Every
-  link out opens a new tab, so the session is kept. Reset, Share and Upload
-  take Lucide's icons on a phone.
+- Ursa Shell's bar is laid out as the docs' header: "Ursa Shell" on the
+  left, "Ursa" linking to ursagraph.dev (not GitHub), then Reset, Share,
+  Upload and Examples; on the right Docs and GitHub, with the landing page's
+  icons, beside the light/dark toggle, now the icon alone as in the docs.
+  Every link out opens a new tab, so the session is kept. Reset, Share and
+  Upload take Lucide's icons on a phone.
 - The docs' home page leads to the docs' four sections, as the sidebar
   does: Get started, SQL and graphs, Algorithms, and Files and storage.
   Its cards had pointed at Installation, Quickstart and How-to Guides,
