@@ -12,6 +12,8 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
+## [0.15.1] — 2026-12-12
+
 ### Changed
 
 - **Unweighted `shortest_path` searches from both ends** (URSA-104):
@@ -42,6 +44,12 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   call, which read that cached view, takes about 5% longer. The undirected
   view itself (layouts, `direction => 'both'`) is built without a
   transpose too. Results are unchanged, bit for bit.
+
+### Security
+
+- **`serde_json` 1.0.151 → 1.0.157**, for RUSTSEC-2026-0649 (a `RawValue`
+  read from a `Map` skipped JSON validation) and RUSTSEC-2026-0650 (a
+  crafted input could overflow the stack). A lockfile change only.
 
 ## [0.15.0] — 2026-12-05
 
