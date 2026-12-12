@@ -65,6 +65,7 @@ mod gather;
 mod in_order;
 mod index;
 mod kernels;
+mod late_ids;
 mod node;
 pub mod path_search;
 pub mod pattern;
@@ -89,7 +90,8 @@ pub use index::{
 };
 pub use node::{GraphAlgorithmNode, GraphTraversalNode, Output};
 pub(crate) use session::{
-    collapse_held_rule, edge_order_rule, query_planner, register_functions, with_algorithms,
+    collapse_held_rule, edge_order_rule, late_ids_rule, query_planner, register_functions,
+    with_algorithms,
 };
 pub use vertex_keys::vertex_key_counts;
 

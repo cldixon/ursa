@@ -115,6 +115,7 @@ use super::index::{
     IndexCache, IndexHeld, Weights,
 };
 use super::kernels;
+use super::late_ids::IndexSlot;
 use super::node::{
     weight_column, GraphAlgorithmNode, GraphTraversalNode, Output, WEIGHTED_DESTINATION,
     WEIGHTED_SOURCE,
@@ -198,6 +199,7 @@ impl ExtensionPlanner for GraphPlanner {
                     vertices,
                 },
                 outputs: node.outputs.clone(),
+                index_slot: None,
                 per_node: node.per_node,
                 display: node.display_outputs(),
                 columns: Columns::all(Arc::new(node.schema().as_arrow().clone())),
@@ -782,6 +784,9 @@ struct Shape {
     display: String,
     /// The columns of the result it gives (see [`super::projection`]).
     columns: Columns,
+    /// Where the index is left for the [`super::late_ids`] operator above,
+    /// when the `id` column is given as node numbers.
+    index_slot: Option<Arc<IndexSlot>>,
 }
 
 /// The weighted edge plan, and where its columns are.
@@ -828,6 +833,37 @@ impl GraphAlgorithmExec {
             values,
             properties,
         }
+    }
+}
+
+impl GraphAlgorithmExec {
+    /// This node with its `id` column given as node numbers, and the slot
+    /// the index it runs on is left in for the operator that reads their
+    /// ids ([`super::late_ids`]); `None` if it gives no `id` column (or
+    /// already gives node numbers).
+    pub(crate) fn with_node_numbers(&self) -> Result<Option<(Arc<Self>, Arc<IndexSlot>)>> {
+        let columns = &self.shape.columns;
+        if !self.shape.per_node || !columns.has(0) || columns.node_numbers() {
+            return Ok(None);
+        }
+        let slot = Arc::new(IndexSlot::default());
+        let shape = Shape {
+            columns: columns.with_node_numbers()?,
+            index_slot: Some(Arc::clone(&slot)),
+            ..self.shape.clone()
+        };
+        let exec = Self::new(
+            shape,
+            Arc::clone(&self.input),
+            self.weighted.clone(),
+            self.values.clone(),
+        );
+        Ok(Some((Arc::new(exec), slot)))
+    }
+
+    /// The graph's name.
+    pub(crate) fn graph(&self) -> &str {
+        &self.shape.edges.graph
     }
 }
 
@@ -906,6 +942,10 @@ impl ExecutionPlan for GraphAlgorithmExec {
         &self,
         projection: &ProjectionExec,
     ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+        // Its `id` column read as node numbers is not a column to narrow.
+        if self.shape.columns.node_numbers() {
+            return Ok(None);
+        }
         projection::swap(projection, &self.shape.columns, |columns| {
             let shape = Shape {
                 columns,
@@ -938,6 +978,9 @@ impl ExecutionPlan for GraphAlgorithmExec {
         let batch_size = context.session_config().batch_size();
         let run = async move {
             let (index, weights) = verified_index(&shape.edges, input, weighted, &context).await?;
+            if let Some(slot) = &shape.index_slot {
+                slot.put(Arc::clone(&index));
+            }
             let values = match values_plan {
                 Some(plan) => {
                     let batches = drain(&plan, &[0, 1], &context).await?;

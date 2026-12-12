@@ -19,7 +19,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use datafusion::arrow::array::ArrayRef;
-use datafusion::arrow::datatypes::SchemaRef;
+use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use datafusion::common::tree_node::{Transformed, TransformedResult, TreeNode};
 use datafusion::error::Result;
@@ -39,6 +39,10 @@ pub(crate) struct Columns {
     kept: Option<Vec<usize>>,
     /// The schema of the columns given.
     schema: SchemaRef,
+    /// Whether the `id` column, if given, is given as each node's number
+    /// (its row in the whole result, `UInt32`) in place of its id, for
+    /// [`super::late_ids`] to turn into ids after a limit.
+    node_numbers: bool,
 }
 
 impl Columns {
@@ -48,7 +52,34 @@ impl Columns {
             schema: Arc::clone(&full),
             full,
             kept: None,
+            node_numbers: false,
         }
+    }
+
+    /// Whether the `id` column (column 0 of a per-node result) is given as
+    /// node numbers ([`Self::with_node_numbers`]).
+    pub(crate) fn node_numbers(&self) -> bool {
+        self.node_numbers
+    }
+
+    /// These columns, with column 0 of the whole result, which must be
+    /// given, as node numbers: a `UInt32` column of the same name and no
+    /// nulls.
+    pub(crate) fn with_node_numbers(&self) -> Result<Self> {
+        let mut fields: Vec<_> = self.schema.fields().iter().cloned().collect();
+        let id = &fields[0];
+        fields[0] = Arc::new(
+            Field::new(id.name(), DataType::UInt32, false).with_metadata(id.metadata().clone()),
+        );
+        Ok(Self {
+            schema: Arc::new(Schema::new_with_metadata(
+                fields,
+                self.schema.metadata().clone(),
+            )),
+            full: Arc::clone(&self.full),
+            kept: self.kept.clone(),
+            node_numbers: true,
+        })
     }
 
     /// The schema of the columns given.
@@ -80,6 +111,7 @@ impl Columns {
             schema: Arc::new(self.full.project(&kept)?),
             full: Arc::clone(&self.full),
             kept: Some(kept),
+            node_numbers: false,
         })
     }
 
@@ -112,18 +144,23 @@ impl Columns {
 
 /// `, projection=[a, b]` for an operator's `EXPLAIN` line when it does not
 /// give every column; nothing when it does.
+///
+/// Then `, node_numbers=[id]` when the `id` column is given as node numbers.
 impl fmt::Display for Columns {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        if self.kept.is_none() {
-            return Ok(());
+        if self.kept.is_some() {
+            let names: Vec<&str> = self
+                .schema
+                .fields()
+                .iter()
+                .map(|field| field.name().as_str())
+                .collect();
+            write!(f, ", projection=[{}]", names.join(", "))?;
         }
-        let names: Vec<&str> = self
-            .schema
-            .fields()
-            .iter()
-            .map(|field| field.name().as_str())
-            .collect();
-        write!(f, ", projection=[{}]", names.join(", "))
+        if self.node_numbers {
+            write!(f, ", node_numbers=[{}]", self.schema.field(0).name())?;
+        }
+        Ok(())
     }
 }
 

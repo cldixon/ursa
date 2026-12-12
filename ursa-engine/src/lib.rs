@@ -77,7 +77,9 @@ pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
         .with_session_id(session_id)
         .with_catalog_list(catalogs)
         .with_query_planner(graph::query_planner())
-        .with_physical_optimizer_rule(graph::edge_order_rule());
+        .with_physical_optimizer_rule(graph::edge_order_rule())
+        // Ids read only for the rows a limit keeps (URSA-98).
+        .with_physical_optimizer_rule(graph::late_ids_rule());
     // In the browser, after the graph rules: every plan runs on the task
     // that polls it.
     #[cfg(target_arch = "wasm32")]

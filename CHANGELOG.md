@@ -12,6 +12,24 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
+### Performance
+
+- **`ORDER BY … LIMIT k` over an algorithm builds ids for the rows kept
+  only** (URSA-98). `SELECT * FROM pagerank(g) ORDER BY pagerank DESC
+  LIMIT 10` built the id of every node, tens of millions of strings on a
+  large graph, for the sort to keep ten. The algorithm now gives each row's
+  node number in the id column's place, the top-k sort (or `LIMIT`) runs on
+  that, and the ids of the rows it keeps are read after (`EXPLAIN` shows a
+  `GraphIdsExec` above the sort, and `node_numbers=[id]` on the algorithm).
+  The rows, their order (ties included) and the columns are the same. A
+  query that sorts by the id, filters on it or computes from it below the
+  limit, or whose rows are spread over partitions before the sort, is
+  planned as before. On 4 million nodes with string ids on 4 busy cores,
+  `degree(g) ORDER BY degree DESC LIMIT 10` went from 0.096 s to 0.034 s
+  and no longer adds 44 MiB to peak memory; the same with `pagerank(g)`
+  from 0.44–0.55 s to 0.35–0.45 s, which the kernel dominates
+  (`cargo run --release -p ursa-engine --example late_ids`).
+
 ## [0.15.1] — 2026-12-12
 
 ### Changed
