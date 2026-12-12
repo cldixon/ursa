@@ -12,6 +12,10 @@
 //! (mixed between chunks and between the two columns), sliced arrays, and
 //! lengths from nothing to more than the 32,768 rows from which a chunk is
 //! interned in parallel.
+//!
+//! Each test runs both ways an interner can work on a long chunk: with one
+//! table and a serial pass for the new ids, and partitioned by hash
+//! (`EdgeInterner::partitioned`, URSA-102), which must give the same.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -328,17 +332,20 @@ fn chunks_of(case: &Case, nulls: usize, pool: &[String]) -> Vec<(Rows, Rows)> {
 #[test]
 fn edges_are_interned_as_a_plain_map_interns_them() {
     for case in CASES {
-        let pool = pool(case.pool);
-        let chunks = chunks_of(case, 0, &pool);
-        let mut rng = Rng(case.seed ^ 0xA11A);
-        let mut reference = Reference::default();
-        let mut interner = EdgeInterner::with_capacity(0);
-        for (src, dst) in &chunks {
-            reference.push_open(&pool, src, dst);
-            let (s, d) = (array(&mut rng, &pool, src), array(&mut rng, &pool, dst));
-            interner.push(s.as_ref(), d.as_ref()).expect("no nulls");
+        for partitioned in [false, true] {
+            let pool = pool(case.pool);
+            let chunks = chunks_of(case, 0, &pool);
+            let mut rng = Rng(case.seed ^ 0xA11A);
+            let mut reference = Reference::default();
+            let mut interner = EdgeInterner::with_capacity(0).partitioned(partitioned);
+            for (src, dst) in &chunks {
+                reference.push_open(&pool, src, dst);
+                let (s, d) = (array(&mut rng, &pool, src), array(&mut rng, &pool, dst));
+                interner.push(s.as_ref(), d.as_ref()).expect("no nulls");
+            }
+            let what = format!("case {}, partitioned {partitioned}", case.seed);
+            assert_same(interner, &reference, &pool, &what);
         }
-        assert_same(interner, &reference, &pool, &format!("case {}", case.seed));
     }
 }
 
@@ -360,31 +367,39 @@ fn each_string_layout_alone_interns_the_same() {
                 _ => Arc::new(ids.collect::<StringViewArray>()),
             }
         };
-        let mut interner = EdgeInterner::with_capacity(1000);
-        for (src, dst) in &chunks {
-            interner
-                .push(column(src).as_ref(), column(dst).as_ref())
-                .expect("no nulls");
+        for partitioned in [false, true] {
+            let mut interner = EdgeInterner::with_capacity(1000).partitioned(partitioned);
+            for (src, dst) in &chunks {
+                interner
+                    .push(column(src).as_ref(), column(dst).as_ref())
+                    .expect("no nulls");
+            }
+            let what = format!("layout {layout}, partitioned {partitioned}");
+            assert_same(interner, &reference, &pool, &what);
         }
-        assert_same(interner, &reference, &pool, &format!("layout {layout}"));
     }
 }
 
 #[test]
 fn edges_with_null_ends_are_dropped_as_a_plain_map_drops_them() {
     for case in CASES {
-        for nulls in [3, 5000] {
+        for (nulls, partitioned) in [(3, false), (5000, false), (3, true), (5000, true)] {
             let pool = pool(case.pool);
             let chunks = chunks_of(case, nulls, &pool);
             let mut rng = Rng(case.seed ^ 0xD0D0);
             let mut reference = Reference::default();
-            let mut interner = EdgeInterner::with_capacity(0).dropping_nulls();
+            let mut interner = EdgeInterner::with_capacity(0)
+                .partitioned(partitioned)
+                .dropping_nulls();
             for (src, dst) in &chunks {
                 reference.push_open(&pool, src, dst);
                 let (s, d) = (array(&mut rng, &pool, src), array(&mut rng, &pool, dst));
                 interner.push(s.as_ref(), d.as_ref()).expect("nulls drop");
             }
-            let what = format!("case {}, one null in {nulls}", case.seed);
+            let what = format!(
+                "case {}, one null in {nulls}, partitioned {partitioned}",
+                case.seed
+            );
             assert_same(interner, &reference, &pool, &what);
         }
     }
@@ -400,8 +415,10 @@ fn a_null_end_is_refused_unless_nulls_are_dropped() {
         rows[len - 3] = None;
         let holed = array(&mut rng, &pool, &rows);
         for (s, d) in [(&full, &holed), (&holed, &full)] {
-            let mut interner = EdgeInterner::with_capacity(len);
-            assert_eq!(interner.push(s.as_ref(), d.as_ref()), Err(IdError::Null));
+            for partitioned in [false, true] {
+                let mut interner = EdgeInterner::with_capacity(len).partitioned(partitioned);
+                assert_eq!(interner.push(s.as_ref(), d.as_ref()), Err(IdError::Null));
+            }
         }
     }
 }
@@ -409,7 +426,7 @@ fn a_null_end_is_refused_unless_nulls_are_dropped() {
 #[test]
 fn edges_over_a_fixed_node_set_are_those_of_a_plain_map() {
     for case in CASES {
-        for nulls in [0, 40] {
+        for (nulls, partitioned) in [(0, false), (40, false), (0, true), (40, true)] {
             let pool = pool(case.pool);
             let chunks = chunks_of(case, nulls, &pool);
             let mut rng = Rng(case.seed ^ 0xC105);
@@ -422,9 +439,9 @@ fn edges_over_a_fixed_node_set_are_those_of_a_plain_map() {
             let node_chunks: Vec<&[Option<usize>]> = nodes.chunks(33_000).collect();
 
             let mut reference = Reference::default();
-            let mut interner = EdgeInterner::with_capacity(0);
-            let mut provisional = EdgeInterner::provisional(0);
-            let mut after = EdgeInterner::with_capacity(0);
+            let mut interner = EdgeInterner::with_capacity(0).partitioned(partitioned);
+            let mut provisional = EdgeInterner::provisional(0).partitioned(partitioned);
+            let mut after = EdgeInterner::with_capacity(0).partitioned(partitioned);
             for rows in &node_chunks {
                 reference.push_nodes(&pool, rows);
                 let ids = array(&mut rng, &pool, rows);
@@ -448,9 +465,125 @@ fn edges_over_a_fixed_node_set_are_those_of_a_plain_map() {
                 let (s, d) = (array(&mut rng, &pool, src), array(&mut rng, &pool, dst));
                 after.push(s.as_ref(), d.as_ref()).expect("edges");
             }
-            let what = format!("case {}, one null in {nulls}", case.seed);
+            let what = format!(
+                "case {}, one null in {nulls}, partitioned {partitioned}",
+                case.seed
+            );
             assert_same(interner, &reference, &pool, &format!("{what}, closed"));
             assert_same(after, &reference, &pool, &format!("{what}, adopted"));
         }
+    }
+}
+
+/// The same chunks through the one-table interner (the reference of
+/// URSA-102) and the partitioned one give the same map and dense ends.
+fn assert_alike(chunks: &[(Vec<String>, Vec<String>)], what: &str) {
+    let run = |partitioned: bool| {
+        let mut interner = EdgeInterner::with_capacity(0).partitioned(partitioned);
+        for (src, dst) in chunks {
+            let s: StringArray = src.iter().map(|s| Some(s.as_str())).collect();
+            let d: StringViewArray = dst.iter().map(|s| Some(s.as_str())).collect();
+            interner.push(&s, &d).expect("no nulls");
+        }
+        interner.finish()
+    };
+    let (one, one_src, one_dst) = run(false);
+    let (parts, parts_src, parts_dst) = run(true);
+    assert!(one_src == parts_src, "{what}: the dense sources differ");
+    assert!(
+        one_dst == parts_dst,
+        "{what}: the dense destinations differ"
+    );
+    let (one, parts) = (one.user_id_array(), parts.user_id_array());
+    assert_eq!(one.to_data(), parts.to_data(), "{what}: the id column");
+}
+
+#[test]
+fn partitioned_interning_numbers_ids_as_one_table_does() {
+    let mut rng = Rng(102);
+    let name = |i: usize| match i % 5 {
+        0 => format!("did:plc:{i:024x}"),
+        1 if i < 5 => String::new(),
+        _ => format!("{i}"),
+    };
+    // Every end a new id, the first chunks long enough to be partitioned.
+    let distinct: Vec<(Vec<String>, Vec<String>)> = (0..3)
+        .map(|c| {
+            let rows = 40_000;
+            let base = c * 2 * rows;
+            (
+                (0..rows).map(|r| name(base + 2 * r)).collect(),
+                (0..rows).map(|r| name(base + 2 * r + 1)).collect(),
+            )
+        })
+        .collect();
+    assert_alike(&distinct, "all distinct");
+    // Ids that turn up first as a destination, and then as a source.
+    let targets_first: Vec<(Vec<String>, Vec<String>)> = (0..4)
+        .map(|c| {
+            let rows = 33_000 + c * 1000;
+            (
+                (0..rows).map(|r| name(r / 2)).collect(),
+                (0..rows).map(|r| name(rows - r + c)).collect(),
+            )
+        })
+        .collect();
+    assert_alike(&targets_first, "destinations first");
+    // Few ids, many times over; then a tiny chunk; then many new ones.
+    let mut mixed: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+    for (rows, ids) in [(50_000, 3), (1, 7), (0, 1), (35_000, 200_000), (70_000, 20)] {
+        let draw = |rng: &mut Rng| name(rng.below(ids));
+        mixed.push((
+            (0..rows).map(|_| draw(&mut rng)).collect(),
+            (0..rows).map(|_| draw(&mut rng)).collect(),
+        ));
+    }
+    assert_alike(&mixed, "mixed");
+    // Skewed: most ends one of a few popular ids, the rest of many.
+    let skewed: Vec<(Vec<String>, Vec<String>)> = (0..5)
+        .map(|_| {
+            let rows = 50_000;
+            let mut draw = || match rng.below(4) {
+                0 => name(rng.below(400_000)),
+                _ => name(rng.below(30)),
+            };
+            (
+                (0..rows).map(|_| draw()).collect(),
+                (0..rows).map(|_| draw()).collect(),
+            )
+        })
+        .collect();
+    assert_alike(&skewed, "skewed");
+}
+
+/// Ids past the 2 GiB a `Utf8` id column holds are an error, partitioned or
+/// not: 2,100 distinct ids of 1 MiB each, views into one buffer, in a chunk
+/// long enough to be partitioned.
+#[test]
+fn ids_past_two_gib_are_an_error_either_way() {
+    const MIB: usize = 1 << 20;
+    // Random letters, so that no two of the ids are the same.
+    let mut rng = Rng(2);
+    let buffer: String = (0..MIB + 4096)
+        .map(|_| (b'a' + rng.below(26) as u8) as char)
+        .collect();
+    let rows = 40_000;
+    let mut builder = arrow::array::StringViewBuilder::new();
+    let block = builder.append_block(arrow::buffer::Buffer::from(buffer.as_bytes()));
+    for r in 0..rows {
+        let at = r.min(2100) as u32;
+        builder
+            .try_append_view(block, at, MIB as u32)
+            .expect("a view into the buffer");
+    }
+    let ids = builder.finish();
+    let small: StringArray = (0..rows).map(|_| Some("x")).collect();
+    for partitioned in [false, true] {
+        let mut interner = EdgeInterner::with_capacity(0).partitioned(partitioned);
+        assert_eq!(
+            interner.push(&ids, &small),
+            Err(IdError::IdBytesOverflow),
+            "partitioned {partitioned}"
+        );
     }
 }
