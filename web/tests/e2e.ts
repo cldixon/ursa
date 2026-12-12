@@ -180,19 +180,12 @@ await page.click("#terminal");
 {
   const before = await screen();
   await page.keyboard.press("Shift+Tab");
-  check((await focused()) === "theme", "Shift+Tab leaves the terminal", await focused());
+  check((await focused()) === "A", "Shift+Tab leaves the terminal", await focused());
   await page.keyboard.press("Tab");
   check((await focused()) === "terminal", "Tab goes back into the terminal", await focused());
   await page.keyboard.press("Tab");
   const left = await focused();
   check(left !== "terminal" && (await screen()) === before, "Tab leaves the terminal, typing nothing", left);
-  // The theme toggle: a click hands the keys back to the terminal; from the
-  // keyboard, the focus stays on it.
-  await page.click("#theme");
-  check((await focused()) === "terminal", "focus is back in the terminal after a theme click", await focused());
-  await page.focus("#theme");
-  await page.keyboard.press("Enter");
-  check((await focused()) === "theme", "focus stays on the theme toggle pressed from the keyboard", await focused());
   await page.click("#terminal");
 }
 
@@ -511,8 +504,9 @@ await type("SELECT club,\n       count(*) AS n\nFROM members GROUP BY club ORDER
   );
 }
 
-// Share: a link that replays the session's commands in a fresh page.
-await page.click("#share");
+// Share (.share, a command: the bar has no button for it): a link that
+// replays the session's commands in a fresh page.
+await type(".share");
 await idle();
 const url = page.url().includes("#run=") ? page.url() : await page.evaluate(() => navigator.clipboard.readText());
 check(url.includes("#run="), "share link", `${url.length} characters`);
@@ -609,20 +603,6 @@ await idle();
   const five = text.lastIndexOf("│     5 │"), six = text.lastIndexOf("│     6 │");
   check(five > 0 && six > five, "keys typed after Ctrl+C run, in order", `five at ${five}, six at ${six}`);
 }
-
-// Share with a statement half typed: the statement is dropped, Share works,
-// and what was being typed comes back.
-await type("SELECT 2 AS");
-await page.keyboard.type("SELECT 'draft'");
-await page.click("#share");
-await idle();
-{
-  const text = await screen();
-  check(/Copied a link|address bar|No commands/.test(text.split("\n").slice(-4).join("\n")), "Share with a half-typed statement", text.split("\n").slice(-3).join(" | "));
-  check((text.split("\n").at(-1) ?? "").startsWith("ursa> SELECT 'draft'"), "what was being typed comes back after Share", text.split("\n").at(-1));
-}
-await page.keyboard.press("Control+C");
-await idle();
 
 // Two examples picked back to back: the second wins, with no errors.
 for (const e of [examples[0], examples[3]]) {
@@ -855,20 +835,22 @@ if (overSocket) {
 
 // The bar's buttons say what they do.
 const labels = await page.evaluate(() => [...document.querySelectorAll(".menu > button .label, .menu .dropdown > button")].map((e) => e.textContent!.trim()));
-check(labels.slice(0, 3).join(",") === "Reset,Share,Upload", "the bar says Reset, Share and Upload", labels.join(","));
+check(labels.join(",") === "Examples,Upload,Reset" && !(await page.locator("#share").count()), "the bar says Examples, Upload and Reset, with no Share", labels.join(","));
 
-// The theme: dark until the visitor picks one, though the system (headless
-// Chromium's) is light. The toggle's choice is remembered.
+// The theme: dark only, though the system (headless Chromium's) is light, and
+// though a light theme was saved (the console's, on the same origin, or an
+// older shell's). There is no toggle.
 const theme0 = await page.evaluate(() => document.documentElement.dataset.theme ?? "");
 const ground0 = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--ursa-bg").trim());
-check(theme0 === "dark" && ground0 === "#0b0a0f", "the shell starts dark on a light system", `${theme0 || "system"}, ${ground0}`);
-await page.click("#theme");
-const theme1 = await page.evaluate(() => document.documentElement.dataset.theme ?? "");
+check(theme0 === "dark" && ground0 === "#0b0a0f", "the shell is dark on a light system", `${theme0 || "system"}, ${ground0}`);
+await page.evaluate(() => localStorage.setItem("ursa-theme", "light"));
 await page.reload();
 await ready(page);
-const theme2 = await page.evaluate(() => document.documentElement.dataset.theme ?? "");
-check(theme1 === "light" && theme2 === theme1, "theme toggle", `${theme0 || "system"} → ${theme1} → ${theme2} after reload`);
-if (shots) await page.screenshot({ path: `${shots}/shell-start-${theme1}.png` });
+const theme1 = await page.evaluate(() => document.documentElement.dataset.theme ?? "");
+const toggles = await page.locator("#theme").count();
+check(theme1 === "dark" && toggles === 0, "the shell stays dark with a light theme saved, and has no toggle", `${theme1}, ${toggles} toggles`);
+await page.evaluate(() => localStorage.removeItem("ursa-theme"));
+if (shots) await page.screenshot({ path: `${shots}/shell-start-dark.png` });
 
 // A narrow screen: tables fit it.
 const phone = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -930,10 +912,9 @@ await idle(small);
 await small.close();
 
 // The dim text (types, footers, nulls) is readable: 4.5:1 or more on the
-// terminal's background, in both themes.
-for (const scheme of ["light", "dark"] as const) {
+// terminal's background.
+for (const scheme of ["dark"] as const) {
   const ctx = await browser.newContext({ viewport: { width: 1000, height: 700 }, colorScheme: scheme });
-  await pinTheme(ctx, scheme);
   const p = await ctx.newPage();
   await p.goto(base);
   await ready(p);
@@ -948,15 +929,6 @@ for (const scheme of ["light", "dark"] as const) {
 // The Graph view (.graph): a result, a query or a property graph drawn in a
 // pane beside the terminal (under it on a phone), loaded only when first
 // asked for. Headless Chromium draws it with WebGL2 (SwiftShader).
-/** The shell starts dark; a context made for a scheme shows that one, as if the visitor had picked it. */
-async function pinTheme(ctx: Awaited<ReturnType<typeof browser.newContext>>, scheme: "light" | "dark") {
-  await ctx.addInitScript((s) => {
-    try {
-      if (!localStorage.getItem("ursa-theme")) localStorage.setItem("ursa-theme", s);
-    } catch {}
-  }, scheme);
-}
-
 /** A context watched for Content Security Policy violations, as the main one is. */
 async function watchedContext(options: Parameters<typeof browser.newContext>[0]) {
   const ctx = await browser.newContext(options);
@@ -1022,9 +994,8 @@ async function settledCols(p: Page) {
   }
   return last;
 }
-for (const scheme of ["light", "dark"] as const) {
+for (const scheme of ["dark"] as const) {
   const gctx = await watchedContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: scheme });
-  await pinTheme(gctx, scheme);
   const g = await gctx.newPage();
   const vizRequests: string[] = [];
   g.on("request", (r) => {
@@ -1034,7 +1005,7 @@ for (const scheme of ["light", "dark"] as const) {
   await ready(g);
   await g.click("#terminal");
   const fullCols = await settledCols(g);
-  if (scheme === "light") {
+  {
     // Errors, each said plainly: nothing to draw yet, too few columns, no rows,
     // an unknown name, a query that fails.
     await type(".graph", g);
@@ -1062,7 +1033,7 @@ for (const scheme of ["light", "dark"] as const) {
   await graphSettled(g);
   let info = await graphInfo(g);
   check(info.nodes === 34 && info.edges === 78 && info.iterations > 0 && info.layoutDone, `${scheme}: the view holds the graph, its layout run to the end`, JSON.stringify(info));
-  if (scheme === "light") {
+  {
     // The layout worker's fixed layouts (#436): rings and layers are done in
     // one message. A seed, three neighbours, and two children of the second.
     const fixed: any = await g.evaluate(async () => {
@@ -1117,10 +1088,6 @@ for (const scheme of ["light", "dark"] as const) {
   check(label.every(Boolean), `${scheme}: the pane, its close button and canvas are labelled`, JSON.stringify(label));
   check((await focused(g)) === "terminal", `${scheme}: the terminal keeps the focus while the graph shows`, await focused(g));
   if (shots) await g.screenshot({ path: `${shots}/graph-split-${scheme}.png` });
-  if (scheme === "dark") {
-    await gctx.close();
-    continue;
-  }
 
   // Typing works while the pane is open.
   await type("SELECT 6 * 7 AS answer;", g);
@@ -2127,16 +2094,15 @@ const legendText = (p: Page) =>
     if (legend.hidden) return "";
     return [...legend.querySelectorAll(".size, .color-head, li")].map((e) => e.textContent!.replace(/\s+/g, " ").trim()).join(" ");
   });
-for (const scheme of ["light", "dark"] as const) {
+for (const scheme of ["dark"] as const) {
   const sctx = await watchedContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: scheme });
-  await pinTheme(sctx, scheme);
   const s = await sctx.newPage();
   await s.goto(`${base}/?dataset=karate`);
   await ready(s);
   await idle(s);
   await s.click("#terminal");
   await statuses(s);
-  if (scheme === "light") {
+  {
     for (const [args, says] of [
       ["karate SIZE BY nope", "SIZE BY nope: graph 'karate' has no vertex column or algorithm named 'nope'. Its vertex columns are"],
       ["karate COLOR BY wcc", "the algorithms are degree, pagerank"],
@@ -2175,8 +2141,8 @@ for (const scheme of ["light", "dark"] as const) {
   check(counts === 34, `${scheme}: the legend counts every node`, `${counts}`);
   const filter = await s.evaluate(() => getComputedStyle(document.querySelector("#graph-stage canvas")!).filter);
   let drawn = await huesDrawn(s);
-  // The ground: the page (white) by day, the apps' muted black (#0b0a0f) by night.
-  const bg = scheme === "light" ? [255, 255, 255] : [11, 10, 15];
+  // The ground: the shell's muted black (#0b0a0f).
+  const bg = [11, 10, 15];
   check(drawn.hues >= 2 && filter === "none" && drawn.inked.corner.every((v: number, i: number) => Math.abs(v - bg[i]) <= 2), `${scheme}: two colours or more, in the theme's own palette, on its own ground (no inversion)`, `${JSON.stringify(drawn.inked.palette)}, corner ${drawn.inked.corner}, filter ${filter}`);
   if (shots) {
     await s.waitForTimeout(300);
@@ -2184,15 +2150,7 @@ for (const scheme of ["light", "dark"] as const) {
     await s.locator("#graph-pane").screenshot({ path: `${shots}/graph-legend-${scheme}.png`, clip: undefined });
   }
 
-  // The theme switched with the pane open: the view is drawn in the other's colours.
-  await s.click("#theme");
-  const other = scheme === "light" ? [11, 10, 15] : [255, 255, 255];
-  drawn = await huesDrawn(s);
-  check(drawn.hues >= 2 && drawn.inked.corner.every((v: number, i: number) => Math.abs(v - other[i]) <= 2), `${scheme}: switching the theme recolours the open view`, `${JSON.stringify(drawn.inked.palette)}, corner ${drawn.inked.corner}`);
-  if (shots) await s.screenshot({ path: `${shots}/graph-styled-${scheme}-switched.png` });
-  await s.click("#theme");
-
-  if (scheme === "light") {
+  {
     // A vertex column, and degree; a click names the node's values.
     await type(".graph karate SIZE BY degree COLOR BY club", s);
     await graphSettled(s);

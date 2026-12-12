@@ -17,7 +17,6 @@ import { engine, engineStarted, startEngine } from "./engine";
 import { History } from "./history";
 import { drawInput, editKey, eraseInput, insert as inserted } from "./line-editor";
 import { decodeCommands, encodeCommands } from "./share-link";
-import { xtermTheme } from "./theme";
 import { fitLines, formatBytes, visible, wrapWords } from "./text";
 
 /** A sample graph: what an example sets up first, quietly, and the line shown instead. */
@@ -879,10 +878,6 @@ export function createShell({
     run,
     loadExample,
     importFiles,
-    /** The theme changed: recolour the terminal. */
-    retheme: () => {
-      term.options.theme = xtermTheme();
-    },
     focus: () => term.focus(),
   };
 }

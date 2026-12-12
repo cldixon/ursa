@@ -5,8 +5,9 @@ stored in R2 (#279, part of #277). It is the `ursa` shell itself, in a
 terminal, as DuckDB's web shell is DuckDB's CLI: the shell (dot-commands, SQL a
 line at a time, DuckDB-style tables) is the `ursa-shell` crate, compiled into
 `ursa-wasm` as `WebShell` and run in a Web Worker; the page draws it with
-xterm.js. Around it is a bar laid out after DuckDB's web shell: Reset, Share,
-Upload, an Examples menu and a light/dark toggle.
+xterm.js. Above it is a bar laid out as the docs' header: "Ursa Shell", then
+an Examples menu, Upload and Reset, and on the right Docs and GitHub.
+The shell is dark only.
 
 Ursa Shell is the CLI in a page. The graph view still works (`.graph`), but
 the page does not offer it: no button, no mention in `.help`, the tour or
@@ -24,7 +25,7 @@ static assets and an R2 bucket.
 
 - `shell/`: the page, a Svelte 5 app built with Vite (`vite.config.ts`; no
   SvelteKit). `index.html` links the styles and mounts `src/App.svelte` in
-  the body: `Bar.svelte` (Reset, Share, Upload, the theme toggle),
+  the body: `Bar.svelte` (Examples, Upload, Reset, Docs, GitHub),
   `ExamplesMenu.svelte` and `Terminal.svelte` (xterm.js, with the page's
   cell widths). What has no UI is plain TypeScript in `src/lib/`, without
   Svelte: `shell.ts` (the session: the queue of jobs, feeding the shell,
@@ -54,7 +55,7 @@ static assets and an R2 bucket.
     (`--bg`, `--fg`, `--muted`, `--border`, `--accent`, `--dot`, ...) as
     aliases of the roles, and the graph view's own `--graph-*` hues.
   - **The terminal's colours** are the `--ursa-code-*` tokens, read from the
-    page by `shell/src/lib/theme.ts` (`xtermTheme`) when it starts and on every theme change,
+    page by `shell/src/lib/theme.ts` (`xtermTheme`) when it starts,
     and handed to xterm.js. The ANSI colours `ursa-shell` prints map onto
     them: 256-colour 208 is the prompt (`--ursa-code-prompt`, the light
     violet by night), yellow strings (`-string`), blue dot-commands
@@ -153,7 +154,9 @@ static assets and an R2 bucket.
     and a dataset's name (karate, lesmis, florentine, rmat) picks its first
     example. The menu works from the keyboard as a menu button (arrows, Home,
     End, Enter, Escape).
-  - **Share** copies a link whose fragment holds the session's commands;
+  - **Share** (`.share`, a command: the bar has no button for it, since it
+    shares the whole session and uploaded files do not travel) copies a link
+    whose fragment holds the session's commands;
     opening it lists them, with control characters shown as escapes, and asks
     `Run N shared commands? [y/N]`: only `y` replays them, and a link's
     `.export` is skipped, so a link never downloads files. **Upload** adds
@@ -174,12 +177,21 @@ static assets and an R2 bucket.
     (`ursa_engine::session_files`): DataFusion's file sinks start tokio
     tasks, and the browser has no tokio runtime, so they ended the engine.
     The files last as long as the session; `.export` downloads a result.
-    **Reset** starts a fresh session. The theme is dark until the toggle
-    picks one, which is remembered; the terminal's colours follow it. The
-    console keeps following the system until its toggle picks one.
+    **Reset** starts a fresh session. The shell is dark only: no toggle,
+    and neither the system's theme nor a saved one (the console's, on the
+    same origin under `ursa serve`) changes it; it does not load
+    `public/theme.js`. The console keeps its light and dark themes.
     A click on a bar button hands the focus back to the terminal; pressed from
-    the keyboard, the button keeps it. Under 640px the bar is one row: "Ursa"
-    without "Web Shell", and under 420px icons for Reset, Share and Upload.
+    the keyboard, the button keeps it. The bar starts with its name, "Ursa
+    Shell", in the docs' "Ursa Docs" size and weights, "Ursa" linking to
+    ursagraph.dev; past a rule are the shell's actions. Its right side is the
+    ways out, Docs and GitHub, as on the landing page; every link out opens a new tab, since leaving the page would lose the
+    session. Its icons are Lucide's (`@lucide/svelte`) and the GitHub mark
+    Simple Icons', as on the landing page and the docs, and its styles are
+    scoped to `Bar.svelte`: the console shares `style.css`'s class names.
+    Under 640px the bar is one row: "Ursa" without "Shell", Docs and
+    GitHub as icons; under 420px icons for Upload and Reset too; under
+    360px no Docs and GitHub.
   - **The Graph view** (`public/graph.js`, `public/graph-worker.js`):
     `.graph` (typed: the page offers no button for it) draws the last result as a graph in a
     pane beside the terminal, or under it under 640px; `.graph QUERY` draws a
@@ -542,7 +554,8 @@ static assets and an R2 bucket.
     #435: a selection's rings and edges, and, since the view is made from
     the result, #443, the result's own highlights, a path's route, with the rest
     dimmed, and a hop's seeds ringed), set with `view.setTheme(…)`; the
-    theme toggle (or the system's) recolours an open view. No CSS filter.
+    console's theme toggle (or the system's) recolours an open view. No
+    CSS filter.
   - **Progress** (#390): the pane opens with "Loading graph view…" as soon
     as the engine takes more than 150 ms (not at all, for a quick error).
     The view's code (`graph.js` and `ursa-viz`) is first downloaded once the
@@ -862,8 +875,9 @@ static assets and an R2 bucket.
   resource is same-origin, as the policy requires, so nothing else changes;
   a cross-origin resource could only be added if it sends CORP or CORS
   headers. The page has no inline script (Vite's build emits one module
-  script and one stylesheet under `/assets/`): the theme is set before the
-  first paint by `public/theme.js`.
+  script and one stylesheet under `/assets/`): the shell's theme is its
+  `<html data-theme="dark">`, and the console's is set before the first paint
+  by `public/theme.js`.
 - `console/`: the Ursa Console (`design/console.md` §6), `ursa serve`'s
   page at `/console/` (the shell stays at `/`). Plain modules, no framework:
   `console.html` (the page), `layout.js` (three columns of panels, the
@@ -1001,11 +1015,11 @@ checked for errors, its tables and its dataset's views), `?example=`, `?dataset=
 at the prompt (one line, several, an error), every dot-command, a long table,
 downloads in each format, Upload (with awkward file names), a shared link
 replayed in a fresh page (answered y and N, and a crafted one with escape
-sequences and `.export`), Reset, the theme toggle and history; the Graph view
+sequences and `.export`), Reset, the dark-only theme and history; the Graph view
 (`.graph` on a result, a query and a property graph, its errors, pixels drawn
-in both themes; `SIZE BY` and `COLOR BY` from an algorithm, a vertex column and
+on the shell's dark ground; `SIZE BY` and `COLOR BY` from an algorithm, a vertex column and
 `NODES (…)`, each of their errors, at least two palette colours read back in
-each theme with no inversion, a theme switch with the pane open, the legend's
+the dark ground with no inversion, the legend's
 text, and the status from Enter to Done, within a second for rmat; click to
 expand (a double-click, Shift, Enter and a double tap each running `.expand`,
 its echo and `.graph echo off`, the new nodes drawn and picked, `+N` in the

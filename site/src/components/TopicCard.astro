@@ -1,18 +1,19 @@
 ---
-// One card of the docs overview: an icon, a title and a line, linking to a page.
-import { Icon } from "@astrojs/starlight/components";
-import type { StarlightIcon } from "@astrojs/starlight/types";
+// One card of the docs' home page: an icon, a title and a line, linking to a
+// section. The icon is a Lucide component (@lucide/astro), as everywhere else
+// on the site: <TopicCard icon={Rocket} ...>.
+import type Rocket from "@lucide/astro/icons/rocket";
 
 interface Props {
 	title: string;
 	href: string;
-	icon: StarlightIcon;
+	icon: typeof Rocket;
 }
-const { title, href, icon } = Astro.props;
+const { title, href, icon: Icon } = Astro.props;
 ---
 
 <a class="topic-card" href={href}>
-	<span class="icon"><Icon name={icon} size="1.25rem" /></span>
+	<span class="icon"><Icon aria-hidden="true" width="20" height="20" /></span>
 	<span class="body">
 		<span class="title">{title}</span>
 		<span class="text"><slot /></span>
