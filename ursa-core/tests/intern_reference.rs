@@ -558,8 +558,10 @@ fn partitioned_interning_numbers_ids_as_one_table_does() {
 
 /// Ids past the 2 GiB a `Utf8` id column holds are an error, partitioned or
 /// not: 2,100 distinct ids of 1 MiB each, views into one buffer, in a chunk
-/// long enough to be partitioned.
+/// long enough to be partitioned. Ignored by default: it peaks at about
+/// 3 GB; run it with `cargo test -p ursa-core --test intern_reference -- --ignored`.
 #[test]
+#[ignore = "peaks at about 3 GB of memory"]
 fn ids_past_two_gib_are_an_error_either_way() {
     const MIB: usize = 1 << 20;
     // Random letters, so that no two of the ids are the same.
