@@ -10,10 +10,12 @@ time and memory are its own; a failure or a timeout is recorded, not dropped.
   and the kernel apart.
 
 Checks against ``ursa``: exact for degree, trip lengths in flights and the
-set of stranded airports; to a tolerance for PageRank, betweenness and
-kilometres; for communities, the modularity of each engine's partition, on the
-same undirected graph, within 0.02 of Ursa's (Louvain is randomised, so the
-partitions differ).
+set of stranded airports; to a tolerance for PageRank (plain, weighted by
+airlines, and on the country graph), betweenness (airports and countries),
+kilometres and the network's shape (components, density, exact diameter,
+average trip length, average clustering); for communities, the modularity of
+each engine's partition, on the same undirected graph, within 0.02 of Ursa's
+(Louvain is randomised, so the partitions differ).
 
 Usage::
 
@@ -52,6 +54,10 @@ QUESTIONS = (
     "shortest_km",
     "denver_stranded",
     "louvain",
+    "weighted_pagerank",
+    "network_shape",
+    "country_pagerank",
+    "country_betweenness",
 )
 TRIP = (
     "source => (SELECT id FROM airports WHERE code = 'USH'), "
@@ -65,8 +71,30 @@ URSA_SQL = {
     "shortest_km": f"SELECT max(cost) FROM shortest_path(flights, {TRIP}, weight => distance_km)",
     "denver_stranded": None,  # queries/05-denver-stranded.sql
     "louvain": "SELECT id, louvain FROM louvain(flights, seed => 1)",
+    "weighted_pagerank": (
+        "SELECT id, pagerank FROM pagerank(flights, weight => airlines, max_iter => 100)"
+    ),
+    "network_shape": (
+        "SELECT d.n_components AS components, d.density,"
+        " (SELECT diameter FROM diameter(flights, approximate => false)) AS diameter,"
+        " (SELECT avg_path_length FROM avg_path_length(flights)) AS avg_flights,"
+        " (SELECT avg(clustering_coefficient) FROM clustering_coefficient(flights))"
+        " AS avg_clustering FROM describe(flights, full => true) d"
+    ),
+    "country_pagerank": (
+        "SELECT id, pagerank FROM pagerank(country_flights, weight => routes, max_iter => 100)"
+    ),
+    "country_betweenness": "SELECT id, betweenness FROM betweenness(country_flights)",
 }
-TOLERANCE = {"pagerank": 1e-4, "betweenness": 1e-6, "shortest_km": 1e-6}
+TOLERANCE = {
+    "pagerank": 1e-4,
+    "weighted_pagerank": 1e-4,
+    "country_pagerank": 1e-4,
+    "betweenness": 1e-6,
+    "country_betweenness": 1e-6,
+    "shortest_km": 1e-6,
+    "network_shape": 1e-6,
+}
 MODULARITY_GAP = 0.02
 
 
@@ -94,6 +122,9 @@ def ursa_cell(ursa: str, data: Path, question: str, timeout: float) -> tuple[dic
         return rec, float(rows[0][0])
     if question == "denver_stranded":
         return rec, sorted(r[0] for r in rows)
+    if question == "network_shape":
+        head = next(csv.reader(io.StringIO(out)))
+        return rec, {k: float(v) for k, v in zip(head, rows[0], strict=True)}
     return rec, {r[0]: float(r[1]) for r in rows}
 
 
@@ -157,13 +188,21 @@ def check(question: str, want, got, data: Path) -> tuple[str, str]:
         ok = abs(mw - mg) <= MODULARITY_GAP
         n = len(set(got.values()))
         return ("pass" if ok else "fail"), f"Q {mg:.4f} (ursa {mw:.4f}), {n} groups"
+    if question == "network_shape":
+        bad = [
+            f"{k} {got[k]:.6g} (ursa {v:.6g})"
+            for k, v in want.items()
+            if abs(got[k] - v) > TOLERANCE[question] * max(abs(v), 1.0)
+        ]
+        detail = ", ".join(f"{k} {v:.6g}" for k, v in want.items())
+        return ("fail", "; ".join(bad)) if bad else ("pass", detail)
     if set(got) != set(want):
         return "fail", f"{len(set(got) ^ set(want))} airports differ"
     if question == "degree":
         bad = [k for k in want if int(got[k]) != int(want[k])]
         return ("fail", f"{len(bad)} differ") if bad else ("pass", "exact")
     tol = TOLERANCE[question]
-    if question == "pagerank":
+    if question.endswith("pagerank"):
         # Absolute, relative to the largest score: iterative solvers differ
         # in their last digits, and igraph solves exactly (PRPACK).
         scale = max(abs(v) for v in want.values())
@@ -236,6 +275,20 @@ def main() -> int:
             c = by[(e, q)]
             mark = {"pass": "", "fail": " **wrong**"}.get(c.get("check", ""), "")
             row.append(fmt(c) + mark)
+        lines.append("| " + " | ".join(row) + " |")
+    lines += [
+        "",
+        "Seconds, whole process: for the libraries, Python's start and imports"
+        " too, as Ursa's time always includes its own start.",
+        "",
+        "| Question | ursa | " + " | ".join(engines) + " |",
+        "|---|---:|" + "---:|" * len(engines),
+    ]
+    for q in a.questions.split(","):
+        row = [q, fmt(by[("ursa", q)])]
+        for e in engines:
+            c = by[(e, q)]
+            row.append(f"{c['process_s']:.3f}" if c.get("status") == "ok" else fmt(c))
         lines.append("| " + " | ".join(row) + " |")
     lines += ["", "Checks against Ursa's answers:", ""]
     lines += [

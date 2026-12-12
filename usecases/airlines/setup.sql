@@ -18,3 +18,19 @@ CREATE PROPERTY GRAPH flights_without_den
   VERTEX TABLES (airports_without_den)
   EDGE TABLES (routes_without_den SOURCE KEY (src) REFERENCES airports_without_den (id)
                                   DESTINATION KEY (dst) REFERENCES airports_without_den (id));
+
+-- Countries as nodes: the routes between airports in different countries,
+-- aggregated in SQL to one edge per country pair, weighted by the airport
+-- routes it stands for.
+CREATE VIEW countries AS SELECT DISTINCT country AS id FROM airports;
+CREATE VIEW country_routes AS
+  SELECT s.country AS src, t.country AS dst, count(*) AS routes
+  FROM routes r
+  JOIN airports s ON s.id = r.src
+  JOIN airports t ON t.id = r.dst
+  WHERE s.country <> t.country
+  GROUP BY s.country, t.country;
+CREATE PROPERTY GRAPH country_flights
+  VERTEX TABLES (countries)
+  EDGE TABLES (country_routes SOURCE KEY (src) REFERENCES countries (id)
+                              DESTINATION KEY (dst) REFERENCES countries (id));

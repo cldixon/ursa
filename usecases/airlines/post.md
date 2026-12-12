@@ -19,11 +19,23 @@ trip can take, and what breaks when one hub closes.
 ## The data
 
 [OpenFlights](https://openflights.org/data) publishes airports, airlines and
-routes under the Open Database License. The route table has 67,663 rows: an
-airline, a source airport and a destination airport. We keep the nonstop
-routes and merge the airlines that fly the same pair, which gives a directed
-graph of **3,265 airports and 37,123 routes**. Each route carries its
-great-circle distance in kilometres.
+routes under the Open Database License. The route table has 67,663 rows, and
+a row is not a route: it is one airline on one route. London to New York is a
+dozen rows. So before there is a graph of airports there is an aggregation,
+one edge per airport pair with its airlines counted:
+
+```sql
+CREATE VIEW routes AS
+  SELECT src, dst, count(DISTINCT airline) AS airlines
+  FROM raw_routes
+  WHERE stops = '0'
+  GROUP BY src, dst;
+```
+
+That is all the data preparation there is, and it's the SQL anyone who has
+written a report already knows. In Ursa the next statement is the graph. The
+result is a directed graph of **3,265 airports and 37,123 routes**, each with
+its airlines and its great-circle distance in kilometres.
 
 One caveat up front. OpenFlights stopped updating routes in June 2014, so this
 is the 2014 network. Istanbul's hub is still Atatürk, which closed in 2019. The
@@ -59,6 +71,12 @@ ORDER BY p.pagerank DESC LIMIT 10;
 Atlanta comes first, then Istanbul, Chicago O'Hare and Denver. Denver has 335
 routes, fewer than any European hub in the top ten, but many of them come from
 small airports that have nowhere else to go. Hold that thought.
+
+So far a route counts once, however many airlines fly it. Weight it by its
+airlines, `pagerank(flights, weight => airlines)`, and the busy, contested
+routes count for more. Atlanta stays first, but Los Angeles climbs from 13th
+to 3rd, London Heathrow from 17th to 6th and Singapore from 21st to 8th.
+Their routes are the ones several airlines compete on.
 
 ## Which airports are bridges?
 
@@ -116,6 +134,31 @@ Salt Lake City, a hub itself, barely notices: 777 to 757.
 Denver is a hub and a bridge at once: the gateway to the mountain West, as
 Anchorage is to Alaska.
 
+## Hub and spoke, or point to point
+
+Airlines build networks in two ways. A network carrier funnels everything
+through its hub; a low-cost carrier flies between pairs of cities. The routes
+show which is which. For each airline, the share of its routes that touch its
+busiest airport:
+
+| Airline | Routes | Busiest airport | Share there |
+|---|---:|---|---:|
+| Turkish Airlines | 538 | Istanbul (ISL) | 81% |
+| Lufthansa | 507 | Frankfurt | 56% |
+| Air China | 780 | Beijing | 33% |
+| Delta | 1,146 | Atlanta | 29% |
+| Southwest | 1,095 | Chicago Midway | 11% |
+| Ryanair | 2,484 | London Stansted | 10% |
+
+(Counting only the routes each airline flies itself. 22% of the route rows in
+OpenFlights are codeshares: one airline selling seats on a flight another
+airline operates.)
+
+The other side of point to point is the airports that depend on one airline.
+At Rome Ciampino every route is flown by the same airline. At Bergamo and
+Charleroi it is 99%, at Beauvais 98%, at London Stansted 90%. When that airline
+moves a base, the airport doesn't lose a route; it loses its schedule.
+
 ## Regions, found by the graph
 
 Louvain community detection groups airports that have more routes among
@@ -127,25 +170,51 @@ Alaska on their own. Nothing told it about continents.
 
 ## How Ursa compares
 
-This is a small graph, and NetworkX and igraph are what an analyst would
-reach for. We asked each the same seven questions and checked every answer
-against Ursa's. All three agree. The times, on a 4-core cloud machine, in
-seconds from Parquet files to answer:
+This is a small graph, and pandas with NetworkX or igraph is what an analyst
+would reach for. Speed isn't the main point at this size: most questions
+answer in under a second whichever tool you pick. The question is what it takes to get from the files to an
+answer.
 
-| Question | Ursa | NetworkX | igraph |
-|---|---:|---:|---:|
-| PageRank | 0.041 | 0.100 | 0.052 |
-| Betweenness | 0.245 | 20.844 | 0.704 |
-| Fewest flights | 0.041 | 0.077 | 0.052 |
-| Close Denver | 0.062 | 0.110 | 0.057 |
-| Louvain | 0.041 | 0.311 | 0.059 |
+So we did one task three ways, starting from the raw OpenFlights files: the
+ten airports with the highest PageRank, each route weighted by its airlines,
+and the airports stranded when Denver closes. In Ursa it is one SQL file:
+`read_csv`, the `GROUP BY` above, `CREATE PROPERTY GRAPH`, two queries. With
+the libraries it is pandas to read and aggregate, a conversion into the
+library's graph, the algorithms, and a conversion back. All three give the
+same answers. On a 4-core cloud machine, the whole process, cold:
 
-At this size most of Ursa's time is starting the process and reading the
-files, and the libraries' times leave out Python's start and imports. igraph
-is as fast or faster on the Denver question, and its kernels alone are faster
-than Ursa's whole run on everything except betweenness. Betweenness is where
-the work is, and there Ursa is about 3 times faster than igraph and 85 times
-faster than NetworkX.
+| | Ursa | pandas + NetworkX | pandas + igraph |
+|---|---|---|---|
+| Install | one binary | pandas, networkx, scipy | pandas, igraph |
+| Lines of code | 30 | 23 | 23 |
+| Changes of form | 0 | 3 | 3 |
+| Seconds to answer | 0.15 | 0.80 | 0.53 |
+| Peak memory, MB | 95 | 149 | 127 |
+
+Ursa's version is longer, and it's fair to say why. Ursa's `read_csv` can't
+yet be told that `\N` means NULL, so the SQL filters it by hand; and closing
+Denver takes a view and a second graph, where NetworkX takes one
+`subgraph()` call. What Ursa saves is the changes of form. The data stays a
+table the whole way: no DataFrame, no graph object to build from it, no
+mapping of node numbers back to airport codes. The aggregation and the graph
+analysis are one language, in one process.
+
+We also asked all three engines eleven of the questions above, from the
+prepared Parquet files, and checked every answer against Ursa's. All agree.
+With Python's start and imports counted, as Ursa's own start always is, Ursa
+is the fastest on every question: 0.06 s for PageRank against 0.72 s for
+NetworkX and 0.54 s for igraph. Leave the start out and igraph is faster on
+the small questions. Betweenness is where the work is: 0.26 s for Ursa, 0.67 s
+for igraph and 22 s for NetworkX.
+
+## What Ursa can't do yet
+
+Building this showed what an airline analyst would ask for next, that Ursa
+doesn't have. Closeness centrality ranks dead-end airports above the hubs on
+a graph like this one, so we left it out. There is no way yet to route on one
+airline only, to get distances in kilometres from one airport to all the
+others, or to find the single closure that strands the most airports without
+trying each. Each of these is now on the list.
 
 ## Run it yourself
 

@@ -60,6 +60,9 @@ machine = ""
 ursa = "0.16.0-dev (this checkout)"
 networkx = "3.7"
 igraph = "1.0.0"
+# compare/from_raw/ only: the raw-file comparison reads and aggregates with pandas.
+pandas = "2.3.3"
+python = "3.12.3"
 
 [check]
 rel_tol = 1e-6

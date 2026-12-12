@@ -27,7 +27,7 @@ and writes `results.json` and `summary.md` to `usecases/<slug>/out/<size>/`
 Useful options (all of them: `--help`):
 
 - `--list`: the steps, with each query's question.
-- `--steps 01-busiest-hubs,03-fewest-flights` or `--skip 08-route-map`: run some.
+- `--steps 01-busiest-hubs,03-fewest-flights` or `--skip 14-route-map`: run some.
 - `--size mid --cache DIR`: a larger size, after `fetch.py` and `prep.py --size mid`.
 - `--report`: also copy `summary.md` to `reports/<date>-<machine>-<size>-<release>.md`,
   to commit. Set `BENCH_HOST_LABEL` to name the machine (for example `m3-max-64gb`).
