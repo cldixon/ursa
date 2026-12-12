@@ -100,6 +100,61 @@ impl fmt::Display for DispatchError {
 
 impl std::error::Error for DispatchError {}
 
+/// Something to tell the caller about a result that the result does not say
+/// (URSA-132): an answer that is approximate, or a run that stopped before
+/// it converged, by a default rather than by the caller's asking. A front
+/// end says it beside the result (the SQL engine as a notice); its
+/// [`Display`](fmt::Display) is the line to say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caveat {
+    /// An iterative function reached its `max_iter` before its convergence
+    /// test passed: `pagerank` (the L1 change under node count × `tol`) or
+    /// `label_propagation` (a sweep that changes no label).
+    NotConverged {
+        function: &'static str,
+        /// The iterations (sweeps) run: the cap.
+        iterations: u32,
+    },
+    /// `diameter`, with `approximate` not given, returned a lower bound from
+    /// `sources` of `candidates` BFS sources: the graph was too large for
+    /// the exact value by default.
+    DiameterLowerBound { sources: usize, candidates: usize },
+}
+
+impl fmt::Display for Caveat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Caveat::NotConverged {
+                function,
+                iterations,
+            } => {
+                let (what, unit) = match *function {
+                    "label_propagation" => ("its labels were still changing", "sweep"),
+                    _ => ("its scores are approximate", "iteration"),
+                };
+                let unit = match iterations {
+                    1 => unit.to_string(),
+                    _ => format!("{unit}s"),
+                };
+                write!(
+                    f,
+                    "{function}() did not converge in {iterations} {unit} (max_iter => \
+                     {iterations}), so {what}; pass a larger max_iter, such as max_iter => {}",
+                    iterations.saturating_mul(10)
+                )
+            }
+            Caveat::DiameterLowerBound {
+                sources,
+                candidates,
+            } => write!(
+                f,
+                "diameter() is a lower bound, from {sources} of {candidates} nodes as sources; \
+                 pass approximate => false for the exact diameter, which searches from every node"
+            ),
+        }
+    }
+}
+
 /// Evaluates calls over one topology and mask, sharing work between them.
 ///
 /// Calls made through one evaluator share:
@@ -134,6 +189,9 @@ pub struct Evaluator<'a> {
     /// The reversed graph, the `direction='in'` input of `pagerank` and
     /// `betweenness` (#415), built on first use.
     transposed: Option<Topology>,
+    /// What the calls computed so far have to say about their results, in
+    /// the order they were computed; a call computed once says it once.
+    caveats: Vec<Caveat>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -148,7 +206,15 @@ impl<'a> Evaluator<'a> {
             symmetric: None,
             symmetric_weighted: HashMap::new(),
             transposed: None,
+            caveats: Vec::new(),
         }
+    }
+
+    /// What the calls computed since the last time this was asked have to
+    /// say about their results ([`Caveat`]), in the order they were
+    /// computed. A call taken from the memo says nothing again.
+    pub fn take_caveats(&mut self) -> Vec<Caveat> {
+        std::mem::take(&mut self.caveats)
     }
 
     /// Every output column of `call`, at its spec's types, in its spec's order.
@@ -342,7 +408,7 @@ impl<'a> Evaluator<'a> {
                 // `Both` runs the unchanged directed kernel over the symmetric view
                 // (each undirected edge as two rows): NetworkX's `pagerank` on an
                 // undirected graph.
-                let scores = match (direction, weights) {
+                let run = match (direction, weights) {
                     (Direction::Both, Some(w)) => {
                         let (sym, sw) = self.symmetric_weighted(w);
                         pagerank_weighted(sym, sw, None, params)
@@ -357,7 +423,13 @@ impl<'a> Evaluator<'a> {
                     (_, Some(w)) => pagerank_weighted(topo, w, mask, params),
                     (_, None) => pagerank(topo, mask, params),
                 };
-                one(Arc::new(Float64Array::from(scores)))
+                if !run.converged {
+                    self.caveats.push(Caveat::NotConverged {
+                        function: "pagerank",
+                        iterations: run.iterations,
+                    });
+                }
+                one(Arc::new(Float64Array::from(run.scores)))
             }
             Call::ConnectedComponents { strong } => {
                 let labels = if strong {
@@ -427,9 +499,16 @@ impl<'a> Evaluator<'a> {
                 max_iter,
                 seed,
                 parallel,
-            } => one(Arc::new(UInt32Array::from(label_propagation(
-                topo, mask, max_iter, seed, parallel,
-            )))),
+            } => {
+                let run = label_propagation(topo, mask, max_iter, seed, parallel);
+                if !run.converged {
+                    self.caveats.push(Caveat::NotConverged {
+                        function: "label_propagation",
+                        iterations: run.sweeps,
+                    });
+                }
+                one(Arc::new(UInt32Array::from(run.labels)))
+            }
             Call::Louvain {
                 resolution,
                 seed,
@@ -456,12 +535,18 @@ impl<'a> Evaluator<'a> {
             Call::Diameter {
                 approximate,
                 direction,
-            } => one(Arc::new(Int64Array::from(vec![stats::diameter(
-                topo,
-                mask,
-                approximate,
-                direction,
-            )]))),
+            } => {
+                let d = stats::diameter(topo, mask, approximate, direction);
+                // A bound the caller asked for (`approximate => true`) is not
+                // said: only one the default chose.
+                if approximate.is_none() && !d.is_exact() {
+                    self.caveats.push(Caveat::DiameterLowerBound {
+                        sources: d.sources,
+                        candidates: d.candidates,
+                    });
+                }
+                one(Arc::new(Int64Array::from(vec![d.value])))
+            }
             Call::Describe {
                 full,
                 direction,

@@ -153,11 +153,11 @@ fn main() {
     type Kernel = fn(&Topology) -> usize;
     let kernels: [(&str, Kernel); 6] = [
         ("pagerank", |t| {
-            pagerank(t, None, PageRankParams::default()).len()
+            pagerank(t, None, PageRankParams::default()).scores.len()
         }),
         ("louvain", |t| louvain(t, None, 1.0, Some(1), false).len()),
         ("label_propagation", |t| {
-            label_propagation(t, None, 20, Some(1), false).len()
+            label_propagation(t, None, 20, Some(1), false).labels.len()
         }),
         ("weak components", |t| {
             connected_components_weak(t, None).len()

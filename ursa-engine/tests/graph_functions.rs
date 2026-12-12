@@ -544,12 +544,12 @@ async fn planning_errors() {
         (
             "SELECT * FROM pagerank()",
             "pagerank() needs a graph as its first argument: pagerank(<graph>, damping => 0.85, \
-             max_iter => 30, tol => 1e-6, weight => NULL, direction => 'out')",
+             max_iter => 100, tol => 1e-6, weight => NULL, direction => 'out')",
         ),
         (
             "SELECT * FROM pagerank(damping => 0.9)",
             "pagerank() needs a graph as its first argument: pagerank(<graph>, damping => 0.85, \
-             max_iter => 30, tol => 1e-6, weight => NULL, direction => 'out')",
+             max_iter => 100, tol => 1e-6, weight => NULL, direction => 'out')",
         ),
         (
             "SELECT * FROM pagerank('karate')",
@@ -563,7 +563,7 @@ async fn planning_errors() {
         (
             "SELECT * FROM pagerank(karate, 0.9)",
             "pagerank() takes its parameters by name, as name => value; got 0.9. Write \
-             pagerank(<graph>, damping => 0.85, max_iter => 30, tol => 1e-6, weight => NULL, direction => 'out')",
+             pagerank(<graph>, damping => 0.85, max_iter => 100, tol => 1e-6, weight => NULL, direction => 'out')",
         ),
         (
             "SELECT * FROM triangle_count(karate, direction => 'both')",
@@ -774,7 +774,7 @@ async fn a_graph_function_builds_only_the_columns_the_query_reads() {
     let ctx = karate().await;
     define(&ctx, "lesmis", "lesmis_edges", &data("lesmis_edges.csv")).await;
     let pagerank = "GraphAlgorithmExec: graph=karate, outputs=[pagerank(damping => 0.85, \
-                    max_iter => 30, tol => 1e-6, direction => 'out')]";
+                    max_iter => 100, tol => 1e-6, direction => 'out')]";
     for (sql, projection) in [
         ("SELECT count(*) FROM pagerank(karate)", ", projection=[]"),
         (

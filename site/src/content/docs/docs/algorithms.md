@@ -118,6 +118,21 @@ ORDER BY degree DESC;
 
 All three run over one index of the graph. The query takes the five rows it wants first, and joins the club to those five: on a graph of millions of nodes, that carries far less through the sort than joining every node first.
 
+## Converged and exact answers
+
+A function whose default gives an answer that is not final says so in a notice: a line on stderr starting `ursa: `, beside the result, whether the function runs alone or in `algorithms(...)`. `SET ursa.notices = 'off'` silences them.
+
+- **`pagerank`** iterates until an iteration changes the scores by less than `tol` per node (node count × `tol` in total), or `max_iter` iterations. The defaults are NetworkX's, `max_iter => 100` and `tol => 1e-6`, so on a graph that converges the scores are NetworkX's. A run that reaches `max_iter` first returns the scores it has, with a notice:
+
+  ```text
+  ursa: pagerank() did not converge in 100 iterations (max_iter => 100), so its scores are approximate; pass a larger max_iter, such as max_iter => 1000
+  ```
+
+- **`label_propagation`** sweeps until a sweep changes no label, or `max_iter => 100` sweeps, with the same notice if labels are still changing.
+- **`diameter`** is exact by default when a breadth-first search from every node takes at most 2^30 node and edge visits (every graph of up to 4,096 nodes and 258,000 edges, more nodes on sparser graphs). On a larger graph it is a lower bound from 128 sources, with a notice that says so; `approximate => false` gives the exact diameter on any graph, and `approximate => true` always gives the bound, without a notice.
+
+An answer that is approximate because you asked for it, such as `betweenness(sample => 0.1)` or `avg_path_length(sample => 0.1)`, has no notice.
+
 ## Aggregate over neighbours
 
 `neighbors_agg` aggregates a value of each node over its neighbours, one row per node. `attribute =>` takes an expression over the node table, and `agg =>` is `mean` (the default), `sum`, `min`, `max`, `count` or `n_unique`. Some members have friends in both clubs; this counts them, by club:

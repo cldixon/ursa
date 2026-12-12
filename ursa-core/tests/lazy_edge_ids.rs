@@ -83,7 +83,7 @@ fn plain(t: &Topology) -> Vec<String> {
         tol: 1e-12,
     };
     vec![
-        format!("{:?}", pagerank(t, None, params)),
+        format!("{:?}", pagerank(t, None, params).scores),
         format!("{:?}", connected_components_weak(t, None)),
         format!("{:?}", connected_components_strong(t, None)),
         format!("{:?}", bfs_distances(t, 0, Direction::Out)),
@@ -94,8 +94,11 @@ fn plain(t: &Topology) -> Vec<String> {
         ),
         format!("{:?}", louvain(t, None, 1.0, Some(1), false)),
         format!("{:?}", louvain(t, None, 1.0, Some(1), true)),
-        format!("{:?}", label_propagation(t, None, 20, Some(1), false)),
-        format!("{:?}", label_propagation(t, None, 20, Some(1), true)),
+        format!(
+            "{:?}",
+            label_propagation(t, None, 20, Some(1), false).labels
+        ),
+        format!("{:?}", label_propagation(t, None, 20, Some(1), true).labels),
         format!("{:?}", triangle_count(t, None)),
         format!("{:?}", clustering_coefficient(t, None)),
         format!("{:?}", closeness_directed(t, None, Direction::Out)),
@@ -111,7 +114,7 @@ fn plain(t: &Topology) -> Vec<String> {
                 AggKind::Sum
             )
         ),
-        format!("{:?}", pagerank(t.symmetric(), None, params)),
+        format!("{:?}", pagerank(t.symmetric(), None, params).scores),
     ]
 }
 
@@ -131,9 +134,9 @@ fn rowed(t: &Topology) -> Vec<String> {
     let induced: Vec<u32> = (0..t.n_nodes() as u32).step_by(3).collect();
     let nodes: Vec<bool> = (0..t.n_nodes()).map(|v| v % 3 != 0).collect();
     vec![
-        format!("{:?}", pagerank(t, mk, params)),
-        format!("{:?}", pagerank_weighted(t, &w, None, params)),
-        format!("{:?}", pagerank_weighted(t, &w, mk, params)),
+        format!("{:?}", pagerank(t, mk, params).scores),
+        format!("{:?}", pagerank_weighted(t, &w, None, params).scores),
+        format!("{:?}", pagerank_weighted(t, &w, mk, params).scores),
         format!("{:?}", connected_components_weak(t, mk)),
         format!("{:?}", connected_components_strong(t, mk)),
         format!(
@@ -143,7 +146,7 @@ fn rowed(t: &Topology) -> Vec<String> {
         format!("{:?}", dijkstra_distances(t, &w, 0, Direction::Both)),
         format!("{:?}", louvain(t, mk, 1.0, Some(1), false)),
         format!("{:?}", louvain_weighted(t, &w, None, 1.0, Some(1), true)),
-        format!("{:?}", label_propagation(t, mk, 20, Some(1), false)),
+        format!("{:?}", label_propagation(t, mk, 20, Some(1), false).labels),
         format!("{:?}", triangle_count(t, mk)),
         format!("{:?}", closeness_weighted(t, &w, mk)),
         format!("{:?}", betweenness(t, mk, Some(0.2), Some(7))),
@@ -349,8 +352,8 @@ fn plain_kernels_never_build_ids_or_read_the_rows_whole() {
             louvain(&eager, None, 1.0, Some(1), true)
         );
         assert_eq!(
-            format!("{:?}", pagerank(&t, None, params)),
-            format!("{:?}", pagerank(&eager, None, params)),
+            format!("{:?}", pagerank(&t, None, params).scores),
+            format!("{:?}", pagerank(&eager, None, params).scores),
             "{name}"
         );
         assert!(t.incoming_if_built().is_none(), "{name}");
@@ -363,8 +366,8 @@ fn plain_kernels_never_build_ids_or_read_the_rows_whole() {
         for first in ["pagerank pull", "bfs in", "bfs both"] {
             let (t, source) = counted(n, &rows, order);
             let run = |t: &Topology, which: &str| match which {
-                "pagerank" => format!("{:?}", pagerank(t, None, params)),
-                "pagerank pull" => format!("{:?}", pagerank_pull(t, params)),
+                "pagerank" => format!("{:?}", pagerank(t, None, params).scores),
+                "pagerank pull" => format!("{:?}", pagerank_pull(t, params).scores),
                 "bfs in" => format!("{:?}", bfs_distances(t, 0, Direction::In)),
                 _ => format!("{:?}", bfs_distances(t, 0, Direction::Both)),
             };

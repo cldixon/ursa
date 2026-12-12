@@ -343,14 +343,17 @@ def random_walk(
 def pagerank(
     edges: EdgeFrame,
     damping: float = 0.85,
-    max_iter: int = 30,
+    max_iter: int = 100,
     tol: float = 1e-6,
     weight: Expr | None = None,
     dtype: str = "f64",
     direction: str = "out",
 ) -> GraphExpr:
     """PageRank (pull-based fixpoint). ``dtype="f32"`` emits the score column as
-    32-bit float (half the size; the fixpoint still iterates in f64).
+    32-bit float (half the size; the fixpoint still iterates in f64). The
+    defaults and the stop are NetworkX's: converged once an iteration changes
+    the scores by less than node count × ``tol`` in total, or ``max_iter``
+    iterations.
 
     ``direction="out"`` (default) follows the rows as stored: ``nx.pagerank(G)``
     on the ``DiGraph``. ``direction="both"`` reads the graph as undirected — one
@@ -450,7 +453,7 @@ def closeness(
 
 
 def label_propagation(
-    edges: EdgeFrame, max_iter: int = 20, seed: int | None = None, parallel: bool = False
+    edges: EdgeFrame, max_iter: int = 100, seed: int | None = None, parallel: bool = False
 ) -> GraphExpr:
     """Community detection via label propagation.
 

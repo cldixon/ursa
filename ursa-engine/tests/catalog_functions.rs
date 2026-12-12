@@ -216,7 +216,7 @@ async fn algorithms_errors() {
         (
             "SELECT * FROM algorithms(karate, pagerank(0.9))",
             "algorithms(): pagerank() takes its parameters by name, as name => value; got 0.9. \
-             Write pagerank(damping => 0.85, max_iter => 30, tol => 1e-6, weight => NULL, \
+             Write pagerank(damping => 0.85, max_iter => 100, tol => 1e-6, weight => NULL, \
              direction => 'out')",
         ),
         (
@@ -339,7 +339,7 @@ async fn statistics_return_one_row() {
     for (sql, expected) in [
         (
             "SELECT * FROM diameter(karate, approximate => 1)",
-            "diameter(approximate =>) must be a boolean; got 1",
+            "diameter(approximate =>) must be a boolean or NULL; got 1",
         ),
         (
             "SELECT * FROM describe(karate, nodes => 'some')",
@@ -446,7 +446,7 @@ async fn weights_change_results_and_are_cached_on_the_index() {
     .unwrap();
     assert!(
         plan.contains(
-            "outputs=[pagerank(damping => 0.85, max_iter => 30, tol => 1e-6, \
+            "outputs=[pagerank(damping => 0.85, max_iter => 100, tol => 1e-6, \
              weight => weight * 2, direction => 'out')]"
         ),
         "{plan}"

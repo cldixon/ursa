@@ -107,6 +107,7 @@ LIMIT 3;
 
 - An algorithm returns one row per node: `id` plus a column named after the function (`pagerank`, `degree`, `louvain`, ...). Rows have no order: always `ORDER BY`.
 - A statistic (`density`, `diameter`, `avg_path_length`, `describe`) returns one row.
+- An answer that is not final by default comes with a notice on stderr (from 0.16): `pagerank` (defaults `max_iter => 100`, `tol => 1e-6`, NetworkX's, and NetworkX's stop: total change under node count × `tol`) and `label_propagation` (`max_iter => 100` sweeps) say when they stop at `max_iter` before converging; raise `max_iter`. `diameter` is exact by default up to 2^30 node and edge visits (any graph of 4,096 nodes and 258,000 edges), and above that a lower bound from 128 sources, with a notice; `approximate => false` is always exact, `approximate => true` always the bound.
 - `direction` is `'out'` (the default), `'in'` or `'both'`, in any case. For an undirected edge list stored once per edge, use `'both'` (`'undirected'` is refused). `triangle_count`, `clustering_coefficient`, `louvain` and `label_propagation` take no direction: they read the graph as undirected. `connected_components` takes `mode => 'weak'` or `'strong'` instead.
 - Stochastic algorithms take `seed => n` (`random_walk` takes `random_seed => n`). Set it to get the same result twice.
 - Named arguments are written `name => value`; `name = value` and `name := value` work too.
@@ -308,7 +309,7 @@ Write the standard form first; Ursa's additions are extensions, and a query that
 - One writer at a time. Use `--readonly` to read a database another process has open. A read-only process stores no indexes, so run a big graph's first query without it.
 - Stored indexes are capped by `ursa.index_storage_limit`: by default 25% of the free space on the database's disk, rounded down to a multiple of 4GiB, at least 4GiB and at most 64GiB; `SHOW ursa.index_storage_limit` says the limit in effect, and `SHOW ursa.index_storage_limit VERBOSE` says why. `SET` lasts for the session, as in DuckDB, and is never stored in the database: pass it with `-init settings.sql` (or `~/.ursarc` for the shell) in every process that should obey it. Lowering it never removes stored indexes; it only stops new ones being stored.
 - A database always opens. A view, table or graph whose definition fails when it opens (a data file moved or deleted) is unavailable: one notice says why, and using it fails with that message; everything else works. `SHOW TABLES` still lists it, and `SHOW GRAPHS` lists a graph with `status` `unavailable` and the `reason`; `ok` means usable. Repair it with `DROP VIEW v` or `CREATE OR REPLACE VIEW v AS ...`, or restore the file and open the database again; its statement stays in the catalog until then.
-- Notices go to stderr, never stdout, as lines starting `ursa: `: a slow index build, an index not stored or evicted. A `not stored` notice says the next process builds it again, and how to keep it. `--quiet` or `SET ursa.notices = 'off'` silences them; `'all'` reports every build and load.
+- Notices go to stderr, never stdout, as lines starting `ursa: `: a slow index build, an index not stored or evicted, a PageRank that did not converge, a diameter that is a lower bound. A `not stored` notice says the next process builds it again, and how to keep it. `--quiet` or `SET ursa.notices = 'off'` silences them; `'all'` reports every build and load.
 
 ## Common mistakes
 
@@ -321,7 +322,7 @@ SELECT * FROM pagerank(karate, 0.9);
 ```
 
 ```text
-Error: pagerank() takes its parameters by name, as name => value; got 0.9. Write pagerank(<graph>, damping => 0.85, max_iter => 30, tol => 1e-6, weight => NULL, direction => 'out')
+Error: pagerank() takes its parameters by name, as name => value; got 0.9. Write pagerank(<graph>, damping => 0.85, max_iter => 100, tol => 1e-6, weight => NULL, direction => 'out')
  --> <command>:1:32
   |
 1 | SELECT * FROM pagerank(karate, 0.9);

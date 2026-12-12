@@ -153,7 +153,10 @@ fn main() {
         for _ in 0..repeat {
             let (c0, w0) = (cpu_seconds(), Instant::now());
             let h = match kernel {
-                "pagerank" => fnv(pagerank(&t, None, params).iter().map(|x| x.to_bits())),
+                "pagerank" => fnv(pagerank(&t, None, params)
+                    .scores
+                    .iter()
+                    .map(|x| x.to_bits())),
                 "wcc" => fnv(connected_components_weak(&t, None)
                     .iter()
                     .map(|&x| u64::from(x))),
@@ -161,6 +164,7 @@ fn main() {
                     .iter()
                     .map(|&x| u64::from(x))),
                 "label_propagation" => fnv(label_propagation(&t, None, 10, Some(1), true)
+                    .labels
                     .iter()
                     .map(|&x| u64::from(x))),
                 other => panic!("unknown kernel {other}"),

@@ -33,7 +33,10 @@ pub enum GraphStat {
         sample: Option<f64>,
     },
     Diameter {
-        approximate: bool,
+        /// `None`: exact when the graph is small enough, a lower bound
+        /// otherwise (URSA-132; see `ursa_core::catalog::stats::diameter`).
+        #[serde(default)]
+        approximate: Option<bool>,
     },
 }
 
@@ -182,7 +185,12 @@ mod tests {
         for (stat, ty) in [
             (GraphStat::Density, DataType::Float64),
             (GraphStat::AvgPathLength { sample: None }, DataType::Float64),
-            (GraphStat::Diameter { approximate: false }, DataType::Int64),
+            (
+                GraphStat::Diameter {
+                    approximate: Some(false),
+                },
+                DataType::Int64,
+            ),
         ] {
             let b = stat_batch(&t, None, &stat, Direction::Out).unwrap();
             assert_eq!(b.num_rows(), 1);

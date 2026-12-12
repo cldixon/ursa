@@ -224,7 +224,10 @@ pub enum Call {
         direction: Direction,
     },
     Diameter {
-        approximate: bool,
+        /// `Some(true)`: always the sampled lower bound; `Some(false)`:
+        /// always exact; `None`: exact when the graph is small enough
+        /// ([`super::stats::diameter`]).
+        approximate: Option<bool>,
         direction: Direction,
     },
     Describe {
@@ -358,7 +361,9 @@ impl Call {
                 "jitter_tolerance",
             ) => Value::Float(*jitter_tolerance),
             (Call::NeighborAgg { agg, .. }, "agg") => Value::Str(agg_name(*agg)),
-            (Call::Diameter { approximate, .. }, "approximate") => Value::Bool(*approximate),
+            (Call::Diameter { approximate, .. }, "approximate") => {
+                approximate.map_or(Value::Null, Value::Bool)
+            }
             (Call::Describe { full, .. }, "full") => Value::Bool(*full),
             (Call::Describe { touched, .. }, "nodes") => {
                 Value::Str(if *touched { "touched" } else { "all" })

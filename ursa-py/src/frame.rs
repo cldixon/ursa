@@ -759,7 +759,7 @@ impl PlanNode {
         approximate: &Bound<'_, PyAny>,
         direction: &Bound<'_, PyAny>,
     ) -> PyResult<PlanNode> {
-        let approximate = typed_arg(approximate, "diameter(approximate=)", "a bool")?;
+        let approximate = typed_arg(approximate, "diameter(approximate=)", "a bool or None")?;
         stat_node(edges, GraphStat::Diameter { approximate }, direction)
     }
 

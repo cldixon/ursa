@@ -87,30 +87,36 @@ fn run(n: u32, (src, dst): &(Vec<u32>, Vec<u32>)) -> Vec<(&'static str, String)>
         ("transpose", format!("{:?}", &t.incoming().targets[..])),
         (
             "pagerank",
-            format!("{:?}", bits(&pagerank(&t, None, params))),
+            format!("{:?}", bits(&pagerank(&t, None, params).scores)),
         ),
         (
             "pagerank masked",
-            format!("{:?}", bits(&pagerank(&t, Some(&mask), params))),
+            format!("{:?}", bits(&pagerank(&t, Some(&mask), params).scores)),
         ),
         (
             "pagerank weighted",
-            format!("{:?}", bits(&pagerank_weighted(&t, &w, None, params))),
+            format!(
+                "{:?}",
+                bits(&pagerank_weighted(&t, &w, None, params).scores)
+            ),
         ),
         (
             "pagerank compressed",
-            format!("{:?}", bits(&pagerank(&packed, None, params))),
+            format!("{:?}", bits(&pagerank(&packed, None, params).scores)),
         ),
         // By propagation blocking (URSA-69), in three chunks of blocks.
         (
             "pagerank pushed",
-            format!("{:?}", bits(&pagerank_with_budget(&t, params, PUSH_BUDGET))),
+            format!(
+                "{:?}",
+                bits(&pagerank_with_budget(&t, params, PUSH_BUDGET).scores)
+            ),
         ),
         (
             "pagerank pushed compressed",
             format!(
                 "{:?}",
-                bits(&pagerank_with_budget(&packed, params, PUSH_BUDGET))
+                bits(&pagerank_with_budget(&packed, params, PUSH_BUDGET).scores)
             ),
         ),
         ("weak", format!("{:?}", connected_components_weak(&t, None))),
@@ -147,7 +153,10 @@ fn run(n: u32, (src, dst): &(Vec<u32>, Vec<u32>)) -> Vec<(&'static str, String)>
         ),
         (
             "label propagation",
-            format!("{:?}", label_propagation(&t, None, 10, Some(3), true)),
+            format!(
+                "{:?}",
+                label_propagation(&t, None, 10, Some(3), true).labels
+            ),
         ),
         // Top-down levels read by blocks of the frontier (URSA-81): on
         // graphs with no transpose built, a search in direction `Out` has
