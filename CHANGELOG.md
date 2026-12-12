@@ -24,6 +24,35 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   the sort. Positions and bare output names in the same `ORDER BY` keep
   meaning the output column. `SELECT DISTINCT` is left as it was.
 
+### Performance
+
+- **`ORDER BY … LIMIT k` over an algorithm builds ids for the rows kept
+  only** (URSA-98). `SELECT * FROM pagerank(g) ORDER BY pagerank DESC
+  LIMIT 10` built the id of every node, tens of millions of strings on a
+  large graph, for the sort to keep ten. The algorithm now gives each row's
+  node number in the id column's place, the top-k sort (or `LIMIT`) runs on
+  that, and the ids of the rows it keeps are read after (`EXPLAIN` shows a
+  `GraphIdsExec` above the sort, and `node_numbers=[id]` on the algorithm).
+  The rows, their order (ties included) and the columns are the same. A
+  query that sorts by the id, filters on it or computes from it below the
+  limit, or whose rows are spread over partitions before the sort, is
+  planned as before. On 4 million nodes with string ids on 4 busy cores,
+  `degree(g) ORDER BY degree DESC LIMIT 10` went from 0.096 s to 0.034 s
+  and no longer adds 44 MiB to peak memory; the same with `pagerank(g)`
+  from 0.44–0.55 s to 0.35–0.45 s, which the kernel dominates
+  (`cargo run --release -p ursa-engine --example late_ids`).
+
+- **Weighted closeness reads its weights in adjacency order** (URSA-41):
+  the weights, and the filter's edge mask, are put into the order of the
+  adjacency once per call, so each source's Dijkstra reads them in step
+  with the neighbours instead of looking each up by edge row. About a
+  quarter less CPU time on R-MAT graphs (out and both directions); it
+  holds 8 bytes per edge per direction walked for the call. Results are
+  unchanged, bit for bit, on any thread count. Single-source weighted
+  distances, weighted shortest paths and weighted betweenness keep reading
+  by edge row: measured, the reorder did not pay for them.
+
+
 ## [0.15.1] — 2026-12-12
 
 ### Changed

@@ -41,7 +41,9 @@ use super::traversal;
 /// Every output is computed, whether its column is given or not (an error
 /// or a notice of a kernel's does not depend on what the query reads); a
 /// column not given is not converted or put in order, and the `id` column
-/// not given is not read (URSA-76).
+/// not given is not read (URSA-76). An `id` column given as node numbers
+/// ([`Columns::with_node_numbers`]) is the row numbers, its ids read for the
+/// rows a limit keeps (URSA-98).
 pub fn batch(
     index: &GraphIndex,
     outputs: &[Output],
@@ -85,6 +87,14 @@ pub fn batch(
     let ordered = values.and_then(|v| v.ordered.as_ref());
     columns.batch(rows.unwrap_or(0), |i| {
         if i < first {
+            // Each row's node number in place of its id, to be read back
+            // after a limit (`super::late_ids`): row `r` is the node whose
+            // original (first-seen) number is `r`.
+            if columns.node_numbers() {
+                let n = u32::try_from(index.topology.n_nodes())
+                    .map_err(|_| DataFusionError::Internal("more nodes than u32 numbers".into()))?;
+                return Ok(std::sync::Arc::new(UInt32Array::from_iter_values(0..n)));
+            }
             return index.ids_in_original_order();
         }
         let column = computed[i - first].take().ok_or_else(|| {

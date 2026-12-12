@@ -797,13 +797,14 @@ async fn a_graph_function_builds_only_the_columns_the_query_reads() {
         // Every column is read: the operator is as it was.
         ("SELECT * FROM pagerank(karate)", ""),
         ("SELECT pagerank, id FROM pagerank(karate)", ""),
+        // ... and its ids are read for the three rows kept (URSA-98).
         (
             "SELECT * FROM pagerank(karate) ORDER BY pagerank DESC LIMIT 3",
-            "",
+            ", node_numbers=[id]",
         ),
         (
             "SELECT id FROM pagerank(karate) ORDER BY pagerank DESC LIMIT 3",
-            "",
+            ", node_numbers=[id]",
         ),
         ("SELECT id FROM pagerank(karate) WHERE pagerank > 0.05", ""),
     ] {

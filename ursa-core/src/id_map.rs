@@ -88,6 +88,9 @@ pub struct EdgeInterner {
     nodes: u32,
     /// The rows given to [`Self::push_nodes`] that were not a node of their own.
     key_rows: KeyRows,
+    /// Intern long chunks of string ids partitioned by hash
+    /// ([`Self::partitioned`]).
+    partitioned: bool,
 }
 
 /// The rows given to [`EdgeInterner::push_nodes`] that are not a node of
@@ -136,7 +139,18 @@ impl EdgeInterner {
             drop_nulls: false,
             nodes: 0,
             key_rows: KeyRows::default(),
+            partitioned: false,
         }
+    }
+
+    /// This interner, interning long chunks of string ids partitioned by
+    /// hash (URSA-102) when `on`, or with one table and a serial pass for
+    /// the new ids when not. The dense ids, the id column and every lookup
+    /// are the same either way; this only picks how the work is done.
+    #[doc(hidden)]
+    pub fn partitioned(mut self, on: bool) -> Self {
+        self.partitioned = on;
+        self
     }
 
     /// An interner for the edges of a graph whose node set is still being
@@ -506,6 +520,7 @@ impl EdgeInterner {
         hold_nulls: bool,
     ) -> Result<(), IdError> {
         let provisional = self.provisional;
+        let partition = self.partitioned;
         let map = self.map.get_or_insert_with(|| kind.new_map());
         let (sd, dd) = (&mut self.src_dense, &mut self.dst_dense);
         // A provisional interner's ids are only those of the edges read
@@ -562,19 +577,58 @@ impl EdgeInterner {
             }
             (IdKind::Utf8, IdMap::Utf8 { .. }) => {
                 let (s, d) = (StrView::new(src), StrView::new(dst));
-                if src.null_count() == 0 && dst.null_count() == 0 && intern_in_parallel(s.len()) {
+                let partitioned =
+                    partition && s.len() >= PARALLEL_MIN_ROWS && !crate::parallel::in_worker();
+                if src.null_count() == 0
+                    && dst.null_count() == 0
+                    && (partitioned || intern_in_parallel(s.len()))
+                {
+                    #[cfg(feature = "rayon")]
+                    if let IdMap::Utf8 { ids, .. } = map {
+                        use crate::parallel::*;
+                        let len = s.len();
+                        let mut out = vec![0u32; 2 * len];
+                        let value = |p: usize| {
+                            if p & 1 == 0 {
+                                s.value(p >> 1)
+                            } else {
+                                d.value(p >> 1)
+                            }
+                        };
+                        if let Some(done) = ids.intern_partitioned(2 * len, value, &mut out) {
+                            done?;
+                            let base = sd.len();
+                            sd.resize(base + len, 0);
+                            dd.resize(base + len, 0);
+                            const CHUNK: usize = 4096;
+                            sd[base..]
+                                .par_chunks_mut(CHUNK)
+                                .zip(dd[base..].par_chunks_mut(CHUNK))
+                                .zip(out.par_chunks(2 * CHUNK))
+                                .for_each(|((s, d), o)| {
+                                    for (k, pair) in o.chunks_exact(2).enumerate() {
+                                        (s[k], d[k]) = (pair[0], pair[1]);
+                                    }
+                                });
+                            return Ok(());
+                        }
+                    }
                     let ids = |is_dst: bool| if is_dst { &d } else { &s };
-                    return intern_two_phase(
-                        map,
-                        s.len(),
-                        sd,
-                        dd,
-                        |map, is_dst, i| match map {
-                            IdMap::Utf8 { ids: map_ids, .. } => map_ids.get(ids(is_dst).value(i)),
-                            IdMap::Int64 { .. } => unreachable!("Utf8 chunk, Int64 map"),
-                        },
-                        |map, is_dst, i| map.intern_str(ids(is_dst).value(i)),
-                    );
+                    if intern_in_parallel(s.len()) {
+                        return intern_two_phase(
+                            map,
+                            s.len(),
+                            sd,
+                            dd,
+                            |map, is_dst, i| match map {
+                                IdMap::Utf8 { ids: map_ids, .. } => {
+                                    map_ids.get(ids(is_dst).value(i))
+                                }
+                                IdMap::Int64 { .. } => unreachable!("Utf8 chunk, Int64 map"),
+                            },
+                            |map, is_dst, i| map.intern_str(ids(is_dst).value(i)),
+                        );
+                    }
                 }
                 for i in 0..s.len() {
                     if s.is_null(i) || d.is_null(i) {
@@ -759,11 +813,75 @@ pub struct StrIds {
 /// How a [`StrIds`] finds an id.
 #[derive(Debug, Clone)]
 enum StrTable {
-    /// Grown while ids are interned.
-    Hash(HashTable<u32>),
+    /// Grown while ids are interned: one table, or several that each hold
+    /// the ids whose hash picks it ([`shard_of`]).
+    Hash(Vec<HashTable<u32>>),
     /// The table of an id column read back from a stored index
     /// ([`IdMap::from_stored_ids`]): given with it, or built when first used.
     Stored(StoredTable),
+}
+
+#[cfg(feature = "rayon")]
+/// The tables a partitioned [`StrIds`] keeps its ids in.
+const SHARDS: usize = 256;
+
+#[cfg(feature = "rayon")]
+/// Marks an id a partitioned chunk has not numbered yet (see
+/// [`StrIds::intern_partitioned`]).
+const PROVISIONAL: u32 = 1 << 31;
+
+/// The table of `shards` (a power of two) an id of this hash is in. Bits
+/// that neither a table's bucket (the low ones) nor its tag (the top seven)
+/// is taken from.
+#[inline]
+fn shard_of(hash: u64, shards: usize) -> usize {
+    (hash >> 40) as usize & (shards - 1)
+}
+
+/// `order` cut at `bounds`.
+#[cfg(feature = "rayon")]
+fn pieces_of<'a>(order: &'a [u32], bounds: &[usize]) -> Vec<&'a [u32]> {
+    bounds.windows(2).map(|b| &order[b[0]..b[1]]).collect()
+}
+
+/// A slice that parallel tasks write at places that are each one task's.
+#[cfg(feature = "rayon")]
+struct SharedSlice<'a, T> {
+    ptr: *mut T,
+    len: usize,
+    _slice: std::marker::PhantomData<&'a mut [T]>,
+}
+
+// SAFETY: the users of `SharedSlice` write each place from one task only,
+// and read a place only where no task writes it.
+#[cfg(feature = "rayon")]
+unsafe impl<T: Send> Sync for SharedSlice<'_, T> {}
+
+#[cfg(feature = "rayon")]
+impl<'a, T: Copy> SharedSlice<'a, T> {
+    fn new(slice: &'a mut [T]) -> Self {
+        SharedSlice {
+            ptr: slice.as_mut_ptr(),
+            len: slice.len(),
+            _slice: std::marker::PhantomData,
+        }
+    }
+
+    /// # Safety
+    ///
+    /// No other task reads or writes place `i` meanwhile.
+    unsafe fn write(&self, i: usize, v: T) {
+        assert!(i < self.len);
+        unsafe { *self.ptr.add(i) = v }
+    }
+
+    /// # Safety
+    ///
+    /// No task writes place `i` meanwhile.
+    unsafe fn read(&self, i: usize) -> T {
+        assert!(i < self.len);
+        unsafe { *self.ptr.add(i) }
+    }
 }
 
 /// The hash `StrIds` indexes ids by.
@@ -812,7 +930,7 @@ impl StrIds {
                 bytes: Vec::new(),
                 offsets: vec![0],
             },
-            table: StrTable::Hash(HashTable::new()),
+            table: StrTable::Hash(vec![HashTable::new()]),
         }
     }
 
@@ -856,9 +974,12 @@ impl StrIds {
     #[inline]
     fn get(&self, id: &str) -> Option<u32> {
         match &self.table {
-            StrTable::Hash(table) => table
-                .find(hash_str(id), |&i| self.store.value(i) == id)
-                .copied(),
+            StrTable::Hash(tables) => {
+                let hash = hash_str(id);
+                tables[shard_of(hash, tables.len())]
+                    .find(hash, |&i| self.store.value(i) == id)
+                    .copied()
+            }
             StrTable::Stored(table) => {
                 let slots = table.slots(|| self.build_slots()).ok()?;
                 let n = self.store.len();
@@ -879,12 +1000,14 @@ impl StrIds {
             for i in 0..self.len() as u32 {
                 table.insert_unique(hash_str(self.value(i)), i, |&j| hash_str(self.value(j)));
             }
-            self.table = StrTable::Hash(table);
+            self.table = StrTable::Hash(vec![table]);
         }
         let StrIds { store, table } = self;
-        let StrTable::Hash(table) = table else {
+        let StrTable::Hash(tables) = table else {
             unreachable!("moved to a hash table above")
         };
+        let shards = tables.len();
+        let table = &mut tables[shard_of(hash, shards)];
         if let Some(&i) = table.find(hash, |&i| store.value(i) == id) {
             return Ok(i);
         }
@@ -909,6 +1032,248 @@ impl StrIds {
         let i = next as u32;
         table.insert_unique(hash, i, |&j| hash_str(store.value(j)));
         Ok(i)
+    }
+
+    /// Move the ids so far from one table into [`SHARDS`] of them, each
+    /// built on a thread of its own.
+    #[cfg(feature = "rayon")]
+    fn shard(&mut self) {
+        use crate::parallel::*;
+        let n = self.len();
+        let hashes: Vec<u64> = (0..n as u32)
+            .into_par_iter()
+            .map(|i| hash_str(self.value(i)))
+            .collect();
+        let mut members = vec![Vec::new(); SHARDS];
+        for (i, &h) in hashes.iter().enumerate() {
+            members[shard_of(h, SHARDS)].push(i as u32);
+        }
+        let tables = members
+            .into_par_iter()
+            .map(|ids| {
+                let mut table = HashTable::with_capacity(ids.len());
+                for i in ids {
+                    table.insert_unique(hashes[i as usize], i, |&j| hashes[j as usize]);
+                }
+                table
+            })
+            .collect();
+        self.table = StrTable::Hash(tables);
+    }
+
+    /// Intern the ends of one null-free chunk of `len` rows, partitioned by
+    /// hash (URSA-102): `value(p)` is end `p`, `2 * row` the source of a row
+    /// and `2 * row + 1` its destination, which is the order ids are first
+    /// seen in. Gives exactly the dense ids [`Self::intern`] would, row by
+    /// row, written to `out` (`2 * len` of them, in end order). `None` if
+    /// the chunk is not for this path (a table that is not sharded, or ids
+    /// that could reach [`PROVISIONAL`]); nothing is changed then.
+    #[cfg(feature = "rayon")]
+    fn intern_partitioned<'v>(
+        &mut self,
+        ends: usize,
+        value: impl Fn(usize) -> &'v str + Sync,
+        out: &mut [u32],
+    ) -> Option<Result<(), IdError>> {
+        use crate::parallel::*;
+        const CHUNK: usize = 4096;
+        let StrTable::Hash(tables) = &self.table else {
+            return None;
+        };
+        if self.len() + ends >= PROVISIONAL as usize {
+            return None;
+        }
+        if tables.len() == 1 {
+            self.shard();
+        }
+        if let StrStore::Frozen(array) = &self.store {
+            let (offsets, values, _) = array.clone().into_parts();
+            self.store = StrStore::Building {
+                bytes: values.to_vec(),
+                offsets: offsets.to_vec(),
+            };
+        }
+        let StrIds { store, table } = self;
+        let StrTable::Hash(tables) = table else {
+            unreachable!("checked above")
+        };
+        let shards = tables.len();
+        let n0 = store.len() as u32;
+        debug_assert_eq!(out.len(), ends);
+        // 1. Each end's hash, once.
+        let mut hashes = vec![0u64; ends];
+        hashes.par_chunks_mut(CHUNK).enumerate().for_each(|(c, h)| {
+            for (k, o) in h.iter_mut().enumerate() {
+                *o = hash_str(value(c * CHUNK + k));
+            }
+        });
+        // 2. The ends by shard, in end order within each (a counting sort).
+        let counts: Vec<Vec<u32>> = hashes
+            .par_chunks(CHUNK)
+            .map(|h| {
+                let mut c = vec![0u32; shards];
+                for &x in h {
+                    c[shard_of(x, shards)] += 1;
+                }
+                c
+            })
+            .collect();
+        let mut bounds = vec![0usize; shards + 1];
+        let mut starts = vec![vec![0usize; shards]; counts.len()];
+        let mut at = 0usize;
+        for sh in 0..shards {
+            bounds[sh] = at;
+            for (t, c) in counts.iter().enumerate() {
+                starts[t][sh] = at;
+                at += c[sh] as usize;
+            }
+        }
+        bounds[shards] = at;
+        drop(counts);
+        let mut order = vec![0u32; ends];
+        {
+            let order = SharedSlice::new(&mut order);
+            hashes
+                .par_chunks(CHUNK)
+                .zip(starts.par_iter_mut())
+                .enumerate()
+                .for_each(|(c, (h, start))| {
+                    for (k, &x) in h.iter().enumerate() {
+                        let sh = shard_of(x, shards);
+                        // SAFETY: each task writes the slots its counts
+                        // reserved, which no other task's do.
+                        unsafe { order.write(start[sh], (c * CHUNK + k) as u32) };
+                        start[sh] += 1;
+                    }
+                });
+        }
+        drop(starts);
+        // 3. Each shard looks its ends up in its table, in end order; an id
+        // it does not hold yet goes in as provisional, `PROVISIONAL | p` for
+        // the end `p` it is first seen at, so a later end of the same id
+        // finds it.
+        let store_ref = &*store;
+        let (hashes_ref, value_ref) = (&hashes, &value);
+        let eq = |id: &str, v: u32| {
+            if v & PROVISIONAL != 0 {
+                value_ref((v & !PROVISIONAL) as usize) == id
+            } else {
+                store_ref.value(v) == id
+            }
+        };
+        let rehash = |&v: &u32| {
+            if v & PROVISIONAL != 0 {
+                hashes_ref[(v & !PROVISIONAL) as usize]
+            } else {
+                hash_str(store_ref.value(v))
+            }
+        };
+        {
+            let out = SharedSlice::new(out);
+            tables
+                .par_iter_mut()
+                .zip(pieces_of(&order, &bounds))
+                .for_each(|(table, ends)| {
+                    for &p in ends {
+                        let p = p as usize;
+                        let (hash, id) = (hashes_ref[p], value_ref(p));
+                        let v = match table.find(hash, |&v| eq(id, v)) {
+                            Some(&v) => v,
+                            None => {
+                                let v = PROVISIONAL | p as u32;
+                                table.insert_unique(hash, v, rehash);
+                                v
+                            }
+                        };
+                        // SAFETY: each end is in one shard's list, once.
+                        unsafe { out.write(p, v) };
+                    }
+                });
+        }
+        // 4. The new ids, numbered in the order they are first seen: the
+        // ends that are their own provisional id.
+        let firsts: Vec<u32> = out
+            .par_chunks(CHUNK)
+            .enumerate()
+            .map(|(c, o)| {
+                o.iter()
+                    .enumerate()
+                    .filter(|&(k, &v)| v == PROVISIONAL | (c * CHUNK + k) as u32)
+                    .count() as u32
+            })
+            .collect();
+        let mut next = n0;
+        let firsts: Vec<u32> = firsts
+            .iter()
+            .map(|&f| {
+                let at = next;
+                next += f;
+                at
+            })
+            .collect();
+        out.par_chunks_mut(CHUNK)
+            .zip(firsts)
+            .enumerate()
+            .for_each(|(c, (o, mut next))| {
+                for (k, v) in o.iter_mut().enumerate() {
+                    if *v == PROVISIONAL | (c * CHUNK + k) as u32 {
+                        *v = next;
+                        next += 1;
+                    }
+                }
+            });
+        // 5. Their bytes, in that order, after the ids so far. The ids each
+        // first end took are final now, so every other end takes its id's.
+        let StrStore::Building { bytes, offsets } = store else {
+            unreachable!("thawed above")
+        };
+        let mut overflow = false;
+        for (p, &v) in out.iter().enumerate() {
+            if v == offsets.len() as u32 - 1 && v >= n0 {
+                let id = value(p);
+                let Ok(end) = i32::try_from(bytes.len() + id.len()) else {
+                    overflow = true;
+                    break;
+                };
+                bytes.extend_from_slice(id.as_bytes());
+                offsets.push(end);
+            }
+        }
+        {
+            let resolved = SharedSlice::new(out);
+            (0..ends.div_ceil(CHUNK)).into_par_iter().for_each(|c| {
+                for p in c * CHUNK..((c + 1) * CHUNK).min(ends) {
+                    // SAFETY: reads of first ends (final in step 4, never
+                    // written here) and a write of this task's own end.
+                    unsafe {
+                        let v = resolved.read(p);
+                        if v & PROVISIONAL != 0 {
+                            resolved.write(p, resolved.read((v & !PROVISIONAL) as usize));
+                        }
+                    }
+                }
+            });
+        }
+        // 6. The tables' provisional entries take their ids.
+        let out_ref = &*out;
+        tables
+            .par_iter_mut()
+            .zip(pieces_of(&order, &bounds))
+            .for_each(|(table, ends)| {
+                for &p in ends {
+                    let p = p as usize;
+                    let v = PROVISIONAL | p as u32;
+                    if out_ref[p] >= n0 {
+                        if let Some(e) = table.find_mut(hashes_ref[p], |&e| e == v) {
+                            *e = out_ref[p];
+                        }
+                    }
+                }
+            });
+        if overflow {
+            return Some(Err(IdError::IdBytesOverflow));
+        }
+        Some(Ok(()))
     }
 
     /// Move the buffers into a `StringArray` (no copy) and return it.

@@ -22,6 +22,20 @@
 //! `--layout` is `utf8`, `large` or `view` (the Arrow string type of the
 //! chunks); `--order grouped` or `--order shuffled` times that order alone,
 //! and `--gather no` leaves the reading back out.
+//!
+//! URSA-102 added: `--skew k` draws targets as `nodes * u^k` (popular ones
+//! far more often; 1, the default, is uniform); `--stream yes` makes each
+//! chunk's strings just before it is pushed, so that an edge list larger
+//! than memory as strings can be timed (only the pushes and the finish
+//! are); and `--engine partitioned` interns with
+//! [`EdgeInterner::partitioned`] rather than the one table (`current`).
+//! Both give the same hash. A Bluesky-like run (out-degree about 60):
+//!
+//! ```text
+//! RAYON_NUM_THREADS=4 cargo run --release -p ursa-core --example intern_strings -- \
+//!     --edges 120000000 --nodes 2000000 --skew 3 --stream yes --order grouped \
+//!     --reps 1 --engine partitioned
+//! ```
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -58,7 +72,7 @@ fn id_of(i: u32, out: &mut String) {
 
 /// `edges` edges over `nodes` nodes, grouped by source: the sources in a
 /// random order, each with a Pareto out-degree, its targets uniform.
-fn grouped(edges: usize, nodes: u32) -> (Vec<u32>, Vec<u32>) {
+fn grouped(edges: usize, nodes: u32, skew: f64) -> (Vec<u32>, Vec<u32>) {
     let mut st = 42u64;
     let mean = edges as f64 / f64::from(nodes);
     let (mut src, mut dst) = (Vec::with_capacity(edges), Vec::with_capacity(edges));
@@ -69,10 +83,34 @@ fn grouped(edges: usize, nodes: u32) -> (Vec<u32>, Vec<u32>) {
         let degree = ((mean / 3.0) * u.powf(-1.0 / 1.5)).ceil() as usize;
         for _ in 0..degree.min(edges - src.len()) {
             src.push(s);
-            dst.push((next(&mut st) % u64::from(nodes)) as u32);
+            dst.push(target(&mut st, nodes, skew));
         }
     }
     (src, dst)
+}
+
+/// A target: uniform for `skew` 1, otherwise `nodes * u^skew` (small ranks
+/// far more often), scattered over the node slots so that the popular
+/// targets are not the low ones.
+fn target(st: &mut u64, nodes: u32, skew: f64) -> u32 {
+    if skew == 1.0 {
+        return (next(st) % u64::from(nodes)) as u32;
+    }
+    let u = (next(st) >> 11) as f64 / (1u64 << 53) as f64;
+    let rank = ((f64::from(nodes) * u.powf(skew)) as u64).min(u64::from(nodes) - 1);
+    // An odd multiplier modulo a power of two, and an xor with the value
+    // shifted down, are each a bijection of `0..2^bits`; walking the cycle
+    // until it is back in range keeps it one of `0..nodes`.
+    let bits = 64 - u64::from(nodes.max(2) - 1).leading_zeros();
+    let mask = (1u64 << bits) - 1;
+    let mut r = rank;
+    loop {
+        r = r.wrapping_mul(0x9E37_79B9_7F4A_7C15) & mask;
+        r ^= r >> (bits / 2 + 1);
+        if r < u64::from(nodes) {
+            return r as u32;
+        }
+    }
 }
 
 /// The rows in a random order (Fisher-Yates).
@@ -87,24 +125,56 @@ fn shuffled(src: &[u32], dst: &[u32]) -> (Vec<u32>, Vec<u32>) {
     (src, dst)
 }
 
+/// The ids of `rows` as one chunk of the Arrow string type `layout`.
+fn chunk(rows: &[u32], layout: &str) -> ArrayRef {
+    let mut id = String::new();
+    let ids = rows.iter().map(|&i| {
+        id_of(i, &mut id);
+        Some(id.clone())
+    });
+    match layout {
+        "utf8" => Arc::new(ids.collect::<StringArray>()) as ArrayRef,
+        "large" => Arc::new(ids.collect::<LargeStringArray>()),
+        "view" => Arc::new(ids.collect::<StringViewArray>()),
+        other => panic!("--layout is utf8, large or view; got {other}"),
+    }
+}
+
 /// The ids of `nodes` as chunks of the Arrow string type `layout`.
 fn chunks(nodes: &[u32], layout: &str) -> Vec<ArrayRef> {
-    let mut id = String::new();
     nodes
         .chunks(CHUNK)
-        .map(|rows| {
-            let ids = rows.iter().map(|&i| {
-                id_of(i, &mut id);
-                Some(id.clone())
-            });
-            match layout {
-                "utf8" => Arc::new(ids.collect::<StringArray>()) as ArrayRef,
-                "large" => Arc::new(ids.collect::<LargeStringArray>()),
-                "view" => Arc::new(ids.collect::<StringViewArray>()),
-                other => panic!("--layout is utf8, large or view; got {other}"),
-            }
-        })
+        .map(|rows| chunk(rows, layout))
         .collect()
+}
+
+/// The id map and the dense ends.
+type Interned = (IdMap, Vec<u32>, Vec<u32>);
+
+/// `--stream yes`: each chunk's strings are made just before it is pushed,
+/// so that an edge list larger than memory as strings can be timed; only
+/// the pushes and the finish are. Returns the result and the wall and CPU
+/// seconds spent in them.
+fn intern_streamed(
+    src: &[u32],
+    dst: &[u32],
+    layout: &str,
+    partitioned: bool,
+) -> (Interned, (f64, f64)) {
+    let mut interner = EdgeInterner::with_capacity(src.len()).partitioned(partitioned);
+    let (mut wall, mut cpu) = (0.0, 0.0);
+    for (s, d) in src.chunks(CHUNK).zip(dst.chunks(CHUNK)) {
+        let (s, d) = rayon::join(|| chunk(s, layout), || chunk(d, layout));
+        let (w, c) = (Instant::now(), cpu_seconds());
+        interner.push(s.as_ref(), d.as_ref()).expect("string ids");
+        wall += w.elapsed().as_secs_f64();
+        cpu += cpu_seconds() - c;
+    }
+    let (w, c) = (Instant::now(), cpu_seconds());
+    let out = interner.finish();
+    wall += w.elapsed().as_secs_f64();
+    cpu += cpu_seconds() - c;
+    (out, (wall, cpu))
 }
 
 /// FNV-1a over `bytes`, continued from `h`.
@@ -135,8 +205,13 @@ fn hash_strings(h: u64, array: &ArrayRef) -> u64 {
 /// it alone (`valgrind --tool=callgrind --toggle-collect='intern_strings::intern'`
 /// counts its instructions, which no other load on the machine changes).
 #[inline(never)]
-fn intern(src: &[ArrayRef], dst: &[ArrayRef], edges: usize) -> (IdMap, Vec<u32>, Vec<u32>) {
-    let mut interner = EdgeInterner::with_capacity(edges);
+fn intern(
+    src: &[ArrayRef],
+    dst: &[ArrayRef],
+    edges: usize,
+    partitioned: bool,
+) -> (IdMap, Vec<u32>, Vec<u32>) {
+    let mut interner = EdgeInterner::with_capacity(edges).partitioned(partitioned);
     for (s, d) in src.iter().zip(dst) {
         interner.push(s.as_ref(), d.as_ref()).expect("string ids");
     }
@@ -192,12 +267,15 @@ fn main() {
     let layout = arg("--layout").unwrap_or_else(|| "utf8".to_string());
     let only = arg("--order");
     let gather = arg("--gather").is_none_or(|v| v != "no");
+    let skew: f64 = arg("--skew").map_or(1.0, |v| v.parse().expect("--skew"));
+    let stream = arg("--stream").is_some_and(|v| v == "yes");
+    let engine = arg("--engine").unwrap_or_else(|| "current".to_string());
 
-    let (src, dst) = grouped(edges, nodes);
+    let (src, dst) = grouped(edges, nodes, skew);
     let runs = 1 + src.windows(2).filter(|w| w[0] != w[1]).count();
     println!(
-        "{edges} edges, {nodes} node slots, {layout} chunks of {CHUNK} rows, {} threads; \
-         {runs} runs of a source (mean {:.1} rows)",
+        "{edges} edges, {nodes} node slots, {layout} chunks of {CHUNK} rows, {} threads, \
+         {engine} interner, target skew {skew}; {runs} runs of a source (mean {:.1} rows)",
         rayon::current_num_threads(),
         edges as f64 / runs as f64
     );
@@ -209,11 +287,31 @@ fn main() {
             "grouped" => (src.clone(), dst.clone()),
             _ => shuffled(&src, &dst),
         };
+        if stream {
+            let mut times = Vec::new();
+            let mut built = None;
+            for _ in 0..reps {
+                let (out, time) = intern_streamed(&src, &dst, &layout, engine == "partitioned");
+                times.push(time);
+                built = Some(out);
+            }
+            let (map, sd, dd) = built.expect("at least one rep");
+            let hash = hash_strings(hash_u32s(hash_u32s(0, &sd), &dd), &map.user_id_array());
+            println!(
+                "{order:8} intern: {}; {:.1} M lookups/s; {} ids, hash {hash:016x}",
+                summary(&times),
+                2.0 * edges as f64 / times.iter().map(|t| t.0).fold(f64::INFINITY, f64::min) / 1e6,
+                map.len()
+            );
+            continue;
+        }
         let (src, dst) = (chunks(&src, &layout), chunks(&dst, &layout));
         let mut times = Vec::new();
         let mut built = None;
         for _ in 0..reps {
-            built = Some(timed(&mut times, || intern(&src, &dst, edges)));
+            built = Some(timed(&mut times, || {
+                intern(&src, &dst, edges, engine == "partitioned")
+            }));
         }
         let (map, sd, dd) = built.expect("at least one rep");
         let hash = hash_strings(hash_u32s(hash_u32s(0, &sd), &dd), &map.user_id_array());

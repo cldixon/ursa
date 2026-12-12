@@ -19,7 +19,7 @@
 
 use rayon::ThreadPoolBuilder;
 use ursa_core::algo::{
-    betweenness, betweenness_weighted, closeness_directed, closeness_weighted,
+    betweenness, betweenness_weighted, closeness_directed, closeness_weighted_directed,
     clustering_coefficient, connected_components_strong, connected_components_weak,
     label_propagation, layout_fa2, layout_fa2_multilevel, layout_fr, louvain, louvain_weighted,
     pagerank, pagerank_pull, pagerank_weighted, pagerank_with_budget, symmetric_view_weighted,
@@ -304,16 +304,28 @@ fn closeness_is_thread_count_independent() {
 fn closeness_weighted_is_thread_count_independent() {
     // Weighted closeness sums f64 distances; the reached-set fold must give the
     // same bytes however sources are spread over workers.
-    for (n, m) in [(400, 4000), (3000, 2500)] {
+    // Every direction, masked and not, with zero weights among them; the
+    // weights and mask are gathered into slot order in parallel (URSA-41),
+    // over several gather chunks on the largest graph.
+    for (n, m) in [(400, 4000), (3000, 2500), (150, 140_000)] {
         let t = seeded_graph(n, m);
-        let w: Vec<f64> = (0..m).map(|e| 0.25 + (e % 11) as f64 * 0.75).collect();
-        let reference = on_pool(1, || closeness_weighted(&t, &w, None));
-        for &threads in &THREADS {
-            assert_eq!(
-                on_pool(threads, || closeness_weighted(&t, &w, None)),
-                reference,
-                "weighted closeness (n={n}) diverged at {threads} threads"
-            );
+        let w: Vec<f64> = (0..m).map(|e| (e % 11) as f64 * 0.75).collect();
+        let keep: Vec<bool> = (0..m).map(|e| e % 3 != 1).collect();
+        let mask = ursa_core::EdgeMask::from_bools(&keep);
+        for dir in [Direction::Out, Direction::In, Direction::Both] {
+            for mask in [None, Some(&mask)] {
+                let run = || closeness_weighted_directed(&t, &w, mask, dir);
+                let reference = on_pool(1, run);
+                for &threads in &THREADS {
+                    assert_eq!(
+                        on_pool(threads, run),
+                        reference,
+                        "weighted closeness (n={n}, {dir:?}, masked={}) diverged at {threads} \
+                         threads",
+                        mask.is_some()
+                    );
+                }
+            }
         }
     }
 }
