@@ -861,6 +861,26 @@ impl GraphAlgorithmExec {
         Ok(Some((Arc::new(exec), slot)))
     }
 
+    /// This node with each row's number in its result given as a last
+    /// column ([`super::tie_order`]); `None` if its result is not one row
+    /// per node (or it already gives them).
+    pub(crate) fn with_row_numbers(&self) -> Option<Arc<Self>> {
+        let columns = &self.shape.columns;
+        if !self.shape.per_node || columns.row_numbers() {
+            return None;
+        }
+        let shape = Shape {
+            columns: columns.with_row_numbers(),
+            ..self.shape.clone()
+        };
+        Some(Arc::new(Self::new(
+            shape,
+            Arc::clone(&self.input),
+            self.weighted.clone(),
+            self.values.clone(),
+        )))
+    }
+
     /// The graph's name.
     pub(crate) fn graph(&self) -> &str {
         &self.shape.edges.graph
@@ -942,8 +962,9 @@ impl ExecutionPlan for GraphAlgorithmExec {
         &self,
         projection: &ProjectionExec,
     ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
-        // Its `id` column read as node numbers is not a column to narrow.
-        if self.shape.columns.node_numbers() {
+        // Its `id` column read as node numbers, or its row numbers, are not
+        // columns to narrow.
+        if self.shape.columns.node_numbers() || self.shape.columns.row_numbers() {
             return Ok(None);
         }
         projection::swap(projection, &self.shape.columns, |columns| {

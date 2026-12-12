@@ -22,12 +22,13 @@
 //! the bytes of a row, such as a full sort that spills, are not passed
 //! through, and neither is an operator that reads the `id` column (a sort or
 //! a filter on it, a projection that computes from it): the plan is then
-//! left as it was. Nor is a repartition: the rows it spreads over partitions
-//! reach a top-k sort in no fixed order, so which of the rows that tie it
-//! keeps changes from run to run, with the rewrite or without, and the plan
-//! is left as it was. (DataFusion puts one under a filter or a computed
-//! column that the sort reads; a top-k sort of a result's own columns reads
-//! the algorithm's one partition.)
+//! left as it was. A repartition is passed through only below a top-k sort
+//! whose ties are settled by the algorithm's row numbers
+//! ([`super::tie_order`], URSA-108): the rows it spreads over partitions
+//! reach the sort in no fixed order, and only such a sort keeps the same rows,
+//! in the same order, whatever order they come in. (DataFusion puts one
+//! under a filter or a computed column that the sort reads; a top-k sort of
+//! a result's own columns reads the algorithm's one partition.)
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -48,17 +49,20 @@ use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
 use datafusion::physical_plan::filter::FilterExec;
 use datafusion::physical_plan::limit::{GlobalLimitExec, LocalLimitExec};
 use datafusion::physical_plan::projection::ProjectionExec;
+use datafusion::physical_plan::repartition::RepartitionExec;
 use datafusion::physical_plan::replace_children_if_necessary;
 use datafusion::physical_plan::sorts::sort::SortExec;
 use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{
-    DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties, SendableRecordBatchStream,
+    DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
+    SendableRecordBatchStream,
 };
 use futures::StreamExt;
 
 use super::exec::GraphAlgorithmExec;
 use super::index::GraphIndex;
+use super::tie_order::settled;
 
 /// Where a [`GraphAlgorithmExec`] that gives node numbers leaves the index it
 /// ran on, for the [`GraphIdsExec`] above it. It holds the index only while
@@ -135,6 +139,12 @@ fn carried(node: &Arc<dyn ExecutionPlan>, ids: &[usize]) -> Option<(Vec<usize>, 
     if node.downcast_ref::<LocalLimitExec>().is_some() {
         return Some((ids.to_vec(), true));
     }
+    // Only below a top-k sort whose ties are settled ([`rewrite`]).
+    if let Some(repartition) = node.downcast_ref::<RepartitionExec>() {
+        return matches!(repartition.partitioning(), Partitioning::RoundRobinBatch(_))
+            .then(same)
+            .flatten();
+    }
     if let Some(filter) = node.downcast_ref::<FilterExec>() {
         return (filter.projection().is_none() && !reads(filter.predicate()))
             .then(same)
@@ -182,14 +192,26 @@ fn rewrite(node: &Arc<dyn ExecutionPlan>) -> Result<Option<Arc<dyn ExecutionPlan
     // Where the `id` column is above each operator, from the bottom.
     let mut ids = vec![0];
     let mut limited = false;
+    // Whether the rows are spread over partitions in no fixed order, until
+    // a top-k sort with its ties settled by row numbers (URSA-108) keeps the
+    // same rows whatever order they come in.
+    let mut spread = false;
     for op in chain.iter().rev() {
         let Some((out, limits)) = carried(op, &ids) else {
             return Ok(None);
         };
+        if op.downcast_ref::<RepartitionExec>().is_some() {
+            spread = true;
+        } else if spread && limits {
+            match op.downcast_ref::<SortExec>() {
+                Some(sort) if settled(sort) => spread = false,
+                _ => return Ok(None),
+            }
+        }
         ids = out;
         limited |= limits;
     }
-    if !limited {
+    if !limited || spread {
         return Ok(None);
     }
     let graph = algorithm.graph().to_string();

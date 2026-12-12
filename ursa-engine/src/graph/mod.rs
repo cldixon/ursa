@@ -75,6 +75,7 @@ pub mod provenance;
 mod relation;
 mod schema_metadata;
 mod session;
+mod tie_order;
 pub mod traversal;
 mod vertex_keys;
 pub mod view;
@@ -91,7 +92,7 @@ pub use index::{
 pub use node::{GraphAlgorithmNode, GraphTraversalNode, Output};
 pub(crate) use session::{
     collapse_held_rule, edge_order_rule, late_ids_rule, query_planner, register_functions,
-    with_algorithms,
+    tie_order_rule, with_algorithms,
 };
 pub use vertex_keys::vertex_key_counts;
 

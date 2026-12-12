@@ -12,6 +12,27 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
+### Fixed
+
+- **Rows that tie under `ORDER BY … LIMIT` over a graph function are the
+  same on every run** (URSA-108). `SELECT * FROM degree(g) WHERE degree > 2
+  ORDER BY degree LIMIT 20` could give different rows from one run to the
+  next, and others again at another `target_partitions` or batch size, when
+  more nodes tied on the sort key than the limit kept: DataFusion spreads
+  the result over partitions under a filter or a computed sort column (as in
+  `SELECT id, round(pagerank, 4) AS pagerank FROM pagerank(g) ORDER BY
+  pagerank DESC LIMIT 5`), and which tied rows reached the sort first
+  depended on timing. Even on one partition the tied rows kept came out in
+  an order that followed the batch size. Ties are now settled by the
+  function's own row order (the order `SELECT * FROM degree(g)` gives): the
+  same rows, in the same order, on every run and at any partition count and
+  batch size, with the filter still run in parallel. Rows that do not tie
+  are sorted as before. A `LIMIT` without `ORDER BY` over a filtered
+  function now keeps the first matching rows in the function's order too.
+  `EXPLAIN` shows `row_numbers=[__ursa_row]` on the algorithm and
+  `__ursa_row` as the sort's last key; these queries now also read their ids
+  for the rows kept only (URSA-98).
+
 ### Performance
 
 - **An index build no longer copies each string id on its way to the
