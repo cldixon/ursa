@@ -84,10 +84,10 @@ pre {
 }
 .wordmark {
 	color: var(--ursa-fg);
-	font-size: 22px;
+	font-size: 26px;
 	font-weight: 600;
 	letter-spacing: -0.02em;
-	line-height: 28px;
+	line-height: 32px;
 	text-decoration: none;
 }
 .bar nav {
@@ -302,12 +302,15 @@ pre {
 	font-size: var(--ursa-text-label);
 }
 
-/* The strip along the foot of the page: the licence, under a hairline. */
+/* The strip along the foot of the page, under a hairline: the licence at one
+   end and who made it at the other (one under the other where they don't fit). */
 .strip {
 	position: relative;
 	z-index: 1;
 	display: flex;
 	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: var(--ursa-space-1) var(--ursa-space-6);
 	padding-block: 26px;
 	border-top: 1px solid color-mix(in srgb, var(--ursa-fg) 12%, transparent);
 	font-size: 14px;
