@@ -12,6 +12,8 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
+## [0.15.2] — 2026-12-12
+
 ### Fixed
 
 - **`ORDER BY` an input column that a `SELECT` alias shadows** (URSA-96).
