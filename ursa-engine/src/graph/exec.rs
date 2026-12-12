@@ -109,7 +109,7 @@ use datafusion::physical_planner::{DefaultPhysicalPlanner, ExtensionPlanner, Phy
 use futures::{FutureExt, TryStreamExt};
 use ursa_core::{EdgeInterner, IdError, IdMap, NodeOrder, RowSource, Topology};
 
-use super::in_order::{read_ahead, InOrder};
+use super::in_order::{in_units, read_ahead, InOrder, UNIT_BYTES};
 use super::index::{
     file_identities, fingerprint, portable_in, BuildInfo, BuildSize, FileIdentity, GraphIndex,
     IndexCache, IndexHeld, Weights,
@@ -2017,6 +2017,9 @@ async fn drain(
 const INTERN_ROWS: usize = 1 << 17;
 
 /// Endpoint chunks gathered up to [`INTERN_ROWS`] rows, in row order.
+/// String endpoints are `Utf8View` ([`endpoint_column`]): joining them
+/// copies their 16-byte views and shares the batches' string bytes, so an id
+/// is not copied on its way to the interner (URSA-70).
 #[derive(Default)]
 struct Gather {
     src: Vec<ArrayRef>,
@@ -2283,8 +2286,19 @@ enum Chunk {
     /// Every vertex key has been read: the node set is fixed.
     NodesDone,
     Edges(ArrayRef, ArrayRef),
-    /// Every row has been read: build the index.
-    End,
+    /// Every row has been read: build the index. With how long the reader
+    /// waited for rows and spent making chunks of them.
+    End(ReadTimes),
+}
+
+/// Where the edges' reader spent its time, for the build's phase notice
+/// (timed only at `ursa.notices = 'all'`).
+#[derive(Default, Clone, Copy)]
+struct ReadTimes {
+    /// Waiting for the scan to hand on a decoded batch.
+    waiting: Duration,
+    /// Making the interner's chunks of the batches.
+    preparing: Duration,
 }
 
 /// Hand one chunk to `interner`, which takes the keys and then the edges in
@@ -2307,7 +2321,7 @@ fn take_chunk(
         Chunk::Edges(src, dst) => interner
             .push(src.as_ref(), dst.as_ref())
             .map_err(|e| build_error(graph, e))?,
-        Chunk::End => {
+        Chunk::End(_) => {
             let interner = std::mem::replace(interner, EdgeInterner::with_capacity(0));
             return Ok(Some(finish_index(
                 interner,
@@ -2333,7 +2347,7 @@ async fn send_keys(
         if batch.num_rows() == 0 {
             continue;
         }
-        let keys = cast(batch.column(0), id_type)?;
+        let keys = endpoint_column(batch.column(0), id_type)?;
         if tx.send(Chunk::Nodes(keys)).await.is_err() {
             return Ok(());
         }
@@ -2346,24 +2360,42 @@ async fn send_keys(
 /// into chunks of [`INTERN_ROWS`] rows, then [`Chunk::End`]; and read each
 /// batch's weights into `weights`. Stops without error if the receiver is
 /// gone (it stopped on an error of its own).
+///
+/// String endpoints go to the interner as `Utf8View` without their bytes
+/// being copied ([`endpoint_column`]), and a chunk of them is joined by its
+/// views alone (URSA-70). The time this reader waits for decoded batches,
+/// and spends making chunks of them, goes with [`Chunk::End`], for the
+/// build's phase notice.
 async fn send_edges(
     mut batches: InOrder,
     shape: &Edges,
     (source, destination): (usize, usize),
     weights: &mut WeightReader,
     tx: &tokio::sync::mpsc::Sender<Chunk>,
+    timed: bool,
 ) -> Result<()> {
     let mut gather = Gather::default();
-    while let Some(batch) = batches.next().await {
+    let mut read = ReadTimes::default();
+    let clock = |on: bool| on.then(Instant::now);
+    let since = |started: Option<Instant>| started.map_or(Duration::ZERO, |s| s.elapsed());
+    loop {
+        let started = clock(timed);
+        let Some(batch) = batches.next().await else {
+            break;
+        };
+        read.waiting += since(started);
         let batch = batch?;
         if batch.num_rows() == 0 {
             continue;
         }
-        let src = cast(batch.column(source), &shape.id_type)?;
-        let dst = cast(batch.column(destination), &shape.id_type)?;
+        let started = clock(timed);
+        let src = endpoint_column(batch.column(source), &shape.id_type)?;
+        let dst = endpoint_column(batch.column(destination), &shape.id_type)?;
         weights.push(&batch);
         drop(batch);
-        if let Some((src, dst)) = gather.push(src, dst)? {
+        let chunk = gather.push(src, dst)?;
+        read.preparing += since(started);
+        if let Some((src, dst)) = chunk {
             if tx.send(Chunk::Edges(src, dst)).await.is_err() {
                 return Ok(());
             }
@@ -2374,8 +2406,24 @@ async fn send_edges(
             return Ok(());
         }
     }
-    let _ = tx.send(Chunk::End).await;
+    let _ = tx.send(Chunk::End(read)).await;
     Ok(())
+}
+
+/// An endpoint (or vertex key) column as the interner is given it: a string
+/// column as a `Utf8View`, which the interner reads as it is (URSA-70). A
+/// scan of Parquet gives `Utf8View` already, and it is passed on; `Utf8`
+/// and `LargeUtf8` become views over their own bytes, not a copy of them.
+/// Any other column is cast to `id_type`, as before. The interner reads the
+/// same strings either way, so the index is the same.
+fn endpoint_column(column: &ArrayRef, id_type: &DataType) -> Result<ArrayRef> {
+    Ok(match (column.data_type(), id_type) {
+        (DataType::Utf8View, DataType::Utf8) => Arc::clone(column),
+        (DataType::Utf8 | DataType::LargeUtf8, DataType::Utf8) => {
+            cast(column, &DataType::Utf8View)?
+        }
+        _ => cast(column, id_type)?,
+    })
 }
 
 /// Intern the vertex keys `rx` brings, on a thread of their own, and once the
@@ -2402,7 +2450,7 @@ fn intern_keys(
                 let _ = done.send(interner);
                 return Ok(());
             }
-            Chunk::Edges(..) | Chunk::End => {
+            Chunk::Edges(..) | Chunk::End(_) => {
                 return Err(DataFusionError::Internal(format!(
                     "building graph '{graph}': an edge chunk reached the vertex keys"
                 )))
@@ -2511,18 +2559,22 @@ fn intern_edges(
                 side.push(src.as_ref(), dst.as_ref()).map_err(error)?;
                 interning += pushed.map_or(Duration::ZERO, |p| p.elapsed());
             }
-            Chunk::End => {
+            Chunk::End(reader) => {
                 if !side.take_nodes(true).map_err(error)? {
                     return Ok(None);
                 }
                 if let Some(started) = phases {
                     let read = started.elapsed();
+                    let duration = crate::notices::duration;
                     notifier.say(NoticeLevel::All, || {
                         format!(
                             "index build of {graph}: read and interned the edges in {} \
-                             ({} interning, the rest waiting for rows)",
-                            crate::notices::duration(read),
-                            crate::notices::duration(interning)
+                             ({} interning, the rest waiting for rows); the reader waited \
+                             {} for the scan to decode rows and took {} to gather them",
+                            duration(read),
+                            duration(interning),
+                            duration(reader.waiting),
+                            duration(reader.preparing)
                         )
                     });
                 }
@@ -2572,11 +2624,15 @@ async fn build_streamed(
 ) -> Result<GraphIndex> {
     let partitions = input.output_partitioning().partition_count();
     let read_ahead = read_ahead(context.session_config(), partitions);
-    build_streamed_with(shape, input, endpoints, context, weights, read_ahead).await
+    build_streamed_with(
+        shape, input, endpoints, context, weights, read_ahead, UNIT_BYTES,
+    )
+    .await
 }
 
 /// [`build_streamed`], reading the partitions in parallel within
-/// `read_ahead` bytes (see [`InOrder`]), or one after another with `None`:
+/// `read_ahead` bytes (see [`InOrder`]), the scans cut into units of about
+/// `unit` bytes of file ([`in_units`]), or one after another with `None`:
 /// the index is the same either way.
 async fn build_streamed_with(
     shape: &Edges,
@@ -2585,13 +2641,27 @@ async fn build_streamed_with(
     context: &Arc<TaskContext>,
     weights: &mut WeightReader,
     read_ahead: Option<usize>,
+    unit: u64,
 ) -> Result<GraphIndex> {
     let hint = row_hint(input);
+    // Read in parallel, the scans are cut into small units, read a window
+    // at a time (URSA-70; see [`in_units`]): the same rows in the same order.
+    let units = |plan: &Arc<dyn ExecutionPlan>| match read_ahead {
+        Some(_) if cfg!(not(target_arch = "wasm32")) => {
+            in_units(plan, context.session_config().options(), unit)
+        }
+        _ => Arc::clone(plan),
+    };
+    let input = &units(input);
     let (key_budget, edge_budget) = match (&shape.vertices, read_ahead) {
         (Some(_), Some(bytes)) => (Some(bytes / 4), Some(bytes - bytes / 4)),
         _ => (read_ahead, read_ahead),
     };
     let edges = InOrder::with_budget(input, context, edge_budget);
+    // Whether the reader times itself for the build's phase notice: never
+    // in the browser, whose build is silent.
+    let timed = cfg!(not(target_arch = "wasm32"))
+        && Notifier::of(context.session_config()).level() >= NoticeLevel::All;
 
     // Native: the keys are read on a task of their own and interned on a
     // thread of their own, while the edges are read here and interned on a
@@ -2615,7 +2685,7 @@ async fn build_streamed_with(
             let interning = tokio::task::spawn_blocking(move || {
                 intern_keys(keys_rx, done_tx, hint, &graph, &id_type, unique.as_ref())
             });
-            let batches = InOrder::with_budget(&vertices.plan, context, key_budget);
+            let batches = InOrder::with_budget(&units(&vertices.plan), context, key_budget);
             let id_type = shape.id_type.clone();
             let reading =
                 SpawnedTask::spawn(async move { send_keys(batches, &id_type, &keys_tx).await });
@@ -2629,7 +2699,7 @@ async fn build_streamed_with(
         });
         // The reader owns the sender, so the interner sees the channel close
         // when the reader stops, on an error as at the end.
-        let edges_read = send_edges(edges, shape, endpoints, weights, &tx).await;
+        let edges_read = send_edges(edges, shape, endpoints, weights, &tx, timed).await;
         drop(tx);
         // A key's error comes first, as when the keys were read first.
         let keys_done = match keys {
@@ -2676,7 +2746,7 @@ async fn build_streamed_with(
                 let batches = InOrder::with_budget(&vertices.plan, context, key_budget);
                 send_keys(batches, &shape.id_type, &tx).await?;
             }
-            send_edges(edges, shape, endpoints, weights, &tx).await
+            send_edges(edges, shape, endpoints, weights, &tx, timed).await
         };
         futures::join!(read, interning)
     };
@@ -2819,6 +2889,10 @@ mod tests {
     use crate::graph::in_order::MAX_READ_AHEAD;
     use datafusion::arrow::array::{Int64Array, StringArray};
 
+    /// Units of a scan read in parallel in the tests: small enough to cut
+    /// their files into many.
+    const TEST_UNIT: u64 = 64 << 10;
+
     fn index(src: &dyn Array, dst: &dyn Array) -> GraphIndex {
         let (topology, ids) = ursa_io::build_topology_batches(&[(src, dst)]).unwrap();
         GraphIndex::new(topology, ids)
@@ -2913,9 +2987,17 @@ mod tests {
             let (shape, plan, context) = (shape.clone(), Arc::clone(&plan), Arc::clone(&context));
             async move {
                 let mut no_weights = WeightReader::new(&[], 0);
-                build_streamed_with(&shape, &plan, (0, 1), &context, &mut no_weights, read_ahead)
-                    .await
-                    .unwrap()
+                build_streamed_with(
+                    &shape,
+                    &plan,
+                    (0, 1),
+                    &context,
+                    &mut no_weights,
+                    read_ahead,
+                    TEST_UNIT,
+                )
+                .await
+                .unwrap()
             }
         };
         let serial = build(None).await;
@@ -2945,6 +3027,132 @@ mod tests {
                 expected,
                 "read ahead {read_ahead:?}"
             );
+        }
+    }
+
+    /// String ids over several Parquet files of many row groups build the
+    /// same index, node numbering and all, however the read is cut (URSA-70):
+    /// read serially in one partition, or in parallel over 2 to 8 partitions
+    /// cut into small units, with batches of 8,192 rows or of 1,000, and as
+    /// `Utf8View` or `Utf8` (which the build turns into views).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn string_ids_build_the_same_index_however_the_read_is_cut() {
+        use crate::graph::in_order::in_units;
+        use datafusion::prelude::SessionConfig;
+        let dir = tempfile::tempdir().unwrap();
+        let writer = crate::new_session();
+        writer
+            .sql("SET datafusion.execution.parquet.max_row_group_size = 3000")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        for f in 0..3 {
+            // Ids scattered over the rows, each file numbering some first.
+            let copy = format!(
+                "COPY (SELECT 'node-' || ((value * 7919 + {f} * 13) % 5003) AS s, \
+                 'node-' || ((value * 104729 + 7) % 6007) AS d \
+                 FROM generate_series({}, {})) TO '{}'",
+                f * 40_000,
+                f * 40_000 + 39_999,
+                dir.path().join(format!("edges_{f}.parquet")).display()
+            );
+            writer.sql(&copy).await.unwrap().collect().await.unwrap();
+        }
+        let shape = Edges {
+            graph: "g".into(),
+            endpoints: (0, 1),
+            id_type: DataType::Utf8,
+            fingerprint: None,
+            vertices: None,
+        };
+        let build = |partitions: usize, batch: usize, views: bool, read_ahead: Option<usize>| {
+            let (shape, dir) = (shape.clone(), dir.path().to_path_buf());
+            async move {
+                let mut config = SessionConfig::new()
+                    .with_target_partitions(partitions)
+                    .with_batch_size(batch);
+                config
+                    .options_mut()
+                    .execution
+                    .parquet
+                    .schema_force_view_types = views;
+                let ctx = crate::new_session_with_config(config);
+                let plan = ctx
+                    .sql(&format!("SELECT s, d FROM '{}/'", dir.display()))
+                    .await
+                    .unwrap()
+                    .create_physical_plan()
+                    .await
+                    .unwrap();
+                let context = ctx.task_ctx();
+                if read_ahead.is_some() {
+                    // The scan is cut into more units than partitions.
+                    let units = in_units(&plan, context.session_config().options(), TEST_UNIT);
+                    let cut = units.output_partitioning().partition_count();
+                    assert!(cut > partitions, "{cut} units of {partitions}");
+                }
+                let mut no_weights = WeightReader::new(&[], 0);
+                build_streamed_with(
+                    &shape,
+                    &plan,
+                    (0, 1),
+                    &context,
+                    &mut no_weights,
+                    read_ahead,
+                    TEST_UNIT,
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let serial = build(1, 8192, true, None).await;
+        assert_eq!(serial.topology.n_edges(), 120_000);
+        let expected = stored_bytes(&serial);
+        // The serial build is the one the build made before URSA-70: every
+        // batch cast to `Utf8`, in order, and interned.
+        let ctx = crate::new_session_with_config(SessionConfig::new().with_target_partitions(1));
+        let plan = ctx
+            .sql(&format!("SELECT s, d FROM '{}/'", dir.path().display()))
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        let rows: Vec<(ArrayRef, ArrayRef)> = drain(&plan, &[0, 1], &ctx.task_ctx())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| {
+                assert_eq!(c[0].data_type(), &DataType::Utf8View);
+                let utf8 = |a: &ArrayRef| cast(a, &DataType::Utf8).unwrap();
+                (utf8(&c[0]), utf8(&c[1]))
+            })
+            .collect();
+        let rows: Vec<(&dyn Array, &dyn Array)> =
+            rows.iter().map(|(s, d)| (s.as_ref(), d.as_ref())).collect();
+        let (ids, s, d) = IdMap::from_edge_batches(&rows).unwrap();
+        let (topology, ids) = relabelled(ids, s, d, &Notifier::silent(), IndexBuild::PLAIN);
+        let cast_first = GraphIndex::new(Arc::new(topology), Arc::new(ids));
+        assert_eq!(stored_bytes(&cast_first), expected);
+        for (partitions, batch, views, read_ahead) in [
+            (1, 8192, false, None),
+            (2, 8192, true, Some(MAX_READ_AHEAD)),
+            (3, 1000, true, Some(MAX_READ_AHEAD)),
+            (8, 8192, false, Some(MAX_READ_AHEAD)),
+            (4, 1000, false, Some(1)),
+            (8, 8192, true, Some(1)),
+        ] {
+            let built = build(partitions, batch, views, read_ahead).await;
+            let case =
+                format!("{partitions} partitions, {batch} rows, views {views}, {read_ahead:?}");
+            assert_eq!(
+                built.ids.user_id_array().as_ref(),
+                serial.ids.user_id_array().as_ref(),
+                "node numbering, {case}"
+            );
+            assert_eq!(stored_bytes(&built), expected, "{case}");
         }
     }
 
@@ -3012,6 +3220,7 @@ mod tests {
                         &context,
                         &mut no_weights,
                         read_ahead,
+                        TEST_UNIT,
                     )
                     .await
                     .unwrap()

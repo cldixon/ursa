@@ -12,6 +12,32 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
+### Performance
+
+- **An index build no longer copies each string id on its way to the
+  interner, and decodes its scan in small units** (URSA-70). A Parquet scan
+  gives string ids as `Utf8View`; the build cast every batch to `Utf8` and
+  then joined batches into chunks of 128K rows, copying each id twice on one
+  task. The interner reads views as they are, so the build now passes them
+  on and joins only their 16-byte views (`Utf8` and `LargeUtf8` columns
+  become views over their own bytes). And the scan was read in a few large
+  partitions in order, the ones ahead of the one being read soon full of
+  read-ahead and waiting, so it decoded about one partition at a time. It
+  is now cut into units of about 32 MiB of file, a row group or two, of
+  which twice as many as there are cores decode at once, from the one being
+  read. The read-ahead limit is unchanged (`ursa.build_read_ahead`, 1 GiB by
+  default), and the rows reach the interner in the same order, so the index
+  and its node numbering are the same as before. On 40M edges of 32-byte
+  string ids (4 zstd files, 1M-row row groups) on 4 shared cores, the time
+  the reader spent making chunks fell from 2.4–2.9 s to 0.4–0.6 s and the
+  time it waited for decoded rows from 2.3–3.3 s to 0.8–1.1 s. The build
+  took about as long (7.4–11 s either way, the machine busy with other work):
+  on 4 cores interning is what it waits on. CPU time (20–22 s) and peak
+  memory (1.4–1.7 GiB) did not change. Measured with `cargo run --release
+  -p ursa-engine --example string_build -- write DIR` then `-- build DIR`;
+  at `SET ursa.notices = 'all'` the build's notice now says how long the
+  reader waited for the scan and how long it took to gather rows.
+
 ## [0.15.2] — 2026-12-12
 
 ### Fixed
