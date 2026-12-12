@@ -1,7 +1,9 @@
 <script lang="ts">
   // The bar, as the docs' header: on the left the name, "Ursa Shell" ("Ursa"
-  // linking home, as "Ursa Docs" does), then, past a rule, what the shell does
-  // (Reset, Share, Upload, the Examples menu); on the right the ways out
+  // linking home, as "Ursa Docs" does), then, past a rule, what the shell does:
+  // the Examples menu (where a visitor starts), Upload (their own data) and
+  // Reset (last, as it throws the session away). Sharing a session is the
+  // `.share` command, with no button. On the right the ways out
   // (Docs, GitHub), as on the landing page. The shell is dark only: there is
   // no theme toggle. A click on a button hands the keys back to the terminal;
   // pressed from the keyboard (a click with no pointer), the button keeps the
@@ -14,7 +16,6 @@
   // Icons' path, as on the landing page and the docs. The styles here are
   // scoped to the shell: the console shares style.css and its class names.
   import BookOpen from "@lucide/svelte/icons/book-open";
-  import Link from "@lucide/svelte/icons/link";
   import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
   import Upload from "@lucide/svelte/icons/upload";
   import { siGithub } from "simple-icons";
@@ -58,9 +59,6 @@
     <span class="shell-name">Shell</span>
   </div>
   <nav class="menu" aria-label="Shell">
-    <button id="new" type="button" title="Start a fresh, empty session" onclick={press((s) => s.fresh())}><RotateCcw class="icon" aria-hidden="true" /><span class="label">Reset</span></button>
-    <button id="share" type="button" title="Copy a link that replays this session" onclick={press((s) => s.run(".share"))}><Link class="icon" aria-hidden="true" /><span class="label">Share</span></button>
-    <button id="import" type="button" title="Upload a CSV, Parquet or JSON file from your computer" onclick={press(() => fileInput!.click())}><Upload class="icon" aria-hidden="true" /><span class="label">Upload</span></button>
     <ExamplesMenu
       examples={EXAMPLES}
       onpick={(example, pointer) => {
@@ -68,6 +66,8 @@
         if (pointer) shell?.focus();
       }}
     />
+    <button id="import" type="button" title="Upload a CSV, Parquet or JSON file from your computer" onclick={press(() => fileInput!.click())}><Upload class="icon" aria-hidden="true" /><span class="label">Upload</span></button>
+    <button id="new" type="button" title="Start a fresh, empty session" onclick={press((s) => s.fresh())}><RotateCcw class="icon" aria-hidden="true" /><span class="label">Reset</span></button>
     <input bind:this={fileInput} id="file-input" type="file" multiple hidden accept=".csv,.tsv,.parquet,.json,.jsonl,.ndjson,.gz,.zst,.bz2,.xz" onchange={imported} />
   </nav>
   <div class="right">

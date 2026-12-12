@@ -504,8 +504,9 @@ await type("SELECT club,\n       count(*) AS n\nFROM members GROUP BY club ORDER
   );
 }
 
-// Share: a link that replays the session's commands in a fresh page.
-await page.click("#share");
+// Share (.share, a command: the bar has no button for it): a link that
+// replays the session's commands in a fresh page.
+await type(".share");
 await idle();
 const url = page.url().includes("#run=") ? page.url() : await page.evaluate(() => navigator.clipboard.readText());
 check(url.includes("#run="), "share link", `${url.length} characters`);
@@ -602,20 +603,6 @@ await idle();
   const five = text.lastIndexOf("│     5 │"), six = text.lastIndexOf("│     6 │");
   check(five > 0 && six > five, "keys typed after Ctrl+C run, in order", `five at ${five}, six at ${six}`);
 }
-
-// Share with a statement half typed: the statement is dropped, Share works,
-// and what was being typed comes back.
-await type("SELECT 2 AS");
-await page.keyboard.type("SELECT 'draft'");
-await page.click("#share");
-await idle();
-{
-  const text = await screen();
-  check(/Copied a link|address bar|No commands/.test(text.split("\n").slice(-4).join("\n")), "Share with a half-typed statement", text.split("\n").slice(-3).join(" | "));
-  check((text.split("\n").at(-1) ?? "").startsWith("ursa> SELECT 'draft'"), "what was being typed comes back after Share", text.split("\n").at(-1));
-}
-await page.keyboard.press("Control+C");
-await idle();
 
 // Two examples picked back to back: the second wins, with no errors.
 for (const e of [examples[0], examples[3]]) {
@@ -848,7 +835,7 @@ if (overSocket) {
 
 // The bar's buttons say what they do.
 const labels = await page.evaluate(() => [...document.querySelectorAll(".menu > button .label, .menu .dropdown > button")].map((e) => e.textContent!.trim()));
-check(labels.slice(0, 3).join(",") === "Reset,Share,Upload", "the bar says Reset, Share and Upload", labels.join(","));
+check(labels.join(",") === "Examples,Upload,Reset" && !(await page.locator("#share").count()), "the bar says Examples, Upload and Reset, with no Share", labels.join(","));
 
 // The theme: dark only, though the system (headless Chromium's) is light, and
 // though a light theme was saved (the console's, on the same origin, or an

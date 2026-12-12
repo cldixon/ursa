@@ -15,10 +15,11 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 ### Changed
 
 - Ursa Shell's bar is laid out as the docs' header: "Ursa Shell" on the
-  left, "Ursa" linking to ursagraph.dev (not GitHub), then Reset, Share,
-  Upload and Examples; on the right Docs and GitHub, with the landing page's
-  icons. Every link out opens a new tab, so the session is kept. Reset,
-  Share and Upload take Lucide's icons on a phone.
+  left, "Ursa" linking to ursagraph.dev (not GitHub), then Examples, Upload
+  and Reset; on the right Docs and GitHub, with the landing page's icons.
+  Every link out opens a new tab, so the session is kept. Upload and Reset
+  take Lucide's icons on a phone. The Share button is gone: `.share` still
+  copies a link that replays the session, and shared links open as before.
 - Ursa Shell is dark only, like the landing page: the light theme and its
   toggle are gone, and a light theme saved earlier no longer applies. The
   console keeps both themes.

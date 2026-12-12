@@ -6,7 +6,7 @@ terminal, as DuckDB's web shell is DuckDB's CLI: the shell (dot-commands, SQL a
 line at a time, DuckDB-style tables) is the `ursa-shell` crate, compiled into
 `ursa-wasm` as `WebShell` and run in a Web Worker; the page draws it with
 xterm.js. Above it is a bar laid out as the docs' header: "Ursa Shell", then
-Reset, Share, Upload and an Examples menu, and on the right Docs and GitHub.
+an Examples menu, Upload and Reset, and on the right Docs and GitHub.
 The shell is dark only.
 
 Ursa Shell is the CLI in a page. The graph view still works (`.graph`), but
@@ -25,7 +25,7 @@ static assets and an R2 bucket.
 
 - `shell/`: the page, a Svelte 5 app built with Vite (`vite.config.ts`; no
   SvelteKit). `index.html` links the styles and mounts `src/App.svelte` in
-  the body: `Bar.svelte` (Reset, Share, Upload, Docs, GitHub),
+  the body: `Bar.svelte` (Examples, Upload, Reset, Docs, GitHub),
   `ExamplesMenu.svelte` and `Terminal.svelte` (xterm.js, with the page's
   cell widths). What has no UI is plain TypeScript in `src/lib/`, without
   Svelte: `shell.ts` (the session: the queue of jobs, feeding the shell,
@@ -154,7 +154,9 @@ static assets and an R2 bucket.
     and a dataset's name (karate, lesmis, florentine, rmat) picks its first
     example. The menu works from the keyboard as a menu button (arrows, Home,
     End, Enter, Escape).
-  - **Share** copies a link whose fragment holds the session's commands;
+  - **Share** (`.share`, a command: the bar has no button for it, since it
+    shares the whole session and uploaded files do not travel) copies a link
+    whose fragment holds the session's commands;
     opening it lists them, with control characters shown as escapes, and asks
     `Run N shared commands? [y/N]`: only `y` replays them, and a link's
     `.export` is skipped, so a link never downloads files. **Upload** adds
@@ -188,7 +190,7 @@ static assets and an R2 bucket.
     Simple Icons', as on the landing page and the docs, and its styles are
     scoped to `Bar.svelte`: the console shares `style.css`'s class names.
     Under 640px the bar is one row: "Ursa" without "Shell", Docs and
-    GitHub as icons; under 420px icons for Reset, Share and Upload too; under
+    GitHub as icons; under 420px icons for Upload and Reset too; under
     360px no Docs and GitHub.
   - **The Graph view** (`public/graph.js`, `public/graph-worker.js`):
     `.graph` (typed: the page offers no button for it) draws the last result as a graph in a
