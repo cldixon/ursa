@@ -4,9 +4,9 @@
 // (the Paper file's Landing page, the "AS BUILT · Landing" frame): the nav,
 // what Ursa is, the two ways in (the browser shell and the docs), the install
 // one-liner under a header naming the version it installs (the latest: there
-// is no picker), the halftone sweep, and the licence along the foot. Everything else is one click away, in the docs
-// or the shell.
-import { ANALYTICS_BEACON, GITHUB_URL, INSTALL, INSTALL_WINDOWS, SHELL_URL, TOUR_URL } from "../consts";
+// is no picker), the halftone sweep, and the licence and who made it along
+// the foot. Everything else is one click away, in the docs or the shell.
+import { ANALYTICS_BEACON, AUTHOR, GITHUB_URL, INSTALL, INSTALL_WINDOWS, SHELL_URL, TOUR_URL } from "../consts";
 import { version } from "../release";
 // Icons: Lucide for the interface's glyphs, one set on one 24px grid; the
 // GitHub mark is the brand's own path (Simple Icons), unmodified.
@@ -115,6 +115,7 @@ const windows = command(INSTALL_WINDOWS);
 
 			<footer class="strip">
 				<p>Open source under <a href={`${GITHUB_URL}#license`}>MIT or Apache-2.0</a></p>
+				<p>Made by <a href={AUTHOR.url}>{AUTHOR.handle}</a></p>
 			</footer>
 		</main>
 
