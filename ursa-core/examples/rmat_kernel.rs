@@ -61,7 +61,18 @@
 //! above the edge count: never). `--repeat R` runs the kernel `R` times
 //! on the one graph and prints each time:
 //!
+//! The weighted kernels (URSA-41) read a weight per edge row, drawn from a
+//! seeded stream (`1.0` to `100.9`): `--kernel dijkstra` is
+//! `dijkstra_distances` from the same sources as `bfs`, `--kernel
+//! path-weighted` is `shortest_path_weighted` from the hub to each other
+//! source, `--kernel closeness-weighted` is weighted closeness from every
+//! node, and `--kernel betweenness-weighted` is weighted Brandes from
+//! `--sources K` sampled sources; each follows `--direction` where it has
+//! one:
+//!
 //! ```text
+//! cargo run --release -p ursa-core --example rmat_kernel -- \
+//!     --kernel dijkstra --sources 3 --edges 32000000 --scale 21
 //! cargo run --release -p ursa-core --example rmat_kernel -- \
 //!     --kernel hop --hops 2 --sources 1 --edges 64000000 --scale 22
 //! cargo run --release -p ursa-core --example rmat_kernel -- \
@@ -71,8 +82,10 @@
 use std::time::Instant;
 
 use ursa_core::algo::{
-    betweenness, bfs_distances, closeness_directed, clustering_coefficient, k_hop_distances_masked,
-    label_propagation, louvain, shortest_path, shortest_path_counted, triangle_count,
+    betweenness, betweenness_weighted, bfs_distances, closeness_directed,
+    closeness_weighted_directed, clustering_coefficient, dijkstra_distances,
+    k_hop_distances_masked, label_propagation, louvain, shortest_path, shortest_path_counted,
+    shortest_path_weighted, triangle_count,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, Topology};
@@ -268,6 +281,19 @@ fn main() {
         }
         (vertices, src, dst)
     };
+    // The weights of the weighted kernels, one per edge row.
+    let weighted = matches!(
+        kernel.as_str(),
+        "dijkstra" | "path-weighted" | "closeness-weighted" | "betweenness-weighted"
+    );
+    let w: Vec<f64> = if weighted {
+        let mut st = 41u64;
+        (0..src.len())
+            .map(|_| 1.0 + (next(&mut st) % 1000) as f64 / 10.0)
+            .collect()
+    } else {
+        Vec::new()
+    };
     // `--cold` builds the graph again below, after the sources are picked.
     let again = cold.then(|| (src.clone(), dst.clone()));
     let mut t = Topology::build(vertices, src, dst);
@@ -416,6 +442,43 @@ fn main() {
                 let apl = avg_path_length(&t, None, Some(frac), dir);
                 format!("{dir:?}, {sources} sources, avg path length {apl}")
             }
+            "dijkstra" => {
+                let dists: Vec<Vec<f64>> = picked
+                    .iter()
+                    .map(|&s| dijkstra_distances(&t, &w, s, dir))
+                    .collect();
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let reached = dists.iter().flatten().filter(|x| x.is_finite()).count();
+                let hash = fnv(dists.iter().flatten().map(|x| x.to_bits()));
+                format!("{dir:?}, {sources} sources, {reached} reached, result hash {hash:016x}")
+            }
+            "path-weighted" => {
+                let paths: Vec<Option<Vec<u32>>> = picked[1..]
+                    .iter()
+                    .map(|&d| shortest_path_weighted(&t, &w, picked[0], d, dir))
+                    .collect();
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let found = paths.iter().flatten().count();
+                let hash = fnv(paths.iter().flat_map(|p| {
+                    let nodes = p.iter().flatten().map(|&v| u64::from(v));
+                    nodes.chain([u64::MAX - u64::from(p.is_some())])
+                }));
+                format!(
+                    "{dir:?}, {} targets, {found} found, result hash {hash:016x}",
+                    paths.len()
+                )
+            }
+            "closeness-weighted" => {
+                let c = closeness_weighted_directed(&t, &w, None, dir);
+                let hash = fnv(c.iter().map(|x| x.to_bits()));
+                format!("{dir:?}, result hash {hash:016x}")
+            }
+            "betweenness-weighted" => {
+                let frac = (sources as f64 - 0.5) / vertices as f64;
+                let bc = betweenness_weighted(&t, &w, None, Some(frac), Some(42));
+                let hash = fnv(bc.iter().map(|x| x.to_bits()));
+                format!("{sources} sources, result hash {hash:016x}")
+            }
             "closeness" => {
                 let c = closeness_directed(&t, None, dir);
                 let hash = fnv(c.iter().map(|x| x.to_bits()));
@@ -424,7 +487,8 @@ fn main() {
             other => {
                 panic!(
                     "--kernel is triangles, betweenness, label-propagation, louvain, closeness, \
-                 bfs, hop, apl, path or none, not {other}"
+                 bfs, hop, apl, path, dijkstra, path-weighted, closeness-weighted, \
+                 betweenness-weighted or none, not {other}"
                 )
             }
         };

@@ -30,6 +30,16 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   from 0.44–0.55 s to 0.35–0.45 s, which the kernel dominates
   (`cargo run --release -p ursa-engine --example late_ids`).
 
+- **Weighted closeness reads its weights in adjacency order** (URSA-41):
+  the weights, and the filter's edge mask, are put into the order of the
+  adjacency once per call, so each source's Dijkstra reads them in step
+  with the neighbours instead of looking each up by edge row. About a
+  quarter less CPU time on R-MAT graphs (out and both directions); it
+  holds 8 bytes per edge per direction walked for the call. Results are
+  unchanged, bit for bit, on any thread count. Single-source weighted
+  distances, weighted shortest paths and weighted betweenness keep reading
+  by edge row: measured, the reorder did not pay for them.
+
 ## [0.15.1] — 2026-12-12
 
 ### Changed

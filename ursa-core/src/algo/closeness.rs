@@ -21,6 +21,7 @@ use crate::parallel::*;
 
 use super::bfs::TotalF64;
 use super::linked::Linked;
+use super::slot_weights::{SlotWeighted, WeightedNeighbors};
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// Sources per unweighted pass: one bit of a `u64` each (#422).
@@ -509,11 +510,15 @@ fn closeness_weighted_linked(
     compact: Option<bool>,
 ) -> Vec<f64> {
     let linked = Linked::of(topo, mask);
+    // The weights (and mask) by slot, once for every source's search
+    // (URSA-41): each search reads them in step with the neighbours rather
+    // than at random by edge row.
+    let g = SlotWeighted::new(topo, weights, dir, mask);
     let values = if compact.unwrap_or(false) {
-        closeness_weighted_sources(topo, weights, mask, dir, &linked, &linked)
+        closeness_weighted_sources(&g, &linked, &linked)
     } else {
         let every = EveryNode(topo.n_nodes());
-        closeness_weighted_sources(topo, weights, mask, dir, &linked, &every)
+        closeness_weighted_sources(&g, &linked, &every)
     };
     if linked.n_isolated() == 0 {
         values
@@ -526,10 +531,7 @@ fn closeness_weighted_linked(
 /// parallel. Each source's value is its own, so the chunks only say how often
 /// a worker goes to the scratch pool.
 fn closeness_weighted_sources<S: NodeSlots>(
-    topo: &Topology,
-    weights: &[f64],
-    mask: Option<&EdgeMask>,
-    dir: Direction,
+    g: &(impl WeightedNeighbors + Sync),
     linked: &Linked,
     slots: &S,
 ) -> Vec<f64> {
@@ -543,7 +545,7 @@ fn closeness_weighted_sources<S: NodeSlots>(
                 || ClosenessWeightedScratch::new(slots.n_slots()),
                 |sc| {
                     for (value, &u) in values.iter_mut().zip(sources) {
-                        *value = closeness_weighted_one(topo, weights, mask, dir, slots, u, sc);
+                        *value = closeness_weighted_one(g, slots, u, sc);
                     }
                 },
             )
@@ -558,10 +560,7 @@ fn closeness_weighted_sources<S: NodeSlots>(
 /// than `O(n)` per source. Scratch is by slot ([`NodeSlots`]); slots are in node
 /// order, so ascending slot order is that same order.
 fn closeness_weighted_one<S: NodeSlots>(
-    topo: &Topology,
-    weights: &[f64],
-    mask: Option<&EdgeMask>,
-    dir: Direction,
+    g: &impl WeightedNeighbors,
     slots: &S,
     u: u32,
     sc: &mut ClosenessWeightedScratch,
@@ -583,7 +582,7 @@ fn closeness_weighted_one<S: NodeSlots>(
         }
         settled[v as usize] = true;
         touched.push(v);
-        topo.for_each_weighted_neighbor(slots.node(v), weights, dir, mask, |w, wt| {
+        g.for_each(slots.node(v), |w, wt| {
             let w = slots.slot(w);
             if !settled[w as usize] {
                 let nd = du + wt;
@@ -645,6 +644,7 @@ fn closeness_weighted_one<S: NodeSlots>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::slot_weights::RowWeighted;
     use super::*;
 
     // The one-search-per-source kernel this replaced (#422), kept as the
@@ -845,7 +845,13 @@ mod tests {
                 for u in 0..n {
                     // Run the kernel's Dijkstra, then fold the full dist array in
                     // node order as the original did.
-                    closeness_weighted_one(&t, &wt, None, dir, &EveryNode(n as usize), u, &mut sc);
+                    let by_row = RowWeighted {
+                        topo: &t,
+                        weights: &wt,
+                        dir,
+                        mask: None,
+                    };
+                    closeness_weighted_one(&by_row, &EveryNode(n as usize), u, &mut sc);
                     let mut dist = vec![f64::INFINITY; n as usize];
                     let mut heap = BinaryHeap::new();
                     let mut settled = vec![false; n as usize];
@@ -935,7 +941,11 @@ mod tests {
         for _ in 0..m {
             src.push(next() % live * 10 + 1);
             dst.push(next() % live * 10 + 1);
-            wt.push((next() % 5) as f64 * 0.25);
+            // Zero weights, and a NaN now and then, which no path takes.
+            wt.push(match next() % 11 {
+                0 => f64::NAN,
+                r => (r % 5) as f64 * 0.25,
+            });
         }
         let keep: Vec<bool> = (0..m).map(|_| next() % 3 != 0).collect();
         let mask = EdgeMask::from_bools(&keep);
@@ -947,11 +957,17 @@ mod tests {
                 let want: Vec<u64> = (0..n)
                     .map(|u| closeness_one(&t, mask, dir, u, &mut sc).to_bits())
                     .collect();
+                // The reference reads each weight by its edge row, as the
+                // kernel did before URSA-41.
+                let by_row = RowWeighted {
+                    topo: &t,
+                    weights: &wt,
+                    dir,
+                    mask,
+                };
                 let mut sc = ClosenessWeightedScratch::new(n as usize);
                 let want_weighted: Vec<u64> = (0..n)
-                    .map(|u| {
-                        closeness_weighted_one(&t, &wt, mask, dir, &every, u, &mut sc).to_bits()
-                    })
+                    .map(|u| closeness_weighted_one(&by_row, &every, u, &mut sc).to_bits())
                     .collect();
                 assert!(want.iter().filter(|&&x| x != 0).count() > 100);
                 for compact in [None, Some(true), Some(false)] {
