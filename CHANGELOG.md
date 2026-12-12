@@ -12,6 +12,8 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
+## [0.15.1] — 2026-12-12
+
 ### Changed
 
 - **Unweighted `shortest_path` searches from both ends** (URSA-104):
