@@ -2308,8 +2308,9 @@ enum Chunk {
     NodesDone,
     Edges(ArrayRef, ArrayRef),
     /// Every row has been read: build the index. With how long the reader
-    /// waited for rows and spent making chunks of them.
-    End(ReadTimes),
+    /// waited for rows and spent making chunks of them (the browser's build
+    /// says nothing of its phases, and does not read them).
+    End(#[cfg_attr(target_arch = "wasm32", allow(dead_code))] ReadTimes),
 }
 
 /// Where the edges' reader spent its time, for the build's phase notice
