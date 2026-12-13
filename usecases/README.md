@@ -1,0 +1,90 @@
+# Use cases
+
+Each directory here is one real question asked of one real dataset, set up so
+anyone can rerun it with one command and compare it the same way. The contract
+(what every use case has, and why) is the Linear project document **Use-case
+contract and agent playbook**; this page is the practical part.
+
+| Directory | What it is |
+|---|---|
+| [`karate/`](karate/) | Zachary's karate club: the worked example, the template filled in with the 34-member club that ships with the Python package |
+| [`_runner/`](_runner/) | The shared runner: one `ursa` process per step, timed and measured, answers checked |
+| [`_template/`](_template/) | Every file in the contract, to copy for a new use case |
+
+## Run one
+
+```bash
+cargo build --release -p ursa-cli            # or put a released `ursa` on the PATH
+python3 usecases/karate/run.py --size sample
+```
+
+`run.py` finds `ursa` on the `PATH`, else `target/release/ursa`; `--ursa PATH`
+picks another. It runs `setup.sql`, then each `queries/NN-name.sql` in its own
+`ursa` process, checks each answer on the sample against `expected/NN-name.csv`,
+and writes `results.json` and `summary.md` to `usecases/<slug>/out/<size>/`
+(not committed). It exits non-zero if a step fails or an answer is wrong.
+
+Useful options (all of them: `--help`):
+
+- `--list`: the steps, with each query's question.
+- `--steps 01-busiest-hubs,03-fewest-flights` or `--skip 14-route-map`: run some.
+- `--size mid --cache DIR`: a larger size, after `fetch.py` and `prep.py --size mid`.
+- `--report`: also copy `summary.md` to `reports/<date>-<machine>-<size>-<release>.md`,
+  to commit. Set `BENCH_HOST_LABEL` to name the machine (for example `m3-max-64gb`).
+- `--update-expected`: write `expected/` from this run instead of checking it.
+  Read the diff before committing it: it is the definition of a right answer.
+
+The comparison with other libraries is separate, as it needs them installed:
+
+```bash
+uv venv /tmp/cmp -p 3.12 && uv pip install -p /tmp/cmp/bin/python \
+  networkx==3.7 igraph==1.0.0 pyarrow numpy scipy
+/tmp/cmp/bin/python usecases/karate/compare/compare.py --out /tmp/karate-cmp \
+  --python /tmp/cmp/bin/python
+```
+
+## Add one
+
+1. `cp -r usecases/_template usecases/<slug>` and fill in `usecase.toml`: every
+   field is described in the template's copy. Pin each source to a version and a
+   SHA-256, and check its licence allows a committed sample.
+2. `fetch.py` downloads every source once into `--cache` (default
+   `~/.cache/ursa-usecases/<slug>`), never into the repository. The airlines use
+   case's `fetch.py` works for any use case whose sources are plain downloads;
+   `karate/fetch.py` only checks files already in the repository.
+3. `prep.py --size sample` writes `sample/` (under 5 MB, committed, with a
+   `PROVENANCE.md`); `--size mid` and `--size full` write `<cache>/<size>/` with
+   the same columns, so the same queries run on every size.
+4. `setup.sql` creates the views and property graphs; `{data}` stands for the
+   size's data directory. Then one question per `queries/NN-name.sql`, its first
+   comment line the question in plain words. Order every result fully (break
+   ties), so the answer is the same on every run.
+5. `python3 usecases/<slug>/run.py --size sample --update-expected`, check the
+   answers by hand (or against another library), and commit `expected/`.
+6. `compare/`: the engines people would really use for this job, each cell in
+   its own process, every answer checked against Ursa's.
+7. `README.md` (the story and the graph's shape), `post.md` (the blog draft) and
+   a committed report in `reports/`.
+
+CI (`.github/workflows/usecases-smoke.yml`) builds `ursa` from the commit and
+runs every `usecases/*/sample/` and every `compare/compare.py` on the sample,
+whenever `usecases/` or the engine crates change. Directories starting with `_`
+are skipped.
+
+## Where reports go
+
+`usecases/<slug>/reports/<date>-<machine>-<size>-<release>.md`, written by
+`run.py --report`. A number goes in a post or a README only if a committed
+report has it. Runs on AWS (`full` sizes) use the stack in
+`benchmarks/bluesky_cloud/` and are approved by CL first, with a budget and a
+time limit.
+
+## The runner
+
+`_runner/ursa_runner.py` is the measuring code of `benchmarks/bluesky_cloud/run.py`,
+factored out: process-per-step wall, user and sys time; peak memory as the
+process's own footprint (macOS `phys_footprint`, Linux `RssAnon + RssShmem`)
+and peak RSS; `--steps`, `--skip`, `--timeout`; checks that fail the run;
+`results.json` and `summary.md`. The Bluesky benchmark imports it.
+`_runner/usecase.py` drives a use case directory with it. Standard library only
+(Python 3.11 or later, for `tomllib`).
