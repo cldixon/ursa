@@ -1,0 +1,539 @@
+//! Articulation points and bridges: one lowpoint depth-first search over the
+//! simple undirected view.
+//!
+//! This is Hopcroft and Tarjan's search (1973), the one NetworkX's
+//! `articulation_points` and `bridges` and igraph's `articulation_points` and
+//! `bridges` run. Each node gets its discovery time `disc` and its *lowpoint*
+//! `low`: the earliest discovery time reachable from its DFS subtree by tree
+//! edges down and at most one back edge up. For a tree edge `p -> c`:
+//!
+//! - `low[c] >= disc[p]`: nothing below `c` reaches above `p`, so removing
+//!   `p` cuts `c`'s subtree off from the rest. A non-root `p` with such a
+//!   child is an articulation point; a root is one when it has two or more
+//!   children.
+//! - `low[c] > disc[p]`: nothing below `c` reaches `p` itself either, so the
+//!   edge `p - c` is the only way across: a bridge of the simple view.
+//!
+//! The search is iterative, an explicit stack of `(node, next slot)` frames:
+//! a long path is as deep as it is long, and a recursive search would
+//! overflow the native stack on any graph of real size. It runs serially from
+//! each unvisited node in node order, in `O(n + m)` over the undirected view
+//! ([`undirected_view`]). Which DFS tree it builds depends on that order, but
+//! what it reports does not: the articulation points, the bridges and the
+//! pieces a removal leaves are properties of the graph, so the results are
+//! the same on any thread count and under any relabelling of the nodes.
+//!
+//! **Which graph.** The view reads every edge row both ways, drops self-loops
+//! (a self-loop never connects anything) and collapses rows that join the
+//! same pair. That is all an articulation point depends on. A bridge also
+//! depends on how many edges join its pair, as a pair joined twice is not cut
+//! by losing one ([`bridges_from`] counts them). One search serves both
+//! functions ([`Lowpoint`]), and the evaluator keeps it for whichever is asked
+//! second.
+
+use super::triangle::undirected_view;
+use crate::topology::{EdgeMask, Topology, UndirectedCsr};
+
+/// No node: an unvisited node's discovery time, a root's parent.
+const NONE: u32 = u32::MAX;
+
+/// What the lowpoint search leaves behind: enough for [`articulation_points_from`]
+/// and [`bridges_from`], with the search's own per-node arrays dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lowpoint {
+    /// Each node's parent in the DFS forest; [`u32::MAX`] for a root.
+    parent: Vec<u32>,
+    /// Whether the tree edge from each node up to its parent is a bridge of
+    /// the simple view (`low > disc[parent]`). False for a root.
+    cut_edge: Vec<bool>,
+    /// How many pieces each node's component falls into without it.
+    pieces: Vec<u32>,
+    /// How many nodes of each node's component, besides itself, are left
+    /// outside the largest of those pieces.
+    stranded: Vec<u32>,
+}
+
+/// Per-node articulation points, as [`articulation_points`] returns them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArticulationPoints {
+    /// Whether removing the node leaves its connected component in more
+    /// than one piece: NetworkX's `articulation_points`.
+    pub is_cut: Vec<bool>,
+    /// How many pieces the node's component falls into when it is removed:
+    /// 0 for a node with no edge, 1 for a node whose removal disconnects
+    /// nothing, more for an articulation point. It is also the number of
+    /// biconnected components (blocks, a bridge counting as one) the node is
+    /// in.
+    pub pieces: Vec<u32>,
+    /// How many other nodes of its component lose touch with the largest
+    /// piece left when the node is removed: the component's size, less the
+    /// node itself, less that largest piece. 0 unless the node is an
+    /// articulation point.
+    pub stranded: Vec<u32>,
+}
+
+/// The bridges of a graph, as parallel vectors in edge order: one entry per
+/// bridge (an unordered pair), named by the first of the edge rows joining
+/// the pair.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Bridges {
+    /// The dense node the edge row leaves.
+    pub src: Vec<u32>,
+    /// The dense node the edge row enters.
+    pub dst: Vec<u32>,
+    /// The edge row: the smallest edge id among the rows that join the pair
+    /// ([`crate::topology::Adjacency::edge_ids`]). Ascending.
+    pub edge: Vec<u32>,
+}
+
+impl Bridges {
+    /// How many bridges.
+    pub fn len(&self) -> usize {
+        self.edge.len()
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.edge.is_empty()
+    }
+}
+
+/// The lowpoint search over the edges `mask` keeps (`None`: every row), read
+/// as undirected (see the module docs).
+pub fn lowpoint(topo: &Topology, mask: Option<&EdgeMask>) -> Lowpoint {
+    lowpoint_over(undirected_view(topo, mask).get())
+}
+
+/// The lowpoint search over a resolved undirected adjacency (sorted,
+/// deduplicated, no self-loops).
+pub fn lowpoint_over(adj: &UndirectedCsr) -> Lowpoint {
+    let n = adj.offsets.len().saturating_sub(1);
+    // `disc` doubles as the visited mark.
+    let mut disc = vec![NONE; n];
+    let mut low = vec![0u32; n];
+    let mut parent = vec![NONE; n];
+    let mut cut_edge = vec![false; n];
+    // The size of each node's DFS subtree.
+    let mut size = vec![0u32; n];
+    // Over the children each node separates (`low[c] >= disc[v]`): how many,
+    // their subtrees' total size, and the largest. The first two become
+    // `pieces` and `stranded` in place once the node's component is done.
+    let mut separated = vec![0u32; n];
+    let mut cut_off = vec![0u32; n];
+    let mut largest = vec![0u32; n];
+    // The nodes in discovery order: a component's are a contiguous run.
+    let mut order: Vec<u32> = Vec::with_capacity(n);
+    // The DFS stack: a node and the next slot of its neighbour list to read.
+    let mut stack: Vec<(u32, usize)> = Vec::new();
+    let mut time = 0u32;
+
+    for root in 0..n as u32 {
+        if disc[root as usize] != NONE {
+            continue;
+        }
+        let first = order.len();
+        // Stamp `v` discovered and push its frame.
+        macro_rules! discover {
+            ($v:expr) => {{
+                let v: u32 = $v;
+                disc[v as usize] = time;
+                low[v as usize] = time;
+                size[v as usize] = 1;
+                time += 1;
+                order.push(v);
+                stack.push((v, adj.offsets[v as usize] as usize));
+            }};
+        }
+        discover!(root);
+        while let Some(top) = stack.last_mut() {
+            let (v, slot) = (top.0, top.1);
+            if slot < adj.offsets[v as usize + 1] as usize {
+                top.1 += 1;
+                let w = adj.targets[slot];
+                if disc[w as usize] == NONE {
+                    parent[w as usize] = v;
+                    discover!(w);
+                } else if w != parent[v as usize] {
+                    // A back edge (or the far end of one already seen from
+                    // below, which lowers nothing). The view is simple, so
+                    // the one entry for the parent is the tree edge itself.
+                    low[v as usize] = low[v as usize].min(disc[w as usize]);
+                }
+                continue;
+            }
+            // Every neighbour of `v` is read: fold it into its parent.
+            stack.pop();
+            let p = parent[v as usize];
+            if p == NONE {
+                continue;
+            }
+            let (v, p) = (v as usize, p as usize);
+            low[p] = low[p].min(low[v]);
+            size[p] += size[v];
+            if low[v] >= disc[p] {
+                separated[p] += 1;
+                cut_off[p] += size[v];
+                largest[p] = largest[p].max(size[v]);
+            }
+            cut_edge[v] = low[v] > disc[p];
+        }
+        // The component is done: its size is the root's subtree.
+        let component = size[root as usize];
+        for &v in &order[first..] {
+            let v = v as usize;
+            let is_root = parent[v] == NONE;
+            // A non-root keeps one more piece, the one holding its parent:
+            // everything of the component not in a separated subtree.
+            let rest = if is_root {
+                0
+            } else {
+                component - 1 - cut_off[v]
+            };
+            separated[v] += u32::from(!is_root);
+            let biggest = largest[v].max(rest);
+            // `cut_off` becomes `stranded`: what the largest piece leaves out.
+            cut_off[v] = component - 1 - biggest;
+        }
+    }
+    Lowpoint {
+        parent,
+        cut_edge,
+        pieces: separated,
+        stranded: cut_off,
+    }
+}
+
+/// The articulation points of `topo` over the edges `mask` keeps, read as
+/// undirected: one entry per node (see [`ArticulationPoints`]).
+pub fn articulation_points(topo: &Topology, mask: Option<&EdgeMask>) -> ArticulationPoints {
+    articulation_points_from(&lowpoint(topo, mask))
+}
+
+/// The articulation points read off a finished search.
+pub fn articulation_points_from(search: &Lowpoint) -> ArticulationPoints {
+    ArticulationPoints {
+        is_cut: search.pieces.iter().map(|&p| p > 1).collect(),
+        pieces: search.pieces.clone(),
+        stranded: search.stranded.clone(),
+    }
+}
+
+/// The bridges of `topo` over the edges `mask` keeps, read as undirected
+/// (see [`Bridges`] and [`bridges_from`]).
+pub fn bridges(topo: &Topology, mask: Option<&EdgeMask>) -> Bridges {
+    bridges_from(topo, mask, &lowpoint(topo, mask))
+}
+
+/// The bridges read off a finished search over the same `topo` and `mask`.
+///
+/// A tree edge the search marks is a bridge of the simple view. It is a
+/// bridge of the graph only if one edge joins the pair. The rows `u -> v`
+/// and `v -> u` are the one road read both ways, so the pair's edges are as
+/// many as its rows in the direction that has more: two rows `u -> v` are
+/// two edges, and losing one leaves the other. This is NetworkX's
+/// `bridges` over `nx.MultiDiGraph(rows).to_undirected()`, and on a graph
+/// with no repeated row, over `nx.Graph(G)`. Each bridge is named by the
+/// first row (the smallest edge id) joining its pair, in that row's
+/// direction; the bridges come in edge order.
+///
+/// One pass over the out-adjacency counts the rows of the marked pairs, so
+/// the cost is `O(m)` whatever the degrees.
+pub fn bridges_from(topo: &Topology, mask: Option<&EdgeMask>, search: &Lowpoint) -> Bridges {
+    let n = topo.n_nodes();
+    let Lowpoint {
+        parent, cut_edge, ..
+    } = search;
+    // Per child of a marked tree edge: the rows parent -> child and child ->
+    // parent (saturating: past 2 only "more than one" matters), and the
+    // first row.
+    let mut down = vec![0u8; n];
+    let mut up = vec![0u8; n];
+    let mut first = vec![NONE; n];
+    // Whether that first row runs parent -> child.
+    let mut first_down = vec![false; n];
+    // Serial: one read of each row, the same on any thread count. A parallel
+    // form would share the nodes in blocks and take each pair's minimum row.
+    let out = topo.out();
+    for a in 0..n as u32 {
+        out.for_each_neighbor_row(a, |b, e| {
+            if a == b || !mask.is_none_or(|m| m.keep(e)) {
+                return;
+            }
+            let (child, is_down) = if cut_edge[b as usize] && parent[b as usize] == a {
+                (b as usize, true)
+            } else if cut_edge[a as usize] && parent[a as usize] == b {
+                (a as usize, false)
+            } else {
+                return;
+            };
+            let count = if is_down { &mut down } else { &mut up };
+            count[child] = count[child].saturating_add(1);
+            if e < first[child] {
+                first[child] = e;
+                first_down[child] = is_down;
+            }
+        });
+    }
+    let mut found: Vec<(u32, u32, u32)> = Vec::new();
+    for v in 0..n {
+        if !cut_edge[v] || down[v].max(up[v]) > 1 {
+            continue;
+        }
+        let (e, p) = (first[v], parent[v]);
+        found.push(match first_down[v] {
+            true => (e, p, v as u32),
+            false => (e, v as u32, p),
+        });
+    }
+    found.sort_unstable();
+    let mut bridges = Bridges::default();
+    for (e, s, d) in found {
+        bridges.edge.push(e);
+        bridges.src.push(s);
+        bridges.dst.push(d);
+    }
+    bridges
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    /// Component labels of the simple undirected view of `rows` over `n`
+    /// nodes, leaving out node `skip` and the rows `cut` says to.
+    fn components(
+        n: usize,
+        rows: &[(u32, u32)],
+        skip: Option<u32>,
+        cut: impl Fn(usize) -> bool,
+    ) -> Vec<Option<usize>> {
+        let mut nb = vec![Vec::new(); n];
+        for (i, &(a, b)) in rows.iter().enumerate() {
+            if a != b && !cut(i) && skip != Some(a) && skip != Some(b) {
+                nb[a as usize].push(b);
+                nb[b as usize].push(a);
+            }
+        }
+        let mut label = vec![None; n];
+        let mut next = 0;
+        for s in 0..n {
+            if label[s].is_some() || skip == Some(s as u32) {
+                continue;
+            }
+            label[s] = Some(next);
+            let mut todo = vec![s];
+            while let Some(u) = todo.pop() {
+                for &w in &nb[u] {
+                    if label[w as usize].is_none() {
+                        label[w as usize] = Some(next);
+                        todo.push(w as usize);
+                    }
+                }
+            }
+            next += 1;
+        }
+        label
+    }
+
+    /// Articulation points by the definition: remove each node and count
+    /// the pieces its component falls into.
+    fn brute_points(n: usize, rows: &[(u32, u32)]) -> ArticulationPoints {
+        let whole = components(n, rows, None, |_| false);
+        let mut out = ArticulationPoints {
+            is_cut: vec![false; n],
+            pieces: vec![0; n],
+            stranded: vec![0; n],
+        };
+        for v in 0..n {
+            let without = components(n, rows, Some(v as u32), |_| false);
+            let mut sizes: BTreeMap<usize, u32> = BTreeMap::new();
+            for u in 0..n {
+                if u != v && whole[u] == whole[v] {
+                    *sizes.entry(without[u].unwrap()).or_default() += 1;
+                }
+            }
+            let total: u32 = sizes.values().sum();
+            let largest = sizes.values().copied().max().unwrap_or(0);
+            out.pieces[v] = sizes.len() as u32;
+            out.is_cut[v] = sizes.len() > 1;
+            out.stranded[v] = total - largest;
+        }
+        out
+    }
+
+    /// Bridges by the definition: an unordered pair is a bridge if one edge
+    /// joins it (its rows in the direction with more) and removing its rows
+    /// splits its component. Named by its first row.
+    fn brute_bridges(n: usize, rows: &[(u32, u32)]) -> Bridges {
+        let whole = components(n, rows, None, |_| false);
+        let mut pairs: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+        for (i, &(a, b)) in rows.iter().enumerate() {
+            if a != b {
+                pairs.entry((a.min(b), a.max(b))).or_default().push(i);
+            }
+        }
+        let mut found = Vec::new();
+        for ((a, b), ids) in pairs {
+            let fwd = ids.iter().filter(|&&i| rows[i].0 == a).count();
+            if fwd.max(ids.len() - fwd) > 1 {
+                continue;
+            }
+            let without = components(n, rows, None, |i| ids.contains(&i));
+            if without[a as usize] != without[b as usize] {
+                assert_eq!(whole[a as usize], whole[b as usize]);
+                let e = ids[0];
+                found.push((e as u32, rows[e].0, rows[e].1));
+            }
+        }
+        found.sort_unstable();
+        let mut out = Bridges::default();
+        for (e, s, d) in found {
+            out.edge.push(e);
+            out.src.push(s);
+            out.dst.push(d);
+        }
+        out
+    }
+
+    fn graph(n: usize, rows: &[(u32, u32)]) -> Topology {
+        let (src, dst) = rows.iter().copied().unzip();
+        Topology::build(n, src, dst)
+    }
+
+    fn random_rows(n: u32, m: usize, seed: u64) -> Vec<(u32, u32)> {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        (0..m)
+            .map(|_| ((next() % n as u64) as u32, (next() % n as u64) as u32))
+            .collect()
+    }
+
+    #[test]
+    fn matches_the_definition_on_random_multigraphs() {
+        // Sparse random multigraphs, with self-loops, parallel and
+        // reciprocal rows and isolated nodes: mostly trees and cycles, so
+        // with many points and bridges to find.
+        for seed in 1..200u64 {
+            let n = 2 + (seed as u32 * 7) % 30;
+            let m = (seed as usize * 5) % (2 * n as usize);
+            let rows = random_rows(n, m, seed);
+            let topo = graph(n as usize + 2, &rows);
+            assert_eq!(
+                articulation_points(&topo, None),
+                brute_points(n as usize + 2, &rows),
+                "seed {seed}: {rows:?}"
+            );
+            assert_eq!(
+                bridges(&topo, None),
+                brute_bridges(n as usize + 2, &rows),
+                "seed {seed}: {rows:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn honours_the_mask() {
+        for seed in 1..60u64 {
+            let n = 3 + (seed as u32 * 5) % 20;
+            let rows = random_rows(n, 2 * n as usize, seed);
+            let keep: Vec<bool> = (0..rows.len())
+                .map(|i| !(i as u64 * seed).is_multiple_of(3))
+                .collect();
+            let kept: Vec<(u32, u32)> = rows
+                .iter()
+                .zip(&keep)
+                .map(|(&r, &k)| if k { r } else { (0, 0) })
+                .collect();
+            let topo = graph(n as usize, &rows);
+            let mask = EdgeMask::from_bools(&keep);
+            assert_eq!(
+                articulation_points(&topo, Some(&mask)),
+                brute_points(n as usize, &kept),
+                "seed {seed}"
+            );
+            // A masked-out row stands in as a self-loop, keeping its id.
+            assert_eq!(
+                bridges(&topo, Some(&mask)),
+                brute_bridges(n as usize, &kept),
+                "seed {seed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_a_cycle_and_a_star() {
+        // The path 0-1-2-3: every inner node splits it, every edge is a
+        // bridge.
+        let t = graph(4, &[(0, 1), (1, 2), (2, 3)]);
+        let ap = articulation_points(&t, None);
+        assert_eq!(ap.is_cut, [false, true, true, false]);
+        assert_eq!(ap.pieces, [1, 2, 2, 1]);
+        assert_eq!(ap.stranded, [0, 1, 1, 0]);
+        assert_eq!(bridges(&t, None).edge, [0, 1, 2]);
+        // The cycle 0-1-2-3-0: nothing.
+        let t = graph(4, &[(0, 1), (1, 2), (2, 3), (3, 0)]);
+        assert_eq!(articulation_points(&t, None).is_cut, [false; 4]);
+        assert!(bridges(&t, None).is_empty());
+        // A star, centre 2, stored inward: 0 -> 2, 1 -> 2, 3 -> 2.
+        let t = graph(4, &[(0, 2), (1, 2), (3, 2)]);
+        let ap = articulation_points(&t, None);
+        assert_eq!(ap.is_cut, [false, false, true, false]);
+        assert_eq!(ap.pieces, [1, 1, 3, 1]);
+        assert_eq!(ap.stranded, [0, 0, 2, 0]);
+        let b = bridges(&t, None);
+        assert_eq!(
+            (b.src, b.dst, b.edge),
+            (vec![0, 1, 3], vec![2, 2, 2], vec![0, 1, 2])
+        );
+    }
+
+    #[test]
+    fn parallel_rows_are_two_edges_and_reciprocal_rows_one() {
+        // 0 -> 1 twice: two edges, no bridge. 1 -> 2 and 2 -> 1: one road
+        // both ways, a bridge, named by its first row (2) in its direction.
+        // 2 -> 2: a self-loop, never a bridge.
+        let t = graph(3, &[(0, 1), (0, 1), (1, 2), (2, 1), (2, 2)]);
+        let b = bridges(&t, None);
+        assert_eq!((b.src, b.dst, b.edge), (vec![1], vec![2], vec![2]));
+        // Node 1 still separates 0 from 2.
+        assert_eq!(articulation_points(&t, None).is_cut, [false, true, false]);
+        // The first row of a pair can run child -> parent.
+        let t = graph(2, &[(1, 0), (0, 1)]);
+        let b = bridges(&t, None);
+        assert_eq!((b.src, b.dst, b.edge), (vec![1], vec![0], vec![0]));
+    }
+
+    #[test]
+    fn no_nodes_no_edges() {
+        let t = graph(0, &[]);
+        assert!(articulation_points(&t, None).is_cut.is_empty());
+        assert!(bridges(&t, None).is_empty());
+        let t = graph(3, &[]);
+        let ap = articulation_points(&t, None);
+        assert_eq!(ap.pieces, [0, 0, 0]);
+        assert!(bridges(&t, None).is_empty());
+    }
+
+    #[test]
+    fn a_deep_path_does_not_overflow_the_stack() {
+        // A recursive search would be a million frames deep here.
+        let n = 1_000_000u32;
+        let src: Vec<u32> = (0..n - 1).collect();
+        let dst: Vec<u32> = (1..n).collect();
+        let t = Topology::build(n as usize, src, dst);
+        let search = lowpoint(&t, None);
+        let ap = articulation_points_from(&search);
+        assert_eq!(ap.is_cut.iter().filter(|&&c| c).count(), n as usize - 2);
+        // Cutting at node k leaves k nodes on one side, n - 1 - k on the
+        // other: the smaller side is stranded.
+        assert_eq!(ap.stranded[1], 1);
+        assert_eq!(ap.stranded[(n / 2) as usize], n / 2 - 1);
+        assert_eq!(bridges_from(&t, None, &search).len(), n as usize - 1);
+    }
+}

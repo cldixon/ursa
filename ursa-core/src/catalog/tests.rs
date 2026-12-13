@@ -78,7 +78,11 @@ fn names_are_unique_and_every_call_finds_its_spec() {
 
 #[test]
 fn the_catalog_covers_the_python_api() {
-    let mut got: Vec<&str> = names().collect();
+    let mut got: Vec<&str> = FUNCTIONS
+        .iter()
+        .filter(|s| s.in_python())
+        .map(|s| s.name)
+        .collect();
     got.sort_unstable();
     assert_eq!(
         got,
@@ -103,6 +107,13 @@ fn the_catalog_covers_the_python_api() {
             "triangle_count",
         ]
     );
+    // The rest are the SQL engine's alone, and every name there is one.
+    let sql_only: Vec<&str> = FUNCTIONS
+        .iter()
+        .filter(|s| !s.in_python())
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(sql_only, SQL_ONLY);
 }
 
 #[test]
@@ -120,7 +131,7 @@ fn defaults_are_the_python_apis() {
         defaults("pagerank"),
         [
             ("damping", Float(0.85)),
-            ("max_iter", UInt(30)),
+            ("max_iter", UInt(100)),
             ("tol", Float(1e-6)),
             ("weight", Null),
             ("dtype", Str("f64")),
@@ -172,15 +183,28 @@ fn defaults_are_the_python_apis() {
     assert_eq!(
         defaults("label_propagation"),
         [
-            ("max_iter", UInt(20)),
+            ("max_iter", UInt(100)),
             ("seed", Null),
             ("parallel", Bool(false))
         ]
     );
+    assert_eq!(
+        defaults("closeness"),
+        [
+            ("weight", Null),
+            ("dtype", Str("f64")),
+            ("direction", Str("out")),
+            ("wf_improved", Bool(true)),
+        ]
+    );
+    assert_eq!(
+        defaults("harmonic"),
+        [("weight", Null), ("direction", Str("out"))]
+    );
     assert_eq!(defaults("connected_components"), [("mode", Str("weak"))]);
     assert_eq!(
         defaults("diameter"),
-        [("approximate", Bool(true)), ("direction", Str("out"))]
+        [("approximate", Null), ("direction", Str("out"))]
     );
     assert_eq!(
         defaults("describe"),
@@ -205,7 +229,13 @@ fn weights_directions_and_dtypes_are_where_python_has_them() {
     };
     assert_eq!(
         with(|s| s.weighted()),
-        ["betweenness", "closeness", "louvain", "pagerank"]
+        [
+            "betweenness",
+            "closeness",
+            "harmonic",
+            "louvain",
+            "pagerank"
+        ]
     );
     assert_eq!(
         with(|s| s.narrows()),
@@ -223,6 +253,7 @@ fn weights_directions_and_dtypes_are_where_python_has_them() {
         "betweenness",
         "degree",
         "closeness",
+        "harmonic",
         "neighbors_agg",
         "density",
         "describe",
@@ -259,8 +290,14 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             ("clustering_coefficient", Some(Metric)),
             ("betweenness", Some(Metric)),
             ("closeness", Some(Metric)),
+            ("harmonic", Some(Metric)),
             ("label_propagation", Some(Category)),
             ("louvain", Some(Category)),
+            ("articulation_points", Some(Metric)),
+            // Its columns are the edge keys, which carry roles of their own;
+            // a value column would be a metric.
+            ("bridges", Some(Metric)),
+            ("core_number", Some(Metric)),
             ("layout_fa2", None),
             ("layout_fr", None),
             ("layout_random", None),
@@ -319,6 +356,21 @@ fn outputs_and_their_types() {
         [("x", DataType::Float32), ("y", DataType::Float32)]
     );
     assert_eq!(types("diameter"), [("diameter", DataType::Int64)]);
+    assert_eq!(
+        types("articulation_points"),
+        [
+            ("articulation_point", DataType::Boolean),
+            ("pieces", DataType::UInt32),
+            ("stranded", DataType::UInt32),
+        ]
+    );
+    // A per-edge function opens with the edge's keys.
+    for spec in FUNCTIONS.iter().filter(|s| s.shape == Shape::PerEdge) {
+        let keys: Vec<(&str, ColumnType)> =
+            spec.outputs[..3].iter().map(|o| (o.name, o.ty)).collect();
+        let want: Vec<(&str, ColumnType)> = EDGE_KEYS.iter().map(|o| (o.name, o.ty)).collect();
+        assert_eq!(keys, want, "{}", spec.name);
+    }
     let describe = lookup("describe").unwrap().outputs;
     assert_eq!(describe.len(), 5);
     assert!(describe[4].nullable && !describe[0].nullable);
@@ -578,7 +630,7 @@ fn reports_bad_arguments_structurally() {
     );
     assert_eq!(
         kind(call("diameter", &[("approximate", Arg::Int(1))])),
-        ("approximate".into(), Expected(super::Expected::Bool))
+        ("approximate".into(), Expected(super::Expected::BoolOrNull))
     );
     assert_eq!(
         kind(call("pagerank", &[("direction", s("up"))])),
@@ -668,8 +720,18 @@ fn calls_compare_by_their_parameters() {
         Call::Degree {
             direction: Direction::Out
         },
-        Call::Closeness {
+        Call::Harmonic {
             direction: Direction::Out
+        }
+    );
+    assert_ne!(
+        Call::Closeness {
+            direction: Direction::Out,
+            wf_improved: true
+        },
+        Call::Closeness {
+            direction: Direction::Out,
+            wf_improved: false
         }
     );
     assert!(a.cmp(&other).is_ne());
@@ -783,6 +845,49 @@ fn the_triangle_family_shares_one_pass_and_matches_the_kernels() {
 }
 
 #[test]
+fn the_lowpoint_pair_shares_one_search_and_matches_the_kernels() {
+    use arrow::array::{BooleanArray, UInt32Array};
+    let u32s = |a: &ArrayRef| -> Vec<u32> {
+        a.as_any()
+            .downcast_ref::<UInt32Array>()
+            .unwrap()
+            .values()
+            .to_vec()
+    };
+    // The triangle 0-1-2 with a tail 2 -> 3 -> 4, and node 5 alone.
+    let t = topo(6, &[0, 1, 2, 2, 3], &[1, 2, 0, 3, 4]);
+    let mask = EdgeMask::from_bools(&[true, true, false, true, true]);
+    for mask in [None, Some(&mask)] {
+        let mut eval = Evaluator::new(&t, mask);
+        let points = eval
+            .evaluate(&Call::ArticulationPoints, Inputs::default())
+            .unwrap();
+        let first = eval.lowpoint.as_ref().unwrap() as *const _;
+        let bridges = eval.evaluate(&Call::Bridges, Inputs::default()).unwrap();
+        assert!(std::ptr::eq(first, eval.lowpoint.as_ref().unwrap()));
+        let want = crate::algo::articulation_points(&t, mask);
+        let is_cut = points[0].as_any().downcast_ref::<BooleanArray>().unwrap();
+        assert_eq!(
+            is_cut.iter().map(Option::unwrap).collect::<Vec<_>>(),
+            want.is_cut
+        );
+        assert_eq!(u32s(&points[1]), want.pieces);
+        assert_eq!(u32s(&points[2]), want.stranded);
+        let want = crate::algo::bridges(&t, mask);
+        assert_eq!(
+            (u32s(&bridges[0]), u32s(&bridges[1]), u32s(&bridges[2])),
+            (want.src, want.dst, want.edge)
+        );
+    }
+    // Unmasked: 2 and 3 are cut vertices; 2-3 and 3-4 the bridges.
+    let mut eval = Evaluator::new(&t, None);
+    let bridges = eval.evaluate(&Call::Bridges, Inputs::default()).unwrap();
+    assert_eq!(u32s(&bridges[2]), [3, 4]);
+    let core = eval.evaluate(&Call::CoreNumber, Inputs::default()).unwrap();
+    assert_eq!(u32s(&core[0]), [2, 2, 2, 1, 1, 0]);
+}
+
+#[test]
 fn the_triangle_family_survives_an_empty_graph() {
     let t = topo(0, &[], &[]);
     let mut eval = Evaluator::new(&t, None);
@@ -814,7 +919,7 @@ fn both_directions_read_the_symmetric_view() {
     let pr = eval
         .evaluate(&both(Direction::Both), Inputs::default())
         .unwrap();
-    assert_eq!(f64s(&pr[0]), pagerank(t.symmetric(), None, params));
+    assert_eq!(f64s(&pr[0]), pagerank(t.symmetric(), None, params).scores);
     let bc = eval
         .evaluate(
             &Call::Betweenness {
@@ -887,6 +992,78 @@ fn in_reads_the_reversed_graph() {
     }
     assert!(call("pagerank", &[("direction", s("in"))]).is_ok());
     assert!(call("betweenness", &[("direction", s("in"))]).is_ok());
+}
+
+/// `closeness` scales by the share reached unless `wf_improved => false`, and
+/// `harmonic` sums inverse distances (URSA-127), each direction, weighted or
+/// not, as NetworkX does on the reversed graph (`out`), the graph (`in`) and
+/// the undirected one (`both`).
+#[test]
+fn closeness_and_harmonic_match_networkx() {
+    // The directed path 0->1->2 and the separate edge 3->4, weights 1, 2, 4.
+    // Expected values from NetworkX 3.7: G = nx.DiGraph() over nodes 0..4
+    // with those edges and weights, H = G.reverse() (out), G (in) or
+    // nx.Graph(G) (both), then nx.closeness_centrality(H, distance=d),
+    // nx.closeness_centrality(H, distance=d, wf_improved=False) and
+    // nx.harmonic_centrality(H, distance=d), d None or "weight".
+    let t = topo(5, &[0, 1, 3], &[1, 2, 4]);
+    let weights = [1.0, 2.0, 4.0];
+    type Case = (bool, &'static str, [f64; 5], [f64; 5], [f64; 5]);
+    #[rustfmt::skip]
+    let cases: [Case; 6] = [
+        (false, "out", [0.3333333333333333, 0.25, 0.0, 0.25, 0.0],
+         [0.6666666666666666, 1.0, 0.0, 1.0, 0.0], [1.5, 1.0, 0.0, 1.0, 0.0]),
+        (false, "in", [0.0, 0.25, 0.3333333333333333, 0.0, 0.25],
+         [0.0, 1.0, 0.6666666666666666, 0.0, 1.0], [0.0, 1.0, 1.5, 0.0, 1.0]),
+        (false, "both", [0.3333333333333333, 0.5, 0.3333333333333333, 0.25, 0.25],
+         [0.6666666666666666, 1.0, 0.6666666666666666, 1.0, 1.0], [1.5, 2.0, 1.5, 1.0, 1.0]),
+        (true, "out", [0.25, 0.125, 0.0, 0.0625, 0.0],
+         [0.5, 0.5, 0.0, 0.25, 0.0], [1.3333333333333333, 0.5, 0.0, 0.25, 0.0]),
+        (true, "in", [0.0, 0.25, 0.2, 0.0, 0.0625],
+         [0.0, 1.0, 0.4, 0.0, 0.25], [0.0, 1.0, 0.8333333333333333, 0.0, 0.25]),
+        (true, "both", [0.25, 0.3333333333333333, 0.2, 0.0625, 0.0625],
+         [0.5, 0.6666666666666666, 0.4, 0.25, 0.25],
+         [1.3333333333333333, 1.5, 0.8333333333333333, 0.25, 0.25]),
+    ];
+    for (weighted, direction, scaled, unscaled, harmonic) in cases {
+        let inputs = Inputs {
+            weights: weighted.then_some(&weights[..]),
+            attribute: None,
+        };
+        let dir = ("direction", s(direction));
+        let runs = [
+            (
+                "closeness",
+                call("closeness", std::slice::from_ref(&dir)),
+                scaled,
+            ),
+            (
+                "closeness unscaled",
+                call(
+                    "closeness",
+                    &[dir.clone(), ("wf_improved", Arg::Bool(false))],
+                ),
+                unscaled,
+            ),
+            (
+                "harmonic",
+                call("harmonic", std::slice::from_ref(&dir)),
+                harmonic,
+            ),
+        ];
+        for (what, resolved, want) in runs {
+            let got = Evaluator::new(&t, None)
+                .evaluate(&resolved.unwrap().call, inputs)
+                .unwrap();
+            let got = f64s(&got[0]);
+            for (g, w) in got.iter().zip(&want) {
+                assert!(
+                    (g - w).abs() < 1e-12,
+                    "{what} weighted={weighted} {direction}: {got:?} vs {want:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1095,22 +1272,29 @@ fn path_statistics() {
     let tri = topo(3, &[0, 1, 2], &[1, 2, 0]);
     // 6 reachable ordered pairs, distances {1,2} x3 -> mean 1.5
     assert!((stats::avg_path_length(&tri, None, None, Direction::Out) - 1.5).abs() < 1e-12);
-    assert_eq!(stats::diameter(&tri, None, false, Direction::Out), 2);
-    assert!(stats::diameter(&tri, None, true, Direction::Out) <= 2);
+    assert_eq!(
+        stats::diameter(&tri, None, Some(false), Direction::Out).value,
+        2
+    );
+    assert!(stats::diameter(&tri, None, Some(true), Direction::Out).value <= 2);
     // line 0->1->2->3
     assert_eq!(
         stats::diameter(
             &topo(4, &[0, 1, 2], &[1, 2, 3]),
             None,
-            false,
+            Some(false),
             Direction::Out
-        ),
+        )
+        .value,
         3
     );
     // two disjoint edges: only within-component pairs are reachable
     let t = topo(4, &[0, 2], &[1, 3]);
     assert!((stats::avg_path_length(&t, None, None, Direction::Out) - 1.0).abs() < 1e-12);
-    assert_eq!(stats::diameter(&t, None, false, Direction::Out), 1);
+    assert_eq!(
+        stats::diameter(&t, None, Some(false), Direction::Out).value,
+        1
+    );
 }
 
 #[test]
@@ -1124,7 +1308,10 @@ fn undirected_statistics_read_the_simple_undirected_view() {
         stats::density(&t, None, Direction::In),
         stats::density(&t, None, Direction::Out)
     );
-    assert_eq!(stats::diameter(&t, None, false, Direction::Both), 3);
+    assert_eq!(
+        stats::diameter(&t, None, Some(false), Direction::Both).value,
+        3
+    );
     assert!((stats::avg_path_length(&t, None, None, Direction::Both) - 10.0 / 6.0).abs() < 1e-12);
     let d = stats::describe(&t, None, true, Direction::Both, false);
     assert_eq!((d.n_nodes, d.n_edges, d.n_components), (4, 3, Some(1)));
@@ -1135,8 +1322,8 @@ fn undirected_statistics_read_the_simple_undirected_view() {
 fn in_matches_out_over_the_whole_graph() {
     let t = topo(4, &[0, 1, 2, 2], &[1, 2, 3, 0]);
     assert_eq!(
-        stats::diameter(&t, None, false, Direction::In),
-        stats::diameter(&t, None, false, Direction::Out)
+        stats::diameter(&t, None, Some(false), Direction::In).value,
+        stats::diameter(&t, None, Some(false), Direction::Out).value
     );
     assert!(
         (stats::avg_path_length(&t, None, None, Direction::In)
@@ -1152,8 +1339,11 @@ fn masked_statistics_read_only_the_kept_edges() {
     let mask = EdgeMask::from_bools(&[false, true, true, false]);
     let m = Some(&mask);
     assert_eq!(stats::density(&t, m, Direction::Out), 2.0 / 12.0);
-    assert_eq!(stats::diameter(&t, m, false, Direction::Out), 1);
-    assert_eq!(stats::diameter(&t, m, false, Direction::Both), 2);
+    assert_eq!(stats::diameter(&t, m, Some(false), Direction::Out).value, 1);
+    assert_eq!(
+        stats::diameter(&t, m, Some(false), Direction::Both).value,
+        2
+    );
     assert_eq!(stats::avg_path_length(&t, m, None, Direction::Out), 1.0);
 }
 
@@ -1168,7 +1358,10 @@ fn a_masked_estimate_samples_the_touched_nodes() {
     let keep: Vec<bool> = (0..n - 1).map(|i| i == 700 || i == 701).collect();
     let mask = EdgeMask::from_bools(&keep);
     assert_eq!(touched_nodes(&t, &mask), vec![700, 701, 702]);
-    assert_eq!(stats::diameter(&t, Some(&mask), true, Direction::Out), 2);
+    assert_eq!(
+        stats::diameter(&t, Some(&mask), Some(true), Direction::Out).value,
+        2
+    );
 }
 
 #[test]
@@ -1208,5 +1401,108 @@ fn the_path_scan_matches_a_full_distance_fold() {
             assert_eq!(got.0.to_bits(), sum.to_bits(), "{dir:?}");
             assert_eq!((got.1, got.2), (count, max), "{dir:?}");
         }
+    }
+}
+
+// --- caveats (URSA-132) ---------------------------------------------------------
+
+/// A path `n - 1 -> n - 2 -> ... -> 0`: its diameter, `n - 1`, is from node
+/// `n - 1`, which a stride of 128 sources over 1,000 nodes misses.
+fn reversed_path(n: u32) -> Topology {
+    let src: Vec<u32> = (1..n).collect();
+    let dst: Vec<u32> = (0..n - 1).collect();
+    topo(n as usize, &src, &dst)
+}
+
+#[test]
+fn the_diameter_is_exact_by_default_on_a_small_graph() {
+    let t = reversed_path(1000);
+    let bound = stats::diameter(&t, None, Some(true), Direction::Out);
+    assert_eq!((bound.sources, bound.candidates), (128, 1000));
+    assert!(!bound.is_exact() && bound.value < 999, "{bound:?}");
+    let exact = stats::diameter(&t, None, None, Direction::Out);
+    assert_eq!((exact.value, exact.is_exact()), (999, true));
+    assert_eq!(
+        stats::diameter(&t, None, Some(false), Direction::Out),
+        exact
+    );
+    // A graph of at most 128 nodes is exact even when a bound is asked for.
+    let small = stats::diameter(&reversed_path(100), None, Some(true), Direction::Out);
+    assert_eq!((small.value, small.is_exact()), (99, true));
+    let mut eval = Evaluator::new(&t, None);
+    let resolved = call("diameter", &[]).unwrap();
+    let got = eval.evaluate(&resolved.call, Inputs::default()).unwrap();
+    let got = got[0].as_any().downcast_ref::<Int64Array>().unwrap();
+    assert_eq!(got.value(0), 999);
+    assert_eq!(eval.take_caveats(), []);
+}
+
+#[test]
+fn a_diameter_bound_by_default_is_a_caveat() {
+    // A star of 30,001 nodes: exact would be 30,001 searches of 60,001 nodes
+    // and edges, over the budget.
+    let n = 30_001u32;
+    let leaves: Vec<u32> = (1..n).collect();
+    let t = topo(n as usize, &vec![0; leaves.len()], &leaves);
+    let mut eval = Evaluator::new(&t, None);
+    let default = call("diameter", &[]).unwrap().call;
+    eval.evaluate(&default, Inputs::default()).unwrap();
+    let caveats = eval.take_caveats();
+    assert_eq!(
+        caveats,
+        [Caveat::DiameterLowerBound {
+            sources: 128,
+            candidates: 30_001
+        }]
+    );
+    assert_eq!(
+        caveats[0].to_string(),
+        "diameter() is a lower bound, from 128 of 30001 nodes as sources; pass approximate => \
+         false for the exact diameter, which searches from every node"
+    );
+    // Asked again, from the memo: said once.
+    eval.evaluate(&default, Inputs::default()).unwrap();
+    assert_eq!(eval.take_caveats(), []);
+    // A bound asked for is not a caveat.
+    let asked = call("diameter", &[("approximate", Arg::Bool(true))])
+        .unwrap()
+        .call;
+    eval.evaluate(&asked, Inputs::default()).unwrap();
+    assert_eq!(eval.take_caveats(), []);
+}
+
+#[test]
+fn a_run_that_stops_at_max_iter_is_a_caveat() {
+    let t = triangly();
+    let mut eval = Evaluator::new(&t, None);
+    let weights = [1.0, 2.0, 1.0, 3.0, 1.0];
+    for (name, args, weights) in [
+        ("pagerank", vec![], None),
+        (
+            "pagerank",
+            vec![("direction", s("both"))],
+            Some(&weights[..]),
+        ),
+        ("label_propagation", vec![("seed", Arg::Int(1))], None),
+    ] {
+        let converged = call(name, &args).unwrap().call;
+        let inputs = Inputs {
+            weights,
+            attribute: None,
+        };
+        eval.evaluate(&converged, inputs).unwrap();
+        assert_eq!(eval.take_caveats(), [], "{name} {args:?}");
+        let mut capped = args.clone();
+        capped.push(("max_iter", Arg::Int(1)));
+        let capped = call(name, &capped).unwrap().call;
+        eval.evaluate(&capped, inputs).unwrap();
+        assert_eq!(
+            eval.take_caveats(),
+            [Caveat::NotConverged {
+                function: name,
+                iterations: 1
+            }],
+            "{name} {args:?}"
+        );
     }
 }

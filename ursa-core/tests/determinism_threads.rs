@@ -20,10 +20,11 @@
 use rayon::ThreadPoolBuilder;
 use ursa_core::algo::{
     betweenness, betweenness_weighted, closeness_directed, closeness_weighted_directed,
-    clustering_coefficient, connected_components_strong, connected_components_weak,
-    label_propagation, layout_fa2, layout_fa2_multilevel, layout_fr, louvain, louvain_weighted,
-    pagerank, pagerank_pull, pagerank_weighted, pagerank_with_budget, symmetric_view_weighted,
-    triangle_count, Fa2Multilevel, Fa2Params, LayoutParams, MultilevelParams, PageRankParams,
+    clustering_coefficient, connected_components_strong, connected_components_weak, harmonic,
+    harmonic_weighted, label_propagation, layout_fa2, layout_fa2_multilevel, layout_fr, louvain,
+    louvain_weighted, pagerank, pagerank_pull, pagerank_weighted, pagerank_with_budget,
+    symmetric_view_weighted, triangle_count, Fa2Multilevel, Fa2Params, LayoutParams,
+    MultilevelParams, PageRankParams,
 };
 use ursa_core::algo::{
     bfs_distances, fa2_grow, layout_layers, layout_rings, Fa2State, LayersParams, RingsParams,
@@ -73,10 +74,10 @@ fn pagerank_is_thread_count_independent() {
         max_iter: 100,
         tol: 1e-12,
     };
-    let reference = on_pool(1, || pagerank(&t, None, params));
+    let reference = on_pool(1, || pagerank(&t, None, params).scores);
     for &threads in &THREADS {
         assert_eq!(
-            on_pool(threads, || pagerank(&t, None, params)),
+            on_pool(threads, || pagerank(&t, None, params).scores),
             reference,
             "pagerank diverged at {threads} threads"
         );
@@ -134,13 +135,15 @@ fn unmasked_pagerank_is_one_function_of_the_graph() {
                 let (src, dst) = rows(n, m, spare);
                 Topology::build_ordered(n as usize, src, dst, order)
             };
-            let reference = on_pool(1, || pagerank_pull(&build().with_sorted_segments(), params));
+            let reference = on_pool(1, || {
+                pagerank_pull(&build().with_sorted_segments(), params).scores
+            });
             for threads in [1, 2, 3, 4, 8] {
                 for &budget in budgets {
                     let got = on_pool(threads, || {
                         let run = |t: &Topology| match budget {
-                            None => pagerank(t, None, params),
-                            Some(bytes) => pagerank_with_budget(t, params, bytes),
+                            None => pagerank(t, None, params).scores,
+                            Some(bytes) => pagerank_with_budget(t, params, bytes).scores,
                         };
                         // Fresh topologies: nothing built on another pool.
                         (run(&build()), run(&build().compressed(None)))
@@ -173,8 +176,8 @@ fn symmetric_views_are_thread_count_independent() {
             sym.out().targets.clone(),
             wsym.out().targets.clone(),
             sw.clone(),
-            pagerank(sym, None, params),
-            pagerank_weighted(&wsym, &sw, None, params),
+            pagerank(sym, None, params).scores,
+            pagerank_weighted(&wsym, &sw, None, params).scores,
         )
     };
     let reference = on_pool(1, run);
@@ -275,7 +278,7 @@ fn betweenness_small_samples_are_thread_count_independent() {
 }
 
 #[test]
-fn closeness_is_thread_count_independent() {
+fn closeness_and_harmonic_are_thread_count_independent() {
     // Unweighted closeness runs 64 sources per pass (#422); each pass writes its
     // own 64 output slots, so the result must not depend on how passes are spread
     // over workers. Every direction, masked and not, and a node count that is not
@@ -286,12 +289,19 @@ fn closeness_is_thread_count_independent() {
         let mask = ursa_core::EdgeMask::from_bools(&keep);
         for dir in [Direction::Out, Direction::In, Direction::Both] {
             for mask in [None, Some(&mask)] {
-                let reference = on_pool(1, || closeness_directed(&t, mask, dir));
+                let reference = on_pool(1, || closeness_directed(&t, mask, dir, true));
+                let reference_harmonic = on_pool(1, || harmonic(&t, mask, dir));
                 for &threads in &THREADS {
                     assert_eq!(
-                        on_pool(threads, || closeness_directed(&t, mask, dir)),
+                        on_pool(threads, || closeness_directed(&t, mask, dir, true)),
                         reference,
                         "closeness (n={n}, {dir:?}, masked={}) diverged at {threads} threads",
+                        mask.is_some()
+                    );
+                    assert_eq!(
+                        on_pool(threads, || harmonic(&t, mask, dir)),
+                        reference_harmonic,
+                        "harmonic (n={n}, {dir:?}, masked={}) diverged at {threads} threads",
                         mask.is_some()
                     );
                 }
@@ -301,7 +311,7 @@ fn closeness_is_thread_count_independent() {
 }
 
 #[test]
-fn closeness_weighted_is_thread_count_independent() {
+fn weighted_closeness_and_harmonic_are_thread_count_independent() {
     // Weighted closeness sums f64 distances; the reached-set fold must give the
     // same bytes however sources are spread over workers.
     // Every direction, masked and not, with zero weights among them; the
@@ -314,13 +324,22 @@ fn closeness_weighted_is_thread_count_independent() {
         let mask = ursa_core::EdgeMask::from_bools(&keep);
         for dir in [Direction::Out, Direction::In, Direction::Both] {
             for mask in [None, Some(&mask)] {
-                let run = || closeness_weighted_directed(&t, &w, mask, dir);
+                let run = || closeness_weighted_directed(&t, &w, mask, dir, true);
+                let run_harmonic = || harmonic_weighted(&t, &w, mask, dir);
                 let reference = on_pool(1, run);
+                let reference_harmonic = on_pool(1, run_harmonic);
                 for &threads in &THREADS {
                     assert_eq!(
                         on_pool(threads, run),
                         reference,
                         "weighted closeness (n={n}, {dir:?}, masked={}) diverged at {threads} \
+                         threads",
+                        mask.is_some()
+                    );
+                    assert_eq!(
+                        on_pool(threads, run_harmonic),
+                        reference_harmonic,
+                        "weighted harmonic (n={n}, {dir:?}, masked={}) diverged at {threads} \
                          threads",
                         mask.is_some()
                     );
@@ -442,10 +461,11 @@ fn louvain_parallel_is_thread_count_independent() {
 #[test]
 fn label_propagation_is_thread_count_independent() {
     let t = seeded_graph(400, 4000);
-    let reference = on_pool(1, || label_propagation(&t, None, 20, Some(7), false));
+    let reference = on_pool(1, || label_propagation(&t, None, 20, Some(7), false).labels);
     for &threads in &THREADS {
         assert_eq!(
-            on_pool(threads, || label_propagation(&t, None, 20, Some(7), false)),
+            on_pool(threads, || label_propagation(&t, None, 20, Some(7), false)
+                .labels),
             reference,
             "label propagation diverged at {threads} threads"
         );
@@ -473,9 +493,12 @@ fn label_propagation_parallel_is_thread_count_independent() {
         let mask = ursa_core::EdgeMask::from_bools(&keep);
         for masked in [false, true] {
             let mask = masked.then_some(&mask);
-            let run = || label_propagation(&t, mask, 20, Some(7), true);
+            let run = || label_propagation(&t, mask, 20, Some(7), true).labels;
             let reference = on_pool(1, run);
-            assert_ne!(reference, label_propagation(&t, mask, 20, Some(7), false));
+            assert_ne!(
+                reference,
+                label_propagation(&t, mask, 20, Some(7), false).labels
+            );
             for &threads in &THREADS {
                 assert_eq!(
                     on_pool(threads, run),
@@ -950,14 +973,14 @@ fn the_relabelled_build_is_thread_count_independent() {
     assert_eq!(serial.out().edge_ids, parallel.out().edge_ids);
     let kernels = |t: &Topology| {
         (
-            pagerank(t, None, PageRankParams::default()),
+            pagerank(t, None, PageRankParams::default()).scores,
             connected_components_weak(t, None),
             connected_components_strong(t, None),
             louvain(t, None, 1.0, Some(2), true),
-            label_propagation(t, None, 10, Some(2), true),
+            label_propagation(t, None, 10, Some(2), true).labels,
             // Seeded, and since #172 run on the relabelled numbering itself.
             louvain(t, None, 1.0, Some(2), false),
-            label_propagation(t, None, 10, Some(2), false),
+            label_propagation(t, None, 10, Some(2), false).labels,
         )
     };
     let reference = on_pool(1, || kernels(&parallel));

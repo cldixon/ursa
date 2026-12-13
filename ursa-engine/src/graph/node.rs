@@ -27,7 +27,9 @@
 //!
 //! The node's output is `id` (for per-node functions) plus one column per
 //! [`Output`]: one per algorithm, two per layout (`x` and `y`), and a
-//! statistic's columns, in one row and with no `id`.
+//! statistic's columns, in one row and with no `id`. A per-edge function
+//! (`bridges`) has no `id` either: its rows are edges, its first columns
+//! their keys, `src`, `dst` (node ids) and `edge` (the edge table's row).
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -38,7 +40,7 @@ use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::common::{DFSchema, DFSchemaRef};
 use datafusion::error::Result;
 use datafusion::logical_expr::{Expr, ExprSchemable, LogicalPlan, UserDefinedLogicalNodeCore};
-use ursa_core::catalog::{Call, FunctionSpec, OutputKind};
+use ursa_core::catalog::{Call, ColumnType, FunctionSpec, OutputKind};
 
 use super::functions::{display_call, plan};
 use super::provenance;
@@ -92,7 +94,8 @@ pub struct GraphAlgorithmNode {
     pub weights: Vec<String>,
     /// What the node computes, one value column each.
     pub outputs: Vec<Output>,
-    /// One row per node with an `id` column, or one row for the whole graph.
+    /// One row per node with an `id` column; otherwise one row for the whole
+    /// graph, or one per edge a per-edge function picks out.
     pub per_node: bool,
     /// The node id type: the endpoints' type, with every integer type read as
     /// `Int64` and every string type as `Utf8`, as the Python library reads
@@ -150,11 +153,19 @@ impl GraphAlgorithmNode {
                 (Call::NeighborAgg { agg, .. }, Some(values)) => {
                     super::kernels::neighbors_agg_type(*agg, values.schema().field(1).data_type())
                 }
-                _ => spec.ty.data_type(),
+                _ => super::functions::output_type(spec.ty, &id_type),
             };
             let field = Field::new(&o.name, ty, spec.nullable);
-            fields.push(match output_role(o.call.spec(), field.data_type()) {
-                Some(role) => provenance::field(field, role, &graph, None),
+            // An edge's ends are node keys, labelled with the vertex table
+            // as `induced_edges`' are.
+            let (role, label) = match (spec.ty, spec.name) {
+                (ColumnType::Node, "src") => (Some(provenance::ROLE_SRC), vertex_label.as_deref()),
+                (ColumnType::Node, _) => (Some(provenance::ROLE_DST), vertex_label.as_deref()),
+                (ColumnType::Edge, _) => (Some(provenance::ROLE_EDGE), None),
+                _ => (output_role(o.call.spec(), field.data_type()), None),
+            };
+            fields.push(match role {
+                Some(role) => provenance::field(field, role, &graph, label),
                 None => field,
             });
         }

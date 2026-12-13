@@ -18,13 +18,16 @@
 
 mod betweenness;
 mod bfs;
+mod biconnected;
 mod closeness;
 mod clustering;
 mod components;
 mod degree;
+mod distances;
 pub(crate) mod frontier;
 mod hop;
 mod induced;
+mod kcore;
 mod label_prop;
 mod layout;
 mod levels;
@@ -54,17 +57,24 @@ pub use bfs::{
     shortest_path_weighted, shortest_path_weighted_with_cost,
     shortest_path_weighted_with_cost_masked,
 };
+pub use biconnected::{
+    articulation_points, articulation_points_from, bridges, bridges_from, lowpoint, lowpoint_over,
+    ArticulationPoints, Bridges, Lowpoint,
+};
 pub use closeness::{
-    closeness, closeness_directed, closeness_weighted, closeness_weighted_directed,
+    closeness, closeness_directed, closeness_weighted, closeness_weighted_directed, harmonic,
+    harmonic_weighted,
 };
 pub use clustering::{clustering_coefficient, clustering_from_degrees, clustering_from_triangles};
 pub use components::{connected_components_strong, connected_components_weak};
 pub use degree::degree;
+pub use distances::{distances, distances_masked, Distances};
 pub use hop::{
     k_hop, k_hop_distances_masked, k_hop_masked, k_hop_reached_masked, k_hop_reached_set,
 };
 pub use induced::{induced_edges, InducedEdges};
-pub use label_prop::label_propagation;
+pub use kcore::{core_number, core_number_over};
+pub use label_prop::{label_propagation, Labels};
 pub use layout::{
     fa2_seed_positions, layout_circle, layout_fa2, layout_fr, layout_random, Fa2Params, Fa2State,
     LayoutParams, Positions,
@@ -76,7 +86,7 @@ pub use multilevel::{
     Fa2Multilevel, LevelEdges, MultilevelParams, OrderKeys, ReadEdges,
 };
 pub use neighbor_agg::{neighbor_aggregate, AggKind};
-pub use pagerank::{pagerank, pagerank_weighted, PageRankParams};
+pub use pagerank::{pagerank, pagerank_weighted, PageRank, PageRankParams};
 #[doc(hidden)]
 pub use pagerank::{pagerank_pull, pagerank_with_budget};
 pub use random_walk::{random_walk, random_walk_masked, Walks};

@@ -1,5 +1,5 @@
-//! The traversals in SQL: `hop`, `shortest_path`, `random_walk` and
-//! `induced_edges`.
+//! The traversals in SQL: `hop`, `shortest_path`, `distances`, `random_walk`
+//! and `induced_edges`.
 //!
 //! A traversal returns rows of its own (reached pairs, path edges, walk
 //! steps), not one row per node, and some of its parameters are sets of node
@@ -41,26 +41,30 @@
 //! `induced_edges` (#432) is SQL's own: the Python library has no function
 //! for the edges among a node set ([`TraversalSpec::python`] is false), so
 //! the parity test leaves it out and `tests/traversals.rs` holds it to the
-//! join it stands for.
+//! join it stands for. So is `distances` (URSA-128), the distance from one
+//! source to every node it reaches, which `tests/traversals.rs` holds to
+//! NetworkX's values.
 
 use std::sync::Arc;
 
+use datafusion::arrow::array::BooleanArray;
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, Float64Array, Int64Array};
-use datafusion::arrow::compute::cast;
+use datafusion::arrow::compute::{cast, nullif};
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::{
-    induced_edges, k_hop_distances_masked, random_walk_masked, shortest_path_masked,
-    shortest_path_weighted_with_cost_masked,
+    distances_masked, induced_edges, k_hop_distances_masked, random_walk_masked,
+    shortest_path_masked, shortest_path_weighted_with_cost_masked,
 };
 use ursa_core::catalog::{
-    direction_name, parse_direction, Expected, ParamType, Value, ALL_DIRECTIONS,
+    direction_name, parse_direction, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
 };
 use ursa_core::{Direction, IdMap, Topology};
 
 use super::functions::{
-    direction_arg, expected_text, plan, sql_value, takes, unknown_param_text, Given, Literal,
+    direction_arg, expected_text, plan, range_text, sql_value, takes, unknown_param_text, Given,
+    Literal,
 };
 use super::projection::Columns;
 use super::provenance;
@@ -84,11 +88,20 @@ pub struct TraversalParam {
     pub ty: TraversalParamType,
     /// The value when the argument is not given; `None` if it must be given.
     pub default: Option<Value>,
+    /// The numbers a numeric parameter accepts, as a catalog function's
+    /// ([`Range`]); [`Range::ANY`] otherwise.
+    pub range: Range,
     /// One line on what it does.
     pub doc: &'static str,
 }
 
 impl TraversalParam {
+    /// The parameter, accepting only numbers in `range`.
+    const fn within(mut self, range: Range) -> TraversalParam {
+        self.range = range;
+        self
+    }
+
     /// Whether the parameter is a node id or a set of them.
     pub fn takes_nodes(&self) -> bool {
         matches!(
@@ -145,7 +158,7 @@ impl OutputType {
     }
 }
 
-/// One output column of a traversal. None is nullable.
+/// One output column of a traversal.
 #[derive(Debug, Clone, Copy)]
 pub struct TraversalOutput {
     pub name: &'static str,
@@ -153,6 +166,9 @@ pub struct TraversalOutput {
     /// What the column is, as its field's `ursa.role` says (see
     /// [`super::provenance`]); `None` for a column with no role.
     pub role: Option<&'static str>,
+    /// Whether the column can be null: only `distances`' `predecessor`, null
+    /// for the source.
+    pub nullable: bool,
 }
 
 /// One traversal.
@@ -231,7 +247,7 @@ impl TraversalSpec {
             self.outputs
                 .iter()
                 .map(|o| {
-                    let field = Field::new(o.name, o.ty.data_type(id_type), false);
+                    let field = Field::new(o.name, o.ty.data_type(id_type), o.nullable);
                     let label = match (o.ty, o.role) {
                         (OutputType::Id, _) => vertices,
                         (_, Some(provenance::ROLE_EDGE)) => Some(edges),
@@ -269,12 +285,18 @@ const fn param(
         name,
         ty,
         default,
+        range: Range::ANY,
         doc,
     }
 }
 
 const fn out(name: &'static str, ty: OutputType, role: Option<&'static str>) -> TraversalOutput {
-    TraversalOutput { name, ty, role }
+    TraversalOutput {
+        name,
+        ty,
+        role,
+        nullable: false,
+    }
 }
 
 const DIRECTION: TraversalParam = param(
@@ -365,6 +387,60 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
         strict_ids: true,
     },
     TraversalSpec {
+        name: "distances",
+        summary: "The distance from source to every node it reaches: one (id, distance, hops, \
+                  predecessor) row per node, the source included at distance 0. distance is \
+                  the least total weight of a path, or without a weight its number of edges; \
+                  hops is the number of edges on the path chosen and predecessor the node \
+                  before the last (NULL for the source). Of several shortest paths, the one of \
+                  fewest edges, then the one whose predecessor comes first in the graph's node \
+                  order. A node not reached, or farther than max_distance, has no row. Rows \
+                  are ordered by distance, then hops.",
+        networkx: Some(
+            "nx.single_source_dijkstra_path_length(G, source, cutoff=max_distance, \
+             weight=...) (unweighted: nx.single_source_shortest_path_length)",
+        ),
+        params: &[
+            param(
+                "source",
+                TraversalParamType::Node,
+                None,
+                "The node to measure from: an id, or a query of one value.",
+            ),
+            param(
+                "weight",
+                TraversalParamType::Param(ParamType::Weight),
+                Some(Value::Null),
+                "A non-negative weight per edge, summed along a path; null counts the edges.",
+            ),
+            DIRECTION,
+            param(
+                "max_distance",
+                TraversalParamType::Param(ParamType::OptionalFloat),
+                Some(Value::Null),
+                "The farthest distance to return, inclusive; null is no limit.",
+            )
+            .within(Range::at_least(0.0)),
+        ],
+        outputs: &[
+            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+            // A per-node number, as an algorithm's: `hop`'s distance role is
+            // a whole number of steps from a seed.
+            out(
+                "distance",
+                OutputType::Float64,
+                Some(provenance::ROLE_METRIC),
+            ),
+            out("hops", OutputType::Int64, None),
+            TraversalOutput {
+                nullable: true,
+                ..out("predecessor", OutputType::Id, None)
+            },
+        ],
+        python: false,
+        strict_ids: true,
+    },
+    TraversalSpec {
         name: "random_walk",
         summary: "Random walks along out-edges from each seed: one (walk_id, step, id) row per \
                   step. A walk stops early at a node with no out-edges.",
@@ -442,6 +518,10 @@ pub enum Traversal {
     ShortestPath {
         direction: Direction,
     },
+    Distances {
+        direction: Direction,
+        max_distance: Option<MaxDistance>,
+    },
     RandomWalk {
         steps: u32,
         walks_per_node: u32,
@@ -450,11 +530,44 @@ pub enum Traversal {
     InducedEdges,
 }
 
+/// `distances`' `max_distance`: a finite number, at least 0. Compared and
+/// hashed by its bits, so a [`Traversal`] is `Eq`, `Ord` and `Hash`.
+#[derive(Debug, Clone, Copy)]
+pub struct MaxDistance(pub f64);
+
+impl PartialEq for MaxDistance {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for MaxDistance {}
+
+impl std::hash::Hash for MaxDistance {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.to_bits().hash(state);
+    }
+}
+
+impl PartialOrd for MaxDistance {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for MaxDistance {
+    // `total_cmp` is equal exactly where the bits are.
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
 impl Traversal {
     pub fn spec(&self) -> &'static TraversalSpec {
         let name = match self {
             Traversal::Hop { .. } => "hop",
             Traversal::ShortestPath { .. } => "shortest_path",
+            Traversal::Distances { .. } => "distances",
             Traversal::RandomWalk { .. } => "random_walk",
             Traversal::InducedEdges => "induced_edges",
         };
@@ -472,8 +585,12 @@ impl Traversal {
             (Traversal::Hop { steps, .. }, "steps")
             | (Traversal::RandomWalk { steps, .. }, "steps") => Value::UInt(u64::from(*steps)),
             (Traversal::Hop { direction, .. }, "direction")
-            | (Traversal::ShortestPath { direction }, "direction") => {
+            | (Traversal::ShortestPath { direction }, "direction")
+            | (Traversal::Distances { direction, .. }, "direction") => {
                 Value::Str(direction_name(*direction))
+            }
+            (Traversal::Distances { max_distance, .. }, "max_distance") => {
+                max_distance.map_or(Value::Null, |m| Value::Float(m.0))
             }
             (Traversal::RandomWalk { walks_per_node, .. }, "walks_per_node") => {
                 Value::UInt(u64::from(*walks_per_node))
@@ -523,10 +640,21 @@ pub fn unknown_param(spec: &TraversalSpec, name: &str, given: Option<Given>) -> 
     plan(unknown_param_text(spec.name, name, given, &entries))
 }
 
-/// "random_walk() needs 'steps': random_walk(<graph>, ...)".
+/// "random_walk() needs 'steps': random_walk(<graph>, ...)". A
+/// `shortest_path` without a target points to `distances`, which needs none.
 pub fn missing_param(spec: &TraversalSpec, param: &TraversalParam) -> DataFusionError {
+    let hint = match (spec.name, param.name) {
+        ("shortest_path", "target") => {
+            let distances = lookup("distances").expect("distances has a spec");
+            format!(
+                ". For the distance to every node, use {}",
+                distances.signature()
+            )
+        }
+        _ => String::new(),
+    };
     plan(format!(
-        "{}() needs '{}': {}",
+        "{}() needs '{}': {}{hint}",
         spec.name,
         param.name,
         spec.signature()
@@ -610,7 +738,14 @@ pub fn first_refused_node_id(values: &ArrayRef, id_type: &DataType) -> Option<us
 }
 
 /// Check one literal against a parameter, by the catalog's rules.
-fn check(spec: &TraversalSpec, name: &str, ty: ParamType, literal: &Literal) -> Result<Value> {
+fn check(spec: &TraversalSpec, param: &TraversalParam, literal: &Literal) -> Result<Value> {
+    let name = param.name;
+    let TraversalParamType::Param(ty) = param.ty else {
+        return Err(DataFusionError::Internal(format!(
+            "{}({name}) takes node ids, not a literal",
+            spec.name
+        )));
+    };
     let expected = |want: Expected| {
         plan(format!(
             "{}({name} =>) must be {}; got {literal}",
@@ -626,6 +761,20 @@ fn check(spec: &TraversalSpec, name: &str, ty: ParamType, literal: &Literal) -> 
         ParamType::Count => match int() {
             Some(i) if (0..=i128::from(u32::MAX)).contains(&i) => Ok(Value::UInt(i as u64)),
             _ => Err(expected(Expected::Count)),
+        },
+        ParamType::OptionalFloat => match literal {
+            Literal::Null => Ok(Value::Null),
+            Literal::Number(n) => match n.parse::<f64>() {
+                Ok(x) if !x.is_finite() => Err(expected(Expected::FiniteNumber)),
+                Ok(x) if !param.range.contains(x) => Err(plan(format!(
+                    "{}({name} =>) must be {}; got {literal}",
+                    spec.name,
+                    range_text(&param.range).unwrap_or_else(|| "a number".into())
+                ))),
+                Ok(x) => Ok(Value::Float(x)),
+                Err(_) => Err(expected(Expected::NumberOrNull)),
+            },
+            _ => Err(expected(Expected::NumberOrNull)),
         },
         ParamType::Seed => match (literal, int()) {
             (Literal::Null, _) => Ok(Value::Null),
@@ -678,7 +827,7 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             continue;
         }
         let value = match literals.iter().find(|(n, _)| n == p.name) {
-            Some((_, literal)) => check(spec, p.name, ty, literal)?,
+            Some((_, literal)) => check(spec, p, literal)?,
             None => p.default.ok_or_else(|| missing_param(spec, p))?,
         };
         values.push((p.name, value));
@@ -710,6 +859,13 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
         "shortest_path" => Traversal::ShortestPath {
             direction: direction("direction"),
         },
+        "distances" => Traversal::Distances {
+            direction: direction("direction"),
+            max_distance: match get("max_distance") {
+                Value::Float(x) => Some(MaxDistance(x)),
+                _ => None,
+            },
+        },
         "random_walk" => Traversal::RandomWalk {
             steps: count("steps"),
             walks_per_node: count("walks_per_node"),
@@ -722,7 +878,8 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
 
 /// Run `traversal` over a graph. `nodes` holds, per node parameter in order,
 /// its ids as dense indexes (`None` for an id not in the graph or a null);
-/// `weights` is one `f64` per edge row for a weighted shortest path;
+/// `weights` is one `f64` per edge row for a weighted shortest path or
+/// distances;
 /// `edge_row` gives the edge table's row of an edge of the index (see
 /// `GraphIndex::edge_row`).
 pub fn batch(
@@ -800,6 +957,48 @@ pub(crate) fn batch_of(
                     node(dst),
                     int(step),
                     Box::new(move || Arc::new(Float64Array::from(cost))),
+                ],
+            )
+        }
+        Traversal::Distances {
+            direction,
+            max_distance,
+        } => {
+            let reached = match nodes[0].first().copied().flatten() {
+                Some(source) => distances_masked(
+                    topology,
+                    None,
+                    weights,
+                    source,
+                    max_distance.map(|m| m.0),
+                    direction,
+                ),
+                None => Default::default(),
+            };
+            let hops: Vec<i64> = reached.hops.iter().map(|&h| i64::from(h)).collect();
+            // The source's predecessor is null: its own id, nulled.
+            let is_source: BooleanArray = reached
+                .predecessor
+                .iter()
+                .map(|p| Some(p.is_none()))
+                .collect();
+            let before: Vec<u32> = reached
+                .predecessor
+                .iter()
+                .zip(&reached.node)
+                .map(|(p, v)| p.unwrap_or(*v))
+                .collect();
+            let distance = reached.distance;
+            (
+                hops.len(),
+                vec![
+                    node(reached.node),
+                    Box::new(move || Arc::new(Float64Array::from(distance))),
+                    int(hops),
+                    Box::new(move || {
+                        nullif(&ids.gather_user(&before), &is_source)
+                            .expect("a mask as long as the column")
+                    }),
                 ],
             )
         }
@@ -908,6 +1107,13 @@ mod tests {
             }
         );
         assert_eq!(
+            call("distances", &[]).unwrap(),
+            Traversal::Distances {
+                direction: Direction::Out,
+                max_distance: None
+            }
+        );
+        assert_eq!(
             call("random_walk", &[("steps", num("4"))]).unwrap(),
             Traversal::RandomWalk {
                 steps: 4,
@@ -955,6 +1161,32 @@ mod tests {
              edge both ways (the undirected view)"
         );
         assert_eq!(
+            message(call("distances", &[("max_distance", num("-1"))])),
+            "distances(max_distance =>) must be at least 0; got -1"
+        );
+        assert_eq!(
+            message(call(
+                "distances",
+                &[("max_distance", Literal::String("far".into()))]
+            )),
+            "distances(max_distance =>) must be a number or NULL; got 'far'"
+        );
+        assert_eq!(
+            message(call("distances", &[("max_distance", num("1e400"))])),
+            "distances(max_distance =>) must be a finite number; got 1e400"
+        );
+        assert_eq!(
+            call("distances", &[("max_distance", num("2"))]).unwrap(),
+            Traversal::Distances {
+                direction: Direction::Out,
+                max_distance: Some(MaxDistance(2.0))
+            }
+        );
+        assert_eq!(
+            call("distances", &[("max_distance", Literal::Null)]).unwrap(),
+            call("distances", &[]).unwrap()
+        );
+        assert_eq!(
             call("hop", &[("direction", Literal::String("Both".into()))]).unwrap(),
             Traversal::Hop {
                 steps: 1,
@@ -986,6 +1218,8 @@ mod tests {
             ("random_walk", "sed", Given::List, "seeds"),
             ("shortest_path", "src", Given::Integer, "source"),
             ("shortest_path", "dst", Given::Integer, "target"),
+            ("distances", "cutoff", Given::Number, "max_distance"),
+            ("distances", "src", Given::Integer, "source"),
         ] {
             let message = hint(function, name, given);
             assert!(
@@ -1030,6 +1264,11 @@ mod tests {
             "shortest_path(<graph>, source => <id>, target => <id>, weight => NULL, direction \
              => 'out')"
         );
+        assert_eq!(
+            lookup("distances").unwrap().signature(),
+            "distances(<graph>, source => <id>, weight => NULL, direction => 'out', \
+             max_distance => NULL)"
+        );
     }
 
     #[test]
@@ -1043,6 +1282,11 @@ mod tests {
         assert_eq!(
             path.display(&["0".into(), "33".into()], Some("weight")),
             "shortest_path(source => 0, target => 33, weight => weight, direction => 'out')"
+        );
+        let distances = call("distances", &[("max_distance", num("2.5"))]).unwrap();
+        assert_eq!(
+            distances.display(&["0".into()], None),
+            "distances(source => 0, direction => 'out', max_distance => 2.5)"
         );
     }
 }

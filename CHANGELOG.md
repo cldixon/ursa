@@ -12,6 +12,75 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
+### Added
+
+- **`distances`: how far every node is from one source** (URSA-128).
+  `SELECT * FROM distances(flights, source => 1, weight => distance_km)`
+  returns one `(id, distance, hops, predecessor)` row per node the source
+  reaches, the source included at distance 0, as NetworkX's
+  `single_source_dijkstra_path_length` does. Without a `weight` the distance
+  is the number of edges. `max_distance` is an inclusive cut-off, like
+  NetworkX's `cutoff`, and `direction` is `'out'`, `'in'` or `'both'`.
+  Unreached nodes have no row, so on a disconnected graph only the source's
+  own component comes back. `predecessor` and `hops` describe the path
+  taken: of several shortest paths, the one of fewest edges, then the
+  predecessor first in the graph's node order, so the rows are the same on
+  any thread count. `shortest_path` without a `target` now points to it.
+
+- **Weak points of a network: `articulation_points`, `bridges` and
+  `core_number`** (URSA-129). `articulation_points(g)` returns, per node,
+  whether removing it splits its connected component, how many `pieces` the
+  component falls into without it, and how many nodes are `stranded`
+  outside the largest piece (NetworkX `articulation_points`). `bridges(g)`
+  returns one `(src, dst, edge)` row per edge whose removal splits a
+  component, `edge` being the edge table's row (NetworkX `bridges`); it is
+  the first algorithm that returns edges. A row each way between two nodes
+  is one edge; two rows the same way are two, so neither is a bridge.
+  `core_number(g)` gives each node's k-core number (NetworkX `core_number`),
+  counting each neighbour once and ignoring self-loops. All three read
+  edges as undirected and treat each component of a disconnected graph on
+  its own.
+
+- **`harmonic`, harmonic centrality** (URSA-127). The sum of `1 / distance`
+  over the nodes a node reaches, as `nx.harmonic_centrality`, not
+  normalised. An unreached node adds nothing, so it needs no correction on
+  a disconnected graph. It takes `weight` and `direction` as `closeness`
+  does (`'out'` is NetworkX's on `G.reverse()`, `'in'` on `G`, `'both'` on
+  the undirected graph).
+
+### Changed
+
+- **PageRank's defaults and stop are NetworkX's, and an answer that is not
+  final says so** (URSA-132). `pagerank` runs up to `max_iter => 100` (was
+  30) and stops when an iteration changes the scores by less than node
+  count × `tol` in total, as NetworkX does (it was `tol`), so its default
+  scores are NetworkX's default scores. A run that reaches `max_iter`
+  first returns its scores with a notice: `pagerank() did not converge in
+  100 iterations (max_iter => 100), so its scores are approximate; pass a
+  larger max_iter, such as max_iter => 1000`, alone or in
+  `algorithms(...)`, weighted or not. `label_propagation` runs up to
+  `max_iter => 100` sweeps (was 20), with the same notice when its labels
+  are still changing. `diameter` is exact by default when a search from
+  every node takes at most 2^30 node and edge visits (any graph of up to
+  4,096 nodes and 258,000 edges); above that it is a lower bound from 128
+  sources, with a notice. `approximate => false` is always exact and
+  `approximate => true` is always the bound, with no notice. Notices go to
+  stderr as `ursa: …`; `SET ursa.notices = 'off'` silences them. PageRank
+  scores change wherever the old run stopped at 30 iterations or by the
+  old stop, as do diameters that used to be bounds.
+
+- **`closeness` scales by the share of the graph a node reaches**
+  (URSA-127). On a graph that is not strongly connected, closeness was the
+  number of nodes a node reaches over the sum of their distances, so a node
+  that reaches only one neighbour scored 1.0, above every hub. It now
+  multiplies that by `reached / (n - 1)`, the Wasserman–Faust correction
+  NetworkX applies by default: `closeness(g)` is
+  `nx.closeness_centrality(G.reverse())`, and `direction => 'in'` is
+  `nx.closeness_centrality(G)`. Scores change wherever a node does not
+  reach every other node. `n` counts every node, so with a vertex table
+  more keys give lower scores. `wf_improved => false` gives the unscaled
+  score.
+
 ## [0.15.3] — 2026-12-13
 
 ### Fixed

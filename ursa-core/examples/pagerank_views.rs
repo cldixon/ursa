@@ -212,9 +212,9 @@ fn main() {
     let run = |t: &Topology, masked: bool, weighted: bool, p: PageRankParams| {
         let m = masked.then_some(&mask);
         if weighted {
-            pagerank_weighted(t, &weights, m, p)
+            pagerank_weighted(t, &weights, m, p).scores
         } else {
-            pagerank(t, m, p)
+            pagerank(t, m, p).scores
         }
     };
 
@@ -302,10 +302,10 @@ fn main() {
     let p = params(iterations);
     println!(
         "same bits as the run on the graph of the kept rows: masked {}, masked and weighted {}",
-        same_bits(&scores[0], &pagerank(&rebuilt, None, p)),
+        same_bits(&scores[0], &pagerank(&rebuilt, None, p).scores),
         same_bits(
             &scores[2],
-            &pagerank_weighted(&rebuilt, &kept_weights, None, p)
+            &pagerank_weighted(&rebuilt, &kept_weights, None, p).scores
         ),
     );
 }

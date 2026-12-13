@@ -129,7 +129,10 @@ fn main() {
             println!("in-ids alone: {:.2} s", at.elapsed().as_secs_f64());
             h
         }
-        "pagerank" => fnv(pagerank(&t, None, params).iter().map(|x| x.to_bits())),
+        "pagerank" => fnv(pagerank(&t, None, params)
+            .scores
+            .iter()
+            .map(|x| x.to_bits())),
         "weighted-pagerank" => {
             let w: Vec<f64> = (0..t.n_edges()).map(|e| (e % 7) as f64 + 1.0).collect();
             // The ids and the transpose apart from the iterations.
@@ -140,6 +143,7 @@ fn main() {
                 at.elapsed().as_secs_f64()
             );
             fnv(pagerank_weighted(&t, &w, None, params)
+                .scores
                 .iter()
                 .map(|x| x.to_bits()))
         }

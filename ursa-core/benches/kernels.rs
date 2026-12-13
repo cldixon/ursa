@@ -280,10 +280,10 @@ fn bench_linear(c: &mut Criterion) {
             b.iter(|| degree(&t, None, Direction::Both))
         });
         g.bench_function(BenchmarkId::new("pagerank", name), |b| {
-            b.iter(|| pagerank(&t, None, pr))
+            b.iter(|| pagerank(&t, None, pr).scores)
         });
         g.bench_function(BenchmarkId::new("pagerank_weighted", name), |b| {
-            b.iter(|| pagerank_weighted(&t, &w, None, pr))
+            b.iter(|| pagerank_weighted(&t, &w, None, pr).scores)
         });
         g.bench_function(BenchmarkId::new("components_weak", name), |b| {
             b.iter(|| connected_components_weak(&t, None))
@@ -298,7 +298,7 @@ fn bench_linear(c: &mut Criterion) {
             b.iter(|| clustering_coefficient(&t, None))
         });
         g.bench_function(BenchmarkId::new("label_propagation", name), |b| {
-            b.iter(|| label_propagation(&t, None, 10, Some(42), false))
+            b.iter(|| label_propagation(&t, None, 10, Some(42), false).labels)
         });
         // ~100 sampled Brandes sources at every size.
         let frac = 100.0 / t.n_nodes() as f64;
@@ -392,16 +392,16 @@ fn bench_scale(c: &mut Criterion) {
     let name = "rmat/32M";
 
     g.bench_function(BenchmarkId::new("pagerank", name), |b| {
-        b.iter(|| pagerank(&t, None, pr))
+        b.iter(|| pagerank(&t, None, pr).scores)
     });
     g.bench_function(BenchmarkId::new("pagerank_1_thread", name), |b| {
-        b.iter(|| one_thread.install(|| pagerank(&t, None, pr)))
+        b.iter(|| one_thread.install(|| pagerank(&t, None, pr).scores))
     });
     g.bench_function(BenchmarkId::new("pagerank_masked", name), |b| {
-        b.iter(|| pagerank(&t, Some(&mask), pr))
+        b.iter(|| pagerank(&t, Some(&mask), pr).scores)
     });
     g.bench_function(BenchmarkId::new("pagerank_weighted", name), |b| {
-        b.iter(|| pagerank_weighted(&t, &w, None, pr))
+        b.iter(|| pagerank_weighted(&t, &w, None, pr).scores)
     });
     g.bench_function(BenchmarkId::new("components_weak", name), |b| {
         b.iter(|| connected_components_weak(&t, None))
@@ -416,7 +416,7 @@ fn bench_scale(c: &mut Criterion) {
         b.iter(|| connected_components_strong(&t, None))
     });
     g.bench_function(BenchmarkId::new("label_propagation", name), |b| {
-        b.iter(|| label_propagation(&t, None, 2, Some(42), false))
+        b.iter(|| label_propagation(&t, None, 2, Some(42), false).labels)
     });
     g.bench_function(BenchmarkId::new("bfs_out", name), |b| {
         b.iter(|| bfs_distances(&t, hub, Direction::Out))
@@ -438,7 +438,7 @@ fn bench_scale(c: &mut Criterion) {
         packed.incoming();
         let name = "rmat-compressed/32M";
         g.bench_function(BenchmarkId::new("pagerank", name), |b| {
-            b.iter(|| pagerank(&packed, None, pr))
+            b.iter(|| pagerank(&packed, None, pr).scores)
         });
         g.bench_function(BenchmarkId::new("components_weak", name), |b| {
             b.iter(|| connected_components_weak(&packed, None))
@@ -454,7 +454,7 @@ fn bench_scale(c: &mut Criterion) {
         let sparse = build(16 * e.n);
         let name = "rmat-isolated/32M";
         g.bench_function(BenchmarkId::new("pagerank", name), |b| {
-            b.iter(|| pagerank(&sparse, None, pr))
+            b.iter(|| pagerank(&sparse, None, pr).scores)
         });
         g.bench_function(BenchmarkId::new("components_weak", name), |b| {
             b.iter(|| connected_components_weak(&sparse, None))

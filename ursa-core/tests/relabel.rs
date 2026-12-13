@@ -245,7 +245,7 @@ fn counts_and_partitions_are_the_same() {
                 &plain,
                 &relabelled,
                 None,
-                |t| label_propagation(t, None, 20, Some(3), parallel),
+                |t| label_propagation(t, None, 20, Some(3), parallel).labels,
                 &format!("label propagation (parallel: {parallel})"),
             );
         }
@@ -287,16 +287,16 @@ fn counts_and_partitions_are_the_same() {
                 avg_path_length(&relabelled, None, Some(0.1), dir)
             );
             assert_eq!(
-                diameter(&plain, None, true, dir),
-                diameter(&relabelled, None, true, dir)
+                diameter(&plain, None, Some(true), dir),
+                diameter(&relabelled, None, Some(true), dir)
             );
         }
         // Floats summed in node order: the same within a tolerance.
         close(
-            &pagerank(&plain, None, PageRankParams::default()),
+            &pagerank(&plain, None, PageRankParams::default()).scores,
             &back(
                 &relabelled,
-                &pagerank(&relabelled, None, PageRankParams::default()),
+                &pagerank(&relabelled, None, PageRankParams::default()).scores,
             ),
             "pagerank",
         );
@@ -309,10 +309,10 @@ fn counts_and_partitions_are_the_same() {
             "sampled betweenness",
         );
         close(
-            &closeness_directed(&plain, None, Direction::Out),
+            &closeness_directed(&plain, None, Direction::Out, true),
             &back(
                 &relabelled,
-                &closeness_directed(&relabelled, None, Direction::Out),
+                &closeness_directed(&relabelled, None, Direction::Out, true),
             ),
             "closeness",
         );
@@ -345,7 +345,7 @@ fn a_subgraph_mask_applies_unchanged() {
         &plain,
         &relabelled,
         Some(&mask),
-        |t| label_propagation(t, Some(&mask), 10, Some(1), true),
+        |t| label_propagation(t, Some(&mask), 10, Some(1), true).labels,
         "masked label propagation",
     );
 }

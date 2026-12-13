@@ -355,7 +355,7 @@ fn main() {
             }
             "label-propagation" => {
                 // Described after the clock stops: the modularity takes a pass.
-                communities = Some(label_propagation(&t, None, 20, Some(1), parallel));
+                communities = Some(label_propagation(&t, None, 20, Some(1), parallel).labels);
                 String::new()
             }
             "louvain" => {
@@ -469,7 +469,7 @@ fn main() {
                 )
             }
             "closeness-weighted" => {
-                let c = closeness_weighted_directed(&t, &w, None, dir);
+                let c = closeness_weighted_directed(&t, &w, None, dir, true);
                 let hash = fnv(c.iter().map(|x| x.to_bits()));
                 format!("{dir:?}, result hash {hash:016x}")
             }
@@ -480,7 +480,7 @@ fn main() {
                 format!("{sources} sources, result hash {hash:016x}")
             }
             "closeness" => {
-                let c = closeness_directed(&t, None, dir);
+                let c = closeness_directed(&t, None, dir, true);
                 let hash = fnv(c.iter().map(|x| x.to_bits()));
                 format!("{dir:?}, result hash {hash:016x}")
             }

@@ -39,6 +39,7 @@
 
 use std::fmt;
 
+use datafusion::arrow::datatypes::DataType;
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::catalog::{
     self, Arg, Call, ColumnType, Expected, Family, FunctionSpec, OutputSpec, ParamError,
@@ -214,9 +215,28 @@ pub fn outputs(spec: &FunctionSpec) -> Vec<OutputSpec> {
 }
 
 /// Whether `spec` returns one row per node (an algorithm), as
-/// opposed to one row for the whole graph (a statistic).
+/// opposed to one row for the whole graph (a statistic) or one per edge it
+/// picks out (`bridges`).
 pub fn is_per_node(spec: &FunctionSpec) -> bool {
     spec.shape == Shape::PerNode
+}
+
+/// Whether `spec` returns one row per edge it picks out (`bridges`), its
+/// first columns the edge's keys `src`, `dst` and `edge`.
+pub fn is_per_edge(spec: &FunctionSpec) -> bool {
+    spec.shape == Shape::PerEdge
+}
+
+/// The SQL type of an output column of type `ty` over a graph whose node ids
+/// are `id_type`: an edge's end ([`ColumnType::Node`]) is a node id, and an
+/// edge ([`ColumnType::Edge`]) its row in the edge table, an `Int64` as
+/// `induced_edges` and `edges(p)` number it (see `kernels`).
+pub fn output_type(ty: ColumnType, id_type: &DataType) -> DataType {
+    match ty {
+        ColumnType::Node => id_type.clone(),
+        ColumnType::Edge => DataType::Int64,
+        ty => ty.data_type(),
+    }
 }
 
 /// `neighbors_agg(values => (SELECT id, value FROM ...))`: the node values as
@@ -363,6 +383,10 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
     ("damping", &["alpha", "damping_factor"]),
     ("direction", &["dir", "orientation"]),
     ("weight", &["weights", "weight_column"]),
+    (
+        "max_distance",
+        &["cutoff", "max_dist", "max_cost", "radius"],
+    ),
 ];
 
 /// The name to suggest for the unknown parameter `name` of a function whose
@@ -693,7 +717,7 @@ mod tests {
             call("pagerank", &[]).unwrap(),
             Call::PageRank {
                 damping: 0.85,
-                max_iter: 30,
+                max_iter: 100,
                 tol: 1e-6,
                 direction: Direction::Out
             }
@@ -720,7 +744,7 @@ mod tests {
         assert_eq!(
             call("diameter", &[]).unwrap(),
             Call::Diameter {
-                approximate: true,
+                approximate: None,
                 direction: Direction::Out
             }
         );
@@ -788,9 +812,13 @@ mod tests {
         assert_eq!(
             call("diameter", &[("approximate", Literal::Boolean(false))]).unwrap(),
             Call::Diameter {
-                approximate: false,
+                approximate: Some(false),
                 direction: Direction::Out
             }
+        );
+        assert_eq!(
+            call("diameter", &[("approximate", Literal::Null)]).unwrap(),
+            call("diameter", &[]).unwrap()
         );
         assert_eq!(
             call("betweenness", &[("sample", Literal::Null)]).unwrap(),
@@ -881,7 +909,7 @@ mod tests {
         }
         assert_eq!(
             message(call("diameter", &[("approximate", num("1"))])),
-            "diameter(approximate =>) must be a boolean; got 1"
+            "diameter(approximate =>) must be a boolean or NULL; got 1"
         );
         assert_eq!(
             message(call("pagerank", &[("direction", s("up"))])),
@@ -1113,7 +1141,7 @@ mod tests {
     fn signatures_show_defaults() {
         assert_eq!(
             signature(lookup("pagerank").unwrap()),
-            "pagerank(<graph>, damping => 0.85, max_iter => 30, tol => 1e-6, weight => NULL, \
+            "pagerank(<graph>, damping => 0.85, max_iter => 100, tol => 1e-6, weight => NULL, \
              direction => 'out')"
         );
         assert_eq!(
@@ -1127,11 +1155,11 @@ mod tests {
         let pagerank = call("pagerank", &[]).unwrap();
         assert_eq!(
             display_call(&pagerank, None),
-            "pagerank(damping => 0.85, max_iter => 30, tol => 1e-6, direction => 'out')"
+            "pagerank(damping => 0.85, max_iter => 100, tol => 1e-6, direction => 'out')"
         );
         assert_eq!(
             display_call(&pagerank, Some("w")),
-            "pagerank(damping => 0.85, max_iter => 30, tol => 1e-6, weight => w, \
+            "pagerank(damping => 0.85, max_iter => 100, tol => 1e-6, weight => w, \
              direction => 'out')"
         );
         assert_eq!(

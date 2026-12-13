@@ -476,7 +476,7 @@ CASES = {
     "stat_approximate": (
         lambda: ur.diameter(e(), approximate=bad("x")),
         TypeError,
-        "diameter(approximate=) must be a bool; got 'x' (str)",
+        "diameter(approximate=) must be a bool or None; got 'x' (str)",
     ),
     "stat_then_graph_column": (
         lambda: ur.density(e(), lazy=True).with_columns(x=ur.degree(e())),

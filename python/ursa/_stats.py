@@ -130,21 +130,31 @@ def avg_path_length(
 
 @overload
 def diameter(
-    edges: EdgeFrame, approximate: bool = ..., direction: str = ..., *, lazy: Literal[False] = ...
+    edges: EdgeFrame,
+    approximate: bool | None = ...,
+    direction: str = ...,
+    *,
+    lazy: Literal[False] = ...,
 ) -> int: ...
 @overload
 def diameter(
-    edges: EdgeFrame, approximate: bool = ..., direction: str = ..., *, lazy: Literal[True]
+    edges: EdgeFrame, approximate: bool | None = ..., direction: str = ..., *, lazy: Literal[True]
 ) -> NodeFrame: ...
 def diameter(
-    edges: EdgeFrame, approximate: bool = True, direction: str = "out", *, lazy: bool = False
+    edges: EdgeFrame,
+    approximate: bool | None = None,
+    direction: str = "out",
+    *,
+    lazy: bool = False,
 ) -> int | NodeFrame:
     """Graph diameter — the longest shortest path over reachable pairs: an int,
     or with ``lazy=True`` a lazy one-row frame with one ``diameter`` column
     (``Int64``). ``direction`` (default ``"out"``) is the way edges are followed;
     ``"both"`` ignores direction, giving ``nx.diameter(G.to_undirected())`` on a
-    connected graph. ``approximate`` (default) is a lower-bound estimate; pass
-    ``approximate=False`` for the exact value.
+    connected graph. ``approximate=None`` (default) is exact when that takes at
+    most 2**30 node and edge visits, and otherwise a lower bound from 128
+    sources; ``approximate=False`` is always exact, ``approximate=True`` always
+    the bound.
 
     Over a filtered edge frame or a traversal result only the kept edges are
     followed, and the estimate picks its sources among the nodes at an end of a

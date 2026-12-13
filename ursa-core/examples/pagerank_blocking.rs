@@ -202,9 +202,9 @@ fn main() {
         max_iter,
         tol: -1.0,
     };
-    let kernel = |t: &Topology, p: PageRankParams| pagerank(t, None, p);
-    let push = |t: &Topology, p: PageRankParams| pagerank_with_budget(t, p, budget);
-    let pull = |t: &Topology, p: PageRankParams| pagerank_pull(t, p);
+    let kernel = |t: &Topology, p: PageRankParams| pagerank(t, None, p).scores;
+    let push = |t: &Topology, p: PageRankParams| pagerank_with_budget(t, p, budget).scores;
+    let pull = |t: &Topology, p: PageRankParams| pagerank_pull(t, p).scores;
 
     let n = (1usize << scale) * spread as usize;
     // As the engine builds it: nodes by in-degree.
@@ -226,7 +226,7 @@ fn main() {
     // The scores to compare with: the pull over sorted segments.
     let sorted_pull = {
         let sorted = build().with_sorted_segments();
-        pagerank_pull(&sorted, params(iterations))
+        pagerank_pull(&sorted, params(iterations)).scores
     };
 
     // A first run of each: no reverse adjacency yet.

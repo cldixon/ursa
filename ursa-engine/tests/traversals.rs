@@ -1,6 +1,8 @@
-//! Traversals as table functions: `hop`, `shortest_path` and `random_walk`,
-//! their node-id arguments (a list, a subquery, one id), plans and errors.
-//! Their values against the Python library are in `parity.rs`.
+//! Traversals as table functions: `hop`, `shortest_path`, `distances` and
+//! `random_walk`, their node-id arguments (a list, a subquery, one id), plans
+//! and errors. Their values against the Python library are in `parity.rs`;
+//! `distances`, which the Python library does not have, is held to
+//! NetworkX's values here.
 
 use std::path::{Path, PathBuf};
 
@@ -101,6 +103,7 @@ async fn a_traversal_gives_its_rows_in_batches_of_the_batch_size() {
         "SELECT * FROM hop(karate, seeds => [0], steps => 3, direction => 'both')",
         "SELECT * FROM hop(lesmis, seeds => ['Valjean', 'Marius'], direction => 'both')",
         "SELECT * FROM hop(karate, seeds => [])",
+        "SELECT * FROM distances(lesmis, source => 'Valjean', direction => 'both')",
     ] {
         let one = whole.sql(sql).await.unwrap().collect().await.unwrap();
         let many = small.sql(sql).await.unwrap().collect().await.unwrap();
@@ -701,7 +704,9 @@ async fn errors_are_for_people() {
         (
             "SELECT * FROM shortest_path(karate, source => 0)",
             "shortest_path() needs 'target': shortest_path(<graph>, source => <id>, target => \
-             <id>, weight => NULL, direction => 'out')",
+             <id>, weight => NULL, direction => 'out'). For the distance to every node, use \
+             distances(<graph>, source => <id>, weight => NULL, direction => 'out', \
+             max_distance => NULL)",
         ),
         (
             "SELECT * FROM shortest_path(lesmis, source => 'Valjean', target => 'Marius', \
@@ -1047,6 +1052,7 @@ async fn a_traversal_builds_only_the_columns_the_query_reads() {
         hop,
         "hop(lesmis, seeds => ['Valjean'], steps => 1, direction => 'both')",
         "shortest_path(lesmis, source => 'Valjean', target => 'Marius')",
+        "distances(lesmis, source => 'Valjean', weight => weight, direction => 'both')",
         "random_walk(karate, seeds => [0, 5], steps => 4, walks_per_node => 2, random_seed => 7)",
         "induced_edges(lesmis, nodes => ['Valjean', 'Javert', 'Cosette', 'Marius'])",
     ] {
@@ -1074,5 +1080,379 @@ async fn a_traversal_builds_only_the_columns_the_query_reads() {
             count.contains(&format!("| {} ", whole.num_rows())),
             "{function}: {count}"
         );
+    }
+}
+
+/// The classic Dijkstra example as roads between towns (`km`), directed,
+/// with 7 leading into it and 10 -> 11 -> 12 apart from it. Its towns are
+/// first seen in the order 1, 2, 3, 6, 4, 5, 7, 10, 11, 12.
+async fn roads() -> SessionContext {
+    let ctx = new_session();
+    ctx.sql(
+        "CREATE VIEW roads AS SELECT * FROM (VALUES \
+         (1, 2, 7.0), (1, 3, 9.0), (1, 6, 14.0), (2, 3, 10.0), (2, 4, 15.0), (3, 4, 11.0), \
+         (3, 6, 2.0), (6, 5, 9.0), (4, 5, 6.0), (7, 1, 3.0), (10, 11, 1.0), (11, 12, 1.0)) \
+         AS t(src, dst, km)",
+    )
+    .await
+    .unwrap();
+    create_graph(&ctx, def("roads", "roads", None), false, false)
+        .await
+        .unwrap();
+    ctx
+}
+
+/// URSA-128: `distances` against NetworkX 3.7 on `roads`. Each expected
+/// table is `nx.single_source_dijkstra(G, source, cutoff=, weight='km')`
+/// (unweighted: `single_source_shortest_path_length` and
+/// `single_source_shortest_path`) on `G = nx.DiGraph(edges)`, `G.reverse()`
+/// for `in` and `G.to_undirected()` for `both`: the distance, then the
+/// length and the next-to-last node of NetworkX's path. Where a node has two
+/// shortest paths, the rule (fewest edges, then the predecessor first in
+/// node order) picks the one NetworkX returns.
+#[tokio::test]
+async fn distances_match_networkx() {
+    let ctx = roads().await;
+    for (call, expected) in [
+        (
+            "distances(roads, source => 1, weight => km)",
+            "\
++----+----------+------+-------------+
+| id | distance | hops | predecessor |
++----+----------+------+-------------+
+| 1  | 0.0      | 0    |             |
+| 2  | 7.0      | 1    | 1           |
+| 3  | 9.0      | 1    | 1           |
+| 6  | 11.0     | 2    | 3           |
+| 4  | 20.0     | 2    | 3           |
+| 5  | 20.0     | 3    | 6           |
++----+----------+------+-------------+",
+        ),
+        // Unweighted: the number of edges. 4 is two edges away through 2
+        // or 3: 2, first seen.
+        (
+            "distances(roads, source => 1)",
+            "\
++----+----------+------+-------------+
+| id | distance | hops | predecessor |
++----+----------+------+-------------+
+| 1  | 0.0      | 0    |             |
+| 2  | 1.0      | 1    | 1           |
+| 3  | 1.0      | 1    | 1           |
+| 6  | 1.0      | 1    | 1           |
+| 4  | 2.0      | 2    | 2           |
+| 5  | 2.0      | 2    | 6           |
++----+----------+------+-------------+",
+        ),
+        // Against the edges: 2 is 21 from 5 by 2 -> 4 -> 5 and by
+        // 2 -> 3 -> 6 -> 5; the one of fewer edges.
+        (
+            "distances(roads, source => 5, weight => km, direction => 'in')",
+            "\
++----+----------+------+-------------+
+| id | distance | hops | predecessor |
++----+----------+------+-------------+
+| 5  | 0.0      | 0    |             |
+| 4  | 6.0      | 1    | 5           |
+| 6  | 9.0      | 1    | 5           |
+| 3  | 11.0     | 2    | 6           |
+| 1  | 20.0     | 3    | 3           |
+| 2  | 21.0     | 2    | 4           |
+| 7  | 23.0     | 4    | 1           |
++----+----------+------+-------------+",
+        ),
+        // Both ways, up to 11 km inclusive: 6 is at exactly 11.
+        (
+            "distances(roads, source => 1, weight => km, direction => 'both', max_distance => 11)",
+            "\
++----+----------+------+-------------+
+| id | distance | hops | predecessor |
++----+----------+------+-------------+
+| 1  | 0.0      | 0    |             |
+| 7  | 3.0      | 1    | 1           |
+| 2  | 7.0      | 1    | 1           |
+| 3  | 9.0      | 1    | 1           |
+| 6  | 11.0     | 2    | 3           |
++----+----------+------+-------------+",
+        ),
+        // A disconnected graph: only the source's own component.
+        (
+            "distances(roads, source => 10, direction => 'both')",
+            "\
++----+----------+------+-------------+
+| id | distance | hops | predecessor |
++----+----------+------+-------------+
+| 10 | 0.0      | 0    |             |
+| 11 | 1.0      | 1    | 10          |
+| 12 | 2.0      | 2    | 11          |
++----+----------+------+-------------+",
+        ),
+        (
+            "distances(roads, source => 7, max_distance => 2)",
+            "\
++----+----------+------+-------------+
+| id | distance | hops | predecessor |
++----+----------+------+-------------+
+| 7  | 0.0      | 0    |             |
+| 1  | 1.0      | 1    | 7           |
+| 2  | 2.0      | 2    | 1           |
+| 3  | 2.0      | 2    | 1           |
+| 6  | 2.0      | 2    | 1           |
++----+----------+------+-------------+",
+        ),
+        // A cut-off of 0 is the source alone; so is a node with no edge out.
+        (
+            "distances(roads, source => 1, weight => km, max_distance => 0)",
+            "\
++----+----------+------+-------------+
+| id | distance | hops | predecessor |
++----+----------+------+-------------+
+| 1  | 0.0      | 0    |             |
++----+----------+------+-------------+",
+        ),
+        (
+            "distances(roads, source => 12)",
+            "\
++----+----------+------+-------------+
+| id | distance | hops | predecessor |
++----+----------+------+-------------+
+| 12 | 0.0      | 0    |             |
++----+----------+------+-------------+",
+        ),
+    ] {
+        let out = table(&ctx, &format!("SELECT * FROM {call}")).await.unwrap();
+        assert_eq!(out, expected, "{call}");
+    }
+}
+
+/// URSA-128 on the datasets: string ids, weights, and a graph over a
+/// filtered view. The expected values are NetworkX 3.7's on
+/// `nx.MultiGraph` / `nx.MultiDiGraph` of the same CSV files:
+/// `single_source_dijkstra_path_length(G, 'Valjean', cutoff=3,
+/// weight='weight')` and so on, counted by distance.
+#[tokio::test]
+async fn distances_on_the_datasets_match_networkx() {
+    let ctx = karate_and_lesmis().await;
+    let by_distance = |sql: &str| {
+        let ctx = ctx.clone();
+        let sql = format!(
+            "SELECT distance, count(*) AS n FROM {sql} GROUP BY distance ORDER BY distance"
+        );
+        async move { table(&ctx, &sql).await.unwrap() }
+    };
+    // nx.single_source_shortest_path_length(U, 0): 1, 16, 9 and 8 nodes at
+    // 0, 1, 2 and 3; every member is reached.
+    assert_eq!(
+        by_distance("distances(karate, source => 0, direction => 'both')").await,
+        "\
++----------+----+
+| distance | n  |
++----------+----+
+| 0.0      | 1  |
+| 1.0      | 16 |
+| 2.0      | 9  |
+| 3.0      | 8  |
++----------+----+"
+    );
+    // Along the stored direction 0 reaches 23 members; against it, none.
+    assert_eq!(
+        rows(&ctx, "SELECT * FROM distances(karate, source => 0)").await,
+        24
+    );
+    assert_eq!(
+        rows(
+            &ctx,
+            "SELECT * FROM distances(karate, source => 0, direction => 'in')"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        by_distance(
+            "distances(lesmis, source => 'Valjean', weight => weight, direction => 'both', \
+             max_distance => 3)"
+        )
+        .await,
+        "\
++----------+----+
+| distance | n  |
++----------+----+
+| 0.0      | 1  |
+| 1.0      | 14 |
+| 2.0      | 17 |
+| 3.0      | 26 |
++----------+----+"
+    );
+    // Nodes with one shortest path: NetworkX's path, its length and the
+    // node before the last.
+    let out = table(
+        &ctx,
+        "SELECT id, distance, hops, predecessor \
+         FROM distances(lesmis, source => 'Valjean', weight => weight, direction => 'both', \
+                        max_distance => 3) \
+         WHERE id IN ('Valjean', 'Gavroche', 'Enjolras', 'LtGillenormand', 'Combeferre') \
+         ORDER BY id",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out,
+        "\
++----------------+----------+------+--------------+
+| id             | distance | hops | predecessor  |
++----------------+----------+------+--------------+
+| Combeferre     | 3.0      | 3    | Grantaire    |
+| Enjolras       | 2.0      | 2    | Claquesous   |
+| Gavroche       | 1.0      | 1    | Valjean      |
+| LtGillenormand | 3.0      | 2    | Gillenormand |
+| Valjean        | 0.0      | 0    |              |
++----------------+----------+------+--------------+"
+    );
+    // The whole graph both ways: 77 nodes, at most 7 away, 235 in all.
+    let out = table(
+        &ctx,
+        "SELECT count(*) AS n, max(distance) AS far, sum(distance) AS total \
+         FROM distances(lesmis, source => 'Valjean', weight => weight, direction => 'both')",
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("| 77 | 7.0 | 235.0 |"), "{out}");
+    // Along the stored direction: 58 nodes, at most 9 away, 167 in all;
+    // against it, 5 nodes, 17 in all.
+    let out = table(
+        &ctx,
+        "SELECT count(*) AS n, max(distance) AS far, sum(distance) AS total \
+         FROM distances(lesmis, source => 'Valjean', weight => weight)",
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("| 58 | 9.0 | 167.0 |"), "{out}");
+    let out = table(
+        &ctx,
+        "SELECT count(*) AS n, sum(distance) AS total \
+         FROM distances(lesmis, source => 'Valjean', weight => weight, direction => 'in')",
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("| 5 | 17.0  |"), "{out}");
+    // A graph over a filtered view, the edges of weight 2 or more:
+    // nx.single_source_shortest_path_length of that graph.
+    ctx.sql("CREATE VIEW strong AS SELECT * FROM lesmis_edges WHERE weight >= 2")
+        .await
+        .unwrap();
+    create_graph(&ctx, def("strong", "strong", None), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        by_distance("distances(strong, source => 'Valjean', direction => 'both')").await,
+        "\
++----------+----+
+| distance | n  |
++----------+----+
+| 0.0      | 1  |
+| 1.0      | 22 |
+| 2.0      | 29 |
+| 3.0      | 5  |
+| 4.0      | 1  |
++----------+----+"
+    );
+}
+
+/// URSA-128: the source as a query, its columns and their types, and the
+/// errors.
+#[tokio::test]
+async fn distances_takes_a_source_and_explains_its_errors() {
+    let ctx = karate_and_lesmis().await;
+    // One source from a query; none, or one not in the graph, reaches
+    // nothing.
+    assert_eq!(
+        rows(
+            &ctx,
+            "SELECT * FROM distances(karate, source => (SELECT 33), direction => 'both')"
+        )
+        .await,
+        34
+    );
+    for sql in [
+        "SELECT * FROM distances(karate, source => NULL)",
+        "SELECT * FROM distances(karate, source => (SELECT 99))",
+        "SELECT * FROM distances(karate, source => (SELECT id FROM karate.nodes WHERE id < 0))",
+    ] {
+        assert_eq!(rows(&ctx, sql).await, 0, "{sql}");
+    }
+    let out = table(
+        &ctx,
+        "DESCRIBE SELECT * FROM distances(lesmis, source => 'Valjean')",
+    )
+    .await
+    .unwrap();
+    for column in [
+        "| id          | Utf8      | NO          |",
+        "| distance    | Float64   | NO          |",
+        "| hops        | Int64     | NO          |",
+        "| predecessor | Utf8      | YES         |",
+    ] {
+        assert!(out.contains(column), "{out}");
+    }
+    for (sql, expected) in [
+        (
+            "SELECT * FROM distances(karate)",
+            "distances() needs 'source': distances(<graph>, source => <id>, weight => NULL, \
+             direction => 'out', max_distance => NULL)",
+        ),
+        (
+            "SELECT * FROM distances(karate, source => 99)",
+            "distances(source =>): 99 is not a node of graph 'karate'",
+        ),
+        (
+            "SELECT * FROM distances(karate, source => [0, 1])",
+            "distances(source =>) takes one node id, not a list; got [0, 1]",
+        ),
+        (
+            "SELECT * FROM distances(karate, source => (SELECT id FROM karate.nodes))",
+            "distances(source =>) must be one node id; its query returned 34 rows",
+        ),
+        (
+            "SELECT * FROM distances(karate, source => 'a')",
+            "distances(source =>) must be a node id of graph 'karate', which is an integer; got \
+             'a'",
+        ),
+        (
+            "SELECT * FROM distances(karate, source => 0, max_distance => -1)",
+            "distances(max_distance =>) must be at least 0; got -1",
+        ),
+        (
+            "SELECT * FROM distances(karate, source => 0, max_distance => 'far')",
+            "distances(max_distance =>) must be a number or NULL; got 'far'",
+        ),
+        (
+            "SELECT * FROM distances(karate, source => 0, cutoff => 2)",
+            "distances() has no parameter 'cutoff'; did you mean 'max_distance'? Its parameters \
+             are: source, weight, direction, max_distance",
+        ),
+        // One source: a list is not one, so nothing that takes it is offered.
+        (
+            "SELECT * FROM distances(karate, seeds => [0])",
+            "distances() has no parameter 'seeds'. Its parameters are: source, weight, \
+             direction, max_distance",
+        ),
+        (
+            "SELECT * FROM distances(karate, source => 0, direction => 'up')",
+            "distances(direction => 'up') is not supported; use one of 'out', 'in', 'both'",
+        ),
+        (
+            "SELECT * FROM distances(lesmis, source => 'Valjean', weight => weight - 2)",
+            "weight expression produced a negative value (-1); weights must be non-negative",
+        ),
+        // A shortest path without a target points here.
+        (
+            "SELECT * FROM shortest_path(lesmis, source => 'Valjean', weight => weight)",
+            "shortest_path() needs 'target': shortest_path(<graph>, source => <id>, target => \
+             <id>, weight => NULL, direction => 'out'). For the distance to every node, use \
+             distances(<graph>, source => <id>, weight => NULL, direction => 'out', \
+             max_distance => NULL)",
+        ),
+    ] {
+        assert_eq!(error(&ctx, sql).await, expected, "{sql}");
     }
 }

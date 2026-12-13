@@ -1014,6 +1014,9 @@ impl ExecutionPlan for GraphAlgorithmExec {
             let notifier = Notifier::of(context.session_config());
             let batch = crate::run_blocking(move || {
                 let weights = weights.as_deref().map_or(&[][..], Vec::as_slice);
+                // Said by the kernels: a run that did not converge, an
+                // answer that is a bound (URSA-132).
+                let said = notifier.clone();
                 let run = || {
                     kernels::batch(
                         &index,
@@ -1022,6 +1025,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
                         values.as_ref(),
                         shape.per_node,
                         &shape.columns,
+                        &said,
                     )
                 };
                 // A kernel's own statistics (Louvain's levels) at

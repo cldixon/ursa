@@ -262,8 +262,10 @@ fn _graph_functions(py: Python<'_>) -> PyResult<GraphFunctions> {
             Value::Str(s) => s.into_pyobject(py)?.into_any().unbind(),
         })
     };
+    // The functions the SQL engine has alone are not the Python API's.
     FUNCTIONS
         .iter()
+        .filter(|f| f.in_python())
         .map(|f| {
             let params = f
                 .params
