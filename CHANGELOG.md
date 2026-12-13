@@ -12,6 +12,53 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ## [Unreleased]
 
+### Fixed
+
+- **Rows that tie under `ORDER BY … LIMIT` over a graph function are the
+  same on every run** (URSA-108). `SELECT * FROM degree(g) WHERE degree > 2
+  ORDER BY degree LIMIT 20` could give different rows from one run to the
+  next, and others again at another `target_partitions` or batch size, when
+  more nodes tied on the sort key than the limit kept: DataFusion spreads
+  the result over partitions under a filter or a computed sort column (as in
+  `SELECT id, round(pagerank, 4) AS pagerank FROM pagerank(g) ORDER BY
+  pagerank DESC LIMIT 5`), and which tied rows reached the sort first
+  depended on timing. Even on one partition the tied rows kept came out in
+  an order that followed the batch size. Ties are now settled by the
+  function's own row order (the order `SELECT * FROM degree(g)` gives): the
+  same rows, in the same order, on every run and at any partition count and
+  batch size, with the filter still run in parallel. Rows that do not tie
+  are sorted as before. A `LIMIT` without `ORDER BY` over a filtered
+  function now keeps the first matching rows in the function's order too.
+  `EXPLAIN` shows `row_numbers=[__ursa_row]` on the algorithm and
+  `__ursa_row` as the sort's last key; these queries now also read their ids
+  for the rows kept only (URSA-98).
+
+### Performance
+
+- **An index build no longer copies each string id on its way to the
+  interner, and decodes its scan in small units** (URSA-70). A Parquet scan
+  gives string ids as `Utf8View`; the build cast every batch to `Utf8` and
+  then joined batches into chunks of 128K rows, copying each id twice on one
+  task. The interner reads views as they are, so the build now passes them
+  on and joins only their 16-byte views (`Utf8` and `LargeUtf8` columns
+  become views over their own bytes). And the scan was read in a few large
+  partitions in order, the ones ahead of the one being read soon full of
+  read-ahead and waiting, so it decoded about one partition at a time. It
+  is now cut into units of about 32 MiB of file, a row group or two, of
+  which twice as many as there are cores decode at once, from the one being
+  read. The read-ahead limit is unchanged (`ursa.build_read_ahead`, 1 GiB by
+  default), and the rows reach the interner in the same order, so the index
+  and its node numbering are the same as before. On 40M edges of 32-byte
+  string ids (4 zstd files, 1M-row row groups) on 4 shared cores, the time
+  the reader spent making chunks fell from 2.4–2.9 s to 0.4–0.6 s and the
+  time it waited for decoded rows from 2.3–3.3 s to 0.8–1.1 s. The build
+  took about as long (7.4–11 s either way, the machine busy with other work):
+  on 4 cores interning is what it waits on. CPU time (20–22 s) and peak
+  memory (1.4–1.7 GiB) did not change. Measured with `cargo run --release
+  -p ursa-engine --example string_build -- write DIR` then `-- build DIR`;
+  at `SET ursa.notices = 'all'` the build's notice now says how long the
+  reader waited for the scan and how long it took to gather rows.
+
 ## [0.15.2] — 2026-12-12
 
 ### Fixed

@@ -786,9 +786,10 @@ async fn a_graph_function_builds_only_the_columns_the_query_reads() {
             "SELECT count(DISTINCT pagerank) FROM pagerank(karate)",
             ", projection=[pagerank]",
         ),
+        // A top-k sort's ties settled by each row's number (URSA-108).
         (
             "SELECT pagerank FROM pagerank(karate) ORDER BY pagerank DESC LIMIT 3",
-            ", projection=[pagerank]",
+            ", projection=[pagerank], row_numbers=[__ursa_row]",
         ),
         (
             "SELECT pagerank * 2 AS twice FROM pagerank(karate) WHERE pagerank > 0.05",
@@ -800,11 +801,11 @@ async fn a_graph_function_builds_only_the_columns_the_query_reads() {
         // ... and its ids are read for the three rows kept (URSA-98).
         (
             "SELECT * FROM pagerank(karate) ORDER BY pagerank DESC LIMIT 3",
-            ", node_numbers=[id]",
+            ", node_numbers=[id], row_numbers=[__ursa_row]",
         ),
         (
             "SELECT id FROM pagerank(karate) ORDER BY pagerank DESC LIMIT 3",
-            ", node_numbers=[id]",
+            ", node_numbers=[id], row_numbers=[__ursa_row]",
         ),
         ("SELECT id FROM pagerank(karate) WHERE pagerank > 0.05", ""),
     ] {
