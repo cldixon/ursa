@@ -464,10 +464,10 @@ async fn planning_errors() {
             "SELECT * FROM dijkstra(karate)",
             "there is no graph function 'dijkstra'. The graph functions are: degree, \
              pagerank, connected_components, triangle_count, clustering_coefficient, \
-             betweenness, closeness, label_propagation, louvain, layout_fa2, layout_fr, \
-             neighbors_agg, density, \
-             avg_path_length, diameter, describe, hop, shortest_path, distances, \
-             random_walk, induced_edges, algorithms",
+             betweenness, closeness, label_propagation, louvain, articulation_points, bridges, \
+             core_number, layout_fa2, layout_fr, neighbors_agg, density, \
+             avg_path_length, diameter, describe, hop, shortest_path, distances, random_walk, \
+             induced_edges, algorithms",
         ),
         (
             "SELECT * FROM shortest_paths(karate)",

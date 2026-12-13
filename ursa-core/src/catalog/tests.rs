@@ -78,7 +78,11 @@ fn names_are_unique_and_every_call_finds_its_spec() {
 
 #[test]
 fn the_catalog_covers_the_python_api() {
-    let mut got: Vec<&str> = names().collect();
+    let mut got: Vec<&str> = FUNCTIONS
+        .iter()
+        .filter(|s| s.in_python())
+        .map(|s| s.name)
+        .collect();
     got.sort_unstable();
     assert_eq!(
         got,
@@ -103,6 +107,13 @@ fn the_catalog_covers_the_python_api() {
             "triangle_count",
         ]
     );
+    // The rest are the SQL engine's alone, and every name there is one.
+    let sql_only: Vec<&str> = FUNCTIONS
+        .iter()
+        .filter(|s| !s.in_python())
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(sql_only, SQL_ONLY);
 }
 
 #[test]
@@ -261,6 +272,11 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             ("closeness", Some(Metric)),
             ("label_propagation", Some(Category)),
             ("louvain", Some(Category)),
+            ("articulation_points", Some(Metric)),
+            // Its columns are the edge keys, which carry roles of their own;
+            // a value column would be a metric.
+            ("bridges", Some(Metric)),
+            ("core_number", Some(Metric)),
             ("layout_fa2", None),
             ("layout_fr", None),
             ("layout_random", None),
@@ -319,6 +335,21 @@ fn outputs_and_their_types() {
         [("x", DataType::Float32), ("y", DataType::Float32)]
     );
     assert_eq!(types("diameter"), [("diameter", DataType::Int64)]);
+    assert_eq!(
+        types("articulation_points"),
+        [
+            ("articulation_point", DataType::Boolean),
+            ("pieces", DataType::UInt32),
+            ("stranded", DataType::UInt32),
+        ]
+    );
+    // A per-edge function opens with the edge's keys.
+    for spec in FUNCTIONS.iter().filter(|s| s.shape == Shape::PerEdge) {
+        let keys: Vec<(&str, ColumnType)> =
+            spec.outputs[..3].iter().map(|o| (o.name, o.ty)).collect();
+        let want: Vec<(&str, ColumnType)> = EDGE_KEYS.iter().map(|o| (o.name, o.ty)).collect();
+        assert_eq!(keys, want, "{}", spec.name);
+    }
     let describe = lookup("describe").unwrap().outputs;
     assert_eq!(describe.len(), 5);
     assert!(describe[4].nullable && !describe[0].nullable);
@@ -780,6 +811,49 @@ fn the_triangle_family_shares_one_pass_and_matches_the_kernels() {
         // Exact: the shared path runs the identical float operations.
         assert_eq!(f64s(&cc[0]), clustering_coefficient(&t, mask));
     }
+}
+
+#[test]
+fn the_lowpoint_pair_shares_one_search_and_matches_the_kernels() {
+    use arrow::array::{BooleanArray, UInt32Array};
+    let u32s = |a: &ArrayRef| -> Vec<u32> {
+        a.as_any()
+            .downcast_ref::<UInt32Array>()
+            .unwrap()
+            .values()
+            .to_vec()
+    };
+    // The triangle 0-1-2 with a tail 2 -> 3 -> 4, and node 5 alone.
+    let t = topo(6, &[0, 1, 2, 2, 3], &[1, 2, 0, 3, 4]);
+    let mask = EdgeMask::from_bools(&[true, true, false, true, true]);
+    for mask in [None, Some(&mask)] {
+        let mut eval = Evaluator::new(&t, mask);
+        let points = eval
+            .evaluate(&Call::ArticulationPoints, Inputs::default())
+            .unwrap();
+        let first = eval.lowpoint.as_ref().unwrap() as *const _;
+        let bridges = eval.evaluate(&Call::Bridges, Inputs::default()).unwrap();
+        assert!(std::ptr::eq(first, eval.lowpoint.as_ref().unwrap()));
+        let want = crate::algo::articulation_points(&t, mask);
+        let is_cut = points[0].as_any().downcast_ref::<BooleanArray>().unwrap();
+        assert_eq!(
+            is_cut.iter().map(Option::unwrap).collect::<Vec<_>>(),
+            want.is_cut
+        );
+        assert_eq!(u32s(&points[1]), want.pieces);
+        assert_eq!(u32s(&points[2]), want.stranded);
+        let want = crate::algo::bridges(&t, mask);
+        assert_eq!(
+            (u32s(&bridges[0]), u32s(&bridges[1]), u32s(&bridges[2])),
+            (want.src, want.dst, want.edge)
+        );
+    }
+    // Unmasked: 2 and 3 are cut vertices; 2-3 and 3-4 the bridges.
+    let mut eval = Evaluator::new(&t, None);
+    let bridges = eval.evaluate(&Call::Bridges, Inputs::default()).unwrap();
+    assert_eq!(u32s(&bridges[2]), [3, 4]);
+    let core = eval.evaluate(&Call::CoreNumber, Inputs::default()).unwrap();
+    assert_eq!(u32s(&core[0]), [2, 2, 2, 1, 1, 0]);
 }
 
 #[test]

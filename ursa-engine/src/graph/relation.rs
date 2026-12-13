@@ -1127,6 +1127,12 @@ fn algorithms(
         let Some(spec) = functions::lookup(&name).or(compat.map(DuckPgqName::spec)) else {
             return Err(no_such_function(&name, &prefix, per_node().collect()));
         };
+        if functions::is_per_edge(spec) {
+            return Err(plan(format!(
+                "{prefix}{name}() returns one row per edge it finds, not one per node; call it \
+                 on its own: SELECT * FROM {name}(<graph>)"
+            )));
+        }
         if !is_per_node(spec) {
             return Err(plan(format!(
                 "{prefix}{name}() is a statistic, with one row for the whole graph, not one \

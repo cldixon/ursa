@@ -9,7 +9,7 @@ description: Every graph function in Ursa SQL, its parameters and its output, ge
 
 Every graph function Ursa's SQL engine offers. The page is generated from `SELECT * FROM ursa_functions()`, so it matches the engine you run.
 
-An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. A traversal returns rows of its own: the nodes reached, a path's edges, or walks. `algorithms` runs several per-node functions in one call.
+An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. `bridges` returns one row per edge it finds instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`. A traversal returns rows of its own: the nodes reached, a path's edges, or walks. `algorithms` runs several per-node functions in one call.
 
 A parameter's default is the SQL literal used when the parameter is left out. `required` means the call must give it. A `string` parameter with choices takes one of them, quoted: `direction => 'both'`. An `expression` parameter takes an expression over the edge table's columns: `weight => log10(1 + weight)`, or for `neighbors_agg`'s `attribute` over the node table's. A `query` parameter takes a subquery in parentheses.
 
@@ -17,7 +17,7 @@ A `node ids` or `node id` parameter takes integers or strings: a list, a query o
 
 ## Algorithms
 
-[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`weakly_connected_component`](#weakly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
+[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`core_number`](#core_number) · [`weakly_connected_component`](#weakly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
 
 ### degree
 
@@ -177,6 +177,42 @@ louvain(graph, weight => NULL, resolution => 1.0, seed => NULL, parallel => NULL
 **Returns:** One row per node: `id` (the node), `louvain` (UInt32)
 
 **NetworkX:** `nx.community.louvain_communities(U)`
+
+### articulation_points
+
+Whether removing the node splits its connected component (a cut vertex), reading edges as undirected; with pieces, how many parts the component falls into without it (0 for a node with no edge, 1 if nothing is cut off), and stranded, how many of its other nodes are left outside the largest part. A node on a component of its own cuts nothing from the others.
+
+```text
+articulation_points(graph)
+```
+
+**Returns:** One row per node: `id` (the node), `articulation_point` (Boolean), `pieces` (UInt32), `stranded` (UInt32)
+
+**NetworkX:** `nx.articulation_points(U) (pieces: how many of nx.biconnected_components(U) hold the node)`
+
+### bridges
+
+The edges whose removal splits a connected component, reading edges as undirected: one (src, dst, edge) row per bridge, edge the row in the edge table of the first edge joining its two nodes, src and dst that row's, rows ordered by edge. A row each way between two nodes is one edge; two rows the same way are two edges, so neither is a bridge. A self-loop never is.
+
+```text
+bridges(graph)
+```
+
+**Returns:** One row per edge it finds: `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64)
+
+**NetworkX:** `nx.bridges(U) with no repeated row (with them: nx.bridges(nx.MultiDiGraph(rows).to_undirected()))`
+
+### core_number
+
+The largest k such that the node is in the k-core, the largest subgraph in which every node has k neighbours or more; reading edges as undirected, each neighbour counted once (unlike degree) and self-loops ignored. A node with no edge is 0.
+
+```text
+core_number(graph)
+```
+
+**Returns:** One row per node: `id` (the node), `core_number` (UInt32)
+
+**NetworkX:** `nx.core_number(U) with self-loops removed`
 
 ### weakly_connected_component
 

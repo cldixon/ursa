@@ -39,6 +39,7 @@
 
 use std::fmt;
 
+use datafusion::arrow::datatypes::DataType;
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::catalog::{
     self, Arg, Call, ColumnType, Expected, Family, FunctionSpec, OutputSpec, ParamError,
@@ -214,9 +215,28 @@ pub fn outputs(spec: &FunctionSpec) -> Vec<OutputSpec> {
 }
 
 /// Whether `spec` returns one row per node (an algorithm), as
-/// opposed to one row for the whole graph (a statistic).
+/// opposed to one row for the whole graph (a statistic) or one per edge it
+/// picks out (`bridges`).
 pub fn is_per_node(spec: &FunctionSpec) -> bool {
     spec.shape == Shape::PerNode
+}
+
+/// Whether `spec` returns one row per edge it picks out (`bridges`), its
+/// first columns the edge's keys `src`, `dst` and `edge`.
+pub fn is_per_edge(spec: &FunctionSpec) -> bool {
+    spec.shape == Shape::PerEdge
+}
+
+/// The SQL type of an output column of type `ty` over a graph whose node ids
+/// are `id_type`: an edge's end ([`ColumnType::Node`]) is a node id, and an
+/// edge ([`ColumnType::Edge`]) its row in the edge table, an `Int64` as
+/// `induced_edges` and `edges(p)` number it (see `kernels`).
+pub fn output_type(ty: ColumnType, id_type: &DataType) -> DataType {
+    match ty {
+        ColumnType::Node => id_type.clone(),
+        ColumnType::Edge => DataType::Int64,
+        ty => ty.data_type(),
+    }
 }
 
 /// `neighbors_agg(values => (SELECT id, value FROM ...))`: the node values as

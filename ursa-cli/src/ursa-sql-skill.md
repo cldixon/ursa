@@ -107,7 +107,8 @@ LIMIT 3;
 
 - An algorithm returns one row per node: `id` plus a column named after the function (`pagerank`, `degree`, `louvain`, ...). Rows have no order: always `ORDER BY`.
 - A statistic (`density`, `diameter`, `avg_path_length`, `describe`) returns one row.
-- `direction` is `'out'` (the default), `'in'` or `'both'`, in any case. For an undirected edge list stored once per edge, use `'both'` (`'undirected'` is refused). `triangle_count`, `clustering_coefficient`, `louvain` and `label_propagation` take no direction: they read the graph as undirected. `connected_components` takes `mode => 'weak'` or `'strong'` instead.
+- Weak points: `articulation_points(g)` returns per node `articulation_point` (removing it splits its component), `pieces` (how many parts the component falls into without it) and `stranded` (nodes outside the largest part); `core_number(g)` the node's k-core number, each neighbour counted once. `bridges(g)` returns one row per edge whose removal splits a component, not per node: `src`, `dst` and `edge` (the edge table's row, from 0), ordered by `edge`. Two rows the same way between two nodes are two edges, so neither is a bridge; a row each way is one edge. All three read edges as undirected and take no direction.
+- `direction` is `'out'` (the default), `'in'` or `'both'`, in any case. For an undirected edge list stored once per edge, use `'both'` (`'undirected'` is refused). `triangle_count`, `clustering_coefficient`, `louvain`, `label_propagation`, `articulation_points`, `bridges` and `core_number` take no direction: they read the graph as undirected. `connected_components` takes `mode => 'weak'` or `'strong'` instead.
 - Stochastic algorithms take `seed => n` (`random_walk` takes `random_seed => n`). Set it to get the same result twice.
 - Named arguments are written `name => value`; `name = value` and `name := value` work too.
 - Join results to node attributes on `id`: `FROM karate.nodes JOIN degree(karate) USING (id)`.
@@ -365,7 +366,7 @@ SELECT * FROM layout_circle(karate);
 ```
 
 ```text
-Error: there is no graph function 'layout_circle'. The graph functions are: degree, pagerank, connected_components, triangle_count, clustering_coefficient, betweenness, closeness, label_propagation, louvain, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, diameter, describe, hop, shortest_path, distances, random_walk, induced_edges, algorithms
+Error: there is no graph function 'layout_circle'. The graph functions are: degree, pagerank, connected_components, triangle_count, clustering_coefficient, betweenness, closeness, label_propagation, louvain, articulation_points, bridges, core_number, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, diameter, describe, hop, shortest_path, distances, random_walk, induced_edges, algorithms
  --> <command>:1:15
   |
 1 | SELECT * FROM layout_circle(karate);

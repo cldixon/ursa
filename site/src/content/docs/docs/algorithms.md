@@ -40,6 +40,7 @@ What there is:
 - **Centrality:** `pagerank`, `degree`, `betweenness`, `closeness`.
 - **Communities and components:** `louvain`, `label_propagation`, `connected_components`.
 - **Structure:** `triangle_count` and `clustering_coefficient`.
+- **Weak points:** `articulation_points`, `bridges` and `core_number` (below).
 - **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter` and `describe`.
 - **Neighbour aggregation:** `neighbors_agg`, a value of each node aggregated over its neighbours.
 - **Layouts:** `layout_fa2` and `layout_fr`, a position (`x`, `y`) for each node.
@@ -55,7 +56,7 @@ Every edge is stored from `src` to `dst`. Algorithms that walk edges take a `dir
 | `'in'`                | edges into a node         |
 | `'both'`              | edges in either direction |
 
-The karate edges are stored once per friendship, so `direction => 'both'` gives the undirected answer. Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `louvain` and `label_propagation` read the graph as undirected.
+The karate edges are stored once per friendship, so `direction => 'both'` gives the undirected answer. Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `louvain`, `label_propagation`, `articulation_points`, `bridges` and `core_number` read the graph as undirected.
 
 ## Weights
 
@@ -142,6 +143,65 @@ ORDER BY club;
 ```
 
 `values =>` takes any query of two columns, node ids then values, so the values can come from another algorithm.
+
+## Weak points
+
+Which single node or edge, if it closed, would cut part of the network off? `articulation_points` answers for nodes, `bridges` for edges, and `core_number` says how deep inside the network's dense core each node sits. All three read the edges as undirected, whatever their direction, and work on each connected component on its own: on a graph of several components, a node can only cut off part of its own.
+
+`articulation_points` returns one row per node. `articulation_point` is true when removing the node splits its component; `pieces` is how many parts the component falls into without it (1 when nothing is cut off, 0 for a node on no edge); `stranded` is how many of the component's other nodes end up outside the largest of those parts. In the karate club, one member holds part of the club together:
+
+```sql
+SELECT id, pieces, stranded
+FROM articulation_points(karate)
+WHERE articulation_point;
+```
+
+```text
+┌───────┬────────┬──────────┐
+│  id   │ pieces │ stranded │
+│ Int64 │ UInt32 │  UInt32  │
+├───────┼────────┼──────────┤
+│     0 │      3 │        6 │
+└───────┴────────┴──────────┘
+```
+
+`bridges` returns one row per edge whose removal splits a component: its ends, `src` and `dst`, and `edge`, its row in the edge table (counting from 0), so it joins back to the edge table's columns. Rows between the same two nodes are one edge when they run opposite ways (a two-way road stored as two rows), and two when they run the same way, which is then no bridge, as losing one leaves the other. A self-loop is never a bridge. The rows are in edge-table order, and `src` and `dst` are the first such row's:
+
+```sql
+SELECT * FROM bridges(karate);
+```
+
+```text
+┌───────┬───────┬───────┐
+│  src  │  dst  │ edge  │
+│ Int64 │ Int64 │ Int64 │
+├───────┼───────┼───────┤
+│     0 │    11 │     9 │
+└───────┴───────┴───────┘
+```
+
+`core_number` is the largest `k` such that the node is in the k-core: the largest part of the graph in which every node has at least `k` neighbours. Unlike `degree`, it counts each neighbour once, and ignores self-loops. Peripheral members have low core numbers, the club's tightly knit centre high ones:
+
+```sql
+SELECT core_number, count(*) AS members
+FROM core_number(karate)
+GROUP BY core_number
+ORDER BY core_number DESC;
+```
+
+```text
+┌─────────────┬─────────┐
+│ core_number │ members │
+│   UInt32    │  Int64  │
+├─────────────┼─────────┤
+│           4 │      10 │
+│           3 │      12 │
+│           2 │      11 │
+│           1 │       1 │
+└─────────────┴─────────┘
+```
+
+`articulation_points` and `core_number` run inside `algorithms` like any per-node function; `bridges`, whose rows are edges, runs on its own.
 
 ## Traversals
 
