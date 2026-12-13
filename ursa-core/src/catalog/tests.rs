@@ -1245,7 +1245,10 @@ fn the_diameter_is_exact_by_default_on_a_small_graph() {
     assert!(!bound.is_exact() && bound.value < 999, "{bound:?}");
     let exact = stats::diameter(&t, None, None, Direction::Out);
     assert_eq!((exact.value, exact.is_exact()), (999, true));
-    assert_eq!(stats::diameter(&t, None, Some(false), Direction::Out), exact);
+    assert_eq!(
+        stats::diameter(&t, None, Some(false), Direction::Out),
+        exact
+    );
     // A graph of at most 128 nodes is exact even when a bound is asked for.
     let small = stats::diameter(&reversed_path(100), None, Some(true), Direction::Out);
     assert_eq!((small.value, small.is_exact()), (99, true));
@@ -1298,7 +1301,11 @@ fn a_run_that_stops_at_max_iter_is_a_caveat() {
     let weights = [1.0, 2.0, 1.0, 3.0, 1.0];
     for (name, args, weights) in [
         ("pagerank", vec![], None),
-        ("pagerank", vec![("direction", s("both"))], Some(&weights[..])),
+        (
+            "pagerank",
+            vec![("direction", s("both"))],
+            Some(&weights[..]),
+        ),
         ("label_propagation", vec![("seed", Arg::Int(1))], None),
     ] {
         let converged = call(name, &args).unwrap().call;

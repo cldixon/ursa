@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use datafusion::arrow::array::{Array, AsArray};
+use datafusion::arrow::array::AsArray;
 use datafusion::arrow::datatypes::{Float64Type, Int64Type};
 use datafusion::common::TableReference;
 use datafusion::prelude::SessionContext;
@@ -37,7 +37,10 @@ async fn run(ctx: &SessionContext, sql: &str) {
 /// A session with karate and lesmis, and the notices said to it.
 async fn session() -> (SessionContext, Arc<Mutex<Vec<String>>>) {
     let ctx = new_session();
-    for (graph, file) in [("karate", "karate_edges.csv"), ("lesmis", "lesmis_edges.csv")] {
+    for (graph, file) in [
+        ("karate", "karate_edges.csv"),
+        ("lesmis", "lesmis_edges.csv"),
+    ] {
         let select = format!("SELECT * FROM '{}'", data(file).display());
         define(&ctx, graph, &format!("{graph}_edges"), &select).await;
     }
@@ -62,8 +65,11 @@ async fn scores(ctx: &SessionContext, sql: &str) -> Vec<(String, f64)> {
     let batches = ctx.sql(sql).await.unwrap().collect().await.unwrap();
     let mut out = Vec::new();
     for b in &batches {
-        let ids = datafusion::arrow::compute::cast(b.column(0), &datafusion::arrow::datatypes::DataType::Utf8)
-            .unwrap();
+        let ids = datafusion::arrow::compute::cast(
+            b.column(0),
+            &datafusion::arrow::datatypes::DataType::Utf8,
+        )
+        .unwrap();
         let ids = ids.as_string::<i32>();
         let values = b.column(1).as_primitive::<Float64Type>();
         for i in 0..b.num_rows() {
@@ -218,8 +224,10 @@ async fn label_propagation_says_when_it_stops_at_max_iter() {
     .await;
     assert_eq!(
         taken(&said),
-        ["label_propagation() did not converge in 1 sweep (max_iter => 1), so its labels were \
-          still changing; pass a larger max_iter, such as max_iter => 10"]
+        [
+            "label_propagation() did not converge in 1 sweep (max_iter => 1), so its labels were \
+          still changing; pass a larger max_iter, such as max_iter => 10"
+        ]
     );
 }
 
@@ -241,7 +249,10 @@ async fn diameter_is_exact_by_default_when_the_graph_is_small_enough() {
     let diameter = |args: &str| format!("SELECT * FROM diameter(path{args})");
     assert_eq!(integer(&ctx, &diameter("")).await, 999);
     assert_eq!(integer(&ctx, &diameter(", approximate => NULL")).await, 999);
-    assert_eq!(integer(&ctx, &diameter(", approximate => false")).await, 999);
+    assert_eq!(
+        integer(&ctx, &diameter(", approximate => false")).await,
+        999
+    );
     let bound = integer(&ctx, &diameter(", approximate => true")).await;
     assert!(bound < 999, "{bound}");
     assert_eq!(taken(&said), Vec::<String>::new());
@@ -258,8 +269,10 @@ async fn diameter_is_exact_by_default_when_the_graph_is_small_enough() {
     assert_eq!(integer(&ctx, "SELECT * FROM diameter(star)").await, 1);
     assert_eq!(
         taken(&said),
-        ["diameter() is a lower bound, from 128 of 30001 nodes as sources; pass approximate => \
-          false for the exact diameter, which searches from every node"]
+        [
+            "diameter() is a lower bound, from 128 of 30001 nodes as sources; pass approximate => \
+          false for the exact diameter, which searches from every node"
+        ]
     );
     for args in [", approximate => true", ", approximate => false"] {
         assert_eq!(
