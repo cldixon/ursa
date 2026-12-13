@@ -64,6 +64,7 @@ and a real network, not today's schedule.
 | `12-single-carrier.sql` | Which airports depend on one airline for most of their routes? |
 | `13-country-network.sql` | The country graph: which countries are the crossroads of international travel? |
 | `14-route-map.sql` | Map positions and a force-directed layout (`layout_fr`) of every airport, for drawing (not checked) |
+| `15-worst-closure.sql` | Which single airport's closure would strand the most others? |
 
 `setup.sql` defines three graphs, each a view and a `CREATE PROPERTY GRAPH`:
 
@@ -90,6 +91,10 @@ From `expected/` (the answers CI checks):
   Montrose (Telluride), Cheyenne, Laramie and twelve small towns in Colorado,
   Wyoming, Nebraska and Kansas. From Jackson Hole the airports within two
   flights fall from 180 to 89; from Aspen, from 231 to 147.
+- **The worst closure.** Denver is not it. Closing Anchorage strands 87
+  airports, Papeete 26, Bogotá 24 and Yellowknife 19; Denver ties Bethel for
+  fifth with 18. One call, `articulation_points(flights)`, checks every
+  airport at once.
 - **Regions.** Louvain finds the regions you would draw by hand: North America
   around Atlanta (694 airports), Europe around Frankfurt, China and East Asia
   around Beijing, South America around São Paulo, Oceania around Sydney, the
@@ -198,8 +203,8 @@ Library quirks, and how `compare/cell.py` handles them:
 - **Shape.** Diameter and average trip length are over the ordered pairs of
   airports with a path between them, following routes in their direction.
   Clustering is on the routes as an undirected simple graph, 0 for an airport
-  with fewer than two neighbours. Ursa's `diameter` is approximate unless
-  `approximate => false` (12 against the true 13 here; URSA-132).
+  with fewer than two neighbours. Ursa's `diameter` is exact by default at
+  this size (it was a lower bound, 12 against the true 13, before URSA-132).
 - **Degree.** Ursa's `direction => 'both'` counts in- and out-routes, as
   NetworkX's `DiGraph.degree` and igraph's `degree(mode="all")` do.
 - **Betweenness.** All three: directed, unnormalised, endpoints not counted.
@@ -258,24 +263,24 @@ python3 usecases/airlines/compare/from_raw/dx.py --raw ~/.cache/ursa-usecases/ai
 Questions an airline network analyst would ask next, that Ursa can't answer
 today. Each has an issue:
 
-- **Closeness** ranks dead ends first: 9 airports that reach a handful of
-  others score 1.0, above every hub. No Wasserman–Faust correction and no
-  harmonic centrality (URSA-127). The use case leaves closeness out.
 - **Single-airline routing** ("where can I go from Denver on United alone?"):
   a condition on a quantified edge isn't supported yet (URSA-34).
-- **Distances from one airport to all** by kilometres: `shortest_path` needs a
-  target and `hop` has no weight (URSA-128).
-- **Weak points**: no articulation points, bridges, k-core or edge betweenness
-  (URSA-129). "Which single closure strands the most airports?" needs one
-  graph per candidate today.
 - **Capacity**: no max-flow or min-cut (URSA-130), for when `mid` has seats.
 - **What-if sweeps**: excluding a node takes a view and a second graph; there's
   no `exclude =>` parameter or way to run an algorithm once per row (URSA-131).
-- **Silent defaults**: PageRank's 30 iterations and the approximate diameter
-  give a wrong answer without a warning (URSA-132).
+  `articulation_points` answers the one sweep this use case needed.
+- **Edge betweenness**: which routes carry the most shortest trips (the rest of
+  URSA-129).
 - **Reading the raw files**: `read_csv` has no `nullstr` (URSA-35), names
   headerless columns `column_1` where DuckDB has `column0` (URSA-133), and
   there's no great-circle distance function (URSA-134).
+
+Found here and fixed since in 0.16.0-dev: closeness now has the
+Wasserman–Faust scaling and a `harmonic` companion (URSA-127); `distances`
+gives kilometres from one airport to all others (URSA-128);
+`articulation_points`, `bridges` and `core_number` (URSA-129, used by
+`15-worst-closure`); PageRank's and the diameter's defaults no longer stop
+early without a notice (URSA-132).
 
 ## Data and licence
 

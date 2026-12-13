@@ -134,6 +134,13 @@ Salt Lake City, a hub itself, barely notices: 777 to 757.
 Denver is a hub and a bridge at once: the gateway to the mountain West, as
 Anchorage is to Alaska.
 
+Is Denver the worst airport to lose? One call checks every airport at once:
+`articulation_points(flights)` finds each airport whose closure splits the
+network and counts who is cut off. Denver is not even close. **Closing
+Anchorage strands 87 airports.** Papeete strands 26, Bogotá 24 and
+Yellowknife 19. Denver ties Bethel,
+Alaska, for fifth with 18.
+
 ## Hub and spoke, or point to point
 
 Airlines build networks in two ways. A network carrier funnels everything
@@ -209,12 +216,12 @@ for igraph and 22 s for NetworkX.
 
 ## What Ursa can't do yet
 
-Building this showed what an airline analyst would ask for next, that Ursa
-doesn't have. Closeness centrality ranks dead-end airports above the hubs on
-a graph like this one, so we left it out. There is no way yet to route on one
-airline only, to get distances in kilometres from one airport to all the
-others, or to find the single closure that strands the most airports without
-trying each. Each of these is now on the list.
+Building this showed what an airline analyst would ask for next. Some of it
+Ursa added while we wrote: scaled closeness, distances in kilometres from one
+airport to all the others, and the single worst closure above. Some is still
+missing. There is no way yet to route on one airline only, no max flow for
+when we have seat counts, and no edge betweenness to rank the routes
+themselves. Each of these is on the list.
 
 ## Run it yourself
 
