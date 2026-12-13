@@ -81,6 +81,8 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   more keys give lower scores. `wf_improved => false` gives the unscaled
   score.
 
+## [0.15.3] — 2026-12-13
+
 ### Fixed
 
 - **Rows that tie under `ORDER BY … LIMIT` over a graph function are the
