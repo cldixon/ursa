@@ -585,6 +585,7 @@ label_propagation,algorithm
 louvain,algorithm
 articulation_points,algorithm
 bridges,algorithm
+edge_betweenness,algorithm
 core_number,algorithm
 layout_fa2,layout
 layout_fr,layout
@@ -598,6 +599,8 @@ shortest_path,traversal
 distances,traversal
 random_walk,traversal
 induced_edges,traversal
+max_flow,traversal
+min_cut,traversal
 algorithms,combinator
 weakly_connected_component,algorithm
 local_clustering_coefficient,algorithm
@@ -640,7 +643,8 @@ direction,string,'out'
         )
         .await,
         "name\navg_path_length\nbetweenness\ncloseness\ndegree\ndensity\ndescribe\ndiameter\n\
-         distances\nharmonic\nhop\nneighbors_agg\npagerank\nshortest_path\n"
+         distances\nedge_betweenness\nharmonic\nhop\nmax_flow\nmin_cut\nneighbors_agg\npagerank\n\
+         shortest_path\n"
     );
     // A traversal's node ids are required; its outputs have the graph's id
     // type.
@@ -670,6 +674,14 @@ random_walk,steps,integer,required
 random_walk,walks_per_node,integer,1
 random_walk,random_seed,integer or NULL,NULL
 induced_edges,nodes,node ids,required
+max_flow,source,node id,required
+max_flow,target,node id,required
+max_flow,capacity,expression,NULL
+max_flow,direction,string,'out'
+min_cut,source,node id,required
+min_cut,target,node id,required
+min_cut,capacity,expression,NULL
+min_cut,direction,string,'out'
 "
     );
     assert_eq!(
@@ -699,6 +711,11 @@ random_walk,id,Int64 or Utf8
 induced_edges,src,Int64 or Utf8
 induced_edges,dst,Int64 or Utf8
 induced_edges,edge,Int64
+max_flow,max_flow,Float64
+min_cut,src,Int64 or Utf8
+min_cut,dst,Int64 or Utf8
+min_cut,edge,Int64
+min_cut,capacity,Float64
 "
     );
     assert_eq!(
@@ -766,6 +783,10 @@ async fn every_function_runs_on_an_empty_graph() {
         "SELECT count(*) AS n FROM shortest_path(empty, source => (SELECT 'Valjean'), target \
          => (SELECT 'Marius'), weight => weight)",
         "SELECT count(*) AS n FROM random_walk(empty, seeds => (SELECT 'Valjean'), steps => 3)",
+        "SELECT count(*) AS n FROM max_flow(empty, source => (SELECT 'Valjean'), target \
+         => (SELECT 'Marius'), capacity => weight)",
+        "SELECT count(*) AS n FROM min_cut(empty, source => (SELECT 'Valjean'), target \
+         => (SELECT 'Marius'))",
     ] {
         assert_eq!(csv(&ctx, sql).await, "n\n0\n", "{sql}");
     }
@@ -783,8 +804,9 @@ async fn trivial_layouts_are_hidden() {
                     articulation_points, core_number, layout_fa2, layout_fr";
     let all = "degree, pagerank, connected_components, triangle_count, clustering_coefficient, \
                betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, \
-               core_number, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
-               diameter, describe, hop, shortest_path, distances, random_walk, induced_edges, algorithms";
+               edge_betweenness, core_number, layout_fa2, layout_fr, neighbors_agg, density, \
+               avg_path_length, diameter, describe, hop, shortest_path, distances, random_walk, \
+               induced_edges, max_flow, min_cut, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
     let unknown_nested = |name: &str| {

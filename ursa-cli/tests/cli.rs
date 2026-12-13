@@ -1298,6 +1298,7 @@ label_propagation,algorithm,3,\"\"
 louvain,algorithm,4,\"\"
 articulation_points,algorithm,0,\"\"
 bridges,algorithm,0,\"\"
+edge_betweenness,algorithm,4,out in both
 core_number,algorithm,0,\"\"
 layout_fa2,layout,9,\"\"
 layout_fr,layout,4,\"\"
@@ -1311,6 +1312,8 @@ shortest_path,traversal,4,out in both
 distances,traversal,4,out in both
 random_walk,traversal,4,\"\"
 induced_edges,traversal,1,\"\"
+max_flow,traversal,4,out in both
+min_cut,traversal,4,out in both
 algorithms,combinator,0,\"\"
 weakly_connected_component,algorithm,0,\"\"
 local_clustering_coefficient,algorithm,0,\"\"

@@ -14,6 +14,30 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ### Added
 
+- **`max_flow` and `min_cut`: how much can get from one node to another,
+  and which edges limit it** (URSA-130). `SELECT * FROM max_flow(routes,
+  source => 'LHR', target => 'SYD', capacity => seats)` returns one row,
+  the maximum flow (NetworkX `maximum_flow_value`); `min_cut` takes the same
+  parameters and returns one `(src, dst, edge, capacity)` row per edge of a
+  minimum cut, `edge` being the edge table's row, capacities summing to the
+  flow. Of several minimum cuts it is the one nearest the target, as
+  NetworkX's `minimum_cut` picks it, whichever maximum flow is found.
+  `capacity` is an expression over the edge columns; without one every edge
+  carries 1, and the flow is the number of paths that share no edge.
+  Parallel rows add their capacities. `direction => 'both'` lets an edge
+  carry flow either way, `'in'` sends it against the rows. Dinic's
+  algorithm, serial and deterministic. A source that is the target, a NaN
+  capacity, or a path of infinite capacity throughout is an error.
+
+- **`edge_betweenness`: which edges carry the most shortest paths**
+  (URSA-129). One `(src, dst, edge, edge_betweenness)` row per edge, as
+  `bridges` names edges, with Brandes betweenness credited to the edge,
+  unnormalized (NetworkX `edge_betweenness_centrality(normalized=False)`).
+  It takes `weight`, `sample`, `seed` and `direction` as `betweenness`
+  does. Every row is its own edge, so parallel rows share a pair; with
+  `direction => 'both'` an edge stored both ways is one row, named by its
+  first. Scores are the same on any thread count.
+
 - **`distances`: how far every node is from one source** (URSA-128).
   `SELECT * FROM distances(flights, source => 1, weight => distance_km)`
   returns one `(id, distance, hops, predecessor)` row per node the source

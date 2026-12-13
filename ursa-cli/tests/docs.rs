@@ -449,10 +449,11 @@ fn reference(rows: &[serde_json::Value]) -> String {
          An algorithm or a statistic takes the graph as its first argument, then named \
          parameters with `=>`. It returns one row per node: the node's `id` and its output \
          columns. `neighbors_agg` does too, from a value per node it reads, and so does a \
-         layout, its columns the node's position, `x` and `y`. `bridges` returns one row per \
-         edge it finds instead: the edge's ends, `src` and `dst`, and its row in the edge \
-         table, `edge`. A traversal \
-         returns rows of its own: the nodes reached, a path's edges, or walks. \
+         layout, its columns the node's position, `x` and `y`. `bridges` and \
+         `edge_betweenness` return one row per edge instead: the edge's ends, `src` and `dst`, \
+         and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score). \
+         A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a \
+         flow and the edges that limit it. \
          `algorithms` runs several per-node functions in one call.\n\n\
          A parameter's default is the SQL literal used when the parameter is left out. \
          `required` means the call must give it. A `string` parameter with choices takes one \
