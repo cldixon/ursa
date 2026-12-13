@@ -8,6 +8,9 @@
 //! nodes, a sparse directed graph and a long path, in every direction, masked and
 //! not; and a plain per-source search written here, compared bit for bit.
 //! Weighted closeness (Dijkstra) is not batched; its hashes are pinned too.
+//! The hashes are of the unscaled score (`wf_improved` false): the scaling
+//! (URSA-127) multiplies afterwards and is checked against NetworkX in the
+//! unit tests.
 
 use ursa_core::algo::{closeness, closeness_directed, closeness_weighted_directed};
 use ursa_core::{Direction, EdgeMask, Topology};
@@ -215,7 +218,7 @@ fn unweighted_closeness_matches_the_golden_hashes() {
         let t = e.topology();
         for dir in DIRS {
             for masked in [false, true] {
-                let c = closeness_directed(&t, masked.then_some(&m), dir);
+                let c = closeness_directed(&t, masked.then_some(&m), dir, false);
                 got.push((format!("{name}/{dir:?}/{masked}"), hash(&c)));
             }
         }
@@ -233,7 +236,7 @@ fn weighted_closeness_matches_the_golden_hashes() {
             .collect();
         for dir in DIRS {
             for masked in [false, true] {
-                let c = closeness_weighted_directed(&t, &w, masked.then_some(&m), dir);
+                let c = closeness_weighted_directed(&t, &w, masked.then_some(&m), dir, false);
                 got.push((format!("{name}/{dir:?}/{masked}"), hash(&c)));
             }
         }
@@ -247,7 +250,7 @@ fn unweighted_closeness_equals_a_per_source_search_bit_for_bit() {
         let t = e.topology();
         for dir in DIRS {
             for mask in [None, Some(&m)] {
-                let got = closeness_directed(&t, mask, dir);
+                let got = closeness_directed(&t, mask, dir, false);
                 let want = reference(&t, mask, dir);
                 assert_eq!(got.len(), want.len());
                 for (u, (g, w)) in got.iter().zip(&want).enumerate() {
@@ -268,7 +271,7 @@ fn closeness_is_closeness_directed_out() {
     let t = rmat(20_000, 11, 42).topology();
     assert_eq!(
         hash(&closeness(&t, None)),
-        hash(&closeness_directed(&t, None, Direction::Out))
+        hash(&closeness_directed(&t, None, Direction::Out, true))
     );
 }
 
@@ -282,7 +285,8 @@ fn tiny_graphs_and_batch_boundaries() {
         [0.0]
     );
     // Directed cycles around a 64-node batch boundary: every node reaches the
-    // others at distances 1..n-1, so all scores are the same bits.
+    // others at distances 1..n-1, so all scores are the same bits, and the
+    // scaling, by (n-1)/(n-1), changes none.
     for n in [63u32, 64, 65, 129] {
         let src: Vec<u32> = (0..n).collect();
         let dst: Vec<u32> = (0..n).map(|i| (i + 1) % n).collect();

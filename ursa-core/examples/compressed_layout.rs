@@ -223,7 +223,7 @@ fn main() {
             "betweenness_full" => fnv(betweenness(&t, None, None, None)
                 .iter()
                 .map(|x| (x * 1e6).round() as u64)),
-            "closeness" => fnv(closeness_directed(&t, None, Direction::Out)
+            "closeness" => fnv(closeness_directed(&t, None, Direction::Out, true)
                 .iter()
                 .map(|x| x.to_bits())),
             other => panic!("unknown kernel {other}"),

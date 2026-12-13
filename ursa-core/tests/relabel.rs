@@ -309,10 +309,10 @@ fn counts_and_partitions_are_the_same() {
             "sampled betweenness",
         );
         close(
-            &closeness_directed(&plain, None, Direction::Out),
+            &closeness_directed(&plain, None, Direction::Out, true),
             &back(
                 &relabelled,
-                &closeness_directed(&relabelled, None, Direction::Out),
+                &closeness_directed(&relabelled, None, Direction::Out, true),
             ),
             "closeness",
         );

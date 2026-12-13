@@ -20,10 +20,11 @@
 use rayon::ThreadPoolBuilder;
 use ursa_core::algo::{
     betweenness, betweenness_weighted, closeness_directed, closeness_weighted_directed,
-    clustering_coefficient, connected_components_strong, connected_components_weak,
-    label_propagation, layout_fa2, layout_fa2_multilevel, layout_fr, louvain, louvain_weighted,
-    pagerank, pagerank_pull, pagerank_weighted, pagerank_with_budget, symmetric_view_weighted,
-    triangle_count, Fa2Multilevel, Fa2Params, LayoutParams, MultilevelParams, PageRankParams,
+    clustering_coefficient, connected_components_strong, connected_components_weak, harmonic,
+    harmonic_weighted, label_propagation, layout_fa2, layout_fa2_multilevel, layout_fr, louvain,
+    louvain_weighted, pagerank, pagerank_pull, pagerank_weighted, pagerank_with_budget,
+    symmetric_view_weighted, triangle_count, Fa2Multilevel, Fa2Params, LayoutParams,
+    MultilevelParams, PageRankParams,
 };
 use ursa_core::algo::{
     bfs_distances, fa2_grow, layout_layers, layout_rings, Fa2State, LayersParams, RingsParams,
@@ -275,7 +276,7 @@ fn betweenness_small_samples_are_thread_count_independent() {
 }
 
 #[test]
-fn closeness_is_thread_count_independent() {
+fn closeness_and_harmonic_are_thread_count_independent() {
     // Unweighted closeness runs 64 sources per pass (#422); each pass writes its
     // own 64 output slots, so the result must not depend on how passes are spread
     // over workers. Every direction, masked and not, and a node count that is not
@@ -286,12 +287,19 @@ fn closeness_is_thread_count_independent() {
         let mask = ursa_core::EdgeMask::from_bools(&keep);
         for dir in [Direction::Out, Direction::In, Direction::Both] {
             for mask in [None, Some(&mask)] {
-                let reference = on_pool(1, || closeness_directed(&t, mask, dir));
+                let reference = on_pool(1, || closeness_directed(&t, mask, dir, true));
+                let reference_harmonic = on_pool(1, || harmonic(&t, mask, dir));
                 for &threads in &THREADS {
                     assert_eq!(
-                        on_pool(threads, || closeness_directed(&t, mask, dir)),
+                        on_pool(threads, || closeness_directed(&t, mask, dir, true)),
                         reference,
                         "closeness (n={n}, {dir:?}, masked={}) diverged at {threads} threads",
+                        mask.is_some()
+                    );
+                    assert_eq!(
+                        on_pool(threads, || harmonic(&t, mask, dir)),
+                        reference_harmonic,
+                        "harmonic (n={n}, {dir:?}, masked={}) diverged at {threads} threads",
                         mask.is_some()
                     );
                 }
@@ -301,7 +309,7 @@ fn closeness_is_thread_count_independent() {
 }
 
 #[test]
-fn closeness_weighted_is_thread_count_independent() {
+fn weighted_closeness_and_harmonic_are_thread_count_independent() {
     // Weighted closeness sums f64 distances; the reached-set fold must give the
     // same bytes however sources are spread over workers.
     // Every direction, masked and not, with zero weights among them; the
@@ -314,13 +322,22 @@ fn closeness_weighted_is_thread_count_independent() {
         let mask = ursa_core::EdgeMask::from_bools(&keep);
         for dir in [Direction::Out, Direction::In, Direction::Both] {
             for mask in [None, Some(&mask)] {
-                let run = || closeness_weighted_directed(&t, &w, mask, dir);
+                let run = || closeness_weighted_directed(&t, &w, mask, dir, true);
+                let run_harmonic = || harmonic_weighted(&t, &w, mask, dir);
                 let reference = on_pool(1, run);
+                let reference_harmonic = on_pool(1, run_harmonic);
                 for &threads in &THREADS {
                     assert_eq!(
                         on_pool(threads, run),
                         reference,
                         "weighted closeness (n={n}, {dir:?}, masked={}) diverged at {threads} \
+                         threads",
+                        mask.is_some()
+                    );
+                    assert_eq!(
+                        on_pool(threads, run_harmonic),
+                        reference_harmonic,
+                        "weighted harmonic (n={n}, {dir:?}, masked={}) diverged at {threads} \
                          threads",
                         mask.is_some()
                     );

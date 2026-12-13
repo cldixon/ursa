@@ -10,14 +10,17 @@
 //! - on any thread count the result is the single-threaded one (which paths
 //!   the kernels take can depend on the thread count);
 //! - closeness of a linked node is its closeness in the same graph without the
-//!   isolated nodes, since each source's value is its own.
+//!   isolated nodes, since each source's value is its own. That is closeness
+//!   unscaled: the Wasserman–Faust scaling divides by every node, isolated or
+//!   not (URSA-127). Harmonic centrality needs no such care.
 //!
 //! The unit tests compare each kernel with its reference on such graphs.
 #![cfg(feature = "rayon")]
 
 use rayon::ThreadPoolBuilder;
 use ursa_core::algo::{
-    betweenness, betweenness_weighted, closeness_directed, closeness_weighted_directed,
+    betweenness, betweenness_weighted, closeness_directed, closeness_weighted_directed, harmonic,
+    harmonic_weighted,
 };
 use ursa_core::topology::{Direction, EdgeMask};
 use ursa_core::Topology;
@@ -90,22 +93,39 @@ fn closeness_carries_no_isolated_node() {
     for dir in [Direction::Out, Direction::In, Direction::Both] {
         for mask in [None, Some(&g.mask)] {
             let what = format!("{dir:?}, masked={}", mask.is_some());
-            let want = spread_out(&closeness_directed(&g.dense, mask, dir), n);
+            let want = spread_out(&closeness_directed(&g.dense, mask, dir, false), n);
             assert!(want.iter().filter(|&&x| x > 0.0).count() > 100, "{what}");
             let want_weighted = spread_out(
-                &closeness_weighted_directed(&g.dense, &g.weights, mask, dir),
+                &closeness_weighted_directed(&g.dense, &g.weights, mask, dir, false),
                 n,
             );
+            let want_harmonic = spread_out(&harmonic(&g.dense, mask, dir), n);
+            let want_weighted_harmonic =
+                spread_out(&harmonic_weighted(&g.dense, &g.weights, mask, dir), n);
             for threads in [1, 2, 3, 8] {
-                let got = on_pool(threads, || closeness_directed(&g.spread, mask, dir));
+                let got = on_pool(threads, || closeness_directed(&g.spread, mask, dir, false));
                 assert_eq!(bits(&got), bits(&want), "{what}, {threads} threads");
                 let got = on_pool(threads, || {
-                    closeness_weighted_directed(&g.spread, &g.weights, mask, dir)
+                    closeness_weighted_directed(&g.spread, &g.weights, mask, dir, false)
                 });
                 assert_eq!(
                     bits(&got),
                     bits(&want_weighted),
                     "weighted, {what}, {threads} threads"
+                );
+                let got = on_pool(threads, || harmonic(&g.spread, mask, dir));
+                assert_eq!(
+                    bits(&got),
+                    bits(&want_harmonic),
+                    "harmonic, {what}, {threads} threads"
+                );
+                let got = on_pool(threads, || {
+                    harmonic_weighted(&g.spread, &g.weights, mask, dir)
+                });
+                assert_eq!(
+                    bits(&got),
+                    bits(&want_weighted_harmonic),
+                    "weighted harmonic, {what}, {threads} threads"
                 );
             }
         }

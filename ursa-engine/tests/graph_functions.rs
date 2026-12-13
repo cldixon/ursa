@@ -464,7 +464,7 @@ async fn planning_errors() {
             "SELECT * FROM dijkstra(karate)",
             "there is no graph function 'dijkstra'. The graph functions are: degree, \
              pagerank, connected_components, triangle_count, clustering_coefficient, \
-             betweenness, closeness, label_propagation, louvain, articulation_points, bridges, \
+             betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, \
              core_number, layout_fa2, layout_fr, neighbors_agg, density, \
              avg_path_length, diameter, describe, hop, shortest_path, distances, random_walk, \
              induced_edges, algorithms",
@@ -899,4 +899,104 @@ async fn a_graph_function_builds_only_the_columns_the_query_reads() {
         .await
         .unwrap();
     assert!(count.contains("| 77 |"), "{count}");
+}
+
+/// `closeness` scales by the share of the graph reached by default, and
+/// `wf_improved => false` gives the unscaled score; `harmonic` sums inverse
+/// distances (URSA-127). Both against NetworkX on a graph that is not
+/// strongly connected, with an isolated node from the vertex table, weighted
+/// and not, in each direction.
+#[tokio::test]
+async fn closeness_and_harmonic_match_networkx() {
+    use datafusion::arrow::array::{Array, Float64Array, Int64Array};
+    use ursa_engine::graph::VertexTable;
+
+    let ctx = new_session();
+    // The cycle 0-1-2, the chord 1->3, the tail 2->3->4->5 ending in a dead
+    // end, the pair 6->7, and node 8 on no edge.
+    ctx.sql(
+        "CREATE VIEW links AS SELECT * FROM (VALUES (0, 1, 0.5), (1, 2, 2.0), (2, 0, 1.5), \
+         (2, 3, 3.0), (3, 4, 1.0), (1, 3, 2.5), (4, 5, 0.75), (6, 7, 4.0)) AS t(src, dst, w)",
+    )
+    .await
+    .unwrap();
+    ctx.sql("CREATE VIEW points AS SELECT * FROM (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8)) AS t(id)")
+        .await
+        .unwrap();
+    registry_of(&ctx).put(GraphDef {
+        name: "g".into(),
+        edges: EdgeTable::new(TableReference::bare("links"), "src", "dst"),
+        vertices: Some(VertexTable::new(TableReference::bare("points"), "id")),
+    });
+    // Expected values from NetworkX 3.7: G = nx.DiGraph() with nodes 0..8
+    // and the edges above, each with its `weight`; H = G.reverse() for
+    // 'out', G for 'in', nx.Graph(G) for 'both'; then, with d None or
+    // "weight", nx.closeness_centrality(H, distance=d), the same with
+    // wf_improved=False, and nx.harmonic_centrality(H, distance=d).
+    type Case = (bool, &'static str, [f64; 9], [f64; 9], [f64; 9]);
+    #[rustfmt::skip]
+    let cases: [Case; 6] = [
+        (false, "out",
+         [0.2604166666666667, 0.3472222222222222, 0.3472222222222222, 0.16666666666666666, 0.125, 0.0, 0.125, 0.0, 0.0],
+         [0.4166666666666667, 0.5555555555555556, 0.5555555555555556, 0.6666666666666666, 1.0, 0.0, 1.0, 0.0, 0.0],
+         [2.5833333333333335, 3.3333333333333335, 3.3333333333333335, 1.5, 1.0, 0.0, 1.0, 0.0, 0.0]),
+        (false, "in",
+         [0.16666666666666666, 0.16666666666666666, 0.16666666666666666, 0.28125, 0.25, 0.2403846153846154, 0.0, 0.125, 0.0],
+         [0.6666666666666666, 0.6666666666666666, 0.6666666666666666, 0.75, 0.5, 0.38461538461538464, 0.0, 1.0, 0.0],
+         [1.5, 1.5, 1.5, 2.5, 2.333333333333333, 2.4166666666666665, 0.0, 1.0, 0.0]),
+        (false, "both",
+         [0.28409090909090906, 0.390625, 0.390625, 0.44642857142857145, 0.3472222222222222, 0.2403846153846154, 0.125, 0.125, 0.0],
+         [0.45454545454545453, 0.625, 0.625, 0.7142857142857143, 0.5555555555555556, 0.38461538461538464, 1.0, 1.0, 0.0],
+         [3.0833333333333335, 3.8333333333333335, 3.8333333333333335, 4.0, 3.333333333333333, 2.4166666666666665, 1.0, 1.0, 0.0]),
+        (true, "out",
+         [0.211864406779661, 0.1984126984126984, 0.20491803278688522, 0.18181818181818182, 0.16666666666666666, 0.0, 0.03125, 0.0, 0.0],
+         [0.3389830508474576, 0.31746031746031744, 0.32786885245901637, 0.7272727272727273, 1.3333333333333333, 0.0, 0.25, 0.0, 0.0],
+         [3.193859649122807, 1.7067226890756304, 1.9605263157894735, 1.5714285714285714, 1.3333333333333333, 0.0, 0.25, 0.0, 0.0]),
+        (true, "in",
+         [0.1, 0.2, 0.1111111111111111, 0.1323529411764706, 0.16, 0.19230769230769232, 0.0, 0.03125, 0.0],
+         [0.4, 0.8, 0.4444444444444444, 0.35294117647058826, 0.32, 0.3076923076923077, 0.0, 0.25, 0.0],
+         [0.9523809523809523, 2.5, 0.9, 1.0666666666666667, 1.7857142857142856, 2.561108653987911, 0.0, 0.25, 0.0]),
+        (true, "both",
+         [0.2272727272727273, 0.24509803921568626, 0.20491803278688522, 0.2777777777777778, 0.2358490566037736, 0.19230769230769232, 0.03125, 0.03125, 0.0],
+         [0.36363636363636365, 0.39215686274509803, 0.32786885245901637, 0.4444444444444444, 0.37735849056603776, 0.3076923076923077, 0.25, 0.25, 0.0],
+         [3.4605263157894735, 3.4210084033613444, 1.9605263157894735, 2.6380952380952376, 3.1190476190476186, 2.561108653987911, 0.25, 0.25, 0.0]),
+    ];
+    for (weighted, direction, scaled, unscaled, harmonic) in cases {
+        let weight = if weighted { "w" } else { "NULL" };
+        let args = format!("weight => {weight}, direction => '{direction}'");
+        for (call, want) in [
+            (format!("closeness(g, {args})"), scaled),
+            (
+                format!("closeness(g, {args}, wf_improved => false)"),
+                unscaled,
+            ),
+            (format!("harmonic(g, {args})"), harmonic),
+        ] {
+            let sql = format!("SELECT * FROM {call} ORDER BY id");
+            let batches = ctx.sql(&sql).await.unwrap().collect().await.unwrap();
+            let (mut ids, mut got) = (Vec::new(), Vec::new());
+            for b in &batches {
+                let id = b.column(0).as_any().downcast_ref::<Int64Array>().unwrap();
+                let v = b.column(1).as_any().downcast_ref::<Float64Array>().unwrap();
+                ids.extend((0..id.len()).map(|i| id.value(i)));
+                got.extend((0..v.len()).map(|i| v.value(i)));
+            }
+            assert_eq!(ids, (0..9).collect::<Vec<i64>>(), "{sql}");
+            for (g, w) in got.iter().zip(&want) {
+                assert!((g - w).abs() < 1e-12, "{sql}: {got:?} vs {want:?}");
+            }
+        }
+    }
+    // The default is the scaled score, as NetworkX's is.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT * FROM closeness(g, wf_improved => true) ORDER BY id"
+        )
+        .await
+        .unwrap(),
+        table(&ctx, "SELECT * FROM closeness(g) ORDER BY id")
+            .await
+            .unwrap()
+    );
 }

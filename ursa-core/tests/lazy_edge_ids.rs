@@ -98,7 +98,7 @@ fn plain(t: &Topology) -> Vec<String> {
         format!("{:?}", label_propagation(t, None, 20, Some(1), true)),
         format!("{:?}", triangle_count(t, None)),
         format!("{:?}", clustering_coefficient(t, None)),
-        format!("{:?}", closeness_directed(t, None, Direction::Out)),
+        format!("{:?}", closeness_directed(t, None, Direction::Out, true)),
         format!("{:?}", betweenness(t, None, Some(0.2), Some(7))),
         format!("{:?}", degree(t, None, Direction::Both)),
         format!(

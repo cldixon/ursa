@@ -143,6 +143,10 @@ pub struct GraphVerb {
     /// `label_propagation`: votes in parallel sub-rounds (#453).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel: Option<Value>,
+    /// `closeness`: scale by the share of the other nodes reached
+    /// (Wasserman-Faust, URSA-127).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wf_improved: Option<Value>,
     /// Which output of a multi-output kernel this column takes (#115): 0 = x,
     /// 1 = y for a layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
