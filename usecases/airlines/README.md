@@ -1,0 +1,294 @@
+# Airline networks: hubs, and what breaks when one closes
+
+Airports and nonstop routes make a graph anyone can picture. The questions are
+the ones network planners at airlines and airports ask, and that travellers
+feel: which airports hold the network together, how few flights a trip can
+take, and which towns lose their only link to the world when a hub shuts (a
+storm, a strike, a runway closure).
+
+![The world route network: every nonstop airport pair as a line, airports as dots sized by their routes](route-map.svg)
+
+## The graph
+
+- **Nodes:** airports with at least one nonstop route. 3,265 in the sample.
+- **Edges:** one per airport pair and direction with a nonstop route, however
+  many airlines fly it. Directed (`src` to `dst`). 37,123 in the sample.
+- **Weights:** `distance_km`, the great-circle distance between the two
+  airports (haversine, mean Earth radius). `airlines` counts the airlines
+  selling the route and `carriers` lists their codes; `operators` and
+  `operated_by` do the same without codeshares.
+
+| File | Columns |
+|---|---|
+| `nodes.parquet` | `id` (BIGINT, the source's airport id), `code` (IATA, else ICAO), `name`, `city`, `country`, `lat`, `lon` |
+| `edges.parquet` | `src`, `dst`, `airlines`, `carriers`, `operators`, `operated_by`, `distance_km`, `passengers`, `seats` (the last two NULL in the sample; T-100 only) |
+
+**The edges are an aggregation.** `routes.dat` has one row per airline per
+route, so a graph of airports needs a `GROUP BY` first: one edge per airport
+pair and direction, with the airlines counted. That's plain SQL, in
+[`prep_sample.sql`](prep_sample.sql), and `prep.py` only runs it with Ursa and
+writes `PROVENANCE.md`. The same SQL over the raw files can feed the graph
+directly, with no Parquet in between: see "From the raw files" below.
+
+**Codeshares.** 22% of route rows are codeshares: an airline selling a seat on
+a flight another airline operates (KLM sells 830 routes in this data, and
+flies 210 of them). `airlines` counts them, which is right for "how many ways
+can I buy this trip". For "which airline flies where", queries 11 and 12 use
+`operators` and `operated_by`. 3,054 routes have only codeshare rows
+(`operators` = 0).
+
+`prep_sample.sql` leaves out routes with stops (11), routes whose airport is
+not in `airports.dat` (571) and one self-loop; `sample/PROVENANCE.md` has the
+counts. The queries name airports by `code`, so they run on any size.
+
+**The data is old.** OpenFlights stopped updating its route database in June
+2014, so this is the 2014 network: Istanbul's hub is Atatürk (ISL), closed
+since 2019, and Denver has the routes it had then. It is a good teaching graph
+and a real network, not today's schedule.
+
+## Questions
+
+| Query | Question |
+|---|---|
+| `01-busiest-hubs.sql` | Which airports have the most routes, and which does PageRank rank highest? |
+| `02-bridges.sql` | Which airports sit on the most shortest trips between other airports (betweenness)? |
+| `03-fewest-flights.sql` | The trip with the fewest flights from Ushuaia (Argentina) to Longyearbyen (Svalbard) |
+| `04-shortest-distance.sql` | The same trip by the fewest kilometres (`shortest_path` weighted by distance) |
+| `05-denver-stranded.sql` | If Denver closed, which airports would lose every connection to the main network? |
+| `06-denver-reach.sql` | From mountain airports near Denver, how many airports are one or two flights away, with Denver open and closed? |
+| `07-regions.sql` | The network's regions: Louvain communities, their sizes, busiest airport and main countries |
+| `08-weighted-hubs.sql` | PageRank with each route weighted by its airlines, beside the unweighted rank |
+| `09-one-way-routes.sql` | Which routes are flown one way only, and which airports have most of them? |
+| `10-network-shape.sql` | The network in one row: size, density, components, exact diameter, average trip, average clustering |
+| `11-hub-and-spoke.sql` | For each of the biggest airlines: how many airports, its busiest, and what share of its routes touch it |
+| `12-single-carrier.sql` | Which airports depend on one airline for most of their routes? |
+| `13-country-network.sql` | The country graph: which countries are the crossroads of international travel? |
+| `14-route-map.sql` | Map positions and a force-directed layout (`layout_fr`) of every airport, for drawing (not checked) |
+| `15-worst-closure.sql` | Which single airport's closure would strand the most others? |
+
+`setup.sql` defines three graphs, each a view and a `CREATE PROPERTY GRAPH`:
+
+- `flights`: airports and routes.
+- `flights_without_den`: the same tables with Denver and its routes filtered
+  out by views, so every algorithm runs on "Denver closed" unchanged.
+- `country_flights`: countries, and an edge per pair of countries with a
+  route between them, weighted by how many. Built by a `GROUP BY` over the
+  routes joined to their airports' countries.
+
+### What the sample says
+
+From `expected/` (the answers CI checks):
+
+- **Hubs.** Atlanta has the highest PageRank; Frankfurt has the most routes (477).
+  Paris, Los Angeles, Dubai and **Anchorage** have the highest betweenness.
+  Anchorage has only 68 routes, but it is the way in and out of Alaska's
+  bush airports: a bridge, not a hub.
+- **Fewest flights.** Ushuaia to Longyearbyen takes 4 flights (USH, EZE, FRA,
+  OSL, LYR). By distance, the shortest 4-flight route goes through London
+  instead of Frankfurt: 16,706 km.
+- **Denver closes.** 18 airports lose every connection to the rest of the
+  network: Vail, Gunnison (Crested Butte), Hayden (Steamboat Springs),
+  Montrose (Telluride), Cheyenne, Laramie and twelve small towns in Colorado,
+  Wyoming, Nebraska and Kansas. From Jackson Hole the airports within two
+  flights fall from 180 to 89; from Aspen, from 231 to 147.
+- **The worst closure.** Denver is not it. Closing Anchorage strands 87
+  airports, Papeete 26, Bogotá 24 and Yellowknife 19; Denver ties Bethel for
+  fifth with 18. One call, `articulation_points(flights)`, checks every
+  airport at once.
+- **Regions.** Louvain finds the regions you would draw by hand: North America
+  around Atlanta (694 airports), Europe around Frankfurt, China and East Asia
+  around Beijing, South America around São Paulo, Oceania around Sydney, the
+  former Soviet Union around Moscow, plus northern Canada and Alaska apart.
+  These are regions, not airline alliances: OpenFlights has no alliance data.
+- **Weighted hubs.** Counting each route once per airline changes the ranking:
+  Los Angeles goes from 13th to 3rd, London Heathrow from 17th to 6th and
+  Singapore from 21st to 8th. Their routes are the ones several airlines fly.
+  Atlanta stays first.
+- **One way only.** 821 of the 37,123 routes have no return route in the
+  data. Amsterdam has the most (33).
+- **Shape.** 7 components. A trip between two airports that are connected at
+  all takes 4.0 flights on average, and the longest takes 13 (the exact
+  diameter).
+  Average clustering is 0.49: two airports with a route to the same airport
+  often have a route to each other.
+- **Hub and spoke against point to point.** Turkish Airlines has 81% of its
+  routes at Istanbul, Air China 33% at Beijing and Delta 29% at Atlanta.
+  Ryanair has the most routes (2,484) and only 10% at its busiest airport,
+  Stansted; Southwest has 11% at Chicago Midway.
+- **One airline's airports.** At Rome Ciampino every route is flown by one
+  airline; at Bergamo and Charleroi 99%, at Beauvais 98%, at Stansted 90%. These are
+  low-cost bases, where a single airline's decision changes the whole airport.
+- **Countries.** The United States has the highest PageRank on the country
+  graph and the highest betweenness. France has the most partner countries
+  (115) and the second-highest betweenness, ahead of the United Kingdom, which
+  ranks second by PageRank.
+
+## Run it
+
+```bash
+cargo build --release -p ursa-cli                       # or a released ursa on the PATH
+python3 usecases/airlines/run.py --size sample          # every query, checked against expected/
+python3 usecases/airlines/fetch.py                      # rebuild the sample from the sources
+python3 usecases/airlines/prep.py --size sample        # runs prep_sample.sql with ursa
+python3 usecases/airlines/map.py                        # redraw route-map.svg
+```
+
+In Ursa Shell: [open the hubs, Ushuaia to Svalbard, and Denver closing](https://shell.ursagraph.dev/#run=WyItLSBBaXJsaW5lIG5ldHdvcmtzIGluIFVyc2EgU2hlbGw6IHRoZSBPcGVuRmxpZ2h0cyBzYW1wbGUsIGFzIHRoZSBTaGVsbCdzXG4tLSBkYXRhc2V0IGZpbGVzIGFpcmxpbmVzX2FpcnBvcnRzLnBhcnF1ZXQgYW5kIGFpcmxpbmVzX3JvdXRlcy5wYXJxdWV0LlxuQ1JFQVRFIFZJRVcgYWlycG9ydHMgQVMgRlJPTSAnYWlybGluZXNfYWlycG9ydHMucGFycXVldCc7IiwiQ1JFQVRFIFZJRVcgcm91dGVzIEFTIEZST00gJ2FpcmxpbmVzX3JvdXRlcy5wYXJxdWV0JzsiLCJDUkVBVEUgUFJPUEVSVFkgR1JBUEggZmxpZ2h0c1xuICBWRVJURVggVEFCTEVTIChhaXJwb3J0cylcbiAgRURHRSBUQUJMRVMgKHJvdXRlcyBTT1VSQ0UgS0VZIChzcmMpIFJFRkVSRU5DRVMgYWlycG9ydHMgKGlkKVxuICAgICAgICAgICAgICAgICAgICAgIERFU1RJTkFUSU9OIEtFWSAoZHN0KSBSRUZFUkVOQ0VTIGFpcnBvcnRzIChpZCkpOyIsIi0tIFRoZSBodWJzOiBtb3N0IHJvdXRlcyBpbiBhbmQgb3V0LCByYW5rZWQgYnkgUGFnZVJhbmsuXG5TRUxFQ1QgYS5jb2RlLCBhLmNpdHksIGQuZGVncmVlIEFTIHJvdXRlcywgcm91bmQocC5wYWdlcmFuaywgNSkgQVMgcGFnZXJhbmtcbkZST00gZGVncmVlKGZsaWdodHMsIGRpcmVjdGlvbiA9PiAnYm90aCcpIGRcbkpPSU4gcGFnZXJhbmsoZmxpZ2h0cykgcCBPTiBwLmlkID0gZC5pZFxuSk9JTiBhaXJwb3J0cyBhIE9OIGEuaWQgPSBkLmlkXG5PUkRFUiBCWSBwLnBhZ2VyYW5rIERFU0MgTElNSVQgMTA7IiwiLS0gVGhlIGZld2VzdCBmbGlnaHRzIGZyb20gVXNodWFpYSB0byBTdmFsYmFyZC5cblNFTEVDVCBwLnN0ZXAgKyAxIEFTIGZsaWdodCwgcy5jb2RlIEFTIFwiZnJvbVwiLCB0LmNvZGUgQVMgXCJ0b1wiXG5GUk9NIHNob3J0ZXN0X3BhdGgoZmxpZ2h0cyxcbiAgICAgICAgICAgICAgICAgICBzb3VyY2UgPT4gKFNFTEVDVCBpZCBGUk9NIGFpcnBvcnRzIFdIRVJFIGNvZGUgPSAnVVNIJyksXG4gICAgICAgICAgICAgICAgICAgdGFyZ2V0ID0-IChTRUxFQ1QgaWQgRlJPTSBhaXJwb3J0cyBXSEVSRSBjb2RlID0gJ0xZUicpKSBwXG5KT0lOIGFpcnBvcnRzIHMgT04gcy5pZCA9IHAuc3JjIEpPSU4gYWlycG9ydHMgdCBPTiB0LmlkID0gcC5kc3Rcbk9SREVSIEJZIHAuc3RlcDsiLCItLSBDbG9zZSBEZW52ZXI6IHdoaWNoIGFpcnBvcnRzIGxvc2UgZXZlcnkgY29ubmVjdGlvbj9cbkNSRUFURSBWSUVXIG9wZW5fYWlycG9ydHMgQVMgU0VMRUNUICogRlJPTSBhaXJwb3J0cyBXSEVSRSBjb2RlIDw-ICdERU4nOyIsIkNSRUFURSBWSUVXIG9wZW5fcm91dGVzIEFTIFNFTEVDVCAqIEZST00gcm91dGVzXG4gIFdIRVJFIHNyYyBJTiAoU0VMRUNUIGlkIEZST00gb3Blbl9haXJwb3J0cykgQU5EIGRzdCBJTiAoU0VMRUNUIGlkIEZST00gb3Blbl9haXJwb3J0cyk7IiwiQ1JFQVRFIFBST1BFUlRZIEdSQVBIIGZsaWdodHNfd2l0aG91dF9kZW5cbiAgVkVSVEVYIFRBQkxFUyAob3Blbl9haXJwb3J0cylcbiAgRURHRSBUQUJMRVMgKG9wZW5fcm91dGVzIFNPVVJDRSBLRVkgKHNyYykgUkVGRVJFTkNFUyBvcGVuX2FpcnBvcnRzIChpZClcbiAgICAgICAgICAgICAgICAgICAgICAgICAgIERFU1RJTkFUSU9OIEtFWSAoZHN0KSBSRUZFUkVOQ0VTIG9wZW5fYWlycG9ydHMgKGlkKSk7IiwiV0lUSCBhZnRlciBBUyAoU0VMRUNUIGlkLCBjb25uZWN0ZWRfY29tcG9uZW50cyBBUyBjIEZST00gY29ubmVjdGVkX2NvbXBvbmVudHMoZmxpZ2h0c193aXRob3V0X2RlbikpLFxuICAgICBtYWluIEFTIChTRUxFQ1QgYyBGUk9NIGFmdGVyIEdST1VQIEJZIGMgT1JERVIgQlkgY291bnQoKikgREVTQyBMSU1JVCAxKVxuU0VMRUNUIGEuY29kZSwgYS5jaXR5IEZST00gYWZ0ZXIgSk9JTiBhaXJwb3J0cyBhIFVTSU5HIChpZClcbldIRVJFIGFmdGVyLmMgPD4gKFNFTEVDVCBjIEZST00gbWFpbikgQU5EIGEuaWQgSU4gKFxuICBTRUxFQ1QgaWQgRlJPTSBjb25uZWN0ZWRfY29tcG9uZW50cyhmbGlnaHRzKVxuICBXSEVSRSBjb25uZWN0ZWRfY29tcG9uZW50cyA9IChTRUxFQ1QgY29ubmVjdGVkX2NvbXBvbmVudHMgRlJPTSBjb25uZWN0ZWRfY29tcG9uZW50cyhmbGlnaHRzKVxuICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICBHUk9VUCBCWSAxIE9SREVSIEJZIGNvdW50KCopIERFU0MgTElNSVQgMSkpXG5PUkRFUiBCWSBhLmNvZGU7Il0).
+The link replays `shell.sql` (made with `bun web/scripts/share-link.ts
+usecases/airlines/shell.sql`). **It works once the Shell serves the sample**:
+`sample/nodes.parquet` and `sample/edges.parquet` uploaded to the Shell's
+datasets as `airlines_airports.parquet` and `airlines_routes.parquet`, with the
+ODbL notice in its manifest (URSA-124). Until then, the same SQL runs in the
+CLI from a directory holding those two files.
+
+## Sizes
+
+| Size | Data | Where |
+|---|---|---|
+| `sample` | All of OpenFlights (2014 routes), about 400 KB | committed, `sample/` |
+| `mid` | BTS T-100 Segment, all carriers, one year | `<cache>/mid`, not yet run |
+| `full` | none: OpenFlights is the sample, T-100 for a year is `mid` | |
+
+### `mid`: BTS T-100 Segment (to do by hand)
+
+T-100 Segment is the US carriers' (and foreign carriers' US flights) monthly
+departures, seats and passengers per airport pair: the weighted,
+business-grade version of this graph. `transtats.bts.gov` needs a browser
+download, and it is not reachable from cloud sessions, so `fetch.py` only
+checks the file is there.
+
+1. On BTS TranStats, "Air Carrier Statistics (Form 41 Traffic) - All Carriers",
+   table **T-100 Segment (All Carriers)** (the URL in `usecase.toml`; check it
+   still points there), download one year, these fields at least:
+   `YEAR`, `MONTH`, `UNIQUE_CARRIER`, `ORIGIN_AIRPORT_ID`, `ORIGIN`,
+   `ORIGIN_CITY_NAME`, `ORIGIN_COUNTRY_NAME`, `DEST_AIRPORT_ID`, `DEST`,
+   `DEST_CITY_NAME`, `DEST_COUNTRY_NAME`, `DEPARTURES_PERFORMED`, `SEATS`,
+   `PASSENGERS`, `DISTANCE`, `CLASS`.
+2. Unzip the CSV (or one per month) into `~/.cache/ursa-usecases/airlines/raw/t100/`,
+   and record the year and the file's SHA-256 in `usecase.toml`.
+3. `python3 usecases/airlines/prep.py --size mid`, then
+   `python3 usecases/airlines/run.py --size mid --report`.
+
+`prep.py --size mid` runs [`prep_mid.sql`](prep_mid.sql). It keeps scheduled passenger service (`CLASS = 'F'`) with
+passengers carried, and sums passengers and seats per airport pair over the
+year. Untested until the data is fetched. Two things to know: T-100 has no
+coordinates (`lat`, `lon` are NULL, so `map.py` and `14-route-map` draw
+nothing useful on it), and its airports are US-centred, so queries 03 and 04
+(Ushuaia to Svalbard) return no rows. The Denver questions are the interesting
+ones there, with passengers to weigh them.
+
+## Compared with NetworkX and igraph
+
+`compare/compare.py` answers eleven of the questions with each library and
+checks every answer against Ursa's. On the sample all agree: degree, trip
+lengths and the stranded airports exactly; PageRank (plain, weighted, and on
+the country graph), betweenness (airports and countries), kilometres and the
+network's shape (components, density, exact diameter, average trip, average
+clustering) to the tolerances in `compare.py`; Louvain partitions within 0.02
+of Ursa's modularity. Times are in
+[`reports/2026-12-12-cloud-4cpu-16gb-sample-0.16.0-dev-compare.md`](reports/2026-12-12-cloud-4cpu-16gb-sample-0.16.0-dev-compare.md).
+
+Library quirks, and how `compare/cell.py` handles them:
+
+- **Clocks.** Ursa's time is its whole process: start, read both Parquet
+  files, build the graph, answer. The libraries' "end to end" is read plus
+  build plus kernel inside an already started Python with the libraries
+  imported; `results.json` also has `process_s`, the whole process, which adds
+  0.15 to 0.3 s of interpreter start and imports.
+- **PageRank.** Ursa and NetworkX both stop when the L1 change is below
+  `n * tol`. At the default `tol` (1e-6) that leaves scores up to 0.9% from the
+  converged ones here, enough to swap Beijing and Singapore in the weighted top
+  10, so the queries ask Ursa for `tol => 1e-12` and the comparison gives
+  NetworkX `tol / n`. igraph solves exactly (PRPACK).
+- **Shape.** Diameter and average trip length are over the ordered pairs of
+  airports with a path between them, following routes in their direction.
+  Clustering is on the routes as an undirected simple graph, 0 for an airport
+  with fewer than two neighbours. Ursa's `diameter` is exact by default at
+  this size (it was a lower bound, 12 against the true 13, before URSA-132).
+- **Degree.** Ursa's `direction => 'both'` counts in- and out-routes, as
+  NetworkX's `DiGraph.degree` and igraph's `degree(mode="all")` do.
+- **Betweenness.** All three: directed, unnormalised, endpoints not counted.
+- **Louvain.** Ursa runs it on the routes as undirected. NetworkX gets
+  `to_undirected()`, igraph `as_undirected(mode="collapse")`. All are
+  randomised, so the partitions differ; modularity is compared, on the same
+  undirected simple graph.
+- **Closing Denver.** NetworkX takes a subgraph view; igraph deletes the
+  vertex, which renumbers the rest, so `cell.py` maps the indices back.
+
+## From the raw files: what it takes to get an answer
+
+The comparison above starts from the prepared Parquet files. The other way to
+compare is the analyst's: start from the raw files, and count what it takes to
+reach a graph answer. `compare/from_raw/` does one task three ways, from
+`airports.dat` and `routes.dat` to two answers: the ten airports with the
+highest PageRank, each route weighted by its airlines; and the airports
+stranded when Denver closes.
+
+- [`ursa.sql`](compare/from_raw/ursa.sql): `read_csv`, a `GROUP BY` for the
+  weights, `CREATE PROPERTY GRAPH`, two queries. One language, one process.
+- [`networkx_pandas.py`](compare/from_raw/networkx_pandas.py) and
+  [`igraph_pandas.py`](compare/from_raw/igraph_pandas.py): pandas to read and
+  aggregate, then a conversion into the library's graph, then its algorithms,
+  then back to Python lists.
+
+`compare/from_raw/dx.py` counts the lines and handoffs (each place the data
+changes form: DataFrame to graph, graph to dict, and so on, marked
+`# handoff:` in the scripts), runs each one cold five times and checks that
+the answers agree. From
+[`reports/2026-12-12-cloud-4cpu-16gb-raw-0.16.0-dev-dx.md`](reports/2026-12-12-cloud-4cpu-16gb-raw-0.16.0-dev-dx.md):
+
+| | Ursa | pandas + NetworkX | pandas + igraph |
+|---|---|---|---|
+| Install | one binary | pandas, networkx, scipy | pandas, igraph |
+| Lines (no blanks or comments) | 30 | 23 | 23 |
+| Handoffs | 0 | 3 | 3 |
+| Time to answer, s (whole process, cold) | 0.15 | 0.80 | 0.53 |
+| Peak RSS, MB | 95 | 149 | 127 |
+
+Ursa's version is longer, not shorter, and it's worth saying why. `read_csv`
+has no `nullstr` (URSA-35), so `\N` is filtered by hand; and closing Denver
+takes a view and a second graph, where NetworkX takes `G.subgraph(...)`
+(URSA-131). What Ursa saves is the handoffs: no DataFrame, no conversion into
+a graph object, no mapping of node indices back to codes. The aggregation and
+the graph analysis are the same SQL.
+
+```bash
+python3 usecases/airlines/fetch.py                   # the raw files, into the cache
+python3 usecases/airlines/compare/from_raw/dx.py --raw ~/.cache/ursa-usecases/airlines/raw \
+    --python .venv/bin/python --out /tmp/airlines-dx
+```
+
+## What Ursa can't do yet
+
+Questions an airline network analyst would ask next, that Ursa can't answer
+today. Each has an issue:
+
+- **Single-airline routing** ("where can I go from Denver on United alone?"):
+  a condition on a quantified edge isn't supported yet (URSA-34).
+- **Capacity**: no max-flow or min-cut (URSA-130), for when `mid` has seats.
+- **What-if sweeps**: excluding a node takes a view and a second graph; there's
+  no `exclude =>` parameter or way to run an algorithm once per row (URSA-131).
+  `articulation_points` answers the one sweep this use case needed.
+- **Edge betweenness**: which routes carry the most shortest trips (the rest of
+  URSA-129).
+- **Reading the raw files**: `read_csv` has no `nullstr` (URSA-35), names
+  headerless columns `column_1` where DuckDB has `column0` (URSA-133), and
+  there's no great-circle distance function (URSA-134).
+
+Found here and fixed since in 0.16.0-dev: closeness now has the
+Wasserman–Faust scaling and a `harmonic` companion (URSA-127); `distances`
+gives kilometres from one airport to all others (URSA-128);
+`articulation_points`, `bridges` and `core_number` (URSA-129, used by
+`15-worst-closure`); PageRank's and the diameter's defaults no longer stop
+early without a notice (URSA-132).
+
+## Data and licence
+
+OpenFlights' airport, airline and route databases are under the
+[Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/),
+their contents under the Database Contents License 1.0
+([`data/LICENSE`](https://github.com/jpatokal/openflights/blob/master/data/LICENSE)
+in `jpatokal/openflights`). The committed sample is a derived database of them
+and is under the ODbL 1.0 too, with attribution in `sample/PROVENANCE.md`. The
+code here is under the repository's licences. Airports and airlines are not
+personal data. BTS T-100 is a US government work in the public domain.
