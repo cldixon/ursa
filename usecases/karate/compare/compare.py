@@ -79,7 +79,8 @@ def cell(question: str, data: Path, out: Path) -> None:
     if question == "degree":
         ans = dict(g.degree())
     elif question == "pagerank":
-        # NetworkX stops when the L1 change is below n * tol, as Ursa does.
+        # NetworkX stops when the L1 change is below n * tol, Ursa below tol;
+        # at 1e-12 both are converged.
         ans = nx.pagerank(g, alpha=0.85, max_iter=1000, tol=1e-12)
     elif question == "betweenness":
         ans = nx.betweenness_centrality(g, normalized=False)

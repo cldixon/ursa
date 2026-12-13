@@ -24,6 +24,8 @@ mod clustering;
 mod components;
 mod degree;
 mod distances;
+mod edge_betweenness;
+mod flow;
 pub(crate) mod frontier;
 mod hop;
 mod induced;
@@ -69,6 +71,10 @@ pub use clustering::{clustering_coefficient, clustering_from_degrees, clustering
 pub use components::{connected_components_strong, connected_components_weak};
 pub use degree::degree;
 pub use distances::{distances, distances_masked, Distances};
+pub use edge_betweenness::{
+    edge_betweenness, edge_betweenness_weighted, edge_rows, undirected_edge_rows, EdgeScores,
+};
+pub use flow::{max_flow, FlowError, MaxFlow};
 pub use hop::{
     k_hop, k_hop_distances_masked, k_hop_masked, k_hop_reached_masked, k_hop_reached_set,
 };

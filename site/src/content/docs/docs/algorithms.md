@@ -37,7 +37,7 @@ Parameters are named, and every one has a default: `pagerank(karate, damping => 
 
 What there is:
 
-- **Centrality:** `pagerank`, `degree`, `betweenness`, `closeness`, `harmonic`.
+- **Centrality:** `pagerank`, `degree`, `betweenness`, `closeness`, `harmonic`, and `edge_betweenness` for edges (below).
 - **Communities and components:** `louvain`, `label_propagation`, `connected_components`.
 - **Structure:** `triangle_count` and `clustering_coefficient`.
 - **Weak points:** `articulation_points`, `bridges` and `core_number` (below).
@@ -45,6 +45,7 @@ What there is:
 - **Neighbour aggregation:** `neighbors_agg`, a value of each node aggregated over its neighbours.
 - **Layouts:** `layout_fa2` and `layout_fr`, a position (`x`, `y`) for each node.
 - **Traversals:** `hop`, `random_walk`, `shortest_path`, `distances` and `induced_edges` (below).
+- **Flow:** `max_flow` and `min_cut`, how much can get from one node to another and which edges limit it (below).
 
 ## Direction
 
@@ -80,7 +81,7 @@ LIMIT 3;
 ├─────────┼──────────┤
 │ Valjean │   0.0996 │
 │ Marius  │   0.0517 │
-│ Myriel  │   0.0393 │
+│ Myriel  │   0.0392 │
 └─────────┴──────────┘
 ```
 
@@ -150,7 +151,7 @@ Unscaled, every member that reaches only its own contacts (all at distance 1) sc
 
 A function whose default gives an answer that is not final says so in a notice: a line on stderr starting `ursa: `, beside the result, whether the function runs alone or in `algorithms(...)`. `SET ursa.notices = 'off'` silences them.
 
-- **`pagerank`** iterates until an iteration changes the scores by less than `tol` per node (node count × `tol` in total), or `max_iter` iterations. The defaults are NetworkX's, `max_iter => 100` and `tol => 1e-6`, so on a graph that converges the scores are NetworkX's. A run that reaches `max_iter` first returns the scores it has, with a notice:
+- **`pagerank`** iterates until an iteration changes the scores by less than `tol` in total (the L1 change, the scores summing to 1), or `max_iter` iterations. The defaults, `max_iter => 100` and `tol => 1e-6`, are NetworkX's values, and the stop is the one most graph engines use (cuGraph, graph-tool, the GAP benchmark), which leaves the scores within about 1e-5 of converged in total, on a graph of any size. NetworkX stops at node count × `tol` instead, which loosens as the graph grows: on a graph of a few thousand nodes its default scores can be a percent short of converged. To match NetworkX's default scores exactly, pass `tol => 1e-6 * <node count>`; to compare converged scores, give NetworkX `tol=1e-6 / <node count>`. A run that reaches `max_iter` first returns the scores it has, with a notice:
 
   ```text
   ursa: pagerank() did not converge in 100 iterations (max_iter => 100), so its scores are approximate; pass a larger max_iter, such as max_iter => 1000
@@ -244,6 +245,30 @@ ORDER BY core_number DESC;
 ```
 
 `articulation_points` and `core_number` run inside `algorithms` like any per-node function; `bridges`, whose rows are edges, runs on its own.
+
+### Edge betweenness
+
+`edge_betweenness` scores edges instead of nodes: for each edge, how many pairs of nodes have their shortest paths along it, a pair with several shortest paths split evenly over them (NetworkX's `edge_betweenness_centrality`, unnormalized). The busiest edges are the ones a network leans on, often bridges between groups. It returns one row per edge, `src`, `dst` and `edge` as `bridges` does, then the score, in edge-table order. It takes `weight`, `sample`, `seed` and `direction` as `betweenness` does. With `direction => 'both'` an edge stored both ways is one edge, named by its first row; otherwise every row is its own edge, so two rows the same way share their pairs. In the karate club, the busiest ties run from the instructor, node 0:
+
+```sql
+SELECT src, dst, edge, round(edge_betweenness, 2) AS edge_betweenness
+FROM edge_betweenness(karate, direction => 'both')
+ORDER BY edge_betweenness DESC
+LIMIT 3;
+```
+
+```text
+┌───────┬───────┬───────┬──────────────────┐
+│  src  │  dst  │ edge  │ edge_betweenness │
+│ Int64 │ Int64 │ Int64 │     Float64      │
+├───────┼───────┼───────┼──────────────────┤
+│     0 │    31 │    15 │            71.39 │
+│     0 │     6 │     5 │            43.83 │
+│     0 │     5 │     4 │            43.83 │
+└───────┴───────┴───────┴──────────────────┘
+```
+
+Like `bridges`, it runs on its own, not inside `algorithms`.
 
 ## Traversals
 
@@ -340,6 +365,49 @@ ORDER BY distance;
 ```
 
 When a node has several shortest paths, `distances` takes the one of fewest edges, and among those the one whose predecessor comes first in the graph's node order (the vertex table's order, or else the order the ids first appear in the edge table). So a query returns the same rows every time, on any number of threads. Weights must be non-negative.
+
+### max_flow and min_cut
+
+`max_flow` returns how much can get from `source` to `target` when every edge carries at most its `capacity`, an expression over the edge table's columns: seats on a route, bandwidth on a link. Without a capacity every edge carries 1, and the flow is the number of paths from source to target that share no edge. Parallel edges add up their capacities. Flow follows the edges' direction; with `direction => 'both'` an edge carries up to its capacity either way. It returns one row:
+
+```sql
+SELECT * FROM max_flow(karate, source => 0, target => 33, direction => 'both');
+```
+
+```text
+┌──────────┐
+│ max_flow │
+│ Float64  │
+├──────────┤
+│     10.0 │
+└──────────┘
+```
+
+`min_cut` takes the same parameters and returns the edges that limit the flow: the fewest, or lightest, edges whose removal leaves no way from source to target. One row per edge, `src`, `dst` and `edge` as `bridges` does, then its `capacity`, in edge-table order. The capacities add up to `max_flow`. When there is more than one such cut, it is the one nearest the target, as in NetworkX's `minimum_cut`:
+
+```sql
+SELECT * FROM min_cut(karate, source => 0, target => 33, direction => 'both');
+```
+
+```text
+┌───────┬───────┬───────┬──────────┐
+│  src  │  dst  │ edge  │ capacity │
+│ Int64 │ Int64 │ Int64 │ Float64  │
+├───────┼───────┼───────┼──────────┤
+│     0 │     8 │     7 │      1.0 │
+│     0 │    31 │    15 │      1.0 │
+│     1 │    30 │    23 │      1.0 │
+│     2 │     8 │    26 │      1.0 │
+│     2 │    27 │    29 │      1.0 │
+│     2 │    28 │    30 │      1.0 │
+│     2 │    32 │    31 │      1.0 │
+│     9 │    33 │    44 │      1.0 │
+│    13 │    33 │    45 │      1.0 │
+│    19 │    33 │    52 │      1.0 │
+└───────┴───────┴───────┴──────────┘
+```
+
+A source that is the target is an error. An id from a query that is not a node gives no row, as for `shortest_path`.
 
 ### random_walk
 

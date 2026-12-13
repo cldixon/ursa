@@ -16,8 +16,8 @@ Quirks:
   (`direction => 'both'`); NetworkX loads them into an undirected `nx.Graph`.
   Undirected betweenness in NetworkX (`normalized=False`) counts each pair
   once, as Ursa's `direction => 'both'` does.
-- **PageRank.** Both stop when the L1 change is below `n * tol`, so both are
-  given `tol = 1e-12` to compare converged scores.
+- **PageRank.** NetworkX stops when the L1 change is below `n * tol`, Ursa
+  below `tol`; both are given `tol = 1e-12` to compare converged scores.
 - **Louvain.** Randomised in both, and seeded differently, so the partitions
   may differ: the check is modularity, on the same undirected graph, within
   0.02 of Ursa's.
