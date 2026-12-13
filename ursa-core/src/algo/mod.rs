@@ -22,6 +22,7 @@ mod closeness;
 mod clustering;
 mod components;
 mod degree;
+mod distances;
 pub(crate) mod frontier;
 mod hop;
 mod induced;
@@ -60,6 +61,7 @@ pub use closeness::{
 pub use clustering::{clustering_coefficient, clustering_from_degrees, clustering_from_triangles};
 pub use components::{connected_components_strong, connected_components_weak};
 pub use degree::degree;
+pub use distances::{distances, distances_masked, Distances};
 pub use hop::{
     k_hop, k_hop_distances_masked, k_hop_masked, k_hop_reached_masked, k_hop_reached_set,
 };

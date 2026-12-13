@@ -279,11 +279,12 @@ pub fn functions_batch() -> Result<RecordBatch> {
                     .append_value(c);
             }
             choice_list.append(true);
-            // No traversal parameter has a range: any count is a traversal.
+            // Only `distances`' `max_distance` has a range: any count is a
+            // traversal.
             params
                 .field_builder::<StringBuilder>(4)
                 .expect("range")
-                .append_null();
+                .append_option(functions::range_text(&p.range));
             params
                 .field_builder::<StringBuilder>(5)
                 .expect("doc")
@@ -309,7 +310,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
                 .append_value(ty);
             outs.field_builder::<BooleanBuilder>(2)
                 .expect("nullable")
-                .append_value(false);
+                .append_value(o.nullable);
             outs.append(true);
         }
         outputs.append(true);

@@ -354,7 +354,7 @@ layout_fr(graph, iterations => 300, k => 1.0, gravity => 0.02, seed => NULL)
 
 ## Traversals
 
-[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges)
+[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges)
 
 ### hop
 
@@ -396,6 +396,27 @@ shortest_path(graph, source => …, target => …, weight => NULL, direction => 
 **Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `step` (Int64), `cost` (Float64)
 
 **NetworkX:** `nx.shortest_path(G, source, target) (weighted: nx.dijkstra_path(G, source, target, weight=...))`
+
+### distances
+
+The distance from source to every node it reaches: one (id, distance, hops, predecessor) row per node, the source included at distance 0. distance is the least total weight of a path, or without a weight its number of edges; hops is the number of edges on the path chosen and predecessor the node before the last (NULL for the source). Of several shortest paths, the one of fewest edges, then the one whose predecessor comes first in the graph's node order. A node not reached, or farther than max_distance, has no row. Rows are ordered by distance, then hops.
+
+```text
+distances(graph, source => …, weight => NULL, direction => 'out', max_distance => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `source` | node id | `required` | – | The node to measure from: an id, or a query of one value. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, summed along a path; null counts the edges. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `max_distance` | number or NULL | `NULL` | – | The farthest distance to return, inclusive; null is no limit. Must be at least 0. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `id` (Int64 or Utf8), `distance` (Float64), `hops` (Int64), `predecessor` (Int64 or Utf8, may be NULL)
+
+**NetworkX:** `nx.single_source_dijkstra_path_length(G, source, cutoff=max_distance, weight=...) (unweighted: nx.single_source_shortest_path_length)`
 
 ### random_walk
 

@@ -363,6 +363,10 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
     ("damping", &["alpha", "damping_factor"]),
     ("direction", &["dir", "orientation"]),
     ("weight", &["weights", "weight_column"]),
+    (
+        "max_distance",
+        &["cutoff", "max_dist", "max_cost", "radius"],
+    ),
 ];
 
 /// The name to suggest for the unknown parameter `name` of a function whose

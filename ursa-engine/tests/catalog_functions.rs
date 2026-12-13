@@ -590,6 +590,7 @@ diameter,statistic
 describe,statistic
 hop,traversal
 shortest_path,traversal
+distances,traversal
 random_walk,traversal
 induced_edges,traversal
 algorithms,combinator
@@ -634,7 +635,7 @@ direction,string,'out'
         )
         .await,
         "name\navg_path_length\nbetweenness\ncloseness\ndegree\ndensity\ndescribe\ndiameter\n\
-         hop\nneighbors_agg\npagerank\nshortest_path\n"
+         distances\nhop\nneighbors_agg\npagerank\nshortest_path\n"
     );
     // A traversal's node ids are required; its outputs have the graph's id
     // type.
@@ -655,6 +656,10 @@ shortest_path,source,node id,required
 shortest_path,target,node id,required
 shortest_path,weight,expression,NULL
 shortest_path,direction,string,'out'
+distances,source,node id,required
+distances,weight,expression,NULL
+distances,direction,string,'out'
+distances,max_distance,number or NULL,NULL
 random_walk,seeds,node ids,required
 random_walk,steps,integer,required
 random_walk,walks_per_node,integer,1
@@ -679,6 +684,10 @@ shortest_path,src,Int64 or Utf8
 shortest_path,dst,Int64 or Utf8
 shortest_path,step,Int64
 shortest_path,cost,Float64
+distances,id,Int64 or Utf8
+distances,distance,Float64
+distances,hops,Int64
+distances,predecessor,Int64 or Utf8
 random_walk,walk_id,Int64
 random_walk,step,Int64
 random_walk,id,Int64 or Utf8
@@ -768,7 +777,7 @@ async fn trivial_layouts_are_hidden() {
                     layout_fa2, layout_fr";
     let all = format!(
         "{per_node}, neighbors_agg, density, avg_path_length, diameter, describe, hop, \
-         shortest_path, random_walk, induced_edges, algorithms"
+         shortest_path, distances, random_walk, induced_edges, algorithms"
     );
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");

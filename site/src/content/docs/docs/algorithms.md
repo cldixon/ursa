@@ -43,7 +43,7 @@ What there is:
 - **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter` and `describe`.
 - **Neighbour aggregation:** `neighbors_agg`, a value of each node aggregated over its neighbours.
 - **Layouts:** `layout_fa2` and `layout_fr`, a position (`x`, `y`) for each node.
-- **Traversals:** `hop`, `random_walk`, `shortest_path` and `induced_edges` (below).
+- **Traversals:** `hop`, `random_walk`, `shortest_path`, `distances` and `induced_edges` (below).
 
 ## Direction
 
@@ -145,7 +145,7 @@ ORDER BY club;
 
 ## Traversals
 
-Traversals are table functions too, and they return rows of their own: the nodes reached, a path's edges, or walks. For patterns and paths in SQL/PGQ's syntax, see [pattern matching](/docs/sql/#pattern-matching).
+Traversals are table functions too, and they return rows of their own: the nodes reached, a path's edges, distances, or walks. For patterns and paths in SQL/PGQ's syntax, see [pattern matching](/docs/sql/#pattern-matching).
 
 ### hop
 
@@ -190,6 +190,54 @@ SELECT * FROM shortest_path(karate, source => 0, target => 33, direction => 'bot
 │     8 │    33 │     1 │     2.0 │
 └───────┴───────┴───────┴─────────┘
 ```
+
+`shortest_path` needs a `target`. For the distance from one node to every other, use `distances`.
+
+### distances
+
+`distances` returns how far every node is from a source: one row per node it reaches, the source included at distance 0. With a `weight`, the distance is the least total weight of a path; without one, it is the number of edges. `hops` is the number of edges on the path it took and `predecessor` the node before the last on it, NULL for the source, so the rows hold a shortest-path tree. `max_distance` stops at a distance (inclusive), as NetworkX's `cutoff` does. Valjean's nearest companions in Les Misérables, with the weight as the distance:
+
+```sql
+SELECT * FROM distances(lesmis, source => 'Valjean', weight => weight,
+                        direction => 'both', max_distance => 1)
+ORDER BY distance, id
+LIMIT 4;
+```
+
+```text
+┌────────────┬──────────┬───────┬─────────────┐
+│     id     │ distance │ hops  │ predecessor │
+│    Utf8    │ Float64  │ Int64 │    Utf8     │
+├────────────┼──────────┼───────┼─────────────┤
+│ Valjean    │      0.0 │     0 │ NULL        │
+│ Babet      │      1.0 │     1 │ Valjean     │
+│ Bossuet    │      1.0 │     1 │ Valjean     │
+│ Claquesous │      1.0 │     1 │ Valjean     │
+└────────────┴──────────┴───────┴─────────────┘
+```
+
+A node the source cannot reach has no row: on a graph in several pieces, only the source's own piece comes back, and with `direction => 'out'` only the nodes reachable along out-edges. Every member of the karate club is within three friendships of member 0:
+
+```sql
+SELECT distance, count(*) AS members
+FROM distances(karate, source => 0, direction => 'both')
+GROUP BY distance
+ORDER BY distance;
+```
+
+```text
+┌──────────┬─────────┐
+│ distance │ members │
+│ Float64  │  Int64  │
+├──────────┼─────────┤
+│      0.0 │       1 │
+│      1.0 │      16 │
+│      2.0 │       9 │
+│      3.0 │       8 │
+└──────────┴─────────┘
+```
+
+When a node has several shortest paths, `distances` takes the one of fewest edges, and among those the one whose predecessor comes first in the graph's node order (the vertex table's order, or else the order the ids first appear in the edge table). So a query returns the same rows every time, on any number of threads. Weights must be non-negative.
 
 ### random_walk
 

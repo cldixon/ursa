@@ -248,6 +248,7 @@ FROM hop(karate,
 
 - `hop(g, seeds =>, steps =>, direction =>)`: one `(seed, id, distance)` row per seed and node reached within `steps` steps; `distance` is the fewest steps from the seed. The seed itself is not a row. Rows come in no particular order: add `ORDER BY` when it matters.
 - `shortest_path(g, source =>, target =>, weight =>, direction =>)`: one edge per row with `step` (its 0-based position) and `cost`. Exactly one source and one target. No path, or `source` equal to `target`, gives no rows.
+- `distances(g, source =>, weight =>, direction =>, max_distance =>)`: the distance from one source to every node it reaches, one `(id, distance, hops, predecessor)` row per node, the source included at distance 0 with a NULL `predecessor`. `distance` (Float64) is the least total weight, or without `weight` the number of edges; `hops` is the edges on the path taken and `predecessor` the node before the last. `max_distance` is an inclusive cut-off (NetworkX's `cutoff`). Unreached nodes have no row, so on a disconnected graph only the source's component comes back. Rows are ordered by distance, then hops. Of several shortest paths it takes the one of fewest edges, then the predecessor first in the graph's node order. Use it, not `shortest_path`, for "how far is every node from X".
 - `random_walk(g, seeds =>, steps =>, walks_per_node =>, random_seed =>)`: one `(walk_id, step, id)` row per step.
 - A literal id that is not a node of the graph is an error (`hop(seeds =>): 99 is not a node of graph 'karate'`). Ids from a subquery that are not nodes are skipped, with a notice of how many.
 - `induced_edges(g, nodes =>)`: the graph's edges whose two ends are both in `nodes` (a list or a query, as seeds), one `(src, dst, edge)` row per edge; `edge` is its row in the edge table. Read from the index: use it instead of `WHERE src IN (…) AND dst IN (…)` on the edge table.
@@ -295,7 +296,7 @@ Write the standard form first; Ursa's additions are extensions, and a query that
 
 - **Standard (SQL/PGQ):** `CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person) EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id) LABEL Knows)`, and `SELECT * FROM GRAPH_TABLE (g MATCH (a:Person)-[k:Knows]->(b) COLUMNS (a.id, b.id))`. A statement never starts with `MATCH`, and there is no `RETURN`: that is Cypher, and Ursa refuses it with the `GRAPH_TABLE` form.
 - **DuckPGQ's algorithm calls (no standard covers algorithms):** a table function with the graph, a vertex table and an edge table, by position: `pagerank(pg, Student, know)`. DuckPGQ's names run too, with DuckPGQ's columns: `weakly_connected_component(pg, Student, know)` returns `id, componentid` (it is `connected_components(mode => 'weak')`), and `local_clustering_coefficient(pg, Student, know)` returns `id, local_clustering_coefficient`. Unquoted names fold to lower case, so write `componentId` without quotes. Values are NetworkX's: DuckPGQ's PageRank scores differ (they sum to 0.94 on its test graph), the order of nodes does not.
-- **Ursa's extensions:** named parameters (`damping => 0.9`), the implied pair on a graph of one edge table (`pagerank(g)`), `g.nodes` and `g.edges`, `algorithms()`, `direction =>`, `hop`, `shortest_path`, `random_walk`, `induced_edges`, `neighbors_agg`, the statistics and layouts, and graphs without vertex tables.
+- **Ursa's extensions:** named parameters (`damping => 0.9`), the implied pair on a graph of one edge table (`pagerank(g)`), `g.nodes` and `g.edges`, `algorithms()`, `direction =>`, `hop`, `shortest_path`, `distances`, `random_walk`, `induced_edges`, `neighbors_agg`, the statistics and layouts, and graphs without vertex tables.
 - **Not in Ursa:** DuckPGQ's scalar path functions (`iterativelength`, `shortestpath`, `reachability`, `cheapest_path_length`); match a path with `GRAPH_TABLE … ANY SHORTEST`, or call `shortest_path()`.
 
 ## The .ursa database file
@@ -364,7 +365,7 @@ SELECT * FROM layout_circle(karate);
 ```
 
 ```text
-Error: there is no graph function 'layout_circle'. The graph functions are: degree, pagerank, connected_components, triangle_count, clustering_coefficient, betweenness, closeness, label_propagation, louvain, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, diameter, describe, hop, shortest_path, random_walk, induced_edges, algorithms
+Error: there is no graph function 'layout_circle'. The graph functions are: degree, pagerank, connected_components, triangle_count, clustering_coefficient, betweenness, closeness, label_propagation, louvain, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, diameter, describe, hop, shortest_path, distances, random_walk, induced_edges, algorithms
  --> <command>:1:15
   |
 1 | SELECT * FROM layout_circle(karate);
@@ -402,7 +403,7 @@ Error: hop(seeds =>) must be node ids of graph 'karate', which are integers; got
 
 **Other mistakes:**
 
-- A misspelled parameter or graph gets a "did you mean" suggestion. So does another system's name for a parameter: `n`, `k`, `max_hops` or `depth` points to `steps`, `start` to `seeds`. A wrong `direction` lists the accepted values.
+- A misspelled parameter or graph gets a "did you mean" suggestion. So does another system's name for a parameter: `n`, `k`, `max_hops` or `depth` points to `steps`, `start` to `seeds`, `cutoff` to `max_distance`. A wrong `direction` lists the accepted values.
 - A list for `shortest_path`'s `source` or `target` is refused: it takes exactly one of each.
 
 ## Worked examples
