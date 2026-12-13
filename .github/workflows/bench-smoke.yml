@@ -10,12 +10,14 @@ on:
     paths:
       - "benchmarks/bluesky_cloud/**"
       - "benchmarks/compare/**"
+      - "usecases/_runner/**"
       - ".github/workflows/bench-smoke.yml"
   push:
     branches: [main]
     paths:
       - "benchmarks/bluesky_cloud/**"
       - "benchmarks/compare/**"
+      - "usecases/_runner/**"
       - ".github/workflows/bench-smoke.yml"
   workflow_dispatch:
 

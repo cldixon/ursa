@@ -1,0 +1,5 @@
+flight,from_code,to_code,distance_km,total_km
+1,USH,EZE,2350.3,2350.3
+2,EZE,LHR,11136.6,13486.9
+3,LHR,OSL,1197.7,14684.6
+4,OSL,LYR,2021.6,16706.2

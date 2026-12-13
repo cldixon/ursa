@@ -1,0 +1,56 @@
+# usecase.toml: what a use case is, where its data comes from, and what it was
+# measured with. Copy this directory to usecases/<slug>/ and fill every field.
+# run.py reads `name`, `story` and `check`; fetch.py reads `sources`; people
+# read the rest. Keep it true: a report is only as good as this file.
+
+# The directory name under usecases/: lower case, words joined by hyphens.
+slug = "example"
+# A short title, as the blog post and the Shell would show it.
+name = "Example"
+# One sentence: the question, in the reader's terms.
+story = "Which nodes matter most, and what changes when one goes away."
+
+# One [[sources]] table per file fetch.py downloads (or a person downloads).
+[[sources]]
+# What it is, in words.
+name = "Example edges"
+# A URL pinned to a version (a commit, a release, a dated snapshot), never "latest".
+url = "https://example.org/data/v1/edges.csv"
+# The licence, with a link to its text. Check it allows redistribution before
+# committing a sample: the sample is a redistribution.
+licence = "CC BY 4.0; https://creativecommons.org/licenses/by/4.0/"
+# Which version, and when it was taken.
+snapshot = "v1, 2026-01-01"
+# The SHA-256 of the downloaded file; fetch.py fails if it differs.
+sha256 = ""
+# Where fetch.py puts it, under <cache>/raw/.
+file = "edges.csv"
+# true when it cannot be downloaded by a script (a form, a login, terms that
+# forbid it): fetch.py then only checks it is there, and README.md says how to get it.
+manual = false
+
+# The sizes this use case has. Each says what it is, where its data is, and
+# what machine it needs. `data` is "sample" (committed) or "<cache>/<size>".
+[sizes.sample]
+what = "Small enough to commit (under 5 MB) and to run in seconds in CI"
+data = "sample"
+machine = "any laptop, seconds; CI"
+
+[sizes.mid]
+what = "Fits a 32 GB laptop in minutes; the default for comparisons"
+data = "<cache>/mid"
+machine = "a 32 GB laptop, minutes"
+
+[sizes.full]
+what = "The whole dataset; EC2 or Fargate only, with CL's approval"
+data = "<cache>/full"
+machine = "e.g. r8g.4xlarge (128 GB), under an hour"
+
+# The exact version of every engine the reports were measured with.
+[engines]
+ursa = "0.16.0"
+networkx = "3.7"
+
+# How run.py checks answers against expected/: floats to this relative tolerance.
+[check]
+rel_tol = 1e-6
