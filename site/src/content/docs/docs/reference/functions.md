@@ -17,7 +17,7 @@ A `node ids` or `node id` parameter takes integers or strings: a list, a query o
 
 ## Algorithms
 
-[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`weakly_connected_component`](#weakly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
+[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`weakly_connected_component`](#weakly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
 
 ### degree
 
@@ -124,10 +124,30 @@ betweenness(graph, sample => NULL, weight => NULL, seed => NULL, direction => 'o
 
 ### closeness
 
-Closeness centrality, reachable / sum of distances.
+Closeness centrality: the reachable nodes over the sum of their distances, scaled by the share of the other nodes reached (Wasserman-Faust), so a node that reaches few nodes scores low. A node that reaches nothing scores 0, and every node counts toward the share, isolated ones too: with a vertex table more keys give lower scores.
 
 ```text
-closeness(graph, weight => NULL, direction => 'out')
+closeness(graph, weight => NULL, direction => 'out', wf_improved => true)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `wf_improved` | boolean | `true` | – | Scale by the share of the other nodes reached; false gives reachable / sum of distances, under which a node that reaches one neighbour scores 1. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** One row per node: `id` (the node), `closeness` (Float64)
+
+**NetworkX:** `nx.closeness_centrality(G.reverse()) (in: on G; both: on U)`
+
+### harmonic
+
+Harmonic centrality: the sum of 1 / distance over the nodes reached, not normalised. An unreached node adds nothing, so it needs no correction on a disconnected graph; a node that reaches nothing scores 0.
+
+```text
+harmonic(graph, weight => NULL, direction => 'out')
 ```
 
 | Parameter | Type | Default | Choices | Description |
@@ -137,9 +157,9 @@ closeness(graph, weight => NULL, direction => 'out')
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
-**Returns:** One row per node: `id` (the node), `closeness` (Float64)
+**Returns:** One row per node: `id` (the node), `harmonic` (Float64)
 
-**NetworkX:** `nx.closeness_centrality(G.reverse(), wf_improved=False) (in: on G; both: on U)`
+**NetworkX:** `nx.harmonic_centrality(G.reverse()) (in: on G; both: on U)`
 
 ### label_propagation
 

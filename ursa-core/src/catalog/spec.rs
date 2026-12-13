@@ -555,15 +555,42 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
     FunctionSpec {
         name: "closeness",
         family: Family::Algorithm,
-        summary: "Closeness centrality, reachable / sum of distances.",
-        networkx: Some(
-            "nx.closeness_centrality(G.reverse(), wf_improved=False) \
-             (in: on G; both: on U)",
-        ),
-        params: &[WEIGHT, DTYPE, DIRECTION_ALL],
+        summary: "Closeness centrality: the reachable nodes over the sum of their distances, \
+                  scaled by the share of the other nodes reached (Wasserman-Faust), so a node \
+                  that reaches few nodes scores low. A node that reaches nothing scores 0, and \
+                  every node counts toward the share, isolated ones too: with a vertex table \
+                  more keys give lower scores.",
+        networkx: Some("nx.closeness_centrality(G.reverse()) (in: on G; both: on U)"),
+        params: &[
+            WEIGHT,
+            DTYPE,
+            DIRECTION_ALL,
+            param(
+                "wf_improved",
+                ParamType::Bool,
+                Value::Bool(true),
+                "Scale by the share of the other nodes reached; false gives reachable / sum \
+                 of distances, under which a node that reaches one neighbour scores 1.",
+            ),
+        ],
         outputs: &[out("closeness", ColumnType::Float64)],
         shape: Shape::PerNode,
         build: |v| Call::Closeness {
+            direction: v.direction("direction"),
+            wf_improved: v.bool("wf_improved"),
+        },
+    },
+    FunctionSpec {
+        name: "harmonic",
+        family: Family::Algorithm,
+        summary: "Harmonic centrality: the sum of 1 / distance over the nodes reached, not \
+                  normalised. An unreached node adds nothing, so it needs no correction on a \
+                  disconnected graph; a node that reaches nothing scores 0.",
+        networkx: Some("nx.harmonic_centrality(G.reverse()) (in: on G; both: on U)"),
+        params: &[WEIGHT, DIRECTION_ALL],
+        outputs: &[out("harmonic", ColumnType::Float64)],
+        shape: Shape::PerNode,
+        build: |v| Call::Harmonic {
             direction: v.direction("direction"),
         },
     },

@@ -55,7 +55,8 @@ pub use bfs::{
     shortest_path_weighted_with_cost_masked,
 };
 pub use closeness::{
-    closeness, closeness_directed, closeness_weighted, closeness_weighted_directed,
+    closeness, closeness_directed, closeness_weighted, closeness_weighted_directed, harmonic,
+    harmonic_weighted,
 };
 pub use clustering::{clustering_coefficient, clustering_from_degrees, clustering_from_triangles};
 pub use components::{connected_components_strong, connected_components_weak};

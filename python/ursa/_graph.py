@@ -431,21 +431,28 @@ def betweenness(
 
 
 def closeness(
-    edges: EdgeFrame, weight: Expr | None = None, dtype: str = "f64", direction: str = "out"
+    edges: EdgeFrame,
+    weight: Expr | None = None,
+    dtype: str = "f64",
+    direction: str = "out",
+    wf_improved: bool = True,
 ) -> GraphExpr:
-    """Closeness centrality, ``reachable / Σ distance``. ``dtype="f32"`` emits the
+    """Closeness centrality, ``reachable / Σ distance``, scaled by the share of the
+    other nodes reached, ``reachable / (n - 1)`` (Wasserman-Faust, NetworkX's
+    default); ``wf_improved=False`` drops the scaling. ``dtype="f32"`` emits the
     score column as 32-bit float.
 
     ``direction`` picks which way distance is measured: ``"out"`` (default) from
     the node along out-edges, ``"in"`` to the node (NetworkX's directed
     convention), ``"both"`` ignoring direction —
-    ``nx.closeness_centrality(G.to_undirected(), wf_improved=False)``."""
+    ``nx.closeness_centrality(G.to_undirected())``."""
     return _graph_expr(
         "closeness",
         edges=_ir.check_edges(edges, "closeness"),
         weight=weight,
         dtype=dtype,
         direction=_check_direction("closeness", direction),
+        wf_improved=wf_improved,
     )
 
 

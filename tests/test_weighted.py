@@ -112,7 +112,8 @@ def test_unknown_weight_column_errors():
 
 
 def test_weighted_closeness_uses_edge_costs():
-    # 0->1 (1), 1->2 (1), 0->2 (5): from 0, reach 1 at 1 and 2 at 2 -> 2/3.
+    # 0->1 (1), 1->2 (1), 0->2 (5): from 0, reach 1 at 1 and 2 at 2 -> 2/3. From
+    # 1, only 2 at 1 -> 1/1, times the share of the other nodes reached, 1/2.
     tbl = pa.table({"src": [0, 1, 0], "dst": [1, 2, 2], "cost": [1.0, 1.0, 5.0]})
     edges = _edges(tbl)
     rows = {
@@ -123,7 +124,7 @@ def test_weighted_closeness_uses_edge_costs():
         .to_dicts()
     }
     assert abs(rows[0] - 2.0 / 3.0) < 1e-12
-    assert abs(rows[1] - 1.0) < 1e-12
+    assert abs(rows[1] - 0.5) < 1e-12
 
 
 def test_weighted_betweenness_routes_through_the_cheap_node():

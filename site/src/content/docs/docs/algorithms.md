@@ -37,7 +37,7 @@ Parameters are named, and every one has a default: `pagerank(karate, damping => 
 
 What there is:
 
-- **Centrality:** `pagerank`, `degree`, `betweenness`, `closeness`.
+- **Centrality:** `pagerank`, `degree`, `betweenness`, `closeness`, `harmonic`.
 - **Communities and components:** `louvain`, `label_propagation`, `connected_components`.
 - **Structure:** `triangle_count` and `clustering_coefficient`.
 - **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter` and `describe`.
@@ -117,6 +117,33 @@ ORDER BY degree DESC;
 ```
 
 All three run over one index of the graph. The query takes the five rows it wants first, and joins the club to those five: on a graph of millions of nodes, that carries far less through the sort than joining every node first.
+
+## Closeness on a graph that is not connected
+
+`closeness` is the number of nodes a node reaches over the sum of their distances, scaled by the share of the other nodes it reaches, `reached / (n - 1)` (the Wasserman–Faust correction, as NetworkX's `closeness_centrality` does by default). Without the scaling, `wf_improved => false`, a node that reaches only one neighbour scores 1, above any hub. A node that reaches nothing scores 0, and every node of the graph counts toward `n`, so with a vertex table, more keys give lower scores. `harmonic` sums `1 / distance` over the nodes a node reaches (NetworkX's `harmonic_centrality`, not normalised): an unreached node adds nothing, so it needs no correction. Both take `weight` and `direction`; `'out'` measures distance from the node, `'in'` to it, which is NetworkX's directed convention.
+
+The karate edges are stored from the lower id, so following out-edges, most members reach only part of the club:
+
+```sql
+SELECT id, round(closeness, 3) AS closeness, round(unscaled, 3) AS unscaled,
+       round(harmonic, 3) AS harmonic
+FROM algorithms(karate, closeness(), unscaled => closeness(wf_improved => false), harmonic())
+ORDER BY unscaled DESC, id
+LIMIT 3;
+```
+
+```text
+┌───────┬───────────┬──────────┬──────────┐
+│  id   │ closeness │ unscaled │ harmonic │
+│ Int64 │  Float64  │ Float64  │ Float64  │
+├───────┼───────────┼──────────┼──────────┤
+│     5 │     0.091 │      1.0 │      3.0 │
+│     6 │      0.03 │      1.0 │      1.0 │
+│     8 │     0.091 │      1.0 │      3.0 │
+└───────┴───────────┴──────────┴──────────┘
+```
+
+Unscaled, every member that reaches only its own contacts (all at distance 1) scores 1, whether it reaches three members or one; scaled, each scores by how much of the club it reaches.
 
 ## Aggregate over neighbours
 

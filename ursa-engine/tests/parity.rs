@@ -508,8 +508,20 @@ async fn sql_matches_the_python_library() {
             );
         }
     }
-    // Every function SQL offers is covered, with weights.
+    // Every function SQL offers is covered, with weights, but those the
+    // Python library does not have: it takes no new functions.
+    // `harmonic` (URSA-127) is checked against NetworkX in
+    // `graph_functions.rs` instead.
+    const SQL_ONLY: &[&str] = &["harmonic"];
     for f in ursa_engine::graph::functions::specs() {
+        if SQL_ONLY.contains(&f.name) {
+            assert!(
+                !functions.contains(f.name),
+                "{} has parity cases now",
+                f.name
+            );
+            continue;
+        }
         assert!(functions.contains(f.name), "no parity case for {}", f.name);
     }
     for t in traversal::TRAVERSALS.iter().filter(|t| t.python) {

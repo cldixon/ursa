@@ -211,7 +211,7 @@ async fn algorithms_errors() {
             "SELECT * FROM algorithms(karate, upper('x'))",
             "algorithms(): there is no graph function 'upper'. The graph functions are: degree, \
              pagerank, connected_components, triangle_count, clustering_coefficient, \
-             betweenness, closeness, label_propagation, louvain, layout_fa2, layout_fr",
+             betweenness, closeness, harmonic, label_propagation, louvain, layout_fa2, layout_fr",
         ),
         (
             "SELECT * FROM algorithms(karate, pagerank(0.9))",
@@ -579,6 +579,7 @@ triangle_count,algorithm
 clustering_coefficient,algorithm
 betweenness,algorithm
 closeness,algorithm
+harmonic,algorithm
 label_propagation,algorithm
 louvain,algorithm
 layout_fa2,layout
@@ -634,7 +635,7 @@ direction,string,'out'
         )
         .await,
         "name\navg_path_length\nbetweenness\ncloseness\ndegree\ndensity\ndescribe\ndiameter\n\
-         hop\nneighbors_agg\npagerank\nshortest_path\n"
+         harmonic\nhop\nneighbors_agg\npagerank\nshortest_path\n"
     );
     // A traversal's node ids are required; its outputs have the graph's id
     // type.
@@ -764,8 +765,8 @@ async fn every_function_runs_on_an_empty_graph() {
 async fn trivial_layouts_are_hidden() {
     let ctx = session().await;
     let per_node = "degree, pagerank, connected_components, triangle_count, \
-                    clustering_coefficient, betweenness, closeness, label_propagation, louvain, \
-                    layout_fa2, layout_fr";
+                    clustering_coefficient, betweenness, closeness, harmonic, label_propagation, \
+                    louvain, layout_fa2, layout_fr";
     let all = format!(
         "{per_node}, neighbors_agg, density, avg_path_length, diameter, describe, hop, \
          shortest_path, random_walk, induced_edges, algorithms"

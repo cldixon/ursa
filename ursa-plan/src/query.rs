@@ -56,6 +56,7 @@ impl GraphVerb {
             "theta" => &self.theta,
             "jitter_tolerance" => &self.jitter_tolerance,
             "parallel" => &self.parallel,
+            "wf_improved" => &self.wf_improved,
             _ => return None,
         };
         field.clone()

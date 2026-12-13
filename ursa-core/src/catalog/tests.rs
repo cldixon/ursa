@@ -92,6 +92,7 @@ fn the_catalog_covers_the_python_api() {
             "density",
             "describe",
             "diameter",
+            "harmonic",
             "label_propagation",
             "layout_circle",
             "layout_fa2",
@@ -177,6 +178,19 @@ fn defaults_are_the_python_apis() {
             ("parallel", Bool(false))
         ]
     );
+    assert_eq!(
+        defaults("closeness"),
+        [
+            ("weight", Null),
+            ("dtype", Str("f64")),
+            ("direction", Str("out")),
+            ("wf_improved", Bool(true)),
+        ]
+    );
+    assert_eq!(
+        defaults("harmonic"),
+        [("weight", Null), ("direction", Str("out"))]
+    );
     assert_eq!(defaults("connected_components"), [("mode", Str("weak"))]);
     assert_eq!(
         defaults("diameter"),
@@ -205,7 +219,13 @@ fn weights_directions_and_dtypes_are_where_python_has_them() {
     };
     assert_eq!(
         with(|s| s.weighted()),
-        ["betweenness", "closeness", "louvain", "pagerank"]
+        [
+            "betweenness",
+            "closeness",
+            "harmonic",
+            "louvain",
+            "pagerank"
+        ]
     );
     assert_eq!(
         with(|s| s.narrows()),
@@ -223,6 +243,7 @@ fn weights_directions_and_dtypes_are_where_python_has_them() {
         "betweenness",
         "degree",
         "closeness",
+        "harmonic",
         "neighbors_agg",
         "density",
         "describe",
@@ -259,6 +280,7 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             ("clustering_coefficient", Some(Metric)),
             ("betweenness", Some(Metric)),
             ("closeness", Some(Metric)),
+            ("harmonic", Some(Metric)),
             ("label_propagation", Some(Category)),
             ("louvain", Some(Category)),
             ("layout_fa2", None),
@@ -668,8 +690,18 @@ fn calls_compare_by_their_parameters() {
         Call::Degree {
             direction: Direction::Out
         },
-        Call::Closeness {
+        Call::Harmonic {
             direction: Direction::Out
+        }
+    );
+    assert_ne!(
+        Call::Closeness {
+            direction: Direction::Out,
+            wf_improved: true
+        },
+        Call::Closeness {
+            direction: Direction::Out,
+            wf_improved: false
         }
     );
     assert!(a.cmp(&other).is_ne());
@@ -887,6 +919,78 @@ fn in_reads_the_reversed_graph() {
     }
     assert!(call("pagerank", &[("direction", s("in"))]).is_ok());
     assert!(call("betweenness", &[("direction", s("in"))]).is_ok());
+}
+
+/// `closeness` scales by the share reached unless `wf_improved => false`, and
+/// `harmonic` sums inverse distances (URSA-127), each direction, weighted or
+/// not, as NetworkX does on the reversed graph (`out`), the graph (`in`) and
+/// the undirected one (`both`).
+#[test]
+fn closeness_and_harmonic_match_networkx() {
+    // The directed path 0->1->2 and the separate edge 3->4, weights 1, 2, 4.
+    // Expected values from NetworkX 3.7: G = nx.DiGraph() over nodes 0..4
+    // with those edges and weights, H = G.reverse() (out), G (in) or
+    // nx.Graph(G) (both), then nx.closeness_centrality(H, distance=d),
+    // nx.closeness_centrality(H, distance=d, wf_improved=False) and
+    // nx.harmonic_centrality(H, distance=d), d None or "weight".
+    let t = topo(5, &[0, 1, 3], &[1, 2, 4]);
+    let weights = [1.0, 2.0, 4.0];
+    type Case = (bool, &'static str, [f64; 5], [f64; 5], [f64; 5]);
+    #[rustfmt::skip]
+    let cases: [Case; 6] = [
+        (false, "out", [0.3333333333333333, 0.25, 0.0, 0.25, 0.0],
+         [0.6666666666666666, 1.0, 0.0, 1.0, 0.0], [1.5, 1.0, 0.0, 1.0, 0.0]),
+        (false, "in", [0.0, 0.25, 0.3333333333333333, 0.0, 0.25],
+         [0.0, 1.0, 0.6666666666666666, 0.0, 1.0], [0.0, 1.0, 1.5, 0.0, 1.0]),
+        (false, "both", [0.3333333333333333, 0.5, 0.3333333333333333, 0.25, 0.25],
+         [0.6666666666666666, 1.0, 0.6666666666666666, 1.0, 1.0], [1.5, 2.0, 1.5, 1.0, 1.0]),
+        (true, "out", [0.25, 0.125, 0.0, 0.0625, 0.0],
+         [0.5, 0.5, 0.0, 0.25, 0.0], [1.3333333333333333, 0.5, 0.0, 0.25, 0.0]),
+        (true, "in", [0.0, 0.25, 0.2, 0.0, 0.0625],
+         [0.0, 1.0, 0.4, 0.0, 0.25], [0.0, 1.0, 0.8333333333333333, 0.0, 0.25]),
+        (true, "both", [0.25, 0.3333333333333333, 0.2, 0.0625, 0.0625],
+         [0.5, 0.6666666666666666, 0.4, 0.25, 0.25],
+         [1.3333333333333333, 1.5, 0.8333333333333333, 0.25, 0.25]),
+    ];
+    for (weighted, direction, scaled, unscaled, harmonic) in cases {
+        let inputs = Inputs {
+            weights: weighted.then_some(&weights[..]),
+            attribute: None,
+        };
+        let dir = ("direction", s(direction));
+        let runs = [
+            (
+                "closeness",
+                call("closeness", std::slice::from_ref(&dir)),
+                scaled,
+            ),
+            (
+                "closeness unscaled",
+                call(
+                    "closeness",
+                    &[dir.clone(), ("wf_improved", Arg::Bool(false))],
+                ),
+                unscaled,
+            ),
+            (
+                "harmonic",
+                call("harmonic", std::slice::from_ref(&dir)),
+                harmonic,
+            ),
+        ];
+        for (what, resolved, want) in runs {
+            let got = Evaluator::new(&t, None)
+                .evaluate(&resolved.unwrap().call, inputs)
+                .unwrap();
+            let got = f64s(&got[0]);
+            for (g, w) in got.iter().zip(&want) {
+                assert!(
+                    (g - w).abs() < 1e-12,
+                    "{what} weighted={weighted} {direction}: {got:?} vs {want:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

@@ -458,7 +458,7 @@ fn main() {
                 )
             }
             "closeness" => {
-                let c = in_original(&t, &closeness_directed(&t, None, Direction::Out));
+                let c = in_original(&t, &closeness_directed(&t, None, Direction::Out, true));
                 format!("hash {:016x}", fnv(c.iter().map(|&x| round9(x))))
             }
             "bytes" => {

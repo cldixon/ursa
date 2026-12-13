@@ -12,10 +12,10 @@ use super::stats;
 use crate::algo::{
     betweenness, betweenness_weighted, closeness_directed, closeness_weighted_directed,
     clustering_from_degrees, connected_components_strong, connected_components_weak, degree,
-    label_propagation, layout_circle, layout_fa2, layout_fa2_multilevel, layout_fr, layout_random,
-    louvain, louvain_weighted, neighbor_aggregate, pagerank, pagerank_weighted, symmetric_view,
-    symmetric_view_weighted, triangles_and_degrees, undirected_view, Fa2Multilevel, Fa2Params,
-    LayoutParams, MultilevelParams, PageRankParams,
+    harmonic, harmonic_weighted, label_propagation, layout_circle, layout_fa2,
+    layout_fa2_multilevel, layout_fr, layout_random, louvain, louvain_weighted, neighbor_aggregate,
+    pagerank, pagerank_weighted, symmetric_view, symmetric_view_weighted, triangles_and_degrees,
+    undirected_view, Fa2Multilevel, Fa2Params, LayoutParams, MultilevelParams, PageRankParams,
 };
 use crate::topology::{Direction, EdgeMask, Topology};
 
@@ -385,10 +385,20 @@ impl<'a> Evaluator<'a> {
                     degree, counts,
                 ))))
             }
-            Call::Closeness { direction } => {
+            Call::Closeness {
+                direction,
+                wf_improved,
+            } => {
                 let scores = match weights {
-                    Some(w) => closeness_weighted_directed(topo, w, mask, direction),
-                    None => closeness_directed(topo, mask, direction),
+                    Some(w) => closeness_weighted_directed(topo, w, mask, direction, wf_improved),
+                    None => closeness_directed(topo, mask, direction, wf_improved),
+                };
+                one(Arc::new(Float64Array::from(scores)))
+            }
+            Call::Harmonic { direction } => {
+                let scores = match weights {
+                    Some(w) => harmonic_weighted(topo, w, mask, direction),
+                    None => harmonic(topo, mask, direction),
                 };
                 one(Arc::new(Float64Array::from(scores)))
             }

@@ -1,4 +1,10 @@
-//! Closeness centrality — a BFS from every node, folding finite distances.
+//! Closeness and harmonic centrality — a BFS from every node, folding finite
+//! distances.
+//!
+//! Both fold the same searches ([`Fold`]): closeness into `reachable / Σ dist`,
+//! scaled by the share of the other nodes reached unless asked not to
+//! (Wasserman–Faust, NetworkX's `wf_improved`, URSA-127), harmonic centrality
+//! into `Σ 1 / dist`.
 //!
 //! Unweighted (hop count): 64 sources per breadth-first pass, one bit of a `u64`
 //! per source (#422), the passes parallelised with Rayon. A node's adjacency list
@@ -237,34 +243,104 @@ impl ClosenessWeightedScratch {
     }
 }
 
-/// Closeness centrality per node, directed (following out-edges): for each node
-/// `u`, `reachable / Σ dist(u, v)` over the `reachable` nodes `v` at finite
-/// distance `≥ 1`. A node that reaches nothing scores `0.0`.
-///
-/// Only reachable pairs contribute, so this is the standard form for
-/// disconnected graphs (equivalently `reachable / total_distance`) rather than
-/// the classic `(n − 1) / Σ dist`, which is undefined when some `v` is
-/// unreachable. `O(n · (n + m))` — document the cost; use `sample`-based stats
-/// for very large graphs.
+/// What a node's distances fold into: its closeness, scaled or not, or its
+/// harmonic centrality (URSA-127). Every form reads the same searches.
+#[derive(Debug, Clone, Copy)]
+enum Fold {
+    /// `reachable / Σ dist`: NetworkX's `wf_improved=False`.
+    Closeness,
+    /// [`Fold::Closeness`] times `reachable / (n − 1)`, the share of the other
+    /// nodes the node reaches (Wasserman and Faust): NetworkX's default.
+    /// `others` is `n − 1`, every node of the graph counted, isolated or not.
+    Scaled { others: f64 },
+    /// `Σ 1 / dist` over the nodes at a distance above zero.
+    Harmonic,
+}
+
+impl Fold {
+    /// Closeness over `topo`, scaled when `wf_improved`.
+    fn closeness(topo: &Topology, wf_improved: bool) -> Fold {
+        if wf_improved {
+            Fold::Scaled {
+                others: topo.n_nodes().saturating_sub(1) as f64,
+            }
+        } else {
+            Fold::Closeness
+        }
+    }
+
+    /// The closeness of a node that reaches `reachable` other nodes at
+    /// distances summing to `sum`; `0.0` when the sum is not above zero (it
+    /// reaches nothing, or only at distance zero). The scaled form multiplies
+    /// in NetworkX's order: `(r / sum) * (r / (n − 1))`.
+    fn closeness_of(self, reachable: f64, sum: f64) -> f64 {
+        if sum > 0.0 {
+            let c = reachable / sum;
+            match self {
+                Fold::Scaled { others } => c * (reachable / others),
+                _ => c,
+            }
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Closeness centrality per node, following out-edges, with the
+/// Wasserman–Faust scaling: [`closeness_directed`] with `Direction::Out` and
+/// `wf_improved`. `O(n · (n + m))` — document the cost; use `sample`-based
+/// stats for very large graphs.
 pub fn closeness(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<f64> {
-    closeness_directed(topo, mask, Direction::Out)
+    closeness_directed(topo, mask, Direction::Out, true)
 }
 
-/// [`closeness`] with the distance direction as a parameter: `Out` measures
-/// distance *from* the node along out-edges (the default), `In` distance *to* the
-/// node (NetworkX's directed convention), and `Both` the undirected distance —
-/// a BFS that ignores edge direction, which is closeness on the undirected view.
-pub fn closeness_directed(topo: &Topology, mask: Option<&EdgeMask>, dir: Direction) -> Vec<f64> {
-    closeness_unweighted(topo, mask, dir, None)
+/// Closeness centrality per node: for each node `u`, `reachable / Σ dist(u, v)`
+/// over the `reachable` nodes `v` at finite distance `≥ 1`, times
+/// `reachable / (n − 1)` when `wf_improved` (Wasserman and Faust; NetworkX's
+/// default, URSA-127). A node that reaches nothing scores `0.0`.
+///
+/// Only reachable pairs contribute, so this is defined on a graph that is not
+/// strongly connected, where the classic `(n − 1) / Σ dist` is not. Unscaled,
+/// a node that reaches one neighbour scores `1.0`, above any hub; the scaling
+/// weighs a score by how much of the graph the node reaches. `n` counts every
+/// node, isolated ones too.
+///
+/// `dir` is the way distance is measured: `Out` *from* the node along
+/// out-edges, `In` *to* the node (NetworkX's directed convention), and `Both`
+/// the undirected distance — a BFS that ignores edge direction, which is
+/// closeness on the undirected view.
+pub fn closeness_directed(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    dir: Direction,
+    wf_improved: bool,
+) -> Vec<f64> {
+    closeness_unweighted(topo, mask, dir, Fold::closeness(topo, wf_improved), None)
 }
 
-/// [`closeness_directed`]. `compact` says whether scratch is per linked node,
-/// over a [`CompactAdjacency`] (`None`: when that saves memory, [`copy_pays`]);
-/// the results are the same either way, which the tests check.
+/// Harmonic centrality per node: for each node `u`, `Σ 1 / dist(u, v)` over
+/// the nodes `v` it reaches (URSA-127). An unreached node adds nothing, so a
+/// graph that is not strongly connected needs no correction; a node that
+/// reaches nothing scores `0.0`. Not normalised, as NetworkX's is not.
+///
+/// `dir` is the way distance is measured, as in [`closeness_directed`]: from
+/// the node (`Out`), to it (`In`, NetworkX's `harmonic_centrality(G)`), or
+/// ignoring direction (`Both`). The distances are summed a BFS level at a time
+/// (`found / level`), not node by node, so the last bits can differ from a
+/// node-by-node sum. `O(n · (n + m))`, as closeness.
+pub fn harmonic(topo: &Topology, mask: Option<&EdgeMask>, dir: Direction) -> Vec<f64> {
+    closeness_unweighted(topo, mask, dir, Fold::Harmonic, None)
+}
+
+/// [`closeness_directed`] and [`harmonic`]. `compact` says whether scratch is
+/// per linked node, over a [`CompactAdjacency`] (`None`: when that saves
+/// memory, [`copy_pays`]); the results are the same either way, which the
+/// tests check.
 fn closeness_unweighted(
     topo: &Topology,
     mask: Option<&EdgeMask>,
     dir: Direction,
+    fold: Fold,
     compact: Option<bool>,
 ) -> Vec<f64> {
     if dir != Direction::Out {
@@ -280,9 +356,9 @@ fn closeness_unweighted(
     let edges = pass_edges(topo, mask, dir);
     let values = if compact.unwrap_or_else(|| copy_pays(&linked, edges)) {
         let graph = CompactAdjacency::of(topo, mask, dir, &linked, edges);
-        closeness_passes(&graph, nodes.len(), |c| c as u32)
+        closeness_passes(&graph, nodes.len(), |c| c as u32, fold)
     } else {
-        closeness_passes(&Whole { topo, mask, dir }, nodes.len(), |c| nodes[c])
+        closeness_passes(&Whole { topo, mask, dir }, nodes.len(), |c| nodes[c], fold)
     };
     if linked.n_isolated() == 0 {
         values
@@ -291,15 +367,16 @@ fn closeness_unweighted(
     }
 }
 
-/// The closeness of each of `n_sources` sources, source `c` at slot
-/// `source(c)`: 64 consecutive sources per pass, the passes in parallel. Each
-/// pass writes its own 64 values from exact integer sums, so neither the
-/// grouping of sources into passes nor the order of the passes changes any
-/// bit.
+/// The closeness (or harmonic centrality) of each of `n_sources` sources,
+/// source `c` at slot `source(c)`: 64 consecutive sources per pass, the passes
+/// in parallel. Each pass writes its own 64 values, each from its own source's
+/// counts, so neither the grouping of sources into passes nor the order of the
+/// passes changes any bit.
 fn closeness_passes<G: PassGraph>(
     graph: &G,
     n_sources: usize,
     source: impl Fn(usize) -> u32 + Sync,
+    fold: Fold,
 ) -> Vec<f64> {
     let mut values = vec![0.0f64; n_sources];
     let pool = ScratchPool::new();
@@ -309,7 +386,7 @@ fn closeness_passes<G: PassGraph>(
         .for_each(|(b, values)| {
             pool.with(
                 || ClosenessBatchScratch::new(graph.n_slots()),
-                |sc| closeness_batch(graph, |i| source(b * BATCH + i), values, sc),
+                |sc| closeness_batch(graph, |i| source(b * BATCH + i), values, fold, sc),
             )
         });
     values
@@ -327,11 +404,13 @@ fn closeness_passes<G: PassGraph>(
 /// nodes the source found on it ([`count_bits`]). Those are the integers the
 /// one-search-per-source kernel folded (every node at finite distance `≥ 1`
 /// once, at its BFS depth), so `reachable / sum` is the same `f64`, bit for bit.
+/// Harmonic centrality adds `found / d` for each level instead, in level order.
 /// Scratch is clean on entry and left clean on exit.
 fn closeness_batch<G: PassGraph>(
     graph: &G,
     source: impl Fn(usize) -> u32,
     values: &mut [f64],
+    fold: Fold,
     sc: &mut ClosenessBatchScratch,
 ) {
     let ClosenessBatchScratch {
@@ -352,6 +431,8 @@ fn closeness_batch<G: PassGraph>(
 
     let mut sum = [0i64; BATCH];
     let mut reach = [0i64; BATCH];
+    let mut inverse = [0.0f64; BATCH];
+    let harmonic = matches!(fold, Fold::Harmonic);
     let mut level = 1i64;
     while !frontier.is_empty() {
         for &(v, word) in frontier.iter() {
@@ -384,14 +465,20 @@ fn closeness_batch<G: PassGraph>(
             *sum += level * i64::from(found);
             *reach += i64::from(found);
         }
+        if harmonic {
+            for (inverse, &found) in inverse.iter_mut().zip(&found) {
+                if found != 0 {
+                    *inverse += f64::from(found) / level as f64;
+                }
+            }
+        }
         level += 1;
     }
 
     for (i, value) in values.iter_mut().enumerate() {
-        *value = if sum[i] > 0 {
-            reach[i] as f64 / sum[i] as f64
-        } else {
-            0.0
+        *value = match fold {
+            Fold::Harmonic => inverse[i],
+            _ => fold.closeness_of(reach[i] as f64, sum[i] as f64),
         };
     }
     for &w in touched.iter() {
@@ -468,22 +555,52 @@ fn count_bits(level: &[(u32, u64)], found: &mut [u32; BATCH]) {
     }
 }
 
-/// Weighted closeness centrality: as [`closeness`], but distances are minimum
-/// total edge weight (Dijkstra) rather than hop count. `reachable / Σ dist(u, v)`
-/// over the reachable nodes at finite positive distance. `weights[e]` is the
-/// weight of edge row `e` (non-negative; `len == n_edges`).
+/// Weighted closeness centrality, following out-edges, with the
+/// Wasserman–Faust scaling: [`closeness_weighted_directed`] with
+/// `Direction::Out` and `wf_improved`.
 pub fn closeness_weighted(topo: &Topology, weights: &[f64], mask: Option<&EdgeMask>) -> Vec<f64> {
-    closeness_weighted_directed(topo, weights, mask, Direction::Out)
+    closeness_weighted_directed(topo, weights, mask, Direction::Out, true)
 }
 
-/// [`closeness_weighted`] with the distance direction as a parameter (see
-/// [`closeness_directed`]). Under `Both`, Dijkstra relaxes every incident edge in
-/// either direction, so where several rows join a pair the cheapest one is used.
+/// Weighted closeness centrality: as [`closeness_directed`], but distances are
+/// minimum total edge weight (Dijkstra) rather than hop count.
+/// `reachable / Σ dist(u, v)` over the reachable nodes other than `u` (a node
+/// reached at total cost zero counts, adding nothing to the sum), times
+/// `reachable / (n − 1)` when `wf_improved`. `weights[e]` is the weight of
+/// edge row `e` (non-negative; `len == n_edges`). Under `Both`, Dijkstra
+/// relaxes every incident edge in either direction, so where several rows join
+/// a pair the cheapest one is used.
 pub fn closeness_weighted_directed(
     topo: &Topology,
     weights: &[f64],
     mask: Option<&EdgeMask>,
     dir: Direction,
+    wf_improved: bool,
+) -> Vec<f64> {
+    let fold = Fold::closeness(topo, wf_improved);
+    closeness_weighted_checked(topo, weights, mask, dir, fold)
+}
+
+/// Weighted harmonic centrality: as [`harmonic`], but distances are minimum
+/// total edge weight (Dijkstra). `Σ 1 / dist(u, v)` over the nodes reached at
+/// a total cost above zero (one reached at cost zero adds nothing, as in
+/// NetworkX), summed in ascending node order. `weights` as in
+/// [`closeness_weighted_directed`].
+pub fn harmonic_weighted(
+    topo: &Topology,
+    weights: &[f64],
+    mask: Option<&EdgeMask>,
+    dir: Direction,
+) -> Vec<f64> {
+    closeness_weighted_checked(topo, weights, mask, dir, Fold::Harmonic)
+}
+
+fn closeness_weighted_checked(
+    topo: &Topology,
+    weights: &[f64],
+    mask: Option<&EdgeMask>,
+    dir: Direction,
+    fold: Fold,
 ) -> Vec<f64> {
     if dir != Direction::Out {
         topo.incoming();
@@ -493,11 +610,12 @@ pub fn closeness_weighted_directed(
         topo.n_edges(),
         "weights length must equal the edge count"
     );
-    closeness_weighted_linked(topo, weights, mask, dir, None)
+    closeness_weighted_linked(topo, weights, mask, dir, fold, None)
 }
 
-/// [`closeness_weighted_directed`], from the linked nodes only: an isolated
-/// node's Dijkstra settles itself alone and scores `0.0`. `compact` puts the
+/// [`closeness_weighted_directed`] and [`harmonic_weighted`], from the linked
+/// nodes only: an isolated node's Dijkstra settles itself alone and scores
+/// `0.0`. `compact` puts the
 /// scratch at compact slots, which the tests check changes no bit. It is off
 /// unless asked for: a compact slot is looked up on every edge visit
 /// ([`Linked::compact`]), and where that was measured (Brandes' passes) it
@@ -507,6 +625,7 @@ fn closeness_weighted_linked(
     weights: &[f64],
     mask: Option<&EdgeMask>,
     dir: Direction,
+    fold: Fold,
     compact: Option<bool>,
 ) -> Vec<f64> {
     let linked = Linked::of(topo, mask);
@@ -515,10 +634,10 @@ fn closeness_weighted_linked(
     // than at random by edge row.
     let g = SlotWeighted::new(topo, weights, dir, mask);
     let values = if compact.unwrap_or(false) {
-        closeness_weighted_sources(&g, &linked, &linked)
+        closeness_weighted_sources(&g, &linked, &linked, fold)
     } else {
         let every = EveryNode(topo.n_nodes());
-        closeness_weighted_sources(&g, &linked, &every)
+        closeness_weighted_sources(&g, &linked, &every, fold)
     };
     if linked.n_isolated() == 0 {
         values
@@ -534,6 +653,7 @@ fn closeness_weighted_sources<S: NodeSlots>(
     g: &(impl WeightedNeighbors + Sync),
     linked: &Linked,
     slots: &S,
+    fold: Fold,
 ) -> Vec<f64> {
     let mut values = vec![0.0f64; linked.len()];
     let pool = ScratchPool::new();
@@ -545,7 +665,7 @@ fn closeness_weighted_sources<S: NodeSlots>(
                 || ClosenessWeightedScratch::new(slots.n_slots()),
                 |sc| {
                     for (value, &u) in values.iter_mut().zip(sources) {
-                        *value = closeness_weighted_one(g, slots, u, sc);
+                        *value = closeness_weighted_one(g, slots, u, fold, sc);
                     }
                 },
             )
@@ -553,16 +673,17 @@ fn closeness_weighted_sources<S: NodeSlots>(
     values
 }
 
-/// One weighted closeness value, over reusable scratch. The `f64` distance sum
-/// adds the reached nodes in ascending node order — the order of the original
-/// `0..n` scan, whose unreached (infinite) entries were skipped — so the total is
-/// bit-for-bit identical (float addition is not associative) at `O(reached)` rather
-/// than `O(n)` per source. Scratch is by slot ([`NodeSlots`]); slots are in node
-/// order, so ascending slot order is that same order.
+/// One weighted closeness (or harmonic) value, over reusable scratch. The
+/// `f64` sum adds the reached nodes in ascending node order — the order of the
+/// original `0..n` scan, whose unreached (infinite) entries were skipped — so the
+/// total is bit-for-bit identical (float addition is not associative) at
+/// `O(reached)` rather than `O(n)` per source. Scratch is by slot ([`NodeSlots`]);
+/// slots are in node order, so ascending slot order is that same order.
 fn closeness_weighted_one<S: NodeSlots>(
     g: &impl WeightedNeighbors,
     slots: &S,
     u: u32,
+    fold: Fold,
     sc: &mut ClosenessWeightedScratch,
 ) -> f64 {
     // The source's slot; from here on nodes are slots.
@@ -594,43 +715,35 @@ fn closeness_weighted_one<S: NodeSlots>(
         });
     }
 
-    let mut sum = 0.0f64;
-    let mut reachable = 0i64;
-    // Ascending node order — the exact summation order of the original `0..n` scan,
-    // so the f64 total is bit-for-bit unchanged. `touched` is exactly the finite-
-    // distance set (every node given a finite distance is pushed, so eventually
-    // settled), so sorting it visits the same nodes in the same order. When most
-    // nodes were reached, the plain scan is cheaper than the sort; which of the
-    // two runs changes no bit, so the slot count may decide it.
-    //
     // Count every reachable non-source node — the same rule the unweighted kernel
     // applies (`d >= 1` there excludes only the source). A node reachable at total
     // cost *exactly* 0.0 (via zero-weight edges) is a reachable non-source node, so
     // it is counted: `+1` to `reachable`, `+0.0` to `sum` (a no-op on the f64 total,
     // so the bit-identical-sum guarantee holds). This matches NetworkX, which counts
-    // it in the path total and guards `totsp > 0` for the divide — as the `sum > 0.0`
-    // check below does. (Previously an extra `d > 0.0` here dropped such nodes from
-    // the count, diverging from the unweighted kernel on zero-weight graphs.)
-    if touched.len() < dist.len() / 32 {
-        touched.sort_unstable();
-        for &v in touched.iter() {
-            if v != u {
-                sum += dist[v as usize];
-                reachable += 1;
-            }
+    // it in the path total and guards `totsp > 0` for the divide — as
+    // [`Fold::closeness_of`] does. (Previously an extra `d > 0.0` here dropped such
+    // nodes from the count, diverging from the unweighted kernel on zero-weight
+    // graphs.) Harmonic centrality skips them, as NetworkX does: `1 / 0` is no
+    // distance.
+    let result = match fold {
+        Fold::Harmonic => {
+            let mut total = 0.0f64;
+            for_each_reached(dist, touched, u, |d| {
+                if d > 0.0 {
+                    total += 1.0 / d;
+                }
+            });
+            total
         }
-    } else {
-        for (v, &d) in dist.iter().enumerate() {
-            if v != u as usize && d.is_finite() {
+        _ => {
+            let mut sum = 0.0f64;
+            let mut reachable = 0i64;
+            for_each_reached(dist, touched, u, |d| {
                 sum += d;
                 reachable += 1;
-            }
+            });
+            fold.closeness_of(reachable as f64, sum)
         }
-    }
-    let result = if sum > 0.0 {
-        reachable as f64 / sum
-    } else {
-        0.0
     };
 
     // Reset only the settled (touched) nodes; the heap is drained by the loop.
@@ -640,6 +753,30 @@ fn closeness_weighted_one<S: NodeSlots>(
     }
     touched.clear();
     result
+}
+
+/// Call `f` with the distance of each node reached from `u` but `u` itself, in
+/// ascending node order — the exact summation order of the original `0..n`
+/// scan, so an `f64` total is bit-for-bit unchanged. `touched` is exactly the
+/// finite-distance set (every node given a finite distance is pushed, so
+/// eventually settled), so sorting it visits the same nodes in the same order.
+/// When most nodes were reached, the plain scan is cheaper than the sort; which
+/// of the two runs changes no bit, so the slot count may decide it.
+fn for_each_reached(dist: &[f64], touched: &mut [u32], u: u32, mut f: impl FnMut(f64)) {
+    if touched.len() < dist.len() / 32 {
+        touched.sort_unstable();
+        for &v in touched.iter() {
+            if v != u {
+                f(dist[v as usize]);
+            }
+        }
+    } else {
+        for (v, &d) in dist.iter().enumerate() {
+            if v != u as usize && d.is_finite() {
+                f(d);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -745,14 +882,27 @@ mod tests {
 
     #[test]
     fn closeness_on_a_directed_line() {
-        // 0->1->2->3. Node 0 reaches {1,2,3} at {1,2,3}: 3/6 = 0.5.
-        // Node 2 reaches {3} at {1}: 1/1 = 1.0. Node 3 reaches nothing: 0.0.
+        // 0->1->2->3. Unscaled, node 0 reaches {1,2,3} at {1,2,3}: 3/6 = 0.5,
+        // node 2 reaches {3} at {1}: 1/1 = 1.0, the dead end's neighbour
+        // first. Scaled by the share reached, r/(n-1): node 0 keeps 0.5 (3/3),
+        // node 1 is 2/3 * 2/3 and node 2 is 1 * 1/3. Node 3 reaches nothing.
         let t = Topology::build(4, vec![0, 1, 2], vec![1, 2, 3]);
-        let c = closeness(&t, None);
+        let c = closeness_directed(&t, None, Direction::Out, false);
         assert!((c[0] - 0.5).abs() < 1e-12, "got {}", c[0]);
         assert!((c[1] - 2.0 / 3.0).abs() < 1e-12, "got {}", c[1]);
         assert!((c[2] - 1.0).abs() < 1e-12, "got {}", c[2]);
         assert_eq!(c[3], 0.0);
+        let c = closeness(&t, None);
+        assert!((c[0] - 0.5).abs() < 1e-12, "got {}", c[0]);
+        assert!((c[1] - 4.0 / 9.0).abs() < 1e-12, "got {}", c[1]);
+        assert!((c[2] - 1.0 / 3.0).abs() < 1e-12, "got {}", c[2]);
+        assert_eq!(c[3], 0.0);
+        // Harmonic: node 0 is 1 + 1/2 + 1/3, node 2 is 1.
+        let h = harmonic(&t, None, Direction::Out);
+        assert!((h[0] - 11.0 / 6.0).abs() < 1e-12, "got {}", h[0]);
+        assert!((h[1] - 1.5).abs() < 1e-12, "got {}", h[1]);
+        assert_eq!(h[2], 1.0);
+        assert_eq!(h[3], 0.0);
     }
 
     #[test]
@@ -760,14 +910,14 @@ mod tests {
         // 0->1->2. In: node 2 is reached from {1, 0} at {1, 2}: 2/3. Both: the
         // undirected path, so node 1 (the middle) is 2/2 = 1 and the ends 2/3.
         let t = Topology::build(3, vec![0, 1], vec![1, 2]);
-        let c_in = closeness_directed(&t, None, Direction::In);
+        let c_in = closeness_directed(&t, None, Direction::In, true);
         assert_eq!(c_in[0], 0.0);
         assert!((c_in[2] - 2.0 / 3.0).abs() < 1e-12);
-        let c_both = closeness_directed(&t, None, Direction::Both);
+        let c_both = closeness_directed(&t, None, Direction::Both, true);
         assert!((c_both[0] - 2.0 / 3.0).abs() < 1e-12);
         assert!((c_both[1] - 1.0).abs() < 1e-12);
         assert!((c_both[2] - 2.0 / 3.0).abs() < 1e-12);
-        let w_both = closeness_weighted_directed(&t, &[1.0, 1.0], None, Direction::Both);
+        let w_both = closeness_weighted_directed(&t, &[1.0, 1.0], None, Direction::Both, true);
         assert_eq!(w_both, c_both);
     }
 
@@ -801,8 +951,11 @@ mod tests {
         let t = Topology::build(3, vec![0, 1, 0], vec![1, 2, 2]);
         let c = closeness_weighted(&t, &[1.0, 1.0, 5.0], None);
         assert!((c[0] - 2.0 / 3.0).abs() < 1e-12, "got {}", c[0]);
-        // From node 1: only 2 reachable at cost 1 -> 1/1 = 1.
-        assert!((c[1] - 1.0).abs() < 1e-12, "got {}", c[1]);
+        // From node 1: only 2 reachable at cost 1 -> 1/1 = 1, scaled by 1/2.
+        assert!((c[1] - 0.5).abs() < 1e-12, "got {}", c[1]);
+        // Harmonic: from node 0, 1/1 + 1/2.
+        let h = harmonic_weighted(&t, &[1.0, 1.0, 5.0], None, Direction::Out);
+        assert_eq!(h, [1.5, 1.0, 0.0]);
     }
 
     #[test]
@@ -815,8 +968,11 @@ mod tests {
         let t = Topology::build(3, vec![0, 1], vec![1, 2]);
         let c = closeness_weighted(&t, &[0.0, 1.0], None);
         assert!((c[0] - 2.0).abs() < 1e-12, "got {}", c[0]);
-        // From node 1: only node 2 reachable at cost 1 -> 1/1 = 1.
-        assert!((c[1] - 1.0).abs() < 1e-12, "got {}", c[1]);
+        // From node 1: only node 2 reachable at cost 1 -> 1/1 = 1, times 1/2.
+        assert!((c[1] - 0.5).abs() < 1e-12, "got {}", c[1]);
+        // Harmonic skips node 1 at cost 0, as NetworkX does: from node 0, 1/1.
+        let h = harmonic_weighted(&t, &[0.0, 1.0], None, Direction::Out);
+        assert_eq!(h, [1.0, 1.0, 0.0]);
     }
 
     #[test]
@@ -840,7 +996,7 @@ mod tests {
             }
             let t = Topology::build(n as usize, src, dst);
             for dir in [Direction::Out, Direction::In, Direction::Both] {
-                let got = closeness_weighted_directed(&t, &wt, None, dir);
+                let got = closeness_weighted_directed(&t, &wt, None, dir, false);
                 let mut sc = ClosenessWeightedScratch::new(n as usize);
                 for u in 0..n {
                     // Run the kernel's Dijkstra, then fold the full dist array in
@@ -851,7 +1007,8 @@ mod tests {
                         dir,
                         mask: None,
                     };
-                    closeness_weighted_one(&by_row, &EveryNode(n as usize), u, &mut sc);
+                    let every = EveryNode(n as usize);
+                    closeness_weighted_one(&by_row, &every, u, Fold::Closeness, &mut sc);
                     let mut dist = vec![f64::INFINITY; n as usize];
                     let mut heap = BinaryHeap::new();
                     let mut settled = vec![false; n as usize];
@@ -913,7 +1070,7 @@ mod tests {
         let t = Topology::build(n as usize, src, dst);
         for dir in [Direction::Out, Direction::In, Direction::Both] {
             for mask in [None, Some(&mask)] {
-                let got = closeness_directed(&t, mask, dir);
+                let got = closeness_directed(&t, mask, dir, false);
                 let mut sc = ClosenessScratch::new(n as usize);
                 for u in 0..n {
                     let want = closeness_one(&t, mask, dir, u, &mut sc);
@@ -967,16 +1124,55 @@ mod tests {
                 };
                 let mut sc = ClosenessWeightedScratch::new(n as usize);
                 let want_weighted: Vec<u64> = (0..n)
-                    .map(|u| closeness_weighted_one(&by_row, &every, u, &mut sc).to_bits())
+                    .map(|u| {
+                        closeness_weighted_one(&by_row, &every, u, Fold::Closeness, &mut sc)
+                            .to_bits()
+                    })
                     .collect();
                 assert!(want.iter().filter(|&&x| x != 0).count() > 100);
+                let bits = |v: Vec<f64>| -> Vec<u64> { v.iter().map(|x| x.to_bits()).collect() };
+                let scaled = Fold::closeness(&t, true);
+                // The scaled and harmonic forms on per-node scratch, which the
+                // compact forms must equal.
+                let want_scaled = bits(closeness_unweighted(&t, mask, dir, scaled, Some(false)));
+                let want_harmonic = bits(closeness_unweighted(
+                    &t,
+                    mask,
+                    dir,
+                    Fold::Harmonic,
+                    Some(false),
+                ));
+                let want_weighted_harmonic = bits(closeness_weighted_linked(
+                    &t,
+                    &wt,
+                    mask,
+                    dir,
+                    Fold::Harmonic,
+                    Some(false),
+                ));
+                assert!(want_harmonic.iter().filter(|&&x| x != 0).count() > 100);
                 for compact in [None, Some(true), Some(false)] {
-                    let got = closeness_unweighted(&t, mask, dir, compact);
-                    let got: Vec<u64> = got.iter().map(|x| x.to_bits()).collect();
-                    assert_eq!(got, want, "{dir:?} compact={compact:?}");
-                    let got = closeness_weighted_linked(&t, &wt, mask, dir, compact);
-                    let got: Vec<u64> = got.iter().map(|x| x.to_bits()).collect();
+                    let got = closeness_unweighted(&t, mask, dir, Fold::Closeness, compact);
+                    assert_eq!(bits(got), want, "{dir:?} compact={compact:?}");
+                    let got = closeness_unweighted(&t, mask, dir, scaled, compact);
+                    assert_eq!(bits(got), want_scaled, "scaled {dir:?} compact={compact:?}");
+                    let got = closeness_unweighted(&t, mask, dir, Fold::Harmonic, compact);
+                    assert_eq!(
+                        bits(got),
+                        want_harmonic,
+                        "harmonic {dir:?} compact={compact:?}"
+                    );
+                    let got =
+                        closeness_weighted_linked(&t, &wt, mask, dir, Fold::Closeness, compact);
+                    let got = bits(got);
                     assert_eq!(got, want_weighted, "weighted {dir:?} compact={compact:?}");
+                    let got =
+                        closeness_weighted_linked(&t, &wt, mask, dir, Fold::Harmonic, compact);
+                    assert_eq!(
+                        bits(got),
+                        want_weighted_harmonic,
+                        "weighted harmonic {dir:?} compact={compact:?}"
+                    );
                 }
             }
         }
@@ -1015,6 +1211,115 @@ mod tests {
                 let mut got = [0u32; BATCH];
                 count_bits(&level, &mut got);
                 assert_eq!(got, want, "len={len} kind={kind}");
+            }
+        }
+    }
+
+    /// A graph that is not strongly connected (URSA-127): the cycle 0-1-2, a
+    /// chord 1->3, the tail 2->3->4->5 ending in a dead end, the separate pair
+    /// 6->7, and the isolated node 8.
+    fn not_strongly_connected() -> (Topology, Vec<f64>) {
+        let src = vec![0, 1, 2, 2, 3, 1, 4, 6];
+        let dst = vec![1, 2, 0, 3, 4, 3, 5, 7];
+        let w = vec![0.5, 2.0, 1.5, 3.0, 1.0, 2.5, 0.75, 4.0];
+        (Topology::build(9, src, dst), w)
+    }
+
+    #[test]
+    fn closeness_and_harmonic_match_networkx_on_a_graph_not_strongly_connected() {
+        // Expected values from NetworkX 3.7, on the graph above with
+        // `G = nx.DiGraph()`, `G.add_nodes_from(range(9))`, each edge with its
+        // `weight`, and per direction H = G.reverse() (out), G (in) and
+        // nx.Graph(G) (both); `distance=None` unweighted, "weight" weighted:
+        //   nx.closeness_centrality(H, distance=...)              (wf_improved)
+        //   nx.closeness_centrality(H, distance=..., wf_improved=False)
+        //   nx.harmonic_centrality(H, distance=...)
+        // Unscaled, node 4 (out), which reaches only the dead end 5, scores
+        // 1.0, above the cycle; scaled, it is 1/8.
+        type Case = (bool, Direction, [f64; 9], [f64; 9], [f64; 9]);
+        #[rustfmt::skip]
+        let cases: [Case; 6] = [
+            (false, Direction::Out,
+             [0.2604166666666667, 0.3472222222222222, 0.3472222222222222, 0.16666666666666666, 0.125, 0.0, 0.125, 0.0, 0.0],
+             [0.4166666666666667, 0.5555555555555556, 0.5555555555555556, 0.6666666666666666, 1.0, 0.0, 1.0, 0.0, 0.0],
+             [2.5833333333333335, 3.3333333333333335, 3.3333333333333335, 1.5, 1.0, 0.0, 1.0, 0.0, 0.0]),
+            (false, Direction::In,
+             [0.16666666666666666, 0.16666666666666666, 0.16666666666666666, 0.28125, 0.25, 0.2403846153846154, 0.0, 0.125, 0.0],
+             [0.6666666666666666, 0.6666666666666666, 0.6666666666666666, 0.75, 0.5, 0.38461538461538464, 0.0, 1.0, 0.0],
+             [1.5, 1.5, 1.5, 2.5, 2.333333333333333, 2.4166666666666665, 0.0, 1.0, 0.0]),
+            (false, Direction::Both,
+             [0.28409090909090906, 0.390625, 0.390625, 0.44642857142857145, 0.3472222222222222, 0.2403846153846154, 0.125, 0.125, 0.0],
+             [0.45454545454545453, 0.625, 0.625, 0.7142857142857143, 0.5555555555555556, 0.38461538461538464, 1.0, 1.0, 0.0],
+             [3.0833333333333335, 3.8333333333333335, 3.8333333333333335, 4.0, 3.333333333333333, 2.4166666666666665, 1.0, 1.0, 0.0]),
+            (true, Direction::Out,
+             [0.211864406779661, 0.1984126984126984, 0.20491803278688522, 0.18181818181818182, 0.16666666666666666, 0.0, 0.03125, 0.0, 0.0],
+             [0.3389830508474576, 0.31746031746031744, 0.32786885245901637, 0.7272727272727273, 1.3333333333333333, 0.0, 0.25, 0.0, 0.0],
+             [3.193859649122807, 1.7067226890756304, 1.9605263157894735, 1.5714285714285714, 1.3333333333333333, 0.0, 0.25, 0.0, 0.0]),
+            (true, Direction::In,
+             [0.1, 0.2, 0.1111111111111111, 0.1323529411764706, 0.16, 0.19230769230769232, 0.0, 0.03125, 0.0],
+             [0.4, 0.8, 0.4444444444444444, 0.35294117647058826, 0.32, 0.3076923076923077, 0.0, 0.25, 0.0],
+             [0.9523809523809523, 2.5, 0.9, 1.0666666666666667, 1.7857142857142856, 2.561108653987911, 0.0, 0.25, 0.0]),
+            (true, Direction::Both,
+             [0.2272727272727273, 0.24509803921568626, 0.20491803278688522, 0.2777777777777778, 0.2358490566037736, 0.19230769230769232, 0.03125, 0.03125, 0.0],
+             [0.36363636363636365, 0.39215686274509803, 0.32786885245901637, 0.4444444444444444, 0.37735849056603776, 0.3076923076923077, 0.25, 0.25, 0.0],
+             [3.4605263157894735, 3.4210084033613444, 1.9605263157894735, 2.6380952380952376, 3.1190476190476186, 2.561108653987911, 0.25, 0.25, 0.0]),
+        ];
+        let (t, w) = not_strongly_connected();
+        let close = |got: &[f64], want: &[f64; 9], what: &str| {
+            for (i, (g, x)) in got.iter().zip(want).enumerate() {
+                assert!((g - x).abs() < 1e-12, "{what} node {i}: got {g}, want {x}");
+            }
+        };
+        for (weighted, dir, scaled, unscaled, harmonic_want) in cases {
+            let what = |name: &str| format!("{name} weighted={weighted} {dir:?}");
+            let (c, c_raw, h) = if weighted {
+                (
+                    closeness_weighted_directed(&t, &w, None, dir, true),
+                    closeness_weighted_directed(&t, &w, None, dir, false),
+                    harmonic_weighted(&t, &w, None, dir),
+                )
+            } else {
+                (
+                    closeness_directed(&t, None, dir, true),
+                    closeness_directed(&t, None, dir, false),
+                    harmonic(&t, None, dir),
+                )
+            };
+            close(&c, &scaled, &what("closeness"));
+            close(&c_raw, &unscaled, &what("closeness wf_improved=false"));
+            close(&h, &harmonic_want, &what("harmonic"));
+        }
+    }
+
+    #[test]
+    fn harmonic_by_level_is_the_sum_node_by_node() {
+        // The batched kernel adds `found / d` a level at a time; one search
+        // per source adding `1 / d` node by node agrees to rounding, and unit
+        // weights give the same distances.
+        let (n, m) = (300u32, 700usize);
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as u32
+        };
+        let (mut src, mut dst) = (Vec::new(), Vec::new());
+        for _ in 0..m {
+            src.push(next() % n);
+            dst.push(next() % n);
+        }
+        let t = Topology::build(n as usize, src, dst);
+        let ones = vec![1.0; m];
+        for dir in [Direction::Out, Direction::In, Direction::Both] {
+            let got = harmonic(&t, None, dir);
+            let unit = harmonic_weighted(&t, &ones, None, dir);
+            for u in 0..n {
+                let d = crate::algo::bfs_distances(&t, u, dir);
+                let want: f64 = d.iter().filter(|&&x| x > 0).map(|&x| 1.0 / x as f64).sum();
+                let (g, x) = (got[u as usize], unit[u as usize]);
+                assert!((g - want).abs() < 1e-9, "{dir:?} u={u}: {g} vs {want}");
+                assert!((x - want).abs() < 1e-9, "unit {dir:?} u={u}: {x} vs {want}");
             }
         }
     }

@@ -29,7 +29,8 @@ def _python_params(fn) -> list[tuple[str, object]]:
 def test_every_python_signature_matches_the_catalog() -> None:
     catalog = dict(_native()._graph_functions())
     for name, params in catalog.items():
-        if name == "neighbors_agg":
+        # harmonic is SQL only: the Python library takes no new functions.
+        if name in ("neighbors_agg", "harmonic"):
             continue
         # The layouts are not exported yet; they live in `ursa._graph`.
         got = _python_params(getattr(ur, name, None) or getattr(_graph, name))
@@ -57,6 +58,7 @@ def test_the_catalog_covers_every_graph_function() -> None:
         "clustering_coefficient",
         "betweenness",
         "closeness",
+        "harmonic",
         "label_propagation",
         "louvain",
         "layout_fa2",

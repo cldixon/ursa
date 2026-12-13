@@ -12,8 +12,9 @@ Two documented Ursa/NetworkX divergences are deliberately avoided:
   cross-checked here.
 
 Definition alignment (verified against the kernel docstrings):
-- closeness is out-edge `reachable / Σ dist`, no Wasserman-Faust scaling — that is
-  exactly `nx.closeness_centrality(G.reverse(), wf_improved=False)`;
+- closeness is out-edge `reachable / Σ dist`, scaled by the share of the graph
+  reached (Wasserman-Faust, URSA-127) — that is exactly
+  `nx.closeness_centrality(G.reverse())`; `wf_improved=False` drops the scaling;
 - betweenness is raw (unnormalized) directed dependency — `normalized=False`;
 - triangle/clustering treat edges as undirected — compared on `nx.Graph(edges)`.
 """
@@ -70,13 +71,15 @@ def test_betweenness_matches_networkx():
 
 def test_closeness_matches_networkx():
     gd, _, edges = _graph()
-    # nx measures incoming distance; reverse to get our outgoing form. wf_improved
-    # =False drops the (n-1) scaling, matching our `reachable / Σ dist`.
-    ref = nx.closeness_centrality(gd.reverse(), wf_improved=False)
+    # nx measures incoming distance; reverse to get our outgoing form. Both scale
+    # by the share reached (wf_improved) by default.
+    ref = nx.closeness_centrality(gd.reverse())
     got = _rows(ur.closeness(edges), "closeness")
     assert set(got) == set(ref)
     for node in ref:
         assert got[node] == pytest.approx(ref[node], abs=1e-9)
+    raw = nx.closeness_centrality(gd.reverse(), wf_improved=False)
+    _assert_close(_rows(ur.closeness(edges, wf_improved=False), "closeness"), raw, 1e-9)
 
 
 def test_triangle_count_matches_networkx():
@@ -188,14 +191,14 @@ def test_both_centralities_match_networkx_undirected(graph):
     bc = nx.betweenness_centrality(gu, normalized=False)
     _assert_close(_rows(ur.betweenness(edges, direction="both"), "betweenness"), bc, 1e-9)
 
-    cl = nx.closeness_centrality(gu, wf_improved=False)
+    cl = nx.closeness_centrality(gu)
     _assert_close(_rows(ur.closeness(edges, direction="both"), "closeness"), cl, 1e-12)
 
 
 def test_closeness_in_is_networkx_directed_closeness():
     # NetworkX's directed closeness measures distance *to* the node: direction="in".
     gd, _, edges = _graph()
-    ref = nx.closeness_centrality(gd, wf_improved=False)
+    ref = nx.closeness_centrality(gd)
     _assert_close(_rows(ur.closeness(edges, direction="in"), "closeness"), ref, 1e-12)
 
 
@@ -220,7 +223,7 @@ def test_both_weighted_centralities_match_networkx_undirected():
         dst="dst",
     )
     w = ur.col("w")
-    cl = nx.closeness_centrality(gu, distance="weight", wf_improved=False)
+    cl = nx.closeness_centrality(gu, distance="weight")
     _assert_close(_rows(ur.closeness(edges, weight=w, direction="both"), "closeness"), cl, 1e-12)
     bc = nx.betweenness_centrality(gu, normalized=False, weight="weight")
     got_bc = _rows(ur.betweenness(edges, weight=w, direction="both"), "betweenness")
@@ -245,7 +248,7 @@ def test_default_direction_is_unchanged_on_karate():
     refs = {
         "pagerank": nx.pagerank(gd, tol=1e-12, max_iter=1000),
         "betweenness": nx.betweenness_centrality(gd, normalized=False),
-        "closeness": nx.closeness_centrality(gd.reverse(), wf_improved=False),
+        "closeness": nx.closeness_centrality(gd.reverse()),
     }
     for name, ref in refs.items():
         verb = getattr(ur, name)
@@ -274,7 +277,7 @@ def test_from_networkx_symmetrizes_an_undirected_graph():
     assert edges.collect().to_arrow().num_rows == 2 * g.number_of_edges()
     pr = nx.pagerank(g, tol=1e-12, max_iter=1000, weight=None)
     _assert_close(_rows(ur.pagerank(edges, max_iter=500, tol=1e-12), "pagerank"), pr, 1e-9)
-    cl = nx.closeness_centrality(g, wf_improved=False)
+    cl = nx.closeness_centrality(g)
     _assert_close(_rows(ur.closeness(edges), "closeness"), cl, 1e-12)
     assert ur.density(edges) == pytest.approx(nx.density(g))
     assert ur.diameter(edges, approximate=False) == nx.diameter(g)

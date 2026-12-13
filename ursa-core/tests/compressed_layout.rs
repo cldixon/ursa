@@ -179,11 +179,11 @@ fn kernels(t: &Topology, plain_only: bool) -> Vec<(&'static str, Got)> {
         ("clustering", exact(clustering_coefficient(t, None))),
         (
             "closeness out",
-            exact(closeness_directed(t, None, Direction::Out)),
+            exact(closeness_directed(t, None, Direction::Out, true)),
         ),
         (
             "closeness both",
-            exact(closeness_directed(t, None, Direction::Both)),
+            exact(closeness_directed(t, None, Direction::Both, true)),
         ),
         (
             "betweenness",
