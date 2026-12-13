@@ -352,7 +352,7 @@ def pagerank(
     """PageRank (pull-based fixpoint). ``dtype="f32"`` emits the score column as
     32-bit float (half the size; the fixpoint still iterates in f64). The
     defaults and the stop are NetworkX's: converged once an iteration changes
-    the scores by less than node count × ``tol`` in total, or ``max_iter``
+    the scores by less than node count times ``tol`` in total, or ``max_iter``
     iterations.
 
     ``direction="out"`` (default) follows the rows as stored: ``nx.pagerank(G)``
