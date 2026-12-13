@@ -1,7 +1,7 @@
 -- Question: which airports have the most routes, and which does PageRank rank highest?
 -- Degree counts routes in and out (one per airport pair and direction).
 -- PageRank also rewards routes from airports that are themselves well connected.
--- tol => 1e-12: run to convergence, not to the default (NetworkX's) looser stop.
+-- tol => 1e-12: run to full convergence, beyond the default stop.
 SELECT a.code, a.city, a.country,
        d.degree AS routes,
        p.pagerank
