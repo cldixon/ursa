@@ -75,10 +75,7 @@ async fn describe_from_lists_the_columns() {
         "CREATE TABLE t AS SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS v(x, y)",
     )
     .await;
-    let karate = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../datasets/karate_edges.csv"
-    );
+    let karate = concat!(env!("CARGO_MANIFEST_DIR"), "/../datasets/karate_edges.csv");
     for (sql, expected) in [
         ("DESCRIBE FROM t", "DESCRIBE SELECT * FROM t"),
         ("DESC FROM t", "DESCRIBE SELECT * FROM t"),

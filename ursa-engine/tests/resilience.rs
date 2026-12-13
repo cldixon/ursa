@@ -48,8 +48,7 @@ async fn graph(ctx: &SessionContext, name: &str, edges: &str, nodes: Option<&str
 
 async fn karate() -> SessionContext {
     let ctx = new_session();
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../datasets/karate_edges.csv");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../datasets/karate_edges.csv");
     ctx.sql(&format!(
         "CREATE VIEW ties AS SELECT * FROM '{}'",
         path.display()

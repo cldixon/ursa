@@ -968,8 +968,7 @@ fn combine_algorithms_and_attributes_with_algorithms() {
 }
 
 /// Les Misérables, as Getting Started names it, from the workspace root.
-const LESMIS: &str =
-    "CREATE VIEW lesmis_edges AS SELECT * FROM 'datasets/lesmis_edges.csv';
+const LESMIS: &str = "CREATE VIEW lesmis_edges AS SELECT * FROM 'datasets/lesmis_edges.csv';
      CREATE PROPERTY GRAPH lesmis
        EDGE TABLES (lesmis_edges SOURCE KEY (src) DESTINATION KEY (dst));";
 

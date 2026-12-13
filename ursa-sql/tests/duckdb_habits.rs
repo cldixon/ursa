@@ -34,10 +34,7 @@ async fn same(ctx: &SessionContext, sql: &str, expected: &str) {
 }
 
 fn karate() -> &'static str {
-    concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../datasets/karate_edges.csv"
-    )
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../datasets/karate_edges.csv")
 }
 
 /// DuckPGQ's canonical graph (#410), and a graph of one edge table.
