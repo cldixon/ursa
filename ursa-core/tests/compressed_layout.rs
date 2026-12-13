@@ -148,7 +148,7 @@ fn kernels(t: &Topology, plain_only: bool) -> Vec<(&'static str, Got)> {
     let n = t.n_nodes() as u32;
     let attr: Vec<Option<f64>> = (0..n).map(|v| Some(v as f64)).collect();
     let mut out = vec![
-        ("pagerank", sums(&pagerank(t, None, params))),
+        ("pagerank", sums(&pagerank(t, None, params).scores)),
         ("wcc", exact(connected_components_weak(t, None))),
         ("scc", exact(connected_components_strong(t, None))),
         ("bfs out", exact(bfs_distances(t, 0, Direction::Out))),
@@ -169,11 +169,11 @@ fn kernels(t: &Topology, plain_only: bool) -> Vec<(&'static str, Got)> {
         ),
         (
             "label propagation",
-            exact(label_propagation(t, None, 20, Some(1), false)),
+            exact(label_propagation(t, None, 20, Some(1), false).labels),
         ),
         (
             "label propagation parallel",
-            exact(label_propagation(t, None, 20, Some(1), true)),
+            exact(label_propagation(t, None, 20, Some(1), true).labels),
         ),
         ("triangles", exact(triangle_count(t, None))),
         ("clustering", exact(clustering_coefficient(t, None))),
@@ -213,7 +213,7 @@ fn kernels(t: &Topology, plain_only: bool) -> Vec<(&'static str, Got)> {
         ),
         (
             "symmetric pagerank",
-            sums(&pagerank(t.symmetric(), None, params)),
+            sums(&pagerank(t.symmetric(), None, params).scores),
         ),
     ];
     if plain_only {
@@ -228,14 +228,14 @@ fn kernels(t: &Topology, plain_only: bool) -> Vec<(&'static str, Got)> {
     let induced: Vec<u32> = (0..n).step_by(3).collect();
     let nodes: Vec<bool> = (0..n).map(|v| v % 3 != 0).collect();
     out.extend([
-        ("masked pagerank", sums(&pagerank(t, mk, params))),
+        ("masked pagerank", sums(&pagerank(t, mk, params).scores)),
         (
             "weighted pagerank",
-            sums(&pagerank_weighted(t, &w, None, params)),
+            sums(&pagerank_weighted(t, &w, None, params).scores),
         ),
         (
             "masked weighted pagerank",
-            sums(&pagerank_weighted(t, &w, mk, params)),
+            sums(&pagerank_weighted(t, &w, mk, params).scores),
         ),
         ("masked wcc", exact(connected_components_weak(t, mk))),
         ("masked scc", exact(connected_components_strong(t, mk))),
@@ -254,7 +254,7 @@ fn kernels(t: &Topology, plain_only: bool) -> Vec<(&'static str, Got)> {
         ),
         (
             "masked label propagation",
-            exact(label_propagation(t, mk, 20, Some(1), false)),
+            exact(label_propagation(t, mk, 20, Some(1), false).labels),
         ),
         ("masked triangles", exact(triangle_count(t, mk))),
         ("weighted closeness", exact(closeness_weighted(t, &w, mk))),

@@ -74,10 +74,10 @@ fn pagerank_is_thread_count_independent() {
         max_iter: 100,
         tol: 1e-12,
     };
-    let reference = on_pool(1, || pagerank(&t, None, params));
+    let reference = on_pool(1, || pagerank(&t, None, params).scores);
     for &threads in &THREADS {
         assert_eq!(
-            on_pool(threads, || pagerank(&t, None, params)),
+            on_pool(threads, || pagerank(&t, None, params).scores),
             reference,
             "pagerank diverged at {threads} threads"
         );
@@ -135,13 +135,15 @@ fn unmasked_pagerank_is_one_function_of_the_graph() {
                 let (src, dst) = rows(n, m, spare);
                 Topology::build_ordered(n as usize, src, dst, order)
             };
-            let reference = on_pool(1, || pagerank_pull(&build().with_sorted_segments(), params));
+            let reference = on_pool(1, || {
+                pagerank_pull(&build().with_sorted_segments(), params).scores
+            });
             for threads in [1, 2, 3, 4, 8] {
                 for &budget in budgets {
                     let got = on_pool(threads, || {
                         let run = |t: &Topology| match budget {
-                            None => pagerank(t, None, params),
-                            Some(bytes) => pagerank_with_budget(t, params, bytes),
+                            None => pagerank(t, None, params).scores,
+                            Some(bytes) => pagerank_with_budget(t, params, bytes).scores,
                         };
                         // Fresh topologies: nothing built on another pool.
                         (run(&build()), run(&build().compressed(None)))
@@ -174,8 +176,8 @@ fn symmetric_views_are_thread_count_independent() {
             sym.out().targets.clone(),
             wsym.out().targets.clone(),
             sw.clone(),
-            pagerank(sym, None, params),
-            pagerank_weighted(&wsym, &sw, None, params),
+            pagerank(sym, None, params).scores,
+            pagerank_weighted(&wsym, &sw, None, params).scores,
         )
     };
     let reference = on_pool(1, run);
@@ -459,10 +461,11 @@ fn louvain_parallel_is_thread_count_independent() {
 #[test]
 fn label_propagation_is_thread_count_independent() {
     let t = seeded_graph(400, 4000);
-    let reference = on_pool(1, || label_propagation(&t, None, 20, Some(7), false));
+    let reference = on_pool(1, || label_propagation(&t, None, 20, Some(7), false).labels);
     for &threads in &THREADS {
         assert_eq!(
-            on_pool(threads, || label_propagation(&t, None, 20, Some(7), false)),
+            on_pool(threads, || label_propagation(&t, None, 20, Some(7), false)
+                .labels),
             reference,
             "label propagation diverged at {threads} threads"
         );
@@ -490,9 +493,12 @@ fn label_propagation_parallel_is_thread_count_independent() {
         let mask = ursa_core::EdgeMask::from_bools(&keep);
         for masked in [false, true] {
             let mask = masked.then_some(&mask);
-            let run = || label_propagation(&t, mask, 20, Some(7), true);
+            let run = || label_propagation(&t, mask, 20, Some(7), true).labels;
             let reference = on_pool(1, run);
-            assert_ne!(reference, label_propagation(&t, mask, 20, Some(7), false));
+            assert_ne!(
+                reference,
+                label_propagation(&t, mask, 20, Some(7), false).labels
+            );
             for &threads in &THREADS {
                 assert_eq!(
                     on_pool(threads, run),
@@ -967,14 +973,14 @@ fn the_relabelled_build_is_thread_count_independent() {
     assert_eq!(serial.out().edge_ids, parallel.out().edge_ids);
     let kernels = |t: &Topology| {
         (
-            pagerank(t, None, PageRankParams::default()),
+            pagerank(t, None, PageRankParams::default()).scores,
             connected_components_weak(t, None),
             connected_components_strong(t, None),
             louvain(t, None, 1.0, Some(2), true),
-            label_propagation(t, None, 10, Some(2), true),
+            label_propagation(t, None, 10, Some(2), true).labels,
             // Seeded, and since #172 run on the relabelled numbering itself.
             louvain(t, None, 1.0, Some(2), false),
-            label_propagation(t, None, 10, Some(2), false),
+            label_propagation(t, None, 10, Some(2), false).labels,
         )
     };
     let reference = on_pool(1, || kernels(&parallel));

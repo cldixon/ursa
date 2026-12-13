@@ -74,7 +74,7 @@ pub use hop::{
 };
 pub use induced::{induced_edges, InducedEdges};
 pub use kcore::{core_number, core_number_over};
-pub use label_prop::label_propagation;
+pub use label_prop::{label_propagation, Labels};
 pub use layout::{
     fa2_seed_positions, layout_circle, layout_fa2, layout_fr, layout_random, Fa2Params, Fa2State,
     LayoutParams, Positions,
@@ -86,7 +86,7 @@ pub use multilevel::{
     Fa2Multilevel, LevelEdges, MultilevelParams, OrderKeys, ReadEdges,
 };
 pub use neighbor_agg::{neighbor_aggregate, AggKind};
-pub use pagerank::{pagerank, pagerank_weighted, PageRankParams};
+pub use pagerank::{pagerank, pagerank_weighted, PageRank, PageRankParams};
 #[doc(hidden)]
 pub use pagerank::{pagerank_pull, pagerank_with_budget};
 pub use random_walk::{random_walk, random_walk_masked, Walks};

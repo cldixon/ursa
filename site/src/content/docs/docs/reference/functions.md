@@ -42,14 +42,14 @@ degree(graph, direction => 'out')
 PageRank (pull-based fixpoint); a dangling node spreads its score to all nodes. Scores sum to 1 over every node and isolated nodes count too: with a vertex table more keys give lower scores.
 
 ```text
-pagerank(graph, damping => 0.85, max_iter => 30, tol => 1e-6, weight => NULL, direction => 'out')
+pagerank(graph, damping => 0.85, max_iter => 100, tol => 1e-6, weight => NULL, direction => 'out')
 ```
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
 | `damping` | number | `0.85` | – | Probability of following an edge. Must be between 0 and 1. |
-| `max_iter` | integer | `30` | – | Iteration cap. Must be at least 1. |
-| `tol` | number | `1e-6` | – | Convergence tolerance on the L1 change. Must be at least 0. |
+| `max_iter` | integer | `100` | – | Iteration cap; a run that reaches it before converging says so in a notice. Must be at least 1. |
+| `tol` | number | `1e-6` | – | Converged once an iteration changes the scores by less than node count × tol in total (L1), as NetworkX. Must be at least 0. |
 | `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 
@@ -57,7 +57,7 @@ pagerank(graph, damping => 0.85, max_iter => 30, tol => 1e-6, weight => NULL, di
 
 **Returns:** One row per node: `id` (the node), `pagerank` (Float64)
 
-**NetworkX:** `nx.pagerank(G, alpha=damping) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))`
+**NetworkX:** `nx.pagerank(G, alpha=damping, max_iter=max_iter, tol=tol) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))`
 
 **DuckPGQ:** `pagerank(graph, vertex_table, edge_table)`, with the same name and column.
 
@@ -166,12 +166,12 @@ harmonic(graph, weight => NULL, direction => 'out')
 Community labels by label propagation.
 
 ```text
-label_propagation(graph, max_iter => 20, seed => NULL, parallel => false)
+label_propagation(graph, max_iter => 100, seed => NULL, parallel => false)
 ```
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
-| `max_iter` | integer | `20` | – | Iteration cap. Must be at least 1. |
+| `max_iter` | integer | `100` | – | Sweep cap; labels still changing when it is reached are said in a notice. Must be at least 1. |
 | `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
 | `parallel` | boolean | `false` | – | Vote in parallel sub-rounds: faster on many cores, and the same labels on any thread count, but different labels from the serial default, with no NetworkX equivalent. |
 
@@ -305,22 +305,22 @@ avg_path_length(graph, sample => NULL, direction => 'out')
 
 ### diameter
 
-The longest shortest path over reachable ordered pairs. By default (approximate => true) it is a lower bound from a bounded sample of sources, which may be below the true diameter; approximate => false gives the exact value, at the cost of a search from every node.
+The longest shortest path over reachable ordered pairs. Exact by default when that takes at most 2^30 node and edge visits (every graph of up to 4,096 nodes and 258,000 edges); above that, a lower bound from 128 sources, with a notice. approximate => false is always exact, at the cost of a search from every node; approximate => true is always the bound.
 
 ```text
-diameter(graph, approximate => true, direction => 'out')
+diameter(graph, approximate => NULL, direction => 'out')
 ```
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
-| `approximate` | boolean | `true` | – | true (the default): a lower bound from a bounded sample of sources, which may be below the true diameter; false: the exact diameter. |
+| `approximate` | boolean or NULL | `NULL` | – | NULL (the default): exact when the graph is small enough, otherwise a lower bound, with a notice; false: always exact; true: always a lower bound from a bounded sample of sources, which may be below the true diameter. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
 **Returns:** One row: `diameter` (Int64)
 
-**NetworkX:** `nx.diameter(U) on a connected graph (both, approximate=False)`
+**NetworkX:** `nx.diameter(U) on a connected graph (both)`
 
 ### describe
 

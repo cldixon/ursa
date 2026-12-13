@@ -62,7 +62,10 @@ use super::trace::{self, Stopwatch};
 use crate::blocks::{for_each_task, Blocks};
 use crate::topology::{Adjacency, EdgeMask, Topology};
 
-/// PageRank parameters, mirroring `ur.pagerank(...)`.
+/// PageRank parameters, mirroring `ur.pagerank(...)`. The defaults are
+/// NetworkX's (`alpha=0.85, max_iter=100, tol=1e-06`), and so is the stop: a
+/// run has converged once the L1 change of an iteration is under
+/// `n * tol`, `n` counting every node (URSA-132).
 #[derive(Debug, Clone, Copy)]
 pub struct PageRankParams {
     pub damping: f64,
@@ -74,8 +77,33 @@ impl Default for PageRankParams {
     fn default() -> Self {
         PageRankParams {
             damping: 0.85,
-            max_iter: 30,
+            max_iter: 100,
             tol: 1e-6,
+        }
+    }
+}
+
+/// What a PageRank run gives: the scores, and how it stopped (URSA-132).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageRank {
+    /// `scores[u]` is the score of dense node `u`.
+    pub scores: Vec<f64>,
+    /// The iterations run.
+    pub iterations: u32,
+    /// Whether the last iteration's L1 change was under `n * tol`: `false`
+    /// when the run stopped at `max_iter` (NetworkX raises
+    /// `PowerIterationFailedConvergence` there). An empty graph has nothing
+    /// to iterate and has converged.
+    pub converged: bool,
+}
+
+impl PageRank {
+    /// The result for a graph of no nodes.
+    fn empty() -> PageRank {
+        PageRank {
+            scores: Vec::new(),
+            iterations: 0,
+            converged: true,
         }
     }
 }
@@ -242,6 +270,9 @@ impl Split {
 /// node, and the isolated ones are carried as one value (see [`Isolated`]).
 /// The result is per node, the isolated ones filled in, and bit for bit the
 /// full computation's.
+///
+/// The run stops once an iteration's L1 change is under `n * tol`, as
+/// NetworkX's does, or after `max_iter` iterations; the result says which.
 fn power_iterate(
     n: usize,
     linked: Option<&Linked>,
@@ -249,8 +280,9 @@ fn power_iterate(
     dangling: &[usize],
     split: &Split,
     mut sweep: impl FnMut(&[f64], f64, &mut [f64]),
-) -> Vec<f64> {
+) -> PageRank {
     let nf = n as f64;
+    let threshold = nf * params.tol;
     let d = params.damping;
     let isolated = linked.map(|l| Isolated::new(l, dangling));
     let width = linked.map_or(n, Linked::len);
@@ -307,17 +339,15 @@ fn power_iterate(
         std::mem::swap(&mut rank, &mut next);
         iso_rank = iso_next;
         (iterations, last_delta) = (iterations + 1, delta);
-        if delta < params.tol {
+        if delta < threshold {
             break;
         }
     }
+    let converged = last_delta < threshold;
     trace::say(|| {
         let secs = clock.secs();
-        let why = match last_delta < params.tol {
-            true => format!(
-                "converged: change {last_delta:.3e} is under tol {:e}",
-                params.tol
-            ),
+        let why = match converged {
+            true => format!("converged: change {last_delta:.3e} is under n * tol, {threshold:.3e}"),
             false => format!("stopped at max_iter; last change {last_delta:.3e}"),
         };
         format!(
@@ -326,9 +356,14 @@ fn power_iterate(
         )
     });
 
-    match linked {
+    let scores = match linked {
         None => rank,
         Some(l) => l.expand(&rank, |_| iso_rank),
+    };
+    PageRank {
+        scores,
+        iterations,
+        converged,
     }
 }
 
@@ -478,15 +513,16 @@ pub(crate) fn weighted(w: f64, share: f64) -> f64 {
     }
 }
 
-/// Dense PageRank vector; `result[u]` is the score of dense node `u`. Scores sum
-/// to ~1.0 (up to dangling redistribution and early convergence).
+/// Dense PageRank vector (`scores[u]` is the score of dense node `u`) and how
+/// the run stopped. Scores sum to ~1.0 (up to dangling redistribution and
+/// early convergence).
 ///
 /// Every node's shares are added by ascending source (URSA-69, URSA-86):
 /// one summation order on every graph, so the scores do not depend on the
 /// layout, on whether the transpose happens to be built, or on the machine,
 /// and a masked run gives the scores of the graph built from the rows the
 /// mask keeps (see [`run`] for how).
-pub fn pagerank(topo: &Topology, mask: Option<&EdgeMask>, params: PageRankParams) -> Vec<f64> {
+pub fn pagerank(topo: &Topology, mask: Option<&EdgeMask>, params: PageRankParams) -> PageRank {
     run(topo, mask, None, params, BUDGET)
 }
 
@@ -496,9 +532,9 @@ pub fn pagerank(topo: &Topology, mask: Option<&EdgeMask>, params: PageRankParams
 /// [`Topology::with_sorted_segments`]) the scores are [`pagerank`]'s bit for
 /// bit. Kept as the reference the push is checked against.
 #[doc(hidden)]
-pub fn pagerank_pull(topo: &Topology, params: PageRankParams) -> Vec<f64> {
+pub fn pagerank_pull(topo: &Topology, params: PageRankParams) -> PageRank {
     if topo.n_nodes() == 0 {
-        return Vec::new();
+        return PageRank::empty();
     }
     let linked = linked_nodes(topo, None);
     let copy = linked.as_ref().is_some_and(|l| copies_sources(topo, l));
@@ -533,7 +569,7 @@ const BUDGET_PER_NODE: usize = 16;
 /// same bits at any budget, which the tests check down to one edge per
 /// chunk (see [`run`]).
 #[doc(hidden)]
-pub fn pagerank_with_budget(topo: &Topology, params: PageRankParams, budget: usize) -> Vec<f64> {
+pub fn pagerank_with_budget(topo: &Topology, params: PageRankParams, budget: usize) -> PageRank {
     run(topo, None, None, params, budget)
 }
 
@@ -559,10 +595,10 @@ fn run(
     weights: Option<&[f64]>,
     params: PageRankParams,
     budget: usize,
-) -> Vec<f64> {
+) -> PageRank {
     let (n, m) = (topo.n_nodes(), topo.n_edges());
     if n == 0 {
-        return Vec::new();
+        return PageRank::empty();
     }
     let edges = mask.map_or(m, EdgeMask::n_kept);
     let fits = |width: usize| {
@@ -798,7 +834,7 @@ fn pagerank_pushed(
     params: PageRankParams,
     linked: Option<&Linked>,
     budget: usize,
-) -> Vec<f64> {
+) -> PageRank {
     let split = kept.split(topo.out(), linked);
     let mut pushed = Pushed::new(topo.out(), linked, kept.carried(), budget);
     let d = params.damping;
@@ -943,7 +979,7 @@ fn pagerank_gathered(
     kept: &Kept,
     params: PageRankParams,
     linked: Option<&Linked>,
-) -> Vec<f64> {
+) -> PageRank {
     let split = kept.split(topo.out(), linked);
     let gathered = Gathered::new(topo.out(), linked, kept);
     let blocks = Blocks::of_offsets(&gathered.offsets);
@@ -997,7 +1033,7 @@ fn pagerank_over(
     params: PageRankParams,
     linked: Option<&Linked>,
     copy: bool,
-) -> Vec<f64> {
+) -> PageRank {
     let n = topo.n_nodes();
     // The node of compact node `c`, and the compact node of node `v` (the
     // identity when not compact).
@@ -1098,9 +1134,9 @@ pub fn pagerank_weighted(
     weights: &[f64],
     mask: Option<&EdgeMask>,
     params: PageRankParams,
-) -> Vec<f64> {
+) -> PageRank {
     if topo.n_nodes() == 0 {
-        return Vec::new();
+        return PageRank::empty();
     }
     assert_eq!(
         weights.len(),
@@ -1123,7 +1159,7 @@ fn pagerank_weighted_over(
     mask: Option<&EdgeMask>,
     params: PageRankParams,
     linked: Option<&Linked>,
-) -> Vec<f64> {
+) -> PageRank {
     let node = |c: usize| linked.map_or(c as u32, |l| l.nodes()[c]);
     let at = |v: u32| linked.map_or(v as usize, |l| l.compact(v) as usize);
 
@@ -1163,7 +1199,7 @@ mod tests {
     fn scores_sum_to_one_and_rank_hub_highest() {
         // A small graph where node 2 is a sink hub: 0->2, 1->2, 3->2, 2->0
         let t = Topology::build(4, vec![0, 1, 3, 2], vec![2, 2, 2, 0]);
-        let pr = pagerank(&t, None, PageRankParams::default());
+        let pr = pagerank(&t, None, PageRankParams::default()).scores;
         let sum: f64 = pr.iter().sum();
         assert!((sum - 1.0).abs() < 1e-6, "sum was {sum}");
         // The hub everyone points at should outrank every other node.
@@ -1171,10 +1207,39 @@ mod tests {
         assert!(pr.iter().enumerate().all(|(i, &v)| i == 2 || v < hub));
     }
 
+    /// A run says how many iterations it ran and whether it converged
+    /// (URSA-132), on every path.
+    #[test]
+    fn a_run_says_whether_it_converged() {
+        let t = Topology::build(4, vec![0, 1, 3, 2], vec![2, 2, 2, 0]);
+        let w = [1.0, 2.0, 1.0, 1.0];
+        for budget in [BUDGET, 0] {
+            for weights in [None, Some(&w[..])] {
+                let done = run(&t, None, weights, PageRankParams::default(), budget);
+                assert!(done.converged && done.iterations < 100, "{done:?}");
+                let capped = PageRankParams {
+                    max_iter: 2,
+                    ..PageRankParams::default()
+                };
+                let stopped = run(&t, None, weights, capped, budget);
+                assert!(!stopped.converged, "{stopped:?}");
+                assert_eq!(stopped.iterations, 2);
+                // It stopped at the first iteration that converged.
+                let loose = PageRankParams {
+                    max_iter: done.iterations - 1,
+                    ..PageRankParams::default()
+                };
+                assert!(!run(&t, None, weights, loose, budget).converged);
+            }
+        }
+    }
+
     #[test]
     fn empty_graph_is_empty() {
         let t = Topology::build(0, vec![], vec![]);
-        assert!(pagerank(&t, None, PageRankParams::default()).is_empty());
+        let pr = pagerank(&t, None, PageRankParams::default());
+        assert!(pr.scores.is_empty());
+        assert!(pr.converged);
     }
 
     #[test]
@@ -1183,7 +1248,8 @@ mod tests {
         // pointing back at 0 so mass recirculates. Weighting the 0->2 edge far
         // heavier should make node 2 outrank node 1.
         let t = Topology::build(3, vec![0, 0, 1, 2], vec![1, 2, 0, 0]);
-        let uniform = pagerank_weighted(&t, &[1.0, 1.0, 1.0, 1.0], None, PageRankParams::default());
+        let uniform =
+            pagerank_weighted(&t, &[1.0, 1.0, 1.0, 1.0], None, PageRankParams::default()).scores;
         assert!(
             (uniform[1] - uniform[2]).abs() < 1e-9,
             "uniform ties 1 and 2"
@@ -1191,14 +1257,14 @@ mod tests {
 
         // rows: 0=(0->1), 1=(0->2), 2=(1->0), 3=(2->0). Make 0->2 heavy.
         let weighted =
-            pagerank_weighted(&t, &[1.0, 9.0, 1.0, 1.0], None, PageRankParams::default());
+            pagerank_weighted(&t, &[1.0, 9.0, 1.0, 1.0], None, PageRankParams::default()).scores;
         assert!(weighted[2] > weighted[1], "heavier 0->2 lifts node 2");
         let sum: f64 = weighted.iter().sum();
         assert!((sum - 1.0).abs() < 1e-6, "sum was {sum}");
     }
 
-    fn bits(v: &[f64]) -> Vec<u64> {
-        v.iter().map(|x| x.to_bits()).collect()
+    fn bits(r: &PageRank) -> Vec<u64> {
+        r.scores.iter().map(|x| x.to_bits()).collect()
     }
 
     /// A multigraph for the push's reference check: `m` edges over `n`
@@ -1382,7 +1448,7 @@ mod tests {
             ..PageRankParams::default()
         };
         let (n, d) = (10.0, params.damping);
-        let pr = pagerank(&t, None, params);
+        let pr = pagerank(&t, None, params).scores;
         // After one iteration from uniform 1/n: the dangling nodes are 4 and
         // the five isolated ones, each holding 1/n.
         let want = (1.0 - d) / n + d * (6.0 / n) / n;
@@ -1402,7 +1468,7 @@ mod tests {
         edges: &[(u32, u32, f64)],
         weighted: bool,
         params: PageRankParams,
-    ) -> Vec<f64> {
+    ) -> PageRank {
         // A stable sort of the rows by source: by source, then row.
         let mut rows: Vec<usize> = (0..edges.len()).collect();
         rows.sort_by_key(|&e| edges[e].0);
@@ -1670,10 +1736,9 @@ mod tests {
         let params = PageRankParams::default();
         let plain = Topology::build(4, src.clone(), dst.clone());
         let want = pagerank_weighted(&plain, &weights, None, params);
-        assert!(want.iter().all(|x| x.is_finite()), "{want:?}");
+        assert!(want.scores.iter().all(|x| x.is_finite()), "{want:?}");
         // Not the scores of unit weights.
-        assert_ne!(want, pagerank(&plain, None, params));
-        let bits = |xs: &[f64]| xs.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_ne!(want.scores, pagerank(&plain, None, params).scores);
         for budget in [0, 10, 1000, usize::MAX] {
             let got = run(&plain, None, Some(&weights), params, budget);
             assert_eq!(bits(&got), bits(&want), "budget {budget}");
@@ -1760,7 +1825,7 @@ mod tests {
             let t = Topology::build(2, vec![0, 0, 0, 1], vec![1, 1, 1, 0]);
             let t = if packed { t.compressed(None) } else { t };
             for budget in [BUDGET, 0] {
-                let pr = run(&t, None, Some(&w), params, budget);
+                let pr = run(&t, None, Some(&w), params, budget).scores;
                 assert_eq!(pr[1].to_bits(), want.to_bits(), "packed {packed}, {budget}");
             }
         }
@@ -1770,7 +1835,7 @@ mod tests {
     fn zero_weight_out_edges_are_dangling() {
         // 0 -> 1 with weight 0 makes node 0 effectively dangling (no out-strength).
         let t = Topology::build(2, vec![0], vec![1]);
-        let pr = pagerank_weighted(&t, &[0.0], None, PageRankParams::default());
+        let pr = pagerank_weighted(&t, &[0.0], None, PageRankParams::default()).scores;
         let sum: f64 = pr.iter().sum();
         assert!((sum - 1.0).abs() < 1e-6, "sum was {sum}");
     }

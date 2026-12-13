@@ -157,12 +157,12 @@ async fn results_by_user_id_are_those_of_an_unrelabelled_index() {
         (
             "SELECT * FROM label_propagation(g, seed => 1)",
             "label_propagation",
-            label_propagation(&plain, None, 20, Some(1), false),
+            label_propagation(&plain, None, 20, Some(1), false).labels,
         ),
         (
             "SELECT * FROM label_propagation(g, seed => 1, parallel => true)",
             "label_propagation",
-            label_propagation(&plain, None, 20, Some(1), true),
+            label_propagation(&plain, None, 20, Some(1), true).labels,
         ),
     ] {
         let got = by_id(&ctx, sql, column, label).await;
@@ -180,7 +180,7 @@ async fn results_by_user_id_are_those_of_an_unrelabelled_index() {
         );
     }
     // The ranks, to within their last bits.
-    let ranks = pagerank(&plain, None, PageRankParams::default());
+    let ranks = pagerank(&plain, None, PageRankParams::default()).scores;
     let got = by_id(&ctx, "SELECT * FROM pagerank(g)", "pagerank", |a, i| {
         a.as_any().downcast_ref::<Float64Array>().unwrap().value(i)
     })

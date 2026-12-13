@@ -260,7 +260,7 @@ fn compute() -> Vec<(String, u64)> {
                 }
                 let sample = (!exact).then_some(0.02);
                 let apl = avg_path_length(&t, mk, sample, dir);
-                let dia = diameter(&t, mk, !exact, dir);
+                let dia = diameter(&t, mk, Some(!exact), dir).value;
                 got.push((
                     format!("{name}/stats/{dir:?}/{masked}"),
                     fnv([apl.to_bits(), dia as u64]),

@@ -398,7 +398,7 @@ fn main() {
                     tol: 0.0,
                     ..PageRankParams::default()
                 };
-                let pr = pagerank(&t, None, params);
+                let pr = pagerank(&t, None, params).scores;
                 let pr = in_original(&t, &pr);
                 format!("hash {:016x}", fnv(pr.iter().map(|&x| round9(x))))
             }
@@ -427,7 +427,7 @@ fn main() {
                 )
             }
             "label-propagation" => {
-                let labels = label_propagation(&t, None, 20, Some(1), parallel);
+                let labels = label_propagation(&t, None, 20, Some(1), parallel).labels;
                 format!(
                     "{}, modularity {:.5}",
                     partition(&t, &labels),

@@ -51,7 +51,7 @@ pub mod stats;
 mod tests;
 
 pub use call::{Arg, Call, Expected, ParamError, ParamErrorKind, Resolved};
-pub use eval::{DispatchError, Evaluator, Inputs, OutputDtype};
+pub use eval::{Caveat, DispatchError, Evaluator, Inputs, OutputDtype};
 pub use spec::{
     direction_name, lookup, names, parse_direction, Bound, ColumnType, Family, FunctionSpec,
     OutputKind, OutputSpec, ParamSpec, ParamType, Range, Shape, Value, ALL_DIRECTIONS, EDGE_KEYS,

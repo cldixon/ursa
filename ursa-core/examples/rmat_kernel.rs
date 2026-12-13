@@ -355,7 +355,7 @@ fn main() {
             }
             "label-propagation" => {
                 // Described after the clock stops: the modularity takes a pass.
-                communities = Some(label_propagation(&t, None, 20, Some(1), parallel));
+                communities = Some(label_propagation(&t, None, 20, Some(1), parallel).labels);
                 String::new()
             }
             "louvain" => {

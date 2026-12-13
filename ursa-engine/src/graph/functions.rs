@@ -717,7 +717,7 @@ mod tests {
             call("pagerank", &[]).unwrap(),
             Call::PageRank {
                 damping: 0.85,
-                max_iter: 30,
+                max_iter: 100,
                 tol: 1e-6,
                 direction: Direction::Out
             }
@@ -744,7 +744,7 @@ mod tests {
         assert_eq!(
             call("diameter", &[]).unwrap(),
             Call::Diameter {
-                approximate: true,
+                approximate: None,
                 direction: Direction::Out
             }
         );
@@ -812,9 +812,13 @@ mod tests {
         assert_eq!(
             call("diameter", &[("approximate", Literal::Boolean(false))]).unwrap(),
             Call::Diameter {
-                approximate: false,
+                approximate: Some(false),
                 direction: Direction::Out
             }
+        );
+        assert_eq!(
+            call("diameter", &[("approximate", Literal::Null)]).unwrap(),
+            call("diameter", &[]).unwrap()
         );
         assert_eq!(
             call("betweenness", &[("sample", Literal::Null)]).unwrap(),
@@ -905,7 +909,7 @@ mod tests {
         }
         assert_eq!(
             message(call("diameter", &[("approximate", num("1"))])),
-            "diameter(approximate =>) must be a boolean; got 1"
+            "diameter(approximate =>) must be a boolean or NULL; got 1"
         );
         assert_eq!(
             message(call("pagerank", &[("direction", s("up"))])),
@@ -1137,7 +1141,7 @@ mod tests {
     fn signatures_show_defaults() {
         assert_eq!(
             signature(lookup("pagerank").unwrap()),
-            "pagerank(<graph>, damping => 0.85, max_iter => 30, tol => 1e-6, weight => NULL, \
+            "pagerank(<graph>, damping => 0.85, max_iter => 100, tol => 1e-6, weight => NULL, \
              direction => 'out')"
         );
         assert_eq!(
@@ -1151,11 +1155,11 @@ mod tests {
         let pagerank = call("pagerank", &[]).unwrap();
         assert_eq!(
             display_call(&pagerank, None),
-            "pagerank(damping => 0.85, max_iter => 30, tol => 1e-6, direction => 'out')"
+            "pagerank(damping => 0.85, max_iter => 100, tol => 1e-6, direction => 'out')"
         );
         assert_eq!(
             display_call(&pagerank, Some("w")),
-            "pagerank(damping => 0.85, max_iter => 30, tol => 1e-6, weight => w, \
+            "pagerank(damping => 0.85, max_iter => 100, tol => 1e-6, weight => w, \
              direction => 'out')"
         );
         assert_eq!(

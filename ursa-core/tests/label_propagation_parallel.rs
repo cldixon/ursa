@@ -263,7 +263,7 @@ fn fingerprints(parallel: bool) -> Vec<(&'static str, bool, u64, usize, u64)> {
         let (mask, _) = masked(&g);
         for m in [false, true] {
             for seed in [1u64, 9] {
-                let l = label_propagation(&t, m.then_some(&mask), 20, Some(seed), parallel);
+                let l = label_propagation(&t, m.then_some(&mask), 20, Some(seed), parallel).labels;
                 got.push((name, m, seed, count(&l), hash(&l)));
             }
         }
@@ -348,7 +348,7 @@ fn parallel_finds_the_planted_communities() {
             let mean = |parallel| {
                 let (mut q, mut k) = (0.0f64, 0.0f64);
                 for seed in 1..=8u64 {
-                    let l = label_propagation(&t, mask, 20, Some(seed), parallel);
+                    let l = label_propagation(&t, mask, 20, Some(seed), parallel).labels;
                     q += edges.modularity(None, &relabel(&l));
                     k += count(&l) as f64;
                 }
@@ -394,7 +394,7 @@ fn bipartite_pieces_settle() {
     }
     let t = Topology::build(24_000, src, dst);
     for seed in [1u64, 2, 3] {
-        let l = label_propagation(&t, None, 20, Some(seed), true);
+        let l = label_propagation(&t, None, 20, Some(seed), true).labels;
         for p in 0..6_000usize {
             assert_eq!(l[2 * p], l[2 * p + 1], "pair {p}, seed {seed}");
         }
@@ -406,7 +406,7 @@ fn bipartite_pieces_settle() {
                 &l[b..b + 4]
             );
         }
-        assert_eq!(l, label_propagation(&t, None, 50, Some(seed), true));
+        assert_eq!(l, label_propagation(&t, None, 50, Some(seed), true).labels);
     }
 }
 
@@ -417,8 +417,8 @@ fn small_graphs_are_the_serial_run() {
     let t = karate().topology();
     for seed in 1..=8u64 {
         assert_eq!(
-            label_propagation(&t, None, 20, Some(seed), true),
-            label_propagation(&t, None, 20, Some(seed), false)
+            label_propagation(&t, None, 20, Some(seed), true).labels,
+            label_propagation(&t, None, 20, Some(seed), false).labels
         );
     }
 }
@@ -428,7 +428,7 @@ fn small_graphs_are_the_serial_run() {
 fn parallel_differs_from_serial() {
     let t = planted(20_000, 320_000, 20, 1).0.topology();
     assert_ne!(
-        label_propagation(&t, None, 20, Some(1), true),
-        label_propagation(&t, None, 20, Some(1), false)
+        label_propagation(&t, None, 20, Some(1), true).labels,
+        label_propagation(&t, None, 20, Some(1), false).labels
     );
 }

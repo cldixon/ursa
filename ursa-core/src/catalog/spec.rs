@@ -490,7 +490,8 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         family: Family::Algorithm,
         summary: "PageRank (pull-based fixpoint); a dangling node spreads its score to all nodes. Scores sum to 1 over every node and isolated nodes count too: with a vertex table more keys give lower scores.",
         networkx: Some(
-            "nx.pagerank(G, alpha=damping) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))",
+            "nx.pagerank(G, alpha=damping, max_iter=max_iter, tol=tol) (in: \
+             nx.pagerank(G.reverse()); both: nx.pagerank(U))",
         ),
         params: &[
             param(
@@ -503,15 +504,16 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             param(
                 "max_iter",
                 ParamType::Count,
-                Value::UInt(30),
-                "Iteration cap.",
+                Value::UInt(100),
+                "Iteration cap; a run that reaches it before converging says so in a notice.",
             )
             .within(Range::at_least(1.0)),
             param(
                 "tol",
                 ParamType::Float,
                 Value::Float(1e-6),
-                "Convergence tolerance on the L1 change.",
+                "Converged once an iteration changes the scores by less than node count × tol \
+                 in total (L1), as NetworkX.",
             )
             .within(Range::at_least(0.0)),
             WEIGHT,
@@ -645,8 +647,8 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             param(
                 "max_iter",
                 ParamType::Count,
-                Value::UInt(20),
-                "Iteration cap.",
+                Value::UInt(100),
+                "Sweep cap; labels still changing when it is reached are said in a notice.",
             )
             .within(Range::at_least(1.0)),
             SEED,
@@ -961,25 +963,27 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
     FunctionSpec {
         name: "diameter",
         family: Family::Statistic,
-        summary: "The longest shortest path over reachable ordered pairs. By default \
-                  (approximate => true) it is a lower bound from a bounded sample of sources, \
-                  which may be below the true diameter; approximate => false gives the exact \
-                  value, at the cost of a search from every node.",
-        networkx: Some("nx.diameter(U) on a connected graph (both, approximate=False)"),
+        summary: "The longest shortest path over reachable ordered pairs. Exact by default when \
+                  that takes at most 2^30 node and edge visits (every graph of up to 4,096 \
+                  nodes and 258,000 edges); above that, a lower bound from 128 sources, with a \
+                  notice. approximate => false is always exact, at the cost of a search from \
+                  every node; approximate => true is always the bound.",
+        networkx: Some("nx.diameter(U) on a connected graph (both)"),
         params: &[
             param(
                 "approximate",
-                ParamType::Bool,
-                Value::Bool(true),
-                "true (the default): a lower bound from a bounded sample of sources, which may \
-                 be below the true diameter; false: the exact diameter.",
+                ParamType::OptionalBool,
+                Value::Null,
+                "NULL (the default): exact when the graph is small enough, otherwise a lower \
+                 bound, with a notice; false: always exact; true: always a lower bound from a \
+                 bounded sample of sources, which may be below the true diameter.",
             ),
             DIRECTION_ALL,
         ],
         outputs: &[out("diameter", ColumnType::Int64)],
         shape: Shape::OneRow,
         build: |v| Call::Diameter {
-            approximate: v.bool("approximate"),
+            approximate: v.opt_bool("approximate"),
             direction: v.direction("direction"),
         },
     },

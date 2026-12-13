@@ -29,6 +29,7 @@ use super::index::GraphIndex;
 use super::node::Output;
 use super::projection::Columns;
 use super::traversal;
+use crate::notices::{NoticeLevel, Notifier};
 
 /// The batch for `outputs` over `index`: `id` first when `per_node`, then one
 /// column per output; of these, the columns `columns` gives. A per-edge
@@ -40,6 +41,10 @@ use super::traversal;
 /// kernel's `Float64` is converted to it: a count to an integer, the `min` or
 /// `max` of values read by order back to a value (see
 /// [`neighbors_agg_type`]).
+///
+/// What a call has to say about its result beside it (a PageRank that did
+/// not converge, a diameter that is a lower bound: the catalog's
+/// [`Caveat`](ursa_core::catalog::Caveat)s, URSA-132) is said to `notifier`, at `ursa.notices = 'on'`.
 ///
 /// Every output is computed, whether its column is given or not (an error
 /// or a notice of a kernel's does not depend on what the query reads); a
@@ -54,6 +59,7 @@ pub fn batch(
     values: Option<&NodeValues>,
     per_node: bool,
     columns: &Columns,
+    notifier: &Notifier,
 ) -> Result<RecordBatch> {
     let first = usize::from(per_node);
     // The evaluator memoizes by weight address: the columns outlive it.
@@ -79,6 +85,9 @@ pub fn batch(
         };
         rows.get_or_insert(column.len());
         computed.push(columns.has(first + i).then_some(column));
+    }
+    for caveat in eval.take_caveats() {
+        notifier.say(NoticeLevel::On, || caveat.to_string());
     }
     // A relabelled index (#172) gives its nodes' rows in original (first-seen)
     // order, as an index that was not relabelled gives them: its id column

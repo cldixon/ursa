@@ -80,7 +80,7 @@ LIMIT 3;
 ├─────────┼──────────┤
 │ Valjean │   0.0996 │
 │ Marius  │   0.0517 │
-│ Myriel  │   0.0392 │
+│ Myriel  │   0.0393 │
 └─────────┴──────────┘
 ```
 
@@ -145,6 +145,21 @@ LIMIT 3;
 ```
 
 Unscaled, every member that reaches only its own contacts (all at distance 1) scores 1, whether it reaches three members or one; scaled, each scores by how much of the club it reaches.
+
+## Converged and exact answers
+
+A function whose default gives an answer that is not final says so in a notice: a line on stderr starting `ursa: `, beside the result, whether the function runs alone or in `algorithms(...)`. `SET ursa.notices = 'off'` silences them.
+
+- **`pagerank`** iterates until an iteration changes the scores by less than `tol` per node (node count × `tol` in total), or `max_iter` iterations. The defaults are NetworkX's, `max_iter => 100` and `tol => 1e-6`, so on a graph that converges the scores are NetworkX's. A run that reaches `max_iter` first returns the scores it has, with a notice:
+
+  ```text
+  ursa: pagerank() did not converge in 100 iterations (max_iter => 100), so its scores are approximate; pass a larger max_iter, such as max_iter => 1000
+  ```
+
+- **`label_propagation`** sweeps until a sweep changes no label, or `max_iter => 100` sweeps, with the same notice if labels are still changing.
+- **`diameter`** is exact by default when a breadth-first search from every node takes at most 2^30 node and edge visits (every graph of up to 4,096 nodes and 258,000 edges, more nodes on sparser graphs). On a larger graph it is a lower bound from 128 sources, with a notice that says so; `approximate => false` gives the exact diameter on any graph, and `approximate => true` always gives the bound, without a notice.
+
+An answer that is approximate because you asked for it, such as `betweenness(sample => 0.1)` or `avg_path_length(sample => 0.1)`, has no notice.
 
 ## Aggregate over neighbours
 

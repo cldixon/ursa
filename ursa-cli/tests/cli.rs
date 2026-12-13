@@ -989,11 +989,11 @@ fn weights_match_getting_started() {
 │    id    │       pagerank       │
 │   Utf8   │       Float64        │
 ├──────────┼──────────────────────┤
-│ Valjean  │  0.09956068175644767 │
-│ Marius   │ 0.051667656904091475 │
-│ Myriel   │ 0.039234168802925885 │
-│ Cosette  │  0.03691018363299517 │
-│ Enjolras │ 0.036614491459848165 │
+│ Valjean  │  0.09957628217876385 │
+│ Marius   │ 0.051665652353078385 │
+│ Myriel   │ 0.039250993615993414 │
+│ Cosette  │  0.03691400220269323 │
+│ Enjolras │ 0.036601919123326596 │
 └──────────┴──────────────────────┘
 "
     );
@@ -1259,14 +1259,14 @@ fn ursa_functions_lists_the_catalog() {
         out,
         "[{\"name\":\"pagerank\",\"family\":\"algorithm\",\
 \"summary\":\"PageRank (pull-based fixpoint); a dangling node spreads its score to all nodes. Scores sum to 1 over every node and isolated nodes count too: with a vertex table more keys give lower scores.\",\
-\"networkx\":\"nx.pagerank(G, alpha=damping) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))\",\
+\"networkx\":\"nx.pagerank(G, alpha=damping, max_iter=max_iter, tol=tol) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))\",\
 \"parameters\":[\
 {\"name\":\"damping\",\"type\":\"number\",\"default\":\"0.85\",\"choices\":[],\
 \"range\":\"between 0 and 1\",\"doc\":\"Probability of following an edge.\"},\
-{\"name\":\"max_iter\",\"type\":\"integer\",\"default\":\"30\",\"choices\":[],\
-\"range\":\"at least 1\",\"doc\":\"Iteration cap.\"},\
+{\"name\":\"max_iter\",\"type\":\"integer\",\"default\":\"100\",\"choices\":[],\
+\"range\":\"at least 1\",\"doc\":\"Iteration cap; a run that reaches it before converging says so in a notice.\"},\
 {\"name\":\"tol\",\"type\":\"number\",\"default\":\"1e-6\",\"choices\":[],\
-\"range\":\"at least 0\",\"doc\":\"Convergence tolerance on the L1 change.\"},\
+\"range\":\"at least 0\",\"doc\":\"Converged once an iteration changes the scores by less than node count × tol in total (L1), as NetworkX.\"},\
 {\"name\":\"weight\",\"type\":\"expression\",\"default\":\"NULL\",\"choices\":[],\
 \"range\":null,\"doc\":\"A non-negative weight per edge; null is unweighted.\"},\
 {\"name\":\"direction\",\"type\":\"string\",\"default\":\"'out'\",\"choices\":[\"out\",\"in\",\"both\"],\

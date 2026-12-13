@@ -184,7 +184,10 @@ fn main() {
                 let inc = t.incoming();
                 inc.heap_bytes() as u64
             }
-            "pagerank" => fnv(pagerank(&t, None, params).iter().map(|x| x.to_bits())),
+            "pagerank" => fnv(pagerank(&t, None, params)
+                .scores
+                .iter()
+                .map(|x| x.to_bits())),
             "wcc" => fnv(connected_components_weak(&t, None)
                 .iter()
                 .map(|&x| u64::from(x))),
@@ -211,6 +214,7 @@ fn main() {
                 .iter()
                 .map(|&x| u64::from(x))),
             "label_propagation" => fnv(label_propagation(&t, None, 20, Some(1), false)
+                .labels
                 .iter()
                 .map(|&x| u64::from(x))),
             // 32 sampled sources: the kernel's own sampling.

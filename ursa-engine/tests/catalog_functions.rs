@@ -217,7 +217,7 @@ async fn algorithms_errors() {
         (
             "SELECT * FROM algorithms(karate, pagerank(0.9))",
             "algorithms(): pagerank() takes its parameters by name, as name => value; got 0.9. \
-             Write pagerank(damping => 0.85, max_iter => 30, tol => 1e-6, weight => NULL, \
+             Write pagerank(damping => 0.85, max_iter => 100, tol => 1e-6, weight => NULL, \
              direction => 'out')",
         ),
         (
@@ -340,7 +340,7 @@ async fn statistics_return_one_row() {
     for (sql, expected) in [
         (
             "SELECT * FROM diameter(karate, approximate => 1)",
-            "diameter(approximate =>) must be a boolean; got 1",
+            "diameter(approximate =>) must be a boolean or NULL; got 1",
         ),
         (
             "SELECT * FROM describe(karate, nodes => 'some')",
@@ -378,11 +378,11 @@ async fn weights_match_getting_started() {
 +----------+----------------------+
 | id       | pagerank             |
 +----------+----------------------+
-| Valjean  | 0.09956068175644767  |
-| Marius   | 0.051667656904091475 |
-| Myriel   | 0.039234168802925885 |
-| Cosette  | 0.03691018363299517  |
-| Enjolras | 0.036614491459848165 |
+| Valjean  | 0.09957628217876385  |
+| Marius   | 0.051665652353078385 |
+| Myriel   | 0.039250993615993414 |
+| Cosette  | 0.03691400220269323  |
+| Enjolras | 0.036601919123326596 |
 +----------+----------------------+"
     );
     // The Python library's louvain(weight=log10(1 + weight), seed=7), over a
@@ -447,7 +447,7 @@ async fn weights_change_results_and_are_cached_on_the_index() {
     .unwrap();
     assert!(
         plan.contains(
-            "outputs=[pagerank(damping => 0.85, max_iter => 30, tol => 1e-6, \
+            "outputs=[pagerank(damping => 0.85, max_iter => 100, tol => 1e-6, \
              weight => weight * 2, direction => 'out')]"
         ),
         "{plan}"
@@ -613,7 +613,7 @@ local_clustering_coefficient,algorithm
         "\
 name,summary,networkx,directions
 pagerank,PageRank (pull-based fixpoint); a dangling node spreads its score to all nodes. Scores sum to 1 over every node and isolated nodes count too: with a vertex table more keys give lower scores.,\
-\"nx.pagerank(G, alpha=damping) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))\",out in both
+\"nx.pagerank(G, alpha=damping, max_iter=max_iter, tol=tol) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))\",out in both
 "
     );
     // The list columns are lists and structs: unnest them in SQL.
@@ -627,7 +627,7 @@ pagerank,PageRank (pull-based fixpoint); a dangling node spreads its score to al
         "\
 name,type,default
 damping,number,0.85
-max_iter,integer,30
+max_iter,integer,100
 tol,number,1e-6
 weight,expression,NULL
 direction,string,'out'
