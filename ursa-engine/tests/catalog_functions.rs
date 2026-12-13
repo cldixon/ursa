@@ -211,7 +211,8 @@ async fn algorithms_errors() {
             "SELECT * FROM algorithms(karate, upper('x'))",
             "algorithms(): there is no graph function 'upper'. The graph functions are: degree, \
              pagerank, connected_components, triangle_count, clustering_coefficient, \
-             betweenness, closeness, label_propagation, louvain, layout_fa2, layout_fr",
+             betweenness, closeness, label_propagation, louvain, articulation_points, \
+             core_number, layout_fa2, layout_fr",
         ),
         (
             "SELECT * FROM algorithms(karate, pagerank(0.9))",
@@ -581,6 +582,9 @@ betweenness,algorithm
 closeness,algorithm
 label_propagation,algorithm
 louvain,algorithm
+articulation_points,algorithm
+bridges,algorithm
+core_number,algorithm
 layout_fa2,layout
 layout_fr,layout
 neighbors_agg,aggregation
@@ -735,10 +739,11 @@ async fn every_function_runs_on_an_empty_graph() {
             ""
         };
         let sql = format!("SELECT count(*) AS n FROM {}(empty{args})", f.name);
-        let expected = if f.shape == ursa_core::catalog::Shape::PerNode {
-            "n\n0\n"
-        } else {
+        // A statistic is one row; a per-node or per-edge function has none.
+        let expected = if f.shape == ursa_core::catalog::Shape::OneRow {
             "n\n1\n"
+        } else {
+            "n\n0\n"
         };
         assert_eq!(csv(&ctx, &sql).await, expected, "{sql}");
     }
@@ -765,11 +770,11 @@ async fn trivial_layouts_are_hidden() {
     let ctx = session().await;
     let per_node = "degree, pagerank, connected_components, triangle_count, \
                     clustering_coefficient, betweenness, closeness, label_propagation, louvain, \
-                    layout_fa2, layout_fr";
-    let all = format!(
-        "{per_node}, neighbors_agg, density, avg_path_length, diameter, describe, hop, \
-         shortest_path, random_walk, induced_edges, algorithms"
-    );
+                    articulation_points, core_number, layout_fa2, layout_fr";
+    let all = "degree, pagerank, connected_components, triangle_count, clustering_coefficient, \
+               betweenness, closeness, label_propagation, louvain, articulation_points, bridges, \
+               core_number, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
+               diameter, describe, hop, shortest_path, random_walk, induced_edges, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
     let unknown_nested = |name: &str| {

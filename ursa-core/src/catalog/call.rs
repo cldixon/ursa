@@ -156,6 +156,9 @@ pub enum Call {
     },
     TriangleCount,
     ClusteringCoefficient,
+    ArticulationPoints,
+    Bridges,
+    CoreNumber,
     Closeness {
         /// Which way distance is measured: from the node (`Out`), to it (`In`),
         /// or ignoring direction (`Both`).
@@ -267,6 +270,9 @@ impl Call {
             Call::ConnectedComponents { .. } => "connected_components",
             Call::TriangleCount => "triangle_count",
             Call::ClusteringCoefficient => "clustering_coefficient",
+            Call::ArticulationPoints => "articulation_points",
+            Call::Bridges => "bridges",
+            Call::CoreNumber => "core_number",
             Call::Closeness { .. } => "closeness",
             Call::Betweenness { .. } => "betweenness",
             Call::LabelPropagation { .. } => "label_propagation",

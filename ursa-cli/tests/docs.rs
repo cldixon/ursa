@@ -449,7 +449,9 @@ fn reference(rows: &[serde_json::Value]) -> String {
          An algorithm or a statistic takes the graph as its first argument, then named \
          parameters with `=>`. It returns one row per node: the node's `id` and its output \
          columns. `neighbors_agg` does too, from a value per node it reads, and so does a \
-         layout, its columns the node's position, `x` and `y`. A traversal \
+         layout, its columns the node's position, `x` and `y`. `bridges` returns one row per \
+         edge it finds instead: the edge's ends, `src` and `dst`, and its row in the edge \
+         table, `edge`. A traversal \
          returns rows of its own: the nodes reached, a path's edges, or walks. \
          `algorithms` runs several per-node functions in one call.\n\n\
          A parameter's default is the SQL literal used when the parameter is left out. \
@@ -561,7 +563,10 @@ fn function_section(row: &serde_json::Value) -> String {
     let outputs = list(row, "outputs");
     if !outputs.is_empty() {
         let mut columns: Vec<String> = Vec::new();
+        let per_edge = ursa_engine::graph::functions::lookup(name)
+            .is_some_and(ursa_engine::graph::functions::is_per_edge);
         let shape = match text(row, "family") {
+            "algorithm" if per_edge => "One row per edge it finds: ",
             "algorithm" | "layout" => {
                 columns.push(format!("{} (the node)", code("id")));
                 "One row per node: "

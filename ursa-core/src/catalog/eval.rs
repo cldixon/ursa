@@ -4,18 +4,21 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, Float32Array, Float64Array, Int64Array, UInt32Array, UInt64Array};
+use arrow::array::{
+    ArrayRef, BooleanArray, Float32Array, Float64Array, Int64Array, UInt32Array, UInt64Array,
+};
 use arrow::datatypes::DataType;
 
 use super::call::Call;
 use super::stats;
 use crate::algo::{
-    betweenness, betweenness_weighted, closeness_directed, closeness_weighted_directed,
-    clustering_from_degrees, connected_components_strong, connected_components_weak, degree,
-    label_propagation, layout_circle, layout_fa2, layout_fa2_multilevel, layout_fr, layout_random,
-    louvain, louvain_weighted, neighbor_aggregate, pagerank, pagerank_weighted, symmetric_view,
-    symmetric_view_weighted, triangles_and_degrees, undirected_view, Fa2Multilevel, Fa2Params,
-    LayoutParams, MultilevelParams, PageRankParams,
+    articulation_points_from, betweenness, betweenness_weighted, bridges_from, closeness_directed,
+    closeness_weighted_directed, clustering_from_degrees, connected_components_strong,
+    connected_components_weak, core_number, degree, label_propagation, layout_circle, layout_fa2,
+    layout_fa2_multilevel, layout_fr, layout_random, louvain, louvain_weighted, lowpoint,
+    neighbor_aggregate, pagerank, pagerank_weighted, symmetric_view, symmetric_view_weighted,
+    triangles_and_degrees, undirected_view, Fa2Multilevel, Fa2Params, LayoutParams, Lowpoint,
+    MultilevelParams, PageRankParams,
 };
 use crate::topology::{Direction, EdgeMask, Topology};
 
@@ -115,6 +118,8 @@ impl std::error::Error for DispatchError {}
 ///    `betweenness` run over: built once (once per weight column, weighted),
 ///    and taken from the topology's own cache when there is no mask.
 /// 4. **A layout's two columns**, `x` and `y`, from one simulation.
+/// 5. **The lowpoint search** behind `articulation_points` and `bridges`
+///    ([`Lowpoint`]), run by whichever is asked for first.
 ///
 /// A neighbour aggregation is not stored: it is a single segmented reduction,
 /// cheaper than the key it would need.
@@ -126,6 +131,8 @@ pub struct Evaluator<'a> {
     /// The per-node triangle counts and undirected degrees (not the
     /// undirected view: see [`triangles_and_degrees`]).
     pub(super) triangles: Option<(Vec<u64>, Vec<u32>)>,
+    /// The lowpoint search over the undirected view.
+    pub(super) lowpoint: Option<Lowpoint>,
     /// The masked unweighted symmetric view (unmasked, the topology caches it).
     symmetric: Option<Topology>,
     /// The weighted symmetric views and their per-row weights, by the address of
@@ -145,6 +152,7 @@ impl<'a> Evaluator<'a> {
             mask,
             memo: HashMap::new(),
             triangles: None,
+            lowpoint: None,
             symmetric: None,
             symmetric_weighted: HashMap::new(),
             transposed: None,
@@ -154,7 +162,9 @@ impl<'a> Evaluator<'a> {
     /// Every output column of `call`, at its spec's types, in its spec's order.
     ///
     /// A per-node function's columns have one row per node in dense order; a
-    /// statistic's have one row.
+    /// statistic's have one row; a per-edge function's one row per edge it
+    /// picks out, in edge order, its first columns the edge's keys (see
+    /// [`super::Shape::PerEdge`]).
     pub fn evaluate(
         &mut self,
         call: &Call,
@@ -271,6 +281,12 @@ impl<'a> Evaluator<'a> {
             .expect("the intermediate was just populated")
     }
 
+    /// The lowpoint search, run on first use.
+    fn lowpoint(&mut self) -> &Lowpoint {
+        let (topo, mask) = (self.topo, self.mask);
+        self.lowpoint.get_or_insert_with(|| lowpoint(topo, mask))
+    }
+
     /// Run one call, returning every column it produces. `weights` is checked
     /// by the caller.
     fn compute(&mut self, call: &Call, weights: Option<&[f64]>) -> Vec<ArrayRef> {
@@ -385,6 +401,24 @@ impl<'a> Evaluator<'a> {
                     degree, counts,
                 ))))
             }
+            // The lowpoint pair: both read the shared search.
+            Call::ArticulationPoints => {
+                let points = articulation_points_from(self.lowpoint());
+                vec![
+                    Arc::new(BooleanArray::from(points.is_cut)),
+                    Arc::new(UInt32Array::from(points.pieces)),
+                    Arc::new(UInt32Array::from(points.stranded)),
+                ]
+            }
+            Call::Bridges => {
+                let bridges = bridges_from(topo, mask, self.lowpoint());
+                vec![
+                    Arc::new(UInt32Array::from(bridges.src)),
+                    Arc::new(UInt32Array::from(bridges.dst)),
+                    Arc::new(UInt32Array::from(bridges.edge)),
+                ]
+            }
+            Call::CoreNumber => one(Arc::new(UInt32Array::from(core_number(topo, mask)))),
             Call::Closeness { direction } => {
                 let scores = match weights {
                     Some(w) => closeness_weighted_directed(topo, w, mask, direction),

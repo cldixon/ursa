@@ -31,7 +31,7 @@ impl GraphVerb {
     /// The catalog spec of this verb (`None` for a verb that is not a
     /// node-valued function).
     fn spec(&self) -> Option<&'static FunctionSpec> {
-        catalog::lookup(&self.verb).filter(|s| s.shape == Shape::PerNode)
+        catalog::lookup(&self.verb).filter(|s| s.shape == Shape::PerNode && s.in_python())
     }
 
     /// The verb's argument for the catalog parameter `name`, as given.

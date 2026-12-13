@@ -508,8 +508,9 @@ async fn sql_matches_the_python_library() {
             );
         }
     }
-    // Every function SQL offers is covered, with weights.
-    for f in ursa_engine::graph::functions::specs() {
+    // Every function SQL offers that Python has too is covered, with
+    // weights.
+    for f in ursa_engine::graph::functions::specs().filter(|f| f.in_python()) {
         assert!(functions.contains(f.name), "no parity case for {}", f.name);
     }
     for t in traversal::TRAVERSALS.iter().filter(|t| t.python) {

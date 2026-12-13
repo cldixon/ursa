@@ -18,6 +18,7 @@
 
 mod betweenness;
 mod bfs;
+mod biconnected;
 mod closeness;
 mod clustering;
 mod components;
@@ -25,6 +26,7 @@ mod degree;
 pub(crate) mod frontier;
 mod hop;
 mod induced;
+mod kcore;
 mod label_prop;
 mod layout;
 mod levels;
@@ -54,6 +56,10 @@ pub use bfs::{
     shortest_path_weighted, shortest_path_weighted_with_cost,
     shortest_path_weighted_with_cost_masked,
 };
+pub use biconnected::{
+    articulation_points, articulation_points_from, bridges, bridges_from, lowpoint, lowpoint_over,
+    ArticulationPoints, Bridges, Lowpoint,
+};
 pub use closeness::{
     closeness, closeness_directed, closeness_weighted, closeness_weighted_directed,
 };
@@ -64,6 +70,7 @@ pub use hop::{
     k_hop, k_hop_distances_masked, k_hop_masked, k_hop_reached_masked, k_hop_reached_set,
 };
 pub use induced::{induced_edges, InducedEdges};
+pub use kcore::{core_number, core_number_over};
 pub use label_prop::label_propagation;
 pub use layout::{
     fa2_seed_positions, layout_circle, layout_fa2, layout_fr, layout_random, Fa2Params, Fa2State,

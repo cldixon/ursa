@@ -21,7 +21,7 @@
 //! | `networkx`   | the NetworkX call it matches, or NULL                    |
 //! | `parameters` | list of {name, type, default, choices, range, doc}, call order |
 //! | `directions` | the `direction =>` values it accepts; empty if none     |
-//! | `outputs`    | list of {name, type, nullable}: its columns besides `id` |
+//! | `outputs`    | list of {name, type, nullable}: its columns besides `id` (a per-edge function's start with `src`, `dst`, `edge`) |
 //! | `same_as`    | for another system's name, the Ursa function it runs; else NULL |
 //! | `duckpgq`    | whether DuckPGQ has the function by this name, with these columns |
 //!
@@ -40,8 +40,8 @@
 //! `range` is the numbers it accepts, in words (`between 0 and 1`, `above 0
 //! and at most 1`, `at least 1`), or NULL when any value of its type is
 //! accepted (#416); a value outside it is an error that says the range. A
-//! traversal's node-id output columns have the graph's id type, `Int64 or
-//! Utf8`, and `neighbors_agg`'s column a type that depends on its `agg` and
+//! traversal's node-id output columns, and a per-edge function's `src` and
+//! `dst`, have the graph's id type, `Int64 or Utf8`, and `neighbors_agg`'s column a type that depends on its `agg` and
 //! its values ([`NEIGHBORS_AGG_TYPE`]).
 
 use std::sync::Arc;
@@ -62,7 +62,7 @@ use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::catalog::{TableFunctionArgs, TableFunctionImpl, TableProvider};
 use datafusion::datasource::MemTable;
 use datafusion::error::Result;
-use ursa_core::catalog::Family;
+use ursa_core::catalog::{ColumnType, Family};
 
 use super::functions::{self, plan, sql_value, ALGORITHMS, URSA_FUNCTIONS};
 use super::traversal::{OutputType, TraversalParamType, TRAVERSALS};
@@ -227,8 +227,10 @@ pub fn functions_batch() -> Result<RecordBatch> {
             // A neighbour aggregation's type depends on `agg` and the values.
             let ty = if spec.reads_attribute() {
                 NEIGHBORS_AGG_TYPE.to_string()
+            } else if o.ty == ColumnType::Node {
+                "Int64 or Utf8".to_string()
             } else {
-                o.ty.data_type().to_string()
+                functions::output_type(o.ty, &DataType::Null).to_string()
             };
             outs.field_builder::<StringBuilder>(1)
                 .expect("type")
