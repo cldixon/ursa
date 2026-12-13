@@ -126,20 +126,14 @@ async fn same_rows(ctx: &SessionContext, g: &str) {
         {
             let (explained, plain_plan) = (plan(ctx, &sql).await, plan(&plain, &sql).await);
             assert!(!plain_plan.contains("GraphIdsExec"));
-            // Rows spread over partitions by a round-robin repartition are
-            // not in a fixed order, and ties between them are settled
-            // differently from run to run, with the rewrite or without: such
-            // a plan is left as it is.
-            let spread = plain_plan.contains("RoundRobinBatch");
+            // Rows spread over partitions by a round-robin repartition reach
+            // a top-k sort in no fixed order; its ties are settled by the
+            // algorithm's row numbers (URSA-108), so it is rewritten too.
             assert_eq!(
                 explained.contains("GraphIdsExec"),
-                late && !spread,
+                late,
                 "{sql}\n{explained}"
             );
-            if spread {
-                eprintln!("spread, not compared: {sql} ({partitions} partitions)");
-                continue;
-            }
             compared += usize::from(late);
             let (got, want) = (collect(ctx, &sql).await, collect(&plain, &sql).await);
             let schema = ctx.sql(&sql).await.unwrap().schema().as_arrow().clone();
@@ -155,7 +149,7 @@ async fn same_rows(ctx: &SessionContext, g: &str) {
                 "{sql} ({batch_size} rows a batch, {partitions} partitions)"
             );
         }
-        assert!(compared >= 8, "{compared} rewritten queries compared");
+        assert_eq!(compared, rewritten(g).len(), "rewritten queries compared");
     }
 }
 
