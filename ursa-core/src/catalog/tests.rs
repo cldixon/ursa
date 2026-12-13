@@ -232,6 +232,7 @@ fn weights_directions_and_dtypes_are_where_python_has_them() {
         [
             "betweenness",
             "closeness",
+            "edge_betweenness",
             "harmonic",
             "louvain",
             "pagerank"
@@ -251,6 +252,7 @@ fn weights_directions_and_dtypes_are_where_python_has_them() {
     for name in [
         "pagerank",
         "betweenness",
+        "edge_betweenness",
         "degree",
         "closeness",
         "harmonic",
@@ -297,6 +299,8 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             // Its columns are the edge keys, which carry roles of their own;
             // a value column would be a metric.
             ("bridges", Some(Metric)),
+            // Its value column, after the keys, is a metric.
+            ("edge_betweenness", Some(Metric)),
             ("core_number", Some(Metric)),
             ("layout_fa2", None),
             ("layout_fr", None),

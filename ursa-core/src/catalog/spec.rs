@@ -376,7 +376,13 @@ impl FunctionSpec {
 /// The functions only the SQL engine offers: added after the Python library
 /// was put on hold (it takes no new features), so it has no signature, no
 /// parity fixture and no plan verb for them.
-pub const SQL_ONLY: &[&str] = &["harmonic", "articulation_points", "bridges", "core_number"];
+pub const SQL_ONLY: &[&str] = &[
+    "harmonic",
+    "articulation_points",
+    "bridges",
+    "edge_betweenness",
+    "core_number",
+];
 
 /// The keys that open every [`Shape::PerEdge`] function's outputs: the
 /// edge's ends and its row.
@@ -739,6 +745,45 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         outputs: &EDGE_KEYS,
         shape: Shape::PerEdge,
         build: |_| Call::Bridges,
+    },
+    FunctionSpec {
+        name: "edge_betweenness",
+        family: Family::Algorithm,
+        summary: "Edge betweenness centrality (Brandes), unnormalized: for each edge, the pairs of \
+                  nodes whose shortest paths run along it, a pair split evenly over its shortest \
+                  paths. One (src, dst, edge, edge_betweenness) row per edge, ordered by edge. \
+                  Every row is its own edge, so parallel rows share a pair; a self-loop scores \
+                  0. With direction 'both', one row per pair of nodes joined either way, edge \
+                  the first row joining them, as bridges names it.",
+        networkx: Some(
+            "nx.edge_betweenness_centrality(G, normalized=False) with no repeated row (in: on \
+             G.reverse(), the same exact values; both: \
+             nx.edge_betweenness_centrality(U, normalized=False))",
+        ),
+        params: &[
+            param(
+                "sample",
+                ParamType::OptionalFloat,
+                Value::Null,
+                "Estimate from this fraction of the sources; null is exact.",
+            )
+            .within(Range::above_up_to(0.0, 1.0)),
+            WEIGHT,
+            SEED,
+            DIRECTION_ALL,
+        ],
+        outputs: &[
+            EDGE_KEYS[0],
+            EDGE_KEYS[1],
+            EDGE_KEYS[2],
+            out("edge_betweenness", ColumnType::Float64),
+        ],
+        shape: Shape::PerEdge,
+        build: |v| Call::EdgeBetweenness {
+            sample: v.optional_float("sample"),
+            seed: v.seed("seed"),
+            direction: v.direction("direction"),
+        },
     },
     FunctionSpec {
         name: "core_number",

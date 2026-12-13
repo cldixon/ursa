@@ -1,8 +1,9 @@
 //! Answers that are not final by default say so (URSA-132): a PageRank or a
 //! label propagation that stops at `max_iter` before converging, and a
 //! diameter that is a lower bound, each with a notice on the session's sink.
-//! PageRank's defaults and stop are NetworkX's, so its default scores are
-//! NetworkX's default scores.
+//! PageRank's defaults are NetworkX's values and its stop the field's usual
+//! one, an L1 change under `tol`: NetworkX's own stop, under node count ×
+//! `tol`, is what NetworkX gives with `tol` divided by the node count.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -100,39 +101,58 @@ fn assert_close(got: &[(String, f64)], want: &[(&str, f64)], what: &str) {
     }
 }
 
-/// PageRank's defaults give NetworkX's default scores, unweighted and
-/// weighted, directed and undirected, alone and in `algorithms(...)`; none
-/// of these runs reaches `max_iter`, so none says anything.
+/// PageRank's defaults give NetworkX's scores at the same stop, unweighted
+/// and weighted, directed and undirected, alone and in `algorithms(...)`;
+/// none of these runs reaches `max_iter`, so none says anything. NetworkX
+/// stops under node count × `tol`, so its scores at Ursa's stop are those of
+/// `tol=1e-6 / n`; and Ursa gives NetworkX's own default scores at
+/// `tol => 1e-6 * n`.
 ///
 /// The expected scores are NetworkX 3.7's, from the bundled CSVs:
 ///
 /// ```python
 /// G = nx.DiGraph(); G.add_edges_from(karate rows)       # src, dst as int
-/// nx.pagerank(G)                                        # 'out'
-/// nx.pagerank(nx.Graph(G))                              # 'both'
+/// nx.pagerank(G, tol=1e-6 / 34)                         # 'out'
+/// nx.pagerank(nx.Graph(G), tol=1e-6 / 34)               # 'both'
 /// L = nx.DiGraph(); L.add_weighted_edges_from(lesmis rows)  # weight as float
-/// nx.pagerank(L)                                        # weight => weight
+/// nx.pagerank(L, tol=1e-6 / 77)                         # weight => weight
+/// nx.pagerank(G), nx.pagerank(L)                        # NetworkX's defaults
 /// ```
 ///
 /// with the five highest scores printed with `repr`.
 #[tokio::test]
-async fn pagerank_defaults_give_networkx_default_scores() {
+async fn pagerank_defaults_give_networkx_scores_at_the_same_stop() {
     let (ctx, said) = session().await;
     let karate_out = [
+        ("33", 0.25904714771295256),
+        ("32", 0.09548932925521018),
+        ("31", 0.04592546892062464),
+        ("16", 0.04258523423875949),
+        ("6", 0.027095156071925208),
+    ];
+    let karate_both = [
+        ("33", 0.10091893648817557),
+        ("0", 0.09699751091990577),
+        ("32", 0.07169303486619161),
+        ("2", 0.057078501106171735),
+        ("1", 0.05287698331446428),
+    ];
+    let lesmis = [
+        ("MmeHucheloup", 0.06377292130845319),
+        ("Joly", 0.046851142182427606),
+        ("Grantaire", 0.046304264551752176),
+        ("Fantine", 0.038203994853884704),
+        ("Bossuet", 0.037790352501004355),
+    ];
+    // NetworkX's defaults, under node count × 1e-6.
+    let karate_nx_default = [
         ("33", 0.2590491773753372),
         ("32", 0.09548948104425681),
         ("31", 0.04592580168141821),
         ("16", 0.042585890157331566),
         ("6", 0.02709500645962076),
     ];
-    let karate_both = [
-        ("33", 0.10091791674871207),
-        ("0", 0.09700181758983706),
-        ("32", 0.07169213006588288),
-        ("2", 0.05707842304763674),
-        ("1", 0.052878391037427),
-    ];
-    let lesmis = [
+    let lesmis_nx_default = [
         ("MmeHucheloup", 0.06376625291833735),
         ("Joly", 0.046853083751421304),
         ("Grantaire", 0.0463038748585891),
@@ -156,17 +176,27 @@ async fn pagerank_defaults_give_networkx_default_scores() {
             &lesmis,
             "lesmis, weighted",
         ),
+        (
+            "SELECT * FROM pagerank(karate, tol => 3.4e-5)",
+            &karate_nx_default,
+            "karate, NetworkX's stop",
+        ),
+        (
+            "SELECT * FROM pagerank(lesmis, weight => weight, tol => 7.7e-5)",
+            &lesmis_nx_default,
+            "lesmis, NetworkX's stop",
+        ),
     ] {
         assert_close(&scores(&ctx, sql).await, want, what);
         assert_eq!(taken(&said), Vec::<String>::new(), "{what}");
     }
 }
 
-/// The stop is NetworkX's, an L1 change under node count × `tol`: NetworkX
-/// converges on karate in 10 iterations and on weighted lesmis in 14 (it
-/// raises `PowerIterationFailedConvergence` at `max_iter=9` and `13`), and
-/// so does Ursa, which says so in a notice, alone and in `algorithms(...)`,
-/// unless `ursa.notices` is `off`.
+/// The stop is an L1 change under `tol`: NetworkX at `tol=1e-6 / n`, the
+/// same stop, converges on karate in 13 iterations and on weighted lesmis in
+/// 21 (it raises `PowerIterationFailedConvergence` at `max_iter=12` and
+/// `20`), and so does Ursa, which says so in a notice, alone and in
+/// `algorithms(...)`, unless `ursa.notices` is `off`.
 #[tokio::test]
 async fn pagerank_says_when_it_stops_at_max_iter() {
     let (ctx, said) = session().await;
@@ -178,18 +208,18 @@ async fn pagerank_says_when_it_stops_at_max_iter() {
         )
     };
     for (sql, notices) in [
-        ("SELECT * FROM pagerank(karate, max_iter => 10)", vec![]),
+        ("SELECT * FROM pagerank(karate, max_iter => 13)", vec![]),
         (
-            "SELECT * FROM pagerank(karate, max_iter => 9)",
-            vec![not_converged(9)],
+            "SELECT * FROM pagerank(karate, max_iter => 12)",
+            vec![not_converged(12)],
         ),
         (
-            "SELECT * FROM pagerank(lesmis, weight => weight, max_iter => 14)",
+            "SELECT * FROM pagerank(lesmis, weight => weight, max_iter => 21)",
             vec![],
         ),
         (
-            "SELECT * FROM pagerank(lesmis, weight => weight, max_iter => 13)",
-            vec![not_converged(13)],
+            "SELECT * FROM pagerank(lesmis, weight => weight, max_iter => 20)",
+            vec![not_converged(20)],
         ),
         (
             "SELECT * FROM algorithms(karate, pagerank(max_iter => 3), degree(), \
@@ -206,7 +236,7 @@ async fn pagerank_says_when_it_stops_at_max_iter() {
         assert_eq!(taken(&said), notices, "{sql}");
     }
     run(&ctx, "SET ursa.notices = 'off'").await;
-    run(&ctx, "SELECT * FROM pagerank(karate, max_iter => 9)").await;
+    run(&ctx, "SELECT * FROM pagerank(karate, max_iter => 12)").await;
     assert_eq!(taken(&said), Vec::<String>::new(), "ursa.notices = 'off'");
 }
 

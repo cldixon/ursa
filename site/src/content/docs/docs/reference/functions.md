@@ -9,7 +9,7 @@ description: Every graph function in Ursa SQL, its parameters and its output, ge
 
 Every graph function Ursa's SQL engine offers. The page is generated from `SELECT * FROM ursa_functions()`, so it matches the engine you run.
 
-An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. `bridges` returns one row per edge it finds instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`. A traversal returns rows of its own: the nodes reached, a path's edges, or walks. `algorithms` runs several per-node functions in one call.
+An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. `bridges` and `edge_betweenness` return one row per edge instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score). A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a flow and the edges that limit it. `algorithms` runs several per-node functions in one call.
 
 A parameter's default is the SQL literal used when the parameter is left out. `required` means the call must give it. A `string` parameter with choices takes one of them, quoted: `direction => 'both'`. An `expression` parameter takes an expression over the edge table's columns: `weight => log10(1 + weight)`, or for `neighbors_agg`'s `attribute` over the node table's. A `query` parameter takes a subquery in parentheses.
 
@@ -17,7 +17,7 @@ A `node ids` or `node id` parameter takes integers or strings: a list, a query o
 
 ## Algorithms
 
-[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`core_number`](#core_number) · [`weakly_connected_component`](#weakly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
+[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`edge_betweenness`](#edge_betweenness) · [`core_number`](#core_number) · [`weakly_connected_component`](#weakly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
 
 ### degree
 
@@ -222,6 +222,27 @@ bridges(graph)
 
 **NetworkX:** `nx.bridges(U) with no repeated row (with them: nx.bridges(nx.MultiDiGraph(rows).to_undirected()))`
 
+### edge_betweenness
+
+Edge betweenness centrality (Brandes), unnormalized: for each edge, the pairs of nodes whose shortest paths run along it, a pair split evenly over its shortest paths. One (src, dst, edge, edge_betweenness) row per edge, ordered by edge. Every row is its own edge, so parallel rows share a pair; a self-loop scores 0. With direction 'both', one row per pair of nodes joined either way, edge the first row joining them, as bridges names it.
+
+```text
+edge_betweenness(graph, sample => NULL, weight => NULL, seed => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `sample` | number or NULL | `NULL` | – | Estimate from this fraction of the sources; null is exact. Must be above 0 and at most 1. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** One row per edge it finds: `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64), `edge_betweenness` (Float64)
+
+**NetworkX:** `nx.edge_betweenness_centrality(G, normalized=False) with no repeated row (in: on G.reverse(), the same exact values; both: nx.edge_betweenness_centrality(U, normalized=False))`
+
 ### core_number
 
 The largest k such that the node is in the k-core, the largest subgraph in which every node has k neighbours or more; reading edges as undirected, each neighbour counted once (unlike degree) and self-loops ignored. A node with no edge is 0.
@@ -410,7 +431,7 @@ layout_fr(graph, iterations => 300, k => 1.0, gravity => 0.02, seed => NULL)
 
 ## Traversals
 
-[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges)
+[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`min_cut`](#min_cut)
 
 ### hop
 
@@ -506,6 +527,48 @@ induced_edges(graph, nodes => …)
 **Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64)
 
 **NetworkX:** `G.subgraph(nodes).edges()`
+
+### max_flow
+
+The maximum flow from source to target: one row, max_flow, the most that can be sent when every edge carries at most its capacity. Without a capacity each edge carries 1, so the flow is the number of paths that share no edge. Parallel edges add their capacities; a self-loop carries nothing. min_cut gives the edges that limit it. With direction 'both' an edge carries up to its capacity either way. No row if source or target is not in the graph.
+
+```text
+max_flow(graph, source => …, target => …, capacity => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `source` | node id | `required` | – | The node the flow leaves: an id, or a query of one value. |
+| `target` | node id | `required` | – | The node the flow reaches: an id, or a query of one value. |
+| `capacity` | expression | `NULL` | – | A non-negative capacity per edge; null is 1 per edge. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `max_flow` (Float64)
+
+**NetworkX:** `nx.maximum_flow_value(G, source, target, capacity=...) (both: on U, a row each way between two nodes adding up)`
+
+### min_cut
+
+A minimum cut between source and target: the edges whose removal leaves no path from source to target, of least total capacity. One (src, dst, edge, capacity) row per edge, in the direction the graph stores it, edge its row in the edge table; rows are ordered by edge, and their capacities sum to max_flow. Of the minimum cuts, the one nearest the target, as NetworkX picks it: its edges enter the nodes that still reach the target once the maximum flow is sent. Edges of capacity 0 that cross it are rows too.
+
+```text
+min_cut(graph, source => …, target => …, capacity => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `source` | node id | `required` | – | The node the flow leaves: an id, or a query of one value. |
+| `target` | node id | `required` | – | The node the flow reaches: an id, or a query of one value. |
+| `capacity` | expression | `NULL` | – | A non-negative capacity per edge; null is 1 per edge. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64), `capacity` (Float64)
+
+**NetworkX:** `nx.minimum_cut(G, source, target, capacity=...): the edges from its first set to its second`
 
 ## Combining functions
 

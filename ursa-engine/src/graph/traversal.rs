@@ -1,5 +1,5 @@
-//! The traversals in SQL: `hop`, `shortest_path`, `distances`, `random_walk`
-//! and `induced_edges`.
+//! The traversals in SQL: `hop`, `shortest_path`, `distances`, `random_walk`,
+//! `induced_edges`, `max_flow` and `min_cut`.
 //!
 //! A traversal returns rows of its own (reached pairs, path edges, walk
 //! steps), not one row per node, and some of its parameters are sets of node
@@ -43,7 +43,8 @@
 //! the parity test leaves it out and `tests/traversals.rs` holds it to the
 //! join it stands for. So is `distances` (URSA-128), the distance from one
 //! source to every node it reaches, which `tests/traversals.rs` holds to
-//! NetworkX's values.
+//! NetworkX's values, and so are `max_flow` and `min_cut` (URSA-130), the
+//! maximum flow between two nodes and the edges that bound it.
 
 use std::sync::Arc;
 
@@ -54,8 +55,8 @@ use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::{
-    distances_masked, induced_edges, k_hop_distances_masked, random_walk_masked,
-    shortest_path_masked, shortest_path_weighted_with_cost_masked,
+    distances_masked, induced_edges, k_hop_distances_masked, max_flow, random_walk_masked,
+    shortest_path_masked, shortest_path_weighted_with_cost_masked, FlowError,
 };
 use ursa_core::catalog::{
     direction_name, parse_direction, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
@@ -500,6 +501,73 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
         python: false,
         strict_ids: false,
     },
+    TraversalSpec {
+        name: "max_flow",
+        summary: "The maximum flow from source to target: one row, max_flow, the most that can \
+                  be sent when every edge carries at most its capacity. Without a capacity each \
+                  edge carries 1, so the flow is the number of paths that share no edge. \
+                  Parallel edges add their capacities; a self-loop carries nothing. min_cut \
+                  gives the edges that limit it. With direction 'both' an edge carries up to its \
+                  capacity either way. No row if source or target is not in the graph.",
+        networkx: Some(
+            "nx.maximum_flow_value(G, source, target, capacity=...) (both: on U, a row each \
+             way between two nodes adding up)",
+        ),
+        params: FLOW_PARAMS,
+        outputs: &[out(
+            "max_flow",
+            OutputType::Float64,
+            Some(provenance::ROLE_METRIC),
+        )],
+        python: false,
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "min_cut",
+        summary: "A minimum cut between source and target: the edges whose removal leaves no \
+                  path from source to target, of least total capacity. One (src, dst, edge, \
+                  capacity) row per edge, in the direction the graph stores it, edge its row in \
+                  the edge table; rows are ordered by edge, and their capacities sum to \
+                  max_flow. Of the minimum cuts, the one nearest the target, as NetworkX picks \
+                  it: its edges enter the nodes that still reach the target once the maximum \
+                  flow is sent. Edges of capacity 0 that cross it are rows too.",
+        networkx: Some(
+            "nx.minimum_cut(G, source, target, capacity=...): the edges from its first set to \
+             its second",
+        ),
+        params: FLOW_PARAMS,
+        outputs: &[
+            out("src", OutputType::Id, Some(provenance::ROLE_SRC)),
+            out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
+            out("edge", OutputType::Int64, Some(provenance::ROLE_EDGE)),
+            out("capacity", OutputType::Float64, None),
+        ],
+        python: false,
+        strict_ids: true,
+    },
+];
+
+/// `max_flow`'s and `min_cut`'s parameters.
+const FLOW_PARAMS: &[TraversalParam] = &[
+    param(
+        "source",
+        TraversalParamType::Node,
+        None,
+        "The node the flow leaves: an id, or a query of one value.",
+    ),
+    param(
+        "target",
+        TraversalParamType::Node,
+        None,
+        "The node the flow reaches: an id, or a query of one value.",
+    ),
+    param(
+        "capacity",
+        TraversalParamType::Param(ParamType::Weight),
+        Some(Value::Null),
+        "A non-negative capacity per edge; null is 1 per edge.",
+    ),
+    DIRECTION,
 ];
 
 /// The traversal called `name`.
@@ -528,6 +596,12 @@ pub enum Traversal {
         random_seed: Option<u64>,
     },
     InducedEdges,
+    MaxFlow {
+        direction: Direction,
+    },
+    MinCut {
+        direction: Direction,
+    },
 }
 
 /// `distances`' `max_distance`: a finite number, at least 0. Compared and
@@ -570,6 +644,8 @@ impl Traversal {
             Traversal::Distances { .. } => "distances",
             Traversal::RandomWalk { .. } => "random_walk",
             Traversal::InducedEdges => "induced_edges",
+            Traversal::MaxFlow { .. } => "max_flow",
+            Traversal::MinCut { .. } => "min_cut",
         };
         lookup(name).expect("every traversal has a spec")
     }
@@ -586,7 +662,9 @@ impl Traversal {
             | (Traversal::RandomWalk { steps, .. }, "steps") => Value::UInt(u64::from(*steps)),
             (Traversal::Hop { direction, .. }, "direction")
             | (Traversal::ShortestPath { direction }, "direction")
-            | (Traversal::Distances { direction, .. }, "direction") => {
+            | (Traversal::Distances { direction, .. }, "direction")
+            | (Traversal::MaxFlow { direction }, "direction")
+            | (Traversal::MinCut { direction }, "direction") => {
                 Value::Str(direction_name(*direction))
             }
             (Traversal::Distances { max_distance, .. }, "max_distance") => {
@@ -872,6 +950,12 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             random_seed: seed("random_seed"),
         },
         "induced_edges" => Traversal::InducedEdges,
+        "max_flow" => Traversal::MaxFlow {
+            direction: direction("direction"),
+        },
+        "min_cut" => Traversal::MinCut {
+            direction: direction("direction"),
+        },
         other => unreachable!("no traversal {other}"),
     })
 }
@@ -1029,6 +1113,43 @@ pub(crate) fn batch_of(
                 vec![node(edges.src), node(edges.dst), int(rows)],
             )
         }
+        Traversal::MaxFlow { direction } | Traversal::MinCut { direction } => {
+            let one = |i: usize| nodes[i].first().copied().flatten();
+            // An id not in the graph has no flow to or from it: no row.
+            let flow = match (one(0), one(1)) {
+                (Some(source), Some(target)) => Some(
+                    max_flow(topology, None, weights, source, target, direction)
+                        .map_err(|e| flow_error(traversal.name(), e))?,
+                ),
+                _ => None,
+            };
+            match traversal {
+                Traversal::MaxFlow { .. } => {
+                    let value: Vec<f64> = flow.iter().map(|f| f.value).collect();
+                    (
+                        value.len(),
+                        vec![
+                            Box::new(move || Arc::new(Float64Array::from(value)) as ArrayRef)
+                                as Build,
+                        ],
+                    )
+                }
+                _ => {
+                    let cut = flow.unwrap_or_default();
+                    let rows: Vec<i64> = cut.edge.iter().map(|&e| edge_row(e) as i64).collect();
+                    let capacity = cut.capacity;
+                    (
+                        rows.len(),
+                        vec![
+                            node(cut.src),
+                            node(cut.dst),
+                            int(rows),
+                            Box::new(move || Arc::new(Float64Array::from(capacity))),
+                        ],
+                    )
+                }
+            }
+        }
     };
     let mut builds: Vec<Option<Build>> = builds.into_iter().map(Some).collect();
     columns.batch(rows, |i| {
@@ -1037,6 +1158,18 @@ pub(crate) fn batch_of(
         })?;
         Ok(build())
     })
+}
+
+/// A maximum flow's error as SQL says it: "max_flow(): the source and the
+/// target are the same node".
+fn flow_error(function: &str, e: FlowError) -> DataFusionError {
+    let text = match e {
+        FlowError::NotANumber { .. } => {
+            "capacity expression produced NaN; capacities must be numbers".to_string()
+        }
+        e => e.to_string(),
+    };
+    DataFusionError::Execution(format!("{function}(): {text}"))
 }
 
 #[cfg(test)]

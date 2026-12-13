@@ -988,11 +988,11 @@ fn weights_match_getting_started() {
 │    id    │       pagerank       │
 │   Utf8   │       Float64        │
 ├──────────┼──────────────────────┤
-│ Valjean  │  0.09957628217876385 │
-│ Marius   │ 0.051665652353078385 │
-│ Myriel   │ 0.039250993615993414 │
-│ Cosette  │  0.03691400220269323 │
-│ Enjolras │ 0.036601919123326596 │
+│ Valjean  │   0.0995583148561022 │
+│ Marius   │  0.05166805427412376 │
+│ Myriel   │  0.03923177918504168 │
+│ Cosette  │  0.03690961981216875 │
+│ Enjolras │ 0.036616581510694794 │
 └──────────┴──────────────────────┘
 "
     );
@@ -1297,6 +1297,7 @@ label_propagation,algorithm,3,\"\"
 louvain,algorithm,4,\"\"
 articulation_points,algorithm,0,\"\"
 bridges,algorithm,0,\"\"
+edge_betweenness,algorithm,4,out in both
 core_number,algorithm,0,\"\"
 layout_fa2,layout,9,\"\"
 layout_fr,layout,4,\"\"
@@ -1310,6 +1311,8 @@ shortest_path,traversal,4,out in both
 distances,traversal,4,out in both
 random_walk,traversal,4,\"\"
 induced_edges,traversal,1,\"\"
+max_flow,traversal,4,out in both
+min_cut,traversal,4,out in both
 algorithms,combinator,0,\"\"
 weakly_connected_component,algorithm,0,\"\"
 local_clustering_coefficient,algorithm,0,\"\"
