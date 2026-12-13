@@ -584,7 +584,7 @@ fn for_each<V: Visitor>(statement: &DFStatement, visitor: &mut V) -> Option<V::B
 }
 
 /// [`for_each`], mutably.
-fn for_each_mut<V: VisitorMut>(statement: &mut DFStatement, visitor: &mut V) {
+pub(crate) fn for_each_mut<V: VisitorMut>(statement: &mut DFStatement, visitor: &mut V) {
     let _ = match statement {
         DFStatement::Statement(s) => s.visit(visitor),
         DFStatement::CopyTo(copy) => match &mut copy.source {

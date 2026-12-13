@@ -9,7 +9,7 @@ description: Every graph function in Ursa SQL, its parameters and its output, ge
 
 Every graph function Ursa's SQL engine offers. The page is generated from `SELECT * FROM ursa_functions()`, so it matches the engine you run.
 
-An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. A traversal returns rows of its own: the nodes reached, a path's edges, or walks. `algorithms` runs several per-node functions in one call.
+An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. `bridges` returns one row per edge it finds instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`. A traversal returns rows of its own: the nodes reached, a path's edges, or walks. `algorithms` runs several per-node functions in one call.
 
 A parameter's default is the SQL literal used when the parameter is left out. `required` means the call must give it. A `string` parameter with choices takes one of them, quoted: `direction => 'both'`. An `expression` parameter takes an expression over the edge table's columns: `weight => log10(1 + weight)`, or for `neighbors_agg`'s `attribute` over the node table's. A `query` parameter takes a subquery in parentheses.
 
@@ -17,7 +17,7 @@ A `node ids` or `node id` parameter takes integers or strings: a list, a query o
 
 ## Algorithms
 
-[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`weakly_connected_component`](#weakly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
+[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`core_number`](#core_number) · [`weakly_connected_component`](#weakly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
 
 ### degree
 
@@ -42,14 +42,14 @@ degree(graph, direction => 'out')
 PageRank (pull-based fixpoint); a dangling node spreads its score to all nodes. Scores sum to 1 over every node and isolated nodes count too: with a vertex table more keys give lower scores.
 
 ```text
-pagerank(graph, damping => 0.85, max_iter => 30, tol => 1e-6, weight => NULL, direction => 'out')
+pagerank(graph, damping => 0.85, max_iter => 100, tol => 1e-6, weight => NULL, direction => 'out')
 ```
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
 | `damping` | number | `0.85` | – | Probability of following an edge. Must be between 0 and 1. |
-| `max_iter` | integer | `30` | – | Iteration cap. Must be at least 1. |
-| `tol` | number | `1e-6` | – | Convergence tolerance on the L1 change. Must be at least 0. |
+| `max_iter` | integer | `100` | – | Iteration cap; a run that reaches it before converging says so in a notice. Must be at least 1. |
+| `tol` | number | `1e-6` | – | Converged once an iteration changes the scores by less than node count × tol in total (L1), as NetworkX. Must be at least 0. |
 | `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 
@@ -57,7 +57,7 @@ pagerank(graph, damping => 0.85, max_iter => 30, tol => 1e-6, weight => NULL, di
 
 **Returns:** One row per node: `id` (the node), `pagerank` (Float64)
 
-**NetworkX:** `nx.pagerank(G, alpha=damping) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))`
+**NetworkX:** `nx.pagerank(G, alpha=damping, max_iter=max_iter, tol=tol) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))`
 
 **DuckPGQ:** `pagerank(graph, vertex_table, edge_table)`, with the same name and column.
 
@@ -124,10 +124,30 @@ betweenness(graph, sample => NULL, weight => NULL, seed => NULL, direction => 'o
 
 ### closeness
 
-Closeness centrality, reachable / sum of distances.
+Closeness centrality: the reachable nodes over the sum of their distances, scaled by the share of the other nodes reached (Wasserman-Faust), so a node that reaches few nodes scores low. A node that reaches nothing scores 0, and every node counts toward the share, isolated ones too: with a vertex table more keys give lower scores.
 
 ```text
-closeness(graph, weight => NULL, direction => 'out')
+closeness(graph, weight => NULL, direction => 'out', wf_improved => true)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `wf_improved` | boolean | `true` | – | Scale by the share of the other nodes reached; false gives reachable / sum of distances, under which a node that reaches one neighbour scores 1. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** One row per node: `id` (the node), `closeness` (Float64)
+
+**NetworkX:** `nx.closeness_centrality(G.reverse()) (in: on G; both: on U)`
+
+### harmonic
+
+Harmonic centrality: the sum of 1 / distance over the nodes reached, not normalised. An unreached node adds nothing, so it needs no correction on a disconnected graph; a node that reaches nothing scores 0.
+
+```text
+harmonic(graph, weight => NULL, direction => 'out')
 ```
 
 | Parameter | Type | Default | Choices | Description |
@@ -137,21 +157,21 @@ closeness(graph, weight => NULL, direction => 'out')
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
-**Returns:** One row per node: `id` (the node), `closeness` (Float64)
+**Returns:** One row per node: `id` (the node), `harmonic` (Float64)
 
-**NetworkX:** `nx.closeness_centrality(G.reverse(), wf_improved=False) (in: on G; both: on U)`
+**NetworkX:** `nx.harmonic_centrality(G.reverse()) (in: on G; both: on U)`
 
 ### label_propagation
 
 Community labels by label propagation.
 
 ```text
-label_propagation(graph, max_iter => 20, seed => NULL, parallel => false)
+label_propagation(graph, max_iter => 100, seed => NULL, parallel => false)
 ```
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
-| `max_iter` | integer | `20` | – | Iteration cap. Must be at least 1. |
+| `max_iter` | integer | `100` | – | Sweep cap; labels still changing when it is reached are said in a notice. Must be at least 1. |
 | `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
 | `parallel` | boolean | `false` | – | Vote in parallel sub-rounds: faster on many cores, and the same labels on any thread count, but different labels from the serial default, with no NetworkX equivalent. |
 
@@ -177,6 +197,42 @@ louvain(graph, weight => NULL, resolution => 1.0, seed => NULL, parallel => NULL
 **Returns:** One row per node: `id` (the node), `louvain` (UInt32)
 
 **NetworkX:** `nx.community.louvain_communities(U)`
+
+### articulation_points
+
+Whether removing the node splits its connected component (a cut vertex), reading edges as undirected; with pieces, how many parts the component falls into without it (0 for a node with no edge, 1 if nothing is cut off), and stranded, how many of its other nodes are left outside the largest part. A node on a component of its own cuts nothing from the others.
+
+```text
+articulation_points(graph)
+```
+
+**Returns:** One row per node: `id` (the node), `articulation_point` (Boolean), `pieces` (UInt32), `stranded` (UInt32)
+
+**NetworkX:** `nx.articulation_points(U) (pieces: how many of nx.biconnected_components(U) hold the node)`
+
+### bridges
+
+The edges whose removal splits a connected component, reading edges as undirected: one (src, dst, edge) row per bridge, edge the row in the edge table of the first edge joining its two nodes, src and dst that row's, rows ordered by edge. A row each way between two nodes is one edge; two rows the same way are two edges, so neither is a bridge. A self-loop never is.
+
+```text
+bridges(graph)
+```
+
+**Returns:** One row per edge it finds: `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64)
+
+**NetworkX:** `nx.bridges(U) with no repeated row (with them: nx.bridges(nx.MultiDiGraph(rows).to_undirected()))`
+
+### core_number
+
+The largest k such that the node is in the k-core, the largest subgraph in which every node has k neighbours or more; reading edges as undirected, each neighbour counted once (unlike degree) and self-loops ignored. A node with no edge is 0.
+
+```text
+core_number(graph)
+```
+
+**Returns:** One row per node: `id` (the node), `core_number` (UInt32)
+
+**NetworkX:** `nx.core_number(U) with self-loops removed`
 
 ### weakly_connected_component
 
@@ -249,22 +305,22 @@ avg_path_length(graph, sample => NULL, direction => 'out')
 
 ### diameter
 
-The longest shortest path over reachable ordered pairs. By default (approximate => true) it is a lower bound from a bounded sample of sources, which may be below the true diameter; approximate => false gives the exact value, at the cost of a search from every node.
+The longest shortest path over reachable ordered pairs. Exact by default when that takes at most 2^30 node and edge visits (every graph of up to 4,096 nodes and 258,000 edges); above that, a lower bound from 128 sources, with a notice. approximate => false is always exact, at the cost of a search from every node; approximate => true is always the bound.
 
 ```text
-diameter(graph, approximate => true, direction => 'out')
+diameter(graph, approximate => NULL, direction => 'out')
 ```
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
-| `approximate` | boolean | `true` | – | true (the default): a lower bound from a bounded sample of sources, which may be below the true diameter; false: the exact diameter. |
+| `approximate` | boolean or NULL | `NULL` | – | NULL (the default): exact when the graph is small enough, otherwise a lower bound, with a notice; false: always exact; true: always a lower bound from a bounded sample of sources, which may be below the true diameter. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
 **Returns:** One row: `diameter` (Int64)
 
-**NetworkX:** `nx.diameter(U) on a connected graph (both, approximate=False)`
+**NetworkX:** `nx.diameter(U) on a connected graph (both)`
 
 ### describe
 
@@ -354,7 +410,7 @@ layout_fr(graph, iterations => 300, k => 1.0, gravity => 0.02, seed => NULL)
 
 ## Traversals
 
-[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges)
+[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges)
 
 ### hop
 
@@ -396,6 +452,27 @@ shortest_path(graph, source => …, target => …, weight => NULL, direction => 
 **Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `step` (Int64), `cost` (Float64)
 
 **NetworkX:** `nx.shortest_path(G, source, target) (weighted: nx.dijkstra_path(G, source, target, weight=...))`
+
+### distances
+
+The distance from source to every node it reaches: one (id, distance, hops, predecessor) row per node, the source included at distance 0. distance is the least total weight of a path, or without a weight its number of edges; hops is the number of edges on the path chosen and predecessor the node before the last (NULL for the source). Of several shortest paths, the one of fewest edges, then the one whose predecessor comes first in the graph's node order. A node not reached, or farther than max_distance, has no row. Rows are ordered by distance, then hops.
+
+```text
+distances(graph, source => …, weight => NULL, direction => 'out', max_distance => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `source` | node id | `required` | – | The node to measure from: an id, or a query of one value. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, summed along a path; null counts the edges. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `max_distance` | number or NULL | `NULL` | – | The farthest distance to return, inclusive; null is no limit. Must be at least 0. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `id` (Int64 or Utf8), `distance` (Float64), `hops` (Int64), `predecessor` (Int64 or Utf8, may be NULL)
+
+**NetworkX:** `nx.single_source_dijkstra_path_length(G, source, cutoff=max_distance, weight=...) (unweighted: nx.single_source_shortest_path_length)`
 
 ### random_walk
 

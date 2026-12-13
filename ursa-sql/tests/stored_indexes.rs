@@ -644,7 +644,8 @@ async fn notices_say_each_build_store_skip_and_eviction() {
     assert_eq!(lines[0], "building the index for g (20.0K edges)…");
     assert!(
         lines[1].starts_with("index build of g: read and interned the edges in ")
-            && lines[1].ends_with(" interning, the rest waiting for rows)"),
+            && lines[1].contains(" interning, the rest waiting for rows); the reader waited ")
+            && lines[1].ends_with(" s to gather them"),
         "{lines:?}"
     );
     assert!(

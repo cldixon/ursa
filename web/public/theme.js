@@ -1,6 +1,6 @@
-// The theme before the first paint: the one picked here before, else the
-// page's own default. The shell's <html> says data-theme="dark", so it starts
-// dark; the console's says nothing, so it follows the system. A file of its own, not inline: the Content Security Policy allows
+// The console's theme before the first paint: the one picked there before,
+// else the system's (its <html> sets none). The shell does not load this: it
+// is dark only. A file of its own, not inline: the Content Security Policy allows
 // only the site's own scripts (src/headers.ts).
 try {
   const saved = localStorage.getItem("ursa-theme");

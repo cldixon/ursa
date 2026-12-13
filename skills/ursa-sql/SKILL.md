@@ -99,15 +99,17 @@ LIMIT 3;
 │  id   │      pagerank       │
 │ Int64 │       Float64       │
 ├───────┼─────────────────────┤
-│    33 │ 0.10346168993478702 │
-│     0 │  0.0992272932102213 │
-│    32 │ 0.07331159631922397 │
+│    33 │ 0.10345460652842155 │
+│     0 │ 0.09923208031303205 │
+│    32 │ 0.07330616298815512 │
 └───────┴─────────────────────┘
 ```
 
 - An algorithm returns one row per node: `id` plus a column named after the function (`pagerank`, `degree`, `louvain`, ...). Rows have no order: always `ORDER BY`.
 - A statistic (`density`, `diameter`, `avg_path_length`, `describe`) returns one row.
-- `direction` is `'out'` (the default), `'in'` or `'both'`, in any case. For an undirected edge list stored once per edge, use `'both'` (`'undirected'` is refused). `triangle_count`, `clustering_coefficient`, `louvain` and `label_propagation` take no direction: they read the graph as undirected. `connected_components` takes `mode => 'weak'` or `'strong'` instead.
+- An answer that is not final by default comes with a notice on stderr (from 0.16): `pagerank` (defaults `max_iter => 100`, `tol => 1e-6`, NetworkX's, and NetworkX's stop: total change under node count × `tol`) and `label_propagation` (`max_iter => 100` sweeps) say when they stop at `max_iter` before converging; raise `max_iter`. `diameter` is exact by default up to 2^30 node and edge visits (any graph of 4,096 nodes and 258,000 edges), and above that a lower bound from 128 sources, with a notice; `approximate => false` is always exact, `approximate => true` always the bound.
+- Weak points: `articulation_points(g)` returns per node `articulation_point` (removing it splits its component), `pieces` (how many parts the component falls into without it) and `stranded` (nodes outside the largest part); `core_number(g)` the node's k-core number, each neighbour counted once. `bridges(g)` returns one row per edge whose removal splits a component, not per node: `src`, `dst` and `edge` (the edge table's row, from 0), ordered by `edge`. Two rows the same way between two nodes are two edges, so neither is a bridge; a row each way is one edge. All three read edges as undirected and take no direction.
+- `direction` is `'out'` (the default), `'in'` or `'both'`, in any case. For an undirected edge list stored once per edge, use `'both'` (`'undirected'` is refused). `triangle_count`, `clustering_coefficient`, `louvain`, `label_propagation`, `articulation_points`, `bridges` and `core_number` take no direction: they read the graph as undirected. `connected_components` takes `mode => 'weak'` or `'strong'` instead.
 - Stochastic algorithms take `seed => n` (`random_walk` takes `random_seed => n`). Set it to get the same result twice.
 - Named arguments are written `name => value`; `name = value` and `name := value` work too.
 - Join results to node attributes on `id`: `FROM karate.nodes JOIN degree(karate) USING (id)`.
@@ -248,6 +250,7 @@ FROM hop(karate,
 
 - `hop(g, seeds =>, steps =>, direction =>)`: one `(seed, id, distance)` row per seed and node reached within `steps` steps; `distance` is the fewest steps from the seed. The seed itself is not a row. Rows come in no particular order: add `ORDER BY` when it matters.
 - `shortest_path(g, source =>, target =>, weight =>, direction =>)`: one edge per row with `step` (its 0-based position) and `cost`. Exactly one source and one target. No path, or `source` equal to `target`, gives no rows.
+- `distances(g, source =>, weight =>, direction =>, max_distance =>)`: the distance from one source to every node it reaches, one `(id, distance, hops, predecessor)` row per node, the source included at distance 0 with a NULL `predecessor`. `distance` (Float64) is the least total weight, or without `weight` the number of edges; `hops` is the edges on the path taken and `predecessor` the node before the last. `max_distance` is an inclusive cut-off (NetworkX's `cutoff`). Unreached nodes have no row, so on a disconnected graph only the source's component comes back. Rows are ordered by distance, then hops. Of several shortest paths it takes the one of fewest edges, then the predecessor first in the graph's node order. Use it, not `shortest_path`, for "how far is every node from X".
 - `random_walk(g, seeds =>, steps =>, walks_per_node =>, random_seed =>)`: one `(walk_id, step, id)` row per step.
 - A literal id that is not a node of the graph is an error (`hop(seeds =>): 99 is not a node of graph 'karate'`). Ids from a subquery that are not nodes are skipped, with a notice of how many.
 - `induced_edges(g, nodes =>)`: the graph's edges whose two ends are both in `nodes` (a list or a query, as seeds), one `(src, dst, edge)` row per edge; `edge` is its row in the edge table. Read from the index: use it instead of `WHERE src IN (…) AND dst IN (…)` on the edge table.
@@ -295,7 +298,7 @@ Write the standard form first; Ursa's additions are extensions, and a query that
 
 - **Standard (SQL/PGQ):** `CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person) EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id) LABEL Knows)`, and `SELECT * FROM GRAPH_TABLE (g MATCH (a:Person)-[k:Knows]->(b) COLUMNS (a.id, b.id))`. A statement never starts with `MATCH`, and there is no `RETURN`: that is Cypher, and Ursa refuses it with the `GRAPH_TABLE` form.
 - **DuckPGQ's algorithm calls (no standard covers algorithms):** a table function with the graph, a vertex table and an edge table, by position: `pagerank(pg, Student, know)`. DuckPGQ's names run too, with DuckPGQ's columns: `weakly_connected_component(pg, Student, know)` returns `id, componentid` (it is `connected_components(mode => 'weak')`), and `local_clustering_coefficient(pg, Student, know)` returns `id, local_clustering_coefficient`. Unquoted names fold to lower case, so write `componentId` without quotes. Values are NetworkX's: DuckPGQ's PageRank scores differ (they sum to 0.94 on its test graph), the order of nodes does not.
-- **Ursa's extensions:** named parameters (`damping => 0.9`), the implied pair on a graph of one edge table (`pagerank(g)`), `g.nodes` and `g.edges`, `algorithms()`, `direction =>`, `hop`, `shortest_path`, `random_walk`, `induced_edges`, `neighbors_agg`, the statistics and layouts, and graphs without vertex tables.
+- **Ursa's extensions:** named parameters (`damping => 0.9`), the implied pair on a graph of one edge table (`pagerank(g)`), `g.nodes` and `g.edges`, `algorithms()`, `direction =>`, `hop`, `shortest_path`, `distances`, `random_walk`, `induced_edges`, `neighbors_agg`, the statistics and layouts, and graphs without vertex tables.
 - **Not in Ursa:** DuckPGQ's scalar path functions (`iterativelength`, `shortestpath`, `reachability`, `cheapest_path_length`); match a path with `GRAPH_TABLE … ANY SHORTEST`, or call `shortest_path()`.
 
 ## The .ursa database file
@@ -308,7 +311,7 @@ Write the standard form first; Ursa's additions are extensions, and a query that
 - One writer at a time. Use `--readonly` to read a database another process has open. A read-only process stores no indexes, so run a big graph's first query without it.
 - Stored indexes are capped by `ursa.index_storage_limit`: by default 25% of the free space on the database's disk, rounded down to a multiple of 4GiB, at least 4GiB and at most 64GiB; `SHOW ursa.index_storage_limit` says the limit in effect, and `SHOW ursa.index_storage_limit VERBOSE` says why. `SET` lasts for the session, as in DuckDB, and is never stored in the database: pass it with `-init settings.sql` (or `~/.ursarc` for the shell) in every process that should obey it. Lowering it never removes stored indexes; it only stops new ones being stored.
 - A database always opens. A view, table or graph whose definition fails when it opens (a data file moved or deleted) is unavailable: one notice says why, and using it fails with that message; everything else works. `SHOW TABLES` still lists it, and `SHOW GRAPHS` lists a graph with `status` `unavailable` and the `reason`; `ok` means usable. Repair it with `DROP VIEW v` or `CREATE OR REPLACE VIEW v AS ...`, or restore the file and open the database again; its statement stays in the catalog until then.
-- Notices go to stderr, never stdout, as lines starting `ursa: `: a slow index build, an index not stored or evicted. A `not stored` notice says the next process builds it again, and how to keep it. `--quiet` or `SET ursa.notices = 'off'` silences them; `'all'` reports every build and load.
+- Notices go to stderr, never stdout, as lines starting `ursa: `: a slow index build, an index not stored or evicted, a PageRank that did not converge, a diameter that is a lower bound. A `not stored` notice says the next process builds it again, and how to keep it. `--quiet` or `SET ursa.notices = 'off'` silences them; `'all'` reports every build and load.
 
 ## Common mistakes
 
@@ -321,7 +324,7 @@ SELECT * FROM pagerank(karate, 0.9);
 ```
 
 ```text
-Error: pagerank() takes its parameters by name, as name => value; got 0.9. Write pagerank(<graph>, damping => 0.85, max_iter => 30, tol => 1e-6, weight => NULL, direction => 'out')
+Error: pagerank() takes its parameters by name, as name => value; got 0.9. Write pagerank(<graph>, damping => 0.85, max_iter => 100, tol => 1e-6, weight => NULL, direction => 'out')
  --> <command>:1:32
   |
 1 | SELECT * FROM pagerank(karate, 0.9);
@@ -364,7 +367,7 @@ SELECT * FROM layout_circle(karate);
 ```
 
 ```text
-Error: there is no graph function 'layout_circle'. The graph functions are: degree, pagerank, connected_components, triangle_count, clustering_coefficient, betweenness, closeness, label_propagation, louvain, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, diameter, describe, hop, shortest_path, random_walk, induced_edges, algorithms
+Error: there is no graph function 'layout_circle'. The graph functions are: degree, pagerank, connected_components, triangle_count, clustering_coefficient, betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, core_number, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, diameter, describe, hop, shortest_path, distances, random_walk, induced_edges, algorithms
  --> <command>:1:15
   |
 1 | SELECT * FROM layout_circle(karate);
@@ -402,7 +405,7 @@ Error: hop(seeds =>) must be node ids of graph 'karate', which are integers; got
 
 **Other mistakes:**
 
-- A misspelled parameter or graph gets a "did you mean" suggestion. So does another system's name for a parameter: `n`, `k`, `max_hops` or `depth` points to `steps`, `start` to `seeds`. A wrong `direction` lists the accepted values.
+- A misspelled parameter or graph gets a "did you mean" suggestion. So does another system's name for a parameter: `n`, `k`, `max_hops` or `depth` points to `steps`, `start` to `seeds`, `cutoff` to `max_distance`. A wrong `direction` lists the accepted values.
 - A list for `shortest_path`'s `source` or `target` is refused: it takes exactly one of each.
 
 ## Worked examples

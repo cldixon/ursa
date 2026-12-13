@@ -27,9 +27,24 @@ use super::rng::{shuffled_order, DEFAULT_SEED};
 use super::subrounds::{places, run_of, sub_rounds};
 use crate::topology::{Adjacency, EdgeMask, Topology};
 
+/// What a label propagation run gives: a label per node, and how it stopped
+/// (URSA-132).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Labels {
+    /// `labels[u]` is dense node `u`'s community label.
+    pub labels: Vec<u32>,
+    /// The sweeps run.
+    pub sweeps: u32,
+    /// Whether the last sweep changed no label: `false` when the run stopped
+    /// at `max_iter` with labels still changing. An empty graph has
+    /// converged.
+    pub converged: bool,
+}
+
 /// Community label per node. Communities are treated as undirected (a node votes
 /// over both its out- and in-neighbours). Iterates until a full sweep changes no
-/// label or `max_iter` sweeps have run. Labels are original node ids (one
+/// label or `max_iter` sweeps have run; the result says which
+/// ([`Labels::converged`]). Labels are original node ids (one
 /// representative per community; see [`Topology::original_ids`]), not
 /// necessarily a contiguous `0..k`. A subgraph `mask` restricts voting to kept
 /// edges.
@@ -53,25 +68,29 @@ pub fn label_propagation(
     max_iter: u32,
     seed: Option<u64>,
     parallel: bool,
-) -> Vec<u32> {
+) -> Labels {
     if topo.n_nodes() == 0 {
-        return Vec::new();
+        return Labels {
+            labels: Vec::new(),
+            sweeps: 0,
+            converged: true,
+        };
     }
     topo.incoming();
     let linked = Linked::of(topo, mask);
     let linked = linked.worth_it().then_some(&linked);
-    let mut labels = if parallel {
+    let mut run = if parallel {
         label_propagation_parallel(topo, mask, max_iter, seed, linked)
     } else {
         label_propagation_over(topo, mask, max_iter, seed, linked)
     };
     // A label names a node: name it by its original id (#172).
     if topo.original_ids().is_some() {
-        for l in labels.iter_mut() {
+        for l in run.labels.iter_mut() {
             *l = topo.original_id(*l);
         }
     }
-    labels
+    run
 }
 
 /// [`label_propagation`], compact over `linked` when given.
@@ -86,7 +105,7 @@ fn label_propagation_over(
     max_iter: u32,
     seed: Option<u64>,
     linked: Option<&Linked>,
-) -> Vec<u32> {
+) -> Labels {
     let n = topo.n_nodes();
     let width = linked.map_or(n, Linked::len);
     // The node of compact node `u`, and the compact node of node `v`.
@@ -127,7 +146,9 @@ fn label_propagation_over(
     // skipped, with the same labels.
     let mut stale = vec![true; width];
 
+    let (mut sweeps, mut converged) = (0u32, false);
     for _ in 0..max_iter {
+        sweeps += 1;
         let mut changed = false;
         for &u in &order {
             if !std::mem::replace(&mut stale[u as usize], false) {
@@ -168,12 +189,18 @@ fn label_propagation_over(
             }
         }
         if !changed {
+            converged = true;
             break;
         }
     }
-    match linked {
+    let labels = match linked {
         None => label,
         Some(l) => l.expand_labels(&label),
+    };
+    Labels {
+        labels,
+        sweeps,
+        converged,
     }
 }
 
@@ -244,7 +271,7 @@ fn label_propagation_parallel(
     max_iter: u32,
     seed: Option<u64>,
     linked: Option<&Linked>,
-) -> Vec<u32> {
+) -> Labels {
     let n = topo.n_nodes();
     let width = linked.map_or(n, Linked::len);
     let node = |u: u32| linked.map_or(u, |l| l.nodes()[u as usize]);
@@ -269,7 +296,9 @@ fn label_propagation_parallel(
         .map(|_| Mutex::new(Votes::default()))
         .collect();
 
+    let (mut sweeps, mut converged) = (0u32, false);
     for sweep in 0..max_iter {
+        sweeps += 1;
         let mut changed = 0usize;
         for r in 0..RUNS {
             let (lo, hi) = (bounds[r], bounds[r + 1]);
@@ -381,12 +410,18 @@ fn label_propagation_parallel(
             }
         }
         if changed == 0 {
+            converged = true;
             break;
         }
     }
-    match linked {
+    let labels = match linked {
         None => label,
         Some(l) => l.expand_labels(&label),
+    };
+    Labels {
+        labels,
+        sweeps,
+        converged,
     }
 }
 
@@ -512,7 +547,9 @@ mod tests {
     #[test]
     fn recovers_two_communities() {
         let t = two_cliques();
-        let lab = label_propagation(&t, None, 20, Some(7), false);
+        let run = label_propagation(&t, None, 20, Some(7), false);
+        assert!(run.converged && run.sweeps < 20, "{run:?}");
+        let lab = run.labels;
         // Each clique collapses to one label; the two labels differ.
         assert!(lab[0] == lab[1] && lab[1] == lab[2] && lab[2] == lab[3]);
         assert!(lab[4] == lab[5] && lab[5] == lab[6] && lab[6] == lab[7]);
@@ -559,7 +596,8 @@ mod tests {
     #[test]
     fn empty_graph_is_empty() {
         let t = Topology::build(0, vec![], vec![]);
-        assert!(label_propagation(&t, None, 20, None, false).is_empty());
+        let run = label_propagation(&t, None, 20, None, false);
+        assert!(run.labels.is_empty() && run.converged);
     }
 
     /// Label propagation as written down, with no skipping: every node votes
@@ -572,7 +610,7 @@ mod tests {
         max_iter: u32,
         seed: u64,
         runs: Option<usize>,
-    ) -> Vec<u32> {
+    ) -> Labels {
         let n = t.n_nodes();
         let (order, bounds) = sub_rounds(n, seed, None, runs.unwrap_or(1));
         let mut run = vec![0usize; n];
@@ -599,7 +637,9 @@ mod tests {
                 .map_or(cur, |(l, _)| l)
         };
         let mut label: Vec<u32> = (0..n as u32).collect();
+        let (mut sweeps, mut converged) = (0, false);
         for _ in 0..max_iter {
+            sweeps += 1;
             let mut changed = false;
             for r in 0..bounds.len() - 1 {
                 let nodes = &order[bounds[r]..bounds[r + 1]];
@@ -620,10 +660,15 @@ mod tests {
                 }
             }
             if !changed {
+                converged = true;
                 break;
             }
         }
-        label
+        Labels {
+            labels: label,
+            sweeps,
+            converged,
+        }
     }
 
     /// Skipping the nodes none of whose neighbours changed (#453), serial and

@@ -9,6 +9,7 @@
 //! under two names.
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use datafusion::arrow::array::{
     make_comparator, Array, ArrayRef, AsArray, Int64Array, UInt32Array,
@@ -16,21 +17,24 @@ use datafusion::arrow::array::{
 use datafusion::arrow::compute::{
     cast, cast_with_options, concat, sort_to_indices, take, CastOptions, SortOptions,
 };
-use datafusion::arrow::datatypes::{DataType, Float64Type};
+use datafusion::arrow::datatypes::{DataType, Float64Type, UInt32Type};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::ScalarValue;
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::AggKind;
-use ursa_core::catalog::{Evaluator, Inputs, OutputDtype};
+use ursa_core::catalog::{ColumnType, Evaluator, Inputs, OutputDtype};
 
 use super::gather;
 use super::index::GraphIndex;
 use super::node::Output;
 use super::projection::Columns;
 use super::traversal;
+use crate::notices::{NoticeLevel, Notifier};
 
 /// The batch for `outputs` over `index`: `id` first when `per_node`, then one
-/// column per output; of these, the columns `columns` gives. `weights` holds
+/// column per output; of these, the columns `columns` gives. A per-edge
+/// function's keys come back as the graph's: its node numbers as node ids,
+/// its edge ids as rows of the edge table ([`GraphIndex::edge_row`]). `weights` holds
 /// one column per weight expression, one `f64` per edge row in the order the
 /// index was built from; `values` one value per node, in dense order, for a
 /// neighbour aggregation. A column whose type in the schema is not the
@@ -38,10 +42,16 @@ use super::traversal;
 /// `max` of values read by order back to a value (see
 /// [`neighbors_agg_type`]).
 ///
+/// What a call has to say about its result beside it (a PageRank that did
+/// not converge, a diameter that is a lower bound: the catalog's
+/// [`Caveat`](ursa_core::catalog::Caveat)s, URSA-132) is said to `notifier`, at `ursa.notices = 'on'`.
+///
 /// Every output is computed, whether its column is given or not (an error
 /// or a notice of a kernel's does not depend on what the query reads); a
 /// column not given is not converted or put in order, and the `id` column
-/// not given is not read (URSA-76).
+/// not given is not read (URSA-76). An `id` column given as node numbers
+/// ([`Columns::with_node_numbers`]) is the row numbers, its ids read for the
+/// rows a limit keeps (URSA-98).
 pub fn batch(
     index: &GraphIndex,
     outputs: &[Output],
@@ -49,6 +59,7 @@ pub fn batch(
     values: Option<&NodeValues>,
     per_node: bool,
     columns: &Columns,
+    notifier: &Notifier,
 ) -> Result<RecordBatch> {
     let first = usize::from(per_node);
     // The evaluator memoizes by weight address: the columns outlive it.
@@ -75,6 +86,9 @@ pub fn batch(
         rows.get_or_insert(column.len());
         computed.push(columns.has(first + i).then_some(column));
     }
+    for caveat in eval.take_caveats() {
+        notifier.say(NoticeLevel::On, || caveat.to_string());
+    }
     // A relabelled index (#172) gives its nodes' rows in original (first-seen)
     // order, as an index that was not relabelled gives them: its id column
     // and each kernel's column are gathered into that order.
@@ -85,15 +99,31 @@ pub fn batch(
     let ordered = values.and_then(|v| v.ordered.as_ref());
     columns.batch(rows.unwrap_or(0), |i| {
         if i < first {
+            // Each row's node number in place of its id, to be read back
+            // after a limit (`super::late_ids`): row `r` is the node whose
+            // original (first-seen) number is `r`.
+            if columns.node_numbers() {
+                let n = u32::try_from(index.topology.n_nodes())
+                    .map_err(|_| DataFusionError::Internal("more nodes than u32 numbers".into()))?;
+                return Ok(std::sync::Arc::new(UInt32Array::from_iter_values(0..n)));
+            }
             return index.ids_in_original_order();
         }
         let column = computed[i - first].take().ok_or_else(|| {
             DataFusionError::Internal(format!("column {i} of a graph function is given twice"))
         })?;
         let o = &outputs[i - first];
-        let column = match o.field >= o.call.spec().outputs.len() {
-            true => column,
-            false => retype(column, columns.full().field(i).data_type(), ordered)?,
+        let column = match o.call.spec().outputs.get(o.field).map(|s| s.ty) {
+            None => column,
+            // A per-edge function's keys: node numbers to ids, edge ids to
+            // rows of the edge table.
+            Some(ColumnType::Node) => take(index.ids.user_id_array().as_ref(), &column, None)?,
+            Some(ColumnType::Edge) => {
+                let edges = column.as_primitive::<UInt32Type>();
+                let rows = edges.values().iter().map(|&e| index.edge_row(e) as i64);
+                Arc::new(Int64Array::from_iter_values(rows))
+            }
+            Some(_) => retype(column, columns.full().field(i).data_type(), ordered)?,
         };
         match order {
             Some(order) => gather::column(&column, order),

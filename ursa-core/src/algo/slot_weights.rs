@@ -26,13 +26,14 @@
 //! ```
 //!
 //! The values are the same ones in the same order, so a result changes by
-//! no bit. The copy takes 8 bytes per edge for the call (a bit per edge for
+//! no bit. Weighted PageRank reads its weights so, and weighted closeness
+//! walks a [`SlotWeighted`], which gathers the mask too. The copy takes 8 bytes per edge for the call (a bit per edge for
 //! a mask) and is dropped with it: nothing is cached across calls here.
 
 use std::borrow::Cow;
 
 use crate::parallel::*;
-use crate::topology::{Adjacency, EdgeMask};
+use crate::topology::{Adjacency, Direction, EdgeMask, Topology};
 
 /// The slots gathered by one task.
 const CHUNK: usize = 1 << 16;
@@ -97,6 +98,144 @@ pub(crate) fn slot_mask<'a>(adj: &Adjacency, mask: &'a EdgeMask) -> SlotMask<'a>
         });
     SlotMask {
         words: Cow::Owned(words),
+    }
+}
+
+/// One adjacency's weights, and kept slots under a mask, by its slots.
+struct SlotSide<'a> {
+    adj: &'a Adjacency,
+    w: Cow<'a, [f64]>,
+    keep: Option<SlotMask<'a>>,
+}
+
+impl SlotSide<'_> {
+    /// `f(v, w)` for each kept neighbour `v` of `u` and its edge's weight,
+    /// in slot order.
+    #[inline(always)]
+    fn visit(&self, u: u32, f: &mut impl FnMut(u32, f64)) {
+        let lo = self.adj.offsets[u as usize] as usize;
+        let hi = self.adj.offsets[u as usize + 1] as usize;
+        let w = &self.w[lo..hi];
+        match (self.adj.is_packed(), &self.keep) {
+            (false, None) => {
+                for (&v, &w) in self.adj.plain_neighbors(u).iter().zip(w) {
+                    f(v, w);
+                }
+            }
+            (false, Some(keep)) => {
+                for (k, (&v, &w)) in self.adj.plain_neighbors(u).iter().zip(w).enumerate() {
+                    if keep.keep(lo + k) {
+                        f(v, w);
+                    }
+                }
+            }
+            (true, keep) => {
+                let mut k = 0;
+                self.adj.for_each_neighbor(u, |v| {
+                    if keep.as_ref().is_none_or(|m| m.keep(lo + k)) {
+                        f(v, w[k]);
+                    }
+                    k += 1;
+                });
+            }
+        }
+    }
+}
+
+/// A weighted graph walked by slot (URSA-41): the weights, and the mask if
+/// there is one, gathered once into the slot order of each adjacency a
+/// direction walks, so [`Self::for_each`] reads them in step with the
+/// neighbours. It visits the same neighbours with the same weights in the
+/// same order as [`Topology::for_each_weighted_neighbor`] (out-adjacency
+/// first under `Both`), so a kernel that switches to it changes no bit.
+///
+/// Gathering costs a pass over the edges and 8 bytes per edge (and a bit
+/// per edge under a mask) for each adjacency walked, held for the call. It
+/// pays where the searches are lean and many, as in weighted closeness (a
+/// Dijkstra from every node): about a quarter less CPU time measured on
+/// R-MAT graphs. It did not pay for one Dijkstra (`dijkstra_distances`,
+/// `shortest_path_weighted`), nor measurably for weighted Brandes on large
+/// graphs, whose per-edge heap, distance and predecessor work hides the
+/// random weight read; those still read by edge row.
+pub(crate) struct SlotWeighted<'a> {
+    out: Option<SlotSide<'a>>,
+    inc: Option<SlotSide<'a>>,
+}
+
+impl<'a> SlotWeighted<'a> {
+    /// `weights` (one per edge row) and `mask` by the slots of the
+    /// adjacencies `dir` walks; builds the in-adjacency if `dir` needs it.
+    ///
+    /// # Panics
+    ///
+    /// If `weights` is not one per edge.
+    pub(crate) fn new(
+        topo: &'a Topology,
+        weights: &'a [f64],
+        dir: Direction,
+        mask: Option<&'a EdgeMask>,
+    ) -> Self {
+        let side = |adj: &'a Adjacency| SlotSide {
+            adj,
+            w: slot_weights(adj, weights),
+            keep: mask.map(|m| slot_mask(adj, m)),
+        };
+        let (out, inc) = match dir {
+            Direction::Out => (true, false),
+            Direction::In => (false, true),
+            Direction::Both => (true, true),
+        };
+        SlotWeighted {
+            out: out.then(|| side(topo.out())),
+            inc: inc.then(|| side(topo.incoming())),
+        }
+    }
+
+    /// `f(v, w)` for each neighbour `v` of `u` along the direction, over the
+    /// mask, and the weight `w` of the edge: see the type.
+    #[inline(always)]
+    pub(crate) fn for_each(&self, u: u32, mut f: impl FnMut(u32, f64)) {
+        if let Some(side) = &self.out {
+            side.visit(u, &mut f);
+        }
+        if let Some(side) = &self.inc {
+            side.visit(u, &mut f);
+        }
+    }
+}
+
+/// The weighted neighbours of a node, however they are read: by slot
+/// ([`SlotWeighted`]) or by edge row ([`RowWeighted`]), the same either way.
+pub(crate) trait WeightedNeighbors {
+    /// `f(v, w)` for each neighbour `v` of `u` and the weight `w` of the
+    /// edge, in slot order.
+    fn for_each(&self, u: u32, f: impl FnMut(u32, f64));
+}
+
+impl WeightedNeighbors for SlotWeighted<'_> {
+    #[inline(always)]
+    fn for_each(&self, u: u32, f: impl FnMut(u32, f64)) {
+        SlotWeighted::for_each(self, u, f);
+    }
+}
+
+/// The weights read by edge row at each visit, `weights[edge_ids[k]]`
+/// ([`Topology::for_each_weighted_neighbor`]), as the weighted kernels did
+/// before URSA-41: the reference the slot walk is checked against.
+#[cfg(test)]
+pub(crate) struct RowWeighted<'a> {
+    pub(crate) topo: &'a Topology,
+    pub(crate) weights: &'a [f64],
+    pub(crate) dir: Direction,
+    pub(crate) mask: Option<&'a EdgeMask>,
+}
+
+#[cfg(test)]
+impl WeightedNeighbors for RowWeighted<'_> {
+    #[inline(always)]
+    fn for_each(&self, u: u32, f: impl FnMut(u32, f64)) {
+        self.topo
+            .for_each_weighted_neighbor(u, self.weights, self.dir, self.mask, f);
     }
 }
 
@@ -169,6 +308,47 @@ mod tests {
                         for (lo, hi) in [(0, m), (m / 3, m / 2), (m / 2, m / 2), (1, 64.min(m))] {
                             let want = (lo..hi).filter(|&k| keep[ids[k] as usize]).count();
                             assert_eq!(kept.count(lo, hi), want, "{lo}..{hi} of {m}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A [`SlotWeighted`] walk visits what the row walk
+    /// ([`Topology::for_each_weighted_neighbor`]) does, neighbour for
+    /// neighbour and weight bit for weight bit, NaN, zero and negative
+    /// weights among them, in every direction, masked or not, on the plain
+    /// and the compressed layout, relabelled or not.
+    #[test]
+    fn slot_walk_visits_what_the_row_walk_does() {
+        let odd = [0.0, -0.0, f64::NAN, -2.5, f64::INFINITY];
+        for (seed, n, m) in [(5, 1, 0), (6, 7, 30), (7, 300, 4000)] {
+            let mut st = seed;
+            let weights: Vec<f64> = (0..m)
+                .map(|_| match next(&mut st) % 8 {
+                    r @ 0..=4 => odd[r as usize],
+                    _ => (next(&mut st) % 1000) as f64 / 7.0,
+                })
+                .collect();
+            let keep: Vec<bool> = (0..m).map(|_| !next(&mut st).is_multiple_of(3)).collect();
+            let mask = EdgeMask::from_bools(&keep);
+            for order in [NodeOrder::AsGiven, NodeOrder::InDegree] {
+                for packed in [false, true] {
+                    let (src, dst) = rows(seed, n, m);
+                    let t = Topology::build_ordered(n as usize, src, dst, order);
+                    let t = if packed { t.compressed(None) } else { t };
+                    for dir in [Direction::Out, Direction::In, Direction::Both] {
+                        for mask in [None, Some(&mask)] {
+                            let sw = SlotWeighted::new(&t, &weights, dir, mask);
+                            for u in 0..n {
+                                let (mut got, mut want) = (Vec::new(), Vec::new());
+                                sw.for_each(u, |v, w| got.push((v, w.to_bits())));
+                                t.for_each_weighted_neighbor(u, &weights, dir, mask, |v, w| {
+                                    want.push((v, w.to_bits()))
+                                });
+                                assert_eq!(got, want, "{dir:?} packed={packed} u={u}");
+                            }
                         }
                     }
                 }

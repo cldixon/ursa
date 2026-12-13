@@ -14,6 +14,40 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ### Added
 
+- **`distances`: how far every node is from one source** (URSA-128).
+  `SELECT * FROM distances(flights, source => 1, weight => distance_km)`
+  returns one `(id, distance, hops, predecessor)` row per node the source
+  reaches, the source included at distance 0, as NetworkX's
+  `single_source_dijkstra_path_length` does. Without a `weight` the distance
+  is the number of edges. `max_distance` is an inclusive cut-off, like
+  NetworkX's `cutoff`, and `direction` is `'out'`, `'in'` or `'both'`.
+  Unreached nodes have no row, so on a disconnected graph only the source's
+  own component comes back. `predecessor` and `hops` describe the path
+  taken: of several shortest paths, the one of fewest edges, then the
+  predecessor first in the graph's node order, so the rows are the same on
+  any thread count. `shortest_path` without a `target` now points to it.
+
+- **Weak points of a network: `articulation_points`, `bridges` and
+  `core_number`** (URSA-129). `articulation_points(g)` returns, per node,
+  whether removing it splits its connected component, how many `pieces` the
+  component falls into without it, and how many nodes are `stranded`
+  outside the largest piece (NetworkX `articulation_points`). `bridges(g)`
+  returns one `(src, dst, edge)` row per edge whose removal splits a
+  component, `edge` being the edge table's row (NetworkX `bridges`); it is
+  the first algorithm that returns edges. A row each way between two nodes
+  is one edge; two rows the same way are two, so neither is a bridge.
+  `core_number(g)` gives each node's k-core number (NetworkX `core_number`),
+  counting each neighbour once and ignoring self-loops. All three read
+  edges as undirected and treat each component of a disconnected graph on
+  its own.
+
+- **`harmonic`, harmonic centrality** (URSA-127). The sum of `1 / distance`
+  over the nodes a node reaches, as `nx.harmonic_centrality`, not
+  normalised. An unreached node adds nothing, so it needs no correction on
+  a disconnected graph. It takes `weight` and `direction` as `closeness`
+  does (`'out'` is NetworkX's on `G.reverse()`, `'in'` on `G`, `'both'` on
+  the undirected graph).
+
 - **The console's History is the Record: what you and an agent did, and
   said, in one list** (URSA-93, URSA-94, `design/console.md` §4.8). Each
   entry has a bar in its author's colour, violet for you and mint for the
@@ -96,6 +130,37 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ### Changed
 
+- **PageRank's defaults and stop are NetworkX's, and an answer that is not
+  final says so** (URSA-132). `pagerank` runs up to `max_iter => 100` (was
+  30) and stops when an iteration changes the scores by less than node
+  count × `tol` in total, as NetworkX does (it was `tol`), so its default
+  scores are NetworkX's default scores. A run that reaches `max_iter`
+  first returns its scores with a notice: `pagerank() did not converge in
+  100 iterations (max_iter => 100), so its scores are approximate; pass a
+  larger max_iter, such as max_iter => 1000`, alone or in
+  `algorithms(...)`, weighted or not. `label_propagation` runs up to
+  `max_iter => 100` sweeps (was 20), with the same notice when its labels
+  are still changing. `diameter` is exact by default when a search from
+  every node takes at most 2^30 node and edge visits (any graph of up to
+  4,096 nodes and 258,000 edges); above that it is a lower bound from 128
+  sources, with a notice. `approximate => false` is always exact and
+  `approximate => true` is always the bound, with no notice. Notices go to
+  stderr as `ursa: …`; `SET ursa.notices = 'off'` silences them. PageRank
+  scores change wherever the old run stopped at 30 iterations or by the
+  old stop, as do diameters that used to be bounds.
+
+- **`closeness` scales by the share of the graph a node reaches**
+  (URSA-127). On a graph that is not strongly connected, closeness was the
+  number of nodes a node reaches over the sum of their distances, so a node
+  that reaches only one neighbour scored 1.0, above every hub. It now
+  multiplies that by `reached / (n - 1)`, the Wasserman–Faust correction
+  NetworkX applies by default: `closeness(g)` is
+  `nx.closeness_centrality(G.reverse())`, and `direction => 'in'` is
+  `nx.closeness_centrality(G)`. Scores change wherever a node does not
+  reach every other node. `n` counts every node, so with a vertex table
+  more keys give lower scores. `wf_improved => false` gives the unscaled
+  score.
+
 - **The graph view's selection is your colour, and its pins are sky**
   (URSA-91). Selection rings take `--ursa-actor-you`, so selected and mine
   are one idea; pins leave mint for Borealis's sky (#1450B4 by day,
@@ -141,6 +206,150 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   and Export are unchanged. `tests/numbers.test.ts` covers the rules, and
   the results and Inspector e2e tests check what is shown, the tooltip and
   the copy.
+
+## [0.15.3] — 2026-12-13
+
+### Fixed
+
+- **Rows that tie under `ORDER BY … LIMIT` over a graph function are the
+  same on every run** (URSA-108). `SELECT * FROM degree(g) WHERE degree > 2
+  ORDER BY degree LIMIT 20` could give different rows from one run to the
+  next, and others again at another `target_partitions` or batch size, when
+  more nodes tied on the sort key than the limit kept: DataFusion spreads
+  the result over partitions under a filter or a computed sort column (as in
+  `SELECT id, round(pagerank, 4) AS pagerank FROM pagerank(g) ORDER BY
+  pagerank DESC LIMIT 5`), and which tied rows reached the sort first
+  depended on timing. Even on one partition the tied rows kept came out in
+  an order that followed the batch size. Ties are now settled by the
+  function's own row order (the order `SELECT * FROM degree(g)` gives): the
+  same rows, in the same order, on every run and at any partition count and
+  batch size, with the filter still run in parallel. Rows that do not tie
+  are sorted as before. A `LIMIT` without `ORDER BY` over a filtered
+  function now keeps the first matching rows in the function's order too.
+  `EXPLAIN` shows `row_numbers=[__ursa_row]` on the algorithm and
+  `__ursa_row` as the sort's last key; these queries now also read their ids
+  for the rows kept only (URSA-98).
+
+### Performance
+
+- **An index build no longer copies each string id on its way to the
+  interner, and decodes its scan in small units** (URSA-70). A Parquet scan
+  gives string ids as `Utf8View`; the build cast every batch to `Utf8` and
+  then joined batches into chunks of 128K rows, copying each id twice on one
+  task. The interner reads views as they are, so the build now passes them
+  on and joins only their 16-byte views (`Utf8` and `LargeUtf8` columns
+  become views over their own bytes). And the scan was read in a few large
+  partitions in order, the ones ahead of the one being read soon full of
+  read-ahead and waiting, so it decoded about one partition at a time. It
+  is now cut into units of about 32 MiB of file, a row group or two, of
+  which twice as many as there are cores decode at once, from the one being
+  read. The read-ahead limit is unchanged (`ursa.build_read_ahead`, 1 GiB by
+  default), and the rows reach the interner in the same order, so the index
+  and its node numbering are the same as before. On 40M edges of 32-byte
+  string ids (4 zstd files, 1M-row row groups) on 4 shared cores, the time
+  the reader spent making chunks fell from 2.4–2.9 s to 0.4–0.6 s and the
+  time it waited for decoded rows from 2.3–3.3 s to 0.8–1.1 s. The build
+  took about as long (7.4–11 s either way, the machine busy with other work):
+  on 4 cores interning is what it waits on. CPU time (20–22 s) and peak
+  memory (1.4–1.7 GiB) did not change. Measured with `cargo run --release
+  -p ursa-engine --example string_build -- write DIR` then `-- build DIR`;
+  at `SET ursa.notices = 'all'` the build's notice now says how long the
+  reader waited for the scan and how long it took to gather rows.
+
+## [0.15.2] — 2026-12-12
+
+### Fixed
+
+- **`ORDER BY` an input column that a `SELECT` alias shadows** (URSA-96).
+  `SELECT round(p.pagerank, 4) AS pagerank FROM pagerank(g) p ORDER BY
+  p.pagerank` failed with "Schema contains qualified field name p.pagerank
+  and unqualified field name pagerank which would be ambiguous", a
+  DataFusion planner bug (apache/datafusion issue 26462). It now sorts by the
+  input column, as SQL says: when DataFusion refuses the plan, Ursa plans it
+  again with the sort key carried under a name of its own and dropped above
+  the sort. Positions and bare output names in the same `ORDER BY` keep
+  meaning the output column. `SELECT DISTINCT` is left as it was.
+
+### Performance
+
+- **`ORDER BY … LIMIT k` over an algorithm builds ids for the rows kept
+  only** (URSA-98). `SELECT * FROM pagerank(g) ORDER BY pagerank DESC
+  LIMIT 10` built the id of every node, tens of millions of strings on a
+  large graph, for the sort to keep ten. The algorithm now gives each row's
+  node number in the id column's place, the top-k sort (or `LIMIT`) runs on
+  that, and the ids of the rows it keeps are read after (`EXPLAIN` shows a
+  `GraphIdsExec` above the sort, and `node_numbers=[id]` on the algorithm).
+  The rows, their order (ties included) and the columns are the same. A
+  query that sorts by the id, filters on it or computes from it below the
+  limit, or whose rows are spread over partitions before the sort, is
+  planned as before. On 4 million nodes with string ids on 4 busy cores,
+  `degree(g) ORDER BY degree DESC LIMIT 10` went from 0.096 s to 0.034 s
+  and no longer adds 44 MiB to peak memory; the same with `pagerank(g)`
+  from 0.44–0.55 s to 0.35–0.45 s, which the kernel dominates
+  (`cargo run --release -p ursa-engine --example late_ids`).
+
+- **Weighted closeness reads its weights in adjacency order** (URSA-41):
+  the weights, and the filter's edge mask, are put into the order of the
+  adjacency once per call, so each source's Dijkstra reads them in step
+  with the neighbours instead of looking each up by edge row. About a
+  quarter less CPU time on R-MAT graphs (out and both directions); it
+  holds 8 bytes per edge per direction walked for the call. Results are
+  unchanged, bit for bit, on any thread count. Single-source weighted
+  distances, weighted shortest paths and weighted betweenness keep reading
+  by edge row: measured, the reorder did not pay for them.
+
+
+## [0.15.1] — 2026-12-12
+
+### Changed
+
+- Ursa Shell's bar is laid out as the docs' header: "Ursa Shell" on the
+  left, "Ursa" linking to ursagraph.dev (not GitHub), then Examples, Upload
+  and Reset; on the right Docs and GitHub, with the landing page's icons.
+  Every link out opens a new tab, so the session is kept. Upload and Reset
+  take Lucide's icons on a phone. The Share button is gone: `.share` still
+  copies a link that replays the session, and shared links open as before.
+- Ursa Shell is dark only, like the landing page: the light theme and its
+  toggle are gone, and a light theme saved earlier no longer applies. The
+  console keeps both themes.
+- The docs' home page leads to the docs' four sections, as the sidebar
+  does: Get started, SQL and graphs, Algorithms, and Files and storage.
+  Its cards had pointed at Installation, Quickstart and How-to Guides,
+  which are now parts of Get started.
+- **Unweighted `shortest_path` searches from both ends** (URSA-104):
+  forward from the source and backward from the target, a level at a time
+  on the side with fewer frontier edges, until the two meet. It returns
+  the same path as before, ties included, on any thread count: the path
+  is walked from the source, taking at each node the first neighbour one
+  step nearer the target, which is the path the one-ended search picks.
+  In direction `out` the backward side needs the in-adjacency; when it is
+  neither in memory nor stored in the index file the search stays
+  one-ended rather than build a transpose for one lookup. Directions `in` and
+  `both` read it anyway. On a 4M-edge R-MAT graph (262K nodes, 300 random
+  pairs, 4 shared cores) a search reaches 30 to 45 times fewer nodes and takes
+  0.15 ms where it took 4.0 ms on one thread and 12 ms on four
+  (`rmat_kernel --kernel pairs`).
+
+### Performance
+
+- **`triangle_count` and `clustering_coefficient` use far less memory**
+  (URSA-43). They no longer build the transpose and the undirected
+  adjacency on the way to the oriented lists they count over: the
+  undirected degrees and the lists are gathered straight from the
+  out-adjacency, and nothing is left cached on the graph after the call.
+  On a 64M-edge R-MAT graph with no transpose built, the call's peak above
+  the graph falls from 13.8 to 5.3 bytes an edge (about 20 GB less at the
+  full Bluesky graph's 2.42B edges), in the same time, and the 8.9 bytes
+  an edge the undirected view stayed cached for are not kept. A repeated
+  call, which read that cached view, takes about 5% longer. The undirected
+  view itself (layouts, `direction => 'both'`) is built without a
+  transpose too. Results are unchanged, bit for bit.
+
+### Security
+
+- **`serde_json` 1.0.151 → 1.0.157**, for RUSTSEC-2026-0649 (a `RawValue`
+  read from a `Map` skipped JSON validation) and RUSTSEC-2026-0650 (a
+  crafted input could overflow the stack). A lockfile change only.
 
 ## [0.15.0] — 2026-12-05
 
@@ -257,6 +466,23 @@ walks; `louvain`'s default on a graph of 10 million edges or more.
   is PowerShell's for a visitor on Windows. The example, the six features
   and the footer are gone; the docs and the shell carry them. The corner
   shows the latest release (not main's `-dev` version), linking to it.
+- The landing page says what Ursa does: "From Parquet to PageRank in
+  seconds, straight from disk or object storage. Community detection,
+  shortest paths, graph patterns and more. Like DuckDB, for
+  graphs." The install one-liner is a code block
+  with a title bar, "Install" and the version it installs, "0.14.0
+  (latest)", and colours its programs as the shell does. The nav's Docs,
+  Shell and GitHub each have an icon (Lucide's book and terminal, and the
+  GitHub mark). Shell's light crosses its icon and its word as one band.
+  The foot of the page is the licence, under a hairline.
+- The docs' sidebar: the Algorithms group's label is set like the sections
+  beside it, not as a small capitalised heading.
+- The docs' header ends with the landing page's nav: Shell, with its
+  terminal icon and light, then GitHub, with its mark and name, in place of
+  the GitHub icon, the theme toggle and a plain "Shell". The docs are dark,
+  as the landing page and the shell are, whatever the system's scheme, unless
+  the reader switches to light at the foot of the sidebar (on a phone, the
+  foot of the menu), and they keep that choice.
 - The "Shell" link in the site's nav (the landing page and the docs) has no
   star. A slow light crosses the word three times when a visit starts, then
   it stays lit; later pages of the visit show it lit from the start, and so

@@ -6,21 +6,26 @@ editUrl: false
 prev: false
 ---
 
+import FolderOpen from "@lucide/astro/icons/folder-open";
+import Rocket from "@lucide/astro/icons/rocket";
+import Table2 from "@lucide/astro/icons/table-2";
+import Waypoints from "@lucide/astro/icons/waypoints";
 import TopicCard from "../../../components/TopicCard.astro";
 import TopicGrid from "../../../components/TopicGrid.astro";
 
 Ursa is a SQL engine for graph analytics: point the `ursa` command-line tool at Parquet, CSV or JSON files and run graph algorithms on them in SQL.
 
-## Start here
-
 <TopicGrid>
-	<TopicCard title="Installation" href="/docs/get-started/#install" icon="download">
-		Install `ursa` on Linux, macOS or Windows, or try a nightly build.
+	<TopicCard title="Get started" href="/docs/get-started/" icon={Rocket}>
+		Install `ursa`, or try it in your browser, and run a first query.
 	</TopicCard>
-	<TopicCard title="Quickstart" href="/docs/get-started/#a-first-query" icon="rocket">
-		Query a file, define a graph and run PageRank in five minutes.
+	<TopicCard title="SQL and graphs" href="/docs/sql/" icon={Table2}>
+		Define a property graph over your tables and match patterns in it.
 	</TopicCard>
-	<TopicCard title="How-to Guides" href="/docs/get-started/#how-to-guides" icon="list-format">
-		Short answers to common tasks, from reading S3 to shortest paths.
+	<TopicCard title="Algorithms" href="/docs/algorithms/" icon={Waypoints}>
+		PageRank, community detection, shortest paths and more, as table functions.
+	</TopicCard>
+	<TopicCard title="Files and storage" href="/docs/files/" icon={FolderOpen}>
+		Read and write Parquet, CSV and JSON, on disk or in object storage.
 	</TopicCard>
 </TopicGrid>

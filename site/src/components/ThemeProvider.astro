@@ -1,0 +1,16 @@
+---
+// Starlight's ThemeProvider, but dark unless the reader chose light (the
+// switch at the foot of the sidebar), whatever the system's scheme: the docs
+// are on the Night ground, as the landing page and the shell are. Inline, so
+// the theme is set before the page paints.
+---
+
+<script is:inline>
+	(() => {
+		let stored = null;
+		try {
+			stored = localStorage.getItem("starlight-theme");
+		} catch {}
+		document.documentElement.dataset.theme = stored === "light" ? "light" : "dark";
+	})();
+</script>

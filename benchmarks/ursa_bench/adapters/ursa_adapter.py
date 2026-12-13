@@ -105,7 +105,9 @@ class UrsaAdapter(Adapter):
             expr = ur.betweenness(edges, weight=w)
             col = "betweenness"
         elif name in ("closeness", "closeness_weighted"):
-            expr = ur.closeness(edges, weight=w)
+            # The registry's definition is the unscaled score, which every
+            # library offers (igraph has no Wasserman-Faust scaling).
+            expr = ur.closeness(edges, weight=w, wf_improved=False)
             col = "closeness"
         elif name == "triangle_count":
             expr = ur.triangle_count(edges)

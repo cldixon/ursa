@@ -1,28 +1,13 @@
-// The theme: light or dark, the one picked (remembered here) or else dark,
-// which index.html sets; theme.js sets the picked one before the first paint.
+// The shell is dark only: index.html says data-theme="dark", and nothing
+// changes it (no toggle, no saved choice, not the system's).
 //
 // The terminal's colours: the design system's code tokens (--ursa-code-*,
-// tokens.css), read from the page as the theme is now, so the terminal
-// follows data-theme with the rest of the page. The ANSI colours the shell
+// tokens.css), read from the page, so the terminal matches the rest of the
+// page. The ANSI colours the shell
 // uses (ursa-shell/src/highlight.rs and table.rs) map onto them: 256-colour
 // 208 for the prompt, yellow strings, blue dot-commands (bold, so xterm draws
 // them in bright blue: both are set), bright black for comments, types and
 // nulls, and red errors. The colours it never sends take the nearest role.
-
-export function currentTheme(): "light" | "dark" {
-  const set = document.documentElement.dataset.theme;
-  if (set === "light" || set === "dark") return set;
-  return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
-/** Switch between light and dark, and remember the choice. The graph pane follows data-theme itself. */
-export function toggleTheme(): void {
-  const next = currentTheme() === "dark" ? "light" : "dark";
-  document.documentElement.dataset.theme = next;
-  try {
-    localStorage.setItem("ursa-theme", next);
-  } catch {}
-}
 
 /** A CSS colour as #rrggbb, by the browser's own parsing. */
 let ctx: CanvasRenderingContext2D | null = null;

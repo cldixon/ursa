@@ -1,0 +1,18 @@
+---
+// Starlight's sidebar, with the theme switch at its foot on a wide screen.
+// (On a narrow screen the sidebar is the menu, and MobileMenuFooter.astro
+// carries the switch, beside the nav.)
+import Default from "@astrojs/starlight/components/Sidebar.astro";
+import ThemeToggle from "./ThemeToggle.astro";
+---
+
+<Default />
+<div class="foot sl-hidden md:sl-flex"><ThemeToggle /></div>
+
+<style>
+	.foot {
+		margin-top: auto;
+		padding-block: 0.75rem 1rem;
+		border-top: 1px solid var(--sl-color-hairline);
+	}
+</style>

@@ -1,12 +1,31 @@
 <script lang="ts">
-  // The bar, laid out after DuckDB's web shell: Reset, Share, Upload, the
-  // Examples menu, the name and the light/dark toggle. A click on a button
-  // hands the keys back to the terminal; pressed from the keyboard (a click
-  // with no pointer), the button keeps the focus.
+  // The bar, as the docs' header: on the left the name, "Ursa Shell" ("Ursa"
+  // linking home, as "Ursa Docs" does), then, past a rule, what the shell does:
+  // the Examples menu (where a visitor starts), Upload (their own data) and
+  // Reset (last, as it throws the session away). Sharing a session is the
+  // `.share` command, with no button. On the right the ways out
+  // (Docs, GitHub), as on the landing page. The shell is dark only: there is
+  // no theme toggle. A click on a button hands the keys back to the terminal;
+  // pressed from the keyboard (a click with no pointer), the button keeps the
+  // focus.
+  //
+  // Every link out opens a new tab: the session (its tables, files and
+  // output) lives in this page, and leaving it would lose them.
+  //
+  // Icons are Lucide's, one import per icon, and the GitHub mark is Simple
+  // Icons' path, as on the landing page and the docs. The styles here are
+  // scoped to the shell: the console shares style.css and its class names.
+  import BookOpen from "@lucide/svelte/icons/book-open";
+  import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
+  import Upload from "@lucide/svelte/icons/upload";
+  import { siGithub } from "simple-icons";
   import { EXAMPLES } from "/examples.js";
   import ExamplesMenu from "./ExamplesMenu.svelte";
   import type { Shell } from "./lib/shell";
-  import { toggleTheme } from "./lib/theme";
+
+  const HOME_URL = "https://ursagraph.dev/";
+  const DOCS_URL = "https://ursagraph.dev/docs/";
+  const GITHUB_URL = "https://github.com/cldixon/ursa";
 
   let {
     shell,
@@ -27,12 +46,6 @@
     if (byPointer(e)) shell.focus();
   };
 
-  function theme(e: MouseEvent) {
-    toggleTheme();
-    shell?.retheme();
-    if (byPointer(e)) shell?.focus();
-  }
-
   function imported() {
     const files = [...fileInput!.files!];
     fileInput!.value = "";
@@ -41,10 +54,11 @@
 </script>
 
 <header class="bar">
+  <div class="title">
+    <a class="name" href={HOME_URL} target="_blank" rel="noopener" title="ursagraph.dev" translate="no">Ursa<span class="sr-only"> (opens in a new tab)</span></a>
+    <span class="shell-name">Shell</span>
+  </div>
   <nav class="menu" aria-label="Shell">
-    <button id="new" type="button" title="Start a fresh, empty session" onclick={press((s) => s.fresh())}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9M4.5 4.5V9H9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="label">Reset</span></button>
-    <button id="share" type="button" title="Copy a link that replays this session" onclick={press((s) => s.run(".share"))}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.3l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="label">Share</span></button>
-    <button id="import" type="button" title="Upload a CSV, Parquet or JSON file from your computer" onclick={press(() => fileInput!.click())}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7.5 7.5 12 3l4.5 4.5M5 15v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="label">Upload</span></button>
     <ExamplesMenu
       examples={EXAMPLES}
       onpick={(example, pointer) => {
@@ -52,15 +66,147 @@
         if (pointer) shell?.focus();
       }}
     />
+    <button id="import" type="button" title="Upload a CSV, Parquet or JSON file from your computer" onclick={press(() => fileInput!.click())}><Upload class="icon" aria-hidden="true" /><span class="label">Upload</span></button>
+    <button id="new" type="button" title="Start a fresh, empty session" onclick={press((s) => s.fresh())}><RotateCcw class="icon" aria-hidden="true" /><span class="label">Reset</span></button>
     <input bind:this={fileInput} id="file-input" type="file" multiple hidden accept=".csv,.tsv,.parquet,.json,.jsonl,.ndjson,.gz,.zst,.bz2,.xz" onchange={imported} />
   </nav>
-  <a class="brand" href="https://github.com/cldixon/ursa" title="Ursa on GitHub">
-    <span class="label"><b>Ursa</b> <span class="label-rest">Web Shell</span></span>
-  </a>
   <div class="right">
-    <button id="theme" type="button" class="theme" title="Switch between light and dark" aria-label="Switch between light and dark" onclick={theme}>
-      <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
-      <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></g></svg>
-    </button>
+    <nav class="links" aria-label="Site">
+      <a href={DOCS_URL} target="_blank" rel="noopener" title="Docs"
+        ><BookOpen aria-hidden="true" /><span class="link-label">Docs</span><span class="sr-only"> (opens in a new tab)</span></a
+      >
+      <a href={GITHUB_URL} target="_blank" rel="noopener" title="GitHub"
+        ><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d={siGithub.path} fill="currentColor" /></svg><span class="link-label"
+          >GitHub</span
+        ><span class="sr-only"> (opens in a new tab)</span></a
+      >
+    </nav>
   </div>
 </header>
+
+<style>
+  /* One row: the name, the shell's actions past a rule, the ways out. The
+     shared .bar (style.css) is the console's too, so this is scoped. */
+  .bar {
+    display: flex;
+    gap: 16px;
+  }
+  /* The docs' "Ursa Docs", in the same size and weights. */
+  .title {
+    display: flex;
+    flex: none;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 22px;
+    line-height: 28px;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+  .name {
+    font-weight: 600;
+    color: var(--ursa-fg);
+    text-decoration: none;
+  }
+  .shell-name {
+    color: var(--ursa-muted);
+  }
+  .menu {
+    flex: 1;
+    min-width: 0;
+  }
+  .menu::before {
+    content: "";
+    flex: none;
+    width: 1px;
+    height: 24px;
+    margin-right: 6px;
+    background: var(--ursa-rule);
+  }
+  /* The ways out: the landing page's nav, in the bar's size. Muted, apart
+     from the shell's own actions on the left. */
+  .right {
+    align-items: center;
+    gap: 24px;
+  }
+  .links {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+  }
+  .links a {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--ursa-muted);
+    font-size: 14px;
+    line-height: 18px;
+    text-decoration: none;
+  }
+  .links a:hover {
+    color: var(--ursa-fg);
+  }
+  .links :global(svg) {
+    flex: none;
+    width: 16px;
+    height: 16px;
+  }
+  .links .mark {
+    width: 15px;
+    height: 15px;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* A phone: the links are their icons, their names still read aloud. */
+  @media (max-width: 640px) {
+    .bar {
+      gap: 6px;
+    }
+    .title {
+      font-size: 18px;
+      line-height: 24px;
+      padding: 0 4px;
+    }
+    .shell-name {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .menu::before {
+      margin-right: 2px;
+    }
+    .right,
+    .links {
+      gap: 4px;
+    }
+    .links a {
+      display: grid;
+      place-items: center;
+      width: 32px;
+      height: 32px;
+    }
+    .link-label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
+  /* The smallest phones (320px): no room for the ways out beside the
+     shell's own buttons. The landing page and the docs have both. */
+  @media (max-width: 359px) {
+    .links {
+      display: none;
+    }
+  }
+</style>

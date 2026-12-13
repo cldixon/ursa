@@ -2395,9 +2395,11 @@ pub(crate) fn check_verb(verb: &GraphVerb) -> PlanResult<()> {
 }
 
 /// The catalog function a graph column (a `with_columns` verb) names: a
-/// per-node one (an algorithm, a layout or a neighbour aggregation).
+/// per-node one (an algorithm, a layout or a neighbour aggregation) the
+/// Python library offers.
 fn node_function(name: &str) -> Option<&'static ursa_core::catalog::FunctionSpec> {
-    ursa_core::catalog::lookup(name).filter(|s| s.shape == ursa_core::catalog::Shape::PerNode)
+    ursa_core::catalog::lookup(name)
+        .filter(|s| s.shape == ursa_core::catalog::Shape::PerNode && s.in_python())
 }
 
 /// The names of the per-node catalog functions `keep` holds for, sorted.

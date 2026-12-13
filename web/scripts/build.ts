@@ -52,10 +52,13 @@ for (const file of readdirSync(join(DESIGN, "fonts")))
 cpSync(join(DESIGN, "fonts", "LICENSE-OFL.txt"), join(dist, "fonts", "LICENSE-geist.txt"));
 
 // The licences of what the page's bundle holds (the minifier drops their
-// comments): xterm.js and its fit addon, and Svelte.
+// comments): xterm.js and its fit addon, Svelte, the bar's Lucide icons
+// (ISC) and the GitHub mark's path from Simple Icons (CC0).
 mkdirSync(join(dist, "vendor"), { recursive: true });
 cpSync(join(WEB, "node_modules", "@xterm", "xterm", "LICENSE"), join(dist, "vendor", "LICENSE-xterm.txt"));
 cpSync(join(WEB, "node_modules", "svelte", "LICENSE.md"), join(dist, "vendor", "LICENSE-svelte.txt"));
+cpSync(join(WEB, "node_modules", "@lucide", "svelte", "LICENSE"), join(dist, "vendor", "LICENSE-lucide.txt"));
+cpSync(join(WEB, "node_modules", "simple-icons", "LICENSE.md"), join(dist, "vendor", "LICENSE-simple-icons.txt"));
 console.log(withEngine ? "built dist/" : "built dist/, without the wasm engine (for ursa serve)");
 
 // The console (`ursa serve`'s page), in dist-console/: never in dist/, which

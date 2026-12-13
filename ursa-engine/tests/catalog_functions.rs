@@ -211,12 +211,13 @@ async fn algorithms_errors() {
             "SELECT * FROM algorithms(karate, upper('x'))",
             "algorithms(): there is no graph function 'upper'. The graph functions are: degree, \
              pagerank, connected_components, triangle_count, clustering_coefficient, \
-             betweenness, closeness, label_propagation, louvain, layout_fa2, layout_fr",
+             betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, \
+             core_number, layout_fa2, layout_fr",
         ),
         (
             "SELECT * FROM algorithms(karate, pagerank(0.9))",
             "algorithms(): pagerank() takes its parameters by name, as name => value; got 0.9. \
-             Write pagerank(damping => 0.85, max_iter => 30, tol => 1e-6, weight => NULL, \
+             Write pagerank(damping => 0.85, max_iter => 100, tol => 1e-6, weight => NULL, \
              direction => 'out')",
         ),
         (
@@ -339,7 +340,7 @@ async fn statistics_return_one_row() {
     for (sql, expected) in [
         (
             "SELECT * FROM diameter(karate, approximate => 1)",
-            "diameter(approximate =>) must be a boolean; got 1",
+            "diameter(approximate =>) must be a boolean or NULL; got 1",
         ),
         (
             "SELECT * FROM describe(karate, nodes => 'some')",
@@ -377,11 +378,11 @@ async fn weights_match_getting_started() {
 +----------+----------------------+
 | id       | pagerank             |
 +----------+----------------------+
-| Valjean  | 0.09956068175644767  |
-| Marius   | 0.051667656904091475 |
-| Myriel   | 0.039234168802925885 |
-| Cosette  | 0.03691018363299517  |
-| Enjolras | 0.036614491459848165 |
+| Valjean  | 0.09957628217876385  |
+| Marius   | 0.051665652353078385 |
+| Myriel   | 0.039250993615993414 |
+| Cosette  | 0.03691400220269323  |
+| Enjolras | 0.036601919123326596 |
 +----------+----------------------+"
     );
     // The Python library's louvain(weight=log10(1 + weight), seed=7), over a
@@ -446,7 +447,7 @@ async fn weights_change_results_and_are_cached_on_the_index() {
     .unwrap();
     assert!(
         plan.contains(
-            "outputs=[pagerank(damping => 0.85, max_iter => 30, tol => 1e-6, \
+            "outputs=[pagerank(damping => 0.85, max_iter => 100, tol => 1e-6, \
              weight => weight * 2, direction => 'out')]"
         ),
         "{plan}"
@@ -579,8 +580,12 @@ triangle_count,algorithm
 clustering_coefficient,algorithm
 betweenness,algorithm
 closeness,algorithm
+harmonic,algorithm
 label_propagation,algorithm
 louvain,algorithm
+articulation_points,algorithm
+bridges,algorithm
+core_number,algorithm
 layout_fa2,layout
 layout_fr,layout
 neighbors_agg,aggregation
@@ -590,6 +595,7 @@ diameter,statistic
 describe,statistic
 hop,traversal
 shortest_path,traversal
+distances,traversal
 random_walk,traversal
 induced_edges,traversal
 algorithms,combinator
@@ -607,7 +613,7 @@ local_clustering_coefficient,algorithm
         "\
 name,summary,networkx,directions
 pagerank,PageRank (pull-based fixpoint); a dangling node spreads its score to all nodes. Scores sum to 1 over every node and isolated nodes count too: with a vertex table more keys give lower scores.,\
-\"nx.pagerank(G, alpha=damping) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))\",out in both
+\"nx.pagerank(G, alpha=damping, max_iter=max_iter, tol=tol) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))\",out in both
 "
     );
     // The list columns are lists and structs: unnest them in SQL.
@@ -621,7 +627,7 @@ pagerank,PageRank (pull-based fixpoint); a dangling node spreads its score to al
         "\
 name,type,default
 damping,number,0.85
-max_iter,integer,30
+max_iter,integer,100
 tol,number,1e-6
 weight,expression,NULL
 direction,string,'out'
@@ -634,7 +640,7 @@ direction,string,'out'
         )
         .await,
         "name\navg_path_length\nbetweenness\ncloseness\ndegree\ndensity\ndescribe\ndiameter\n\
-         hop\nneighbors_agg\npagerank\nshortest_path\n"
+         distances\nharmonic\nhop\nneighbors_agg\npagerank\nshortest_path\n"
     );
     // A traversal's node ids are required; its outputs have the graph's id
     // type.
@@ -655,6 +661,10 @@ shortest_path,source,node id,required
 shortest_path,target,node id,required
 shortest_path,weight,expression,NULL
 shortest_path,direction,string,'out'
+distances,source,node id,required
+distances,weight,expression,NULL
+distances,direction,string,'out'
+distances,max_distance,number or NULL,NULL
 random_walk,seeds,node ids,required
 random_walk,steps,integer,required
 random_walk,walks_per_node,integer,1
@@ -679,6 +689,10 @@ shortest_path,src,Int64 or Utf8
 shortest_path,dst,Int64 or Utf8
 shortest_path,step,Int64
 shortest_path,cost,Float64
+distances,id,Int64 or Utf8
+distances,distance,Float64
+distances,hops,Int64
+distances,predecessor,Int64 or Utf8
 random_walk,walk_id,Int64
 random_walk,step,Int64
 random_walk,id,Int64 or Utf8
@@ -735,10 +749,11 @@ async fn every_function_runs_on_an_empty_graph() {
             ""
         };
         let sql = format!("SELECT count(*) AS n FROM {}(empty{args})", f.name);
-        let expected = if f.shape == ursa_core::catalog::Shape::PerNode {
-            "n\n0\n"
-        } else {
+        // A statistic is one row; a per-node or per-edge function has none.
+        let expected = if f.shape == ursa_core::catalog::Shape::OneRow {
             "n\n1\n"
+        } else {
+            "n\n0\n"
         };
         assert_eq!(csv(&ctx, &sql).await, expected, "{sql}");
     }
@@ -764,12 +779,12 @@ async fn every_function_runs_on_an_empty_graph() {
 async fn trivial_layouts_are_hidden() {
     let ctx = session().await;
     let per_node = "degree, pagerank, connected_components, triangle_count, \
-                    clustering_coefficient, betweenness, closeness, label_propagation, louvain, \
-                    layout_fa2, layout_fr";
-    let all = format!(
-        "{per_node}, neighbors_agg, density, avg_path_length, diameter, describe, hop, \
-         shortest_path, random_walk, induced_edges, algorithms"
-    );
+                    clustering_coefficient, betweenness, closeness, harmonic, label_propagation, louvain, \
+                    articulation_points, core_number, layout_fa2, layout_fr";
+    let all = "degree, pagerank, connected_components, triangle_count, clustering_coefficient, \
+               betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, \
+               core_number, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
+               diameter, describe, hop, shortest_path, distances, random_walk, induced_edges, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
     let unknown_nested = |name: &str| {

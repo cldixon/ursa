@@ -4,18 +4,21 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, Float32Array, Float64Array, Int64Array, UInt32Array, UInt64Array};
+use arrow::array::{
+    ArrayRef, BooleanArray, Float32Array, Float64Array, Int64Array, UInt32Array, UInt64Array,
+};
 use arrow::datatypes::DataType;
 
 use super::call::Call;
 use super::stats;
 use crate::algo::{
-    betweenness, betweenness_weighted, closeness_directed, closeness_weighted_directed,
-    clustering_from_triangles, connected_components_strong, connected_components_weak, degree,
-    label_propagation, layout_circle, layout_fa2, layout_fa2_multilevel, layout_fr, layout_random,
-    louvain, louvain_weighted, neighbor_aggregate, pagerank, pagerank_weighted, per_node_triangles,
-    symmetric_view, symmetric_view_weighted, undirected_view, Fa2Multilevel, Fa2Params,
-    LayoutParams, MultilevelParams, PageRankParams, UndirectedView,
+    articulation_points_from, betweenness, betweenness_weighted, bridges_from, closeness_directed,
+    closeness_weighted_directed, clustering_from_degrees, connected_components_strong,
+    connected_components_weak, core_number, degree, harmonic, harmonic_weighted, label_propagation,
+    layout_circle, layout_fa2, layout_fa2_multilevel, layout_fr, layout_random, louvain,
+    louvain_weighted, lowpoint, neighbor_aggregate, pagerank, pagerank_weighted, symmetric_view,
+    symmetric_view_weighted, triangles_and_degrees, undirected_view, Fa2Multilevel, Fa2Params,
+    LayoutParams, Lowpoint, MultilevelParams, PageRankParams,
 };
 use crate::topology::{Direction, EdgeMask, Topology};
 
@@ -100,6 +103,61 @@ impl fmt::Display for DispatchError {
 
 impl std::error::Error for DispatchError {}
 
+/// Something to tell the caller about a result that the result does not say
+/// (URSA-132): an answer that is approximate, or a run that stopped before
+/// it converged, by a default rather than by the caller's asking. A front
+/// end says it beside the result (the SQL engine as a notice); its
+/// [`Display`](fmt::Display) is the line to say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caveat {
+    /// An iterative function reached its `max_iter` before its convergence
+    /// test passed: `pagerank` (the L1 change under node count × `tol`) or
+    /// `label_propagation` (a sweep that changes no label).
+    NotConverged {
+        function: &'static str,
+        /// The iterations (sweeps) run: the cap.
+        iterations: u32,
+    },
+    /// `diameter`, with `approximate` not given, returned a lower bound from
+    /// `sources` of `candidates` BFS sources: the graph was too large for
+    /// the exact value by default.
+    DiameterLowerBound { sources: usize, candidates: usize },
+}
+
+impl fmt::Display for Caveat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Caveat::NotConverged {
+                function,
+                iterations,
+            } => {
+                let (what, unit) = match *function {
+                    "label_propagation" => ("its labels were still changing", "sweep"),
+                    _ => ("its scores are approximate", "iteration"),
+                };
+                let unit = match iterations {
+                    1 => unit.to_string(),
+                    _ => format!("{unit}s"),
+                };
+                write!(
+                    f,
+                    "{function}() did not converge in {iterations} {unit} (max_iter => \
+                     {iterations}), so {what}; pass a larger max_iter, such as max_iter => {}",
+                    iterations.saturating_mul(10)
+                )
+            }
+            Caveat::DiameterLowerBound {
+                sources,
+                candidates,
+            } => write!(
+                f,
+                "diameter() is a lower bound, from {sources} of {candidates} nodes as sources; \
+                 pass approximate => false for the exact diameter, which searches from every node"
+            ),
+        }
+    }
+}
+
 /// Evaluates calls over one topology and mask, sharing work between them.
 ///
 /// Calls made through one evaluator share:
@@ -115,6 +173,8 @@ impl std::error::Error for DispatchError {}
 ///    `betweenness` run over: built once (once per weight column, weighted),
 ///    and taken from the topology's own cache when there is no mask.
 /// 4. **A layout's two columns**, `x` and `y`, from one simulation.
+/// 5. **The lowpoint search** behind `articulation_points` and `bridges`
+///    ([`Lowpoint`]), run by whichever is asked for first.
 ///
 /// A neighbour aggregation is not stored: it is a single segmented reduction,
 /// cheaper than the key it would need.
@@ -123,8 +183,11 @@ pub struct Evaluator<'a> {
     mask: Option<&'a EdgeMask>,
     /// Computed outputs, by call and weight address.
     pub(super) memo: HashMap<(Call, Option<usize>), Arc<[ArrayRef]>>,
-    /// The undirected view and its per-node triangle counts.
-    pub(super) triangles: Option<(UndirectedView<'a>, Vec<u64>)>,
+    /// The per-node triangle counts and undirected degrees (not the
+    /// undirected view: see [`triangles_and_degrees`]).
+    pub(super) triangles: Option<(Vec<u64>, Vec<u32>)>,
+    /// The lowpoint search over the undirected view.
+    pub(super) lowpoint: Option<Lowpoint>,
     /// The masked unweighted symmetric view (unmasked, the topology caches it).
     symmetric: Option<Topology>,
     /// The weighted symmetric views and their per-row weights, by the address of
@@ -133,6 +196,9 @@ pub struct Evaluator<'a> {
     /// The reversed graph, the `direction='in'` input of `pagerank` and
     /// `betweenness` (#415), built on first use.
     transposed: Option<Topology>,
+    /// What the calls computed so far have to say about their results, in
+    /// the order they were computed; a call computed once says it once.
+    caveats: Vec<Caveat>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -144,16 +210,27 @@ impl<'a> Evaluator<'a> {
             mask,
             memo: HashMap::new(),
             triangles: None,
+            lowpoint: None,
             symmetric: None,
             symmetric_weighted: HashMap::new(),
             transposed: None,
+            caveats: Vec::new(),
         }
+    }
+
+    /// What the calls computed since the last time this was asked have to
+    /// say about their results ([`Caveat`]), in the order they were
+    /// computed. A call taken from the memo says nothing again.
+    pub fn take_caveats(&mut self) -> Vec<Caveat> {
+        std::mem::take(&mut self.caveats)
     }
 
     /// Every output column of `call`, at its spec's types, in its spec's order.
     ///
     /// A per-node function's columns have one row per node in dense order; a
-    /// statistic's have one row.
+    /// statistic's have one row; a per-edge function's one row per edge it
+    /// picks out, in edge order, its first columns the edge's keys (see
+    /// [`super::Shape::PerEdge`]).
     pub fn evaluate(
         &mut self,
         call: &Call,
@@ -259,16 +336,21 @@ impl<'a> Evaluator<'a> {
         self.transposed.get_or_insert_with(|| topo.transposed())
     }
 
-    /// The undirected view and per-node triangle counts, computed on first use.
-    fn triangles(&mut self) -> &(UndirectedView<'a>, Vec<u64>) {
+    /// The per-node triangle counts and undirected degrees, computed on
+    /// first use.
+    fn triangles(&mut self) -> &(Vec<u64>, Vec<u32>) {
         if self.triangles.is_none() {
-            let view = undirected_view(self.topo, self.mask);
-            let counts = per_node_triangles(view.get());
-            self.triangles = Some((view, counts));
+            self.triangles = Some(triangles_and_degrees(self.topo, self.mask));
         }
         self.triangles
             .as_ref()
             .expect("the intermediate was just populated")
+    }
+
+    /// The lowpoint search, run on first use.
+    fn lowpoint(&mut self) -> &Lowpoint {
+        let (topo, mask) = (self.topo, self.mask);
+        self.lowpoint.get_or_insert_with(|| lowpoint(topo, mask))
     }
 
     /// Run one call, returning every column it produces. `weights` is checked
@@ -342,7 +424,7 @@ impl<'a> Evaluator<'a> {
                 // `Both` runs the unchanged directed kernel over the symmetric view
                 // (each undirected edge as two rows): NetworkX's `pagerank` on an
                 // undirected graph.
-                let scores = match (direction, weights) {
+                let run = match (direction, weights) {
                     (Direction::Both, Some(w)) => {
                         let (sym, sw) = self.symmetric_weighted(w);
                         pagerank_weighted(sym, sw, None, params)
@@ -357,7 +439,13 @@ impl<'a> Evaluator<'a> {
                     (_, Some(w)) => pagerank_weighted(topo, w, mask, params),
                     (_, None) => pagerank(topo, mask, params),
                 };
-                one(Arc::new(Float64Array::from(scores)))
+                if !run.converged {
+                    self.caveats.push(Caveat::NotConverged {
+                        function: "pagerank",
+                        iterations: run.iterations,
+                    });
+                }
+                one(Arc::new(Float64Array::from(run.scores)))
             }
             Call::ConnectedComponents { strong } => {
                 let labels = if strong {
@@ -373,23 +461,50 @@ impl<'a> Evaluator<'a> {
                 if topo.n_nodes() == 0 {
                     return one(Arc::new(UInt64Array::from(Vec::<u64>::new())));
                 }
-                let (_, counts) = self.triangles();
+                let (counts, _) = self.triangles();
                 one(Arc::new(UInt64Array::from(counts.clone())))
             }
             Call::ClusteringCoefficient => {
                 if topo.n_nodes() == 0 {
                     return one(Arc::new(Float64Array::from(Vec::<f64>::new())));
                 }
-                let (view, counts) = self.triangles();
-                one(Arc::new(Float64Array::from(clustering_from_triangles(
-                    view.get(),
-                    counts,
+                let (counts, degree) = self.triangles();
+                one(Arc::new(Float64Array::from(clustering_from_degrees(
+                    degree, counts,
                 ))))
             }
-            Call::Closeness { direction } => {
+            // The lowpoint pair: both read the shared search.
+            Call::ArticulationPoints => {
+                let points = articulation_points_from(self.lowpoint());
+                vec![
+                    Arc::new(BooleanArray::from(points.is_cut)),
+                    Arc::new(UInt32Array::from(points.pieces)),
+                    Arc::new(UInt32Array::from(points.stranded)),
+                ]
+            }
+            Call::Bridges => {
+                let bridges = bridges_from(topo, mask, self.lowpoint());
+                vec![
+                    Arc::new(UInt32Array::from(bridges.src)),
+                    Arc::new(UInt32Array::from(bridges.dst)),
+                    Arc::new(UInt32Array::from(bridges.edge)),
+                ]
+            }
+            Call::CoreNumber => one(Arc::new(UInt32Array::from(core_number(topo, mask)))),
+            Call::Closeness {
+                direction,
+                wf_improved,
+            } => {
                 let scores = match weights {
-                    Some(w) => closeness_weighted_directed(topo, w, mask, direction),
-                    None => closeness_directed(topo, mask, direction),
+                    Some(w) => closeness_weighted_directed(topo, w, mask, direction, wf_improved),
+                    None => closeness_directed(topo, mask, direction, wf_improved),
+                };
+                one(Arc::new(Float64Array::from(scores)))
+            }
+            Call::Harmonic { direction } => {
+                let scores = match weights {
+                    Some(w) => harmonic_weighted(topo, w, mask, direction),
+                    None => harmonic(topo, mask, direction),
                 };
                 one(Arc::new(Float64Array::from(scores)))
             }
@@ -428,9 +543,16 @@ impl<'a> Evaluator<'a> {
                 max_iter,
                 seed,
                 parallel,
-            } => one(Arc::new(UInt32Array::from(label_propagation(
-                topo, mask, max_iter, seed, parallel,
-            )))),
+            } => {
+                let run = label_propagation(topo, mask, max_iter, seed, parallel);
+                if !run.converged {
+                    self.caveats.push(Caveat::NotConverged {
+                        function: "label_propagation",
+                        iterations: run.sweeps,
+                    });
+                }
+                one(Arc::new(UInt32Array::from(run.labels)))
+            }
             Call::Louvain {
                 resolution,
                 seed,
@@ -457,12 +579,18 @@ impl<'a> Evaluator<'a> {
             Call::Diameter {
                 approximate,
                 direction,
-            } => one(Arc::new(Int64Array::from(vec![stats::diameter(
-                topo,
-                mask,
-                approximate,
-                direction,
-            )]))),
+            } => {
+                let d = stats::diameter(topo, mask, approximate, direction);
+                // A bound the caller asked for (`approximate => true`) is not
+                // said: only one the default chose.
+                if approximate.is_none() && !d.is_exact() {
+                    self.caveats.push(Caveat::DiameterLowerBound {
+                        sources: d.sources,
+                        candidates: d.candidates,
+                    });
+                }
+                one(Arc::new(Int64Array::from(vec![d.value])))
+            }
             Call::Describe {
                 full,
                 direction,

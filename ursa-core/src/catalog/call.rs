@@ -156,9 +156,19 @@ pub enum Call {
     },
     TriangleCount,
     ClusteringCoefficient,
+    ArticulationPoints,
+    Bridges,
+    CoreNumber,
     Closeness {
         /// Which way distance is measured: from the node (`Out`), to it (`In`),
         /// or ignoring direction (`Both`).
+        direction: Direction,
+        /// Scale by the share of the other nodes reached (Wasserman and
+        /// Faust), as NetworkX does by default.
+        wf_improved: bool,
+    },
+    Harmonic {
+        /// As [`Call::Closeness`]'s.
         direction: Direction,
     },
     Betweenness {
@@ -224,7 +234,10 @@ pub enum Call {
         direction: Direction,
     },
     Diameter {
-        approximate: bool,
+        /// `Some(true)`: always the sampled lower bound; `Some(false)`:
+        /// always exact; `None`: exact when the graph is small enough
+        /// ([`super::stats::diameter`]).
+        approximate: Option<bool>,
         direction: Direction,
     },
     Describe {
@@ -267,7 +280,11 @@ impl Call {
             Call::ConnectedComponents { .. } => "connected_components",
             Call::TriangleCount => "triangle_count",
             Call::ClusteringCoefficient => "clustering_coefficient",
+            Call::ArticulationPoints => "articulation_points",
+            Call::Bridges => "bridges",
+            Call::CoreNumber => "core_number",
             Call::Closeness { .. } => "closeness",
+            Call::Harmonic { .. } => "harmonic",
             Call::Betweenness { .. } => "betweenness",
             Call::LabelPropagation { .. } => "label_propagation",
             Call::Louvain { .. } => "louvain",
@@ -295,7 +312,8 @@ impl Call {
             (
                 Call::Degree { direction }
                 | Call::PageRank { direction, .. }
-                | Call::Closeness { direction }
+                | Call::Closeness { direction, .. }
+                | Call::Harmonic { direction }
                 | Call::Betweenness { direction, .. }
                 | Call::NeighborAgg { direction, .. }
                 | Call::Density { direction }
@@ -358,7 +376,10 @@ impl Call {
                 "jitter_tolerance",
             ) => Value::Float(*jitter_tolerance),
             (Call::NeighborAgg { agg, .. }, "agg") => Value::Str(agg_name(*agg)),
-            (Call::Diameter { approximate, .. }, "approximate") => Value::Bool(*approximate),
+            (Call::Diameter { approximate, .. }, "approximate") => {
+                approximate.map_or(Value::Null, Value::Bool)
+            }
+            (Call::Closeness { wf_improved, .. }, "wf_improved") => Value::Bool(*wf_improved),
             (Call::Describe { full, .. }, "full") => Value::Bool(*full),
             (Call::Describe { touched, .. }, "nodes") => {
                 Value::Str(if *touched { "touched" } else { "all" })

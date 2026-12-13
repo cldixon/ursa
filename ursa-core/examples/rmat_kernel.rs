@@ -50,14 +50,29 @@
 //! not depend on the thread count). `--kernel apl` is `avg_path_length` from
 //! about `--sources K` sources. `--kernel path` is `shortest_path` from the
 //! hub to each other source and to the last node id. Each follows
-//! `--direction` (#452). `--cold` runs the kernel on a graph whose transpose
+//! `--direction` (#452). `--kernel pairs --pairs P` is `shortest_path`
+//! between `P` random pairs of nodes with an edge, searched from both ends
+//! and then from the source alone, with the time and the nodes reached of
+//! each (URSA-104; with `--cold` and direction `out`, both are one-ended).
+//! `--cold` runs the kernel on a graph whose transpose
 //! is not built, as a graph just loaded is: a search in direction `out` then
 //! stays top-down (URSA-81). `--top-down-min E` reads a top-down level in
 //! parallel from `E` frontier edges on, in place of the default (a number
 //! above the edge count: never). `--repeat R` runs the kernel `R` times
 //! on the one graph and prints each time:
 //!
+//! The weighted kernels (URSA-41) read a weight per edge row, drawn from a
+//! seeded stream (`1.0` to `100.9`): `--kernel dijkstra` is
+//! `dijkstra_distances` from the same sources as `bfs`, `--kernel
+//! path-weighted` is `shortest_path_weighted` from the hub to each other
+//! source, `--kernel closeness-weighted` is weighted closeness from every
+//! node, and `--kernel betweenness-weighted` is weighted Brandes from
+//! `--sources K` sampled sources; each follows `--direction` where it has
+//! one:
+//!
 //! ```text
+//! cargo run --release -p ursa-core --example rmat_kernel -- \
+//!     --kernel dijkstra --sources 3 --edges 32000000 --scale 21
 //! cargo run --release -p ursa-core --example rmat_kernel -- \
 //!     --kernel hop --hops 2 --sources 1 --edges 64000000 --scale 22
 //! cargo run --release -p ursa-core --example rmat_kernel -- \
@@ -67,8 +82,10 @@
 use std::time::Instant;
 
 use ursa_core::algo::{
-    betweenness, bfs_distances, closeness_directed, k_hop_distances_masked, label_propagation,
-    louvain, shortest_path, triangle_count,
+    betweenness, betweenness_weighted, bfs_distances, closeness_directed,
+    closeness_weighted_directed, clustering_coefficient, dijkstra_distances,
+    k_hop_distances_masked, label_propagation, louvain, shortest_path, shortest_path_counted,
+    shortest_path_weighted, triangle_count,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, Topology};
@@ -179,6 +196,27 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 /// seconds: C's `clock()`, which counts microseconds on Linux and on macOS
 /// alike (`/proc/self/stat`, read before, is Linux's only, so a Mac printed
 /// 0.0 CPU-s). Elsewhere it is not known.
+/// A line of `/proc/self/status` in KiB (`VmRSS:`, `VmHWM:`), where there is
+/// one.
+fn status_kib(key: &str) -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with(key))?;
+    line[key.len()..]
+        .trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Resets the process's peak resident memory to what it holds now (Linux:
+/// `clear_refs` 5) and returns that, so `VmHWM` after a kernel is its own
+/// peak. `None` where that cannot be done.
+fn reset_peak() -> Option<u64> {
+    std::fs::write("/proc/self/clear_refs", "5").ok()?;
+    status_kib("VmRSS:")
+}
+
 fn cpu_seconds() -> Option<f64> {
     #[cfg(unix)]
     {
@@ -243,16 +281,47 @@ fn main() {
         }
         (vertices, src, dst)
     };
+    // The weights of the weighted kernels, one per edge row.
+    let weighted = matches!(
+        kernel.as_str(),
+        "dijkstra" | "path-weighted" | "closeness-weighted" | "betweenness-weighted"
+    );
+    let w: Vec<f64> = if weighted {
+        let mut st = 41u64;
+        (0..src.len())
+            .map(|_| 1.0 + (next(&mut st) % 1000) as f64 / 10.0)
+            .collect()
+    } else {
+        Vec::new()
+    };
     // `--cold` builds the graph again below, after the sources are picked.
     let again = cold.then(|| (src.clone(), dst.clone()));
     let mut t = Topology::build(vertices, src, dst);
     // Built before timing, as an index read from storage has them.
-    t.incoming();
-    if kernel == "triangles" {
-        t.undirected();
+    // Not for `--cold` triangles or clustering: their graph is read with
+    // neither the transpose nor the undirected view built.
+    let triangle_family = kernel == "triangles" || kernel == "clustering";
+    if !(cold && triangle_family) {
+        t.incoming();
+        if triangle_family {
+            t.undirected();
+        }
     }
     // The sources of `bfs` and `hop`, picked before the clock starts.
     let picked = search_sources(&t, sources);
+    // The pairs of `pairs`: random nodes with an edge.
+    let mut pairs = Vec::new();
+    if kernel == "pairs" {
+        let n = t.n_nodes() as u64;
+        let has_edge = |u: u32| t.out().degree(u) + t.incoming().degree(u) > 0;
+        let mut st = 104u64;
+        while pairs.len() < number("--pairs").unwrap_or(200) {
+            let (s, d) = ((next(&mut st) % n) as u32, (next(&mut st) % n) as u32);
+            if has_edge(s) && has_edge(d) {
+                pairs.push((s, d));
+            }
+        }
+    }
     if let Some((src, dst)) = again {
         // The same graph with no transpose built.
         t = Topology::build(vertices, src, dst);
@@ -262,6 +331,7 @@ fn main() {
         let mut communities = None;
         // Where `bfs` and `hop` stop the clock: before hashing their output.
         let mut stop = None;
+        let rss_before = reset_peak();
         let (start, cpu) = (Instant::now(), cpu_seconds());
         let mut result = match kernel.as_str() {
             "none" => String::new(),
@@ -270,6 +340,11 @@ fn main() {
                 let total: u64 = counts.iter().sum();
                 let hash = fnv(counts.iter().copied());
                 format!("{} triangles, result hash {hash:016x}", total / 3)
+            }
+            "clustering" => {
+                let c = clustering_coefficient(&t, None);
+                let hash = fnv(c.iter().map(|x| x.to_bits()));
+                format!("result hash {hash:016x}")
             }
             "betweenness" => {
                 // A fraction that samples exactly `sources` nodes.
@@ -280,7 +355,7 @@ fn main() {
             }
             "label-propagation" => {
                 // Described after the clock stops: the modularity takes a pass.
-                communities = Some(label_propagation(&t, None, 20, Some(1), parallel));
+                communities = Some(label_propagation(&t, None, 20, Some(1), parallel).labels);
                 String::new()
             }
             "louvain" => {
@@ -333,20 +408,87 @@ fn main() {
                     paths.len()
                 )
             }
+            "pairs" => {
+                // `--pairs P` random pairs of nodes with an edge, searched
+                // from both ends and then from the source alone (URSA-104):
+                // the same paths, the time and the nodes reached of each.
+                let run = |two: bool| {
+                    let start = Instant::now();
+                    let got: Vec<_> = pairs
+                        .iter()
+                        .map(|&(s, d)| shortest_path_counted(&t, None, s, d, dir, two))
+                        .collect();
+                    (start.elapsed().as_secs_f64(), got)
+                };
+                let (t2, two) = run(true);
+                let (t1, one) = run(false);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let same = two.iter().zip(&one).all(|(a, b)| a.0 == b.0);
+                let found = one.iter().filter(|r| r.0.is_some()).count();
+                let reached =
+                    |r: &[(Option<Vec<u32>>, usize)]| r.iter().map(|x| x.1).sum::<usize>();
+                format!(
+                    "{dir:?}, {} pairs, {found} connected, same paths {same}; two-ended \
+                     {:.3} ms/pair, {} nodes reached; one-ended {:.3} ms/pair, {} reached",
+                    pairs.len(),
+                    t2 * 1e3 / pairs.len() as f64,
+                    reached(&two),
+                    t1 * 1e3 / pairs.len() as f64,
+                    reached(&one),
+                )
+            }
             "apl" => {
                 let frac = (sources as f64 - 0.5) / vertices as f64;
                 let apl = avg_path_length(&t, None, Some(frac), dir);
                 format!("{dir:?}, {sources} sources, avg path length {apl}")
             }
+            "dijkstra" => {
+                let dists: Vec<Vec<f64>> = picked
+                    .iter()
+                    .map(|&s| dijkstra_distances(&t, &w, s, dir))
+                    .collect();
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let reached = dists.iter().flatten().filter(|x| x.is_finite()).count();
+                let hash = fnv(dists.iter().flatten().map(|x| x.to_bits()));
+                format!("{dir:?}, {sources} sources, {reached} reached, result hash {hash:016x}")
+            }
+            "path-weighted" => {
+                let paths: Vec<Option<Vec<u32>>> = picked[1..]
+                    .iter()
+                    .map(|&d| shortest_path_weighted(&t, &w, picked[0], d, dir))
+                    .collect();
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let found = paths.iter().flatten().count();
+                let hash = fnv(paths.iter().flat_map(|p| {
+                    let nodes = p.iter().flatten().map(|&v| u64::from(v));
+                    nodes.chain([u64::MAX - u64::from(p.is_some())])
+                }));
+                format!(
+                    "{dir:?}, {} targets, {found} found, result hash {hash:016x}",
+                    paths.len()
+                )
+            }
+            "closeness-weighted" => {
+                let c = closeness_weighted_directed(&t, &w, None, dir, true);
+                let hash = fnv(c.iter().map(|x| x.to_bits()));
+                format!("{dir:?}, result hash {hash:016x}")
+            }
+            "betweenness-weighted" => {
+                let frac = (sources as f64 - 0.5) / vertices as f64;
+                let bc = betweenness_weighted(&t, &w, None, Some(frac), Some(42));
+                let hash = fnv(bc.iter().map(|x| x.to_bits()));
+                format!("{sources} sources, result hash {hash:016x}")
+            }
             "closeness" => {
-                let c = closeness_directed(&t, None, dir);
+                let c = closeness_directed(&t, None, dir, true);
                 let hash = fnv(c.iter().map(|x| x.to_bits()));
                 format!("{dir:?}, result hash {hash:016x}")
             }
             other => {
                 panic!(
                     "--kernel is triangles, betweenness, label-propagation, louvain, closeness, \
-                 bfs, hop, apl, path or none, not {other}"
+                 bfs, hop, apl, path, dijkstra, path-weighted, closeness-weighted, \
+                 betweenness-weighted or none, not {other}"
                 )
             }
         };
@@ -368,6 +510,15 @@ fn main() {
             );
         }
         println!("{kernel}: {edges} edges, {vertices} nodes: {wall:.2} s wall, {cpu} CPU-s");
+        if let (Some(before), Some(peak)) = (rss_before, status_kib("VmHWM:")) {
+            // The kernel's own peak, above what the process held before it.
+            println!(
+                "peak RSS during the kernel: {} MiB ({} MiB before it, +{:.2} B/edge)",
+                peak / 1024,
+                before / 1024,
+                (peak.saturating_sub(before) * 1024) as f64 / edges as f64
+            );
+        }
         println!("{result}");
     }
 }

@@ -8,13 +8,13 @@
 //! ```
 //!
 //! the fraction of `u`'s neighbour pairs that are themselves connected. Nodes
-//! with degree < 2 have no pairs and are defined to 0.0. Reuses the undirected
-//! adjacency and per-node triangle counts from [`super::triangle`], so it costs
+//! with degree < 2 have no pairs and are defined to 0.0. Reuses the per-node
+//! triangle counts and undirected degrees from [`super::triangle`], so it costs
 //! essentially one extra pass over the (already computed) counts.
 
 use crate::parallel::*;
 
-use super::triangle::{per_node_triangles, undirected_view};
+use super::triangle::triangles_and_degrees;
 use crate::topology::{EdgeMask, Topology, UndirectedCsr};
 
 /// Local clustering coefficient from per-node triangle counts already computed
@@ -26,10 +26,22 @@ use crate::topology::{EdgeMask, Topology, UndirectedCsr};
 /// this. `triangles` must be indexed by the same dense node ids as `adj` — pair it
 /// with `per_node_triangles(adj)`, not with counts from a different view.
 pub fn clustering_from_triangles(adj: &UndirectedCsr, triangles: &[u64]) -> Vec<f64> {
+    clustering_of(|u| adj.degree(u) as f64, triangles)
+}
+
+/// [`clustering_from_triangles`] from the undirected degrees alone, as
+/// [`super::triangles_and_degrees`] returns them with the counts: the same
+/// coefficients, bit for bit, without the undirected adjacency (URSA-43).
+pub fn clustering_from_degrees(degree: &[u32], triangles: &[u64]) -> Vec<f64> {
+    clustering_of(|u| f64::from(degree[u as usize]), triangles)
+}
+
+/// The coefficient of each node, whose undirected degree is `degree(u)`.
+fn clustering_of(degree: impl Fn(u32) -> f64 + Sync + Send, triangles: &[u64]) -> Vec<f64> {
     (0..triangles.len())
         .into_par_iter()
         .map(|u| {
-            let k = adj.degree(u as u32) as f64;
+            let k = degree(u as u32);
             if k < 2.0 {
                 0.0
             } else {
@@ -40,15 +52,15 @@ pub fn clustering_from_triangles(adj: &UndirectedCsr, triangles: &[u64]) -> Vec<
 }
 
 /// Per-node local clustering coefficient, dense-indexed (`0.0..=1.0`). A subgraph
-/// `mask` restricts both the triangles and the degree to kept edges (computed over
-/// the masked undirected view; no CSR/id rebuild).
+/// `mask` restricts both the triangles and the degree to kept edges (as over
+/// the masked undirected view, which is not built: see
+/// [`super::triangles_and_degrees`]).
 pub fn clustering_coefficient(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<f64> {
     if topo.n_nodes() == 0 {
         return Vec::new();
     }
-    let view = undirected_view(topo, mask);
-    let adj = view.get();
-    clustering_from_triangles(adj, &per_node_triangles(adj))
+    let (triangles, degree) = triangles_and_degrees(topo, mask);
+    clustering_from_degrees(&degree, &triangles)
 }
 
 #[cfg(test)]

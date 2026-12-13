@@ -89,9 +89,6 @@ export default defineConfig({
 					exclude: ["/"],
 				}),
 			],
-			social: [
-				{ icon: "github", label: "GitHub", href: "https://github.com/cldixon/ursa" },
-			],
 			editLink: {
 				baseUrl: "https://github.com/cldixon/ursa/edit/main/site/",
 			},
@@ -115,11 +112,16 @@ export default defineConfig({
 			// then the docs' mapping of Starlight onto them.
 			customCss: ["ursa-design", "./src/styles/docs.css"],
 			components: {
-				Header: "./src/components/DocsHeader.astro",
 				SiteTitle: "./src/components/SiteTitle.astro",
+				// The header's right: the landing page's nav (Shell, GitHub), and
+				// the same in the menu's foot on a narrow screen.
+				SocialIcons: "./src/components/DocsNav.astro",
 				MobileMenuFooter: "./src/components/MobileMenuFooter.astro",
-				// One-click light/dark toggle in place of the Auto/Light/Dark select.
-				ThemeSelect: "./src/components/ThemeToggle.astro",
+				// Dark unless the reader chose light, with the switch at the foot
+				// of the sidebar, not in the header.
+				ThemeProvider: "./src/components/ThemeProvider.astro",
+				ThemeSelect: "./src/components/NoThemeSelect.astro",
+				Sidebar: "./src/components/Sidebar.astro",
 			},
 			// Five sections for now. The topic pages that were here are folded
 			// into them or kept, unpublished, in drafts/; their old URLs

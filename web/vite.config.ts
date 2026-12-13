@@ -19,7 +19,7 @@ const SHARED = ["/engine-client.js", "/graph-pane.js", "/examples.js"];
 
 // The version the shell names (its banner, `.version`): the latest release,
 // the first dated heading of CHANGELOG.md, as the landing page shows. The
-// engine is built from main, whose version is a development one (0.15.0-dev),
+// engine is built from main, whose version is a development one (0.16.0-dev),
 // and the public shell names only releases.
 const release = readFileSync(here("../CHANGELOG.md"), "utf8").match(/^## \[(\d+\.\d+\.\d+)\]/m)?.[1];
 if (!release) throw new Error("no released version in CHANGELOG.md");

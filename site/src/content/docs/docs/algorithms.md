@@ -37,13 +37,14 @@ Parameters are named, and every one has a default: `pagerank(karate, damping => 
 
 What there is:
 
-- **Centrality:** `pagerank`, `degree`, `betweenness`, `closeness`.
+- **Centrality:** `pagerank`, `degree`, `betweenness`, `closeness`, `harmonic`.
 - **Communities and components:** `louvain`, `label_propagation`, `connected_components`.
 - **Structure:** `triangle_count` and `clustering_coefficient`.
+- **Weak points:** `articulation_points`, `bridges` and `core_number` (below).
 - **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter` and `describe`.
 - **Neighbour aggregation:** `neighbors_agg`, a value of each node aggregated over its neighbours.
 - **Layouts:** `layout_fa2` and `layout_fr`, a position (`x`, `y`) for each node.
-- **Traversals:** `hop`, `random_walk`, `shortest_path` and `induced_edges` (below).
+- **Traversals:** `hop`, `random_walk`, `shortest_path`, `distances` and `induced_edges` (below).
 
 ## Direction
 
@@ -55,7 +56,7 @@ Every edge is stored from `src` to `dst`. Algorithms that walk edges take a `dir
 | `'in'`                | edges into a node         |
 | `'both'`              | edges in either direction |
 
-The karate edges are stored once per friendship, so `direction => 'both'` gives the undirected answer. Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `louvain` and `label_propagation` read the graph as undirected.
+The karate edges are stored once per friendship, so `direction => 'both'` gives the undirected answer. Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `louvain`, `label_propagation`, `articulation_points`, `bridges` and `core_number` read the graph as undirected.
 
 ## Weights
 
@@ -79,7 +80,7 @@ LIMIT 3;
 ├─────────┼──────────┤
 │ Valjean │   0.0996 │
 │ Marius  │   0.0517 │
-│ Myriel  │   0.0392 │
+│ Myriel  │   0.0393 │
 └─────────┴──────────┘
 ```
 
@@ -118,6 +119,48 @@ ORDER BY degree DESC;
 
 All three run over one index of the graph. The query takes the five rows it wants first, and joins the club to those five: on a graph of millions of nodes, that carries far less through the sort than joining every node first.
 
+## Closeness on a graph that is not connected
+
+`closeness` is the number of nodes a node reaches over the sum of their distances, scaled by the share of the other nodes it reaches, `reached / (n - 1)` (the Wasserman–Faust correction, as NetworkX's `closeness_centrality` does by default). Without the scaling, `wf_improved => false`, a node that reaches only one neighbour scores 1, above any hub. A node that reaches nothing scores 0, and every node of the graph counts toward `n`, so with a vertex table, more keys give lower scores. `harmonic` sums `1 / distance` over the nodes a node reaches (NetworkX's `harmonic_centrality`, not normalised): an unreached node adds nothing, so it needs no correction. Both take `weight` and `direction`; `'out'` measures distance from the node, `'in'` to it, which is NetworkX's directed convention.
+
+The karate edges are stored from the lower id, so following out-edges, most members reach only part of the club:
+
+```sql
+SELECT id, round(closeness, 3) AS closeness, round(unscaled, 3) AS unscaled,
+       round(harmonic, 3) AS harmonic
+FROM algorithms(karate, closeness(), unscaled => closeness(wf_improved => false), harmonic())
+ORDER BY unscaled DESC, id
+LIMIT 3;
+```
+
+```text
+┌───────┬───────────┬──────────┬──────────┐
+│  id   │ closeness │ unscaled │ harmonic │
+│ Int64 │  Float64  │ Float64  │ Float64  │
+├───────┼───────────┼──────────┼──────────┤
+│     5 │     0.091 │      1.0 │      3.0 │
+│     6 │      0.03 │      1.0 │      1.0 │
+│     8 │     0.091 │      1.0 │      3.0 │
+└───────┴───────────┴──────────┴──────────┘
+```
+
+Unscaled, every member that reaches only its own contacts (all at distance 1) scores 1, whether it reaches three members or one; scaled, each scores by how much of the club it reaches.
+
+## Converged and exact answers
+
+A function whose default gives an answer that is not final says so in a notice: a line on stderr starting `ursa: `, beside the result, whether the function runs alone or in `algorithms(...)`. `SET ursa.notices = 'off'` silences them.
+
+- **`pagerank`** iterates until an iteration changes the scores by less than `tol` per node (node count × `tol` in total), or `max_iter` iterations. The defaults are NetworkX's, `max_iter => 100` and `tol => 1e-6`, so on a graph that converges the scores are NetworkX's. A run that reaches `max_iter` first returns the scores it has, with a notice:
+
+  ```text
+  ursa: pagerank() did not converge in 100 iterations (max_iter => 100), so its scores are approximate; pass a larger max_iter, such as max_iter => 1000
+  ```
+
+- **`label_propagation`** sweeps until a sweep changes no label, or `max_iter => 100` sweeps, with the same notice if labels are still changing.
+- **`diameter`** is exact by default when a breadth-first search from every node takes at most 2^30 node and edge visits (every graph of up to 4,096 nodes and 258,000 edges, more nodes on sparser graphs). On a larger graph it is a lower bound from 128 sources, with a notice that says so; `approximate => false` gives the exact diameter on any graph, and `approximate => true` always gives the bound, without a notice.
+
+An answer that is approximate because you asked for it, such as `betweenness(sample => 0.1)` or `avg_path_length(sample => 0.1)`, has no notice.
+
 ## Aggregate over neighbours
 
 `neighbors_agg` aggregates a value of each node over its neighbours, one row per node. `attribute =>` takes an expression over the node table, and `agg =>` is `mean` (the default), `sum`, `min`, `max`, `count` or `n_unique`. Some members have friends in both clubs; this counts them, by club:
@@ -143,9 +186,68 @@ ORDER BY club;
 
 `values =>` takes any query of two columns, node ids then values, so the values can come from another algorithm.
 
+## Weak points
+
+Which single node or edge, if it closed, would cut part of the network off? `articulation_points` answers for nodes, `bridges` for edges, and `core_number` says how deep inside the network's dense core each node sits. All three read the edges as undirected, whatever their direction, and work on each connected component on its own: on a graph of several components, a node can only cut off part of its own.
+
+`articulation_points` returns one row per node. `articulation_point` is true when removing the node splits its component; `pieces` is how many parts the component falls into without it (1 when nothing is cut off, 0 for a node on no edge); `stranded` is how many of the component's other nodes end up outside the largest of those parts. In the karate club, one member holds part of the club together:
+
+```sql
+SELECT id, pieces, stranded
+FROM articulation_points(karate)
+WHERE articulation_point;
+```
+
+```text
+┌───────┬────────┬──────────┐
+│  id   │ pieces │ stranded │
+│ Int64 │ UInt32 │  UInt32  │
+├───────┼────────┼──────────┤
+│     0 │      3 │        6 │
+└───────┴────────┴──────────┘
+```
+
+`bridges` returns one row per edge whose removal splits a component: its ends, `src` and `dst`, and `edge`, its row in the edge table (counting from 0), so it joins back to the edge table's columns. Rows between the same two nodes are one edge when they run opposite ways (a two-way road stored as two rows), and two when they run the same way, which is then no bridge, as losing one leaves the other. A self-loop is never a bridge. The rows are in edge-table order, and `src` and `dst` are the first such row's:
+
+```sql
+SELECT * FROM bridges(karate);
+```
+
+```text
+┌───────┬───────┬───────┐
+│  src  │  dst  │ edge  │
+│ Int64 │ Int64 │ Int64 │
+├───────┼───────┼───────┤
+│     0 │    11 │     9 │
+└───────┴───────┴───────┘
+```
+
+`core_number` is the largest `k` such that the node is in the k-core: the largest part of the graph in which every node has at least `k` neighbours. Unlike `degree`, it counts each neighbour once, and ignores self-loops. Peripheral members have low core numbers, the club's tightly knit centre high ones:
+
+```sql
+SELECT core_number, count(*) AS members
+FROM core_number(karate)
+GROUP BY core_number
+ORDER BY core_number DESC;
+```
+
+```text
+┌─────────────┬─────────┐
+│ core_number │ members │
+│   UInt32    │  Int64  │
+├─────────────┼─────────┤
+│           4 │      10 │
+│           3 │      12 │
+│           2 │      11 │
+│           1 │       1 │
+└─────────────┴─────────┘
+```
+
+`articulation_points` and `core_number` run inside `algorithms` like any per-node function; `bridges`, whose rows are edges, runs on its own.
+
 ## Traversals
 
-Traversals are table functions too, and they return rows of their own: the nodes reached, a path's edges, or walks. For patterns and paths in SQL/PGQ's syntax, see [pattern matching](/docs/sql/#pattern-matching).
+Traversals are table functions too, and they return rows of their own: the nodes reached, a path's edges, distances, or walks. For patterns and paths in SQL/PGQ's syntax, see [pattern matching](/docs/sql/#pattern-matching).
 
 ### hop
 
@@ -190,6 +292,54 @@ SELECT * FROM shortest_path(karate, source => 0, target => 33, direction => 'bot
 │     8 │    33 │     1 │     2.0 │
 └───────┴───────┴───────┴─────────┘
 ```
+
+`shortest_path` needs a `target`. For the distance from one node to every other, use `distances`.
+
+### distances
+
+`distances` returns how far every node is from a source: one row per node it reaches, the source included at distance 0. With a `weight`, the distance is the least total weight of a path; without one, it is the number of edges. `hops` is the number of edges on the path it took and `predecessor` the node before the last on it, NULL for the source, so the rows hold a shortest-path tree. `max_distance` stops at a distance (inclusive), as NetworkX's `cutoff` does. Valjean's nearest companions in Les Misérables, with the weight as the distance:
+
+```sql
+SELECT * FROM distances(lesmis, source => 'Valjean', weight => weight,
+                        direction => 'both', max_distance => 1)
+ORDER BY distance, id
+LIMIT 4;
+```
+
+```text
+┌────────────┬──────────┬───────┬─────────────┐
+│     id     │ distance │ hops  │ predecessor │
+│    Utf8    │ Float64  │ Int64 │    Utf8     │
+├────────────┼──────────┼───────┼─────────────┤
+│ Valjean    │      0.0 │     0 │ NULL        │
+│ Babet      │      1.0 │     1 │ Valjean     │
+│ Bossuet    │      1.0 │     1 │ Valjean     │
+│ Claquesous │      1.0 │     1 │ Valjean     │
+└────────────┴──────────┴───────┴─────────────┘
+```
+
+A node the source cannot reach has no row: on a graph in several pieces, only the source's own piece comes back, and with `direction => 'out'` only the nodes reachable along out-edges. Every member of the karate club is within three friendships of member 0:
+
+```sql
+SELECT distance, count(*) AS members
+FROM distances(karate, source => 0, direction => 'both')
+GROUP BY distance
+ORDER BY distance;
+```
+
+```text
+┌──────────┬─────────┐
+│ distance │ members │
+│ Float64  │  Int64  │
+├──────────┼─────────┤
+│      0.0 │       1 │
+│      1.0 │      16 │
+│      2.0 │       9 │
+│      3.0 │       8 │
+└──────────┴─────────┘
+```
+
+When a node has several shortest paths, `distances` takes the one of fewest edges, and among those the one whose predecessor comes first in the graph's node order (the vertex table's order, or else the order the ids first appear in the edge table). So a query returns the same rows every time, on any number of threads. Weights must be non-negative.
 
 ### random_walk
 

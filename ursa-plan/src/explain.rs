@@ -183,9 +183,12 @@ fn line(plan: &Plan) -> String {
                 "avg_path_length({}direction={direction:?})",
                 sample.map(|s| format!("sample={s}, ")).unwrap_or_default()
             ),
-            GraphStat::Diameter { approximate } => {
-                format!("diameter(approximate={approximate}, direction={direction:?})")
-            }
+            GraphStat::Diameter { approximate } => format!(
+                "diameter({}direction={direction:?})",
+                approximate
+                    .map(|a| format!("approximate={a}, "))
+                    .unwrap_or_default()
+            ),
         },
         Plan::Invalid { .. } => "<invalid>".into(),
     };

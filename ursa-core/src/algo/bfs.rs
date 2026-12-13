@@ -10,6 +10,12 @@
 //! top-down level on every thread, in a way that finds the nodes in the same
 //! order and from the same parents as one thread does (URSA-81).
 //!
+//! `shortest_path` searches from both ends when the reverse adjacency is at
+//! hand (URSA-104): forward from the source, backward from the target, until
+//! the two meet, and returns the same path the one-ended search would. With
+//! direction `out` and no transpose in memory it searches from the source
+//! alone, as before, rather than build one for a point query.
+//!
 //! Direction is a per-operation parameter. `Both` is a true undirected walk over
 //! out- and in-neighbours, via the shared [`Topology::for_each_neighbor`] /
 //! [`Topology::for_each_weighted_neighbor`] helpers.
@@ -67,14 +73,229 @@ pub fn shortest_path_masked(
     target: u32,
     dir: Direction,
 ) -> Option<Vec<u32>> {
+    shortest_path_counted(topo, mask, source, target, dir, true).0
+}
+
+/// [`shortest_path_masked`], with the number of nodes the search reached
+/// (each endpoint counted once per side that starts from it). With
+/// `bidirectional` false it is always the one-ended search: the reference
+/// the two-ended one is compared with, in tests and in the `rmat_kernel`
+/// example. Not a stable interface.
+#[doc(hidden)]
+pub fn shortest_path_counted(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    source: u32,
+    target: u32,
+    dir: Direction,
+    bidirectional: bool,
+) -> (Option<Vec<u32>>, usize) {
     let n = topo.n_nodes();
     if (source as usize) >= n || (target as usize) >= n {
-        return None;
+        return (None, 0);
     }
     if source == target {
-        return Some(vec![source]);
+        return (Some(vec![source]), 1);
+    }
+    let mut touched = 0;
+    let path = if bidirectional && reverse_at_hand(topo, mask, dir) {
+        two_ended(topo, mask, source, target, dir, &mut touched)
+    } else {
+        one_ended(topo, mask, source, target, dir, &mut touched)
+    };
+    (path, touched)
+}
+
+/// `dir` walked backwards: a `u -> v` step in `dir` is a `v -> u` step in
+/// the result, through the same edge row.
+fn reversed(dir: Direction) -> Direction {
+    match dir {
+        Direction::Out => Direction::In,
+        Direction::In => Direction::Out,
+        Direction::Both => Direction::Both,
+    }
+}
+
+/// Whether a search from the target, against `dir`, costs nothing to set
+/// up. In direction `in` or `both` the one-ended search reads the
+/// in-adjacency anyway, so the transpose is built either way; in direction
+/// `out` it is used only if it is in memory or stored in the index file
+/// ([`Topology::incoming_is_cheap`], the rule the frontier kernels use): a
+/// point query never builds it (URSA-104). With a mask, the adjacency only
+/// the backward side reads must be in memory with its edge ids built as
+/// well, as building them is a pass over every edge.
+fn reverse_at_hand(topo: &Topology, mask: Option<&EdgeMask>, dir: Direction) -> bool {
+    let ids_ready = |adj: &crate::topology::Adjacency| mask.is_none() || adj.edge_ids.is_built();
+    match dir {
+        Direction::Out if mask.is_none() => topo.incoming_is_cheap(),
+        Direction::Out => topo.incoming_if_built().is_some_and(ids_ready),
+        Direction::In => ids_ready(topo.out()),
+        Direction::Both => true,
+    }
+}
+
+/// The edges a step from `frontier` in `dir` reads.
+fn frontier_edges(topo: &Topology, dir: Direction, frontier: &[u32]) -> u64 {
+    let deg = |adj: &crate::topology::Adjacency| -> u64 {
+        frontier.iter().map(|&u| u64::from(adj.degree(u))).sum()
+    };
+    match dir {
+        Direction::Out => deg(topo.out()),
+        Direction::In => deg(topo.incoming()),
+        Direction::Both => deg(topo.out()) + deg(topo.incoming()),
+    }
+}
+
+/// One level of one side of [`two_ended`]: every node first reached from
+/// `frontier` in `dir` gets `seen[v] = mark` and goes to `next`, in the
+/// order the one-ended search would find it. Whether one of them has been
+/// reached by the other side (`other[v] != 0`).
+#[allow(clippy::too_many_arguments)]
+fn expand(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    dir: Direction,
+    frontier: &[u32],
+    seen: &mut [u32],
+    other: &[u32],
+    mark: u32,
+    next: &mut Vec<u32>,
+) -> bool {
+    let mut met = false;
+    next.clear();
+    for &u in frontier {
+        topo.for_each_neighbor(u, dir, mask, |v| {
+            if seen[v as usize] == 0 {
+                seen[v as usize] = mark;
+                met |= other[v as usize] != 0;
+                next.push(v);
+            }
+        });
+    }
+    met
+}
+
+/// The bidirectional search (URSA-104): a BFS from `source` along `dir` and
+/// one from `target` against it, a whole level at a time, each step growing
+/// the side whose frontier has fewer edges to read, until a level reaches a
+/// node the other side has. Serial, so the same on any thread count.
+///
+/// It returns the path the one-ended search returns. That search keeps, for
+/// each node, the first frontier node to reach it, and its levels come out
+/// in the order of their nodes' first-found paths. So the path it returns
+/// is the least shortest path when a path is read as the positions of its
+/// steps in their nodes' neighbour lists, compared position by position.
+/// Here that path is walked from the source: at each node, the first
+/// neighbour (in `for_each_neighbor` order) that is one step nearer the
+/// target along a shortest path. That needs the distance to the target of
+/// every node on a shortest path, which the backward side gives for its
+/// half; the forward half's nodes get theirs by a walk back from the
+/// meeting level over the forward levels (the on-path nodes alone).
+///
+/// The scratch is zero while untouched, as the one-ended search's, so a
+/// search writes only the pages it reaches.
+fn two_ended(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    source: u32,
+    target: u32,
+    dir: Direction,
+    touched: &mut usize,
+) -> Option<Vec<u32>> {
+    let n = topo.n_nodes();
+    let back = reversed(dir);
+    // fwd[v] is the distance from the source plus one, bwd[v] the distance
+    // to the target plus one; 0 while not reached. A distance is below
+    // `n <= u32::MAX`, so the plus one fits.
+    let mut fwd = vec![0u32; n];
+    let mut bwd = vec![0u32; n];
+    fwd[source as usize] = 1;
+    bwd[target as usize] = 1;
+    *touched += 2;
+    let (mut ff, mut bf) = (vec![source], vec![target]);
+    // The levels the frontiers are at.
+    let (mut a, mut b) = (0u32, 0u32);
+    let mut next = Vec::new();
+    loop {
+        if ff.is_empty() || bf.is_empty() {
+            return None;
+        }
+        // Ties go forward, so the choice depends on the graph alone.
+        let met = if frontier_edges(topo, dir, &ff) <= frontier_edges(topo, back, &bf) {
+            a += 1;
+            let met = expand(topo, mask, dir, &ff, &mut fwd, &bwd, a + 1, &mut next);
+            std::mem::swap(&mut ff, &mut next);
+            *touched += ff.len();
+            met
+        } else {
+            b += 1;
+            let met = expand(topo, mask, back, &bf, &mut bwd, &fwd, b + 1, &mut next);
+            std::mem::swap(&mut bf, &mut next);
+            *touched += bf.len();
+            met
+        };
+        if met {
+            break;
+        }
     }
 
+    // No level met before this one, so the distance is a + b; the forward
+    // level `a` nodes the backward side has reached are at exactly `b` from
+    // the target (one nearer would have met sooner), and they are the
+    // shortest paths' nodes at that level. Each forward level below gets
+    // its on-path nodes, and their distance to the target, from the level
+    // above: the nodes of the level with an edge into an on-path node.
+    let d = a + b;
+    let mut layer: Vec<u32> = ff
+        .iter()
+        .copied()
+        .filter(|&v| bwd[v as usize] != 0)
+        .collect();
+    for j in (0..a).rev() {
+        next.clear();
+        for &w in &layer {
+            topo.for_each_neighbor(w, back, mask, |u| {
+                if fwd[u as usize] == j + 1 && bwd[u as usize] == 0 {
+                    bwd[u as usize] = d - j + 1;
+                    next.push(u);
+                }
+            });
+        }
+        std::mem::swap(&mut layer, &mut next);
+    }
+
+    // From the source, the first neighbour a step nearer the target each
+    // time. Every node with `bwd` set has its true distance there, and
+    // every node on a shortest path has it set.
+    let mut path = Vec::with_capacity(d as usize + 1);
+    path.push(source);
+    let mut cur = source;
+    for j in 0..d {
+        let want = d - j; // a distance of d - j - 1, plus one
+        let mut step = None;
+        topo.for_each_neighbor(cur, dir, mask, |v| {
+            if step.is_none() && bwd[v as usize] == want {
+                step = Some(v);
+            }
+        });
+        cur = step.expect("a node on a shortest path has a next step");
+        path.push(cur);
+    }
+    debug_assert_eq!(cur, target);
+    Some(path)
+}
+
+/// The one-ended search: from `source` until a level reaches `target`. The
+/// fallback when the backward side would need a transpose built.
+fn one_ended(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    source: u32,
+    target: u32,
+    dir: Direction,
+    touched: &mut usize,
+) -> Option<Vec<u32>> {
+    let n = topo.n_nodes();
     // parent[v] is v's parent plus one, and 0 while v is unvisited (the source
     // is its own parent). Zero is the clean state so that the array comes
     // zeroed from the allocator and the pages a search never reaches are
@@ -83,6 +304,7 @@ pub fn shortest_path_masked(
     // `u32::MAX` (`n_nodes <= u32::MAX`), so the plus one fits.
     let mut parent = vec![0u32; n];
     parent[source as usize] = source + 1;
+    *touched += 1;
     let mut frontier = vec![source];
     let mut next = Vec::new();
     let mut found = false;
@@ -99,6 +321,7 @@ pub fn shortest_path_masked(
             // changes no parent on the path.
             let marks = Parents(atomic_u32s(&mut parent));
             top_down_parallel(topo, dir, mask, &frontier, &mut claim, &marks, &mut next);
+            *touched += next.len();
             if parent[target as usize] != 0 {
                 found = true;
                 break 'search;
@@ -119,9 +342,11 @@ pub fn shortest_path_masked(
             });
             if hit {
                 found = true;
+                *touched += next.len();
                 break 'search;
             }
         }
+        *touched += next.len();
         std::mem::swap(&mut frontier, &mut next);
     }
 
@@ -630,6 +855,169 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A path and the nodes its search reached.
+    type Counted = (Option<Vec<u32>>, usize);
+
+    /// Both kernels on one query: the two-ended one (the reverse adjacency
+    /// and the edge ids are built first, so it runs whatever the direction
+    /// and mask) and the one-ended reference, with the nodes each reached.
+    fn both_kernels(
+        t: &Topology,
+        mask: Option<&EdgeMask>,
+        s: u32,
+        d: u32,
+        dir: Direction,
+    ) -> (Counted, Counted) {
+        let _ = (t.out().edge_ids.get(), t.incoming().edge_ids.get());
+        assert!(reverse_at_hand(t, mask, dir));
+        let two = shortest_path_counted(t, mask, s, d, dir, true);
+        let one = shortest_path_counted(t, mask, s, d, dir, false);
+        (two, one)
+    }
+
+    /// A random multigraph: duplicate edges, self loops, and (when sparse)
+    /// isolated nodes and many components.
+    fn multigraph(n: usize, m: usize, seed: u64) -> (Topology, EdgeMask) {
+        let mut st = seed;
+        let mut src = Vec::with_capacity(m + m / 8);
+        let mut dst = Vec::with_capacity(m + m / 8);
+        for _ in 0..m {
+            let u = (next(&mut st) % n as u64) as u32;
+            let v = match next(&mut st) % 16 {
+                0 => u, // a self loop
+                _ => (next(&mut st) % n as u64) as u32,
+            };
+            src.push(u);
+            dst.push(v);
+            if next(&mut st).is_multiple_of(8) {
+                // the same edge again
+                src.push(u);
+                dst.push(v);
+            }
+        }
+        let keep: Vec<bool> = (0..src.len())
+            .map(|_| !next(&mut st).is_multiple_of(3))
+            .collect();
+        (Topology::build(n, src, dst), EdgeMask::from_bools(&keep))
+    }
+
+    /// A `w` by `h` grid, edges right and down: many shortest paths between
+    /// most pairs, so the tie rule is what picks one.
+    fn grid(w: u32, h: u32) -> Topology {
+        let (mut src, mut dst) = (vec![], vec![]);
+        for y in 0..h {
+            for x in 0..w {
+                let u = y * w + x;
+                if x + 1 < w {
+                    src.push(u);
+                    dst.push(u + 1);
+                }
+                if y + 1 < h {
+                    src.push(u);
+                    dst.push(u + w);
+                }
+            }
+        }
+        Topology::build((w * h) as usize, src, dst)
+    }
+
+    #[test]
+    fn two_ended_finds_the_one_ended_path() {
+        let mut graphs: Vec<(String, Topology, Option<EdgeMask>)> = vec![];
+        for (n, m) in [(8, 10), (50, 60), (200, 500), (200, 3000), (2000, 1500)] {
+            for seed in [1u64, 2, 3] {
+                let (t, mask) = multigraph(n, m, seed * 1000 + m as u64);
+                // An undirected graph: the symmetric view, its own transpose.
+                let u = t.undirected();
+                let sym = Topology::from_undirected(n, u.offsets.clone(), u.targets.clone());
+                graphs.push((format!("n={n} m={m} seed={seed}"), t, Some(mask)));
+                graphs.push((format!("sym n={n} m={m} seed={seed}"), sym, None));
+            }
+        }
+        graphs.push(("grid".into(), grid(9, 7), None));
+        let mut st = 5;
+        let mut queries = 0;
+        for (name, t, mask) in &graphs {
+            let n = t.n_nodes() as u64;
+            for dir in [Direction::Out, Direction::In, Direction::Both] {
+                for mk in [None, mask.as_ref()] {
+                    for i in 0..150 {
+                        let s = (next(&mut st) % n) as u32;
+                        // Now and then the source itself.
+                        let d = if i % 25 == 0 {
+                            s
+                        } else {
+                            (next(&mut st) % n) as u32
+                        };
+                        let ((two, _), (one, _)) = both_kernels(t, mk, s, d, dir);
+                        assert_eq!(two, one, "{name} {dir:?} masked={} {s}->{d}", mk.is_some());
+                        assert_eq!(one, path_filled(t, mk, s, d, dir));
+                        queries += 1;
+                    }
+                }
+            }
+        }
+        assert!(queries > 10_000);
+        // Every pair of the grid, where ties are everywhere.
+        let t = grid(6, 5);
+        for s in 0..30 {
+            for d in 0..30 {
+                for dir in [Direction::Out, Direction::In, Direction::Both] {
+                    let ((two, _), (one, _)) = both_kernels(&t, None, s, d, dir);
+                    assert_eq!(two, one, "grid {dir:?} {s}->{d}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn direction_out_builds_no_transpose_for_a_point_query() {
+        let (t, mask) = multigraph(500, 2000, 9);
+        let mut st = 11;
+        for _ in 0..100 {
+            let s = (next(&mut st) % 500) as u32;
+            let d = (next(&mut st) % 500) as u32;
+            // Cold: the one-ended search, and the transpose stays unbuilt.
+            let cold = shortest_path_masked(&t, None, s, d, Direction::Out);
+            assert!(t.incoming_if_built().is_none());
+            assert_eq!(cold, path_filled(&t, None, s, d, Direction::Out));
+        }
+        // Built for something else, it is used; with a mask only once the
+        // in-adjacency's edge ids are built too.
+        let _ = t.incoming();
+        assert!(reverse_at_hand(&t, None, Direction::Out));
+        assert_eq!(
+            reverse_at_hand(&t, Some(&mask), Direction::Out),
+            t.incoming().edge_ids.is_built()
+        );
+        let _ = t.incoming().edge_ids.get();
+        assert!(reverse_at_hand(&t, Some(&mask), Direction::Out));
+    }
+
+    #[test]
+    fn two_ended_reaches_fewer_nodes() {
+        // A sparse random graph of 20 000 nodes, average degree 6: a search
+        // from one end reaches most of it before it finds a far target.
+        let (t, _) = multigraph(20_000, 60_000, 17);
+        let mut st = 23;
+        let (mut two_total, mut one_total, mut found) = (0usize, 0usize, 0);
+        for _ in 0..200 {
+            let s = (next(&mut st) % 20_000) as u32;
+            let d = (next(&mut st) % 20_000) as u32;
+            let ((two, a), (one, b)) = both_kernels(&t, None, s, d, Direction::Out);
+            assert_eq!(two, one);
+            found += usize::from(one.is_some());
+            two_total += a;
+            one_total += b;
+        }
+        println!(
+            "200 pairs, {found} connected: two-ended reached {two_total} nodes, \
+             one-ended {one_total}"
+        );
+        assert!(found > 100);
+        assert!(two_total * 4 < one_total, "{two_total} vs {one_total}");
     }
 
     /// Timing, not a check: a short search in a graph of 40M nodes, with the

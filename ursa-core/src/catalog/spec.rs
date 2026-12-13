@@ -9,7 +9,7 @@ use crate::topology::Direction;
 /// What kind of function a spec describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
-    /// A per-node algorithm: one value per node.
+    /// An algorithm: values per node, or edges it picks out ([`Shape`]).
     Algorithm,
     /// A layout: per-node `x` and `y` positions from one run.
     Layout,
@@ -37,6 +37,18 @@ pub enum Shape {
     PerNode,
     /// A single row.
     OneRow,
+    /// One row per edge the function picks out (`bridges`), in edge order.
+    /// The first outputs are the edge's keys, [`EDGE_KEYS`]: its endpoints
+    /// `src` and `dst` as dense node numbers ([`ColumnType::Node`]), in the
+    /// direction the edge row stores them, and the row itself, `edge`
+    /// ([`ColumnType::Edge`]). A function that reads edges as undirected
+    /// names an unordered pair by one of its rows (`bridges`: the first,
+    /// the smallest id), so `src` and `dst` are that row's, and the edge
+    /// joins the edge table on its row number. Any value columns follow the
+    /// keys. A front end shows ids in place of the node numbers and its own
+    /// row numbers in place of the edge ids, as it shows ids in place of a
+    /// per-node function's node order.
+    PerEdge,
 }
 
 /// A parameter value as the catalog stores it: a default, or a resolved
@@ -242,17 +254,28 @@ impl ParamSpec {
 /// The Arrow type of an output column, before any `dtype` narrowing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnType {
+    Boolean,
     UInt32,
     UInt64,
     Int64,
     Float32,
     Float64,
+    /// A dense node number (`UInt32`), an end of a [`Shape::PerEdge`] row:
+    /// a front end shows the node's id in its place.
+    Node,
+    /// An edge id (`UInt32`): the edge's row among the rows the topology was
+    /// built from ([`crate::topology::Adjacency::edge_ids`]). A front end
+    /// shows its own row number in its place.
+    Edge,
 }
 
 impl ColumnType {
+    /// The Arrow type the evaluator emits; a [`ColumnType::Node`] or
+    /// [`ColumnType::Edge`] is a `UInt32` a front end translates.
     pub fn data_type(&self) -> DataType {
         match self {
-            ColumnType::UInt32 => DataType::UInt32,
+            ColumnType::Boolean => DataType::Boolean,
+            ColumnType::UInt32 | ColumnType::Node | ColumnType::Edge => DataType::UInt32,
             ColumnType::UInt64 => DataType::UInt64,
             ColumnType::Int64 => DataType::Int64,
             ColumnType::Float32 => DataType::Float32,
@@ -342,7 +365,26 @@ impl FunctionSpec {
     pub fn reads_attribute(&self) -> bool {
         self.params.iter().any(|p| p.ty == ParamType::Attribute)
     }
+
+    /// Whether the Python library offers the function: all but
+    /// [`SQL_ONLY`]'s.
+    pub fn in_python(&self) -> bool {
+        !SQL_ONLY.contains(&self.name)
+    }
 }
+
+/// The functions only the SQL engine offers: added after the Python library
+/// was put on hold (it takes no new features), so it has no signature, no
+/// parity fixture and no plan verb for them.
+pub const SQL_ONLY: &[&str] = &["harmonic", "articulation_points", "bridges", "core_number"];
+
+/// The keys that open every [`Shape::PerEdge`] function's outputs: the
+/// edge's ends and its row.
+pub const EDGE_KEYS: [OutputSpec; 3] = [
+    out("src", ColumnType::Node),
+    out("dst", ColumnType::Node),
+    out("edge", ColumnType::Edge),
+];
 
 /// The function called `name`.
 pub fn lookup(name: &str) -> Option<&'static FunctionSpec> {
@@ -448,7 +490,8 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         family: Family::Algorithm,
         summary: "PageRank (pull-based fixpoint); a dangling node spreads its score to all nodes. Scores sum to 1 over every node and isolated nodes count too: with a vertex table more keys give lower scores.",
         networkx: Some(
-            "nx.pagerank(G, alpha=damping) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))",
+            "nx.pagerank(G, alpha=damping, max_iter=max_iter, tol=tol) (in: \
+             nx.pagerank(G.reverse()); both: nx.pagerank(U))",
         ),
         params: &[
             param(
@@ -461,15 +504,16 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             param(
                 "max_iter",
                 ParamType::Count,
-                Value::UInt(30),
-                "Iteration cap.",
+                Value::UInt(100),
+                "Iteration cap; a run that reaches it before converging says so in a notice.",
             )
             .within(Range::at_least(1.0)),
             param(
                 "tol",
                 ParamType::Float,
                 Value::Float(1e-6),
-                "Convergence tolerance on the L1 change.",
+                "Converged once an iteration changes the scores by less than node count × tol \
+                 in total (L1), as NetworkX.",
             )
             .within(Range::at_least(0.0)),
             WEIGHT,
@@ -555,15 +599,42 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
     FunctionSpec {
         name: "closeness",
         family: Family::Algorithm,
-        summary: "Closeness centrality, reachable / sum of distances.",
-        networkx: Some(
-            "nx.closeness_centrality(G.reverse(), wf_improved=False) \
-             (in: on G; both: on U)",
-        ),
-        params: &[WEIGHT, DTYPE, DIRECTION_ALL],
+        summary: "Closeness centrality: the reachable nodes over the sum of their distances, \
+                  scaled by the share of the other nodes reached (Wasserman-Faust), so a node \
+                  that reaches few nodes scores low. A node that reaches nothing scores 0, and \
+                  every node counts toward the share, isolated ones too: with a vertex table \
+                  more keys give lower scores.",
+        networkx: Some("nx.closeness_centrality(G.reverse()) (in: on G; both: on U)"),
+        params: &[
+            WEIGHT,
+            DTYPE,
+            DIRECTION_ALL,
+            param(
+                "wf_improved",
+                ParamType::Bool,
+                Value::Bool(true),
+                "Scale by the share of the other nodes reached; false gives reachable / sum \
+                 of distances, under which a node that reaches one neighbour scores 1.",
+            ),
+        ],
         outputs: &[out("closeness", ColumnType::Float64)],
         shape: Shape::PerNode,
         build: |v| Call::Closeness {
+            direction: v.direction("direction"),
+            wf_improved: v.bool("wf_improved"),
+        },
+    },
+    FunctionSpec {
+        name: "harmonic",
+        family: Family::Algorithm,
+        summary: "Harmonic centrality: the sum of 1 / distance over the nodes reached, not \
+                  normalised. An unreached node adds nothing, so it needs no correction on a \
+                  disconnected graph; a node that reaches nothing scores 0.",
+        networkx: Some("nx.harmonic_centrality(G.reverse()) (in: on G; both: on U)"),
+        params: &[WEIGHT, DIRECTION_ALL],
+        outputs: &[out("harmonic", ColumnType::Float64)],
+        shape: Shape::PerNode,
+        build: |v| Call::Harmonic {
             direction: v.direction("direction"),
         },
     },
@@ -576,8 +647,8 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             param(
                 "max_iter",
                 ParamType::Count,
-                Value::UInt(20),
-                "Iteration cap.",
+                Value::UInt(100),
+                "Sweep cap; labels still changing when it is reached are said in a notice.",
             )
             .within(Range::at_least(1.0)),
             SEED,
@@ -630,6 +701,57 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             seed: v.seed("seed"),
             parallel: v.opt_bool("parallel"),
         },
+    },
+    FunctionSpec {
+        name: "articulation_points",
+        family: Family::Algorithm,
+        summary: "Whether removing the node splits its connected component (a cut vertex), \
+                  reading edges as undirected; with pieces, how many parts the component falls \
+                  into without it (0 for a node with no edge, 1 if nothing is cut off), and \
+                  stranded, how many of its other nodes are left outside the largest part. A \
+                  node on a component of its own cuts nothing from the others.",
+        networkx: Some(
+            "nx.articulation_points(U) (pieces: how many of nx.biconnected_components(U) hold \
+             the node)",
+        ),
+        params: &[],
+        outputs: &[
+            out("articulation_point", ColumnType::Boolean),
+            out("pieces", ColumnType::UInt32),
+            out("stranded", ColumnType::UInt32),
+        ],
+        shape: Shape::PerNode,
+        build: |_| Call::ArticulationPoints,
+    },
+    FunctionSpec {
+        name: "bridges",
+        family: Family::Algorithm,
+        summary: "The edges whose removal splits a connected component, reading edges as \
+                  undirected: one (src, dst, edge) row per bridge, edge the row in the edge \
+                  table of the first edge joining its two nodes, src and dst that row's, rows \
+                  ordered by edge. A row each way between two nodes is one edge; two rows the \
+                  same way are two edges, so neither is a bridge. A self-loop never is.",
+        networkx: Some(
+            "nx.bridges(U) with no repeated row (with them: \
+             nx.bridges(nx.MultiDiGraph(rows).to_undirected()))",
+        ),
+        params: &[],
+        outputs: &EDGE_KEYS,
+        shape: Shape::PerEdge,
+        build: |_| Call::Bridges,
+    },
+    FunctionSpec {
+        name: "core_number",
+        family: Family::Algorithm,
+        summary: "The largest k such that the node is in the k-core, the largest subgraph in \
+                  which every node has k neighbours or more; reading edges as undirected, each \
+                  neighbour counted once (unlike degree) and self-loops ignored. A node with no \
+                  edge is 0.",
+        networkx: Some("nx.core_number(U) with self-loops removed"),
+        params: &[],
+        outputs: &[out("core_number", ColumnType::UInt32)],
+        shape: Shape::PerNode,
+        build: |_| Call::CoreNumber,
     },
     FunctionSpec {
         name: "layout_fa2",
@@ -841,25 +963,27 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
     FunctionSpec {
         name: "diameter",
         family: Family::Statistic,
-        summary: "The longest shortest path over reachable ordered pairs. By default \
-                  (approximate => true) it is a lower bound from a bounded sample of sources, \
-                  which may be below the true diameter; approximate => false gives the exact \
-                  value, at the cost of a search from every node.",
-        networkx: Some("nx.diameter(U) on a connected graph (both, approximate=False)"),
+        summary: "The longest shortest path over reachable ordered pairs. Exact by default when \
+                  that takes at most 2^30 node and edge visits (every graph of up to 4,096 \
+                  nodes and 258,000 edges); above that, a lower bound from 128 sources, with a \
+                  notice. approximate => false is always exact, at the cost of a search from \
+                  every node; approximate => true is always the bound.",
+        networkx: Some("nx.diameter(U) on a connected graph (both)"),
         params: &[
             param(
                 "approximate",
-                ParamType::Bool,
-                Value::Bool(true),
-                "true (the default): a lower bound from a bounded sample of sources, which may \
-                 be below the true diameter; false: the exact diameter.",
+                ParamType::OptionalBool,
+                Value::Null,
+                "NULL (the default): exact when the graph is small enough, otherwise a lower \
+                 bound, with a notice; false: always exact; true: always a lower bound from a \
+                 bounded sample of sources, which may be below the true diameter.",
             ),
             DIRECTION_ALL,
         ],
         outputs: &[out("diameter", ColumnType::Int64)],
         shape: Shape::OneRow,
         build: |v| Call::Diameter {
-            approximate: v.bool("approximate"),
+            approximate: v.opt_bool("approximate"),
             direction: v.direction("direction"),
         },
     },

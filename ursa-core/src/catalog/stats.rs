@@ -314,21 +314,96 @@ pub fn avg_path_length(
     }
 }
 
+/// How many BFS sources the diameter's lower bound searches from: a
+/// deterministic stride over the candidates ([`sample_sources`]).
+pub const DIAMETER_SAMPLE: usize = 128;
+
+/// The most work, in node and edge visits (sources × (nodes + edges read per
+/// search)), the diameter does to be exact when `approximate` is not given
+/// (URSA-132).
+///
+/// Each search reads at most every node and every edge once, so the exact
+/// diameter, a search from every candidate node, costs `n / 128` times the
+/// bound's [`DIAMETER_SAMPLE`] searches. 2^30 visits is what the bound itself
+/// does on a graph of 8M nodes and edges (128 × 2^23), so being exact by
+/// default never costs more than a bound costs on a mid-sized graph. It
+/// covers, in direction `out`, every graph of up to 4,096 nodes and 258,000
+/// edges, or 20,000 nodes and 33,000 edges (a network of a few thousand
+/// airports is exact). Above it the default is the bound, whatever the
+/// graph's size: 128 searches.
+pub const DIAMETER_EXACT_WORK: u64 = 1 << 30;
+
+/// The diameter, and the sources it was computed from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Diameter {
+    /// The longest shortest path over the reachable ordered pairs from the
+    /// sources searched.
+    pub value: i64,
+    /// The sources searched.
+    pub sources: usize,
+    /// The nodes the sources were drawn from: those at an end of a kept
+    /// edge (the others reach nothing and are reached by nothing).
+    pub candidates: usize,
+}
+
+impl Diameter {
+    /// Whether the value is the exact diameter: every candidate was searched
+    /// from. Otherwise it is a lower bound.
+    pub fn is_exact(&self) -> bool {
+        self.sources == self.candidates
+    }
+}
+
+/// Whether [`diameter`] with `approximate` unset is exact over `candidates`
+/// sources: when the bound would search from every one of them anyway, or
+/// the exact search's work is within [`DIAMETER_EXACT_WORK`].
+fn exact_by_default(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    candidates: usize,
+    dir: Direction,
+) -> bool {
+    if candidates <= DIAMETER_SAMPLE {
+        return true;
+    }
+    let edges = mask.map_or(topo.n_edges(), EdgeMask::n_kept) as u64;
+    // `Both` reads each row from either end.
+    let edges = if dir == Direction::Both {
+        2 * edges
+    } else {
+        edges
+    };
+    let per_search = topo.n_nodes() as u64 + edges;
+    (candidates as u64).saturating_mul(per_search) <= DIAMETER_EXACT_WORK
+}
+
 /// The diameter: the longest shortest path over reachable ordered pairs,
-/// following edges in `dir`. `approximate=false` is exact (the largest
-/// eccentricity over every source); `approximate=true` is a lower bound from a
-/// bounded deterministic sample of sources. `0` when no pair is reachable.
+/// following edges in `dir`. `0` when no pair is reachable.
+///
+/// - `approximate = Some(false)`: exact, the largest eccentricity over every
+///   source.
+/// - `Some(true)`: a lower bound from a deterministic stride of
+///   [`DIAMETER_SAMPLE`] sources, exact when the graph has no more nodes.
+/// - `None` (URSA-132): exact when that costs at most
+///   [`DIAMETER_EXACT_WORK`] visits, the bound otherwise.
+///
+/// [`Diameter::is_exact`] says which the value is.
 pub fn diameter(
     topo: &Topology,
     mask: Option<&EdgeMask>,
-    approximate: bool,
+    approximate: Option<bool>,
     dir: Direction,
-) -> i64 {
+) -> Diameter {
     let candidates = candidate_sources(topo, mask);
     let n = candidates.as_ref().map_or(topo.n_nodes(), Vec::len);
+    let approximate = approximate.unwrap_or_else(|| !exact_by_default(topo, mask, n, dir));
     // Approximate: sample a bounded number of sources (deterministic stride).
-    let frac = (approximate && n > 0).then(|| (128.0 / n as f64).min(1.0));
+    let frac = (approximate && n > 0).then(|| (DIAMETER_SAMPLE as f64 / n as f64).min(1.0));
     let sources = pick_sources(topo, candidates.as_deref(), frac);
     let (_sum, _count, max) = bfs_source_scan(topo, &sources, dir, mask);
-    max as i64
+    Diameter {
+        value: max as i64,
+        sources: sources.len(),
+        candidates: n,
+    }
 }

@@ -11,8 +11,10 @@
   },
   "dependencies": {
     "@astrojs/starlight": "0.43.1",
+    "@lucide/astro": "1.88.0",
     "astro": "7.4.12",
     "sharp": "0.35.5",
+    "simple-icons": "16.39.0",
     "ursa-design": "file:../ursa-design"
   },
   "devDependencies": {

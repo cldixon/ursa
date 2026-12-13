@@ -30,6 +30,18 @@ pub(crate) fn edge_order_rule() -> Arc<dyn PhysicalOptimizerRule + Send + Sync> 
     Arc::new(KeepEdgeOrder)
 }
 
+/// The physical optimizer rule that settles the ties of a top-k sort over an
+/// algorithm by the algorithm's row order (URSA-108).
+pub(crate) fn tie_order_rule() -> Arc<dyn PhysicalOptimizerRule + Send + Sync> {
+    Arc::new(super::tie_order::TieOrder)
+}
+
+/// The physical optimizer rule that reads an algorithm result's ids only for
+/// the rows a limit keeps (URSA-98).
+pub(crate) fn late_ids_rule() -> Arc<dyn PhysicalOptimizerRule + Send + Sync> {
+    Arc::new(super::late_ids::LateIds)
+}
+
 /// The physical optimizer rule, run last, that stops drawing the inputs a
 /// path search over a held index does not read.
 pub(crate) fn collapse_held_rule() -> Arc<dyn PhysicalOptimizerRule + Send + Sync> {

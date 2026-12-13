@@ -38,17 +38,137 @@
 //! In the browser (wasm32) there is no runtime to spawn on, and a plan with
 //! one partition gains nothing from a task: both are read serially, on the
 //! task that polls the reader.
+//!
+//! A build reads its scan in small units (URSA-70, [`in_units`]): the file
+//! scan under the build's plan is split into byte ranges of about
+//! [`UNIT_BYTES`] of file, a row group or two of Parquet, rather than one
+//! range per partition of the session. A row group belongs to the range its
+//! middle falls in, and the ranges follow one another through the files in
+//! the order the partitions did, so the rows come in the order they always
+//! did. Only a window of [`window`] units (twice the cores) decodes at once,
+//! the one being read first: a unit's task starts when the one `window`
+//! before it has been read. With a few large partitions, the partitions
+//! ahead filled the read-ahead within their first rows and waited, so the
+//! scan decoded about one partition at a time; small units ahead of the one
+//! being read finish within the read-ahead and are read soon after. What
+//! the read holds is still at most the read-ahead, plus a batch in hand and
+//! the row group being decoded for each of the `window` units.
 
 use std::sync::Arc;
 
 use datafusion::arrow::record_batch::RecordBatch;
+use datafusion::common::config::ConfigOptions;
+use datafusion::datasource::physical_plan::FileScanConfig;
+use datafusion::datasource::source::DataSourceExec;
 use datafusion::error::Result;
 use datafusion::execution::TaskContext;
+use datafusion::physical_plan::filter::FilterExec;
+use datafusion::physical_plan::projection::ProjectionExec;
+use datafusion::physical_plan::replace_children_if_necessary;
 use datafusion::physical_plan::{
     ExecutionPlan, ExecutionPlanProperties, SendableRecordBatchStream,
 };
 use datafusion::prelude::SessionConfig;
 use futures::StreamExt;
+
+/// About how many bytes of file one unit of a build's scan reads (see
+/// [`in_units`]): a row group or two of a Parquet file as most writers cut
+/// them.
+pub(crate) const UNIT_BYTES: u64 = 32 << 20;
+
+/// How many units of a scan decode at once: twice the cores, so each core
+/// has a unit to decode while the one being read is handed on.
+pub(crate) fn window() -> usize {
+    2 * std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+/// `plan` with the file scan under it split into units of about `unit`
+/// bytes of file ([`UNIT_BYTES`] in a build), for [`InOrder`] to read a
+/// window of at a time (see the module docs); `plan` itself where that is
+/// not sure to give the same rows in the same order. That is when `plan` is not a file scan under
+/// only projections and filters, when anything in it stops early (a limit),
+/// when the scan's files are grouped by partition values, or when the split
+/// is not the old ranges cut finer, in order (a scan that keeps a declared
+/// sort order splits otherwise).
+pub(crate) fn in_units(
+    plan: &Arc<dyn ExecutionPlan>,
+    config: &ConfigOptions,
+    unit: u64,
+) -> Arc<dyn ExecutionPlan> {
+    split_scan(plan, config, unit).unwrap_or_else(|| Arc::clone(plan))
+}
+
+/// [`in_units`]: `None` to keep `plan`.
+fn split_scan(
+    plan: &Arc<dyn ExecutionPlan>,
+    config: &ConfigOptions,
+    unit: u64,
+) -> Option<Arc<dyn ExecutionPlan>> {
+    if plan.fetch().is_some() {
+        return None;
+    }
+    if plan.downcast_ref::<ProjectionExec>().is_some()
+        || plan.downcast_ref::<FilterExec>().is_some()
+    {
+        let [child] = plan.children()[..] else {
+            return None;
+        };
+        let split = split_scan(child, config, unit)?;
+        return replace_children_if_necessary(Arc::clone(plan), vec![split]).ok();
+    }
+    let scan = plan.downcast_ref::<DataSourceExec>()?;
+    let files = scan.data_source().downcast_ref::<FileScanConfig>()?;
+    if files.limit.is_some() || files.output_partitioning.is_some() {
+        return None;
+    }
+    let bytes: u64 = files
+        .file_groups
+        .iter()
+        .flat_map(|g| g.iter())
+        .map(|f| f.effective_size())
+        .sum();
+    let units = usize::try_from(bytes.div_ceil(unit.max(1))).ok()?;
+    if units <= files.file_groups.len() {
+        return None;
+    }
+    let mut options = config.clone();
+    options.optimizer.repartition_file_min_size = 0;
+    let split = plan.repartitioned(units, &options).ok()??;
+    let split_files = split
+        .downcast_ref::<DataSourceExec>()?
+        .data_source()
+        .downcast_ref::<FileScanConfig>()?;
+    finer(files, split_files).then_some(split)
+}
+
+/// Whether `split`'s byte ranges, partition by partition, are `whole`'s cut
+/// finer: the same files in the same order, each old range covered by new
+/// ones that follow one another from its start to its end.
+fn finer(whole: &FileScanConfig, split: &FileScanConfig) -> bool {
+    let ranges = |config: &FileScanConfig| -> Vec<(String, u64, u64)> {
+        config
+            .file_groups
+            .iter()
+            .flat_map(|g| g.iter())
+            .map(|f| {
+                let (start, end) = f.range();
+                (f.path().to_string(), start, end)
+            })
+            .filter(|(_, start, end)| start < end)
+            .collect()
+    };
+    let mut pieces = ranges(split).into_iter().peekable();
+    for (path, start, end) in ranges(whole) {
+        let mut at = start;
+        while at < end {
+            match pieces.next() {
+                Some((p, s, e)) if p == path && s == at && e <= end => at = e,
+                _ => return false,
+            }
+        }
+    }
+    pieces.peek().is_none()
+}
 
 /// The most bytes of decoded batches the partitions read ahead of the one
 /// being read may hold between them by default: about 64M `Int64` endpoint
@@ -162,14 +282,24 @@ impl InOrder {
         context: &Arc<TaskContext>,
         budget: Option<usize>,
     ) -> Self {
+        Self::with_window(plan, context, budget, window())
+    }
+
+    /// [`Self::with_budget`], at most `window` partitions decoding at once.
+    fn with_window(
+        plan: &Arc<dyn ExecutionPlan>,
+        context: &Arc<TaskContext>,
+        budget: Option<usize>,
+        window: usize,
+    ) -> Self {
         let partitions = plan.output_partitioning().partition_count();
         #[cfg(not(target_arch = "wasm32"))]
         if let (Some(budget), true) = (budget, partitions > 1) {
             return Self {
-                inner: Inner::Parallel(parallel::Parallel::start(plan, context, budget)),
+                inner: Inner::Parallel(parallel::Parallel::start(plan, context, budget, window)),
             };
         }
-        let _ = budget;
+        let _ = (budget, window);
         Self {
             inner: Inner::Serial(Serial {
                 plan: Arc::clone(plan),
@@ -317,8 +447,17 @@ mod parallel {
         receivers: Vec<UnboundedReceiver<Item>>,
         /// The partition being read.
         head: usize,
-        /// The partitions' tasks, aborted when the reader is dropped.
-        _tasks: Vec<SpawnedTask<()>>,
+        /// What starts a partition's task.
+        plan: Arc<dyn ExecutionPlan>,
+        context: Arc<TaskContext>,
+        /// The partitions' senders, each taken when its task starts.
+        senders: Vec<Option<UnboundedSender<Item>>>,
+        /// How many partitions' tasks run at once, from the one being read.
+        window: usize,
+        /// The tasks of the partitions from the one being read on, aborted
+        /// when the reader is dropped; a task is let go once its partition
+        /// has been read.
+        tasks: Vec<Option<SpawnedTask<()>>>,
     }
 
     impl Parallel {
@@ -326,6 +465,7 @@ mod parallel {
             plan: &Arc<dyn ExecutionPlan>,
             context: &Arc<TaskContext>,
             limit: usize,
+            window: usize,
         ) -> Self {
             let partitions = plan.output_partitioning().partition_count();
             let budget = Arc::new(Budget {
@@ -337,22 +477,36 @@ mod parallel {
                 }),
                 changed: Notify::new(),
             });
-            let mut receivers = Vec::with_capacity(partitions);
-            let mut tasks = Vec::with_capacity(partitions);
-            for partition in 0..partitions {
-                let (tx, rx) = unbounded_channel();
-                receivers.push(rx);
-                let (plan, context) = (Arc::clone(plan), Arc::clone(context));
-                let budget = Arc::clone(&budget);
-                tasks.push(SpawnedTask::spawn(read_partition(
-                    plan, partition, context, budget, tx,
-                )));
-            }
-            Self {
+            let (senders, receivers) = (0..partitions)
+                .map(|_| {
+                    let (tx, rx) = unbounded_channel();
+                    (Some(tx), rx)
+                })
+                .unzip();
+            let mut parallel = Self {
                 budget,
                 receivers,
                 head: 0,
-                _tasks: tasks,
+                plan: Arc::clone(plan),
+                context: Arc::clone(context),
+                senders,
+                window: window.max(1),
+                tasks: (0..partitions).map(|_| None).collect(),
+            };
+            for partition in 0..parallel.window.min(partitions) {
+                parallel.spawn(partition);
+            }
+            parallel
+        }
+
+        /// Start `partition`'s task, if it has not started.
+        fn spawn(&mut self, partition: usize) {
+            if let Some(tx) = self.senders.get_mut(partition).and_then(Option::take) {
+                let (plan, context) = (Arc::clone(&self.plan), Arc::clone(&self.context));
+                let budget = Arc::clone(&self.budget);
+                self.tasks[partition] = Some(SpawnedTask::spawn(read_partition(
+                    plan, partition, context, budget, tx,
+                )));
             }
         }
 
@@ -368,7 +522,9 @@ mod parallel {
                         return Some(Err(e));
                     }
                     Some(Item::End) => {
+                        self.tasks[self.head] = None;
                         self.head += 1;
+                        self.spawn(self.head + self.window - 1);
                         self.budget.advance(self.head);
                     }
                     None => {
@@ -501,5 +657,75 @@ mod tests {
             values(InOrder::with_budget(&plan, &context, Some(1))).await,
             serial
         );
+        // A window of fewer partitions than the plan has, with room to read
+        // ahead and with none: each starts as the one before it is read.
+        for (budget, window) in [(MAX_READ_AHEAD, 1), (MAX_READ_AHEAD, 3), (1, 2)] {
+            let reader = InOrder::with_window(&plan, &context, Some(budget), window);
+            assert_eq!(values(reader).await, serial, "{budget} {window}");
+        }
+    }
+
+    /// A Parquet file of many row groups, and the plan of a scan of it in
+    /// `partitions` partitions, `filtered` or not.
+    async fn parquet_scan(
+        dir: &std::path::Path,
+        partitions: usize,
+        sql: &str,
+    ) -> (Arc<dyn ExecutionPlan>, Arc<TaskContext>) {
+        let file = dir.join("v.parquet");
+        if !file.exists() {
+            let ctx = SessionContext::new();
+            for sql in [
+                "SET datafusion.execution.parquet.max_row_group_size = 1000".to_string(),
+                format!(
+                    "COPY (SELECT value AS v FROM generate_series(0, 199999)) TO '{}'",
+                    file.display()
+                ),
+            ] {
+                ctx.sql(&sql).await.unwrap().collect().await.unwrap();
+            }
+        }
+        // No round-robin split above the scan, as a graph's edges have none
+        // (`KeepEdgeOrder`).
+        let config = SessionConfig::new()
+            .with_target_partitions(partitions)
+            .with_round_robin_repartition(false);
+        let ctx = crate::new_session_with_config(config);
+        let plan = ctx
+            .sql(&sql.replace("FILE", &file.display().to_string()))
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        (plan, ctx.task_ctx())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_scan_cut_into_units_gives_its_rows_in_the_same_order() {
+        let dir = tempfile::tempdir().unwrap();
+        for sql in [
+            "SELECT v FROM 'FILE'",
+            "SELECT v + 1 AS v FROM 'FILE' WHERE v % 3 <> 1",
+        ] {
+            let (plan, context) = parquet_scan(dir.path(), 2, sql).await;
+            let serial = values(InOrder::serial(&plan, &context)).await;
+            assert!(serial.len() > 100_000);
+            let config = context.session_config().options();
+            let units = in_units(&plan, config, 16 << 10);
+            let cut = units.output_partitioning().partition_count();
+            assert!(cut > 10, "{sql}: {cut} units");
+            assert_eq!(values(InOrder::serial(&units, &context)).await, serial);
+            let reader = InOrder::with_window(&units, &context, Some(MAX_READ_AHEAD), 3);
+            assert_eq!(values(reader).await, serial, "{sql}");
+            // Units as large as the partitions already are: kept as it is.
+            let whole = in_units(&plan, config, u64::MAX);
+            assert!(Arc::ptr_eq(&whole, &plan));
+        }
+        // A limit is not cut: each unit would stop at it.
+        let (plan, context) =
+            parquet_scan(dir.path(), 1, "SELECT v FROM 'FILE' LIMIT 150000").await;
+        let units = in_units(&plan, context.session_config().options(), 16 << 10);
+        assert!(Arc::ptr_eq(&units, &plan));
     }
 }

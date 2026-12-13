@@ -18,11 +18,11 @@
 use std::fmt;
 use std::sync::Arc;
 
-use datafusion::arrow::array::ArrayRef;
-use datafusion::arrow::datatypes::SchemaRef;
+use datafusion::arrow::array::{ArrayRef, UInt32Array};
+use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use datafusion::common::tree_node::{Transformed, TransformedResult, TreeNode};
-use datafusion::error::Result;
+use datafusion::error::{DataFusionError, Result};
 use datafusion::physical_expr::expressions::Column;
 use datafusion::physical_expr::utils::collect_columns;
 use datafusion::physical_expr::PhysicalExpr;
@@ -39,6 +39,14 @@ pub(crate) struct Columns {
     kept: Option<Vec<usize>>,
     /// The schema of the columns given.
     schema: SchemaRef,
+    /// Whether the `id` column, if given, is given as each node's number
+    /// (its row in the whole result, `UInt32`) in place of its id, for
+    /// [`super::late_ids`] to turn into ids after a limit.
+    node_numbers: bool,
+    /// Whether each row's number in the whole result is given too, as a
+    /// last column, for [`super::tie_order`] to settle the ties of a top-k
+    /// sort by.
+    row_numbers: bool,
 }
 
 impl Columns {
@@ -48,6 +56,58 @@ impl Columns {
             schema: Arc::clone(&full),
             full,
             kept: None,
+            node_numbers: false,
+            row_numbers: false,
+        }
+    }
+
+    /// Whether the `id` column (column 0 of a per-node result) is given as
+    /// node numbers ([`Self::with_node_numbers`]).
+    pub(crate) fn node_numbers(&self) -> bool {
+        self.node_numbers
+    }
+
+    /// These columns, with column 0 of the whole result, which must be
+    /// given, as node numbers: a `UInt32` column of the same name and no
+    /// nulls.
+    pub(crate) fn with_node_numbers(&self) -> Result<Self> {
+        let mut fields: Vec<_> = self.schema.fields().iter().cloned().collect();
+        let id = &fields[0];
+        fields[0] = Arc::new(
+            Field::new(id.name(), DataType::UInt32, false).with_metadata(id.metadata().clone()),
+        );
+        Ok(Self {
+            schema: Arc::new(Schema::new_with_metadata(
+                fields,
+                self.schema.metadata().clone(),
+            )),
+            full: Arc::clone(&self.full),
+            kept: self.kept.clone(),
+            node_numbers: true,
+            row_numbers: self.row_numbers,
+        })
+    }
+
+    /// Whether each row's number is given as a last column
+    /// ([`Self::with_row_numbers`]).
+    pub(crate) fn row_numbers(&self) -> bool {
+        self.row_numbers
+    }
+
+    /// These columns, then each row's number in the whole result: a
+    /// `UInt32` column named [`super::tie_order::ROW`], with no nulls.
+    pub(crate) fn with_row_numbers(&self) -> Self {
+        let mut fields: Vec<_> = self.schema.fields().iter().cloned().collect();
+        fields.push(Arc::new(super::tie_order::row_field()));
+        Self {
+            schema: Arc::new(Schema::new_with_metadata(
+                fields,
+                self.schema.metadata().clone(),
+            )),
+            full: Arc::clone(&self.full),
+            kept: self.kept.clone(),
+            node_numbers: self.node_numbers,
+            row_numbers: true,
         }
     }
 
@@ -80,18 +140,20 @@ impl Columns {
             schema: Arc::new(self.full.project(&kept)?),
             full: Arc::clone(&self.full),
             kept: Some(kept),
+            node_numbers: false,
+            row_numbers: false,
         })
     }
 
     /// A batch of `rows` rows of the columns given: `column(i)` builds
     /// column `i` of the whole result, and is asked for the given ones only,
-    /// in order.
+    /// in order; then the row numbers, if given.
     pub(crate) fn batch(
         &self,
         rows: usize,
         mut column: impl FnMut(usize) -> Result<ArrayRef>,
     ) -> Result<RecordBatch> {
-        let columns = match &self.kept {
+        let mut columns = match &self.kept {
             None => (0..self.full.fields().len())
                 .map(&mut column)
                 .collect::<Result<Vec<_>>>()?,
@@ -100,6 +162,11 @@ impl Columns {
                 .map(|&i| column(i))
                 .collect::<Result<Vec<_>>>()?,
         };
+        if self.row_numbers {
+            let n = u32::try_from(rows)
+                .map_err(|_| DataFusionError::Internal("more rows than u32 numbers".into()))?;
+            columns.push(Arc::new(UInt32Array::from_iter_values(0..n)));
+        }
         // A batch of no column still has its rows (`count(*)`).
         let options = RecordBatchOptions::new().with_row_count(Some(rows));
         Ok(RecordBatch::try_new_with_options(
@@ -112,18 +179,27 @@ impl Columns {
 
 /// `, projection=[a, b]` for an operator's `EXPLAIN` line when it does not
 /// give every column; nothing when it does.
+///
+/// Then `, node_numbers=[id]` when the `id` column is given as node numbers,
+/// and `, row_numbers=[__ursa_row]` when each row's number is given too.
 impl fmt::Display for Columns {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        if self.kept.is_none() {
-            return Ok(());
+        if self.kept.is_some() {
+            // The result's columns: not the row numbers, said after.
+            let given = self.schema.fields().len() - usize::from(self.row_numbers);
+            let names: Vec<&str> = self.schema.fields()[..given]
+                .iter()
+                .map(|field| field.name().as_str())
+                .collect();
+            write!(f, ", projection=[{}]", names.join(", "))?;
         }
-        let names: Vec<&str> = self
-            .schema
-            .fields()
-            .iter()
-            .map(|field| field.name().as_str())
-            .collect();
-        write!(f, ", projection=[{}]", names.join(", "))
+        if self.node_numbers {
+            write!(f, ", node_numbers=[{}]", self.schema.field(0).name())?;
+        }
+        if self.row_numbers {
+            write!(f, ", row_numbers=[{}]", super::tie_order::ROW)?;
+        }
+        Ok(())
     }
 }
 
@@ -234,5 +310,30 @@ mod tests {
         assert_eq!(none.to_string(), ", projection=[]");
         let batch = none.batch(7, |_| unreachable!("no column")).unwrap();
         assert_eq!((batch.num_columns(), batch.num_rows()), (0, 7));
+    }
+
+    /// Row numbers come last, numbered from 0, and are not among the
+    /// columns `EXPLAIN` lists as the result's (URSA-108).
+    #[test]
+    fn row_numbers_are_a_last_column() {
+        let full = Arc::new(Schema::new(vec![
+            Field::new("a", DataType::Int64, false),
+            Field::new("b", DataType::Int64, false),
+        ]));
+        let numbered = Columns::all(Arc::clone(&full))
+            .narrowed(&[1])
+            .unwrap()
+            .with_row_numbers();
+        assert!(numbered.row_numbers());
+        assert_eq!(
+            numbered.to_string(),
+            ", projection=[b], row_numbers=[__ursa_row]"
+        );
+        let batch = numbered
+            .batch(3, |_| Ok(Arc::new(Int64Array::from(vec![7; 3]))))
+            .unwrap();
+        assert_eq!(batch.schema(), *numbered.schema());
+        let rows = batch.column(1).as_any().downcast_ref::<UInt32Array>();
+        assert_eq!(rows.unwrap().values(), &[0, 1, 2]);
     }
 }
