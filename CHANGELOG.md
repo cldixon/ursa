@@ -50,6 +50,25 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ### Changed
 
+- **PageRank's defaults and stop are NetworkX's, and an answer that is not
+  final says so** (URSA-132). `pagerank` runs up to `max_iter => 100` (was
+  30) and stops when an iteration changes the scores by less than node
+  count × `tol` in total, as NetworkX does (it was `tol`), so its default
+  scores are NetworkX's default scores. A run that reaches `max_iter`
+  first returns its scores with a notice: `pagerank() did not converge in
+  100 iterations (max_iter => 100), so its scores are approximate; pass a
+  larger max_iter, such as max_iter => 1000`, alone or in
+  `algorithms(...)`, weighted or not. `label_propagation` runs up to
+  `max_iter => 100` sweeps (was 20), with the same notice when its labels
+  are still changing. `diameter` is exact by default when a search from
+  every node takes at most 2^30 node and edge visits (any graph of up to
+  4,096 nodes and 258,000 edges); above that it is a lower bound from 128
+  sources, with a notice. `approximate => false` is always exact and
+  `approximate => true` is always the bound, with no notice. Notices go to
+  stderr as `ursa: …`; `SET ursa.notices = 'off'` silences them. PageRank
+  scores change wherever the old run stopped at 30 iterations or by the
+  old stop, as do diameters that used to be bounds.
+
 - **`closeness` scales by the share of the graph a node reaches**
   (URSA-127). On a graph that is not strongly connected, closeness was the
   number of nodes a node reaches over the sum of their distances, so a node
