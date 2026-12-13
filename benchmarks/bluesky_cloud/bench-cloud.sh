@@ -83,8 +83,15 @@ cmd_push() {
     local version=${1:-$URSA_VERSION} repo
     repo=$(out RepositoryUri)
     aws ecr get-login-password | docker login --username AWS --password-stdin "${repo%%/*}"
+    # The build context is this directory plus the shared runner run.py imports
+    # (usecases/_runner/ursa_runner.py), staged together.
+    local ctx
+    ctx=$(mktemp -d)
+    cp "$here/Dockerfile" "$here/run.py" "$here/smoke_data.py" \
+        "$here/../../usecases/_runner/ursa_runner.py" "$ctx/"
     docker build --platform linux/arm64 --build-arg "URSA_VERSION=$version" \
-        -t "$repo:ursa-$version" "$here"
+        -t "$repo:ursa-$version" "$ctx"
+    rm -rf "$ctx"
     docker push "$repo:ursa-$version"
     say "pushed $repo:ursa-$version"
 }
