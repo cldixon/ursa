@@ -4,6 +4,6 @@
 ``--size mid`` and ``--size full`` write ``<cache>/<size>/``. Every size has
 the same columns, so the same queries run on each.
 
-See ``usecases/airlines/prep.py`` for a worked one: the standard library to
-clean, and the ``ursa`` binary to write Parquet.
+See ``usecases/karate/prep.py`` for a worked one: the ``ursa`` binary writes
+the Parquet files in SQL.
 """

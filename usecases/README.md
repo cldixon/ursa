@@ -8,6 +8,7 @@ contract and agent playbook**; this page is the practical part.
 | Directory | What it is |
 |---|---|
 | [`airlines/`](airlines/) | The world's airline routes (OpenFlights): hubs, bridges, shortest trips, and what breaks when Denver closes |
+| [`karate/`](karate/) | Zachary's karate club: the worked example, the template filled in with the 34-member club that ships with the Python package |
 | [`_runner/`](_runner/) | The shared runner: one `ursa` process per step, timed and measured, answers checked |
 | [`_template/`](_template/) | Every file in the contract, to copy for a new use case |
 
@@ -15,7 +16,7 @@ contract and agent playbook**; this page is the practical part.
 
 ```bash
 cargo build --release -p ursa-cli            # or put a released `ursa` on the PATH
-python3 usecases/airlines/run.py --size sample
+python3 usecases/karate/run.py --size sample
 ```
 
 `run.py` finds `ursa` on the `PATH`, else `target/release/ursa`; `--ursa PATH`
@@ -39,7 +40,7 @@ The comparison with other libraries is separate, as it needs them installed:
 ```bash
 uv venv /tmp/cmp -p 3.12 && uv pip install -p /tmp/cmp/bin/python \
   networkx==3.7 igraph==1.0.0 pyarrow numpy scipy
-/tmp/cmp/bin/python usecases/airlines/compare/compare.py --out /tmp/airlines-cmp \
+/tmp/cmp/bin/python usecases/karate/compare/compare.py --out /tmp/karate-cmp \
   --python /tmp/cmp/bin/python
 ```
 
@@ -49,8 +50,9 @@ uv venv /tmp/cmp -p 3.12 && uv pip install -p /tmp/cmp/bin/python \
    field is described in the template's copy. Pin each source to a version and a
    SHA-256, and check its licence allows a committed sample.
 2. `fetch.py` downloads every source once into `--cache` (default
-   `~/.cache/ursa-usecases/<slug>`), never into the repository. `airlines/fetch.py`
-   works for any use case whose sources are plain downloads.
+   `~/.cache/ursa-usecases/<slug>`), never into the repository. The airlines use
+   case's `fetch.py` works for any use case whose sources are plain downloads;
+   `karate/fetch.py` only checks files already in the repository.
 3. `prep.py --size sample` writes `sample/` (under 5 MB, committed, with a
    `PROVENANCE.md`); `--size mid` and `--size full` write `<cache>/<size>/` with
    the same columns, so the same queries run on every size.
