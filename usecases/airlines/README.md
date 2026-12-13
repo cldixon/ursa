@@ -190,11 +190,11 @@ Library quirks, and how `compare/cell.py` handles them:
   build plus kernel inside an already started Python with the libraries
   imported; `results.json` also has `process_s`, the whole process, which adds
   0.15 to 0.3 s of interpreter start and imports.
-- **PageRank.** NetworkX stops when the L1 change is below `n * tol` (Ursa:
-  below `tol`), so it is given `tol / n`. igraph solves exactly (PRPACK), so it
-  differs from the iterative answers in the fifth digit. Ursa's default is 30
-  iterations, which is not enough for weighted PageRank here (off by 2e-4,
-  URSA-132); the queries and the comparison ask for up to 100.
+- **PageRank.** Ursa and NetworkX both stop when the L1 change is below
+  `n * tol`. At the default `tol` (1e-6) that leaves scores up to 0.9% from the
+  converged ones here, enough to swap Beijing and Singapore in the weighted top
+  10, so the queries ask Ursa for `tol => 1e-12` and the comparison gives
+  NetworkX `tol / n`. igraph solves exactly (PRPACK).
 - **Shape.** Diameter and average trip length are over the ordered pairs of
   airports with a path between them, following routes in their direction.
   Clustering is on the routes as an undirected simple graph, 0 for an airport

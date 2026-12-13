@@ -24,7 +24,7 @@ CREATE PROPERTY GRAPH flights
   EDGE TABLES (routes SOURCE KEY (src) DESTINATION KEY (dst));
 
 SELECT id AS code, pagerank
-FROM pagerank(flights, weight => airlines, max_iter => 100)
+FROM pagerank(flights, weight => airlines, tol => 1e-12, max_iter => 1000)
 ORDER BY pagerank DESC, code LIMIT 10;
 
 -- Close Denver: the same routes without it, as a second graph.
