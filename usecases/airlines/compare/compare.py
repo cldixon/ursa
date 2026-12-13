@@ -72,7 +72,8 @@ URSA_SQL = {
     "denver_stranded": None,  # queries/05-denver-stranded.sql
     "louvain": "SELECT id, louvain FROM louvain(flights, seed => 1)",
     "weighted_pagerank": (
-        "SELECT id, pagerank FROM pagerank(flights, weight => airlines, max_iter => 1000, tol => 1e-12)"
+        "SELECT id, pagerank FROM pagerank(flights, weight => airlines,"
+        " max_iter => 1000, tol => 1e-12)"
     ),
     "network_shape": (
         "SELECT d.n_components AS components, d.density,"
@@ -82,7 +83,8 @@ URSA_SQL = {
         " AS avg_clustering FROM describe(flights, full => true) d"
     ),
     "country_pagerank": (
-        "SELECT id, pagerank FROM pagerank(country_flights, weight => routes, max_iter => 1000, tol => 1e-12)"
+        "SELECT id, pagerank FROM pagerank(country_flights, weight => routes,"
+        " max_iter => 1000, tol => 1e-12)"
     ),
     "country_betweenness": "SELECT id, betweenness FROM betweenness(country_flights)",
 }
