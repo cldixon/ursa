@@ -1,20 +1,14 @@
 # Rust
 /target
 **/*.rs.bk
-# Cargo.lock IS committed: this workspace produces a distributable wheel, so we
-# pin the exact arrow/datafusion/pyo3 resolution for reproducible builds.
+# Cargo.lock IS committed: this workspace ships the `ursa` binary, so we pin the
+# exact arrow/datafusion resolution for reproducible builds.
 
-# Python / maturin
+# Python (the benchmark and use-case scripts)
 __pycache__/
 *.py[cod]
 .venv/
-/dist
-/wheelhouse
-*.so
-*.pyd
-.pytest_cache/
 .ruff_cache/
-.mypy_cache/
 
 # Documentation site: build output and zensical's cache, never committed.
 /zensical-site/

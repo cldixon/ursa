@@ -1,6 +1,6 @@
 # Bundled dataset attributions
 
-The CSV files in `data/` are small, canonical graph datasets redistributed from
+The CSV files in this folder are small, canonical graph datasets redistributed from
 [NetworkX](https://networkx.org/) (3-clause BSD license), regenerated into a
 plain `src,dst[,weight]` / `id,<label>` CSV form. Each is a long-established
 public dataset widely used for teaching and benchmarking.
@@ -16,7 +16,5 @@ NetworkX bundles these graphs and ships them under the BSD license; the CSV
 regeneration here is a format change only. See
 <https://github.com/networkx/networkx/blob/main/LICENSE.txt>.
 
-Downloaded datasets (e.g. SNAP ego-Facebook) are **not** bundled — they are
-fetched from their original hosts on first use and cached locally; their terms
-are those of the upstream source (e.g. the
-[SNAP](https://snap.stanford.edu/data/) dataset terms).
+The Rust test suites, the CLI's docs tests and the web shell's sample data all
+read these files from here.

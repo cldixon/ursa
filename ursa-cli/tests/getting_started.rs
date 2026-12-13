@@ -17,7 +17,7 @@ use std::process::{Command, Output, Stdio};
 /// A directory holding the data files the page downloads.
 fn data_dir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../python/ursa/datasets/data");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../datasets");
     for file in ["karate_edges.csv", "karate_nodes.csv", "lesmis_edges.csv"] {
         std::fs::copy(data.join(file), dir.path().join(file)).unwrap();
     }

@@ -77,7 +77,7 @@ async fn describe_from_lists_the_columns() {
     .await;
     let karate = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../python/ursa/datasets/data/karate_edges.csv"
+        "/../datasets/karate_edges.csv"
     );
     for (sql, expected) in [
         ("DESCRIBE FROM t", "DESCRIBE SELECT * FROM t"),

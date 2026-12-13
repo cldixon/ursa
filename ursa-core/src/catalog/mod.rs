@@ -1,7 +1,7 @@
 //! The graph-function catalog: one description and one dispatch for every
 //! node-valued algorithm, layout, neighbour aggregation and whole-graph
-//! statistic, shared by every front end (the Python DataFrame library through
-//! `ursa-plan`, and the SQL engine).
+//! statistic, used by the SQL engine (`ursa-engine`). Its parameter names and
+//! defaults were first set by the Python DataFrame library, retired in 0.16.0.
 //!
 //! Three parts, used in this order:
 //!

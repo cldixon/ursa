@@ -36,7 +36,7 @@ async fn same(ctx: &SessionContext, sql: &str, expected: &str) {
 fn karate() -> &'static str {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../python/ursa/datasets/data/karate_edges.csv"
+        "/../datasets/karate_edges.csv"
     )
 }
 

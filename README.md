@@ -27,7 +27,7 @@ Or build it with Cargo (`cargo install ursa-cli`), or download a binary from the
 This example uses Zachary's karate club: 34 members and the 78 friendships between them. Download the edge list and start the shell with a database file:
 
 ```bash
-curl -LO https://raw.githubusercontent.com/cldixon/ursa/main/python/ursa/datasets/data/karate_edges.csv
+curl -LO https://raw.githubusercontent.com/cldixon/ursa/main/datasets/karate_edges.csv
 ursa club.ursa
 ```
 
@@ -106,7 +106,7 @@ SELECT * FROM GRAPH_TABLE (club
 
 Ursa is pre-1.0. The newest release is `ursa-cli` 0.15.3. The SQL surface may still change between minor versions. The [changelog](CHANGELOG.md) records every change.
 
-**The Python library is on hold.** Ursa started as a Python package, [`ursa-graph`](https://pypi.org/project/ursa-graph/), with a Polars-shaped API over the same engine. It still builds and its tests still run, but it gets no new features and may not be maintained. See [`python/README.md`](python/README.md).
+**The Python library is retired.** Ursa started as a Python package, `ursa-graph`, with a Polars-shaped DataFrame API. Ursa is now SQL-first, and the DataFrame library was removed in 0.16.0. Its last release, 0.5.0, is still in the git history (tag `v0.5.0`).
 
 ## How it is built
 
@@ -121,9 +121,9 @@ Ursa is written in Rust and built on [Apache DataFusion](https://datafusion.apac
 | `ursa-io` | Reading Parquet, CSV and JSON, locally or from object storage. |
 | `ursa-shell`, `ursa-server`, `ursa-viz` | The shell session shared by the CLI and the browser, `ursa serve`'s server, and the graph view. |
 | `ursa-wasm`, `web/` | The engine compiled to WebAssembly, and Ursa Shell. |
-| `ursa-plan`, `ursa-py`, `python/` | The Python library (on hold). |
+| `datasets/` | The small sample graphs (karate, Les Misérables, …) the docs, tests and shell use. |
 
-The design document is [`design/SPEC.md`](design/SPEC.md).
+The original design document, written for the retired Python library, is [`design/SPEC.md`](design/SPEC.md).
 
 ## Develop
 

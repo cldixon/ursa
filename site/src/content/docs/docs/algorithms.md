@@ -60,7 +60,7 @@ The karate edges are stored once per friendship, so `direction => 'both'` gives 
 
 ## Weights
 
-A weight is a column of the edge table, or an expression over its columns. Les Misérables has a `weight` column counting how often two characters appear together (download [`lesmis_edges.csv`](https://raw.githubusercontent.com/cldixon/ursa/main/python/ursa/datasets/data/lesmis_edges.csv) as you did the karate files):
+A weight is a column of the edge table, or an expression over its columns. Les Misérables has a `weight` column counting how often two characters appear together (download [`lesmis_edges.csv`](https://raw.githubusercontent.com/cldixon/ursa/main/datasets/lesmis_edges.csv) as you did the karate files):
 
 ```sql
 CREATE VIEW lesmis_edges AS SELECT * FROM 'lesmis_edges.csv';

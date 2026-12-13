@@ -21,7 +21,7 @@ fn karate_edges() -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("python/ursa/datasets/data/karate_edges.csv");
+        .join("datasets/karate_edges.csv");
     std::fs::read(path).unwrap()
 }
 

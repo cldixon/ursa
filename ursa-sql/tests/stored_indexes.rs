@@ -1057,7 +1057,7 @@ async fn indexes_without_a_stable_key_are_not_stored() {
 #[tokio::test(flavor = "multi_thread")]
 async fn string_ids_and_weights_work_with_a_loaded_index() {
     let dir = tempfile::tempdir().unwrap();
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../python/ursa/datasets/data");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../datasets");
     std::fs::copy(
         data.join("lesmis_edges.csv"),
         dir.path().join("lesmis_edges.csv"),

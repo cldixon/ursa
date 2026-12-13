@@ -10,7 +10,7 @@
 //! and output columns as the Python library's `ur.hop(edges, n,
 //! direction).from_(seeds)`, `ur.shortest_path(edges, source, target, weight,
 //! direction)` and `ur.random_walk(edges, start, steps, walks_per_node,
-//! seed)` (`python/ursa/_graph.py`, `ursa-plan`'s `result.rs`), with SQL's
+//! seed)` (the retired `python/ursa/_graph.py` and `ursa-plan`), with SQL's
 //! own names where #415 gave every role one name ([`PYTHON_NAMES`]): SQL's
 //! `steps` and `seeds` are Python's `n` and `start`, SQL's `random_seed` is
 //! `random_walk`'s `seed`, and SQL's `id` and `step` columns are

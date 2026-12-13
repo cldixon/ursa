@@ -34,7 +34,7 @@ env:
 
 jobs:
   lint:
-    name: Lint (ruff, ty)
+    name: Lint (ruff)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,21 +44,13 @@ jobs:
         with:
           enable-cache: true
 
-      # Static analysis only — install the dev tools but NOT the native extension.
-      # `--no-install-project` skips the maturin/DataFusion build, so this job
-      # returns in seconds instead of waiting on a full Rust compile. ruff and ty
-      # read the source (and the ursa._ursa stub), never the compiled module.
-      - name: Sync dev tools (no native build)
-        run: uv sync --locked --no-install-project
-
+      # The Python left in the repository is scripts: the benchmark harnesses
+      # and the use cases. ruff reads ruff.toml; no environment is needed.
       - name: ruff check
-        run: uv run --no-sync ruff check .
+        run: uvx ruff@0.15.22 check .
 
       - name: ruff format
-        run: uv run --no-sync ruff format --check .
-
-      - name: ty
-        run: uv run --no-sync ty check
+        run: uvx ruff@0.15.22 format --check .
 
   rust:
     name: Rust (fmt, clippy, test)
@@ -93,15 +85,12 @@ jobs:
       - name: clippy (ursa serve)
         run: cargo clippy -p ursa-cli --features serve --all-targets --locked -- -D warnings
 
-      # ursa-py is included here (not just core+plan): with `extension-module`
-      # behind a feature, ursa-py's rlib now links a normal interpreter, so its
-      # test binary builds. This guards the fix against regressing.
-      - name: test core + io + plan + py
-        run: cargo test -p ursa-core -p ursa-io -p ursa-plan -p ursa-py --locked
+      - name: test core + io
+        run: cargo test -p ursa-core -p ursa-io --locked
 
       # The SQL engine (#232): the engine session, the parser, the shell, and
-      # the `ursa` binary's integration tests (which read
-      # python/ursa/datasets/data).
+      # the `ursa` binary's integration tests (which read the bundled
+      # datasets in datasets/).
       - name: test engine + sql + shell + cli + wasm (natively)
         run: cargo test -p ursa-engine -p ursa-sql -p ursa-shell -p ursa-cli -p ursa-wasm --locked
 
@@ -130,7 +119,6 @@ jobs:
           ! cargo tree -p ursa-engine -e normal --locked | grep wgpu
           ! cargo tree -p ursa-cli -e normal --locked | grep wgpu
 
-      # Ensures ursa-py (PyO3 extension) also compiles.
       - name: check workspace
         run: cargo check --workspace --locked
 
@@ -267,55 +255,3 @@ jobs:
       - run: bun run check
       # The Graph view's timings (#430): the arithmetic behind graphTimings().
       - run: bun test tests/graph-timings.test.ts
-
-  pytest:
-    name: Python (pytest, ${{ matrix.os }} py${{ matrix.python }})
-    runs-on: ${{ matrix.os }}
-    # Exercise both ends of the supported range and a second OS: the 3.10 floor
-    # (requires-python / typing-extensions gate) and the newest 3.13 must both load
-    # the single abi3-py310 wheel, and macOS must compile + import (it was never
-    # built outside release before). Windows stays release-only (its first build of
-    # a change is the release build; a dry run covers it).
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, python: "3.10" }
-          - { os: ubuntu-latest, python: "3.13" }
-          - { os: macos-latest, python: "3.13" }
-    env:
-      # uv builds/tests against this interpreter (auto-provisioned if absent), so
-      # both steps below share one venv on the pinned version.
-      UV_PYTHON: ${{ matrix.python }}
-    steps:
-      - uses: actions/checkout@v4
-
-      # uv sync builds the maturin extension, so the Rust toolchain is needed here.
-      # Pinned to match rust-toolchain.toml (single source of truth for the version).
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.97.0
-
-      - name: Cache cargo build
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
-
-      - name: Sync (build extension + dev group)
-        run: uv sync --locked
-
-      - name: pytest
-        run: uv run --no-sync pytest
-
-      # Benchmark-harness smoke: prove the cross-library flywheel still runs and
-      # Ursa agrees with the NetworkX oracle on a tiny graph. Only on one leg —
-      # it reuses the extension already built above and just adds the bench group
-      # (typer/rich/rustworkx/networkx). Full benchmark runs happen off-CI on a
-      # real box; this only guards the harness from bit-rotting.
-      - name: Benchmark harness smoke
-        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
-        run: |
-          uv sync --locked --group bench
-          uv run --no-sync --group bench python benchmarks smoke

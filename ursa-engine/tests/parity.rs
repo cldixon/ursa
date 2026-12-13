@@ -10,8 +10,11 @@
 //! the Python library returns them. The traversals' parameters and defaults
 //! are compared with the Python signatures the fixture records.
 //!
-//! The Python side is recorded in `fixtures/parity.json` by
-//! `fixtures/generate_parity.py`; see that script for how to regenerate it.
+//! The Python side is recorded in `fixtures/parity.json`. The Python library
+//! and the script that wrote the fixture were retired in 0.16.0, so the file
+//! is now a frozen record of what that library returned: it cannot be
+//! regenerated, and a deliberate change to a function's output means editing
+//! the fixture by hand (or dropping the case).
 //!
 //! `layout_fa2` and `layout_fr` run as queries. The other layouts are hidden
 //! in SQL, as they are from Python's public API, so their cases cannot run as
@@ -324,7 +327,7 @@ async fn sql_matches_the_python_library() {
     assert!(cases.len() >= 100, "the fixture has {} cases", cases.len());
 
     let ctx = new_session();
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../python/ursa/datasets/data");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../datasets");
     let mut datasets = Vec::new();
     for case in cases {
         let dataset = case["dataset"].as_str().unwrap();
@@ -335,7 +338,7 @@ async fn sql_matches_the_python_library() {
         let path = data.join(case["csv"].as_str().unwrap());
         // A view (#311): the dataset's edges filtered, over a vertex table of
         // the whole dataset's nodes in its node order, as Python's filtered
-        // frame keeps them (see generate_parity.py).
+        // frame keeps them (as the retired generate_parity.py wrote it).
         let view = &document["views"][dataset];
         let filter = match view["filter"].as_str() {
             Some(condition) => format!(" WHERE {condition}"),

@@ -43,7 +43,7 @@ The engine is built on [Apache DataFusion](https://datafusion.apache.org/), so t
 
 ## The Python library
 
-Ursa began as a Python library, [`ursa-graph`](https://pypi.org/project/ursa-graph/) on PyPI, with a Polars-shaped DataFrame API over the same Rust core. It is on hold: Ursa is developed as a SQL engine now, and the library may not be maintained. Its algorithms are the same kernels and give the same values. See [its README](https://github.com/cldixon/ursa/tree/main/python).
+Ursa began as a Python library, `ursa-graph`, with a Polars-shaped DataFrame API over the same Rust core. It was retired in 0.16.0: Ursa is a SQL engine now. The SQL functions are the same kernels and give the values the library gave.
 
 ## Where to go next
 

@@ -1,5 +1,7 @@
 # Ursa — Polars-shaped dataframes for graph data
 
+> **Historical.** This is the original design of the Python DataFrame library (`ursa-graph`). That library, with its `ursa-plan` and `ursa-py` crates, was retired in 0.16.0: Ursa is SQL-first now, and the engine is `ursa-engine` behind the `ursa` CLI. The document is kept for the reasoning behind the kernels, the CSR index and the row-order rules, which the SQL engine inherited.
+
 > **Status:** Design specification / v0.1 README draft. This document serves two purposes: it is written *as* the entry-level user documentation for the eventual package, and it doubles as the authoritative design handoff for implementation. Sections marked **[IMPL]** are implementation guidance, not user docs.
 
 Ursa is an in-memory, single-machine graph analytics library with a dataframe-first API. It is to graph data what Polars is to tabular data: a Rust core, a lazy query engine, Apache Arrow throughout, and a fluent Python expression API — with graph traversals and graph algorithms as first-class citizens of the query plan.
