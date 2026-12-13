@@ -74,11 +74,15 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ### Changed
 
-- **PageRank's defaults and stop are NetworkX's, and an answer that is not
-  final says so** (URSA-132). `pagerank` runs up to `max_iter => 100` (was
-  30) and stops when an iteration changes the scores by less than node
-  count × `tol` in total, as NetworkX does (it was `tol`), so its default
-  scores are NetworkX's default scores. A run that reaches `max_iter`
+- **PageRank's defaults are NetworkX's, and an answer that is not final
+  says so** (URSA-132). `pagerank` runs up to `max_iter => 100` (was 30)
+  and still stops when an iteration changes the scores by less than `tol`
+  in total, the stop most engines use (cuGraph, graph-tool, the GAP
+  benchmark). NetworkX stops at node count × `tol` instead, which loosens
+  as the graph grows: its default scores on a graph of a few thousand nodes
+  can be a percent short of converged. Ursa's default scores are
+  NetworkX's at `tol=1e-6 / n`; `tol => 1e-6 * n` gives NetworkX's default
+  scores. A run that reaches `max_iter`
   first returns its scores with a notice: `pagerank() did not converge in
   100 iterations (max_iter => 100), so its scores are approximate; pass a
   larger max_iter, such as max_iter => 1000`, alone or in

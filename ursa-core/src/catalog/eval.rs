@@ -112,7 +112,7 @@ impl std::error::Error for DispatchError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Caveat {
     /// An iterative function reached its `max_iter` before its convergence
-    /// test passed: `pagerank` (the L1 change under node count × `tol`) or
+    /// test passed: `pagerank` (the L1 change under `tol`) or
     /// `label_propagation` (a sweep that changes no label).
     NotConverged {
         function: &'static str,

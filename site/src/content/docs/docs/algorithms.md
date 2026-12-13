@@ -81,7 +81,7 @@ LIMIT 3;
 ├─────────┼──────────┤
 │ Valjean │   0.0996 │
 │ Marius  │   0.0517 │
-│ Myriel  │   0.0393 │
+│ Myriel  │   0.0392 │
 └─────────┴──────────┘
 ```
 
@@ -151,7 +151,7 @@ Unscaled, every member that reaches only its own contacts (all at distance 1) sc
 
 A function whose default gives an answer that is not final says so in a notice: a line on stderr starting `ursa: `, beside the result, whether the function runs alone or in `algorithms(...)`. `SET ursa.notices = 'off'` silences them.
 
-- **`pagerank`** iterates until an iteration changes the scores by less than `tol` per node (node count × `tol` in total), or `max_iter` iterations. The defaults are NetworkX's, `max_iter => 100` and `tol => 1e-6`, so on a graph that converges the scores are NetworkX's. A run that reaches `max_iter` first returns the scores it has, with a notice:
+- **`pagerank`** iterates until an iteration changes the scores by less than `tol` in total (the L1 change, the scores summing to 1), or `max_iter` iterations. The defaults, `max_iter => 100` and `tol => 1e-6`, are NetworkX's values, and the stop is the one most graph engines use (cuGraph, graph-tool, the GAP benchmark), which leaves the scores within about 1e-5 of converged in total, on a graph of any size. NetworkX stops at node count × `tol` instead, which loosens as the graph grows: on a graph of a few thousand nodes its default scores can be a percent short of converged. To match NetworkX's default scores exactly, pass `tol => 1e-6 * <node count>`; to compare converged scores, give NetworkX `tol=1e-6 / <node count>`. A run that reaches `max_iter` first returns the scores it has, with a notice:
 
   ```text
   ursa: pagerank() did not converge in 100 iterations (max_iter => 100), so its scores are approximate; pass a larger max_iter, such as max_iter => 1000

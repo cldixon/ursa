@@ -99,15 +99,15 @@ LIMIT 3;
 │  id   │      pagerank       │
 │ Int64 │       Float64       │
 ├───────┼─────────────────────┤
-│    33 │ 0.10345460652842155 │
-│     0 │ 0.09923208031303205 │
-│    32 │ 0.07330616298815512 │
+│    33 │ 0.10346302655532816 │
+│     0 │ 0.09922606398153283 │
+│    32 │ 0.07331263552568053 │
 └───────┴─────────────────────┘
 ```
 
 - An algorithm returns one row per node: `id` plus a column named after the function (`pagerank`, `degree`, `louvain`, ...). Rows have no order: always `ORDER BY`.
 - A statistic (`density`, `diameter`, `avg_path_length`, `describe`) returns one row.
-- An answer that is not final by default comes with a notice on stderr (from 0.16): `pagerank` (defaults `max_iter => 100`, `tol => 1e-6`, NetworkX's, and NetworkX's stop: total change under node count × `tol`) and `label_propagation` (`max_iter => 100` sweeps) say when they stop at `max_iter` before converging; raise `max_iter`. `diameter` is exact by default up to 2^30 node and edge visits (any graph of 4,096 nodes and 258,000 edges), and above that a lower bound from 128 sources, with a notice; `approximate => false` is always exact, `approximate => true` always the bound.
+- An answer that is not final by default comes with a notice on stderr (from 0.16): `pagerank` (defaults `max_iter => 100`, `tol => 1e-6`, NetworkX's values, with the field's usual stop: total (L1) change of the scores under `tol`, not NetworkX's looser node count × `tol`) and `label_propagation` (`max_iter => 100` sweeps) say when they stop at `max_iter` before converging; raise `max_iter`. `diameter` is exact by default up to 2^30 node and edge visits (any graph of 4,096 nodes and 258,000 edges), and above that a lower bound from 128 sources, with a notice; `approximate => false` is always exact, `approximate => true` always the bound.
 - Weak points: `articulation_points(g)` returns per node `articulation_point` (removing it splits its component), `pieces` (how many parts the component falls into without it) and `stranded` (nodes outside the largest part); `core_number(g)` the node's k-core number, each neighbour counted once. `bridges(g)` returns one row per edge whose removal splits a component, not per node: `src`, `dst` and `edge` (the edge table's row, from 0), ordered by `edge`. Two rows the same way between two nodes are two edges, so neither is a bridge; a row each way is one edge. All three read edges as undirected and take no direction.
 - `edge_betweenness(g, sample =>, weight =>, seed =>, direction =>)` (from 0.16): Brandes betweenness per edge, unnormalized, one `(src, dst, edge, edge_betweenness)` row per edge ordered by `edge`, not per node. Every row is its own edge, so parallel rows share a pair; a self-loop scores 0. With `direction => 'both'`, one row per pair of nodes joined either way, named by its first row (as `bridges`). It does not go inside `algorithms()`.
 - `direction` is `'out'` (the default), `'in'` or `'both'`, in any case. For an undirected edge list stored once per edge, use `'both'` (`'undirected'` is refused). `triangle_count`, `clustering_coefficient`, `louvain`, `label_propagation`, `articulation_points`, `bridges` and `core_number` take no direction: they read the graph as undirected. `connected_components` takes `mode => 'weak'` or `'strong'` instead.
