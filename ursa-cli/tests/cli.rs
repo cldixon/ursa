@@ -1296,6 +1296,9 @@ closeness,algorithm,3,out in both
 harmonic,algorithm,2,out in both
 label_propagation,algorithm,3,\"\"
 louvain,algorithm,4,\"\"
+articulation_points,algorithm,0,\"\"
+bridges,algorithm,0,\"\"
+core_number,algorithm,0,\"\"
 layout_fa2,layout,9,\"\"
 layout_fr,layout,4,\"\"
 neighbors_agg,aggregation,4,out in both
