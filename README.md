@@ -106,8 +106,6 @@ SELECT * FROM GRAPH_TABLE (club
 
 Ursa is pre-1.0. The newest release is `ursa-cli` 0.15.3. The SQL surface may still change between minor versions. The [changelog](CHANGELOG.md) records every change.
 
-**The Python library is retired.** Ursa started as a Python package, `ursa-graph`, with a Polars-shaped DataFrame API. Ursa is now SQL-first, and the DataFrame library was removed in 0.16.0. Its last release, 0.5.0, is still in the git history (tag `v0.5.0`).
-
 ## How it is built
 
 Ursa is written in Rust and built on [Apache DataFusion](https://datafusion.apache.org/) and Apache Arrow.
@@ -118,12 +116,10 @@ Ursa is written in Rust and built on [Apache DataFusion](https://datafusion.apac
 | `ursa-sql` | Ursa's SQL statements (`CREATE PROPERTY GRAPH`, `GRAPH_TABLE`, `ATTACH`, …) on top of DataFusion's parser. |
 | `ursa-engine` | The SQL engine: a DataFusion session with graph plan nodes, the graph catalog, the index cache and the `.ursa` database file. |
 | `ursa-core` | The CSR graph index and the kernels. Parallel with `rayon`; compiles for `wasm32` without it. |
-| `ursa-io` | Reading Parquet, CSV and JSON, locally or from object storage. |
+| `ursa-io` | Edge columns to a graph index, the node-id rules, and the Parquet footer check. |
 | `ursa-shell`, `ursa-server`, `ursa-viz` | The shell session shared by the CLI and the browser, `ursa serve`'s server, and the graph view. |
 | `ursa-wasm`, `web/` | The engine compiled to WebAssembly, and Ursa Shell. |
 | `datasets/` | The small sample graphs (karate, Les Misérables, …) the docs, tests and shell use. |
-
-The original design document, written for the retired Python library, is [`design/SPEC.md`](design/SPEC.md).
 
 ## Develop
 

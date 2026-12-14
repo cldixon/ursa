@@ -1,6 +1,6 @@
 # ruff: lint + format for the repository's Python scripts (the benchmark
-# harnesses under benchmarks/ and the use cases under usecases/). There is no
-# Python package any more; CI runs `uvx ruff check .` and `uvx ruff format --check .`.
+# harnesses under benchmarks/ and the use cases under usecases/). CI runs
+# `uvx ruff check .` and `uvx ruff format --check .`.
 line-length = 100
 
 [lint]

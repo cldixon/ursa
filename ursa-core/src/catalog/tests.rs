@@ -77,47 +77,39 @@ fn names_are_unique_and_every_call_finds_its_spec() {
 }
 
 #[test]
-fn the_catalog_covers_the_python_api() {
-    let mut got: Vec<&str> = FUNCTIONS
-        .iter()
-        .filter(|s| s.in_python())
-        .map(|s| s.name)
-        .collect();
+fn the_catalog_lists_every_function() {
+    let mut got: Vec<&str> = FUNCTIONS.iter().map(|s| s.name).collect();
     got.sort_unstable();
     assert_eq!(
         got,
         [
+            "articulation_points",
             "avg_path_length",
             "betweenness",
+            "bridges",
             "closeness",
             "clustering_coefficient",
             "connected_components",
+            "core_number",
             "degree",
             "density",
             "describe",
             "diameter",
+            "edge_betweenness",
+            "harmonic",
             "label_propagation",
-            "layout_circle",
             "layout_fa2",
             "layout_fr",
-            "layout_random",
             "louvain",
             "neighbors_agg",
             "pagerank",
             "triangle_count",
         ]
     );
-    // The rest are the SQL engine's alone, and every name there is one.
-    let sql_only: Vec<&str> = FUNCTIONS
-        .iter()
-        .filter(|s| !s.in_python())
-        .map(|s| s.name)
-        .collect();
-    assert_eq!(sql_only, SQL_ONLY);
 }
 
 #[test]
-fn defaults_are_the_python_apis() {
+fn pagerank_defaults_are_networkxs() {
     let defaults = |name: &str| -> Vec<(&str, Value)> {
         lookup(name)
             .unwrap()
@@ -217,7 +209,7 @@ fn defaults_are_the_python_apis() {
 }
 
 #[test]
-fn weights_directions_and_dtypes_are_where_python_has_them() {
+fn weights_directions_and_dtypes_are_where_listed() {
     let with = |keep: fn(&FunctionSpec) -> bool| -> Vec<&str> {
         let mut v: Vec<&str> = FUNCTIONS
             .iter()
@@ -304,8 +296,6 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             ("core_number", Some(Metric)),
             ("layout_fa2", None),
             ("layout_fr", None),
-            ("layout_random", None),
-            ("layout_circle", None),
             ("neighbors_agg", Some(Metric)),
             ("density", None),
             ("avg_path_length", None),
@@ -521,7 +511,7 @@ fn checks_ranges() {
     }
     assert_eq!(out_of("louvain", "resolution", Arg::Int(-1)), "above 0");
     assert_eq!(out_of("louvain", "resolution", Arg::Float(0.0)), "above 0");
-    for function in ["layout_fa2", "layout_fr", "layout_random", "layout_circle"] {
+    for function in ["layout_fa2", "layout_fr"] {
         assert_eq!(out_of(function, "k", Arg::Int(0)), "above 0");
     }
     assert_eq!(
@@ -814,8 +804,12 @@ fn a_layout_runs_once_for_both_columns() {
     assert_eq!(eval.memo.len(), 1, "x and y share one run");
     assert_eq!(x.data_type(), &DataType::Float32);
     assert!(!Arc::ptr_eq(&x, &y));
-    eval.evaluate(&Call::LayoutCircle { k: 1.0 }, Inputs::default())
-        .unwrap();
+    let fa2 = lookup("layout_fa2")
+        .unwrap()
+        .resolve(Vec::<(&str, Arg)>::new())
+        .unwrap()
+        .call;
+    eval.evaluate(&fa2, Inputs::default()).unwrap();
     assert_eq!(eval.memo.len(), 2, "a different layout is a different run");
     assert_eq!(
         eval.column(&layout, Inputs::default(), 2, OutputDtype::F64)

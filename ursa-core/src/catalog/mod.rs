@@ -1,7 +1,6 @@
 //! The graph-function catalog: one description and one dispatch for every
 //! node-valued algorithm, layout, neighbour aggregation and whole-graph
-//! statistic, used by the SQL engine (`ursa-engine`). Its parameter names and
-//! defaults were first set by the Python DataFrame library, retired in 0.16.0.
+//! statistic, used by the SQL engine (`ursa-engine`).
 //!
 //! Three parts, used in this order:
 //!
@@ -55,5 +54,5 @@ pub use eval::{Caveat, DispatchError, Evaluator, Inputs, OutputDtype};
 pub use spec::{
     direction_name, lookup, names, parse_direction, Bound, ColumnType, Family, FunctionSpec,
     OutputKind, OutputSpec, ParamSpec, ParamType, Range, Shape, Value, ALL_DIRECTIONS, EDGE_KEYS,
-    FUNCTIONS, SQL_ONLY,
+    FUNCTIONS,
 };

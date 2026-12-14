@@ -1,6 +1,6 @@
 [package]
 name = "ursa-viz"
-description = "Ursa's graph view: a live ForceAtlas2 layout drawn with wgpu (WebGPU, WebGL2, or native), for the SQL shell and the DataFrame API alike."
+description = "Ursa's graph view: a live ForceAtlas2 layout drawn with wgpu (WebGPU, WebGL2, or native), for Ursa's SQL shell."
 version = "0.16.0-dev"
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,7 @@ categories = ["visualization", "graphics"]
 # here (default features off) to write graph results (#425).
 
 # A library first: the view takes a graph as a node count and dense src/dst
-# ids, so it knows nothing of SQL, DataFusion or Python. The `web` feature
+# ids, so it knows nothing of SQL or DataFusion. The `web` feature
 # adds the wasm-bindgen API the browser shell uses.
 [lib]
 crate-type = ["cdylib", "rlib"]

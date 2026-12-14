@@ -5,10 +5,6 @@ name: Release ursa-cli
 # the eight crates to crates.io, and makes a GitHub Release with the archives.
 # The nightly channel is nightly-cli.yml.
 #
-# This is the only release workflow: the Python package (ursa-graph) and its
-# release.yml were retired in 0.16.0. Its old GitHub Releases (v0.1.0 to
-# v0.5.0) stay as history.
-#
 # A release starts by itself when a release PR is merged: the merge to main
 # that changes ursa-cli's version to a release version (0.8.0, not 0.8.0-dev),
 # when the tag ursa-cli-v<version> does not exist yet. Every other merge to
@@ -289,8 +285,7 @@ jobs:
           prerelease=()
           if [[ "$VERSION" == *-* ]]; then prerelease=(--prerelease); fi
           # A stable release becomes the repository's latest (a prerelease
-          # never does). Until 0.16.0, --latest=false kept the retired Python
-          # package's release there.
+          # never does).
           gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \

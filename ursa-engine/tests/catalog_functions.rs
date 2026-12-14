@@ -1,7 +1,7 @@
 //! The M2 surface (#236): every catalog function, `weight =>`, `algorithms()`,
-//! statistics, subgraphs and `ursa_functions()`. Values against the Python
-//! library are in `parity.rs`; this file checks shapes, sharing, the index
-//! cache and the messages.
+//! statistics, subgraphs and `ursa_functions()`. Values against the
+//! reference fixture are in `parity.rs`; this file checks shapes, sharing,
+//! the index cache and the messages.
 
 use std::path::{Path, PathBuf};
 
@@ -269,7 +269,7 @@ async fn algorithms_errors() {
     }
 }
 
-/// Statistics: one row, no `id`, the Python API's parameters.
+/// Statistics: one row, no `id`.
 #[tokio::test]
 async fn statistics_return_one_row() {
     let ctx = session().await;
@@ -287,7 +287,7 @@ async fn statistics_return_one_row() {
 | 34      | 78      | 0.13903743315508021 | 4.588235294117647 | 1            | 0               |
 +---------+---------+---------------------+-------------------+--------------+-----------------+"
     );
-    // Without `full`, n_components is NULL, as in Python.
+    // Without `full`, n_components is NULL.
     assert_eq!(
         csv(
             &ctx,
@@ -385,8 +385,7 @@ async fn weights_match_getting_started() {
 | Enjolras | 0.036616581510694794 |
 +----------+----------------------+"
     );
-    // The Python library's louvain(weight=log10(1 + weight), seed=7), over a
-    // frame with that column precomputed.
+    // A weight expression, evaluated per edge (`log` is base 10).
     assert_eq!(
         table(
             &ctx,
@@ -507,8 +506,7 @@ async fn weight_errors() {
 }
 
 /// Getting Started, "Subgraphs": a graph over a filtered view is its own
-/// graph, whose nodes are the endpoints of the kept edges. The Python library
-/// gives 3 for a graph over the same rows.
+/// graph, whose nodes are the endpoints of the kept edges.
 #[tokio::test]
 async fn subgraphs_match_getting_started() {
     let ctx = new_session();
@@ -792,9 +790,9 @@ async fn every_function_runs_on_an_empty_graph() {
     }
 }
 
-/// The trivial layouts (`layout_random`, `layout_circle`) are hidden in SQL,
-/// as they are from Python's public API: a call fails as an unknown function
-/// does, and nothing suggests or lists them. `layout_fa2` and `layout_fr`
+/// The trivial layouts (`layout_random`, `layout_circle`) are not functions:
+/// a call fails as an unknown function does, and nothing suggests or lists
+/// them. `layout_fa2` and `layout_fr`
 /// are offered (`tests/layouts.rs`).
 #[tokio::test]
 async fn trivial_layouts_are_hidden() {

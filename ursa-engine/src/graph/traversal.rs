@@ -6,17 +6,9 @@
 //! ids rather than literals. So the traversals are not in
 //! `ursa_core::catalog`, whose specs, [`ursa_core::catalog::Call`]s and
 //! [`ursa_core::catalog::Evaluator`] describe per-node columns and one-row
-//! statistics; they are specified here, with the same names, defaults, checks
-//! and output columns as the Python library's `ur.hop(edges, n,
-//! direction).from_(seeds)`, `ur.shortest_path(edges, source, target, weight,
-//! direction)` and `ur.random_walk(edges, start, steps, walks_per_node,
-//! seed)` (the retired `python/ursa/_graph.py` and `ursa-plan`), with SQL's
-//! own names where #415 gave every role one name ([`PYTHON_NAMES`]): SQL's
-//! `steps` and `seeds` are Python's `n` and `start`, SQL's `random_seed` is
-//! `random_walk`'s `seed`, and SQL's `id` and `step` columns are
-//! `random_walk`'s `node` and `shortest_path`'s `hop`. The parity fixture
-//! records the Python signatures and outputs, and `tests/parity.rs` holds
-//! these specs to them through that table.
+//! statistics; they are specified here: names, defaults, checks and output
+//! columns, one name per role (#415). `tests/parity.rs` holds `hop`,
+//! `shortest_path` and `random_walk` to a recorded reference fixture.
 //!
 //! The literal parameters use the catalog's [`ParamType`]s and are checked by
 //! the catalog's rules (a count is a non-negative integer below 2^32, a seed a
@@ -26,11 +18,8 @@
 //! graph's id type: literals as they are planned, a subquery's values when
 //! the node runs ([`not_node_ids`] words the error for both).
 //!
-//! The kernels are `ursa_core::algo`'s, called exactly as `ursa-plan` calls
-//! them, so the rows are the Python library's, in the same order. One
-//! deliberate difference: SQL's `hop` names its columns `(seed, id,
-//! distance)`, where Python's `EdgeFrame` has `(src, dst)` and no distance
-//! (#328); the parity test compares `seed` and `id` with `src` and `dst`.
+//! The kernels are `ursa_core::algo`'s. `hop` names its columns `(seed, id,
+//! distance)` (#328).
 //!
 //! A literal node id that names no node of the graph is an error (#416):
 //! `hop(seeds =>): 99 is not a node of graph 'pg'`. Ids from a subquery are
@@ -38,13 +27,11 @@
 //! many were ([`TraversalSpec::strict_ids`]; `induced_edges`, whose node set
 //! may name anything, skips them always).
 //!
-//! `induced_edges` (#432) is SQL's own: the Python library has no function
-//! for the edges among a node set ([`TraversalSpec::python`] is false), so
-//! the parity test leaves it out and `tests/traversals.rs` holds it to the
-//! join it stands for. So is `distances` (URSA-128), the distance from one
-//! source to every node it reaches, which `tests/traversals.rs` holds to
-//! NetworkX's values, and so are `max_flow` and `min_cut` (URSA-130), the
-//! maximum flow between two nodes and the edges that bound it.
+//! `tests/traversals.rs` holds `induced_edges` (#432) to the join it stands
+//! for, and `distances` (URSA-128), the distance from one source to every
+//! node it reaches, to NetworkX's values; `max_flow` and `min_cut`
+//! (URSA-130) are the maximum flow between two nodes and the edges that
+//! bound it.
 
 use std::sync::Arc;
 
@@ -183,23 +170,10 @@ pub struct TraversalSpec {
     /// The parameters besides the graph, in SQL's order: the node ids first.
     pub params: &'static [TraversalParam],
     pub outputs: &'static [TraversalOutput],
-    /// Whether the Python library has the traversal, with the same
-    /// parameters and rows: the parity test holds those to it.
-    pub python: bool,
     /// Whether a literal node id that is not a node of the graph is an error
     /// (#416). Ids from a subquery are skipped either way, with a notice.
     pub strict_ids: bool,
 }
-
-/// The names SQL gives a traversal's parameters and columns where the Python
-/// library's differ (#415): `(function, SQL name, Python name)`.
-pub const PYTHON_NAMES: &[(&str, &str, &str)] = &[
-    ("hop", "steps", "n"),
-    ("random_walk", "seeds", "start"),
-    ("random_walk", "random_seed", "seed"),
-    ("random_walk", "id", "node"),
-    ("shortest_path", "step", "hop"),
-];
 
 impl TraversalSpec {
     /// The parameter called `name`.
@@ -307,7 +281,7 @@ const DIRECTION: TraversalParam = param(
     "Follow out-edges, in-edges, or both (the undirected view).",
 );
 
-/// Every traversal, in the Python API's order.
+/// Every traversal.
 pub static TRAVERSALS: &[TraversalSpec] = &[
     TraversalSpec {
         name: "hop",
@@ -343,7 +317,6 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                 Some(provenance::ROLE_DISTANCE),
             ),
         ],
-        python: true,
         strict_ids: true,
     },
     TraversalSpec {
@@ -384,7 +357,6 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
             out("step", OutputType::Int64, Some(provenance::ROLE_STEP)),
             out("cost", OutputType::Float64, None),
         ],
-        python: true,
         strict_ids: true,
     },
     TraversalSpec {
@@ -438,7 +410,6 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                 ..out("predecessor", OutputType::Id, None)
             },
         ],
-        python: false,
         strict_ids: true,
     },
     TraversalSpec {
@@ -477,7 +448,6 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
             out("step", OutputType::Int64, Some(provenance::ROLE_STEP)),
             out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
         ],
-        python: true,
         strict_ids: true,
     },
     TraversalSpec {
@@ -498,7 +468,6 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
             out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
             out("edge", OutputType::Int64, Some(provenance::ROLE_EDGE)),
         ],
-        python: false,
         strict_ids: false,
     },
     TraversalSpec {
@@ -519,7 +488,6 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
             OutputType::Float64,
             Some(provenance::ROLE_METRIC),
         )],
-        python: false,
         strict_ids: true,
     },
     TraversalSpec {
@@ -542,7 +510,6 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
             out("edge", OutputType::Int64, Some(provenance::ROLE_EDGE)),
             out("capacity", OutputType::Float64, None),
         ],
-        python: false,
         strict_ids: true,
     },
 ];
@@ -995,7 +962,7 @@ pub(crate) fn batch_of(
     type Build<'a> = Box<dyn FnOnce() -> ArrayRef + 'a>;
     let node = |dense: Vec<u32>| -> Build { Box::new(move || ids.gather_user(&dense)) };
     let int = |values: Vec<i64>| -> Build { Box::new(move || Arc::new(Int64Array::from(values))) };
-    // An id not in the graph reaches nothing (#225), as in ursa-plan.
+    // An id not in the graph reaches nothing (#225).
     let known = |i: usize| -> Vec<u32> { nodes[i].iter().flatten().copied().collect() };
     let (rows, builds): (usize, Vec<Build>) = match *traversal {
         Traversal::Hop { steps, direction } => {
@@ -1225,7 +1192,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_match_python() {
+    fn defaults_are_the_specs() {
         assert_eq!(
             call("hop", &[]).unwrap(),
             Traversal::Hop {
@@ -1371,19 +1338,6 @@ mod tests {
             "random_walk() has no parameter 'stepz'. Its parameters are: seeds, steps, \
              walks_per_node, random_seed"
         );
-    }
-
-    /// Every SQL name that differs from the Python library's is listed, so
-    /// the parity test can map it.
-    #[test]
-    fn python_names_are_sql_names() {
-        for (function, sql, _) in PYTHON_NAMES {
-            let spec = lookup(function).unwrap();
-            assert!(
-                spec.param(sql).is_some() || spec.outputs.iter().any(|o| o.name == *sql),
-                "{function} has no {sql}"
-            );
-        }
     }
 
     #[test]

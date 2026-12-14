@@ -88,11 +88,11 @@ mkdir -p "$bad"
 cp "$release/$name.tar.gz" "$bad/"
 printf '%s  %s\n' "0000000000000000000000000000000000000000000000000000000000000000" "$name.tar.gz" > "$bad/$name.tar.gz.sha256"
 
-# A releases listing, as GitHub's API returns it: the Python package's release
-# first, then an ursa-cli draft and prerelease, which must be skipped. Compact
+# A releases listing, as GitHub's API returns it: an older non-CLI release
+# (tag v*) first, then an ursa-cli draft and prerelease, which must be skipped. Compact
 # JSON, with a release body that mentions the keys the installer looks for.
 cat > "$work/www/releases.json" << EOF
-[{"tag_name":"v9.0.0","name":"Python","draft":false,"prerelease":false,"body":"not ursa-cli"},
+[{"tag_name":"v9.0.0","name":"v9.0.0","draft":false,"prerelease":false,"body":"not ursa-cli"},
 {"tag_name":"ursa-cli-v9.9.9","draft":true,"prerelease":false,"body":"a draft"},
 {"tag_name":"ursa-cli-v9.9.8","draft":false,"prerelease":true,"body":"\\"tag_name\\": \\"ursa-cli-v1.0.0\\", \\"draft\\": false"},
 {"tag_name":"ursa-cli-v$version","author":{"login":"x","id":1},"draft":false,"immutable":false,"prerelease":false,"body":"the one"},

@@ -28,9 +28,8 @@ Per dataset (an ``rmat-<size>-<int|str>.parquet`` from ``gen.py``), in a fresh
 
 Each SQL step reports the graph indexes it built and loaded
 (``URSA_INDEX_STATS=1``); after ``first_query`` the stored index's size on
-disk is recorded. Each step reports the number of result rows. (Until 0.16.0
-the Python DataFrame library ran the same steps alongside; it was retired, and
-the CSV keeps its ``engine`` and ``inner_s`` columns so old rows still load.)
+disk is recorded. Each step reports the number of result rows. (The CSV's
+``engine`` and ``inner_s`` columns are kept so older rows still load.)
 
 A step that runs past ``--timeout`` or whose memory passes ``--mem-limit-gb`` is
 killed and recorded as ``timeout`` or ``memory``; a failing step is recorded

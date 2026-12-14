@@ -16,7 +16,7 @@ most people meet. Here they are in Ursa, three questions, one SQL file each.
 Members are nodes, 0 to 33, each with the side they joined after the split:
 the instructor's ("Mr. Hi", member 0) or the administrator's ("Officer",
 member 33). Friendships are edges, with no direction. The data ships with Ursa's
-Python package, so there is nothing to download.
+repository, so there is nothing to download.
 
 ```sql
 CREATE PROPERTY GRAPH club

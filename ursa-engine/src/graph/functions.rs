@@ -3,15 +3,11 @@
 //! the wording of every message about them.
 //!
 //! The catalog is the single source of truth for names, parameters, defaults,
-//! accepted values and output types, shared with the Python library, so a call
-//! means the same thing in both. This module only adds SQL's choices:
+//! accepted values and output types. This module only adds SQL's choices:
 //!
-//! - **Which functions.** Every algorithm, every statistic, the neighbour
-//!   aggregation, and the force-directed layouts `layout_fa2` and `layout_fr`
-//!   (#395), which return `(id, x, y)`. The trivial layouts (`layout_random`,
-//!   `layout_circle`) are left out ([`in_sql`]), as they are from the Python
-//!   library's public API: a call fails as an unknown function would, and no
-//!   message or listing names them.
+//! - **Which functions.** Every catalog function: every algorithm, every
+//!   statistic, the neighbour aggregation, and the force-directed layouts
+//!   `layout_fa2` and `layout_fr` (#395), which return `(id, x, y)`.
 //! - **Node values.** The neighbour aggregation (`neighbors_agg`) reads one
 //!   value per node. SQL gives them as a query of `(id, value)` rows,
 //!   `values => (SELECT id, age FROM people)` ([`VALUES`], a parameter only
@@ -42,8 +38,8 @@ use std::fmt;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::catalog::{
-    self, Arg, Call, ColumnType, Expected, Family, FunctionSpec, OutputSpec, ParamError,
-    ParamErrorKind, ParamSpec, ParamType, Range, Shape, Value,
+    self, Arg, Call, ColumnType, Expected, FunctionSpec, OutputSpec, ParamError, ParamErrorKind,
+    ParamSpec, ParamType, Range, Shape, Value,
 };
 
 /// The multi-algorithm table function: `algorithms(g, degree(), c => louvain())`.
@@ -52,25 +48,14 @@ pub const ALGORITHMS: &str = "algorithms";
 /// The function catalog as a table: `SELECT * FROM ursa_functions()`.
 pub const URSA_FUNCTIONS: &str = "ursa_functions";
 
-/// Whether SQL can call `spec` (see the module docs). Everything the engine
-/// reads from `ursa_core::catalog` goes through this predicate, so a function
-/// it rejects is unknown to SQL: not callable, not suggested, not listed by
-/// `ursa_functions()`.
-fn in_sql(spec: &FunctionSpec) -> bool {
-    spec.family != Family::Layout || SQL_LAYOUTS.contains(&spec.name)
-}
-
-/// The layouts SQL offers.
-const SQL_LAYOUTS: &[&str] = &["layout_fa2", "layout_fr"];
-
-/// The catalog function called `name`, if SQL can call it.
+/// The catalog function called `name`.
 pub fn lookup(name: &str) -> Option<&'static FunctionSpec> {
-    catalog::lookup(name).filter(|s| in_sql(s))
+    catalog::lookup(name)
 }
 
-/// Every catalog function SQL can call, in catalog order.
+/// Every catalog function, in catalog order.
 pub fn specs() -> impl Iterator<Item = &'static FunctionSpec> {
-    catalog::FUNCTIONS.iter().filter(|s| in_sql(s))
+    catalog::FUNCTIONS.iter()
 }
 
 /// The names of the graph table functions: the catalog's, the traversals,
@@ -194,9 +179,7 @@ pub fn duckpgq_path_function(name: &str) -> Option<String> {
 }
 
 /// `describe`'s count of the edges left out of the graph because an endpoint
-/// is NULL (#336) or not a key of its vertex table (#311). SQL's own column:
-/// the Python library refuses a NULL endpoint, or drops it before the graph
-/// (`on_null="drop"`), and has no vertex table, so it would always be 0 there.
+/// is NULL (#336) or not a key of its vertex table (#311).
 pub const N_DROPPED_EDGES: OutputSpec = OutputSpec {
     name: "n_dropped_edges",
     ty: ColumnType::Int64,
@@ -447,8 +430,7 @@ pub fn direction_arg(function: &str, param: &str, text: &str) -> Result<String> 
 /// boolean or `NULL`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Literal {
-    /// The number's text, sign included, so it parses exactly as Python
-    /// parses the same text.
+    /// The number's text, sign included, so it parses exactly as written.
     Number(String),
     String(String),
     Boolean(bool),
@@ -712,7 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_match_python() {
+    fn defaults_are_the_catalogs() {
         assert_eq!(
             call("pagerank", &[]).unwrap(),
             Call::PageRank {
@@ -770,7 +752,7 @@ mod tests {
                 direction: Direction::Both
             }
         );
-        // An integer is a number, as Python's float parameters take an int.
+        // An integer is a number: a float parameter takes an int.
         assert!(call("pagerank", &[("damping", num("1"))]).is_ok());
         // The ends of a range that are values (#416), and a NULL where the
         // type takes one.
@@ -1115,10 +1097,9 @@ mod tests {
     }
 
     #[test]
-    fn the_trivial_layouts_are_hidden() {
+    fn there_are_no_trivial_layouts() {
         for name in ["layout_random", "layout_circle"] {
-            assert!(catalog::lookup(name).is_some(), "{name} is in the catalog");
-            assert!(lookup(name).is_none(), "{name} is hidden from SQL");
+            assert!(lookup(name).is_none(), "{name} is not a function");
             assert!(names().all(|n| n != name));
             assert!(specs().all(|s| s.name != name));
         }
@@ -1126,7 +1107,7 @@ mod tests {
             assert!(lookup(name).is_some(), "{name} is in SQL");
             assert!(names().any(|n| n == name));
         }
-        // No suggestion leads to a hidden name.
+        // No suggestion leads to a removed name.
         for typo in ["layout_randm", "layout_circl"] {
             let suggestion = did_you_mean(typo, names());
             assert!(

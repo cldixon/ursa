@@ -2,8 +2,8 @@
 //!
 //! The binding owns the window or canvas, the device and the frame loop; it
 //! calls [`View::step`] to advance the layout and [`View::draw`] to draw a
-//! frame into a texture. `web` is one such binding; a native window or a
-//! notebook widget would be others.
+//! frame into a texture. `web` is one such binding; a native window would be
+//! another.
 //!
 //! A binding with a frame loop draws with [`View::plan_frame`] and
 //! [`View::draw_planned`] (or [`View::draw_frame`], which is both), and
