@@ -2183,6 +2183,11 @@ fn finish_index(
 /// and what was written is freed at once) builds the ids with the index, as
 /// before #170: the query goes on, with a notice for a failed write. Rows
 /// already in source order need neither: their ids are the identity.
+///
+/// In the plain layout each row's target is written too (another 4 B an
+/// edge), so the in-adjacency, when a query asks for it, is one counting
+/// sort over the two files rather than a gather through the out-adjacency
+/// (URSA-73).
 fn spill(sources: &[u32], notifier: &Notifier) -> Option<Arc<dyn RowSource>> {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     if sources.len() >= RELABEL_MIN_EDGES {
@@ -2260,8 +2265,18 @@ fn relabelled(
         IndexLayout::Plain => None,
         IndexLayout::Compressed => timed_spill(&destination),
     };
-    let topology =
-        Topology::build_with_rows(ids.len(), source, destination, order, &mut timed_spill);
+    // In the plain layout, the rows' targets are kept beside their sources,
+    // so the in-adjacency is one counting sort over them (URSA-73). The
+    // compressed layout transposes its sorted segments instead.
+    let keep_targets = matches!(build.layout, IndexLayout::Plain);
+    let topology = Topology::build_keeping_rows(
+        ids.len(),
+        source,
+        destination,
+        order,
+        &mut timed_spill,
+        keep_targets,
+    );
     let building = since(started);
     let started = phase_clock(notifier);
     let topology = match build.layout {

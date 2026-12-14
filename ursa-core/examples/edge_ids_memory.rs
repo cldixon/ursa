@@ -15,7 +15,13 @@
 //!     --kernel pagerank --edges 16000000 --ids late
 //! ```
 //!
+//! `--keep-targets` keeps the rows' targets beside their sources (late ids
+//! only, as the engine builds a plain index, URSA-73): the in-adjacency is
+//! then a counting sort over them, not a gather through the out-adjacency.
+//!
 //! Kernels: `none` (the index alone), `transpose` (the in-adjacency alone),
+//! `delta` (the bytes the edge ids would take as varint-coded gaps within
+//! each segment, against 4 B/edge),
 //! `in-ids` (its edge ids too), `pagerank`, `components` (weak),
 //! `hop` (2 hops out of the hub), `bfs` (from the hub, both directions),
 //! `louvain` (serial, seed 1), and `weighted-pagerank` (which reads the edge
@@ -89,6 +95,7 @@ fn main() {
         Some("eager") => false,
         Some(other) => panic!("--ids is eager or late, not {other}"),
     };
+    let keep_targets = args.iter().any(|a| a == "--keep-targets");
     let scale = ((edges / 16) as f64).log2().round() as u32;
     let (src, dst) = rmat(edges, scale, 42);
     let base = status_mib("VmRSS:");
@@ -105,7 +112,14 @@ fn main() {
         #[cfg(not(unix))]
         None
     };
-    let t = Topology::build_with_rows(1 << scale, src, dst, NodeOrder::InDegree, &mut rows);
+    let t = Topology::build_keeping_rows(
+        1 << scale,
+        src,
+        dst,
+        NodeOrder::InDegree,
+        &mut rows,
+        keep_targets,
+    );
     let build = started.elapsed().as_secs_f64();
     let after_build = status_mib("VmRSS:");
 
@@ -120,6 +134,28 @@ fn main() {
     let started = Instant::now();
     let hash = match kernel.as_str() {
         "none" => 0,
+        // The edge ids as varint-coded gaps within each segment (they ascend
+        // there), in both directions: what delta-encoding them would store.
+        "delta" => {
+            let varint = |x: u32| (32 - x.leading_zeros()).max(1).div_ceil(7) as u64;
+            for (what, adj) in [("out", t.out()), ("in", t.incoming())] {
+                let ids = &adj.edge_ids[..];
+                let mut bytes = 0u64;
+                for u in 0..t.n_nodes() {
+                    let (s, e) = (adj.offsets[u] as usize, adj.offsets[u + 1] as usize);
+                    let mut last = 0u32;
+                    for (i, &id) in ids[s..e].iter().enumerate() {
+                        bytes += varint(if i == 0 { id } else { id - last });
+                        last = id;
+                    }
+                }
+                println!(
+                    "delta {what}: {:.2} B/edge as varint gaps, against 4",
+                    bytes as f64 / t.n_edges() as f64
+                );
+            }
+            0
+        }
         // The in-adjacency alone, then its edge ids too.
         "transpose" => fnv(t.incoming().targets.iter().map(|&x| u64::from(x))),
         "in-ids" => {

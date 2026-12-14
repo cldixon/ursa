@@ -1257,6 +1257,169 @@ async fn an_index_stored_by_0_11_loads_and_is_rewritten_with_its_lookup_table() 
     assert_eq!(taken(&said), Vec::<String>::new());
 }
 
+/// URSA-73: the reverse adjacency is stored without its edge ids, which a
+/// later process derives from the forward ones: an in-direction query, a
+/// weighted one over the reversed graph (which reads those ids) and a
+/// weighted forward one give the building process's rows. An index 0.14 or
+/// 0.15 stored (format version 6, its reverse adjacency's edge ids in the
+/// file) still loads with the same results; a writer rewrites it in the
+/// current format when it has a reverse adjacency, and otherwise leaves it,
+/// appending one as version 6 stores it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reverse_adjacency_is_stored_without_edge_ids_and_version_6_still_reads() {
+    use ursa_engine::database::index_file::{
+        append_chunk, read_file, Encoded, EncodedChunk, CHUNK_INCOMING, CHUNK_IN_EDGE_IDS, VERSION,
+        VERSION_6,
+    };
+    let queries = [
+        "SELECT id, degree FROM degree(g, direction => 'in') ORDER BY id",
+        "SELECT id, pagerank FROM pagerank(g, weight => src % 7 + 1, direction => 'in') \
+         ORDER BY id",
+        "SELECT id, pagerank FROM pagerank(g, weight => dst % 5 + 0.5) ORDER BY id",
+        "SELECT max(cost) FROM shortest_path(g, source => 3, target => 11, weight => src % 3 + 1, \
+         direction => 'in')",
+    ];
+    let results = |ctx: SessionContext| async move {
+        let mut rows = Vec::new();
+        for query in queries {
+            rows.push(ok(&ctx, query).await);
+        }
+        (rows, ctx)
+    };
+    // Enough edges that the build spills its rows, as a large one does.
+    let fixture = Fixture::new(100_000).await;
+    let (expected, first) = results(open(&fixture.db()).await).await;
+    assert_eq!(counts(&first), (1, 0));
+    close(first);
+    let (path, key) = the_index(&fixture);
+    assert_eq!(version_of(&path), VERSION);
+    // The size of the reverse adjacency's chunk (the weighted queries add
+    // chunks of their own).
+    let incoming_size = |path: &Path| {
+        let stored = read_file(path, &key).unwrap();
+        let chunk = stored.chunks.iter().find(|c| c.kind == CHUNK_INCOMING);
+        chunk.map(|c| c.end - c.start)
+    };
+    // Offsets and targets: 4 B an edge and a little, not 8.
+    let stored = read_file(&path, &key).unwrap();
+    let (n, m) = (
+        stored.topology.n_nodes() as u64,
+        stored.topology.n_edges() as u64,
+    );
+    drop(stored);
+    let without_ids = incoming_size(&path).unwrap();
+    assert!(without_ids < 8 * (n + 1) + 4 * m + 4096, "{without_ids}");
+
+    // The weighted query over the reversed graph read its edge ids, so the
+    // building process stored them as a chunk of their own, which a later
+    // process maps.
+    let has_ids_chunk = |path: &Path| {
+        let stored = read_file(path, &key).unwrap();
+        stored.chunks.iter().any(|c| c.kind == CHUNK_IN_EDGE_IDS)
+    };
+    assert!(has_ids_chunk(&path));
+    let (rows, later) = results(open(&fixture.db()).await).await;
+    assert_eq!(rows, expected);
+    assert_eq!(counts(&later), (0, 1));
+    close(later);
+
+    // Without that chunk, a later process derives them from the forward
+    // ones, with the same results, and stores them for the next.
+    let stored = read_file(&path, &key).unwrap();
+    let mut v7 = Vec::new();
+    let main = Encoded::new(&key, &stored.topology, &stored.ids)
+        .unwrap()
+        .write_to(&mut v7)
+        .unwrap();
+    let temp = path.with_extension("tmp");
+    std::fs::write(&temp, &v7).unwrap();
+    std::fs::rename(&temp, &path).unwrap();
+    let incoming = stored.topology.incoming().clone();
+    append_chunk(&path, main, CHUNK_INCOMING, b"", |at| {
+        EncodedChunk::incoming(&incoming, at)
+    })
+    .unwrap()
+    .unwrap();
+    drop((stored, incoming));
+    assert!(!has_ids_chunk(&path));
+    let (rows, later) = results(open(&fixture.db()).await).await;
+    assert_eq!(rows, expected);
+    assert_eq!(counts(&later), (0, 1));
+    close(later);
+    assert!(has_ids_chunk(&path));
+    let (rows, later) = results(open(&fixture.db()).await).await;
+    assert_eq!(rows, expected);
+    close(later);
+
+    // The same index as version 6 wrote it, with its reverse adjacency's
+    // edge ids, then without a reverse adjacency at all.
+    let stored = read_file(&path, &key).unwrap();
+    let mut v6 = Vec::new();
+    let main = Encoded::new(&key, &stored.topology, &stored.ids)
+        .unwrap()
+        .as_version_6()
+        .write_to(&mut v6)
+        .unwrap();
+    // Replaced by a rename, as Ursa replaces a file: `stored` maps the old.
+    let replace = |bytes: &[u8]| {
+        let temp = path.with_extension("tmp");
+        std::fs::write(&temp, bytes).unwrap();
+        std::fs::rename(&temp, &path).unwrap();
+    };
+    replace(&v6);
+    let incoming = stored.topology.incoming().clone();
+    append_chunk(&path, main, CHUNK_INCOMING, b"", |at| {
+        EncodedChunk::incoming_in_version(&incoming, at, VERSION_6)
+    })
+    .unwrap()
+    .unwrap();
+    drop((stored, incoming));
+    let with_ids = std::fs::metadata(&path).unwrap().len();
+    let has_ids = |size: Option<u64>| size.is_some_and(|s| s >= without_ids + 4 * m);
+    assert!(has_ids(incoming_size(&path)), "with its edge ids");
+
+    // A reader loads it and leaves it as it is.
+    let (rows, reader) = results(open_read_only(&fixture.db()).await).await;
+    assert_eq!(rows, expected);
+    assert_eq!(counts(&reader), (0, 1));
+    close(reader);
+    assert_eq!(version_of(&path), VERSION_6);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), with_ids);
+
+    // A writer rewrites it, saying why.
+    let ctx = open(&fixture.db()).await;
+    let said = notices(&ctx, "on").await;
+    let (rows, ctx) = results(ctx).await;
+    assert_eq!(rows, expected);
+    assert_eq!(counts(&ctx), (0, 1));
+    let said = taken(&said);
+    assert!(
+        said.iter()
+            .any(|n| n.contains("rewriting the stored index for g")
+                && n.contains("derives from the forward ones")),
+        "{said:?}"
+    );
+    close(ctx);
+    let (path, _) = the_index(&fixture);
+    assert_eq!(version_of(&path), VERSION);
+    assert_eq!(incoming_size(&path), Some(without_ids));
+
+    // Version 6 without a reverse adjacency: not rewritten; the one a query
+    // builds is appended as version 6 stores it, and read back.
+    replace(&v6);
+    let ctx = open(&fixture.db()).await;
+    let said = notices(&ctx, "on").await;
+    let (rows, ctx) = results(ctx).await;
+    assert_eq!(rows, expected);
+    assert_eq!(taken(&said), Vec::<String>::new());
+    close(ctx);
+    assert_eq!(version_of(&path), VERSION_6);
+    assert!(has_ids(incoming_size(&path)));
+    let (rows, ctx) = results(open(&fixture.db()).await).await;
+    assert_eq!(rows, expected);
+    assert_eq!(counts(&ctx), (0, 1));
+}
+
 /// #421: a later process finds nodes by their string ids through the lookup
 /// table stored with the index, and gives the results of the process that
 /// built it: for seeds that are nodes, one that is not, and a join on ids.
