@@ -50,6 +50,7 @@ use ursa_core::catalog::{
 };
 use ursa_core::{Direction, IdMap, Topology};
 
+use super::exclude::Masked;
 use super::functions::{
     direction_arg, expected_text, plan, range_text, sql_value, takes, unknown_param_text, Given,
     Literal,
@@ -976,13 +977,19 @@ pub fn batch(
     schema: Arc<Schema>,
 ) -> Result<RecordBatch> {
     let columns = Columns::all(schema);
-    batch_of(topology, ids, traversal, nodes, weights, edge_row, &columns)
+    batch_masked(
+        topology, ids, traversal, nodes, weights, edge_row, &columns, None,
+    )
 }
 
 /// [`batch`], of the columns `columns` gives: the traversal is the same, and
 /// a column not given is not built (the ids of its nodes are not read,
-/// URSA-76).
-pub(crate) fn batch_of(
+/// URSA-76). It runs over the graph without what `left_out` leaves out
+/// (`exclude =>`, `exclude_edges =>`, URSA-131): the traversal follows only
+/// the edges its mask keeps, and an excluded node is as an id not in the
+/// graph, so a seed, source or target that is one gives no rows.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn batch_masked(
     topology: &Topology,
     ids: &IdMap,
     traversal: &Traversal,
@@ -990,17 +997,31 @@ pub(crate) fn batch_of(
     weights: Option<&[f64]>,
     edge_row: &dyn Fn(u32) -> u64,
     columns: &Columns,
+    left_out: Option<&Masked>,
 ) -> Result<RecordBatch> {
     // A column, built when it is asked for.
     type Build<'a> = Box<dyn FnOnce() -> ArrayRef + 'a>;
     let node = |dense: Vec<u32>| -> Build { Box::new(move || ids.gather_user(&dense)) };
     let int = |values: Vec<i64>| -> Build { Box::new(move || Arc::new(Int64Array::from(values))) };
+    let mask = left_out.map(|l| &l.mask);
+    // An excluded node is not in the graph.
+    let kept: Vec<Vec<Option<u32>>>;
+    let nodes = match left_out {
+        Some(l) if l.keep.is_some() => {
+            kept = nodes
+                .iter()
+                .map(|ids| ids.iter().map(|d| d.filter(|&v| l.keeps(v))).collect())
+                .collect();
+            kept.as_slice()
+        }
+        _ => nodes,
+    };
     // An id not in the graph reaches nothing (#225).
     let known = |i: usize| -> Vec<u32> { nodes[i].iter().flatten().copied().collect() };
     let (rows, builds): (usize, Vec<Build>) = match *traversal {
         Traversal::Hop { steps, direction } => {
             let (seed, reached, distance) =
-                k_hop_distances_masked(topology, None, &known(0), steps, direction);
+                k_hop_distances_masked(topology, mask, &known(0), steps, direction);
             let distance: Vec<i64> = distance.into_iter().map(i64::from).collect();
             (
                 distance.len(),
@@ -1012,10 +1033,10 @@ pub(crate) fn batch_of(
             let route = match (one(0), one(1)) {
                 (Some(source), Some(target)) => match weights {
                     Some(w) => shortest_path_weighted_with_cost_masked(
-                        topology, None, w, source, target, direction,
+                        topology, mask, w, source, target, direction,
                     )
                     .map(|(path, costs)| (path, Some(costs))),
-                    None => shortest_path_masked(topology, None, source, target, direction)
+                    None => shortest_path_masked(topology, mask, source, target, direction)
                         .map(|path| (path, None)),
                 },
                 _ => None,
@@ -1051,7 +1072,7 @@ pub(crate) fn batch_of(
             let reached = match nodes[0].first().copied().flatten() {
                 Some(source) => distances_masked(
                     topology,
-                    None,
+                    mask,
                     weights,
                     source,
                     max_distance.map(|m| m.0),
@@ -1093,7 +1114,7 @@ pub(crate) fn batch_of(
         } => {
             let walks = random_walk_masked(
                 topology,
-                None,
+                mask,
                 &known(0),
                 steps,
                 walks_per_node,
@@ -1106,7 +1127,19 @@ pub(crate) fn batch_of(
         }
         Traversal::InducedEdges => {
             // An id not in the graph is on no edge (#225), as for `hop`.
-            let edges = induced_edges(topology, &known(0));
+            let mut edges = induced_edges(topology, &known(0));
+            if let Some(mask) = mask {
+                // An excluded node is not in the set; an excluded edge is
+                // not among its edges.
+                let keep: Vec<bool> = edges.edge.iter().map(|&e| mask.keep(e)).collect();
+                let kept = |v: &mut Vec<u32>| {
+                    let mut k = keep.iter();
+                    v.retain(|_| *k.next().expect("one flag per edge"));
+                };
+                kept(&mut edges.src);
+                kept(&mut edges.dst);
+                kept(&mut edges.edge);
+            }
             let rows: Vec<i64> = edges.edge.iter().map(|&e| edge_row(e) as i64).collect();
             (
                 rows.len(),
@@ -1118,7 +1151,7 @@ pub(crate) fn batch_of(
             // An id not in the graph has no flow to or from it: no row.
             let flows = match (one(0), one(1)) {
                 (Some(source), Some(target)) => {
-                    max_flow_edges(topology, None, weights, source, target, direction)
+                    max_flow_edges(topology, mask, weights, source, target, direction)
                         .map_err(|e| flow_error(traversal.name(), e))?
                 }
                 _ => Default::default(),
@@ -1141,7 +1174,7 @@ pub(crate) fn batch_of(
             // An id not in the graph has no flow to or from it: no row.
             let flow = match (one(0), one(1)) {
                 (Some(source), Some(target)) => Some(
-                    max_flow(topology, None, weights, source, target, direction)
+                    max_flow(topology, mask, weights, source, target, direction)
                         .map_err(|e| flow_error(traversal.name(), e))?,
                 ),
                 _ => None,

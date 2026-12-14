@@ -242,12 +242,8 @@ impl RelationPlanner for GraphFunctions {
             )));
         }
         let (graph, rest) = self.graph_argument(target, args, context)?;
-        // `exclude =>` and `exclude_edges =>` (URSA-131), on every function
-        // but a traversal.
-        let (exclusions, rest) = match target {
-            Target::Traversal(_) => (Exclusions::default(), rest),
-            _ => Exclusions::take(target, rest, context)?,
-        };
+        // `exclude =>` and `exclude_edges =>` (URSA-131), on every function.
+        let (exclusions, rest) = Exclusions::take(target, rest, context)?;
         let edges = self.edge_table(&graph, context)?;
         let vertices = self.vertex_keys(&graph, context)?;
         let mut weights = WeightSet::new(edges.schema().as_ref().clone());
@@ -300,6 +296,12 @@ impl RelationPlanner for GraphFunctions {
             Target::Algorithms => (algorithms(rest, context, &mut weights)?, true),
             Target::Traversal(spec) => {
                 let node = traversal_node(spec, &graph, edges, vertices, rest, context)?;
+                let node = match exclusions.plans(&node.graph, &node.id_type, spec.name, context)? {
+                    Some((nodes, edges, excluded)) => {
+                        node.with_exclusions(nodes, edges, excluded)?
+                    }
+                    None => node,
+                };
                 let plan = LogicalPlan::Extension(Extension {
                     node: Arc::new(node),
                 });
@@ -685,13 +687,35 @@ impl Exclusions {
         function: &str,
         context: &mut dyn RelationPlannerContext,
     ) -> Result<GraphAlgorithmNode> {
+        match self.plans(
+            &node.graph.clone(),
+            &node.id_type.clone(),
+            function,
+            context,
+        )? {
+            Some((nodes, edges, excluded)) => node.with_exclusions(nodes, edges, excluded),
+            None => Ok(node),
+        }
+    }
+
+    /// The plans of the nodes and the edges these leave out of `graph`,
+    /// whose node ids have type `id_type`, and the two as written; `None`
+    /// when nothing is left out.
+    #[allow(clippy::type_complexity)]
+    fn plans(
+        self,
+        graph: &str,
+        id_type: &DataType,
+        function: &str,
+        context: &mut dyn RelationPlannerContext,
+    ) -> Result<Option<(Option<Arc<LogicalPlan>>, Option<Arc<LogicalPlan>>, Excluded)>> {
         if self.nodes.is_none() && self.edges.is_none() {
-            return Ok(node);
+            return Ok(None);
         }
         let ids = NodeIds {
             function,
-            graph: &node.graph,
-            id_type: &node.id_type,
+            graph,
+            id_type,
         };
         let mut excluded = Excluded {
             function: function.to_string(),
@@ -719,7 +743,7 @@ impl Exclusions {
             }
             None => None,
         };
-        node.with_exclusions(nodes, edges, excluded)
+        Ok(Some((nodes, edges, excluded)))
     }
 }
 

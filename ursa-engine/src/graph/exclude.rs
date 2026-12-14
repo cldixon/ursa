@@ -64,6 +64,26 @@ pub const EXCLUDE_EDGES: TraversalParam = TraversalParam {
 /// The form of an `exclude_edges =>` argument, for messages.
 pub const EDGES_QUERY: &str = "(SELECT src, dst FROM ...)";
 
+/// What a traversal leaves out of the graph: its edges are masked out of the
+/// index, and with an excluded node every edge at it, so the node is in the
+/// index but nothing reaches it, and it starts nothing (`keep` is false for
+/// it). A traversal's rows name nodes and edges of the index, so nothing is
+/// compacted or mapped back.
+#[derive(Debug)]
+pub struct Masked {
+    /// The edges kept: neither excluded nor at an excluded node.
+    pub mask: EdgeMask,
+    /// Whether each node is kept; `None` when every node is.
+    pub keep: Option<Vec<bool>>,
+}
+
+impl Masked {
+    /// Whether node `v` is kept.
+    pub fn keeps(&self, v: u32) -> bool {
+        self.keep.as_ref().is_none_or(|k| k[v as usize])
+    }
+}
+
 /// What turns a call's excluded ids into an [`Exclusion`] over an index.
 pub struct Excluding<'a> {
     pub graph: &'a str,
@@ -81,6 +101,52 @@ impl Excluding<'_> {
         nodes: Option<Vec<Vec<ArrayRef>>>,
         edges: Option<Vec<Vec<ArrayRef>>>,
     ) -> Result<Option<Exclusion>> {
+        let topo = &index.topology;
+        let (keep_nodes, mask) = self.parts(index, nodes, edges)?;
+        Ok(match (keep_nodes, mask) {
+            (Some(keep), mask) => Some(Exclusion::Nodes(Box::new(without_nodes(
+                topo,
+                &keep,
+                mask.as_ref(),
+            )))),
+            (None, Some(mask)) if mask.n_kept() < mask.n_edges() => Some(Exclusion::Edges(mask)),
+            (None, _) => None,
+        })
+    }
+
+    /// What a traversal leaves out of `index`: every node stays in the
+    /// index, and the excluded ones lose their edges, so no walk reaches
+    /// them; the traversal then starts from none of them ([`Masked`]).
+    /// `None` when nothing in the graph is left out.
+    pub fn masked(
+        &self,
+        index: &GraphIndex,
+        nodes: Option<Vec<Vec<ArrayRef>>>,
+        edges: Option<Vec<Vec<ArrayRef>>>,
+    ) -> Result<Option<Masked>> {
+        let topo = &index.topology;
+        let (keep_nodes, mask) = self.parts(index, nodes, edges)?;
+        Ok(match (keep_nodes, mask) {
+            (Some(keep), mask) => Some(Masked {
+                mask: EdgeMask::induced(topo, &keep, mask.as_ref()),
+                keep: Some(keep),
+            }),
+            (None, Some(mask)) if mask.n_kept() < mask.n_edges() => {
+                Some(Masked { mask, keep: None })
+            }
+            (None, _) => None,
+        })
+    }
+
+    /// The nodes kept (`None`: all of them) and the edges kept (`None`: all
+    /// of them) once the nodes `nodes` gives and the edges `edges` gives
+    /// are left out.
+    fn parts(
+        &self,
+        index: &GraphIndex,
+        nodes: Option<Vec<Vec<ArrayRef>>>,
+        edges: Option<Vec<Vec<ArrayRef>>>,
+    ) -> Result<(Option<Vec<bool>>, Option<EdgeMask>)> {
         let topo = &index.topology;
         let mut keep_edges: Option<Vec<bool>> = None;
         if let Some(batches) = edges {
@@ -123,16 +189,7 @@ impl Excluding<'_> {
             }
             keep_nodes = any.then_some(keep);
         }
-        let mask = keep_edges.map(|k| EdgeMask::from_bools(&k));
-        Ok(match (keep_nodes, mask) {
-            (Some(keep), mask) => Some(Exclusion::Nodes(Box::new(without_nodes(
-                topo,
-                &keep,
-                mask.as_ref(),
-            )))),
-            (None, Some(mask)) if mask.n_kept() < mask.n_edges() => Some(Exclusion::Edges(mask)),
-            (None, _) => None,
-        })
+        Ok((keep_nodes, keep_edges.map(|k| EdgeMask::from_bools(&k))))
     }
 
     /// The node ids `columns` holds as dense nodes of `index`, cast to the
