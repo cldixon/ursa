@@ -14,6 +14,19 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **`max_flow_edges`: where a maximum flow goes, edge by edge.**
+  `SELECT * FROM max_flow_edges(routes, source => 'LHR', target => 'SYD',
+  capacity => seats)` takes `max_flow`'s parameters and returns one
+  `(src, dst, edge, capacity, flow)` row per edge carrying flow, ordered by
+  `edge` (NetworkX `maximum_flow`'s flow dict). `src -> dst` is the way the
+  flow runs: as stored for `'out'`, reversed for `'in'`, and for `'both'`
+  the way the edge's net flow goes. Flows are within capacity, conserved at
+  every node but the source and the target, and those leaving the source sum
+  to `max_flow`. Parallel rows are edges of their own. Cycles of flow,
+  opposite flows on parallel rows included, are cancelled, so every row is
+  on a route from source to target. One maximum flow of many, the same on
+  every run and thread count.
+
 - **`max_flow` and `min_cut`: how much can get from one node to another,
   and which edges limit it** (URSA-130). `SELECT * FROM max_flow(routes,
   source => 'LHR', target => 'SYD', capacity => seats)` returns one row,

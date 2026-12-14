@@ -45,7 +45,7 @@ What there is:
 - **Neighbour aggregation:** `neighbors_agg`, a value of each node aggregated over its neighbours.
 - **Layouts:** `layout_fa2` and `layout_fr`, a position (`x`, `y`) for each node.
 - **Traversals:** `hop`, `random_walk`, `shortest_path`, `distances` and `induced_edges` (below).
-- **Flow:** `max_flow` and `min_cut`, how much can get from one node to another and which edges limit it (below).
+- **Flow:** `max_flow`, `max_flow_edges` and `min_cut`, how much can get from one node to another, which edges carry it, and which limit it (below).
 
 ## Direction
 
@@ -366,7 +366,7 @@ ORDER BY distance;
 
 When a node has several shortest paths, `distances` takes the one of fewest edges, and among those the one whose predecessor comes first in the graph's node order (the vertex table's order, or else the order the ids first appear in the edge table). So a query returns the same rows every time, on any number of threads. Weights must be non-negative.
 
-### max_flow and min_cut
+### max_flow, max_flow_edges and min_cut
 
 `max_flow` returns how much can get from `source` to `target` when every edge carries at most its `capacity`, an expression over the edge table's columns: seats on a route, bandwidth on a link. Without a capacity every edge carries 1, and the flow is the number of paths from source to target that share no edge. Parallel edges add up their capacities. Flow follows the edges' direction; with `direction => 'both'` an edge carries up to its capacity either way. It returns one row:
 
@@ -406,6 +406,35 @@ SELECT * FROM min_cut(karate, source => 0, target => 33, direction => 'both');
 │    19 │    33 │    52 │      1.0 │
 └───────┴───────┴───────┴──────────┘
 ```
+
+`max_flow_edges` takes the same parameters and returns where the flow goes: one row per edge that carries some of it, `src`, `dst`, `edge` and `capacity` as `min_cut` has them, then its `flow`, in edge-table order. Each flow is above 0 and at most the capacity, what flows into a node flows out of it (except at the source and the target), and the flows leaving the source add up to `max_flow`. Here are the ten units leaving node 0:
+
+```sql
+SELECT * FROM max_flow_edges(karate, source => 0, target => 33, direction => 'both')
+WHERE src = 0;
+```
+
+```text
+┌───────┬───────┬───────┬──────────┬─────────┐
+│  src  │  dst  │ edge  │ capacity │  flow   │
+│ Int64 │ Int64 │ Int64 │ Float64  │ Float64 │
+├───────┼───────┼───────┼──────────┼─────────┤
+│     0 │     1 │     0 │      1.0 │     1.0 │
+│     0 │     2 │     1 │      1.0 │     1.0 │
+│     0 │     3 │     2 │      1.0 │     1.0 │
+│     0 │     7 │     6 │      1.0 │     1.0 │
+│     0 │     8 │     7 │      1.0 │     1.0 │
+│     0 │    12 │    10 │      1.0 │     1.0 │
+│     0 │    13 │    11 │      1.0 │     1.0 │
+│     0 │    17 │    12 │      1.0 │     1.0 │
+│     0 │    19 │    13 │      1.0 │     1.0 │
+│     0 │    31 │    15 │      1.0 │     1.0 │
+└───────┴───────┴───────┴──────────┴─────────┘
+```
+
+`src` and `dst` are the edge's ends in the direction the flow runs: as stored with `direction => 'out'`, the other way round with `'in'`, which sends the flow against the rows, and with `'both'` whichever way the edge's flow goes, so an edge stored from `b` to `a` that carries flow from `a` to `b` is the row `src` `a`, `dst` `b`. No edge carries flow both ways, and no loop of edges carries flow round it (opposite flows on parallel edges cancel too), so every row lies on a route from the source to the target. Parallel edges are rows of their own, each with its share.
+
+A graph usually has many maximum flows that split the flow among edges differently; `max_flow_edges` returns one of them, the same one on every run and any number of threads. NetworkX's `maximum_flow` returns a maximum flow too, but its split can differ; the totals agree. With fractional capacities the flows into and out of a node agree up to floating-point rounding.
 
 A source that is the target is an error. An id from a query that is not a node gives no row, as for `shortest_path`.
 
