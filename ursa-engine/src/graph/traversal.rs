@@ -485,7 +485,7 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                   gives the edges that limit it, max_flow_edges the flow on each edge. With direction 'both' an edge carries up to its \
                   capacity either way. No row if source or target is not in the graph. \
                   Several sources or targets act as one: the flow may leave any source and \
-                  reach any target. With max_hops, only paths of at most that many edges carry \
+                  reach any target. With max_steps, only paths of at most that many edges carry \
                   flow (1: direct edges; 2: also through one other node).",
         networkx: Some(
             "nx.maximum_flow_value(G, source, target, capacity=...) (both: on U, a row each \
@@ -510,7 +510,7 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                   flows out of source sum to max_flow. No edge carries flow both ways and no \
                   cycle of edges carries flow, so every row is on a route from source to \
                   target. Many flows are maximum; this is one, the same every run. Takes \
-                  several sources or targets and max_hops as max_flow does; within max_hops, \
+                  several sources or targets and max_steps as max_flow does; within max_steps, \
                   each path's edges carry its flow, filled in edge order.",
         networkx: Some(
             "nx.maximum_flow(G, source, target, capacity=...)[1]: its positive entries (the \
@@ -535,7 +535,7 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                   max_flow. Of the minimum cuts, the one nearest the target, as NetworkX picks \
                   it: its edges enter the nodes that still reach the target once the maximum \
                   flow is sent. Edges of capacity 0 that cross it are rows too. Takes several \
-                  sources or targets and max_hops as max_flow does; within max_hops, the cut \
+                  sources or targets and max_steps as max_flow does; within max_steps, the cut \
                   is the direct edges and, for each node in between, the edges on its lighter \
                   side (the side nearer the target on a tie).",
         networkx: Some(
@@ -577,7 +577,7 @@ const FLOW_PARAMS: &[TraversalParam] = &[
     ),
     DIRECTION,
     param(
-        "max_hops",
+        "max_steps",
         TraversalParamType::Param(ParamType::OptionalCount),
         Some(Value::Null),
         "Only paths of at most this many edges carry flow: 1 is the direct edges, 2 adds the \
@@ -692,9 +692,9 @@ impl Traversal {
             | (Traversal::MinCut { direction, .. }, "direction") => {
                 Value::Str(direction_name(*direction))
             }
-            (Traversal::MaxFlow { max_hops, .. }, "max_hops")
-            | (Traversal::MaxFlowEdges { max_hops, .. }, "max_hops")
-            | (Traversal::MinCut { max_hops, .. }, "max_hops") => {
+            (Traversal::MaxFlow { max_hops, .. }, "max_steps")
+            | (Traversal::MaxFlowEdges { max_hops, .. }, "max_steps")
+            | (Traversal::MinCut { max_hops, .. }, "max_steps") => {
                 max_hops.map_or(Value::Null, |k| Value::UInt(u64::from(k)))
             }
             (Traversal::Distances { max_distance, .. }, "max_distance") => {
@@ -971,9 +971,9 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
     };
     // A hop limit the flows support (URSA-164).
     let max_hops = || -> Result<Option<u32>> {
-        match get("max_hops") {
+        match get("max_steps") {
             Value::UInt(k) if k > u64::from(MAX_HOPS_SUPPORTED) => Err(plan(format!(
-                "{}(max_hops => {k}) is not supported yet: 1 (direct edges) and 2 (paths \
+                "{}(max_steps => {k}) is not supported yet: 1 (direct edges) and 2 (paths \
                  through one other node) are, and NULL allows paths of any length",
                 spec.name
             ))),
@@ -1467,6 +1467,7 @@ mod tests {
         for (function, name, given, want) in [
             ("hop", "n", Given::Integer, "steps"),
             ("hop", "max_hops", Given::Integer, "steps"),
+            ("max_flow", "max_hops", Given::Integer, "max_steps"),
             ("hop", "depth", Given::Integer, "steps"),
             ("hop", "k", Given::Integer, "steps"),
             ("hop", "start", Given::List, "seeds"),

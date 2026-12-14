@@ -473,7 +473,13 @@ pub fn suggest<'a>(
     OTHER_NAMES
         .iter()
         .filter(|(_, others)| others.contains(&name))
-        .find_map(|(ours, _)| fitting.iter().find(|n| *n == ours).copied())
+        .find_map(|(ours, _)| {
+            // A limit on a role is `max_<role>`: max_flow(max_steps =>).
+            fitting
+                .iter()
+                .find(|n| *n == ours || n.strip_prefix("max_") == Some(*ours))
+                .copied()
+        })
         .or_else(|| did_you_mean(name, fitting.iter().copied()))
 }
 
@@ -1100,11 +1106,19 @@ mod tests {
         // `induced_edges(nodes => [...])` is the node set. Both are the nodes
         // the call is about, given two ways.
         const TWO_KINDS: &[&str] = &["nodes"];
+        // A path runs from one node to another; a flow runs from a set of
+        // sources to a set of targets, one id being a set of one.
+        const ONE_OR_MORE: &[&str] = &["source", "target"];
+        let widens =
+            |k: &str, l: &str| matches!((k, l), ("node id", "node ids") | ("node ids", "node id"));
         // One kind of value per name.
         for (f, name, k) in &params {
             for (g, other, l) in &params {
                 assert!(
-                    name != other || k == l || TWO_KINDS.contains(name),
+                    name != other
+                        || k == l
+                        || TWO_KINDS.contains(name)
+                        || (ONE_OR_MORE.contains(name) && widens(k, l)),
                     "{f}({name}) takes {k} but {g}({other}) takes {l}"
                 );
             }

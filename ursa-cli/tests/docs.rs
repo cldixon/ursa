@@ -466,14 +466,16 @@ fn reference(rows: &[serde_json::Value]) -> String {
          such as `'7'`; floats (even `2.0`), booleans and dates are refused. On a graph with \
          string ids, an integer is taken as its string. A NULL, or an id not in the graph, \
          matches no node.\n\n\
-         Every function but a traversal also takes `exclude` and `exclude_edges`, to run on \
-         the graph with some nodes or edges left out, without defining a second graph: \
+         Every function also takes `exclude` and `exclude_edges`, to run on the graph with \
+         some nodes or edges left out, without defining a second graph: \
          `connected_components(flights, exclude => (SELECT id FROM airports WHERE code = \
          'DEN'))`. An excluded node leaves the graph with every edge at it, as NetworkX's \
          `remove_nodes_from` removes it: it has no row in the result and counts toward \
-         nothing. An excluded edge is a stored row from its source to its destination, as \
-         `remove_edges_from` removes it; every node stays. The call lines below leave the two \
-         out.\n\n",
+         nothing, and a traversal neither reaches it nor starts from it. An excluded edge is a \
+         stored row from its source to its destination, as `remove_edges_from` removes it; \
+         every node stays. The call lines below leave the two out. To run a function once per \
+         row of a table, as closing each hub in turn, call it in a `LATERAL` join: \
+         `FROM hubs h, LATERAL connected_components(flights, exclude => h.id) c`.\n\n",
     );
     for (family, heading) in FAMILIES {
         let members: Vec<&serde_json::Value> = rows

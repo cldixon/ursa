@@ -286,7 +286,7 @@ async fn errors_say_what_is_wrong() {
     assert_eq!(
         error(&ctx, "SELECT * FROM min_cut(air, source => 'JFK')").await,
         "min_cut() needs 'target': min_cut(<graph>, source => <id>, target => <id>, \
-         capacity => NULL, direction => 'out', max_hops => NULL)"
+         capacity => NULL, direction => 'out', max_steps => NULL)"
     );
     assert_eq!(
         error(
@@ -299,19 +299,19 @@ async fn errors_say_what_is_wrong() {
     assert_eq!(
         error(
             &ctx,
-            "SELECT * FROM max_flow(air, source => 'JFK', target => 'CDG', max_hops => 3)"
+            "SELECT * FROM max_flow(air, source => 'JFK', target => 'CDG', max_steps => 3)"
         )
         .await,
-        "max_flow(max_hops => 3) is not supported yet: 1 (direct edges) and 2 (paths through \
+        "max_flow(max_steps => 3) is not supported yet: 1 (direct edges) and 2 (paths through \
          one other node) are, and NULL allows paths of any length"
     );
     assert_eq!(
         error(
             &ctx,
-            "SELECT * FROM min_cut(air, source => 'JFK', target => 'CDG', max_hops => 0)"
+            "SELECT * FROM min_cut(air, source => 'JFK', target => 'CDG', max_steps => 0)"
         )
         .await,
-        "min_cut(max_hops =>) must be at least 1; got 0"
+        "min_cut(max_steps =>) must be at least 1; got 0"
     );
     assert_eq!(
         error(
@@ -640,7 +640,7 @@ async fn several_sources_and_targets() {
     );
 }
 
-/// Flow along paths of at most `max_hops` edges (URSA-164): checked against
+/// Flow along paths of at most `max_steps` edges (URSA-164): checked against
 /// the path linear program, maximize the flow over every simple path of at
 /// most that many edges from a source to a target, within each edge's
 /// capacity (scipy.optimize.linprog over nx.all_simple_paths(U, s, t,
@@ -654,11 +654,11 @@ async fn hop_limited_flow() {
         table(
             &ctx,
             "SELECT (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, \
-             direction => 'both', max_hops => 1)) AS nonstop, \
+             direction => 'both', max_steps => 1)) AS nonstop, \
              (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, \
-             direction => 'both', max_hops => 2)) AS one_stop, \
+             direction => 'both', max_steps => 2)) AS one_stop, \
              (SELECT max_flow FROM max_flow(karate, source => [0, 1], target => [32, 33], \
-             direction => 'both', max_hops => 2)) AS sets, \
+             direction => 'both', max_steps => 2)) AS sets, \
              (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, \
              direction => 'both')) AS any_length"
         )
@@ -676,14 +676,14 @@ async fn hop_limited_flow() {
         table(
             &ctx,
             "SELECT (SELECT sum(capacity) FROM min_cut(karate, source => [0, 1], \
-             target => [32, 33], direction => 'both', max_hops => 2)) AS cut, \
+             target => [32, 33], direction => 'both', max_steps => 2)) AS cut, \
              (SELECT count(*) FROM max_flow_edges(karate, source => [0, 1], \
-             target => [32, 33], direction => 'both', max_hops => 2)) AS edges, \
+             target => [32, 33], direction => 'both', max_steps => 2)) AS edges, \
              (SELECT count(*) FROM (SELECT v, sum(f) AS net FROM ( \
                SELECT dst AS v, flow AS f FROM max_flow_edges(karate, source => [0, 1], \
-               target => [32, 33], direction => 'both', max_hops => 2) \
+               target => [32, 33], direction => 'both', max_steps => 2) \
                UNION ALL SELECT src, -flow FROM max_flow_edges(karate, source => [0, 1], \
-               target => [32, 33], direction => 'both', max_hops => 2)) \
+               target => [32, 33], direction => 'both', max_steps => 2)) \
               WHERE v NOT IN (0, 1, 32, 33) GROUP BY v) WHERE net <> 0) AS unbalanced"
         )
         .await,

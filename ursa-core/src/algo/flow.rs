@@ -72,7 +72,7 @@ impl fmt::Display for FlowError {
             FlowError::SharedNode => write!(f, "a node is both a source and a target"),
             FlowError::TooManyHops { max_hops } => write!(
                 f,
-                "max_hops => {max_hops} is not supported yet: 1 (direct edges) and 2 (one \
+                "max_steps => {max_hops} is not supported yet: 1 (direct edges) and 2 (one \
                  intermediate node) are; NULL allows paths of any length"
             ),
         }
@@ -279,8 +279,8 @@ pub fn max_flow(
 /// two sets must not share a node; repeats are ignored, and an empty set has
 /// no flow.
 ///
-/// With `max_hops`, only paths of at most that many edges carry flow
-/// (`max_hops => 2` is nonstop plus one-stop capacity on a route network).
+/// With `max_steps`, only paths of at most that many edges carry flow
+/// (`max_steps => 2` is nonstop plus one-stop capacity on a route network).
 /// A path of the most flow never passes through another source or target (its
 /// part from the last source to the first target is a shorter path), so for
 /// at most 2 hops the paths are the direct edges from a source to a target,
@@ -1262,8 +1262,8 @@ mod tests {
                     balance[flows.src[k] as usize] -= flows.flow[k];
                     balance[flows.dst[k] as usize] += flows.flow[k];
                 }
-                for v in 2..6 {
-                    assert_eq!(balance[v], 0.0, "round {round} {dir:?} node {v}");
+                for (v, b) in balance.iter().enumerate().take(6).skip(2) {
+                    assert_eq!(*b, 0.0, "round {round} {dir:?} node {v}");
                 }
                 assert_eq!(-(balance[0] + balance[1]), got.value);
             }
@@ -1370,8 +1370,8 @@ mod tests {
                         balance[flows.src[i] as usize] -= flows.flow[i];
                         balance[flows.dst[i] as usize] += flows.flow[i];
                     }
-                    for v in 2..7 {
-                        assert_eq!(balance[v], 0.0, "round {round} node {v}");
+                    for (v, b) in balance.iter().enumerate().take(7).skip(2) {
+                        assert_eq!(*b, 0.0, "round {round} node {v}");
                     }
                     assert_eq!(balance[7] + balance[8], got.value);
                 }

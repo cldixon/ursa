@@ -210,6 +210,23 @@ WHERE articulation_point;
 └───────┴────────┴──────────┘
 ```
 
+Give `articulation_points` a weight per node and it also returns `stranded_weight`, the total weight of the nodes `stranded` counts: passengers stranded, not just airports. The weights are `values => (SELECT id, value FROM ...)`, a query of node ids and numbers, or `attribute => <expr>`, an expression over the graph's node table, as `neighbors_agg` takes its values. A node with no value weighs nothing. Of several parts of the same size, the heaviest counts as the largest. Weighing each member by its number of ties:
+
+```sql
+SELECT id, stranded, stranded_weight
+FROM articulation_points(karate, values => (SELECT id, degree FROM degree(karate, direction => 'both')))
+WHERE articulation_point;
+```
+
+```text
+┌───────┬──────────┬─────────────────┐
+│  id   │ stranded │ stranded_weight │
+│ Int64 │  UInt32  │     Float64     │
+├───────┼──────────┼─────────────────┤
+│     0 │        6 │            17.0 │
+└───────┴──────────┴─────────────────┘
+```
+
 `bridges` returns one row per edge whose removal splits a component: its ends, `src` and `dst`, and `edge`, its row in the edge table (counting from 0), so it joins back to the edge table's columns. Rows between the same two nodes are one edge when they run opposite ways (a two-way road stored as two rows), and two when they run the same way, which is then no bridge, as losing one leaves the other. A self-loop is never a bridge. The rows are in edge-table order, and `src` and `dst` are the first such row's:
 
 ```sql
@@ -312,7 +329,7 @@ FROM connected_components(karate, exclude_edges => (SELECT src, dst FROM bridges
 └─────────┴────────────┘
 ```
 
-The two can be given together, and inside `algorithms` they apply to every function in the call. Neither builds a second index: the call runs over the graph's own, its edges masked out or its nodes left out of a compacted copy. A query's ids that are not nodes are skipped (a notice says how many); a literal one is an error. Traversals do not take them yet. PageRank over the 32 members left without the club's two leaders, 0 and 33:
+The two can be given together, and inside `algorithms` they apply to every function in the call. Neither builds a second index: the call runs over the graph's own, its edges masked out or its nodes left out of a compacted copy. A query's ids that are not nodes are skipped (a notice says how many); a literal one is an error. Traversals take them too: a traversal follows no excluded edge, never reaches an excluded node, and starts from none, so a seed, source or target that is one gives no rows. PageRank over the 32 members left without the club's two leaders, 0 and 33:
 
 ```sql
 SELECT id, round(pagerank, 3) AS pagerank
@@ -331,6 +348,32 @@ LIMIT 3;
 │     1 │    0.082 │
 └───────┴──────────┘
 ```
+
+### Close each node in turn
+
+To ask the question of every node in a list, closing one at a time, call the function in a `LATERAL` join: it runs once per row of the tables before it, its arguments reading that row, and each row is joined to that call's rows. Here, how many parts the club falls into without each of four members:
+
+```sql
+SELECT m.id, count(DISTINCT c.connected_components) AS parts, count(*) AS members_left
+FROM (SELECT id FROM members WHERE id IN (0, 2, 32, 33)) m,
+     LATERAL connected_components(karate, exclude => m.id) c
+GROUP BY m.id
+ORDER BY parts DESC, m.id;
+```
+
+```text
+┌───────┬───────┬──────────────┐
+│  id   │ parts │ members_left │
+│ Int64 │ Int64 │    Int64     │
+├───────┼───────┼──────────────┤
+│     0 │     3 │           33 │
+│     2 │     1 │           33 │
+│    32 │     1 │           33 │
+│    33 │     1 │           33 │
+└───────┴───────┴──────────────┘
+```
+
+Each call runs on the graph's cached index, so only the function's own work is repeated, once per distinct value. A function of any family works this way, traversals too, and so does a `LATERAL` subquery around one. `LEFT JOIN LATERAL ... ON TRUE` keeps a row whose call returns nothing, with NULLs, and an `ON` condition filters each row's results. `LATERAL GRAPH_TABLE` is not supported yet.
 
 ## Traversals
 
@@ -497,6 +540,25 @@ WHERE src = 0;
 `src` and `dst` are the edge's ends in the direction the flow runs: as stored with `direction => 'out'`, the other way round with `'in'`, which sends the flow against the rows, and with `'both'` whichever way the edge's flow goes, so an edge stored from `b` to `a` that carries flow from `a` to `b` is the row `src` `a`, `dst` `b`. No edge carries flow both ways, and no loop of edges carries flow round it (opposite flows on parallel edges cancel too), so every row lies on a route from the source to the target. Parallel edges are rows of their own, each with its share.
 
 A graph usually has many maximum flows that split the flow among edges differently; `max_flow_edges` returns one of them, the same one on every run and any number of threads. NetworkX's `maximum_flow` returns a maximum flow too, but its split can differ; the totals agree. With fractional capacities the flows into and out of a node agree up to floating-point rounding.
+
+`source` and `target` each take one node or several, as a list or a query: the flow may then leave any source and reach any target, as if a super source fed every source and a super sink drained every target. No node may be both.
+
+`max_steps` counts only paths of at most that many edges. On a route network, the capacity of any number of stops is rarely the question; nonstop (`max_steps => 1`) and one-stop (`max_steps => 2`) capacity are. Within two hops, every path is a direct edge from a source to a target, or two edges through one other node, and no two such paths share an edge, so each carries all it can: an edge's capacity, or the less of what reaches the node in between from the sources and what leaves it for the targets. `min_cut` is then the direct edges and, for each node in between, the edges on its lighter side (the side nearer the target on a tie), and `max_flow_edges` fills each path's edges in edge-table order. More than two hops is not supported yet. Members 0 and 33 share no tie, but four members know both:
+
+```sql
+SELECT (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, direction => 'both', max_steps => 1)) AS direct,
+       (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, direction => 'both', max_steps => 2)) AS one_between,
+       (SELECT max_flow FROM max_flow(karate, source => [0, 1], target => [32, 33], direction => 'both', max_steps => 2)) AS leaders;
+```
+
+```text
+┌─────────┬─────────────┬─────────┐
+│ direct  │ one_between │ leaders │
+│ Float64 │   Float64   │ Float64 │
+├─────────┼─────────────┼─────────┤
+│     0.0 │         4.0 │     6.0 │
+└─────────┴─────────────┴─────────┘
+```
 
 A source that is the target is an error. An id from a query that is not a node gives no row, as for `shortest_path`.
 
