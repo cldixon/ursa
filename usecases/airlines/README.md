@@ -149,36 +149,76 @@ CLI from a directory holding those two files.
 | Size | Data | Where |
 |---|---|---|
 | `sample` | All of OpenFlights (2014 routes), about 400 KB | committed, `sample/` |
-| `mid` | BTS T-100 Segment, all carriers, one year | `<cache>/mid`, not yet run |
+| `mid` | BTS T-100 Domestic Segment, the latest 12 months, about 10 MB | `<cache>/mid`, from data.ursagraph.dev |
 | `full` | none: OpenFlights is the sample, T-100 for a year is `mid` | |
 
-### `mid`: BTS T-100 Segment (to do by hand)
+### `mid`: BTS T-100 Domestic Segment
 
-T-100 Segment is the US carriers' (and foreign carriers' US flights) monthly
-departures, seats and passengers per airport pair: the weighted,
-business-grade version of this graph. `transtats.bts.gov` needs a browser
-download, and it is not reachable from cloud sessions, so `fetch.py` only
-checks the file is there.
+T-100 Domestic Segment is every carrier's monthly departures, seats and
+passengers per US domestic airport pair: the weighted, business-grade version
+of this graph. `transtats.bts.gov` needs a browser download, so the files are
+mirrored on the public datasets bucket (see "Data on data.ursagraph.dev"
+below), one Parquet file per month.
 
-1. On BTS TranStats, "Air Carrier Statistics (Form 41 Traffic) - All Carriers",
-   table **T-100 Segment (All Carriers)** (the URL in `usecase.toml`; check it
-   still points there), download one year, these fields at least:
-   `YEAR`, `MONTH`, `UNIQUE_CARRIER`, `ORIGIN_AIRPORT_ID`, `ORIGIN`,
-   `ORIGIN_CITY_NAME`, `ORIGIN_COUNTRY_NAME`, `DEST_AIRPORT_ID`, `DEST`,
-   `DEST_CITY_NAME`, `DEST_COUNTRY_NAME`, `DEPARTURES_PERFORMED`, `SEATS`,
-   `PASSENGERS`, `DISTANCE`, `CLASS`.
-2. Unzip the CSV (or one per month) into `~/.cache/ursa-usecases/airlines/raw/t100/`,
-   and record the year and the file's SHA-256 in `usecase.toml`.
-3. `python3 usecases/airlines/prep.py --size mid`, then
-   `python3 usecases/airlines/run.py --size mid --report`.
+```bash
+python3 usecases/airlines/fetch.py                  # OpenFlights + the latest 12 T-100 months
+python3 usecases/airlines/prep.py --size mid        # runs prep_mid.sql
+python3 usecases/airlines/run.py --size mid --report
+```
 
-`prep.py --size mid` runs [`prep_mid.sql`](prep_mid.sql). It keeps scheduled passenger service (`CLASS = 'F'`) with
-passengers carried, and sums passengers and seats per airport pair over the
-year. Untested until the data is fetched. Two things to know: T-100 has no
-coordinates (`lat`, `lon` are NULL, so `map.py` and `14-route-map` draw
-nothing useful on it), and its airports are US-centred, so queries 03 and 04
-(Ushuaia to Svalbard) return no rows. The Denver questions are the interesting
-ones there, with passengers to weigh them.
+`fetch.py --months all` (or `--months 2026-01,2026-02`) picks other months.
+`prep_mid.sql` keeps scheduled passenger service (`service_class = 'F'`) with
+passengers carried, sums passengers and seats per airport pair over the
+months, and joins the airports to OpenFlights' US airports by code for their
+ids, names and coordinates. The airports OpenFlights doesn't have (small
+Alaskan strips and seaplane bases, mostly) get ids from 100,000,000 up and no
+coordinates. On all 15 published months (2025-07 to 2026-09): 735 airports,
+15,382 routes, 1.06 billion passengers.
+
+`prep.py --size mid --from-r2` reads the months straight from R2 instead of
+the cache, and `run.py --size mid --data https://data.ursagraph.dev/usecases/airlines/v1/mid`
+runs every query on the prepared graph where it is published. Same answers
+either way; the time is all round trips (URSA-156, URSA-157):
+
+| | From R2 | Local |
+|---|---|---|
+| `prep.py --size mid`, 15 months | 12.4 s | 0.6 s |
+| Each of the 15 queries | 2.1 to 3.5 s | 0.04 to 0.14 s |
+
+Reports: [local](reports/2026-12-14-cloud-4cpu-16gb-mid-0.16.0-dev.md),
+[R2](reports/2026-12-14-cloud-4cpu-16gb-mid-r2-0.16.0-dev.md).
+It is a US domestic graph, so queries 03 and 04 (Ushuaia to Svalbard) return
+no rows; the Denver and Anchorage questions are the interesting ones there.
+
+### Data on data.ursagraph.dev
+
+Everything this use case reads is public at
+`https://data.ursagraph.dev/usecases/airlines/v1/` (R2 bucket
+`ursa-datasets`), with [`manifest.json`](https://data.ursagraph.dev/usecases/airlines/v1/manifest.json)
+listing each file's size, SHA-256, source and licence:
+
+| Path | What |
+|---|---|
+| `openflights/{airports,airlines,routes}.dat` | OpenFlights at 2e38b7b, as downloaded |
+| `t100/raw/db28seg.dd.wac.YYYYMM.YYYYMM.asc` | T-100 Domestic Segment exports, as downloaded from BTS |
+| `t100/segment/year=YYYY/month=MM/data.parquet` | the same rows, one file per month, named columns ([`t100_segment.sql`](t100_segment.sql)) |
+| `mid/{nodes,edges}.parquet` | the prepared T-100 graph over every published month |
+| `sample/{nodes,edges}.parquet` | the prepared OpenFlights graph, as in `sample/` |
+
+Ursa reads them where they are, with nothing downloaded:
+[`remote.sql`](remote.sql) builds the T-100 graph from the twelve monthly
+files and ranks the airports by passenger-weighted PageRank and betweenness
+(`ursa -f usecases/airlines/remote.sql`, about 14 s, nearly all of it HTTPS).
+The `.asc` export is pipe-delimited with no header; `t100_segment.sql` names
+its 28 fields. `year` and `month` are the Hive-style directories, not columns:
+a directory or glob read (`s3://`, or local after `fetch.py`) adds them, a
+list of HTTPS URLs doesn't yet (URSA-155).
+
+To add months: download more `db28seg*.asc` files from BTS into
+`<cache>/raw/t100/` and run `python3 usecases/airlines/publish.py` (it needs
+`CLOUDFLARE_API_TOKEN` with R2 write access). It rebuilds every month's
+Parquet file, a month in a newer export replacing the same month in an older
+one, and uploads only the files whose SHA-256 changed, then the manifest.
 
 ## Compared with NetworkX and igraph
 
