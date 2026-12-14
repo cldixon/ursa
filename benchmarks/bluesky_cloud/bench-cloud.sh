@@ -187,7 +187,7 @@ require_instance() {
 }
 
 cmd_ec2_up() {
-    local type=r7g.4xlarge market='' hours=${BENCH_MAX_HOURS:-6} hard ami subnet existing expires spot=()
+    local type=r7g.4xlarge market='' hours=${BENCH_MAX_HOURS:-6} hard ami subnet existing expires userdata repo bucket spot=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --hours) hours=${2:?usage: --hours H}; shift 2 ;;
@@ -215,6 +215,19 @@ if sys.argv[2] not in ("", "None") and hours > float(sys.argv[2]):
 t = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=hours)
 print(t.strftime("%Y-%m-%dT%H:%M:%SZ"))
 ' "$hours" "$hard") || exit 1
+    # The user data schedules the shutdown, so never launch without it: a
+    # missing file or a failed stack lookup would otherwise go unnoticed in
+    # the $(...) below and start an instance with no time limit of its own.
+    [ -r "$here/ec2-user-data.sh" ] || die "ec2-up: $here/ec2-user-data.sh not found; run bench-cloud.sh from its directory in the repo"
+    repo=$(out RepositoryUri) && bucket=$(out Bucket) || die "ec2-up: could not read the stack's outputs"
+    userdata=$(sed -e "s|@REPO@|$repo|g" -e "s|@BUCKET@|$bucket|g" \
+        -e "s|@VERSION@|$URSA_VERSION|g" -e "s|@REGION@|$AWS_REGION|g" \
+        -e "s|@EXPIRES@|$expires|g" "$here/ec2-user-data.sh") || die "ec2-up: could not render the user data"
+    case "$userdata" in
+        *"$expires"*) ;;
+        *) die "ec2-up: the user data does not carry the expiry $expires; not launching" ;;
+    esac
+    case "$userdata" in *@REPO@*|*@BUCKET@*|*@VERSION@*|*@REGION@*|*@EXPIRES@*) die "ec2-up: the user data has an unfilled @PLACEHOLDER@; not launching" ;; esac
     ami=$(aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64 \
         --query Parameter.Value --output text)
     subnet=$(out Subnets); subnet=${subnet%%,*}
@@ -227,9 +240,7 @@ print(t.strftime("%Y-%m-%dT%H:%M:%SZ"))
         --instance-initiated-shutdown-behavior terminate \
         --block-device-mappings 'DeviceName=/dev/xvda,Ebs={VolumeSize=250,VolumeType=gp3,Throughput=500,Iops=6000,DeleteOnTermination=true}' \
         --tag-specifications "ResourceType=instance,Tags=[{Key=ursa-bench,Value=$STACK},{Key=ursa-bench-expires,Value=$expires},{Key=Name,Value=$STACK-live}]" \
-        --user-data "$(sed -e "s|@REPO@|$(out RepositoryUri)|g" -e "s|@BUCKET@|$(out Bucket)|g" \
-            -e "s|@VERSION@|$URSA_VERSION|g" -e "s|@REGION@|$AWS_REGION|g" \
-            -e "s|@EXPIRES@|$expires|g" "$here/ec2-user-data.sh")" \
+        --user-data "$userdata" \
         ${spot[@]+"${spot[@]}"} --query 'Instances[0].[InstanceId,InstanceType]' --output text
     say "starting; it terminates itself at $expires ($hours h)"
     say "give it a few minutes, then: bench-cloud.sh ec2-exec 'cloud-init status --wait' (or ec2-connect)"
