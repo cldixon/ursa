@@ -4,14 +4,14 @@
 //! full key it was built for (the edge plan's fingerprint and the identity of
 //! every source file), followed by optional **chunks**: parts of the index
 //! that are built later, or that only some queries need, such as the
-//! in-adjacency. Version 6, all integers little-endian.
+//! in-adjacency. Version 7, all integers little-endian.
 //!
 //! The **main part** comes first:
 //!
 //! ```text
 //! offset  size  field
 //!      0     8  magic            "URSAIDX\0"
-//!      8     4  version          6
+//!      8     4  version          7
 //!     12     4  flags            bit 0: string ids
 //!     16     8  n_nodes
 //!     24     8  n_edges
@@ -94,8 +94,16 @@
 //!                                of the trailer before it), "KNHC", zero u32
 //! ```
 //!
-//! Chunk kind 1 is the in-adjacency (no name; its offsets, targets and edge
-//! ids, as the out-adjacency's). Chunk kind 2 is a set of evaluated weights:
+//! Chunk kind 1 is the in-adjacency (no name; its offsets and targets, as
+//! the out-adjacency's, or its compressed segments). Its edge ids are not
+//! in it (URSA-73): they are the out-adjacency's, transposed (each
+//! in-segment's rows in row order), so a reader derives them from the main
+//! part's when a query first reads them (`ursa_core::EdgeIds::of_transpose`),
+//! and a query that reads none (most) never does. Stored with it, they
+//! doubled the chunk, 4 B/edge, 9.7 GB on the 2.42B-edge Bluesky graph.
+//! Once a process has derived them, they are appended as chunk kind 3 (no
+//! name, one `u32` section of kind 6, `n_edges` ids), which the next process
+//! maps instead of deriving them again. Chunk kind 2 is a set of evaluated weights:
 //! its name is the weights' key (the weighted edge plan's fingerprint and the
 //! identity of the files it reads), and it holds one `f64` section (kind 10,
 //! `n_edges` values in edge-row order) per weight expression, in order. A reader of the main part never reads the
@@ -112,22 +120,29 @@
 //! chunk, so a reader in another process (`--readonly`) never sees them
 //! change.
 //!
+//! **Version 6** (0.14 and 0.15) is version 7 with the in-adjacency's edge
+//! ids stored in its chunk, unless they are the identity (left out then).
+//! It is still read, and mapped as version 7 is; a chunk appended to such a
+//! file is written as version 6 wrote it, and a writable database rewrites
+//! one that has an in-adjacency as version 7 (`IndexStore`).
+//!
 //! **Version 5** (0.13) is version 6 with the out-adjacency's edge ids
 //! always stored and no compressed layout. It is still read, and mapped as
-//! version 6 is.
+//! version 7 is.
 //!
 //! **Version 4** (0.12) is version 5 without the original ids: its nodes
 //! were never relabelled, and they keep their numbering when it is read. It is
-//! still read, and mapped as version 6 is.
+//! still read, and mapped as version 7 is.
 //!
 //! **Version 3** (0.11) is version 4 without the lookup table. It is still
-//! read, and mapped as version 6 is; the table is then built in memory, the
+//! read, and mapped as version 7 is; the table is then built in memory, the
 //! first time a query looks an id up (one that runs an algorithm over the
 //! whole graph and names no node never does). **Version 2** (0.10) is the
 //! same layout with 24-byte table entries (no section CRCs) and one CRC over
 //! every byte before the trailer. It is still read, whole and checked (see
 //! [`read_file`]), and its lookup table built in the same way. A writer
-//! stores any of them again as version 6 (`IndexStore`).
+//! stores any of them again as version 7 (`IndexStore`). Versions 2 to 5
+//! store their in-adjacency's edge ids as version 6 does.
 //!
 //! **Why raw arrays, not Arrow IPC.** The arrays have different lengths and
 //! no schema: an IPC stream would need one record batch per array, or padding
@@ -142,7 +157,7 @@
 //! borrowed from that.
 //!
 //! **Corruption.** The main part is read only if its length matches the
-//! trailer, the trailer's CRC matches, the version is 2 to 6, the key matches
+//! trailer, the trailer's CRC matches, the version is 2 to 7, the key matches
 //! the key asked for, every section lies within it, the padding is zero, the
 //! CRC of every section but the edge arrays matches (all of them, for a file
 //! that is not mapped), and the arrays form a valid topology and id map
@@ -160,7 +175,7 @@
 //!
 //! **Version 1** files (the in-adjacency, if any, inside the main part) are
 //! not read: they are a miss like any other unreadable file, so the index is
-//! built again once and stored as version 6 in their place.
+//! built again once and stored as version 7 in their place.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -184,8 +199,11 @@ pub const MAGIC: [u8; 8] = *b"URSAIDX\0";
 /// The last bytes of every index file.
 const END_MAGIC: [u8; 4] = *b"XDIU";
 /// The index file version this build writes. It reads this one and
-/// [`VERSION_5`] to [`VERSION_2`].
-pub const VERSION: u32 = 6;
+/// [`VERSION_6`] to [`VERSION_2`].
+pub const VERSION: u32 = 7;
+/// The version 0.14 and 0.15 wrote: version 7 with the in-adjacency's edge
+/// ids stored in its chunk (URSA-73).
+pub const VERSION_6: u32 = 6;
 /// The version 0.13 wrote: version 6 with the out-adjacency's edge ids
 /// always stored, and no compressed layout.
 pub const VERSION_5: u32 = 5;
@@ -207,6 +225,8 @@ const CHUNK_TRAILER_LEN: u64 = 48;
 pub const CHUNK_INCOMING: u32 = 1;
 /// The chunk kind of a set of evaluated weights.
 pub const CHUNK_WEIGHTS: u32 = 2;
+/// The chunk kind of the in-adjacency's edge ids (version 7 on, URSA-73).
+pub const CHUNK_IN_EDGE_IDS: u32 = 3;
 
 const HEADER_LEN: u64 = 64;
 const TRAILER_LEN: u64 = 16;
@@ -599,6 +619,16 @@ impl<'a> Encoded<'a> {
         self.in_version(VERSION_5)
     }
 
+    /// This index laid out as version 6, as 0.14 and 0.15 wrote it: for
+    /// tests of reading such a file. Its main part is version 7's; what
+    /// differs is its in-adjacency's chunk (see
+    /// [`EncodedChunk::incoming_in_version`]).
+    #[doc(hidden)]
+    pub fn as_version_6(mut self) -> Self {
+        self.version = VERSION_6;
+        self
+    }
+
     /// This index laid out as an older `version`: its out-adjacency's edge
     /// ids always stored, no compressed layout, before version 5 no original
     /// node ids and, before version 4, no lookup table.
@@ -755,21 +785,42 @@ pub struct EncodedChunk<'a> {
 }
 
 impl<'a> EncodedChunk<'a> {
-    /// The chunk of the in-adjacency `incoming`, to be written at `start`.
+    /// The chunk of the in-adjacency `incoming`, to be written at `start`
+    /// of a file of the current version: without its edge ids, which a
+    /// reader derives from the out-adjacency's (URSA-73).
     pub fn incoming(incoming: &'a Adjacency, start: u64) -> Self {
+        Self::incoming_in_version(incoming, start, VERSION)
+    }
+
+    /// The chunk of the in-adjacency `incoming`, to be written at `start`
+    /// of a file of `version`: before version 7, with its edge ids unless
+    /// they are the identity, as a reader of such a file expects them.
+    pub fn incoming_in_version(incoming: &'a Adjacency, start: u64, version: u32) -> Self {
+        let mut sections = adjacency_sections(
+            incoming,
+            [
+                IN_OFFSETS,
+                IN_TARGETS,
+                IN_BYTE_OFFSETS,
+                IN_BYTES,
+                IN_EDGE_IDS,
+            ],
+        );
+        if version >= VERSION {
+            sections.retain(|(kind, _)| *kind != IN_EDGE_IDS);
+        }
+        Self::new(CHUNK_INCOMING, Vec::new(), sections, start)
+    }
+
+    /// The chunk of the in-adjacency's edge ids `ids`, to be written at
+    /// `start` of a file of the current version, once a query has read
+    /// them (URSA-73): the next process maps them rather than deriving them
+    /// from the out-adjacency's again.
+    pub fn in_edge_ids(ids: &'a EdgeIds, start: u64) -> Self {
         Self::new(
-            CHUNK_INCOMING,
+            CHUNK_IN_EDGE_IDS,
             Vec::new(),
-            adjacency_sections(
-                incoming,
-                [
-                    IN_OFFSETS,
-                    IN_TARGETS,
-                    IN_BYTE_OFFSETS,
-                    IN_BYTES,
-                    IN_EDGE_IDS,
-                ],
-            ),
+            vec![(IN_EDGE_IDS, Data::edge_ids(ids))],
             start,
         )
     }
@@ -1086,6 +1137,12 @@ pub fn read_file(path: &Path, key: &IndexKey) -> Result<Stored, DecodeError> {
     };
     let (topology, ids, main, dropped, deferred) = parse(&head, &data, mapped)?;
     let unverified = mapped.then(|| Arc::new(Unverified::new(data.clone(), deferred)));
+    // The in-adjacency's edge ids, stored once a query has derived them
+    // (version 7 on, URSA-73).
+    let ids_chunk = chunks
+        .iter()
+        .find(|c| c.kind == CHUNK_IN_EDGE_IDS && head.version >= VERSION)
+        .cloned();
     let topology = match (
         chunks.iter().find(|c| c.kind == CHUNK_INCOMING),
         &unverified,
@@ -1094,26 +1151,42 @@ pub fn read_file(path: &Path, key: &IndexKey) -> Result<Stored, DecodeError> {
             // Borrowed from the map, its data CRC deferred as the edge
             // arrays' are.
             let (chunk, checks) = (chunk.clone(), Arc::clone(checks));
-            let (n_nodes, n_edges) = (topology.n_nodes(), topology.n_edges());
+            let (out, version) = (topology.out().clone(), head.version);
+            let n_nodes = topology.n_nodes();
             topology.with_checksummed_incoming_loader(Box::new(move || {
-                let incoming = mapped_incoming(&data, &chunk, n_nodes, n_edges).ok()?;
-                checks
-                    .defer(Region {
-                        what: "in-adjacency",
+                let mut incoming = mapped_incoming(&data, &chunk, &out, n_nodes, version).ok()?;
+                let region = |what, chunk: &ChunkInfo| {
+                    Some(Region {
+                        what,
                         range: usize::try_from(chunk.start).ok()?
                             ..usize::try_from(chunk.data_end).ok()?,
                         crc: chunk.data_crc,
                     })
-                    .ok()?;
+                };
+                checks.defer(region("in-adjacency", &chunk)?).ok()?;
+                if let Some(ids) = &ids_chunk {
+                    // Ids that do not read are derived instead.
+                    if let Ok(mapped) = mapped_in_ids(&data, ids, out.n_slots()) {
+                        checks.defer(region("in-adjacency's edge ids", ids)?).ok()?;
+                        incoming.edge_ids = mapped;
+                    }
+                }
                 count_incoming_read();
                 Some(incoming)
             }))
         }
         (Some(chunk), None) => {
             let (path, chunk) = (path.to_path_buf(), chunk.clone());
-            let (n_nodes, n_edges) = (topology.n_nodes(), topology.n_edges());
+            let (out, version) = (topology.out().clone(), head.version);
+            let n_nodes = topology.n_nodes();
             topology.with_incoming_loader(Box::new(move || {
-                let incoming = read_incoming(&path, main, &chunk, n_nodes, n_edges).ok()?;
+                let mut incoming =
+                    read_incoming(&path, main, &chunk, &out, n_nodes, version).ok()?;
+                if let Some(ids) = &ids_chunk {
+                    if let Ok(read) = read_in_ids(&path, main, ids, out.n_slots()) {
+                        incoming.edge_ids = read;
+                    }
+                }
                 count_incoming_read();
                 Some(incoming)
             }))
@@ -1308,15 +1381,66 @@ pub fn read_chunk(
     Ok(sections)
 }
 
-/// Read the in-adjacency in `chunk` of the file at `path`, for a topology
-/// of `n_nodes` nodes and `n_edges` edges.
+/// The edge ids of an in-adjacency read from a file of `version` whose chunk
+/// has none: before version 7 that meant the identity; from version 7 they
+/// are never stored, and are the out-adjacency `out`'s transposed, built
+/// when first read (URSA-73).
+fn unstored_in_ids(out: &Adjacency, n_nodes: usize, version: u32) -> EdgeIds {
+    match version >= VERSION {
+        true => EdgeIds::of_transpose(out, n_nodes),
+        false => EdgeIds::identity(out.n_slots()),
+    }
+}
+
+/// The in-adjacency's edge ids in the chunk `chunk` (of kind
+/// [`CHUNK_IN_EDGE_IDS`]) of the mapped file `data`, borrowed, for `n_edges`
+/// edges. Its data CRC is not checked here.
+fn mapped_in_ids(data: &Buffer, chunk: &ChunkInfo, n_edges: usize) -> Result<EdgeIds, DecodeError> {
+    match chunk.sections[..] {
+        [(IN_EDGE_IDS, 4, offset, count)]
+            if count == n_edges as u64 && (data.len() as u64) >= chunk.end =>
+        {
+            let entry = Entry {
+                kind: IN_EDGE_IDS,
+                width: 4,
+                offset,
+                count,
+                crc: 0,
+            };
+            Ok(scalars(data, &entry).into())
+        }
+        _ => Err("the in-adjacency's edge ids are malformed".into()),
+    }
+}
+
+/// The in-adjacency's edge ids in the chunk `chunk` (of kind
+/// [`CHUNK_IN_EDGE_IDS`]) of the file at `path`, whose main part must still
+/// be `main`, for `n_edges` edges, read and checked.
+fn read_in_ids(
+    path: &Path,
+    main: MainPart,
+    chunk: &ChunkInfo,
+    n_edges: usize,
+) -> Result<EdgeIds, DecodeError> {
+    match &mut read_chunk(path, main, chunk)?[..] {
+        [(IN_EDGE_IDS, Section::U32(ids))] if ids.len() == n_edges => {
+            Ok(EdgeIds::from(std::mem::take(ids)))
+        }
+        _ => Err("the in-adjacency's edge ids are malformed".into()),
+    }
+}
+
+/// Read the in-adjacency in `chunk` of the file of `version` at `path`, for
+/// a topology of `n_nodes` nodes whose out-adjacency is `out`.
 fn read_incoming(
     path: &Path,
     main: MainPart,
     chunk: &ChunkInfo,
+    out: &Adjacency,
     n_nodes: usize,
-    n_edges: usize,
+    version: u32,
 ) -> Result<Adjacency, DecodeError> {
+    let n_edges = out.n_slots();
     let mut sections = read_chunk(path, main, chunk)?;
     let mut take = |kind: u32| {
         let i = sections
@@ -1331,8 +1455,8 @@ fn read_incoming(
         _ => return Err(malformed()),
     };
     let edge_ids = match take(IN_EDGE_IDS) {
-        Ok(Section::U32(ids)) if ids.len() == n_edges => EdgeIds::from(ids),
-        Err(_) => EdgeIds::identity(n_edges),
+        Ok(Section::U32(ids)) if ids.len() == n_edges && version < VERSION => EdgeIds::from(ids),
+        Err(_) => unstored_in_ids(out, n_nodes, version),
         Ok(_) => return Err(malformed()),
     };
     let (targets, packed) = match take(IN_TARGETS) {
@@ -1562,7 +1686,11 @@ fn read_head<R: Read + Seek>(file: &mut R, len: u64, key: &IndexKey) -> Result<H
         return Err("not an Ursa index file".into());
     }
     let version = u32_at(&header, 8);
-    if ![VERSION, VERSION_5, VERSION_4, VERSION_3, VERSION_2].contains(&version) {
+    if ![
+        VERSION, VERSION_6, VERSION_5, VERSION_4, VERSION_3, VERSION_2,
+    ]
+    .contains(&version)
+    {
         return Err(format!(
             "index format version {version}; this build reads {VERSION_2} to {VERSION}"
         ));
@@ -1747,8 +1875,8 @@ fn parse(head: &Head, data: &Buffer, mapped: bool) -> Result<Parsed, DecodeError
         Ok(*entry)
     };
     let has = |kind: u32| head.sections.iter().any(|e| e.kind == kind);
-    // Only version 6 may leave out identity edge ids, or be compressed.
-    if head.version != VERSION && (!has(OUT_EDGE_IDS) || has(OUT_BYTES)) {
+    // Only version 6 on may leave out identity edge ids, or be compressed.
+    if head.version < VERSION_6 && (!has(OUT_EDGE_IDS) || has(OUT_BYTES)) {
         return Err(format!(
             "the out-adjacency is not one of version {}",
             head.version
@@ -1822,7 +1950,7 @@ fn parse(head: &Head, data: &Buffer, mapped: bool) -> Result<Parsed, DecodeError
     // The ids' lookup table, as it lies in the file; an older file has none,
     // and the id map builds it if a query looks an id up.
     let table = match head.version {
-        VERSION | VERSION_5 | VERSION_4 => {
+        VERSION | VERSION_6 | VERSION_5 | VERSION_4 => {
             let slots = usize::try_from(lookup_table_len(n_nodes)).map_err(|e| e.to_string())?;
             Some(scalars::<u32>(data, &take(ID_TABLE, 4, Some(slots))?))
         }
@@ -1858,15 +1986,17 @@ fn parse(head: &Head, data: &Buffer, mapped: bool) -> Result<Parsed, DecodeError
     Ok((topology, ids, main, dropped, deferred))
 }
 
-/// The in-adjacency in `chunk` of the mapped file `data`, borrowed, for a
-/// topology of `n_nodes` nodes and `n_edges` edges. Its data CRC is not
-/// checked here.
+/// The in-adjacency in `chunk` of the mapped file `data` of `version`,
+/// borrowed, for a topology of `n_nodes` nodes whose out-adjacency is
+/// `out`. Its data CRC is not checked here.
 fn mapped_incoming(
     data: &Buffer,
     chunk: &ChunkInfo,
+    out: &Adjacency,
     n_nodes: usize,
-    n_edges: usize,
+    version: u32,
 ) -> Result<Adjacency, DecodeError> {
+    let n_edges = out.n_slots();
     if (data.len() as u64) < chunk.end {
         return Err("the file is shorter than the chunk".into());
     }
@@ -1909,8 +2039,9 @@ fn mapped_incoming(
         }
     };
     let edge_ids = match has(IN_EDGE_IDS) {
-        true => scalars(data, &entry(IN_EDGE_IDS, 4, n_edges)?).into(),
-        false => EdgeIds::identity(n_edges),
+        true if version < VERSION => scalars(data, &entry(IN_EDGE_IDS, 4, n_edges)?).into(),
+        true => return Err("the in-adjacency is malformed".into()),
+        false => unstored_in_ids(out, n_nodes, version),
     };
     Ok(Adjacency {
         offsets: scalars(data, &entry(IN_OFFSETS, 8, n_nodes + 1)?),
@@ -2512,8 +2643,10 @@ mod tests {
         .unwrap();
         let mut bytes = std::fs::read(&path).unwrap();
         let chunk = read_file(&path, &key()).unwrap().chunks[0].clone();
-        let (_, _, edge_ids, _) = chunk.sections[2];
-        bytes[edge_ids as usize] ^= 0x01;
+        // Its targets (it stores no edge ids, URSA-73).
+        assert_eq!(chunk.sections.len(), 2);
+        let (_, _, targets, _) = chunk.sections[1];
+        bytes[targets as usize] ^= 0x01;
         std::fs::write(&path, &bytes).unwrap();
         let stored = read_file(&path, &key()).unwrap();
         if let Some(checks) = &stored.unverified {
@@ -2569,7 +2702,7 @@ mod tests {
         bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
         assert_eq!(
             decode(&bytes, &key()).unwrap_err(),
-            "index format version 1; this build reads 2 to 6"
+            "index format version 1; this build reads 2 to 7"
         );
     }
 

@@ -51,6 +51,7 @@ use ursa_core::catalog::{Call, ColumnType, FunctionSpec, OutputKind};
 use super::functions::{display_call, plan};
 use super::provenance;
 use super::traversal::Traversal;
+use crate::options::IdOutput;
 
 /// The source column of a node's weighted edge plan.
 pub const WEIGHTED_SOURCE: &str = "__ursa_source";
@@ -118,6 +119,9 @@ pub struct GraphAlgorithmNode {
     /// of the node keys, for the output's field metadata
     /// ([`super::provenance`]).
     pub vertex_label: Option<String>,
+    /// How the `id` column gives string ids (`ursa.id_output`, URSA-78):
+    /// set after planning by [`super::id_output::IdOutputRule`].
+    pub id_output: IdOutput,
     schema: DFSchemaRef,
 }
 
@@ -199,6 +203,7 @@ impl GraphAlgorithmNode {
             per_node,
             id_type,
             vertex_label,
+            id_output: IdOutput::Utf8,
             schema,
         })
     }
@@ -216,6 +221,17 @@ impl GraphAlgorithmNode {
         self.exclude = exclude;
         self.exclude_edges = exclude_edges;
         self.excluded = excluded;
+        Ok(self)
+    }
+
+    /// This node with its `id` column given as `id_output` says (URSA-78):
+    /// only a per-node result of string ids changes.
+    pub fn with_id_output(mut self, id_output: IdOutput) -> Result<Self> {
+        let to = super::id_output::id_type(id_output, &self.id_type, false);
+        if self.per_node && to != self.id_type {
+            self.schema = super::id_output::retyped(&self.schema, &to, |i, _| i == 0)?;
+        }
+        self.id_output = id_output;
         Ok(self)
     }
 
@@ -411,6 +427,7 @@ impl PartialEq for GraphAlgorithmNode {
             && self.values == other.values
             && self.exclude == other.exclude
             && self.exclude_edges == other.exclude_edges
+            && self.id_output == other.id_output
     }
 }
 
@@ -427,6 +444,7 @@ impl Hash for GraphAlgorithmNode {
         self.values.hash(state);
         self.exclude.hash(state);
         self.exclude_edges.hash(state);
+        self.id_output.hash(state);
     }
 }
 
@@ -540,7 +558,8 @@ impl UserDefinedLogicalNodeCore for GraphAlgorithmNode {
             self.per_node,
             self.vertex_label.clone(),
         )?
-        .with_exclusions(exclude, exclude_edges, self.excluded.clone())
+        .with_exclusions(exclude, exclude_edges, self.excluded.clone())?
+        .with_id_output(self.id_output)
     }
 
     /// Every output needs both endpoints and nothing else of the first input,

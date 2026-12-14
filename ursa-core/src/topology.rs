@@ -523,10 +523,13 @@ impl Adjacency {
     /// Its edge ids are kept when `out`'s are held (a pipeline that reads
     /// them reads them in both directions). Otherwise none are built (#170):
     /// for identity out-ids the slot order is the row order; for out-ids
-    /// that would be rebuilt from the rows' sources, those sources are
-    /// streamed once to place each row ([`transpose_rows`]); and the
-    /// transpose's own ids are built from the same when first read.
+    /// that would be rebuilt from the rows' sources, the rows' targets are
+    /// counted off when the build kept them ([`transpose_kept`], URSA-73),
+    /// or else the sources are streamed to place each row
+    /// ([`transpose_rows`]); and the transpose's own ids are built from the
+    /// same when first read.
     ///
+    /// [`transpose_kept`]: crate::edge_ids::transpose_kept
     /// [`transpose_rows`]: crate::edge_ids::transpose_rows
     fn transpose(out: &Adjacency, n_nodes: usize) -> Adjacency {
         if out.is_packed() {
@@ -557,14 +560,9 @@ impl Adjacency {
                 transpose_parts(&out.offsets, &out.targets, TransposeIds::None, n_nodes);
             let m = t.len();
             (o, t, lazy(m))
-        } else if let Some((source, node)) = ids.rows_source() {
-            let (o, t) = crate::edge_ids::transpose_rows(
-                &out.offsets,
-                &out.targets,
-                source,
-                node,
-                crate::edge_ids::InSlot::Source,
-            );
+        } else if let Some(rows) = ids.rows_source() {
+            let (o, t) =
+                rows.transpose(&out.offsets, &out.targets, crate::edge_ids::InSlot::Source);
             let m = t.len();
             (o, t, lazy(m))
         } else {
@@ -1919,12 +1917,15 @@ fn by_degree(degree: &[u32], serial: bool) -> Vec<u32> {
 /// [`Adjacency::build`] over the renamed endpoints, on any thread count.
 ///
 /// The edge ids are built as `ids` says (see [`IdsPlan`]); `node` is checked
-/// for the identity first.
+/// for the identity first. With `keep_targets`, ids read back later have the
+/// rows' (renamed) targets kept beside the sources (see
+/// [`Topology::build_keeping_rows`]).
 fn build_in_degree(
     n: usize,
     src: &[u32],
     dst: &mut [u32],
     ids: &mut KeepRows<'_>,
+    keep_targets: bool,
 ) -> (Adjacency, Vec<u32>, Arc<[u32]>) {
     // See pass 1.
     const SAMPLE_MIN_EDGES: usize = 1 << 22;
@@ -2020,7 +2021,7 @@ fn build_in_degree(
     }
     // How the edge ids are had: none needed for rows already grouped by
     // (renamed) source, else read back later, else built here.
-    let plan = IdsPlan::decide(src, Some(&node), ids);
+    let mut plan = IdsPlan::decide(src, Some(&node), ids);
     let with_ids = plan.builds();
     // Each chunk's counts become its cursors into every segment, in place,
     // still indexed by original id.
@@ -2050,6 +2051,9 @@ fn build_in_degree(
             .for_each(|c| c.iter_mut().for_each(|d| *d = node_ref[*d as usize]));
     }
     let dst = &*dst;
+    if keep_targets {
+        plan.keep_targets(dst, ids);
+    }
 
     // Pass 2: scatter each row by its source's original id, its target
     // (renamed above). Positions are disjoint across chunks (the cursors partition
@@ -2095,8 +2099,9 @@ fn build_in_degree(
 enum IdsPlan {
     /// The rows are grouped by source: the identity, built only if read.
     Identity,
-    /// Read the rows' sources back when the ids are first read.
-    Later(Arc<dyn RowSource>),
+    /// Read the rows' sources back when the ids are first read, and maybe
+    /// their target nodes too, for the in-adjacency (URSA-73).
+    Later(Arc<dyn RowSource>, Option<Arc<dyn RowSource>>),
     /// Build them with the adjacency.
     Now,
 }
@@ -2117,8 +2122,18 @@ impl IdsPlan {
             return IdsPlan::Identity;
         }
         match rows(src) {
-            Some(source) => IdsPlan::Later(source),
+            Some(source) => IdsPlan::Later(source, None),
             None => IdsPlan::Now,
+        }
+    }
+
+    /// Keep the rows' target nodes `dst` (after any relabel) through `rows`
+    /// too, when the ids are read back later: the in-adjacency is then one
+    /// counting sort over them (URSA-73). Nothing for the other plans, whose
+    /// in-adjacency is built from the out-adjacency in memory.
+    fn keep_targets(&mut self, dst: &[u32], rows: &mut KeepRows<'_>) {
+        if let IdsPlan::Later(_, targets) = self {
+            *targets = rows(dst);
         }
     }
 
@@ -2138,7 +2153,9 @@ impl IdsPlan {
     ) -> EdgeIds {
         match self {
             IdsPlan::Identity => EdgeIds::identity(m),
-            IdsPlan::Later(source) => EdgeIds::from_rows(m, offsets.clone(), node.cloned(), source),
+            IdsPlan::Later(source, targets) => {
+                EdgeIds::from_rows(m, offsets.clone(), node.cloned(), source, targets)
+            }
             IdsPlan::Now => EdgeIds::from(built),
         }
     }
@@ -2194,10 +2211,30 @@ impl Topology {
         order: NodeOrder,
         rows: &mut KeepRows<'_>,
     ) -> Topology {
+        Self::build_keeping_rows(n_nodes, src_dense, dst_dense, order, rows, false)
+    }
+
+    /// [`Self::build_with_rows`], and, if `keep_targets` and the edge ids
+    /// are to be read back later, the rows' target nodes (after any
+    /// relabel) kept through `rows` too (URSA-73). The in-adjacency, when
+    /// first asked for, is then a stable counting sort of the rows by those
+    /// targets, read back a block at a time, where without them each row's
+    /// target is gathered from the out-adjacency through its source (and
+    /// held, 4 B/edge, for the pass). Its segments list their rows in row
+    /// order either way: every array, and every result, is the same.
+    pub fn build_keeping_rows(
+        n_nodes: usize,
+        src_dense: Vec<u32>,
+        dst_dense: Vec<u32>,
+        order: NodeOrder,
+        rows: &mut KeepRows<'_>,
+        keep_targets: bool,
+    ) -> Topology {
         assert_eq!(src_dense.len(), dst_dense.len(), "src/dst length mismatch");
         if order == NodeOrder::InDegree {
             let mut dst_dense = dst_dense;
-            let (out, original, node) = build_in_degree(n_nodes, &src_dense, &mut dst_dense, rows);
+            let (out, original, node) =
+                build_in_degree(n_nodes, &src_dense, &mut dst_dense, rows, keep_targets);
             drop((src_dense, dst_dense));
             let identity = original.iter().enumerate().all(|(v, &o)| v as u32 == o);
             return Topology {
@@ -2225,7 +2262,10 @@ impl Topology {
             "dense endpoint id out of range (>= n_nodes)"
         );
         let n_edges = src_dense.len();
-        let plan = IdsPlan::decide(&src_dense, None, rows);
+        let mut plan = IdsPlan::decide(&src_dense, None, rows);
+        if keep_targets {
+            plan.keep_targets(&dst_dense, rows);
+        }
         let (offsets, targets, ids) =
             Adjacency::build_parts(n_nodes, &src_dense, &dst_dense, plan.builds());
         let offsets: ScalarBuffer<u64> = offsets.into();
