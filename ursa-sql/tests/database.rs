@@ -15,7 +15,7 @@ use ursa_sql::{execute_with_text, open_session, parse_sql_with_text_for};
 /// CLI tests cover running from other directories.
 fn karate_dir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../python/ursa/datasets/data");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../datasets");
     for file in ["karate_edges.csv", "karate_nodes.csv"] {
         std::fs::copy(data.join(file), dir.path().join(file)).unwrap();
     }

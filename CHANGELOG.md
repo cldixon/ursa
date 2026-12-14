@@ -6,8 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 Two packages are recorded here, versioned apart. The `ursa` command-line
 tool is the crate `ursa-cli`; its releases, 0.6.0 onward, come first. The
-Python package `ursa-graph` (import name `ursa`) is on hold and has its own
-versions, 0.1.0 to 0.5.0, listed at the bottom under
+Python package `ursa-graph` (import name `ursa`) was retired in 0.16.0; its
+versions, 0.1.0 to 0.5.0, are kept at the bottom under
 [Python package `ursa-graph`](#python-package-ursa-graph).
 
 ## [Unreleased]
@@ -108,6 +108,26 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   reach every other node. `n` counts every node, so with a vertex table
   more keys give lower scores. `wf_improved => false` gives the unscaled
   score.
+
+### Removed
+
+- **The Python DataFrame library is retired.** Ursa began as "Polars for
+  graphs" and is now a SQL engine, so the Python package `ursa-graph`
+  (import name `ursa`) and everything that only it used are gone from the
+  repository: the `python/` package, the `ursa-py` (PyO3 bindings) and
+  `ursa-plan` (its own DataFusion executor) crates, the pytest suite,
+  `pyproject.toml` and `uv.lock`, the wheel-building `release.yml` workflow
+  and CI's pytest job, the `ursa_bench` flywheel and `plan_matrix`
+  benchmarks, and the `ursa-df` engine of the cross-library comparison. The
+  SQL engine never depended on them. Its last release, 0.5.0, stays on
+  PyPI until it is yanked, and in git as the tag `v0.5.0`. Everything the
+  library did, SQL does: `scan_edges(...)` plus `ur.pagerank(e)` is
+  `CREATE PROPERTY GRAPH` plus `SELECT * FROM pagerank(g)`.
+- The sample datasets (karate, Les Misérables, Florentine families, kite)
+  moved from `python/ursa/datasets/data/` to `datasets/`. A download link to
+  the old path stops working once this merges; the docs point to the new one.
+- `ursa-cli` stable releases now become the repository's latest GitHub
+  Release. `--latest=false` had kept the Python package's release there.
 
 ## [0.15.3] — 2026-12-13
 
@@ -3699,8 +3719,8 @@ walks; `louvain`'s default on a graph of 10 million edges or more.
 ## Python package `ursa-graph`
 
 The Python library's own releases (distribution `ursa-graph`, import
-name `ursa`). It is on hold; the SQL engine and the `ursa` CLI above
-grew out of it.
+name `ursa`). It was retired in 0.16.0 and its code removed; the SQL engine
+and the `ursa` CLI above grew out of it.
 
 ## [0.5.0] — 2026-10-31
 

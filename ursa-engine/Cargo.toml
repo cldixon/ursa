@@ -2,7 +2,7 @@
 name = "ursa-engine"
 description = "Ursa's SQL engine session: a DataFusion session that reads files by path, locally or in object storage."
 # The SQL engine and CLI are versioned on their own: 0.6 is their first
-# release. The Python package (ursa-graph) follows the workspace version.
+# release. The internal crates (ursa-core, ursa-io, ...) keep the workspace version.
 version = "0.16.0-dev"
 edition.workspace = true
 rust-version.workspace = true
@@ -38,7 +38,7 @@ rustc-hash = "2"
 # The graph index cache's single-flight cell, and running kernels off the async
 # workers (already in the tree via DataFusion).
 tokio = { version = "1", features = ["rt", "sync"] }
-# Reads and writes the .ursa catalog file (already in the tree via ursa-plan).
+# Reads and writes the .ursa catalog file.
 serde_json = "1"
 # The checksum of a stored graph index (already in the tree via flate2).
 crc32fast = "1.5"

@@ -38,13 +38,12 @@ on:
       - "ursa-io/**"
       - "ursa-engine/**"
       - "ursa-sql/**"
-      - "ursa-plan/**"
       - "ursa-server/**"
       - "ursa-cli/src/serve.rs"
       - "Cargo.lock"
       - "Cargo.toml"
       - "rust-toolchain.toml"
-      - "python/ursa/datasets/data/**"
+      - "datasets/**"
       - "benchmarks/sql_scale/gen.py"
       - ".github/workflows/shell-e2e.yml"
   push:
@@ -59,13 +58,12 @@ on:
       - "ursa-io/**"
       - "ursa-engine/**"
       - "ursa-sql/**"
-      - "ursa-plan/**"
       - "ursa-server/**"
       - "ursa-cli/src/serve.rs"
       - "Cargo.lock"
       - "Cargo.toml"
       - "rust-toolchain.toml"
-      - "python/ursa/datasets/data/**"
+      - "datasets/**"
       - "benchmarks/sql_scale/gen.py"
       - ".github/workflows/shell-e2e.yml"
   workflow_dispatch:
@@ -183,7 +181,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: web/.data
-          key: shell-data-${{ runner.os }}-${{ hashFiles('python/ursa/datasets/data/**', 'benchmarks/sql_scale/gen.py', 'web/scripts/upload-data.ts') }}
+          key: shell-data-${{ runner.os }}-${{ hashFiles('datasets/**', 'benchmarks/sql_scale/gen.py', 'web/scripts/upload-data.ts') }}
 
       - name: Install uv
         if: steps.data.outputs.cache-hit != 'true'

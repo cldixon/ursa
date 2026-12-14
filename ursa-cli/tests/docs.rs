@@ -22,7 +22,7 @@
 //!
 //! - A ```` ```sql ```` block runs. A page's blocks run in order, in one
 //!   database, `docs.ursa`, in a fresh directory that holds the bundled
-//!   datasets (`python/ursa/datasets/data/`). Each block is one
+//!   datasets (`datasets/`). Each block is one
 //!   `ursa docs.ursa -c "<block>"` process, so a block sees every view and
 //!   graph the blocks before it defined, as a reader typing them into one
 //!   shell would.
@@ -173,7 +173,7 @@ fn normalize(text: &str) -> String {
 /// A fresh directory holding the bundled datasets.
 fn data_dir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let data = workspace().join("python/ursa/datasets/data");
+    let data = workspace().join("datasets");
     for entry in std::fs::read_dir(&data).unwrap() {
         let path = entry.unwrap().path();
         if path.is_file() {

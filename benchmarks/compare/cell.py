@@ -7,9 +7,10 @@ and imports are its own. Reads the prepared graph (``prep.py``):
 - ``dense.npz``: ``src``, ``dst`` as dense int32 indices and ``ids``, the int64 id
   of each index.
 
-The Python libraries ingest the dense arrays (the fair, fast path for each);
-``ursa-df`` scans the Parquet file itself, as its users do. ``ursa-sql`` is not
-run here: ``compare.py`` drives the ``ursa`` binary directly.
+The Python libraries ingest the dense arrays (the fair, fast path for each).
+``ursa-sql`` is not run here: ``compare.py`` drives the ``ursa`` binary
+directly. (Until 0.16.0 an ``ursa-df`` engine ran the Python DataFrame library
+here too; it was retired with that library.)
 
 Writes the result (``ids``, ``values``) to ``--out`` as ``.npz`` and prints one
 JSON object of measurements to stdout. Usage (normally only from compare.py)::
@@ -28,7 +29,7 @@ from pathlib import Path
 
 import numpy as np
 
-ENGINES = ("ursa-df", "igraph", "rustworkx", "networkx")
+ENGINES = ("igraph", "rustworkx", "networkx")
 ALGOS = ("degree", "pagerank", "wcc", "scc", "triangles", "louvain")
 
 # Canonical parameters, the same for every engine.
@@ -51,10 +52,6 @@ def supports(engine: str, algo: str) -> bool:
 
 def ingest(engine: str, graph: Path, algo: str):
     """Build the engine's graph handle; returns (handle, n, ids)."""
-    if engine == "ursa-df":
-        import ursa as ur
-
-        return ur.scan_edges(str(graph / "edges.parquet"), src="src", dst="dst"), None, None
     z = np.load(graph / "dense.npz")
     src, dst, ids = z["src"], z["dst"], z["ids"]
     n = len(ids)
@@ -98,27 +95,6 @@ def _labels_from_sets(sets, n: int) -> np.ndarray:
 
 def run(engine: str, handle, n: int | None, ids, algo: str) -> tuple[np.ndarray, np.ndarray]:
     """Run ``algo``; return (original node ids, values), in any order."""
-    if engine == "ursa-df":
-        import ursa as ur
-
-        e = handle
-        if algo == "degree":
-            f, col = ur.degree(e, direction="out"), "degree"
-        elif algo == "pagerank":
-            f, col = ur.pagerank(e, damping=DAMPING, max_iter=MAX_ITER, tol=TOL), "pagerank"
-        elif algo == "wcc":
-            f, col = ur.connected_components(e, mode="weak"), "connected_components"
-        elif algo == "scc":
-            f, col = ur.connected_components(e, mode="strong"), "connected_components"
-        elif algo == "triangles":
-            f, col = ur.triangle_count(e), "triangle_count"
-        elif algo == "louvain":
-            f, col = ur.louvain(e, seed=SEED), "louvain"
-        else:
-            raise ValueError(algo)
-        t = f.collect().to_arrow()
-        return t.column("id").to_numpy(), t.column(col).to_numpy()
-
     if engine == "igraph":
         g = handle
         if algo == "degree":
@@ -191,9 +167,7 @@ def preload(engine: str) -> None:
     Imports are not part of a library's speed. NetworkX loads SciPy lazily inside
     ``nx.pagerank``, which made a first call 13 s slower than a warm one.
     """
-    if engine == "ursa-df":
-        import ursa  # noqa: F401
-    elif engine == "igraph":
+    if engine == "igraph":
         import igraph  # noqa: F401
     elif engine == "rustworkx":
         import rustworkx  # noqa: F401
@@ -205,9 +179,7 @@ def preload(engine: str) -> None:
 
 
 def version(engine: str) -> str:
-    mod = {"ursa-df": "ursa", "igraph": "igraph", "rustworkx": "rustworkx", "networkx": "networkx"}[
-        engine
-    ]
+    mod = {"igraph": "igraph", "rustworkx": "rustworkx", "networkx": "networkx"}[engine]
     return getattr(__import__(mod), "__version__", "unknown")
 
 

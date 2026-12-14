@@ -23,10 +23,10 @@ if [ ! -x "$W/venv/bin/python" ]; then
     dnf install -y -q python3.11 >/dev/null 2>&1 || true
     python3.11 -m venv "$W/venv"
     "$W/venv/bin/pip" install -q --upgrade pip
-    "$W/venv/bin/pip" install -q "ursa-graph==0.5.0" "igraph==1.0.0" "networkx==3.7" \
+    "$W/venv/bin/pip" install -q "igraph==1.0.0" "networkx==3.7" \
         "rustworkx==0.18.1" pyarrow numpy scipy
 fi
-"$W/venv/bin/python" -c "import ursa, igraph, networkx, rustworkx; print('ursa-graph', ursa.__version__, 'igraph', igraph.__version__, 'networkx', networkx.__version__, 'rustworkx', rustworkx.__version__)"
+"$W/venv/bin/python" -c "import igraph, networkx, rustworkx; print('igraph', igraph.__version__, 'networkx', networkx.__version__, 'rustworkx', rustworkx.__version__)"
 
 SRC=/work/data/deidentified_follows_edgelist.parquet
 for size in $SIZES; do

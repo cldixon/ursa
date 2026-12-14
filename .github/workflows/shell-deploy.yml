@@ -84,7 +84,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: web/.data
-          key: shell-data-${{ runner.os }}-${{ hashFiles('python/ursa/datasets/data/**', 'benchmarks/sql_scale/gen.py', 'web/scripts/upload-data.ts') }}
+          key: shell-data-${{ runner.os }}-${{ hashFiles('datasets/**', 'benchmarks/sql_scale/gen.py', 'web/scripts/upload-data.ts') }}
 
       - name: Install uv
         if: inputs.datasets && steps.data.outputs.cache-hit != 'true'

@@ -66,4 +66,4 @@ python3 usecases/karate/prep.py                   # rebuild sample/ byte for byt
 W. W. Zachary, "An information flow model for conflict and fission in small
 groups", *Journal of Anthropological Research* 33(4), 1977. The copy here is the
 one distributed with NetworkX (`karate_club_graph`, BSD 3-Clause), bundled in
-`python/ursa/datasets/data/`. Members are numbers, not names.
+`datasets/`. Members are numbers, not names.

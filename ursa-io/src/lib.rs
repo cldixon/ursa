@@ -2,9 +2,8 @@
 //!
 //! How Ursa reads its sources: Parquet and CSV files, local or on object
 //! storage, read through DataFusion into Arrow batches or straight into a
-//! [`ursa_core::Topology`]. It holds no plan types, so every engine that reads
-//! a file (today's DataFrame library, through `ursa-plan`) reads it the same
-//! way: the same CSV options and type inference, the same Parquet statistics
+//! [`ursa_core::Topology`]. It holds no plan types, so everything that reads
+//! a file reads it the same way: the same CSV options and type inference, the same Parquet statistics
 //! guard, the same row order and the same error messages.
 //!
 //! - [`scan`]: edge and node scans, the scanned-node-table cache, and the error

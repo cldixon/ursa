@@ -9,7 +9,7 @@ story = "Who leads a club that is about to split, who holds it together, and cou
 [[sources]]
 name = "Zachary's karate club: 34 members, 78 friendships, and each member's faction after the split"
 # Bundled in this repository (from networkx.karate_club_graph); nothing to download.
-url = "python/ursa/datasets/data/karate_edges.csv"
+url = "datasets/karate_edges.csv"
 licence = "BSD 3-Clause, as distributed with NetworkX; https://github.com/networkx/networkx/blob/main/LICENSE.txt"
 snapshot = "W. W. Zachary (1977), as in NetworkX; bundled in commit bcd5623"
 sha256 = "1ac49fbcf994ab06ab6b37adc447b9183890c5fba9c3a2ee656bbc505cc8bd51"
@@ -18,7 +18,7 @@ manual = false
 
 [[sources]]
 name = "Each member's faction ('Mr. Hi' or 'Officer')"
-url = "python/ursa/datasets/data/karate_nodes.csv"
+url = "datasets/karate_nodes.csv"
 licence = "BSD 3-Clause, as distributed with NetworkX; https://github.com/networkx/networkx/blob/main/LICENSE.txt"
 snapshot = "W. W. Zachary (1977), as in NetworkX; bundled in commit bcd5623"
 sha256 = "461784050d8238b88b37eeec8f6a0a106a0278113e6653631f5ac1f340f3d77b"

@@ -18,7 +18,7 @@ Usage::
 
     python benchmarks/sql_scale/gen.py --out DIR --sizes 5M --string-max 0
     cargo build --release -p ursa-cli
-    uv run --group bench python benchmarks/sql_scale/isolated.py \\
+    uv run --no-project --with numpy --with pyarrow python benchmarks/sql_scale/isolated.py \\
         --edges DIR/rmat-5m-int.parquet --vertices 20M --work DIR
 """
 

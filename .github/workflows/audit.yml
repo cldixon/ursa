@@ -22,7 +22,7 @@ on:
       - ".github/workflows/audit.yml"
   # Weekly run so a newly-published advisory against an unchanged Cargo.lock is
   # caught between releases, not only when the lockfile next changes. Mondays 07:00
-  # UTC (mirrors the release.yml dry-run cadence).
+  # UTC.
   schedule:
     - cron: "0 7 * * 1"
 

@@ -14,9 +14,9 @@ the runs in AWS, and the first cross-library comparison.
 
 | Harness | Path | What it measures | Direction | Carry over? |
 |---|---|---|---|---|
-| **Flywheel** (cross-library) | `benchmarks/ursa_bench/` | Ursa (Python) vs NetworkX, rustworkx and igraph, one kernel at a time | DataFrame | **The method, yes; the code, partly.** Subprocess isolation, failures as data, a correctness oracle, a thread sweep, interleaved rounds, Parquet results, then a report. Its Ursa adapter is the Python API; add an `ursa-sql` adapter |
+| **Flywheel** (cross-library; retired in 0.16.0 with the Python library) | `benchmarks/ursa_bench/` (removed) | Ursa (Python) vs NetworkX, rustworkx and igraph, one kernel at a time | DataFrame | **The method, yes; the code, partly.** Subprocess isolation, failures as data, a correctness oracle, a thread sweep, interleaved rounds, Parquet results, then a report. Its Ursa adapter is the Python API; add an `ursa-sql` adapter |
 | **Criterion kernels** | `ursa-core/benches/`, `.github/workflows/bench.yml` (weekly) | The Rust kernels and CSR build on ER and R-MAT graphs, 10k–1M edges | Both | **As is.** Both front ends share these kernels |
-| **Plan matrix** | `benchmarks/plan_matrix/` | Two builds of Ursa (A/B) over 21 plan-layer scenarios | DataFrame | **The A/B pattern, yes.** It needs SQL scenarios |
+| **Plan matrix** (retired in 0.16.0 with the Python library) | `benchmarks/plan_matrix/` (removed) | Two builds of Ursa (A/B) over 21 plan-layer scenarios | DataFrame | **The A/B pattern, yes.** It needs SQL scenarios |
 | **SQL scale** | `benchmarks/sql_scale/{gen,run,patterns,isolated}.py` | The `ursa` binary on seeded R-MAT, 1M–20M edges: first and second query, stored index, GRAPH_TABLE vs traversals, isolated vertices | SQL | **Yes.** It's the synthetic tier of the new program |
 | **Bluesky, laptop** | `~/projects/ursa-bluesky` (outside the repo) | The Python wheel on Bluesky snapshots (95.7M, 367M, 983M) with `phys_footprint` | DataFrame | Superseded by the next row |
 | **Bluesky, cloud** | `benchmarks/bluesky_cloud/` | The released `ursa` binary on the real Bluesky graph: 29 steps, 23 correctness checks, on a laptop, EC2 or Fargate | SQL | **New:** the real-data tier (T3) |
@@ -204,4 +204,4 @@ Done: the full-graph run (§4.3), the cross-library harness and its first result
 
 - The field-test reports (outside the repo): `sql-cli-0.6.0-test-findings.md`, `sql-cli-0.7.0-retest.md`, `sql-cli-0.9.0-retest.md`, `sql-cli-0.10.0-retest.md`
 - `benchmarks/bluesky_cloud/reports/` (every run since 2026-11-17) and `benchmarks/compare/results/`
-- `benchmarks/README.md`, `benchmarks/sql_scale/*.py`, `benchmarks/plan_matrix/`
+- `benchmarks/README.md`, `benchmarks/sql_scale/*.py`, and the retired `benchmarks/plan_matrix/` (in git history before 0.16.0)

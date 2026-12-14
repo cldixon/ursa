@@ -14,7 +14,7 @@ use ursa_engine::{new_session, user_message};
 
 fn data(file: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../python/ursa/datasets/data")
+        .join("../datasets")
         .join(file)
 }
 

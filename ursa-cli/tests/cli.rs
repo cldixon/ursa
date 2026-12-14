@@ -14,7 +14,7 @@ fn workspace() -> PathBuf {
 
 fn karate_edges() -> String {
     workspace()
-        .join("python/ursa/datasets/data/karate_edges.csv")
+        .join("datasets/karate_edges.csv")
         .display()
         .to_string()
 }
@@ -76,7 +76,7 @@ fn headline(error: String) -> String {
 fn query_a_file_matches_getting_started() {
     let out = ok(ursa(&[
         "-c",
-        "SELECT * FROM 'python/ursa/datasets/data/karate_edges.csv' LIMIT 3",
+        "SELECT * FROM 'datasets/karate_edges.csv' LIMIT 3",
     ]));
     assert_eq!(
         out,
@@ -559,7 +559,7 @@ fn errors_are_for_people() {
 /// the `ORDER BY`; it is here because row order is not guaranteed.
 #[test]
 fn define_a_graph_matches_getting_started() {
-    let data = "python/ursa/datasets/data";
+    let data = "datasets";
     let sql = format!(
         "CREATE VIEW members AS SELECT * FROM '{data}/karate_nodes.csv';
          CREATE VIEW ties    AS SELECT * FROM '{data}/karate_edges.csv';
@@ -705,7 +705,7 @@ fn scripts_do_not_read_ursarc() {
 /// The Getting Started graph: `members` and `ties` over the karate files, and
 /// `karate` over them.
 fn define_karate() -> String {
-    let data = "python/ursa/datasets/data";
+    let data = "datasets";
     format!(
         "CREATE VIEW members AS SELECT * FROM '{data}/karate_nodes.csv';
          CREATE VIEW ties    AS SELECT * FROM '{data}/karate_edges.csv';
@@ -872,7 +872,7 @@ fn find_out_what_is_available_matches_getting_started() {
 /// A graph over bare file paths, with no views: the florentine families.
 #[test]
 fn a_graph_over_file_paths() {
-    let data = "python/ursa/datasets/data";
+    let data = "datasets";
     let sql = format!(
         "CREATE PROPERTY GRAPH florentine
            EDGE TABLES ('{data}/florentine_edges.csv' SOURCE KEY (src) DESTINATION KEY (dst));
@@ -884,12 +884,12 @@ fn a_graph_over_file_paths() {
     assert_eq!(
         ok(ursa(&["-c", &sql])),
         "\
-┌────────────┬──────────────────────────────────────────────────┬────────┬─────────────┬──────────────┬────────────┬────────┬────────┐
-│    name    │                    edge_table                    │ source │ destination │ vertex_table │ vertex_key │ status │ reason │
-│    Utf8    │                       Utf8                       │  Utf8  │    Utf8     │     Utf8     │    Utf8    │  Utf8  │  Utf8  │
-├────────────┼──────────────────────────────────────────────────┼────────┼─────────────┼──────────────┼────────────┼────────┼────────┤
-│ florentine │ 'python/ursa/datasets/data/florentine_edges.csv' │ src    │ dst         │ NULL         │ NULL       │ ok     │ NULL   │
-└────────────┴──────────────────────────────────────────────────┴────────┴─────────────┴──────────────┴────────────┴────────┴────────┘
+┌────────────┬─────────────────────────────────┬────────┬─────────────┬──────────────┬────────────┬────────┬────────┐
+│    name    │           edge_table            │ source │ destination │ vertex_table │ vertex_key │ status │ reason │
+│    Utf8    │              Utf8               │  Utf8  │    Utf8     │     Utf8     │    Utf8    │  Utf8  │  Utf8  │
+├────────────┼─────────────────────────────────┼────────┼─────────────┼──────────────┼────────────┼────────┼────────┤
+│ florentine │ 'datasets/florentine_edges.csv' │ src    │ dst         │ NULL         │ NULL       │ ok     │ NULL   │
+└────────────┴─────────────────────────────────┴────────┴─────────────┴──────────────┴────────────┴────────┴────────┘
 ┌──────────┬────────┐
 │    id    │ degree │
 │   Utf8   │ UInt32 │
@@ -968,8 +968,7 @@ fn combine_algorithms_and_attributes_with_algorithms() {
 }
 
 /// Les Misérables, as Getting Started names it, from the workspace root.
-const LESMIS: &str =
-    "CREATE VIEW lesmis_edges AS SELECT * FROM 'python/ursa/datasets/data/lesmis_edges.csv';
+const LESMIS: &str = "CREATE VIEW lesmis_edges AS SELECT * FROM 'datasets/lesmis_edges.csv';
      CREATE PROPERTY GRAPH lesmis
        EDGE TABLES (lesmis_edges SOURCE KEY (src) DESTINATION KEY (dst));";
 

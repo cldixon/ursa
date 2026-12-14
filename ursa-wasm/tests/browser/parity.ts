@@ -18,7 +18,7 @@ if (!pkgArg || !ursaArg) {
   process.exit(2);
 }
 const here = import.meta.dir;
-const data = resolve(here, "../../../python/ursa/datasets/data");
+const data = resolve(here, "../../../datasets");
 const script = await Bun.file(join(here, "../getting_started.sql")).text();
 
 // Native.

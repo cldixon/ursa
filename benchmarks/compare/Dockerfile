@@ -1,4 +1,4 @@
-# The comparison image: the released `ursa` binary, the ursa-graph wheel, and
+# The comparison image: the released `ursa` binary, and
 # igraph, rustworkx and NetworkX at pinned versions. For Fargate and CI; on EC2,
 # ec2-run.sh installs the same versions natively.
 #
@@ -14,7 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
       | URSA_VERSION="${URSA_VERSION}" URSA_INSTALL_DIR=/usr/local/bin sh \
  && ursa --version
 
-RUN pip install --no-cache-dir "ursa-graph==0.5.0" "igraph==1.0.0" "networkx==3.7" \
+RUN pip install --no-cache-dir "igraph==1.0.0" "networkx==3.7" \
       "rustworkx==0.18.1" pyarrow numpy scipy boto3
 
 COPY prep.py cell.py compare.py /opt/compare/

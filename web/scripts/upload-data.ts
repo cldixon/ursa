@@ -12,7 +12,7 @@ import { cargoTargetDir, DATA_DIR, put, REPO, run } from "./common";
 
 const local = Bun.argv.includes("--local");
 const dry = Bun.argv.includes("--dry");
-const source = join(REPO, "python", "ursa", "datasets", "data");
+const source = join(REPO, "datasets");
 
 const DATASETS = [
   {
@@ -50,7 +50,7 @@ const RMAT = {
 };
 const LICENCE =
   "Redistributed from NetworkX (3-clause BSD licence, https://github.com/networkx/networkx/blob/main/LICENSE.txt) " +
-  "as plain CSV, as in Ursa's python/ursa/datasets/LICENSES.md; the Parquet files are the same rows.";
+  "as plain CSV, as in Ursa's datasets/LICENSES.md; the Parquet files are the same rows.";
 
 run("cargo", ["build", "-p", "ursa-cli", "--release", "--locked"], { cwd: REPO });
 const ursa = join(cargoTargetDir(), "release", "ursa");
