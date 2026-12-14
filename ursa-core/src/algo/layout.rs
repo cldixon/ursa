@@ -786,38 +786,6 @@ impl Held {
     }
 }
 
-/// Deterministic scatter — the trivial layout, and the seeding step for others.
-pub fn layout_random(topo: &Topology, params: LayoutParams) -> Positions {
-    let n = topo.n_nodes();
-    if n == 0 {
-        return (Vec::new(), Vec::new());
-    }
-    let (mut x, mut y) = seed_positions(n, params.k.max(1e-4), params.seed.unwrap_or(DEFAULT_SEED));
-    center(&mut x, &mut y);
-    (x, y)
-}
-
-/// Nodes evenly spaced on a circle, in dense index order.
-///
-/// Useful as a baseline that is obviously not force-directed: if a figure looks
-/// the same under this and under `layout_fr`, the force layout did not run.
-pub fn layout_circle(topo: &Topology, params: LayoutParams) -> Positions {
-    let n = topo.n_nodes();
-    if n == 0 {
-        return (Vec::new(), Vec::new());
-    }
-    let k = params.k.max(1e-4);
-    let radius = k * (n as f32).max(1.0) / (2.0 * std::f32::consts::PI);
-    let mut x = vec![0.0f32; n];
-    let mut y = vec![0.0f32; n];
-    for i in 0..n {
-        let a = 2.0 * std::f32::consts::PI * i as f32 / n as f32;
-        x[i] = radius * a.cos();
-        y[i] = radius * a.sin();
-    }
-    (x, y)
-}
-
 /// Recentre on the origin, so a layout's position in space is not an accident of
 /// where it happened to drift.
 pub(crate) fn center(x: &mut [f32], y: &mut [f32]) {
@@ -1192,33 +1160,9 @@ mod tests {
     }
 
     #[test]
-    fn circle_places_every_node_at_one_radius() {
-        let topo = barbell();
-        let p = layout_circle(&topo, LayoutParams::default());
-        let r0 = (p.0[0] * p.0[0] + p.1[0] * p.1[0]).sqrt();
-        for i in 1..6 {
-            let r = (p.0[i] * p.0[i] + p.1[i] * p.1[i]).sqrt();
-            assert!((r - r0).abs() < 1e-4, "node {i} radius {r} != {r0}");
-        }
-    }
-
-    #[test]
-    fn random_is_seeded_and_spread() {
-        let topo = Topology::build(50, vec![], vec![]);
-        let a = layout_random(
-            &topo,
-            LayoutParams {
-                seed: Some(3),
-                ..LayoutParams::default()
-            },
-        );
-        let b = layout_random(
-            &topo,
-            LayoutParams {
-                seed: Some(3),
-                ..LayoutParams::default()
-            },
-        );
+    fn seed_positions_are_seeded_and_spread() {
+        let a = seed_positions(50, 1.0, 3);
+        let b = seed_positions(50, 1.0, 3);
         assert_eq!(a.0, b.0);
         // No two nodes coincident: the spiral exists so the force kernel never
         // starts from a division by zero.

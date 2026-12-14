@@ -1114,8 +1114,7 @@ impl WeightSet {
     }
 }
 
-/// Whether a weight expression of type `t` can be cast to `f64` as a number
-/// (`ursa-plan`'s rule).
+/// Whether a weight expression of type `t` can be cast to `f64` as a number.
 fn is_numeric(t: &DataType) -> bool {
     use DataType::*;
     matches!(

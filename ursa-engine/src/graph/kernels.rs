@@ -1,6 +1,6 @@
 //! Running a graph node's calls on a graph index, through
-//! `ursa_core::catalog`'s dispatch: the same implementation the Python
-//! library runs, so the two agree bit for bit (`tests/parity.rs`).
+//! `ursa_core::catalog`'s dispatch (`tests/parity.rs` holds the results to
+//! a recorded reference).
 //!
 //! Every output of one node goes through one [`Evaluator`], so work shared
 //! between its calls is done once: the triangle pass behind `triangle_count`
@@ -346,7 +346,7 @@ pub fn is_string(t: &DataType) -> bool {
 /// The node values of a neighbour aggregation, one per node of `index` in
 /// dense order, from the `(id, value)` rows `batches` holds.
 ///
-/// As the Python library reads a node frame's column: a row whose id is
+/// A row whose id is
 /// null or not a node of the graph is skipped, a null value leaves its node
 /// without one, and numbers are read as `f64`. Strings, dates, times and
 /// timestamps (for `count`, `n_unique`, `min` and `max`, checked when the

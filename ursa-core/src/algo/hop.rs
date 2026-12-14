@@ -1,9 +1,8 @@
 //! k-hop reachability — the first frontier kernel.
 //!
-//! `ur.hop(edges, n).from_(seeds)` answers: from each seed, which nodes are
-//! reachable within `k` hops? The result is edge-shaped — one `(seed, reached)`
-//! pair per reached node — so it flows back out as an `EdgeFrame` whose `src` is
-//! the seed and whose `dst` is the reached node.
+//! `hop(g, seeds => [...], steps => k)` answers: from each seed, which nodes
+//! are reachable within `k` hops? The result is one `(seed, reached)` pair per
+//! reached node.
 //!
 //! This is a breadth-first frontier expansion per seed: a `visited` flag per
 //! node bounds each seed's search to `n_nodes`, and the frontier advances at

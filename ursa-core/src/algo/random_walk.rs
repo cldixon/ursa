@@ -21,7 +21,7 @@ use crate::topology::{EdgeMask, Topology};
 
 /// A flat column-oriented walk table; the three vectors are row-aligned. `node`
 /// holds dense `u32` indices — translation to user ids happens at the Arrow
-/// boundary in `ursa-plan`.
+/// boundary in `ursa-engine`.
 pub struct Walks {
     pub walk_id: Vec<i64>,
     pub step: Vec<i64>,

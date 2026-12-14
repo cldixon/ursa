@@ -1,27 +1,19 @@
-//! The SQL engine against the Python library: the same graph functions with
-//! the same parameters must give the same columns (names and types), the same
-//! ids and the same values, floats bit for bit. The exceptions are
-//! `neighbors_agg`'s `count` and `n_unique`, integers in SQL and whole floats
-//! in Python ([`as_counts`]), and component labels, canonical since #150,
-//! which the fixture recorded before: they are compared as partitions
-//! ([`same_values`]).
+//! The SQL engine against a frozen reference fixture, `fixtures/parity.json`:
+//! the same graph functions with the same parameters must give the same
+//! columns (names and types), the same ids and the same values, floats bit
+//! for bit. The exceptions are `neighbors_agg`'s `count` and `n_unique`,
+//! integers in SQL and whole floats in the fixture ([`as_counts`]), and
+//! component labels, canonical since #150, which the fixture recorded
+//! before: they are compared as partitions ([`same_values`]).
 //!
-//! The traversals return rows of their own; those are compared in order, as
-//! the Python library returns them. The traversals' parameters and defaults
-//! are compared with the Python signatures the fixture records.
+//! The traversals return rows of their own; those are compared in order. The
+//! traversals' parameters and defaults are compared with the signatures the
+//! fixture records, under the fixture's names ([`fixture_name`]).
 //!
-//! The Python side is recorded in `fixtures/parity.json`. The Python library
-//! and the script that wrote the fixture were retired in 0.16.0, so the file
-//! is now a frozen record of what that library returned: it cannot be
-//! regenerated, and a deliberate change to a function's output means editing
-//! the fixture by hand (or dropping the case).
-//!
-//! `layout_fa2` and `layout_fr` run as queries. The other layouts are hidden
-//! in SQL, as they are from Python's public API, so their cases cannot run as
-//! queries. They run through the engine's internal path instead: the edge rows read by the
-//! session, the index built by `ursa_io::build_topology_batches` as a graph
-//! node builds it, the call resolved by the engine's argument rules and
-//! evaluated by `ursa_core::catalog`'s dispatch, as a graph node evaluates it.
+//! The fixture was recorded once, from release 0.5.0, and cannot be
+//! regenerated: a deliberate change to a function's output means editing the
+//! fixture by hand, or dropping the case. Its column types are spelled as
+//! `pyarrow` spells them ([`type_name`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -30,13 +22,9 @@ use std::sync::Arc;
 use datafusion::arrow::array::{
     Array, ArrayRef, Float32Array, Float64Array, Int64Array, StringArray, UInt32Array, UInt64Array,
 };
-use datafusion::arrow::compute::cast;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::TableReference;
-use datafusion::prelude::SessionContext;
 use serde_json::Value;
-use ursa_core::catalog::{self, Evaluator, Family, Inputs, OutputDtype};
-use ursa_engine::graph::functions::{self, Literal};
 use ursa_engine::graph::traversal;
 use ursa_engine::graph::{index_builds, registry_of, EdgeTable, GraphDef, VertexTable};
 use ursa_engine::new_session;
@@ -51,8 +39,8 @@ enum Cell {
     Null,
 }
 
-/// The Python name of an Arrow type, as `pyarrow` prints it.
-fn pyarrow_name(t: &DataType) -> &'static str {
+/// An Arrow type as the fixture spells it (`pyarrow`'s names).
+fn type_name(t: &DataType) -> &'static str {
     match t {
         DataType::Int64 => "int64",
         DataType::Utf8 => "string",
@@ -64,8 +52,8 @@ fn pyarrow_name(t: &DataType) -> &'static str {
     }
 }
 
-fn fixture_cell(v: &Value, pyarrow_type: &str) -> Cell {
-    match (v, pyarrow_type) {
+fn fixture_cell(v: &Value, fixture_type: &str) -> Cell {
+    match (v, fixture_type) {
         (Value::Null, _) => Cell::Null,
         (Value::String(s), "double" | "float") => Cell::Bits(s.clone()),
         (Value::String(s), _) => Cell::Str(s.clone()),
@@ -111,7 +99,7 @@ fn sql_cell(column: &ArrayRef, row: usize) -> Cell {
     }
 }
 
-/// Python's whole-float `double` columns as the `uint32` counts SQL returns:
+/// The fixture's whole-float `double` columns as the `uint32` counts SQL returns:
 /// each value must be a whole number, which the count then is.
 fn as_counts(
     columns: Vec<(String, String)>,
@@ -201,97 +189,73 @@ fn same_values(
     }
 }
 
-/// A case of a layout SQL does not offer, run through the engine's internal
-/// path (see the module docs): its columns and rows, as a query would return
-/// them.
-async fn hidden_layout(
-    ctx: &SessionContext,
-    function: &str,
-    dataset: &str,
-    args: &str,
-    id_type: &DataType,
-) -> (Vec<(String, String)>, Vec<Vec<Cell>>) {
-    let spec = catalog::lookup(function).unwrap();
-    assert_eq!(spec.family, Family::Layout, "{function}");
-    assert!(
-        functions::lookup(function).is_none(),
-        "{function} is hidden"
-    );
-    let literals: Vec<(String, Literal)> = args
-        .split(", ")
-        .filter(|a| !a.is_empty())
-        .map(|a| {
-            let (name, value) = a.split_once(" => ").unwrap();
-            (name.to_string(), Literal::Number(value.to_string()))
-        })
-        .collect();
-    let call = functions::resolve(spec, &literals).unwrap();
+/// The names the fixture records where SQL's differ (#415 gave every role
+/// one name): `(function, SQL name, fixture name)`.
+const FIXTURE_NAMES: &[(&str, &str, &str)] = &[
+    ("hop", "steps", "n"),
+    ("random_walk", "seeds", "start"),
+    ("random_walk", "random_seed", "seed"),
+    ("random_walk", "id", "node"),
+    ("shortest_path", "step", "hop"),
+];
 
-    let batches = ctx
-        .sql(&format!("SELECT src, dst FROM {dataset}_edges"))
-        .await
-        .unwrap()
-        .collect()
-        .await
-        .unwrap();
-    let endpoints: Vec<(ArrayRef, ArrayRef)> = batches
-        .iter()
-        .map(|b| {
-            (
-                cast(b.column(0), id_type).unwrap(),
-                cast(b.column(1), id_type).unwrap(),
-            )
-        })
-        .collect();
-    let chunks: Vec<(&dyn Array, &dyn Array)> = endpoints
-        .iter()
-        .map(|(s, d)| (s.as_ref(), d.as_ref()))
-        .collect();
-    let (topology, ids) = ursa_io::build_topology_batches(&chunks).unwrap();
-
-    let mut eval = Evaluator::new(&topology, None);
-    let mut columns = vec![ids.user_id_array()];
-    let mut names = vec![("id".to_string(), pyarrow_name(id_type).to_string())];
-    for (field, output) in spec.outputs.iter().enumerate() {
-        let inputs = Inputs {
-            weights: None,
-            attribute: None,
-        };
-        let column = eval.column(&call, inputs, field, OutputDtype::F64).unwrap();
-        names.push((
-            output.name.to_string(),
-            pyarrow_name(column.data_type()).to_string(),
-        ));
-        columns.push(column);
-    }
-    let rows = (0..columns[0].len())
-        .map(|row| columns.iter().map(|c| sql_cell(c, row)).collect())
-        .collect();
-    (names, rows)
-}
-
-/// The Python library's name for SQL's parameter or column `name` of
-/// `function`: SQL gave each role one name (#415), so a few differ.
-fn python_name<'a>(function: &str, name: &'a str) -> &'a str {
-    traversal::PYTHON_NAMES
+/// The fixture's name for SQL's parameter or column `name` of `function`.
+fn fixture_name<'a>(function: &str, name: &'a str) -> &'a str {
+    FIXTURE_NAMES
         .iter()
         .find(|(f, sql, _)| *f == function && *sql == name)
-        .map_or(name, |(_, _, python)| python)
+        .map_or(name, |(_, _, recorded)| recorded)
 }
 
-/// The traversals take the Python library's parameters, under their SQL
-/// names ([`python_name`]), with its defaults, the node ids first.
+/// The functions and traversals the fixture has cases for.
+const FIXTURE_FUNCTIONS: &[&str] = &[
+    "avg_path_length",
+    "betweenness",
+    "closeness",
+    "clustering_coefficient",
+    "connected_components",
+    "degree",
+    "density",
+    "describe",
+    "diameter",
+    "label_propagation",
+    "layout_fa2",
+    "layout_fr",
+    "louvain",
+    "neighbors_agg",
+    "pagerank",
+    "triangle_count",
+];
+const FIXTURE_TRAVERSALS: &[&str] = &["hop", "shortest_path", "random_walk"];
+
+/// Every name [`FIXTURE_NAMES`] maps is one of SQL's.
 #[test]
-fn traversal_parameters_match_python() {
+fn fixture_names_are_sql_names() {
+    for (function, sql, _) in FIXTURE_NAMES {
+        let spec = traversal::lookup(function).unwrap();
+        assert!(
+            spec.param(sql).is_some() || spec.outputs.iter().any(|o| o.name == *sql),
+            "{function} has no {sql}"
+        );
+    }
+}
+
+/// The traversals take the fixture's parameters, under their SQL names
+/// ([`fixture_name`]), with its defaults, the node ids first.
+#[test]
+fn traversal_parameters_match_the_fixture() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/parity.json");
     let document: Value =
         serde_json::from_str(&std::fs::read_to_string(&fixtures).unwrap()).unwrap();
     let signatures = document["traversal_signatures"].as_object().unwrap();
-    // The traversals Python has: `induced_edges` is SQL's own (#432).
-    let shared = || traversal::TRAVERSALS.iter().filter(|t| t.python);
+    let shared = || {
+        traversal::TRAVERSALS
+            .iter()
+            .filter(|t| FIXTURE_TRAVERSALS.contains(&t.name))
+    };
     assert_eq!(signatures.len(), shared().count());
     for spec in shared() {
-        let python: Vec<(String, Value)> = signatures[spec.name]
+        let recorded: Vec<(String, Value)> = signatures[spec.name]
             .as_array()
             .unwrap()
             .iter()
@@ -308,10 +272,10 @@ fn traversal_parameters_match_python() {
                     Some(ursa_core::catalog::Value::Str(s)) => Value::from(s),
                     Some(other) => panic!("{}: unexpected default {other:?}", spec.name),
                 };
-                (python_name(spec.name, p.name).to_string(), default)
+                (fixture_name(spec.name, p.name).to_string(), default)
             })
             .collect();
-        assert_eq!(sql, python, "{}", spec.name);
+        assert_eq!(sql, recorded, "{}", spec.name);
         // The node ids come first, as SQL lists them.
         let first_other = spec.params.iter().position(|p| !p.takes_nodes()).unwrap();
         assert!(spec.params[first_other..].iter().all(|p| !p.takes_nodes()));
@@ -319,7 +283,7 @@ fn traversal_parameters_match_python() {
 }
 
 #[tokio::test]
-async fn sql_matches_the_python_library() {
+async fn sql_matches_the_fixture() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/parity.json");
     let document: Value =
         serde_json::from_str(&std::fs::read_to_string(&fixtures).unwrap()).unwrap();
@@ -337,8 +301,8 @@ async fn sql_matches_the_python_library() {
         datasets.push(dataset);
         let path = data.join(case["csv"].as_str().unwrap());
         // A view (#311): the dataset's edges filtered, over a vertex table of
-        // the whole dataset's nodes in its node order, as Python's filtered
-        // frame keeps them (as the retired generate_parity.py wrote it).
+        // the whole dataset's nodes in its node order, as the fixture
+        // recorded it.
         let view = &document["views"][dataset];
         let filter = match view["filter"].as_str() {
             Some(condition) => format!(" WHERE {condition}"),
@@ -421,7 +385,8 @@ async fn sql_matches_the_python_library() {
             })
             .collect();
         // One deliberate difference: SQL's `neighbors_agg` counts are
-        // integers (`UInt32`, as `degree`), where Python's are whole floats.
+        // integers (`UInt32`, as `degree`), where the fixture's are whole
+        // floats.
         let counts = function == "neighbors_agg"
             && (args.contains("'count'") || args.contains("'n_unique'"));
         let (expected_columns, expected) = if counts {
@@ -429,21 +394,8 @@ async fn sql_matches_the_python_library() {
         } else {
             (expected_columns, expected)
         };
-        let hidden = catalog::lookup(function)
-            .is_some_and(|s| s.family == Family::Layout && functions::lookup(function).is_none());
-        if hidden {
-            let id_type = match expected_columns[0].1.as_str() {
-                "int64" => DataType::Int64,
-                _ => DataType::Utf8,
-            };
-            let (columns, got) = hidden_layout(&ctx, function, dataset, args, &id_type).await;
-            let label = format!("{function}({dataset}, {args})");
-            assert_eq!(columns, expected_columns, "{label}: columns");
-            assert_eq!(keyed(got, true), keyed(expected, true), "{label}");
-            continue;
-        }
-        // SQL's hop names its columns (seed, id, distance), Python's (src,
-        // dst), with no distance (#328): compare the two Python has.
+        // SQL's hop names its columns (seed, id, distance), the fixture's
+        // (src, dst), with no distance (#328): compare the two it has.
         let columns = if function == "hop" {
             "seed AS src, id AS dst"
         } else {
@@ -455,8 +407,8 @@ async fn sql_matches_the_python_library() {
             format!("SELECT {columns} FROM {function}({dataset}, {args})")
         };
         let frame = ctx.sql(&sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
-        // describe's n_dropped_edges is SQL's own (a Python graph has no
-        // vertex table to drop edges by): compare the columns Python has.
+        // describe's n_dropped_edges came after the fixture: compare the
+        // columns it has.
         let frame = match frame
             .schema()
             .index_of_column_by_name(None, "n_dropped_edges")
@@ -474,8 +426,8 @@ async fn sql_matches_the_python_library() {
             .iter()
             .map(|f| {
                 (
-                    python_name(function, f.name()).to_string(),
-                    pyarrow_name(f.data_type()).to_string(),
+                    fixture_name(function, f.name()).to_string(),
+                    type_name(f.data_type()).to_string(),
                 )
             })
             .collect();
@@ -511,20 +463,16 @@ async fn sql_matches_the_python_library() {
             );
         }
     }
-    // Every function SQL offers that Python has too is covered, with
-    // weights.
-    for f in ursa_engine::graph::functions::specs().filter(|f| f.in_python()) {
-        assert!(functions.contains(f.name), "no parity case for {}", f.name);
+    // Every function the fixture covers ran, and each is still SQL's.
+    for name in FIXTURE_FUNCTIONS {
+        assert!(functions.contains(name), "no parity case for {name}");
+        assert!(
+            ursa_engine::graph::functions::lookup(name).is_some(),
+            "{name}"
+        );
     }
-    for t in traversal::TRAVERSALS.iter().filter(|t| t.python) {
-        assert!(functions.contains(t.name), "no parity case for {}", t.name);
-    }
-    // And every layout, through the internal path.
-    for f in catalog::FUNCTIONS
-        .iter()
-        .filter(|f| f.family == Family::Layout)
-    {
-        assert!(functions.contains(f.name), "no parity case for {}", f.name);
+    for name in FIXTURE_TRAVERSALS {
+        assert!(functions.contains(name), "no parity case for {name}");
     }
     assert!(weighted >= 5, "{weighted} weighted cases");
     // And graphs with isolated nodes: a vertex table over a filtered view.

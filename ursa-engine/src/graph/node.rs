@@ -112,8 +112,7 @@ pub struct GraphAlgorithmNode {
     /// graph, or one per edge a per-edge function picks out.
     pub per_node: bool,
     /// The node id type: the endpoints' type, with every integer type read as
-    /// `Int64` and every string type as `Utf8`, as the Python library reads
-    /// them.
+    /// `Int64` and every string type as `Utf8`.
     pub id_type: DataType,
     /// The graph's vertex table (its element name), if it has one: the label
     /// of the node keys, for the output's field metadata
@@ -363,7 +362,7 @@ fn endpoint_positions(
 
 /// The node id type a column of `t` gives: integers as `Int64`, strings as
 /// `Utf8`, or `None` if `t` cannot hold node ids. The rule every source shares
-/// (`ursa_io::ids`), so a graph's ids are the Python library's.
+/// (`ursa_io::ids`).
 pub(crate) fn id_type(t: &DataType) -> Option<DataType> {
     ursa_io::ids::canonical_id_type(t)
 }

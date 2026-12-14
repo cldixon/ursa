@@ -13,8 +13,7 @@ use crate::topology::Direction;
 
 /// An argument as a front end received it, before validation.
 ///
-/// Each front end converts its own literals: Python's JSON values, SQL's
-/// literals. An integer is `Int` whatever its width; a number with a fraction or
+/// The front end (the SQL engine) converts its own literals. An integer is `Int` whatever its width; a number with a fraction or
 /// exponent that does not parse as an integer is `Float`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Arg {
@@ -222,13 +221,6 @@ pub enum Call {
         gravity: f64,
         seed: Option<u64>,
     },
-    LayoutRandom {
-        k: f64,
-        seed: Option<u64>,
-    },
-    LayoutCircle {
-        k: f64,
-    },
     NeighborAgg {
         direction: Direction,
         agg: AggKind,
@@ -298,8 +290,6 @@ impl Call {
             Call::Louvain { .. } => "louvain",
             Call::LayoutFa2 { .. } => "layout_fa2",
             Call::LayoutFr { .. } => "layout_fr",
-            Call::LayoutRandom { .. } => "layout_random",
-            Call::LayoutCircle { .. } => "layout_circle",
             Call::NeighborAgg { .. } => "neighbors_agg",
             Call::Density { .. } => "density",
             Call::AvgPathLength { .. } => "avg_path_length",
@@ -349,8 +339,7 @@ impl Call {
                 | Call::LabelPropagation { seed, .. }
                 | Call::Louvain { seed, .. }
                 | Call::LayoutFa2 { seed, .. }
-                | Call::LayoutFr { seed, .. }
-                | Call::LayoutRandom { seed, .. },
+                | Call::LayoutFr { seed, .. },
                 "seed",
             ) => opt_u64(*seed),
             (Call::Louvain { resolution, .. }, "resolution") => Value::Float(*resolution),
@@ -361,13 +350,7 @@ impl Call {
             (Call::LayoutFr { iterations, .. }, "iterations") => {
                 Value::UInt(u64::from(*iterations))
             }
-            (
-                Call::LayoutFa2 { k, .. }
-                | Call::LayoutFr { k, .. }
-                | Call::LayoutRandom { k, .. }
-                | Call::LayoutCircle { k },
-                "k",
-            ) => Value::Float(*k),
+            (Call::LayoutFa2 { k, .. } | Call::LayoutFr { k, .. }, "k") => Value::Float(*k),
             (Call::LayoutFa2 { gravity, .. } | Call::LayoutFr { gravity, .. }, "gravity") => {
                 Value::Float(*gravity)
             }

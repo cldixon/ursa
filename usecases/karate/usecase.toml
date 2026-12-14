@@ -1,5 +1,5 @@
 # The worked example: the template filled in with the karate club data that
-# ships with the Python package. Every field is described in
+# ships in the repository's datasets/. Every field is described in
 # usecases/_template/usecase.toml.
 
 slug = "karate"

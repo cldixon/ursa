@@ -1,6 +1,6 @@
 //! Criterion micro-benchmarks for the ursa-core kernels (#178, #21).
 //!
-//! These time the Rust kernels directly — no DataFusion plan, no Python — so a
+//! These time the Rust kernels directly — no DataFusion plan, no SQL — so a
 //! kernel regression shows up here before it is buried in the cross-library
 //! harness's end-to-end numbers (`benchmarks/`). Only the public ursa-core API is
 //! used.

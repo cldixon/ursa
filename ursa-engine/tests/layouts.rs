@@ -397,7 +397,7 @@ async fn batches_len(ctx: &SessionContext, sql: &str) -> usize {
 
 /// A graph with a vertex table: every vertex gets a finite position, the
 /// isolated one included. (Values on such graphs are checked against the
-/// Python library in `parity.rs`'s views.)
+/// reference fixture in `parity.rs`'s views.)
 #[tokio::test]
 async fn isolated_vertices_get_positions() {
     let ctx = session().await;

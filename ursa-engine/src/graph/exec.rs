@@ -15,7 +15,7 @@
 //! both. The child's partitions are read in order, the node asks for no
 //! repartitioning of its input, and the session turns off file-scan work
 //! stealing, so a file's edges arrive in the file's own order on any thread
-//! count, as `ursa-io` reads them for the Python library.
+//! count.
 //!
 //! ## A vertex table
 //!
@@ -55,8 +55,7 @@
 //!   index from those rows rather than mis-assign a weight.
 //!
 //! Each distinct weight expression is evaluated once per node, cast to
-//! `Float64`, and checked as `ursa-plan` checks weights (no nulls, no negative
-//! values, with the same messages). Weights that line up with a cached index
+//! `Float64`, and checked (no nulls, no negative values). Weights that line up with a cached index
 //! are stored on it, keyed by the weighted plan's fingerprint and file
 //! identities, so the next query with the same weights reads no edges at all.
 //! In a database, they are stored with the index on disk too, so a weighted
@@ -1547,7 +1546,7 @@ impl PhysicalOptimizerRule for CollapseHeldInputs {
 /// view with a `WHERE` (a subgraph) or the `ProjectionExec` that computes a
 /// weight expression. Draining its partitions in order would then read the
 /// batches out of file order, changing dense ids (and so labels and float
-/// summation order) from what `ursa-io` gives the Python library. This rule
+/// summation order) from what the file's order gives. This rule
 /// runs after the default rules and removes every round-robin repartition
 /// below a graph node: a round-robin repartition only adds parallelism, so
 /// removing it never changes a result.
@@ -2107,8 +2106,7 @@ pub(super) async fn drain(
 
 /// Rows the index build interns at a time. A scan's batches are 8,192 rows,
 /// and `EdgeInterner` resolves known ids in parallel only in larger chunks,
-/// so the build gathers batches up to this many rows first: what `ursa-io`'s
-/// scan does for the Python library (its `SCAN_BATCH_ROWS`). A chunk is
+/// so the build gathers batches up to this many rows first. A chunk is
 /// 2 MiB of `Int64` endpoints.
 const INTERN_ROWS: usize = 1 << 17;
 
@@ -2928,7 +2926,7 @@ fn aligned(index: &GraphIndex, endpoints: &[(ArrayRef, ArrayRef)]) -> Result<boo
 }
 
 /// A weight expression's values, one `f64` per edge row, checked as
-/// `ursa-plan`'s `evaluate_weight` checks them, with its messages.
+/// [`extend_weights`] checks them.
 #[cfg(test)]
 fn edge_weights(columns: &[ArrayRef]) -> Result<Vec<f64>> {
     let mut out = Vec::with_capacity(columns.iter().map(|c| c.len()).sum());
@@ -2938,8 +2936,8 @@ fn edge_weights(columns: &[ArrayRef]) -> Result<Vec<f64>> {
     Ok(out)
 }
 
-/// Append one chunk of a weight expression's values to `out`, checked as
-/// `ursa-plan`'s `evaluate_weight` checks them, with its messages.
+/// Append one chunk of a weight expression's values to `out`, checked: no
+/// nulls and no negative values.
 fn extend_weights(column: &ArrayRef, out: &mut Vec<f64>) -> Result<()> {
     let column = cast(column, &DataType::Float64)?;
     let column = column
@@ -3403,7 +3401,7 @@ mod tests {
     }
 
     #[test]
-    fn weights_are_checked_as_ursa_plan_checks_them() {
+    fn weights_are_checked() {
         let ok = edge_weights(&[ints(&[1, 2]), ints(&[0])]).unwrap();
         assert_eq!(ok, vec![1.0, 2.0, 0.0]);
         let negative = edge_weights(&[ints(&[1, -1])]).unwrap_err();
