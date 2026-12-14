@@ -381,6 +381,54 @@ impl ConfigField for IndexLayout {
     }
 }
 
+/// How a result names string node ids (`ursa.id_output`, URSA-78 spike).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub enum IdOutput {
+    /// `Utf8`, every id's bytes copied into the result: today's output.
+    #[default]
+    Utf8,
+    /// `Utf8View`: a 16-byte view per row into the graph index's id store.
+    View,
+    /// `Dictionary(UInt32, Utf8)` over the whole id store, the keys the
+    /// nodes' numbers (per-node results only; a path search gives `Utf8`).
+    Dictionary,
+}
+
+impl IdOutput {
+    /// `utf8` (or `default`), `view` or `dictionary`, in any case.
+    pub fn parse(text: &str) -> Result<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "utf8" | "default" => Ok(Self::Utf8),
+            "view" => Ok(Self::View),
+            "dictionary" => Ok(Self::Dictionary),
+            _ => Err(DataFusionError::Configuration(format!(
+                "'{text}' is not an id output; use 'utf8', 'view' or 'dictionary'"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for IdOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Utf8 => "utf8",
+            Self::View => "view",
+            Self::Dictionary => "dictionary",
+        })
+    }
+}
+
+impl ConfigField for IdOutput {
+    fn visit<V: Visit>(&self, v: &mut V, key: &str, description: &'static str) {
+        v.some(key, self, description)
+    }
+
+    fn set(&mut self, _key: &str, value: &str) -> Result<()> {
+        *self = IdOutput::parse(value)?;
+        Ok(())
+    }
+}
+
 extensions_options! {
     /// Ursa's settings (`SET ursa.<name> = …`).
     pub struct UrsaOptions {
@@ -426,6 +474,13 @@ extensions_options! {
         /// locality (#172), to compare the two. An index is cached and
         /// stored under its order. Default true.
         pub relabel: bool, default = true
+        /// Experimental (URSA-78 spike): how a per-node result's `id`
+        /// column and a GRAPH_TABLE path search's node keys give string
+        /// ids: 'utf8' (a copy of each id), 'view' (`Utf8View`, views into
+        /// the graph index's ids) or 'dictionary' (`Dictionary(UInt32,
+        /// Utf8)` over every id; per-node results only). The values are the
+        /// same; only the column type changes. Default utf8.
+        pub id_output: IdOutput, default = IdOutput::Utf8
     }
 }
 
@@ -495,6 +550,14 @@ pub fn relabel(config: &SessionConfig) -> bool {
         .extensions
         .get::<UrsaOptions>()
         .is_none_or(|o| o.relabel)
+}
+
+/// The session's `ursa.id_output`.
+pub fn id_output(options: &datafusion::config::ConfigOptions) -> IdOutput {
+    options
+        .extensions
+        .get::<UrsaOptions>()
+        .map_or(IdOutput::default(), |o| o.id_output)
 }
 
 /// The session's `ursa.build_read_ahead`, if it was `SET`; `None` when it

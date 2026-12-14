@@ -15,7 +15,8 @@
 //!   every row, and the build's stable counting sort is replayed over it
 //!   (within a node's segment, its rows in row order);
 //! - **the transpose of the out-adjacency's**: an in-adjacency's edge ids
-//!   are each target's rows in row order, read off the out-adjacency.
+//!   are each target's rows in row order, read off the out-adjacency, or
+//!   counted off the rows' targets when the build kept those too (URSA-73).
 //!
 //! What any of them builds is exactly the array an eager build gives, so a
 //! result never depends on whether the ids were built eagerly or late.
@@ -197,11 +198,14 @@ pub(crate) enum Rebuild {
     Identity,
     /// The out-adjacency's: a stable counting sort of the rows by source,
     /// into the segments `offsets` gives. `node[o]` is the node of original
-    /// id `o` when the nodes were relabelled.
+    /// id `o` when the nodes were relabelled. `targets`, when the build kept
+    /// them, reads back each row's target node (after any relabel), from
+    /// which the in-adjacency is one counting sort (URSA-73).
     Rows {
         offsets: ScalarBuffer<u64>,
         node: Option<Arc<[u32]>>,
         source: Arc<dyn RowSource>,
+        targets: Option<Arc<dyn RowSource>>,
     },
     /// A compressed out-adjacency's (#173): the ids `rows` (each segment's
     /// rows in row order) with each segment sorted by the rows' targets,
@@ -268,12 +272,14 @@ impl EdgeIds {
 
     /// The out-adjacency ids of the rows whose sources `source` reads back,
     /// grouped into the segments `offsets` gives (node `node[o]` for
-    /// original id `o`, when relabelled), not built until read.
+    /// original id `o`, when relabelled), not built until read. `targets`
+    /// reads back each row's target node, when the build kept them.
     pub(crate) fn from_rows(
         len: usize,
         offsets: ScalarBuffer<u64>,
         node: Option<Arc<[u32]>>,
         source: Arc<dyn RowSource>,
+        targets: Option<Arc<dyn RowSource>>,
     ) -> EdgeIds {
         Self::lazy(
             len,
@@ -281,8 +287,39 @@ impl EdgeIds {
                 offsets,
                 node,
                 source,
+                targets,
             },
         )
+    }
+
+    /// The edge ids of the transpose of `out`, a topology's out-adjacency
+    /// over `n_nodes` nodes, built from `out`'s when first read: each
+    /// in-segment's rows in row order (by `(source, row)` for a compressed
+    /// `out`), exactly the ids [`Topology::incoming`] gives its
+    /// in-adjacency. What a stored in-adjacency, which leaves its edge ids
+    /// out (URSA-73), is read with.
+    ///
+    /// [`Topology::incoming`]: crate::topology::Topology::incoming
+    pub fn of_transpose(out: &crate::topology::Adjacency, n_nodes: usize) -> EdgeIds {
+        let m = out.n_slots();
+        match out.is_packed() {
+            true => Self::lazy(
+                m,
+                Rebuild::PackedTranspose {
+                    out: Box::new(out.clone()),
+                    n_nodes,
+                },
+            ),
+            false => Self::lazy(
+                m,
+                Rebuild::Transpose {
+                    out_offsets: out.offsets.clone(),
+                    out_targets: out.targets.clone(),
+                    out_ids: out.edge_ids.clone(),
+                    n_nodes,
+                },
+            ),
+        }
     }
 
     pub(crate) fn lazy(len: usize, rebuild: Rebuild) -> EdgeIds {
@@ -310,6 +347,14 @@ impl EdgeIds {
         self.0.built.get().is_some()
     }
 
+    /// Whether the ids were built since construction, when something read
+    /// them: not built with the adjacency (or read from a file whole) and
+    /// not the identity. What a store keeps of an in-adjacency once a query
+    /// has paid for its ids (URSA-73).
+    pub fn was_built_late(&self) -> bool {
+        self.is_built() && !matches!(self.0.rebuild, Rebuild::Built | Rebuild::Identity)
+    }
+
     /// Whether these are the identity (`edge_ids[k] == k`), known without
     /// reading them: rows grouped by source.
     pub fn is_identity(&self) -> bool {
@@ -332,13 +377,20 @@ impl EdgeIds {
         }
     }
 
-    /// The rows' sources these ids would be built from, and the node of
-    /// each original id, when they are an out-adjacency's not yet built.
-    pub(crate) fn rows_source(&self) -> Option<(&dyn RowSource, Option<&[u32]>)> {
+    /// The rows these ids would be built from, when they are an
+    /// out-adjacency's not yet built.
+    pub(crate) fn rows_source(&self) -> Option<KeptRows<'_>> {
         match &self.0.rebuild {
-            Rebuild::Rows { source, node, .. } if !self.is_built() => {
-                Some((source.as_ref(), node.as_deref()))
-            }
+            Rebuild::Rows {
+                source,
+                node,
+                targets,
+                ..
+            } if !self.is_built() => Some(KeptRows {
+                source: source.as_ref(),
+                node: node.as_deref(),
+                targets: targets.as_deref(),
+            }),
             _ => None,
         }
     }
@@ -396,6 +448,7 @@ impl EdgeIds {
                 offsets,
                 node,
                 source,
+                ..
             } => {
                 let sources = source.sources();
                 assert_eq!(
@@ -416,16 +469,15 @@ impl EdgeIds {
                     transpose_parts(out_offsets, out_targets, ids, *n_nodes).2
                 };
                 let ids = if out_ids.is_built() {
-                    parts(TransposeIds::Rows(out_ids.get()))
+                    Some(transpose_ids(*n_nodes, out_targets, out_ids.get()))
                 } else if out_ids.is_identity() {
                     parts(TransposeIds::Identity)
-                } else if let Some((source, node)) = out_ids.rows_source() {
-                    // Streamed from the sources: the out-ids are not built.
-                    let (_, rows) =
-                        transpose_rows(out_offsets, out_targets, source, node, InSlot::Row);
+                } else if let Some(rows) = out_ids.rows_source() {
+                    // Streamed from the rows: the out-ids are not built.
+                    let (_, rows) = rows.transpose(out_offsets, out_targets, InSlot::Row);
                     Some(rows)
                 } else {
-                    out_ids.with(|ids| parts(TransposeIds::Rows(ids)))
+                    Some(out_ids.with(|ids| transpose_ids(*n_nodes, out_targets, ids)))
                 };
                 ids.unwrap_or_default()
             }
@@ -567,6 +619,191 @@ pub(crate) fn sort_rows_by(offsets: &[u64], ids: &mut [u32], keys: &[u32], node:
         // Blocks of about equal degree (see `Blocks`).
         crate::blocks::Blocks::of_offsets(offsets).for_each(|nodes| nodes.for_each(sort));
     }
+}
+
+/// The rows an out-adjacency's edge ids are built from, when they are not
+/// built (see [`EdgeIds::rows_source`]).
+pub(crate) struct KeptRows<'a> {
+    /// Each row's source, as given to the build.
+    pub(crate) source: &'a dyn RowSource,
+    /// The node of each original id, when the nodes were relabelled.
+    pub(crate) node: Option<&'a [u32]>,
+    /// Each row's target node, when the build kept them (URSA-73).
+    pub(crate) targets: Option<&'a dyn RowSource>,
+}
+
+impl KeptRows<'_> {
+    /// The in-adjacency of the out-adjacency `out_offsets`/`out_targets`
+    /// these rows built: its offsets, and each in-slot's source or row
+    /// (`what`), each in-segment in row order. A counting sort over the
+    /// rows' targets when the build kept them ([`transpose_kept`]), else
+    /// streamed from the sources alone ([`transpose_rows`]): the same arrays
+    /// either way.
+    pub(crate) fn transpose(
+        &self,
+        out_offsets: &[u64],
+        out_targets: &[u32],
+        what: InSlot,
+    ) -> (Vec<u64>, Vec<u32>) {
+        match self.targets {
+            Some(targets) => {
+                transpose_kept(out_offsets.len() - 1, targets, self.source, self.node, what)
+            }
+            None => transpose_rows(out_offsets, out_targets, self.source, self.node, what),
+        }
+    }
+}
+
+/// The in-adjacency over `n` nodes of the rows whose target nodes `targets`
+/// reads back and whose sources `source` does (node `node[o]` for original
+/// id `o`): its offsets, and for each in-slot the row's source node or the
+/// row itself (`what`). A stable counting sort of the rows by target, so
+/// each in-segment lists its rows in row order: exactly what
+/// [`transpose_rows`] gives, and what the build's counting sort gives over
+/// the rows' targets and sources (URSA-73).
+///
+/// Where [`transpose_rows`] recovers each row's target from its source's
+/// next out-slot (a random gather, and a transient column of 4 B/edge),
+/// this reads the targets back: twice (the histograms, then the scatter),
+/// a block at a time, and the sources once for the in-adjacency's targets.
+/// The only memory beside the result is the per-chunk cursors, capped at
+/// about 4 B/edge as in the build. In parallel over contiguous chunks of
+/// rows above a size threshold, with the same result.
+pub(crate) fn transpose_kept(
+    n: usize,
+    targets: &dyn RowSource,
+    source: &dyn RowSource,
+    node: Option<&[u32]>,
+    what: InSlot,
+) -> (Vec<u64>, Vec<u32>) {
+    use crate::parallel::*;
+    use crate::topology::{hist_cursors, hist_offsets};
+    let m = targets.len();
+    assert_eq!(
+        source.len(),
+        m,
+        "the edge rows read back are not the rows the index was built from"
+    );
+    let key = |k: u32| node.map_or(k, |node| node[k as usize]);
+    const PARALLEL_MIN_EDGES: usize = 1 << 16;
+    let serial = m < PARALLEL_MIN_EDGES || n == 0 || current_num_threads() <= 1 || in_worker();
+    // One `n`-long histogram a chunk, within about 4 B/edge.
+    let n_chunks = if serial {
+        1
+    } else {
+        current_num_threads().min((m / n).max(2))
+    };
+    let chunk = m.div_ceil(n_chunks).max(1);
+    let ranges: Vec<(usize, usize)> = (0..n_chunks)
+        .map(|c| (c * chunk, ((c + 1) * chunk).min(m)))
+        .collect();
+    const BLOCK: usize = 1 << 16;
+    // Call `f(row, target, source)` for rows `lo..hi`, reading a block at a
+    // time (the sources only if `with_sources`; 0 otherwise).
+    let each =
+        |(lo, hi): (usize, usize), with_sources: bool, f: &mut dyn FnMut(usize, usize, u32)| {
+            let len = BLOCK.min(hi.saturating_sub(lo));
+            let mut t = vec![0u32; len];
+            let mut s = vec![0u32; if with_sources { len } else { 0 }];
+            let mut at = lo;
+            while at < hi {
+                let len = (hi - at).min(BLOCK);
+                targets.read(at, &mut t[..len]);
+                if with_sources {
+                    source.read(at, &mut s[..len]);
+                }
+                for i in 0..len {
+                    let s = if with_sources { key(s[i]) } else { 0 };
+                    f(at + i, t[i] as usize, s);
+                }
+                at += len;
+            }
+        };
+    // Pass 1: each chunk's rows per target.
+    let hist = |&r: &(usize, usize)| {
+        let mut h = vec![0u32; n];
+        each(r, false, &mut |_, v, _| h[v] += 1);
+        h
+    };
+    let mut hists: Vec<Vec<u32>> = if serial {
+        ranges.iter().map(hist).collect()
+    } else {
+        ranges.par_iter().map(hist).collect()
+    };
+    let offsets = hist_offsets(&hists, n, serial);
+    assert_eq!(
+        offsets[n], m as u64,
+        "the edge rows read back are not the rows the index was built from"
+    );
+    hist_cursors(&mut hists, n, |v| offsets[v] as u32, serial);
+    // Pass 2: the scatter. Each chunk owns its cursors' slots (they
+    // partition every segment), so the writes never overlap.
+    let mut slots = vec![0u32; m];
+    let addr = slots.as_mut_ptr() as usize;
+    let scatter = |(c, mut pos): (usize, Vec<u32>)| {
+        let with_sources = what == InSlot::Source;
+        each(ranges[c], with_sources, &mut |row, v, s| {
+            let at = pos[v] as usize;
+            pos[v] += 1;
+            let value = if with_sources { s } else { row as u32 };
+            // SAFETY: `at < m` (the offsets end at `m`), and claimed by this
+            // (chunk, row) alone.
+            unsafe { *(addr as *mut u32).add(at) = value };
+        });
+    };
+    if serial {
+        hists.into_iter().enumerate().for_each(scatter);
+    } else {
+        hists.into_par_iter().enumerate().for_each(scatter);
+    }
+    (offsets, slots)
+}
+
+/// The edge ids of the in-adjacency over `n` nodes of the out-adjacency
+/// whose slots hold the targets `out_targets` and the rows `out_ids`: each
+/// in-segment's rows in row order, as [`transpose_parts`] gives them with
+/// [`TransposeIds::Rows`], without sorting a segment or building the
+/// in-adjacency's targets again (URSA-73).
+///
+/// Each row's target is written at the row (a scatter through the ids, a
+/// transient column of 4 B/edge), and the rows are then counted into their
+/// targets' segments in row order ([`transpose_kept`]). This is how an
+/// in-adjacency read from a stored index, which leaves its ids out, has
+/// them, from the out-adjacency's.
+///
+/// [`transpose_parts`]: crate::topology::transpose_parts
+/// [`TransposeIds::Rows`]: crate::topology::TransposeIds::Rows
+pub(crate) fn transpose_ids(n: usize, out_targets: &[u32], out_ids: &[u32]) -> Vec<u32> {
+    let m = out_targets.len();
+    assert_eq!(out_ids.len(), m, "the edge ids do not match the targets");
+    let mut target = vec![0u32; m];
+    #[cfg(feature = "rayon")]
+    if m >= (1 << 16) && crate::parallel::current_num_threads() > 1 && !crate::parallel::in_worker()
+    {
+        use crate::parallel::*;
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        // SAFETY: `AtomicU32` has the size, alignment and bit validity of
+        // `u32`, and `target` is borrowed mutably for as long as `slots` is
+        // used. The ids are a permutation of the rows, so each slot is
+        // written once; ids that were not (a damaged file) could only make
+        // the result wrong, never a data race, the writes being atomic.
+        let slots = unsafe { &*(target.as_mut_slice() as *mut [u32] as *const [AtomicU32]) };
+        out_ids
+            .par_chunks(1 << 16)
+            .zip(out_targets.par_chunks(1 << 16))
+            .for_each(|(ids, targets)| {
+                for (&row, &v) in ids.iter().zip(targets) {
+                    slots[row as usize].store(v, Relaxed);
+                }
+            });
+        let (_, rows) = transpose_kept(n, &target, &target, None, InSlot::Row);
+        return rows;
+    }
+    for (&row, &v) in out_ids.iter().zip(out_targets) {
+        target[row as usize] = v;
+    }
+    let (_, rows) = transpose_kept(n, &target, &target, None, InSlot::Row);
+    rows
 }
 
 /// What [`transpose_rows`] writes into each in-slot.

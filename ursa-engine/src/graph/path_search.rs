@@ -96,21 +96,23 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use datafusion::arrow::array::{
-    Array, ArrayBuilder, ArrayRef, Int64Array, Int64Builder, ListArray, UInt32Array,
+    Array, ArrayBuilder, ArrayRef, AsArray, Int64Array, Int64Builder, ListArray, UInt32Array,
 };
 use datafusion::arrow::buffer::OffsetBuffer;
-use datafusion::arrow::compute::{interleave, take};
+use datafusion::arrow::compute::{cast, interleave, take};
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::{DFSchema, DFSchemaRef, ScalarValue};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::logical_expr::{Expr, LogicalPlan, UserDefinedLogicalNodeCore};
 use rustc_hash::FxHashMap;
+use ursa_core::id_map::string_views;
 use ursa_core::{IdMap, Topology};
 
 use super::node::{check_vertices, endpoint_id_type};
 use super::pattern::{Direction, Mode, Quantifier, Selector};
 use super::projection::Columns;
+use crate::options::IdOutput;
 
 /// The path's first node.
 pub const START: &str = "__start";
@@ -231,6 +233,9 @@ pub struct PathSearchNode {
     pub source: Expr,
     pub destination: Expr,
     pub id_type: DataType,
+    /// How the node keys of the rows give string ids (`ursa.id_output`,
+    /// URSA-78): set after planning by [`super::id_output::IdOutputRule`].
+    pub id_output: IdOutput,
     schema: DFSchemaRef,
 }
 
@@ -268,8 +273,24 @@ impl PathSearchNode {
             source,
             destination,
             id_type,
+            id_output: IdOutput::Utf8,
             schema,
         })
+    }
+
+    /// This node with its node keys (`__start`, `__end` and the items of
+    /// `__vertices`) given as `id_output` says (URSA-78): only string ids
+    /// as views change; a dictionary is not offered for paths, whose start
+    /// keys need not be nodes of the index.
+    pub fn with_id_output(mut self, id_output: IdOutput) -> Result<Self> {
+        let to = super::id_output::id_type(id_output, &self.id_type, true);
+        if to != self.id_type {
+            self.schema = super::id_output::retyped(&self.schema, &to, |_, name| {
+                [START, END, VERTICES].contains(&name)
+            })?;
+        }
+        self.id_output = id_output;
+        Ok(self)
     }
 
     pub(crate) fn endpoint_indices(&self) -> Result<(usize, usize)> {
@@ -297,6 +318,7 @@ impl PartialEq for PathSearchNode {
             && self.known_only == other.known_only
             && self.source == other.source
             && self.destination == other.destination
+            && self.id_output == other.id_output
     }
 }
 
@@ -312,6 +334,7 @@ impl Hash for PathSearchNode {
         self.starts.hash(state);
         self.targets.hash(state);
         self.known_only.hash(state);
+        self.id_output.hash(state);
     }
 }
 
@@ -760,9 +783,56 @@ impl<'a> Rows<'a> {
         Ok(())
     }
 
+    /// Whether the rows give string keys as views (`ursa.id_output =
+    /// 'view'`, URSA-78).
+    fn views(&self) -> bool {
+        let full = self.given.full();
+        full.index_of(END)
+            .is_ok_and(|i| *full.field(i).data_type() == DataType::Utf8View)
+    }
+
+    /// The start keys of rows `rows`: indexes into the starts.
+    fn take_starts(&self, rows: Vec<u32>) -> Result<ArrayRef> {
+        if self.views() {
+            if let Some(starts) = self.starts.as_string_opt::<i32>() {
+                return Ok(Arc::new(string_views(&[starts], rows.len(), |r| {
+                    (0, rows[r] as usize)
+                })));
+            }
+            let taken = take(self.starts.as_ref(), &UInt32Array::from(rows), None)?;
+            return Ok(cast(&taken, &DataType::Utf8View)?);
+        }
+        Ok(take(self.starts.as_ref(), &UInt32Array::from(rows), None)?)
+    }
+
     /// The user ids of `nodes`: indexes into the starts, then into the
-    /// index's ids after them.
+    /// index's ids after them. As views into the starts' and the index's
+    /// buffers where the rows give views (URSA-78): no id byte is copied.
     fn gather(&self, nodes: Vec<u32>) -> Result<ArrayRef> {
+        if !self.views() {
+            return self.gather_strings(nodes);
+        }
+        let n = self.starts.len() as u32;
+        let ids = self.ids.as_ref().and_then(|ids| ids.as_string_opt::<i32>());
+        match (self.starts.as_string_opt::<i32>(), ids) {
+            (Some(starts), Some(ids)) => Ok(Arc::new(string_views(
+                &[starts, ids],
+                nodes.len(),
+                |r| match nodes[r].checked_sub(n) {
+                    Some(d) => (1, d as usize),
+                    None => (0, nodes[r] as usize),
+                },
+            ))),
+            (Some(starts), None) => Ok(Arc::new(string_views(&[starts], nodes.len(), |r| {
+                (0, nodes[r] as usize)
+            }))),
+            _ => Ok(cast(&self.gather_strings(nodes)?, &DataType::Utf8View)?),
+        }
+    }
+
+    /// The user ids of `nodes`, as [`Self::gather`], in the starts' and the
+    /// index's own type.
+    fn gather_strings(&self, nodes: Vec<u32>) -> Result<ArrayRef> {
         let n = self.starts.len() as u32;
         let Some(ids) = &self.ids else {
             return Ok(take(self.starts.as_ref(), &UInt32Array::from(nodes), None)?);
@@ -808,11 +878,7 @@ impl<'a> Rows<'a> {
         // ends are not read for a count of the paths (URSA-76).
         let batch = self.given.batch(rows, |i| {
             Ok(match full.field(i).name().as_str() {
-                START => take(
-                    self.starts.as_ref(),
-                    &UInt32Array::from(std::mem::take(&mut start_rows)),
-                    None,
-                )?,
+                START => self.take_starts(std::mem::take(&mut start_rows))?,
                 END => self.gather(std::mem::take(&mut ends))?,
                 LENGTH => Arc::new(Int64Array::from(std::mem::take(&mut lengths))),
                 VERTICES => Arc::new(ListArray::try_new(
