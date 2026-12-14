@@ -1068,7 +1068,13 @@ impl ExecutionPlan for GraphAlgorithmExec {
             let values = match values_plan {
                 Some(plan) => {
                     let batches = drain(&plan, &[0, 1], &context).await?;
-                    Some(kernels::node_values(&index, &shape.edges.graph, batches)?)
+                    let function = shape.outputs.first().map_or("", |o| o.call.name());
+                    Some(kernels::node_values(
+                        &index,
+                        &shape.edges.graph,
+                        function,
+                        batches,
+                    )?)
                 }
                 None => None,
             };

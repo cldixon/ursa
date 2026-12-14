@@ -217,15 +217,41 @@ pub const N_DROPPED_EDGES: OutputSpec = OutputSpec {
     nullable: false,
 };
 
+/// `articulation_points`' weight stranded (URSA-163): the total of the node
+/// values over the nodes `stranded` counts. A column only when the call
+/// gives node values.
+pub const STRANDED_WEIGHT: OutputSpec = OutputSpec {
+    name: "stranded_weight",
+    ty: ColumnType::Float64,
+    nullable: false,
+};
+
 /// The columns a call to `spec` returns in SQL, besides `id`: the catalog's,
-/// then for `describe` [`N_DROPPED_EDGES`]. An output's `field` indexes this
-/// list; past the catalog's own, the engine computes it (`kernels`).
+/// then for `describe` [`N_DROPPED_EDGES`] and for `articulation_points`
+/// [`STRANDED_WEIGHT`]. An output's `field` indexes this list; past the
+/// catalog's own, the engine computes it (`kernels`).
 pub fn outputs(spec: &FunctionSpec) -> Vec<OutputSpec> {
     let mut outputs = spec.outputs.to_vec();
     if spec.name == "describe" {
         outputs.push(N_DROPPED_EDGES);
     }
+    if takes_node_weights(spec) {
+        outputs.push(STRANDED_WEIGHT);
+    }
     outputs
+}
+
+/// Whether `spec` may be given node values, which add a column of its own:
+/// `articulation_points`, whose `stranded_weight` weighs what a cut vertex
+/// strands (URSA-163). Unlike a neighbour aggregation's, they are optional.
+pub fn takes_node_weights(spec: &FunctionSpec) -> bool {
+    spec.name == "articulation_points"
+}
+
+/// Whether output `o` of `spec` is a column only when the call gives node
+/// values ([`takes_node_weights`]).
+pub fn needs_node_weights(o: &OutputSpec) -> bool {
+    o.name == STRANDED_WEIGHT.name
 }
 
 /// Whether `spec` returns one row per node (an algorithm), as
@@ -269,6 +295,26 @@ pub const VALUES: ParamSpec = ParamSpec {
 const ATTRIBUTE_DOC: &str =
     "An expression over the graph's node table, the value of each node. Give this or values.";
 
+/// The node values `articulation_points` may take (URSA-163).
+const NODE_WEIGHTS: [ParamSpec; 2] = [
+    ParamSpec {
+        name: "values",
+        ty: ParamType::Attribute,
+        default: Value::Null,
+        range: Range::ANY,
+        doc: "A query of two columns, node ids then numbers: each node's weight (as its \
+              passengers). Given, stranded_weight is the total weight of the nodes stranded. \
+              Give this or attribute.",
+    },
+    ParamSpec {
+        name: "attribute",
+        ty: ParamType::Attribute,
+        default: Value::Null,
+        range: Range::ANY,
+        doc: "An expression over the graph's node table, each node's weight; as values.",
+    },
+];
+
 /// `neighbors_agg`'s `agg` in SQL, where `min` and `max` also take strings,
 /// dates and times.
 const AGG_DOC: &str = "The aggregation; mean and sum need numbers, and min and max take numbers, \
@@ -279,15 +325,21 @@ const AGG_DOC: &str = "The aggregation; mean and sum need numbers, and min and m
 pub fn sql_params(spec: &FunctionSpec) -> impl Iterator<Item = &'static ParamSpec> {
     let params: &'static [ParamSpec] = spec.params;
     let values = spec.reads_attribute().then_some(&VALUES);
+    let weights: &'static [ParamSpec] = match takes_node_weights(spec) {
+        true => &NODE_WEIGHTS,
+        false => &[],
+    };
     values
         .into_iter()
         .chain(params.iter().filter(|p| p.ty != ParamType::Dtype))
+        .chain(weights.iter())
 }
 
 /// A parameter's one-line description, as SQL reads it.
 pub fn sql_doc(p: &ParamSpec) -> &'static str {
     match (p.ty, p.name) {
-        (ParamType::Attribute, "attribute") => ATTRIBUTE_DOC,
+        // The catalog's own (neighbors_agg's), not articulation_points'.
+        (ParamType::Attribute, "attribute") if p.doc != NODE_WEIGHTS[1].doc => ATTRIBUTE_DOC,
         (ParamType::Choice(_), "agg") => AGG_DOC,
         _ => p.doc,
     }
@@ -641,8 +693,11 @@ pub fn sql_value(value: &Value) -> String {
 /// values are shown as the query they take, and `attribute`, its
 /// alternative, is left out.
 fn defaults(spec: &FunctionSpec) -> Vec<String> {
+    let optional = takes_node_weights(spec);
     sql_params(spec)
         .filter_map(|p| match (p.ty, p.name) {
+            // Optional node values: NULL, none.
+            (ParamType::Attribute, "values") if optional => Some("values => NULL".to_string()),
             (ParamType::Attribute, "values") => Some(format!("{} => {VALUES_QUERY}", p.name)),
             (ParamType::Attribute, _) => None,
             _ => Some(format!("{} => {}", p.name, sql_value(&p.default))),

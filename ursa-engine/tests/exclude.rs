@@ -680,3 +680,77 @@ async fn traversals_leave_nodes_and_edges_out() {
          destination ids of each edge, as exclude_edges => (SELECT src, dst FROM ...); got [1]"
     );
 }
+
+/// articulation_points' weight stranded (URSA-163), against NetworkX: for
+/// each articulation point v of U, the pieces of v's component without v
+/// (nx.connected_components of the rest), all but the largest (most nodes,
+/// then most weight), their weights summed. Each node weighs id * id.
+#[tokio::test]
+async fn stranded_weight() {
+    let ctx = karate().await;
+    let weights = "values => (SELECT id, id * id FROM (SELECT DISTINCT src AS id FROM ties \
+                   UNION SELECT dst FROM ties))";
+    let points = |extra: &str| {
+        format!(
+            "SELECT id, pieces, stranded, stranded_weight FROM articulation_points(karate, \
+             {extra}) WHERE articulation_point ORDER BY id"
+        )
+    };
+    assert_eq!(
+        table(&ctx, &points(weights)).await,
+        "\
++----+--------+----------+-----------------+
+| id | pieces | stranded | stranded_weight |
++----+--------+----------+-----------------+
+| 0  | 3      | 6        | 554.0           |
++----+--------+----------+-----------------+"
+    );
+    // With hubs closed: U.remove_nodes_from([0, 33]).
+    assert_eq!(
+        table(&ctx, &points(&format!("{weights}, exclude => [0, 33]"))).await,
+        "\
++----+--------+----------+-----------------+
+| id | pieces | stranded | stranded_weight |
++----+--------+----------+-----------------+
+| 1  | 4      | 3        | 1091.0          |
+| 2  | 2      | 1        | 81.0            |
+| 3  | 2      | 1        | 144.0           |
+| 29 | 2      | 1        | 676.0           |
+| 32 | 6      | 5        | 1629.0          |
++----+--------+----------+-----------------+"
+    );
+    // A node with no value weighs nothing; a node that cuts nothing strands
+    // nothing.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT sum(stranded_weight) FILTER (WHERE NOT articulation_point) AS others, \
+             max(stranded_weight) AS most FROM articulation_points(karate, \
+             values => (SELECT 4 AS id, 1000.0 AS w))"
+        )
+        .await,
+        "\
++--------+--------+
+| others | most   |
++--------+--------+
+| 0.0    | 1000.0 |
++--------+--------+"
+    );
+    // Without node values, no column; NULL gives none.
+    for sql in [
+        "SELECT * FROM articulation_points(karate) LIMIT 1",
+        "SELECT * FROM articulation_points(karate, values => NULL) LIMIT 1",
+    ] {
+        let t = table(&ctx, sql).await;
+        assert!(!t.contains("stranded_weight"), "{sql}: {t}");
+    }
+    assert_eq!(
+        error(
+            &ctx,
+            "SELECT * FROM articulation_points(karate, values => (SELECT src, 'x' FROM ties))"
+        )
+        .await,
+        "articulation_points(values =>): the node weights must be numbers; got a column of \
+         type Utf8"
+    );
+}

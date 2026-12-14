@@ -248,7 +248,12 @@ impl RelationPlanner for GraphFunctions {
         let vertices = self.vertex_keys(&graph, context)?;
         let mut weights = WeightSet::new(edges.schema().as_ref().clone());
         let (outputs, per_node) = match target {
-            Target::Function(spec) if spec.reads_attribute() => {
+            // A neighbour aggregation's node values, or articulation_points'
+            // optional ones (URSA-163).
+            Target::Function(spec)
+                if spec.reads_attribute()
+                    || (functions::takes_node_weights(spec) && gives_values(&rest, context)) =>
+            {
                 let nodes = |c: &dyn RelationPlannerContext| {
                     self.table_source(&TableReference::partial(graph.name.as_str(), "nodes"), c)
                 };
@@ -260,10 +265,17 @@ impl RelationPlanner for GraphFunctions {
                 return planned(plan, target, alias);
             }
             Target::Function(spec) => {
+                // Node values given as NULL are none.
+                let rest = match functions::takes_node_weights(spec) {
+                    true => without_values(rest, context),
+                    false => rest,
+                };
                 let (call, weight) = resolve_call(spec, rest, context, &mut weights, "")?;
                 let outputs = functions::outputs(spec)
                     .iter()
                     .enumerate()
+                    // No node values, no column of theirs.
+                    .filter(|(_, o)| !functions::needs_node_weights(o))
                     .map(|(field, o)| Output {
                         name: o.name.to_string(),
                         call,
@@ -383,6 +395,8 @@ fn values_node(
     }
     let mut weights = WeightSet::new(edges.schema().as_ref().clone());
     let (call, _) = resolve_call(spec, literals, context, &mut weights, "")?;
+    // Node weights, as articulation_points takes them: numbers only.
+    let weighs = !spec.reads_attribute();
     // Strings, dates and times are compared, not added.
     let by_order = matches!(
         call,
@@ -471,6 +485,13 @@ fn values_node(
             "{f}({param} =>): the first column must be node ids of graph '{}', which are \
              {kind}; got a column of type {ids}",
             graph.name
+        )));
+    }
+    if weighs && !(value == &DataType::Null || can_cast_types(value, &DataType::Float64))
+        || weighs && kernels::is_ordered(value)
+    {
+        return Err(plan(format!(
+            "{f}({param} =>): the node weights must be numbers; got a column of type {value}"
         )));
     }
     if kernels::is_ordered(value) {
@@ -2587,6 +2608,40 @@ fn named_args(args: Vec<FunctionArg>) -> Vec<FunctionArg> {
             other => other,
         })
         .collect()
+}
+
+/// `args` without `values =>` and `attribute =>`.
+fn without_values(
+    args: Vec<FunctionArg>,
+    context: &dyn RelationPlannerContext,
+) -> Vec<FunctionArg> {
+    args.into_iter()
+        .filter(|arg| match arg {
+            FunctionArg::Named { name, .. } => !matches!(
+                context.normalize_ident(name.clone()).as_str(),
+                "values" | "attribute"
+            ),
+            _ => true,
+        })
+        .collect()
+}
+
+/// Whether `args` give node values: `values =>` or `attribute =>`, not
+/// NULL.
+fn gives_values(args: &[FunctionArg], context: &dyn RelationPlannerContext) -> bool {
+    args.iter().any(|arg| match arg {
+        FunctionArg::Named {
+            name,
+            arg: FunctionArgExpr::Expr(expr),
+            operator: FunctionArgOperator::RightArrow,
+        } => {
+            matches!(
+                context.normalize_ident(name.clone()).as_str(),
+                "values" | "attribute"
+            ) && !matches!(expr, ast::Expr::Value(v) if v.value == Value::Null)
+        }
+        _ => false,
+    })
 }
 
 /// What `arg` is, for "did you mean" (#415).

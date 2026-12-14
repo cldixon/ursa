@@ -62,7 +62,7 @@ pub use bfs::{
 };
 pub use biconnected::{
     articulation_points, articulation_points_from, bridges, bridges_from, lowpoint, lowpoint_over,
-    ArticulationPoints, Bridges, Lowpoint,
+    stranded_weight, ArticulationPoints, Bridges, Lowpoint,
 };
 pub use closeness::{
     closeness, closeness_directed, closeness_weighted, closeness_weighted_directed, harmonic,
