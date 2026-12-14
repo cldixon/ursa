@@ -14,6 +14,43 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **Close each hub in turn in one query: graph functions in a `LATERAL`
+  join** (URSA-131). `SELECT h.code, count(DISTINCT c.connected_components)
+  FROM hubs h, LATERAL connected_components(flights, exclude => h.id) c
+  GROUP BY h.code` runs the call once per row of the tables before it, its
+  arguments reading that row. Any graph function works, traversals too, as
+  does a `LATERAL` subquery around one; `LEFT JOIN LATERAL ... ON TRUE`
+  keeps a row whose call returns nothing, and an `ON` condition filters
+  each row's results. Each distinct value runs one call, on the graph's
+  cached index. A new `GraphApply` plan node does it, shown by `EXPLAIN`.
+  `LATERAL GRAPH_TABLE` is still refused.
+- **Traversals take `exclude` and `exclude_edges`** (URSA-131). `hop`,
+  `shortest_path`, `distances`, `random_walk`, `induced_edges`,
+  `max_flow`, `max_flow_edges` and `min_cut` leave nodes and edges out as
+  the other functions do: a traversal follows no excluded edge and never
+  reaches an excluded node, and an excluded seed, source or target gives no
+  rows. The graph's own index is masked; nothing is rebuilt.
+- **Nonstop and one-stop capacity: `max_steps` on `max_flow`,
+  `max_flow_edges` and `min_cut`** (URSA-164). `max_steps => 1` counts only
+  direct edges from a source to a target, `max_steps => 2` also the paths
+  through one other node. Within two hops no two paths share an edge, so
+  the flow is exact: each direct edge's capacity, plus for each node in
+  between the less of what reaches it from the sources and what leaves it
+  for the targets. The cut is the direct edges and each in-between node's
+  lighter side, and sums to the flow. Three hops or more is refused for now.
+- **Flows between sets of nodes** (URSA-164). `source =>` and `target =>`
+  take several nodes, a list or a query: `max_flow(routes, source =>
+  ['JFK', 'LGA', 'EWR'], target => ['SFO', 'OAK', 'SJC'], capacity =>
+  seats)` is the flow from a super source feeding every source to a super
+  sink draining every target, without building those nodes in SQL. No node
+  may be both.
+- **Weighted stranded counts: `stranded_weight` in `articulation_points`**
+  (URSA-163). Given node weights, `values => (SELECT id, passengers FROM
+  airports)` or `attribute => <expr>` over the node table, the result also
+  has `stranded_weight`, the total weight of the nodes `stranded` counts.
+  With `exclude =>` or a `LATERAL` sweep, "which closure strands the most
+  passengers" is one query. Without weights the result is unchanged.
+
 - **DuckPGQ's documentation runs from its first line** (URSA-139, URSA-140,
   URSA-142, URSA-145). The graph functions take the graph, vertex label and
   edge label as strings, as DuckPGQ's docs write them for DuckDB 2.0:
@@ -56,8 +93,7 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   second index: excluded edges are masked out of the graph's own, and
   excluded nodes leave a compacted copy of it. Component labels are those of
   the run without the exclusion. A query's ids that are not nodes are
-  skipped, with a notice. Traversals take neither yet, and there is no
-  `LATERAL` form for a sweep yet.
+  skipped, with a notice.
 
 - **`max_flow` and `min_cut`: how much can get from one node to another,
   and which edges limit it** (URSA-130). `SELECT * FROM max_flow(routes,

@@ -150,6 +150,19 @@ impl ExtensionPlanner for GraphPlanner {
                 Arc::new(node.schema().as_arrow().clone()),
             )?)));
         }
+        if let Some(node) = node.as_any().downcast_ref::<super::apply::GraphApplyNode>() {
+            let state = session_state
+                .as_any()
+                .downcast_ref::<datafusion::execution::context::SessionState>()
+                .ok_or_else(|| {
+                    DataFusionError::Internal("a LATERAL graph call needs a session state".into())
+                })?;
+            return Ok(Some(Arc::new(super::apply::GraphApplyExec::try_new(
+                node,
+                Arc::clone(&physical_inputs[0]),
+                state,
+            )?)));
+        }
         if let Some(node) = node.as_any().downcast_ref::<GraphTraversalNode>() {
             let unique = unique(&node.graph, &node.source, &node.destination);
             return plan_traversal(node, logical_inputs, physical_inputs, unique).map(Some);
@@ -315,7 +328,9 @@ fn plan_traversal(
     let expected = 1
         + usize::from(node.weighted.is_some())
         + usize::from(node.vertices.is_some())
-        + node.nodes.len();
+        + node.nodes.len()
+        + usize::from(node.exclude.is_some())
+        + usize::from(node.exclude_edges.is_some());
     if logical_inputs.len() != expected || physical_inputs.len() != expected {
         return Err(DataFusionError::Internal(format!(
             "GraphTraversal has {expected} inputs; planned {}",
@@ -339,6 +354,13 @@ fn plan_traversal(
         unique,
     )?;
     next += usize::from(vertices.is_some());
+    let mut rest = physical_inputs[next..].iter().cloned();
+    let nodes: Vec<_> = rest.by_ref().take(node.nodes.len()).collect();
+    let exclude = ExcludeInputs {
+        nodes: node.exclude.as_ref().and_then(|_| rest.next()),
+        edges: node.exclude_edges.as_ref().and_then(|_| rest.next()),
+        excluded: node.excluded.clone(),
+    };
     Ok(Arc::new(GraphTraversalExec::new(
         TraversalShape {
             edges: Edges {
@@ -355,7 +377,8 @@ fn plan_traversal(
         },
         Arc::clone(&physical_inputs[0]),
         weighted,
-        physical_inputs[next..].to_vec(),
+        nodes,
+        exclude,
     )))
 }
 
@@ -1058,7 +1081,13 @@ impl ExecutionPlan for GraphAlgorithmExec {
             let values = match values_plan {
                 Some(plan) => {
                     let batches = drain(&plan, &[0, 1], &context).await?;
-                    Some(kernels::node_values(&index, &shape.edges.graph, batches)?)
+                    let function = shape.outputs.first().map_or("", |o| o.call.name());
+                    Some(kernels::node_values(
+                        &index,
+                        &shape.edges.graph,
+                        function,
+                        batches,
+                    )?)
                 }
                 None => None,
             };
@@ -1206,6 +1235,7 @@ pub struct GraphTraversalExec {
     weighted: Option<WeightedInput>,
     /// One plan per node-id parameter, in the spec's order.
     nodes: Vec<Arc<dyn ExecutionPlan>>,
+    exclude: ExcludeInputs,
     properties: Arc<PlanProperties>,
 }
 
@@ -1215,6 +1245,7 @@ impl GraphTraversalExec {
         input: Arc<dyn ExecutionPlan>,
         weighted: Option<WeightedInput>,
         nodes: Vec<Arc<dyn ExecutionPlan>>,
+        exclude: ExcludeInputs,
     ) -> Self {
         let properties = Arc::new(PlanProperties::new(
             EquivalenceProperties::new(Arc::clone(shape.columns.schema())),
@@ -1227,6 +1258,7 @@ impl GraphTraversalExec {
             input,
             weighted,
             nodes,
+            exclude,
             properties,
         }
     }
@@ -1236,8 +1268,8 @@ impl DisplayAs for GraphTraversalExec {
     fn fmt_as(&self, _t: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
         write!(
             f,
-            "GraphTraversalExec: graph={}, call={}{}",
-            self.shape.edges.graph, self.shape.display, self.shape.columns
+            "GraphTraversalExec: graph={}, call={}{}{}",
+            self.shape.edges.graph, self.shape.display, self.exclude.excluded, self.shape.columns
         )
     }
 }
@@ -1256,6 +1288,7 @@ impl ExecutionPlan for GraphTraversalExec {
         children.extend(self.weighted.as_ref().map(|w| &w.plan));
         children.extend(self.shape.edges.vertices.as_ref().map(|v| &v.plan));
         children.extend(self.nodes.iter());
+        children.extend(self.exclude.plans());
         children
     }
 
@@ -1295,12 +1328,13 @@ impl ExecutionPlan for GraphTraversalExec {
             plan: children.next().expect("checked above"),
             ..v
         });
-        Ok(Arc::new(Self::new(
-            shape,
-            input,
-            weighted,
-            children.collect(),
-        )))
+        let nodes: Vec<_> = children.by_ref().take(self.nodes.len()).collect();
+        let exclude = ExcludeInputs {
+            nodes: self.exclude.nodes.as_ref().and_then(|_| children.next()),
+            edges: self.exclude.edges.as_ref().and_then(|_| children.next()),
+            excluded: self.exclude.excluded.clone(),
+        };
+        Ok(Arc::new(Self::new(shape, input, weighted, nodes, exclude)))
     }
 
     /// Only the columns the projection above reads are built (URSA-76; see
@@ -1319,6 +1353,7 @@ impl ExecutionPlan for GraphTraversalExec {
                 Arc::clone(&self.input),
                 self.weighted.clone(),
                 self.nodes.clone(),
+                self.exclude.clone(),
             ))
         })
     }
@@ -1337,6 +1372,7 @@ impl ExecutionPlan for GraphTraversalExec {
         let input = Arc::clone(&self.input);
         let weighted = self.weighted.clone();
         let node_plans = self.nodes.clone();
+        let exclude = self.exclude.clone();
         let schema = Arc::clone(shape.columns.schema());
         let batch_size = context.session_config().batch_size();
         let run = async move {
@@ -1357,9 +1393,31 @@ impl ExecutionPlan for GraphTraversalExec {
                     &shape, param, &index, batches, from_query, &notifier,
                 )?);
             }
+            // What the call leaves out (URSA-131): a mask over the index's
+            // own edges, and the nodes it keeps.
+            let left_out = match (&exclude.nodes, &exclude.edges) {
+                (None, None) => None,
+                (n, e) => {
+                    let n = match n {
+                        Some(plan) => Some(drain(plan, &[0], &context).await?),
+                        None => None,
+                    };
+                    let e = match e {
+                        Some(plan) => Some(drain(plan, &[0, 1], &context).await?),
+                        None => None,
+                    };
+                    let notifier = Notifier::of(context.session_config());
+                    super::exclude::Excluding {
+                        graph: &shape.edges.graph,
+                        excluded: &exclude.excluded,
+                        notifier: &notifier,
+                    }
+                    .masked(&index, n, e)?
+                }
+            };
             let batch = crate::run_blocking(move || {
                 let weights = weights.as_ref().map(|w| w[0].as_slice());
-                traversal::batch_of(
+                traversal::batch_masked(
                     &index.topology,
                     &index.ids,
                     &shape.traversal,
@@ -1367,6 +1425,7 @@ impl ExecutionPlan for GraphTraversalExec {
                     weights,
                     &|e| index.edge_row(e),
                     &shape.columns,
+                    left_out.as_ref(),
                 )
             })
             .await
@@ -1589,6 +1648,7 @@ impl PhysicalOptimizerRule for KeepEdgeOrder {
                     keys.extend(exec.weighted.as_ref().map(weighted_keys));
                     keys.extend(exec.shape.edges.vertices.as_ref().map(|_| vec![0]));
                     keys.extend(exec.nodes.iter().map(|_| vec![0]));
+                    keys.extend(exec.exclude.plans().map(|_| vec![]));
                     keys
                 } else if let Some(exec) = node.downcast_ref::<PathSearchExec>() {
                     if exec.collapsed {

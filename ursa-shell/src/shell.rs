@@ -2612,7 +2612,10 @@ mod tests {
         );
         // A required parameter says so.
         let (out, _) = feed(&mut shell, &[".functions hop"]).await;
-        assert!(out.contains("  seeds      node ids  required "), "{out}");
+        assert!(
+            out.contains("  seeds          node ids  required "),
+            "{out}"
+        );
     }
 
     #[tokio::test]

@@ -488,3 +488,269 @@ async fn a_relabelled_index_gives_the_kept_rows_graph() {
     ))
     .await;
 }
+
+/// The traversals leave nodes and edges out as the catalog functions do: an
+/// excluded node is not in the graph, so nothing reaches it and a seed,
+/// source or target that is one gives no rows; an excluded edge is not
+/// followed.
+#[tokio::test]
+async fn traversals_leave_nodes_and_edges_out() {
+    let ctx = karate().await;
+    let one = |sql: &'static str, want: &'static str| {
+        let ctx = &ctx;
+        async move { assert_eq!(table(ctx, sql).await, want, "{sql}") }
+    };
+    // U.remove_node(2); nx.single_source_shortest_path_length(U, 0,
+    // cutoff=2): 22 nodes besides 0, their distances summing to 29.
+    one(
+        "SELECT count(*) AS n, sum(distance) AS total FROM hop(karate, seeds => [0], \
+         steps => 2, direction => 'both', exclude => [2])",
+        "\
++----+-------+
+| n  | total |
++----+-------+
+| 22 | 29    |
++----+-------+",
+    )
+    .await;
+    // An excluded seed starts nothing, and an excluded node is never
+    // reached: U.remove_nodes_from([1, 2]);
+    // nx.single_source_shortest_path_length(U, 0, cutoff=3) has 31 nodes
+    // besides 0.
+    one(
+        "SELECT count(*) AS n, count(*) FILTER (WHERE id = 2) AS twos FROM hop(karate, \
+         seeds => [0, 1], steps => 3, direction => 'both', exclude => [1, 2])",
+        "\
++----+------+
+| n  | twos |
++----+------+
+| 31 | 0    |
++----+------+",
+    )
+    .await;
+    // U.remove_nodes_from([5, 6]): 16 reaches nothing else.
+    one(
+        "SELECT count(*) AS n FROM shortest_path(karate, source => 16, target => 33, \
+         direction => 'both', exclude => (SELECT * FROM (VALUES (5), (6)) t(id)))",
+        "\
++---+
+| n |
++---+
+| 0 |
++---+",
+    )
+    .await;
+    // U.remove_nodes_from([8, 13, 19, 31]); nx.shortest_path_length(U, 0,
+    // 33) is 3.
+    one(
+        "SELECT count(*) AS n, bool_and(src NOT IN (8, 13, 19, 31)) AS around \
+         FROM shortest_path(karate, source => 0, target => 33, direction => 'both', \
+         exclude => [8, 13, 19, 31])",
+        "\
++---+--------+
+| n | around |
++---+--------+
+| 3 | true   |
++---+--------+",
+    )
+    .await;
+    // U.remove_nodes_from([2, 31, 8, 13]);
+    // nx.single_source_shortest_path_length(U, 0): 30 nodes, the farthest
+    // at 4, the distances summing to 62.
+    one(
+        "SELECT count(*) AS n, max(distance) AS far, sum(distance) AS total \
+         FROM distances(karate, source => 0, direction => 'both', exclude => [2, 31, 8, 13])",
+        "\
++----+-----+-------+
+| n  | far | total |
++----+-----+-------+
+| 30 | 4.0 | 62.0  |
++----+-----+-------+",
+    )
+    .await;
+    // An excluded source reaches nothing.
+    one(
+        "SELECT count(*) AS n FROM distances(karate, source => 0, exclude => [0])",
+        "\
++---+
+| n |
++---+
+| 0 |
++---+",
+    )
+    .await;
+    // nx.maximum_flow_value(U, 0, 33) with capacity 1 is 10; without 2, 5;
+    // without the edges 0-1, 0-2 and 0-3, 8.
+    one(
+        "SELECT (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, \
+         direction => 'both')) AS whole, \
+         (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, \
+         direction => 'both', exclude => [2])) AS without_2, \
+         (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, \
+         direction => 'both', exclude_edges => (SELECT src, dst FROM ties \
+         WHERE src = 0 AND dst IN (1, 2, 3)))) AS without_edges",
+        "\
++-------+-----------+---------------+
+| whole | without_2 | without_edges |
++-------+-----------+---------------+
+| 10.0  | 5.0       | 8.0           |
++-------+-----------+---------------+",
+    )
+    .await;
+    // The cut and the edge flows agree with the flow, and pass by no
+    // excluded node.
+    one(
+        "SELECT (SELECT sum(capacity) FROM min_cut(karate, source => 0, target => 33, \
+         direction => 'both', exclude => [2])) AS cut, \
+         (SELECT sum(flow) FROM max_flow_edges(karate, source => 0, target => 33, \
+         direction => 'both', exclude => [2]) WHERE src = 0) AS sent, \
+         (SELECT count(*) FROM max_flow_edges(karate, source => 0, target => 33, \
+         direction => 'both', exclude => [2]) WHERE src = 2 OR dst = 2) AS through_2",
+        "\
++-----+------+-----------+
+| cut | sent | through_2 |
++-----+------+-----------+
+| 5.0 | 5.0  | 0         |
++-----+------+-----------+",
+    )
+    .await;
+    // An excluded target: no row, as for an id not in the graph.
+    one(
+        "SELECT count(*) AS n FROM max_flow(karate, source => 0, target => 33, \
+         exclude => [33])",
+        "\
++---+
+| n |
++---+
+| 0 |
++---+",
+    )
+    .await;
+    // G.subgraph([0, 1, 2, 3]) has 6 edges; without node 1, 3; without the
+    // edge 0 -> 1 too, 2.
+    one(
+        "SELECT (SELECT count(*) FROM induced_edges(karate, nodes => [0, 1, 2, 3])) AS all_4, \
+         (SELECT count(*) FROM induced_edges(karate, nodes => [0, 1, 2, 3], \
+         exclude => [1])) AS without_1, \
+         (SELECT count(*) FROM induced_edges(karate, nodes => [0, 1, 2, 3], exclude => [3], \
+         exclude_edges => (SELECT 0, 1))) AS without_3_and_0_1",
+        "\
++-------+-----------+-------------------+
+| all_4 | without_1 | without_3_and_0_1 |
++-------+-----------+-------------------+
+| 6     | 3         | 2                 |
++-------+-----------+-------------------+",
+    )
+    .await;
+    // A walk never steps onto an excluded node, and starts at none.
+    one(
+        "SELECT count(*) FILTER (WHERE id IN (1, 2, 3)) AS onto, \
+         count(DISTINCT walk_id) AS walks FROM random_walk(karate, seeds => [0, 1], \
+         steps => 20, walks_per_node => 50, random_seed => 7, exclude => [1, 2, 3])",
+        "\
++------+-------+
+| onto | walks |
++------+-------+
+| 0    | 50    |
++------+-------+",
+    )
+    .await;
+    // EXPLAIN shows them, and messages name the traversal.
+    let plan = table(
+        &ctx,
+        "EXPLAIN SELECT * FROM hop(karate, seeds => [0], exclude => [2])",
+    )
+    .await;
+    assert!(plan.contains("exclude=[2]"), "{plan}");
+    assert_eq!(
+        error(
+            &ctx,
+            "SELECT * FROM hop(karate, seeds => [0], exclude => [99])"
+        )
+        .await,
+        "hop(exclude =>): 99 is not a node of graph 'karate'"
+    );
+    assert_eq!(
+        error(
+            &ctx,
+            "SELECT * FROM shortest_path(karate, source => 0, target => 1, exclude_edges => [1])"
+        )
+        .await,
+        "shortest_path(exclude_edges =>) must be a query of two columns, the source and \
+         destination ids of each edge, as exclude_edges => (SELECT src, dst FROM ...); got [1]"
+    );
+}
+
+/// articulation_points' weight stranded (URSA-163), against NetworkX: for
+/// each articulation point v of U, the pieces of v's component without v
+/// (nx.connected_components of the rest), all but the largest (most nodes,
+/// then most weight), their weights summed. Each node weighs id * id.
+#[tokio::test]
+async fn stranded_weight() {
+    let ctx = karate().await;
+    let weights = "values => (SELECT id, id * id FROM (SELECT DISTINCT src AS id FROM ties \
+                   UNION SELECT dst FROM ties))";
+    let points = |extra: &str| {
+        format!(
+            "SELECT id, pieces, stranded, stranded_weight FROM articulation_points(karate, \
+             {extra}) WHERE articulation_point ORDER BY id"
+        )
+    };
+    assert_eq!(
+        table(&ctx, &points(weights)).await,
+        "\
++----+--------+----------+-----------------+
+| id | pieces | stranded | stranded_weight |
++----+--------+----------+-----------------+
+| 0  | 3      | 6        | 554.0           |
++----+--------+----------+-----------------+"
+    );
+    // With hubs closed: U.remove_nodes_from([0, 33]).
+    assert_eq!(
+        table(&ctx, &points(&format!("{weights}, exclude => [0, 33]"))).await,
+        "\
++----+--------+----------+-----------------+
+| id | pieces | stranded | stranded_weight |
++----+--------+----------+-----------------+
+| 1  | 4      | 3        | 1091.0          |
+| 2  | 2      | 1        | 81.0            |
+| 3  | 2      | 1        | 144.0           |
+| 29 | 2      | 1        | 676.0           |
+| 32 | 6      | 5        | 1629.0          |
++----+--------+----------+-----------------+"
+    );
+    // A node with no value weighs nothing; a node that cuts nothing strands
+    // nothing.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT sum(stranded_weight) FILTER (WHERE NOT articulation_point) AS others, \
+             max(stranded_weight) AS most FROM articulation_points(karate, \
+             values => (SELECT 4 AS id, 1000.0 AS w))"
+        )
+        .await,
+        "\
++--------+--------+
+| others | most   |
++--------+--------+
+| 0.0    | 1000.0 |
++--------+--------+"
+    );
+    // Without node values, no column; NULL gives none.
+    for sql in [
+        "SELECT * FROM articulation_points(karate) LIMIT 1",
+        "SELECT * FROM articulation_points(karate, values => NULL) LIMIT 1",
+    ] {
+        let t = table(&ctx, sql).await;
+        assert!(!t.contains("stranded_weight"), "{sql}: {t}");
+    }
+    assert_eq!(
+        error(
+            &ctx,
+            "SELECT * FROM articulation_points(karate, values => (SELECT src, 'x' FROM ties))"
+        )
+        .await,
+        "articulation_points(values =>): the node weights must be numbers; got a column of \
+         type Utf8"
+    );
+}

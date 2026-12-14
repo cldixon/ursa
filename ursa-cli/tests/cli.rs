@@ -1299,7 +1299,7 @@ closeness,algorithm,5,out in both
 harmonic,algorithm,4,out in both
 label_propagation,algorithm,5,\"\"
 louvain,algorithm,6,\"\"
-articulation_points,algorithm,2,\"\"
+articulation_points,algorithm,4,\"\"
 bridges,algorithm,2,\"\"
 edge_betweenness,algorithm,6,out in both
 core_number,algorithm,2,\"\"
@@ -1310,14 +1310,14 @@ density,statistic,3,out in both
 avg_path_length,statistic,4,out in both
 diameter,statistic,4,out in both
 describe,statistic,5,out in both
-hop,traversal,3,out in both
-shortest_path,traversal,4,out in both
-distances,traversal,4,out in both
-random_walk,traversal,4,\"\"
-induced_edges,traversal,1,\"\"
-max_flow,traversal,4,out in both
-max_flow_edges,traversal,4,out in both
-min_cut,traversal,4,out in both
+hop,traversal,5,out in both
+shortest_path,traversal,6,out in both
+distances,traversal,6,out in both
+random_walk,traversal,6,\"\"
+induced_edges,traversal,3,\"\"
+max_flow,traversal,7,out in both
+max_flow_edges,traversal,7,out in both
+min_cut,traversal,7,out in both
 algorithms,combinator,2,\"\"
 weakly_connected_component,algorithm,2,\"\"
 strongly_connected_component,algorithm,2,\"\"

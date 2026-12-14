@@ -92,7 +92,20 @@ pub fn batch(
     for (i, o) in outputs.iter().enumerate() {
         // An output of the SQL engine's own (`functions::outputs`).
         let column = if o.field >= o.call.spec().outputs.len() {
-            engine_output(index, o)?
+            match super::functions::outputs(o.call.spec()).get(o.field) {
+                // The weight each node strands (URSA-163), over the graph
+                // the call runs on; a node with no value weighs nothing.
+                Some(out) if super::functions::needs_node_weights(out) => {
+                    let values: Vec<f64> = match (&sub_values, values) {
+                        (Some(v), _) => v.iter().map(|x| x.unwrap_or(0.0)).collect(),
+                        (None, Some(v)) => v.values.iter().map(|x| x.unwrap_or(0.0)).collect(),
+                        (None, None) => vec![0.0; topology.n_nodes()],
+                    };
+                    let stranded = ursa_core::algo::stranded_weight(topology, mask, &values);
+                    Arc::new(datafusion::arrow::array::Float64Array::from(stranded)) as ArrayRef
+                }
+                _ => engine_output(index, o)?,
+            }
         } else {
             let weights = o.weight.map(|i| match sub {
                 Some(_) => sub_weights[i].as_slice(),
@@ -412,6 +425,7 @@ pub fn is_string(t: &DataType) -> bool {
 pub fn node_values(
     index: &GraphIndex,
     graph: &str,
+    function: &str,
     batches: Vec<Vec<ArrayRef>>,
 ) -> Result<NodeValues> {
     let id_type = index.ids.user_type();
@@ -421,7 +435,7 @@ pub fn node_values(
             _ => "strings",
         };
         DataFusionError::Execution(format!(
-            "neighbors_agg(values =>): the first column must be node ids of graph '{graph}', \
+            "{function}(values =>): the first column must be node ids of graph '{graph}', \
              which are {kind}; got {got}"
         ))
     };
@@ -461,7 +475,7 @@ pub fn node_values(
         let dense = index
             .ids
             .dense_from_array(user_ids.as_ref())
-            .map_err(|e| DataFusionError::Execution(format!("neighbors_agg(values =>): {e}")))?;
+            .map_err(|e| DataFusionError::Execution(format!("{function}(values =>): {e}")))?;
         let value_of: Box<dyn Fn(usize) -> Option<f64>> = if by_order {
             let row_codes = codes.next().unwrap_or_default();
             Box::new(move |i| row_codes[i])
@@ -475,7 +489,7 @@ pub fn node_values(
             let node = node as usize;
             if std::mem::replace(&mut given[node], true) {
                 return Err(DataFusionError::Execution(format!(
-                    "neighbors_agg(values =>) gives node {} more than one value; give each \
+                    "{function}(values =>) gives node {} more than one value; give each \
                      node one row",
                     sql_text(ids, row)
                 )));

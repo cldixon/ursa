@@ -54,6 +54,12 @@ pub(crate) fn id_output_rule() -> Arc<dyn datafusion::optimizer::AnalyzerRule + 
     Arc::new(super::id_output::IdOutputRule)
 }
 
+/// The analyzer rule that runs a graph function in a `LATERAL` join once per
+/// row (URSA-131; see [`super::apply`]).
+pub(crate) fn apply_rule() -> Arc<dyn datafusion::optimizer::AnalyzerRule + Send + Sync> {
+    Arc::new(super::apply::GraphApplyRule)
+}
+
 /// The query planner that plans graph nodes.
 pub(crate) fn query_planner() -> Arc<dyn QueryPlanner + Send + Sync> {
     Arc::new(UrsaQueryPlanner)
