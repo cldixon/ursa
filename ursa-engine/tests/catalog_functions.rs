@@ -638,8 +638,8 @@ exclude,node ids,NULL
 exclude_edges,query,NULL
 "
     );
-    // Every catalog function and algorithms() take the exclusions, last;
-    // a traversal does not (URSA-131).
+    // Every catalog function, algorithms() and every traversal take the
+    // exclusions, last.
     assert_eq!(
         csv(
             &ctx,
@@ -655,6 +655,7 @@ algorithm,17
 combinator,1
 layout,2
 statistic,4
+traversal,8
 "
     );
     assert_eq!(
@@ -682,31 +683,50 @@ name,param,type,default
 hop,seeds,node ids,required
 hop,steps,integer,1
 hop,direction,string,'out'
+hop,exclude,node ids,NULL
+hop,exclude_edges,query,NULL
 shortest_path,source,node id,required
 shortest_path,target,node id,required
 shortest_path,weight,expression,NULL
 shortest_path,direction,string,'out'
+shortest_path,exclude,node ids,NULL
+shortest_path,exclude_edges,query,NULL
 distances,source,node id,required
 distances,weight,expression,NULL
 distances,direction,string,'out'
 distances,max_distance,number or NULL,NULL
+distances,exclude,node ids,NULL
+distances,exclude_edges,query,NULL
 random_walk,seeds,node ids,required
 random_walk,steps,integer,required
 random_walk,walks_per_node,integer,1
 random_walk,random_seed,integer or NULL,NULL
+random_walk,exclude,node ids,NULL
+random_walk,exclude_edges,query,NULL
 induced_edges,nodes,node ids,required
-max_flow,source,node id,required
-max_flow,target,node id,required
+induced_edges,exclude,node ids,NULL
+induced_edges,exclude_edges,query,NULL
+max_flow,source,node ids,required
+max_flow,target,node ids,required
 max_flow,capacity,expression,NULL
 max_flow,direction,string,'out'
-max_flow_edges,source,node id,required
-max_flow_edges,target,node id,required
+max_flow,max_steps,integer or NULL,NULL
+max_flow,exclude,node ids,NULL
+max_flow,exclude_edges,query,NULL
+max_flow_edges,source,node ids,required
+max_flow_edges,target,node ids,required
 max_flow_edges,capacity,expression,NULL
 max_flow_edges,direction,string,'out'
-min_cut,source,node id,required
-min_cut,target,node id,required
+max_flow_edges,max_steps,integer or NULL,NULL
+max_flow_edges,exclude,node ids,NULL
+max_flow_edges,exclude_edges,query,NULL
+min_cut,source,node ids,required
+min_cut,target,node ids,required
 min_cut,capacity,expression,NULL
 min_cut,direction,string,'out'
+min_cut,max_steps,integer or NULL,NULL
+min_cut,exclude,node ids,NULL
+min_cut,exclude_edges,query,NULL
 "
     );
     assert_eq!(

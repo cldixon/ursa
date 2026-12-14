@@ -286,7 +286,32 @@ async fn errors_say_what_is_wrong() {
     assert_eq!(
         error(&ctx, "SELECT * FROM min_cut(air, source => 'JFK')").await,
         "min_cut() needs 'target': min_cut(<graph>, source => <id>, target => <id>, \
-         capacity => NULL, direction => 'out')"
+         capacity => NULL, direction => 'out', max_steps => NULL)"
+    );
+    assert_eq!(
+        error(
+            &ctx,
+            "SELECT * FROM max_flow(air, source => ['JFK', 'LHR'], target => ['LHR', 'CDG'])"
+        )
+        .await,
+        "max_flow(): a node is both a source and a target"
+    );
+    assert_eq!(
+        error(
+            &ctx,
+            "SELECT * FROM max_flow(air, source => 'JFK', target => 'CDG', max_steps => 3)"
+        )
+        .await,
+        "max_flow(max_steps => 3) is not supported yet: 1 (direct edges) and 2 (paths through \
+         one other node) are, and NULL allows paths of any length"
+    );
+    assert_eq!(
+        error(
+            &ctx,
+            "SELECT * FROM min_cut(air, source => 'JFK', target => 'CDG', max_steps => 0)"
+        )
+        .await,
+        "min_cut(max_steps =>) must be at least 1; got 0"
     );
     assert_eq!(
         error(
@@ -567,5 +592,106 @@ async fn edge_flows_on_parallel_rows_and_both_ways() {
         )
         .await,
         "max_flow_edges(): the source and the target are the same node"
+    );
+}
+
+/// Several sources and targets (URSA-164): the flow from a super source
+/// joined to each source to a super sink joined to each target, by edges of
+/// unlimited capacity, as NetworkX computes it with those two nodes added.
+#[tokio::test]
+async fn several_sources_and_targets() {
+    let ctx = karate().await;
+    // H = U.to_directed() plus S -> 0, S -> 1, 32 -> T, 33 -> T with no
+    // capacity (unlimited); nx.maximum_flow_value(H, 'S', 'T') is 10.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT (SELECT max_flow FROM max_flow(karate, source => [0, 1], target => [32, 33], \
+             direction => 'both')) AS flow, \
+             (SELECT sum(capacity) FROM min_cut(karate, source => [0, 1], target => [32, 33], \
+             direction => 'both')) AS cut, \
+             (SELECT sum(flow) FROM max_flow_edges(karate, source => (SELECT * FROM (VALUES \
+             (0), (1)) t(id)), target => [32, 33], direction => 'both') \
+             WHERE dst IN (32, 33) AND src NOT IN (32, 33)) AS arrives"
+        )
+        .await,
+        "\
++------+------+---------+
+| flow | cut  | arrives |
++------+------+---------+
+| 10.0 | 10.0 | 10.0    |
++------+------+---------+"
+    );
+    // One id in a list is that id.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT (SELECT max_flow FROM max_flow(karate, source => [0], target => [33], \
+             direction => 'both')) = (SELECT max_flow FROM max_flow(karate, source => 0, \
+             target => 33, direction => 'both')) AS same"
+        )
+        .await,
+        "\
++------+
+| same |
++------+
+| true |
++------+"
+    );
+}
+
+/// Flow along paths of at most `max_steps` edges (URSA-164): checked against
+/// the path linear program, maximize the flow over every simple path of at
+/// most that many edges from a source to a target, within each edge's
+/// capacity (scipy.optimize.linprog over nx.all_simple_paths(U, s, t,
+/// cutoff=k), U = nx.Graph(rows), capacity 1).
+#[tokio::test]
+async fn hop_limited_flow() {
+    let ctx = karate().await;
+    // 0 and 33 share no edge: nothing nonstop. Through one other node, 4
+    // (their four common neighbours); between {0, 1} and {32, 33}, 6.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, \
+             direction => 'both', max_steps => 1)) AS nonstop, \
+             (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, \
+             direction => 'both', max_steps => 2)) AS one_stop, \
+             (SELECT max_flow FROM max_flow(karate, source => [0, 1], target => [32, 33], \
+             direction => 'both', max_steps => 2)) AS sets, \
+             (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, \
+             direction => 'both')) AS any_length"
+        )
+        .await,
+        "\
++---------+----------+------+------------+
+| nonstop | one_stop | sets | any_length |
++---------+----------+------+------------+
+| 0.0     | 4.0      | 6.0  | 10.0       |
++---------+----------+------+------------+"
+    );
+    // The cut holds the flow, and the flows are two-edge paths: each node
+    // in between takes in what it sends on.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT (SELECT sum(capacity) FROM min_cut(karate, source => [0, 1], \
+             target => [32, 33], direction => 'both', max_steps => 2)) AS cut, \
+             (SELECT count(*) FROM max_flow_edges(karate, source => [0, 1], \
+             target => [32, 33], direction => 'both', max_steps => 2)) AS edges, \
+             (SELECT count(*) FROM (SELECT v, sum(f) AS net FROM ( \
+               SELECT dst AS v, flow AS f FROM max_flow_edges(karate, source => [0, 1], \
+               target => [32, 33], direction => 'both', max_steps => 2) \
+               UNION ALL SELECT src, -flow FROM max_flow_edges(karate, source => [0, 1], \
+               target => [32, 33], direction => 'both', max_steps => 2)) \
+              WHERE v NOT IN (0, 1, 32, 33) GROUP BY v) WHERE net <> 0) AS unbalanced"
+        )
+        .await,
+        "\
++-----+-------+------------+
+| cut | edges | unbalanced |
++-----+-------+------------+
+| 6.0 | 12    | 0          |
++-----+-------+------------+"
     );
 }

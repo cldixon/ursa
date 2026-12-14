@@ -311,17 +311,18 @@ today. Each has an issue:
 
 - **Single-airline routing** ("where can I go from Denver on United alone?"):
   a condition on a quantified edge isn't supported yet (URSA-34).
-- **Capacity**: no max-flow or min-cut (URSA-130), for when `mid` has seats.
-- **What-if sweeps**: `exclude =>` closes an airport for one call (URSA-131),
-  but there's no way yet to run an algorithm once per row of a list (a
-  `LATERAL` call), and traversals such as `hop` take no `exclude =>`.
-  `articulation_points` answers the one sweep this use case needed.
+- **Capacity beyond one stop**: `max_flow` takes `max_steps => 1` or `2`
+  (nonstop and one-stop capacity, URSA-164), but not three hops or more yet.
 - **Edge betweenness**: which routes carry the most shortest trips (the rest of
   URSA-129).
 - **Reading the raw files**: `read_csv` has no `nullstr` (URSA-35), names
   headerless columns `column_1` where DuckDB has `column0` (URSA-133).
 
-Found here and fixed since in 0.16.0-dev: closeness now has the
+Found here and fixed since in 0.16.0-dev: what-if sweeps, a graph function
+in a `LATERAL` join running once per airport, with `exclude =>` on the
+traversals too (URSA-131); `stranded_weight` in `articulation_points`, the
+passengers a closure strands (URSA-163); flows between sets of airports and
+within a hop limit (URSA-164); closeness now has the
 Wasserman–Faust scaling and a `harmonic` companion (URSA-127); `distances`
 gives kilometres from one airport to all others (URSA-128);
 `articulation_points`, `bridges` and `core_number` (URSA-129, used by

@@ -168,6 +168,47 @@ impl RelationPlanner for GraphFunctions {
                 }
             }
         }
+        // `LATERAL connected_components(g, exclude => h.id)`: a graph
+        // function whose arguments may read the tables before it (URSA-131).
+        // Planned as the call it is, its outer columns left as references;
+        // the join that holds it becomes a `GraphApply` (see `super::apply`).
+        if let TableFactor::Function {
+            lateral: true,
+            name,
+            args,
+            with_ordinality: false,
+            alias,
+        } = &relation
+        {
+            let is_graph_function = match name.0.as_slice() {
+                [part] => part.as_ident().is_some_and(|i| {
+                    let f = context.normalize_ident(i.clone());
+                    f == ALGORITHMS
+                        || functions::lookup(&f).is_some()
+                        || traversal::lookup(&f).is_some()
+                        || functions::duckpgq(&f).is_some()
+                }),
+                _ => false,
+            };
+            if is_graph_function {
+                let table = TableFactor::Table {
+                    name: name.clone(),
+                    alias: alias.clone(),
+                    args: Some(ast::TableFunctionArgs {
+                        args: args.clone(),
+                        settings: None,
+                    }),
+                    with_hints: Vec::new(),
+                    version: None,
+                    with_ordinality: false,
+                    partitions: Vec::new(),
+                    json_path: None,
+                    sample: None,
+                    index_hints: Vec::new(),
+                };
+                return self.plan_relation(table, context);
+            }
+        }
         let TableFactor::Table {
             name,
             args: Some(args),
@@ -242,17 +283,18 @@ impl RelationPlanner for GraphFunctions {
             )));
         }
         let (graph, rest) = self.graph_argument(target, args, context)?;
-        // `exclude =>` and `exclude_edges =>` (URSA-131), on every function
-        // but a traversal.
-        let (exclusions, rest) = match target {
-            Target::Traversal(_) => (Exclusions::default(), rest),
-            _ => Exclusions::take(target, rest, context)?,
-        };
+        // `exclude =>` and `exclude_edges =>` (URSA-131), on every function.
+        let (exclusions, rest) = Exclusions::take(target, rest, context)?;
         let edges = self.edge_table(&graph, context)?;
         let vertices = self.vertex_keys(&graph, context)?;
         let mut weights = WeightSet::new(edges.schema().as_ref().clone());
         let (outputs, per_node) = match target {
-            Target::Function(spec) if spec.reads_attribute() => {
+            // A neighbour aggregation's node values, or articulation_points'
+            // optional ones (URSA-163).
+            Target::Function(spec)
+                if spec.reads_attribute()
+                    || (functions::takes_node_weights(spec) && gives_values(&rest, context)) =>
+            {
                 let nodes = |c: &dyn RelationPlannerContext| {
                     self.table_source(&TableReference::partial(graph.name.as_str(), "nodes"), c)
                 };
@@ -264,10 +306,17 @@ impl RelationPlanner for GraphFunctions {
                 return planned(plan, target, alias);
             }
             Target::Function(spec) => {
+                // Node values given as NULL are none.
+                let rest = match functions::takes_node_weights(spec) {
+                    true => without_values(rest, context),
+                    false => rest,
+                };
                 let (call, weight) = resolve_call(spec, rest, context, &mut weights, "")?;
                 let outputs = functions::outputs(spec)
                     .iter()
                     .enumerate()
+                    // No node values, no column of theirs.
+                    .filter(|(_, o)| !functions::needs_node_weights(o))
                     .map(|(field, o)| Output {
                         name: o.name.to_string(),
                         call,
@@ -300,6 +349,12 @@ impl RelationPlanner for GraphFunctions {
             Target::Algorithms => (algorithms(rest, context, &mut weights)?, true),
             Target::Traversal(spec) => {
                 let node = traversal_node(spec, &graph, edges, vertices, rest, context)?;
+                let node = match exclusions.plans(&node.graph, &node.id_type, spec.name, context)? {
+                    Some((nodes, edges, excluded)) => {
+                        node.with_exclusions(nodes, edges, excluded)?
+                    }
+                    None => node,
+                };
                 let plan = LogicalPlan::Extension(Extension {
                     node: Arc::new(node),
                 });
@@ -381,6 +436,8 @@ fn values_node(
     }
     let mut weights = WeightSet::new(edges.schema().as_ref().clone());
     let (call, _) = resolve_call(spec, literals, context, &mut weights, "")?;
+    // Node weights, as articulation_points takes them: numbers only.
+    let weighs = !spec.reads_attribute();
     // Strings, dates and times are compared, not added.
     let by_order = matches!(
         call,
@@ -469,6 +526,13 @@ fn values_node(
             "{f}({param} =>): the first column must be node ids of graph '{}', which are \
              {kind}; got a column of type {ids}",
             graph.name
+        )));
+    }
+    if weighs && !(value == &DataType::Null || can_cast_types(value, &DataType::Float64))
+        || weighs && kernels::is_ordered(value)
+    {
+        return Err(plan(format!(
+            "{f}({param} =>): the node weights must be numbers; got a column of type {value}"
         )));
     }
     if kernels::is_ordered(value) {
@@ -685,13 +749,35 @@ impl Exclusions {
         function: &str,
         context: &mut dyn RelationPlannerContext,
     ) -> Result<GraphAlgorithmNode> {
+        match self.plans(
+            &node.graph.clone(),
+            &node.id_type.clone(),
+            function,
+            context,
+        )? {
+            Some((nodes, edges, excluded)) => node.with_exclusions(nodes, edges, excluded),
+            None => Ok(node),
+        }
+    }
+
+    /// The plans of the nodes and the edges these leave out of `graph`,
+    /// whose node ids have type `id_type`, and the two as written; `None`
+    /// when nothing is left out.
+    #[allow(clippy::type_complexity)]
+    fn plans(
+        self,
+        graph: &str,
+        id_type: &DataType,
+        function: &str,
+        context: &mut dyn RelationPlannerContext,
+    ) -> Result<Option<(Option<Arc<LogicalPlan>>, Option<Arc<LogicalPlan>>, Excluded)>> {
         if self.nodes.is_none() && self.edges.is_none() {
-            return Ok(node);
+            return Ok(None);
         }
         let ids = NodeIds {
             function,
-            graph: &node.graph,
-            id_type: &node.id_type,
+            graph,
+            id_type,
         };
         let mut excluded = Excluded {
             function: function.to_string(),
@@ -719,7 +805,7 @@ impl Exclusions {
             }
             None => None,
         };
-        node.with_exclusions(nodes, edges, excluded)
+        Ok(Some((nodes, edges, excluded)))
     }
 }
 
@@ -2563,6 +2649,40 @@ fn named_args(args: Vec<FunctionArg>) -> Vec<FunctionArg> {
             other => other,
         })
         .collect()
+}
+
+/// `args` without `values =>` and `attribute =>`.
+fn without_values(
+    args: Vec<FunctionArg>,
+    context: &dyn RelationPlannerContext,
+) -> Vec<FunctionArg> {
+    args.into_iter()
+        .filter(|arg| match arg {
+            FunctionArg::Named { name, .. } => !matches!(
+                context.normalize_ident(name.clone()).as_str(),
+                "values" | "attribute"
+            ),
+            _ => true,
+        })
+        .collect()
+}
+
+/// Whether `args` give node values: `values =>` or `attribute =>`, not
+/// NULL.
+fn gives_values(args: &[FunctionArg], context: &dyn RelationPlannerContext) -> bool {
+    args.iter().any(|arg| match arg {
+        FunctionArg::Named {
+            name,
+            arg: FunctionArgExpr::Expr(expr),
+            operator: FunctionArgOperator::RightArrow,
+        } => {
+            matches!(
+                context.normalize_ident(name.clone()).as_str(),
+                "values" | "attribute"
+            ) && !matches!(expr, ast::Expr::Value(v) if v.value == Value::Null)
+        }
+        _ => false,
+    })
 }
 
 /// What `arg` is, for "did you mean" (#415).

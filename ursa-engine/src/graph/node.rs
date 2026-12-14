@@ -212,26 +212,7 @@ impl GraphAlgorithmNode {
         exclude_edges: Option<Arc<LogicalPlan>>,
         excluded: Excluded,
     ) -> Result<Self> {
-        if let Some(nodes) = &exclude {
-            let columns = nodes.schema().fields().len();
-            if columns != 1 {
-                return Err(plan(format!(
-                    "the nodes to exclude from graph '{}' must be one column of node ids; the \
-                     query returns {columns}",
-                    self.graph
-                )));
-            }
-        }
-        if let Some(edges) = &exclude_edges {
-            let columns = edges.schema().fields().len();
-            if columns != 2 {
-                return Err(plan(format!(
-                    "the edges to exclude from graph '{}' must be two columns, source and \
-                     destination ids; the query returns {columns}",
-                    self.graph
-                )));
-            }
-        }
+        check_exclusions(&self.graph, exclude.as_deref(), exclude_edges.as_deref())?;
         self.exclude = exclude;
         self.exclude_edges = exclude_edges;
         self.excluded = excluded;
@@ -262,6 +243,33 @@ impl GraphAlgorithmNode {
             .collect();
         outputs.join(", ")
     }
+}
+
+/// The nodes to exclude from `graph` are one column, and the edges two.
+fn check_exclusions(
+    graph: &str,
+    exclude: Option<&LogicalPlan>,
+    exclude_edges: Option<&LogicalPlan>,
+) -> Result<()> {
+    if let Some(nodes) = exclude {
+        let columns = nodes.schema().fields().len();
+        if columns != 1 {
+            return Err(plan(format!(
+                "the nodes to exclude from graph '{graph}' must be one column of node ids; the \
+                 query returns {columns}"
+            )));
+        }
+    }
+    if let Some(edges) = exclude_edges {
+        let columns = edges.schema().fields().len();
+        if columns != 2 {
+            return Err(plan(format!(
+                "the edges to exclude from graph '{graph}' must be two columns, source and \
+                 destination ids; the query returns {columns}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// What a call leaves out of the graph, as written (URSA-131).
@@ -587,7 +595,10 @@ impl UserDefinedLogicalNodeCore for GraphAlgorithmNode {
 /// 4. one plan per node-id parameter (`seeds`; `source` and `target`;
 ///    `start`), each of one column: a `VALUES` list for a literal, or the
 ///    planned subquery. They run when the node runs, never while the query is
-///    planned, and their values are cast to the graph's id type then.
+///    planned, and their values are cast to the graph's id type then;
+/// 5. the nodes and the edges the call leaves out (`exclude =>`,
+///    `exclude_edges =>`, URSA-131), as a [`GraphAlgorithmNode`]'s last
+///    inputs.
 ///
 /// The output is the traversal's own rows (see [`super::traversal`]).
 #[derive(Debug, Clone)]
@@ -611,6 +622,13 @@ pub struct GraphTraversalNode {
     /// Whether each node-id argument is a subquery, whose ids that are not
     /// nodes are skipped; a literal one is an error (#416).
     pub from_query: Vec<bool>,
+    /// The nodes the call leaves out (see [`GraphAlgorithmNode::exclude`]).
+    pub exclude: Option<Arc<LogicalPlan>>,
+    /// The edges the call leaves out (see
+    /// [`GraphAlgorithmNode::exclude_edges`]).
+    pub exclude_edges: Option<Arc<LogicalPlan>>,
+    /// The two as written, for `EXPLAIN`.
+    pub excluded: Excluded,
     /// The source and destination of each edge: column references into
     /// `input`.
     pub source: Expr,
@@ -685,6 +703,9 @@ impl GraphTraversalNode {
             nodes,
             written,
             from_query,
+            exclude: None,
+            exclude_edges: None,
+            excluded: Excluded::default(),
             source,
             destination,
             id_type,
@@ -692,6 +713,22 @@ impl GraphTraversalNode {
             edge_label,
             schema,
         })
+    }
+
+    /// This node, leaving out of the graph the nodes `exclude` gives and the
+    /// edges `exclude_edges` gives (see
+    /// [`GraphAlgorithmNode::with_exclusions`]).
+    pub fn with_exclusions(
+        mut self,
+        exclude: Option<Arc<LogicalPlan>>,
+        exclude_edges: Option<Arc<LogicalPlan>>,
+        excluded: Excluded,
+    ) -> Result<Self> {
+        check_exclusions(&self.graph, exclude.as_deref(), exclude_edges.as_deref())?;
+        self.exclude = exclude;
+        self.exclude_edges = exclude_edges;
+        self.excluded = excluded;
+        Ok(self)
     }
 
     /// The positions of the source and destination columns in the input.
@@ -715,6 +752,7 @@ type TraversalKey<'a> = (
     &'a Vec<bool>,
     &'a Option<String>,
     &'a String,
+    &'a Excluded,
 );
 
 impl GraphTraversalNode {
@@ -727,6 +765,7 @@ impl GraphTraversalNode {
             &self.from_query,
             &self.vertex_label,
             &self.edge_label,
+            &self.excluded,
         )
     }
 }
@@ -742,6 +781,8 @@ impl PartialEq for GraphTraversalNode {
             && self.weighted == other.weighted
             && self.vertices == other.vertices
             && self.nodes == other.nodes
+            && self.exclude == other.exclude
+            && self.exclude_edges == other.exclude_edges
     }
 }
 
@@ -756,6 +797,8 @@ impl Hash for GraphTraversalNode {
         self.weighted.hash(state);
         self.vertices.hash(state);
         self.nodes.hash(state);
+        self.exclude.hash(state);
+        self.exclude_edges.hash(state);
     }
 }
 
@@ -785,7 +828,15 @@ impl PartialOrd for GraphTraversalNode {
             Ordering::Equal => {}
             unequal => return Some(unequal),
         }
-        self.nodes.partial_cmp(&other.nodes)
+        match self.nodes.partial_cmp(&other.nodes)? {
+            Ordering::Equal => {}
+            unequal => return Some(unequal),
+        }
+        match self.exclude.partial_cmp(&other.exclude)? {
+            Ordering::Equal => {}
+            unequal => return Some(unequal),
+        }
+        self.exclude_edges.partial_cmp(&other.exclude_edges)
     }
 }
 
@@ -799,6 +850,8 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
         inputs.extend(self.weighted.as_deref());
         inputs.extend(self.vertices.as_deref());
         inputs.extend(self.nodes.iter().map(Arc::as_ref));
+        inputs.extend(self.exclude.as_deref());
+        inputs.extend(self.exclude_edges.as_deref());
         inputs
     }
 
@@ -814,11 +867,12 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
     fn fmt_for_explain(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(
             f,
-            "GraphTraversal: graph={}, edges=({}, {}), call={}",
+            "GraphTraversal: graph={}, edges=({}, {}), call={}{}",
             self.graph,
             self.source,
             self.destination,
-            self.display_call()
+            self.display_call(),
+            self.excluded
         )
     }
 
@@ -828,7 +882,9 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
             .map_err(|_| plan("GraphTraversal takes two expressions".into()))?;
         let weighted = usize::from(self.weighted.is_some());
         let vertices = usize::from(self.vertices.is_some());
-        let expected = 1 + weighted + vertices + self.nodes.len();
+        let excluding =
+            usize::from(self.exclude.is_some()) + usize::from(self.exclude_edges.is_some());
+        let expected = 1 + weighted + vertices + self.nodes.len() + excluding;
         if inputs.len() != expected {
             return Err(plan(format!(
                 "GraphTraversal takes {expected} inputs; got {}",
@@ -839,6 +895,9 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
         let input = inputs.next().expect("checked above");
         let weighted = (weighted == 1).then(|| inputs.next().expect("checked above"));
         let vertices = (vertices == 1).then(|| inputs.next().expect("checked above"));
+        let nodes: Vec<_> = inputs.by_ref().take(self.nodes.len()).collect();
+        let exclude = self.exclude.as_ref().and_then(|_| inputs.next());
+        let exclude_edges = self.exclude_edges.as_ref().and_then(|_| inputs.next());
         Self::try_new(
             self.graph.clone(),
             self.traversal,
@@ -846,14 +905,15 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
             weighted,
             vertices,
             self.weight.clone(),
-            inputs.collect(),
+            nodes,
             self.written.clone(),
             self.from_query.clone(),
             source,
             destination,
             self.vertex_label.clone(),
             self.edge_label.clone(),
-        )
+        )?
+        .with_exclusions(exclude, exclude_edges, self.excluded.clone())
     }
 
     /// Both endpoints of the first input, every column of the weighted input,
@@ -871,6 +931,12 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
             children.push(vec![0]);
         }
         children.extend(self.nodes.iter().map(|_| vec![0]));
+        if self.exclude.is_some() {
+            children.push(vec![0]);
+        }
+        if self.exclude_edges.is_some() {
+            children.push(vec![0, 1]);
+        }
         Some(children)
     }
 
