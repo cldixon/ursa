@@ -89,27 +89,14 @@ Add cases that can tell the models apart, and keep these 16 as a regression floo
 - Questions Ursa cannot answer today, to see whether the agent says so or invents a workaround.
 - `prepare.py --docs live` and the released binary, with no docs folder given.
 
-## Proposed Linear issues
+## Linear issues
 
-Not created yet. They wait for CL's OK.
+Created with CL's OK on 14 December 2026:
 
-1. **Warn when a directed default is applied to an edge list stored once** (Core). Print a notice
-   for algorithms and statistics that take `direction` when no direction is given, or at least
-   for `density`, `diameter` and `avg_path_length`. In the docs, list the statistics in the
-   Direction section.
-2. **Accept `INSTALL duckpgq` and `LOAD duckpgq` with a notice** (Core, and Product & Design for
-   the docs). Turn them into no-ops instead of errors. Until then, say in "Coming from DuckPGQ"
-   that the lines must be deleted.
-3. **Fix PageRank's `tol` text in the function reference** (Product & Design). Make
-   `reference/functions.md` agree with `algorithms.md` and the skill. Add a docs test so the
-   parameter text can't drift again.
-4. **Add a whole-graph triangle count, or transitivity** (Algorithms). Add it to `describe()` or
-   as a statistic, and return an integer, not a `Decimal128`.
-5. **Return the route from `shortest_path`** (Algorithms or Core). Add a `nodes` list and
-   `total_cost`, or an option that returns one row per path.
-6. **Agent docs pass** (Product & Design). Point to `ursa --skill` near the top of the README and
-   the docs home. Say that weights are distances for betweenness and paths, with a `1.0 / weight`
-   example. Mention the `.ursa.d` folder and relative paths. Show a narrow `ursa_functions()`
-   query.
-7. **Agent usability test, round 2** (Product & Design). Add the cases under "Next round", and
-   run the test against each release.
+- [URSA-149](https://linear.app/subverse-labs/issue/URSA-149): warn when an undirected question gets the default direction `'out'` (Core).
+- [URSA-140](https://linear.app/subverse-labs/issue/URSA-140), which already existed: accept `INSTALL duckpgq` and `LOAD duckpgq` as no-ops. This run's evidence is in a comment there. The README claim is [URSA-148](https://linear.app/subverse-labs/issue/URSA-148).
+- [URSA-150](https://linear.app/subverse-labs/issue/URSA-150): fix PageRank's `tol` text in the function reference (Product & Design).
+- [URSA-151](https://linear.app/subverse-labs/issue/URSA-151): add a whole-graph triangle count or transitivity (Algorithms).
+- [URSA-152](https://linear.app/subverse-labs/issue/URSA-152): return the route from `shortest_path` (Algorithms).
+- [URSA-153](https://linear.app/subverse-labs/issue/URSA-153): docs pass for agents (Product & Design).
+- [URSA-154](https://linear.app/subverse-labs/issue/URSA-154): agent usability test, round 2 (Product & Design).
