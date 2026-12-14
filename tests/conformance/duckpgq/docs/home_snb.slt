@@ -1,0 +1,114 @@
+# DuckPGQ's documentation, the home page's social network examples
+# (docs/index.md at duckpgq-docs c30c190; see README.md). The page shows no
+# results; the expected rows are DuckPGQ's on the local data below.
+
+# id: docs/home/1  Install and Load DuckPGQ, CLI
+statement ok
+INSTALL duckpgq FROM community;
+LOAD duckpgq;
+SET active_grammar_extensions = ['duckpgq'];
+
+# local data: in place of ATTACH 'https://…/snb.duckdb' and use snb. The
+# people of sql_pgq.slt, with forums: Bryn (33), whom most people know, is a
+# member of two.
+statement ok
+CREATE TABLE Person AS SELECT * FROM (VALUES
+  (14, 'Jan', 'Zakrzewski'), (16, 'Ali', 'Abouba'), (32, 'Otto', 'Richter'),
+  (33, 'Bryn', 'Davies'), (35, 'Hans', 'Johansson'), (40, 'Alexei', 'Kuznetsov'),
+  (41, 'Aleksandr', 'Belov'), (44, 'Abdul Haris', 'Tobing'), (50, 'Ali', 'Ahmed')
+) t(id, firstName, lastName);
+CREATE TABLE Person_knows_person AS SELECT Person1Id, Person2Id, CAST(creationDate AS TIMESTAMP) AS creationDate FROM (VALUES
+  (14, 16, '2012-05-01 10:00:00'), (14, 32, '2012-06-14 14:43:25'), (14, 33, '2012-09-23 01:53:26'),
+  (14, 35, '2012-06-30 02:45:34'), (16, 40, '2012-01-01 00:00:00'), (16, 32, '2012-01-02 00:00:00'),
+  (32, 41, '2012-01-03 00:00:00'), (16, 33, '2012-01-04 00:00:00'), (32, 33, '2012-01-05 00:00:00'),
+  (33, 50, '2012-01-06 00:00:00'), (35, 32, '2012-01-07 00:00:00'), (40, 44, '2012-01-08 00:00:00'),
+  (35, 16, '2012-01-09 00:00:00'), (40, 33, '2012-01-10 00:00:00')
+) t(Person1Id, Person2Id, creationDate);;
+CREATE TABLE Forum AS SELECT * FROM (VALUES (1, 'Graph club'), (2, 'Rust'), (3, 'Ducks')) t(id, title);
+CREATE TABLE Forum_hasMember_Person AS SELECT * FROM (VALUES (1, 14), (1, 33), (2, 33), (2, 16), (3, 32)) t(ForumId, PersonId);
+
+# id: docs/home/2  Social Networks, Setup, after its ATTACH and use
+statement ok
+install duckpgq from community;
+load duckpgq;
+set active_grammar_extensions = ['duckpgq'];
+CREATE or replace PROPERTY GRAPH snb
+VERTEX TABLES (
+  Person, Forum
+)
+EDGE TABLES (
+  Person_knows_person     SOURCE KEY (Person1Id) REFERENCES Person (id)
+                          DESTINATION KEY (Person2Id) REFERENCES Person (id)
+                          LABEL knows,
+  Forum_hasMember_Person  SOURCE KEY (ForumId) REFERENCES Forum (id)
+                          DESTINATION KEY (PersonId) REFERENCES Person (id)
+                          LABEL hasMember
+);
+
+# id: docs/home/3  Shortest Path Query; vertices are keys in Ursa, see sql_pgq/9
+query IITI rowsort
+-- find the shortest path from one person to all other persons
+FROM GRAPH_TABLE (snb
+  MATCH p = ANY SHORTEST (p1:person WHERE p1.id = 14)-[k:knows]->*(p2:person)
+  COLUMNS (p1.id, p2.id as other_person_id, element_id(p), path_length(p))
+);
+----
+14 14 [0] 0
+14 16 [0, 0, 1] 1
+14 32 [0, 1, 2] 1
+14 33 [0, 2, 3] 1
+14 35 [0, 3, 4] 1
+14 40 [0, 0, 1, 4, 5] 2
+14 41 [0, 1, 2, 6, 6] 2
+14 50 [0, 2, 3, 9, 8] 2
+14 44 [0, 0, 1, 4, 5, 11, 7] 3
+
+# id: docs/home/4  Find Mutual Friends
+query T
+-- Find mutual friends between two users
+FROM GRAPH_TABLE (snb
+  MATCH (p1:Person WHERE p1.id = 16)-[k:knows]->(p2:Person)<-[k2:knows]-(p3:Person WHERE p3.id = 32)
+  COLUMNS (p2.firstName)
+);
+----
+Bryn
+
+# id: docs/home/5  Most Popular People
+query ITTI
+-- Find the 3 most popular people 
+FROM GRAPH_TABLE (snb
+  MATCH (follower:Person)-[follows:knows]->(person:Person)
+  COLUMNS (person.id AS personID, person.firstname, person.lastname, follower.id AS followerID)
+)
+SELECT personID, firstname, lastname, COUNT(followerID) AS numFollowers
+GROUP BY ALL 
+ORDER BY numFollowers DESC 
+LIMIT 3;
+----
+33 Bryn Davies 4
+32 Otto Richter 3
+16 Ali Abouba 2
+
+# id: docs/home/6  Forum count of the most-followed person
+query ITII
+-- Number of forums posted on by the most followed person
+WITH
+mfp AS (
+  FROM GRAPH_TABLE (snb
+    MATCH (follower:Person)-[follows:knows]->(person:Person)
+    COLUMNS (person.id AS personID, person.firstname, follower.id AS followerID)
+  )
+SELECT personID, firstname, COUNT(followerID) AS numFollowers
+GROUP BY ALL ORDER BY numFollowers DESC LIMIT 1
+)
+FROM
+  mfp,
+  GRAPH_TABLE (snb
+    MATCH (person:Person)<-[fhm:hasMember]-(f:Forum)
+    COLUMNS (person.id AS personID, f.id as forumId)
+) mem
+SELECT mfp.personID, mfp.firstname, mfp.numFollowers, count(mem.forumId) forumCount
+WHERE mfp.personID = mem.personID
+GROUP BY ALL;
+----
+33 Bryn 4 2

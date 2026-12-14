@@ -343,3 +343,7 @@ SELECT * FROM GRAPH_TABLE (pg MATCH p = (a:Person)-[k:knows]->(b:Person) COLUMNS
 # id: errors/8  nor is a node variable: COLUMNS takes its properties
 statement error 'a' is a node variable, and a node cannot be a column
 SELECT * FROM GRAPH_TABLE (pg MATCH (a:Person)-[k:knows]->(b:Person) COLUMNS (a));
+
+# id: errors/9  a LATERAL subquery whose GRAPH_TABLE reads the outer table (URSA-141)
+statement ok
+SELECT p.id, g.b FROM Student p, LATERAL (FROM GRAPH_TABLE (pg MATCH (a:Person)-[k:knows]->(b:Person) WHERE a.id = p.id COLUMNS (b.id AS b))) g;

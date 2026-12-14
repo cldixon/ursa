@@ -52,7 +52,7 @@ use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::catalog::default_table_source::{provider_as_source, source_as_provider};
 use datafusion::catalog::view::ViewTable;
 use datafusion::catalog::CatalogProviderList;
-use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::common::SchemaError;
 use datafusion::common::{Column, DFSchema, TableReference};
 use datafusion::datasource::listing::ListingTable;
@@ -143,6 +143,11 @@ impl Target {
     }
 }
 
+/// The refusal for `LATERAL GRAPH_TABLE`, and for a pattern that reads a
+/// table outside it (#414).
+const OUTSIDE_REFERENCE: &str = "in GRAPH_TABLE: a GRAPH_TABLE cannot refer to tables outside it \
+     yet, so LATERAL is not supported; join on its output columns instead";
+
 const ALGORITHMS_SIGNATURE: &str =
     "algorithms(<graph>, degree(direction => 'both'), community => louvain(seed => 1), ...)";
 
@@ -159,10 +164,7 @@ impl RelationPlanner for GraphFunctions {
                     .as_ident()
                     .is_some_and(|i| context.normalize_ident(i.clone()) == super::pattern::FUNCTION)
                 {
-                    return Err(plan(
-                        "in GRAPH_TABLE: a GRAPH_TABLE cannot refer to tables outside it yet, so LATERAL is not supported; join on its output columns instead"
-                            .to_string(),
-                    ));
+                    return Err(plan(OUTSIDE_REFERENCE.to_string()));
                 }
             }
         }
@@ -193,7 +195,9 @@ impl RelationPlanner for GraphFunctions {
         } else if let Some(d) = functions::duckpgq(&function_name) {
             Target::DuckPgq(d)
         } else {
-            if let Some(why) = functions::duckpgq_path_function(&function_name) {
+            if let Some(why) = functions::duckpgq_path_function(&function_name)
+                .or_else(|| functions::duckpgq_refused(&function_name))
+            {
                 return Err(plan(why));
             }
             // Not ours, unless its first argument names a graph: then it is a
@@ -1611,6 +1615,13 @@ impl GraphFunctions {
                 }
             },
         };
+        // A pattern that reads a column of a table outside it, as in a
+        // `LATERAL (FROM GRAPH_TABLE (… WHERE a.id = p.id …))` subquery, where
+        // the outer `p` is in scope (URSA-141): refused before DataFusion's
+        // physical planner meets the outer reference.
+        if plan.exists(|node| Ok(node.contains_outer_reference()))? {
+            return Err(DataFusionError::Plan(OUTSIDE_REFERENCE.to_string()));
+        }
         let plan = LogicalPlanBuilder::from(plan);
         let plan = match alias {
             Some(_) => plan.build()?,
@@ -2253,6 +2264,8 @@ impl GraphFunctions {
         args: &TableFunctionArgs,
         context: &dyn RelationPlannerContext,
     ) -> bool {
+        // A bare name only: a string is a file to read_csv('flights') and
+        // its siblings, whatever graphs there are.
         match args.args.first() {
             Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Identifier(ident)))) => self
                 .registry
@@ -2282,7 +2295,8 @@ impl GraphFunctions {
         };
         let graph = match args.next() {
             None => return Err(missing()),
-            Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Identifier(ident)))) => {
+            Some(arg) if name_argument(&arg).is_some() => {
+                let ident = name_argument(&arg).expect("matched by the guard");
                 self.graph(&context.normalize_ident(ident))?
             }
             Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Function(_))))
@@ -2292,33 +2306,29 @@ impl GraphFunctions {
             }
             Some(FunctionArg::Unnamed(other)) => {
                 return Err(plan(format!(
-                    "the first argument of {name}() must be the name of a graph; got {other}{}",
-                    quoted_name_hint(&other),
+                    "the first argument of {name}() must be the name of a graph; got {other}"
                 )))
             }
             Some(_) => return Err(missing()),
         };
-        // DuckPGQ's positional (vertex table, edge table). In algorithms(),
-        // whose other arguments are calls, a bare name is taken as one only if
-        // the graph has an element table by that name, so a call written
-        // without parentheses (`algorithms(g, degree)`) keeps its own error.
+        // DuckPGQ's positional (vertex table, edge table), bare or quoted
+        // (`pagerank('g', 'Person', 'Knows')`, as DuckPGQ's docs write them).
+        // In algorithms(), whose other arguments are calls, a name is taken as
+        // one only if the graph has an element table by that name, so a call
+        // written without parentheses (`algorithms(g, degree)`) keeps its own
+        // error.
         let mut args = args.peekable();
         let mut labels = Vec::new();
-        while let Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Identifier(ident)))) =
-            args.peek()
-        {
-            if matches!(target, Target::Algorithms) {
-                let label = context.normalize_ident(ident.clone());
-                if graph.vertex_table(&label).is_none() && graph.edge_table(&label).is_none() {
-                    break;
-                }
+        while let Some(ident) = args.peek().and_then(name_argument) {
+            let label = context.normalize_ident(ident);
+            if matches!(target, Target::Algorithms)
+                && graph.vertex_table(&label).is_none()
+                && graph.edge_table(&label).is_none()
+            {
+                break;
             }
-            let Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Identifier(ident)))) =
-                args.next()
-            else {
-                unreachable!("peeked")
-            };
-            labels.push(context.normalize_ident(ident));
+            args.next();
+            labels.push(label);
         }
         let rest: Vec<FunctionArg> = args.collect();
         // The pair is positional, as in DuckPGQ; a name for it is not read.
@@ -2491,14 +2501,22 @@ fn graph_table_usage() -> DataFusionError {
     )
 }
 
-/// "pagerank('g')" names a graph by a string; say how to write it.
-fn quoted_name_hint(arg: &FunctionArgExpr) -> String {
+/// The name a positional argument gives: a bare identifier, or a
+/// single-quoted string, which DuckPGQ's documentation writes for the graph,
+/// the vertex table and the edge table (`pagerank('snb', 'Person', 'Knows')`;
+/// DuckDB 2.0 deprecates the bare form). A string is read as the same name
+/// written bare, so it folds to lower case as an unquoted identifier does, as
+/// DuckPGQ lowers it.
+fn name_argument(arg: &FunctionArg) -> Option<ast::Ident> {
     match arg {
-        FunctionArgExpr::Expr(ast::Expr::Value(v)) => match &v.value {
-            Value::SingleQuotedString(s) => format!(" (write the name without quotes: {s})"),
-            _ => String::new(),
+        FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Identifier(ident))) => {
+            Some(ident.clone())
+        }
+        FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Value(v))) => match &v.value {
+            Value::SingleQuotedString(s) => Some(ast::Ident::new(s)),
+            _ => None,
         },
-        _ => String::new(),
+        _ => None,
     }
 }
 

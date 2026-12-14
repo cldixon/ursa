@@ -1320,6 +1320,7 @@ max_flow_edges,traversal,4,out in both
 min_cut,traversal,4,out in both
 algorithms,combinator,2,\"\"
 weakly_connected_component,algorithm,2,\"\"
+strongly_connected_component,algorithm,2,\"\"
 local_clustering_coefficient,algorithm,2,\"\"
 "
     );

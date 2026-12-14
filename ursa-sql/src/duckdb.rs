@@ -59,6 +59,19 @@ pub(crate) fn accept(statement: &mut DFStatement) -> datafusion::error::Result<(
         return Ok(());
     };
     match inner.as_mut() {
+        // `SET name = ['a', 'b']`: DataFusion's own error is a dump of the
+        // expression (URSA-140). DuckPGQ's `SET active_grammar_extensions`
+        // never gets here; the parser takes it.
+        SqlStatement::Set(Set::SingleAssignment {
+            variable, values, ..
+        }) if values.iter().any(|v| matches!(v, Expr::Array(_))) => {
+            let values: Vec<String> = values.iter().map(ToString::to_string).collect();
+            return Err(DataFusionError::Plan(format!(
+                "SET {variable} = {}: a setting takes one value, not a list. SHOW ALL lists \
+                 the settings and their values",
+                values.join(", ")
+            )));
+        }
         SqlStatement::Set(Set::SingleAssignment { variable, .. })
             if is_word(variable, "threads") =>
         {

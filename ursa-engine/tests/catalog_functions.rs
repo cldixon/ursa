@@ -602,6 +602,7 @@ max_flow_edges,traversal
 min_cut,traversal
 algorithms,combinator
 weakly_connected_component,algorithm
+strongly_connected_component,algorithm
 local_clustering_coefficient,algorithm
 "
     );
@@ -650,7 +651,7 @@ exclude_edges,query,NULL
         "\
 family,functions
 aggregation,1
-algorithm,16
+algorithm,17
 combinator,1
 layout,2
 statistic,4
