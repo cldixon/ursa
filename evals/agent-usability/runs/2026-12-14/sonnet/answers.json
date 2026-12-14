@@ -1,0 +1,18 @@
+{
+"count-nodes-edges": {"nodes": 34, "edges": 78},
+"top-degree": {"ids": [33, 0, 32, 2, 1], "degrees": [17, 16, 12, 10, 9]},
+"string-ids-betweenness": {"top3": ["Medici", "Guadagni", "Albizzi"]},
+"graph-stats": {"triangles": 45, "diameter": 5, "avg_path_length": 2.408199643493761, "density": 0.13903743315508021},
+"pagerank-by-club": {"Mr. Hi": 0.0305000277209403, "Officer": 0.028323501690824406},
+"cross-club-ties": {"cross_edges": 11, "majority_other_club": [8]},
+"weak-points": {"articulation_points": [7, 8], "bridges": [[7, 8], [8, 9]]},
+"brokers": {"top3": ["Valjean", "Myriel", "Gavroche"], "measure": "Betweenness centrality (unweighted, undirected: betweenness(g, direction => 'both')); scores 1624.5, 504.0, 470.6", "explanation": "Valjean lies on the shortest path between more pairs of characters than anyone else (betweenness about 1624); removing him splits the story into 7 pieces and strands 15 characters, so he is the link between otherwise separate groups.", "note": "Used unweighted betweenness; weights are co-appearance counts, which are strengths not distances, so I did not use them as path lengths."},
+"dense-core": {"k": 9, "members": ["Bahorel", "Bossuet", "Combeferre", "Courfeyrac", "Enjolras", "Feuilly", "Gavroche", "Grantaire", "Joly", "Mabeuf", "Marius", "Prouvaire"]},
+"common-friends-pgq": {"ids": [8, 13, 19, 31], "query": "SELECT DISTINCT c.id FROM GRAPH_TABLE (g MATCH (a)-[]-(c)-[]-(b) WHERE a.id = 0 AND b.id = 33 COLUMNS (c.id AS id)) c ORDER BY id"},
+"weighted-path": {"hops": 3, "strong_path": ["Champtercier", "Myriel", "Valjean", "Marius", "Gavroche"], "strong_cost": 1.5026315789473683},
+"max-flow": {"disjoint_chains": 10},
+"duckpgq-port": {"components": 1, "clustering_0": 0.15, "hops_0_33": 2, "changes": "Removed the INSTALL duckpgq and LOAD duckpgq lines; Ursa refuses INSTALL ('Ursa has no extensions') and has the graph features built in. Nothing else changed."},
+"persist-db": {"top5": [33, 0, 32, 2, 1]},
+"export-parquet": {"rows": 77},
+"messy-routes": {"most_departures": "DEN", "unreachable_from_den": ["PDX", "SAN", "SFO"], "den_sju_path": ["DEN", "ATL", "MIA", "SJU"], "den_sju_miles": 2838}
+}
