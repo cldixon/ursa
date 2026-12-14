@@ -27,13 +27,9 @@ SELECT id AS code, pagerank
 FROM pagerank(flights, weight => airlines, tol => 1e-12, max_iter => 1000)
 ORDER BY pagerank DESC, code LIMIT 10;
 
--- Close Denver: the same routes without it, as a second graph.
-CREATE VIEW open_routes AS SELECT * FROM routes WHERE 'DEN' NOT IN (src, dst);
-CREATE PROPERTY GRAPH open_flights
-  EDGE TABLES (open_routes SOURCE KEY (src) DESTINATION KEY (dst));
-
+-- Close Denver: exclude => leaves it and its routes out of the graph.
 WITH before AS (SELECT * FROM connected_components(flights)),
-     after AS (SELECT * FROM connected_components(open_flights)),
+     after AS (SELECT * FROM connected_components(flights, exclude => 'DEN')),
      main_before AS (SELECT connected_components AS c FROM before
                      GROUP BY 1 ORDER BY count(*) DESC LIMIT 1),
      main_after AS (SELECT connected_components AS c FROM after

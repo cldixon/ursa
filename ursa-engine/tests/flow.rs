@@ -1,4 +1,5 @@
-//! Maximum flow and minimum cut in SQL (URSA-130), against NetworkX.
+//! Maximum flow, its flow per edge and minimum cut in SQL (URSA-130),
+//! against NetworkX.
 //!
 //! Every expected value is a literal produced by NetworkX 3.7 on the same
 //! rows, as its comment says: `nx.maximum_flow_value` and `nx.minimum_cut`
@@ -294,5 +295,277 @@ async fn errors_say_what_is_wrong() {
         )
         .await,
         "max_flow(target =>): 'XXX' is not a node of graph 'air'"
+    );
+}
+
+/// `max_flow_edges`' rows checked against what any maximum flow must be,
+/// returning the flow out of the source. Every flow is above 0 and within its
+/// capacity; src -> dst is a stored row (`out`), one reversed (`in`), or
+/// either (`both`); the flow into each node other than source and target
+/// equals the flow out (the capacities are integers, so exactly); nothing
+/// enters the source or leaves the target; and the flow out of the source,
+/// the flow into the target, max_flow and min_cut's total are one number.
+/// `args` are the call's arguments after the graph, `source` and `target` its
+/// ends as SQL literals, `edges` the edge view.
+async fn check_flows(
+    ctx: &SessionContext,
+    graph: &str,
+    edges: &str,
+    args: &str,
+    (source, target): (&str, &str),
+    direction: &str,
+) -> String {
+    let flows = format!("max_flow_edges({graph}, {args})");
+    let stored = match direction {
+        "out" => "(e.src = f.src AND e.dst = f.dst)",
+        "in" => "(e.src = f.dst AND e.dst = f.src)",
+        _ => "((e.src = f.src AND e.dst = f.dst) OR (e.src = f.dst AND e.dst = f.src))",
+    };
+    let checks = [
+        format!("SELECT count(*) AS n FROM {flows} WHERE NOT (flow > 0 AND flow <= capacity)"),
+        format!(
+            "SELECT count(*) AS n FROM {flows} f WHERE NOT EXISTS \
+             (SELECT 1 FROM {edges} e WHERE {stored})"
+        ),
+        format!(
+            "SELECT count(*) AS n FROM (SELECT node, sum(d) AS net FROM \
+             (SELECT src AS node, -flow AS d FROM {flows} UNION ALL \
+              SELECT dst AS node, flow AS d FROM {flows}) GROUP BY node) \
+             WHERE node <> {source} AND node <> {target} AND net <> 0"
+        ),
+        format!("SELECT count(*) AS n FROM {flows} WHERE dst = {source} OR src = {target}"),
+    ];
+    for sql in &checks {
+        assert_eq!(
+            table(ctx, sql).await,
+            "+---+\n| n |\n+---+\n| 0 |\n+---+",
+            "{sql}"
+        );
+    }
+    let totals = table(
+        ctx,
+        &format!(
+            "SELECT o.total = m.max_flow AND i.total = m.max_flow AND c.total = m.max_flow \
+             AS same, m.max_flow FROM \
+             (SELECT coalesce(sum(flow), 0.0) AS total FROM {flows} WHERE src = {source}) o, \
+             (SELECT coalesce(sum(flow), 0.0) AS total FROM {flows} WHERE dst = {target}) i, \
+             (SELECT coalesce(sum(capacity), 0.0) AS total FROM min_cut({graph}, {args})) c, \
+             max_flow({graph}, {args}) m"
+        ),
+    )
+    .await;
+    let lines: Vec<&str> = totals.lines().collect();
+    assert!(lines[3].contains("| true "), "{totals}");
+    lines[3].split('|').nth(2).unwrap().trim().to_string()
+}
+
+#[tokio::test]
+async fn edge_flows_on_karate() {
+    let ctx = karate().await;
+    // nx.maximum_flow(U, 0, 33)[0] == 10 and nx.maximum_flow(G, 0, 33)[0] == 6
+    // with capacity 1 per edge; 'in' from 33 to 0 runs G backwards.
+    for (args, ends, direction, want) in [
+        (
+            "source => 0, target => 33, direction => 'both'",
+            ("0", "33"),
+            "both",
+            "10.0",
+        ),
+        ("source => 0, target => 33", ("0", "33"), "out", "6.0"),
+        (
+            "source => 33, target => 0, direction => 'in'",
+            ("33", "0"),
+            "in",
+            "6.0",
+        ),
+    ] {
+        assert_eq!(
+            check_flows(&ctx, "karate", "ties", args, ends, direction).await,
+            want,
+            "{args}"
+        );
+    }
+    // With unit capacities every flow is 1: ten edges leave 0, each its own
+    // path, and every row is 0's or on a route to 33.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT count(*) AS out_of_0, min(f.flow) AS lo, max(f.flow) AS hi \
+             FROM max_flow_edges(karate, source => 0, target => 33, direction => 'both') f \
+             WHERE f.src = 0"
+        )
+        .await,
+        "\
++----------+-----+-----+
+| out_of_0 | lo  | hi  |
++----------+-----+-----+
+| 10       | 1.0 | 1.0 |
++----------+-----+-----+"
+    );
+}
+
+#[tokio::test]
+async fn edge_flows_with_capacities() {
+    let ctx = clrs().await;
+    // nx.maximum_flow(G, 0, 5, capacity='seats'): 23 (24 on U = nx.Graph of
+    // the same rows; 'in' from 5 to 0 is G backwards), and these rows' flows
+    // are the same in every maximum flow: the cut rows 1->3, 4->3 and 4->5
+    // are full, 3->5 carries the rest into 5, and 2->4 all that leaves 4.
+    for (args, ends, direction) in [
+        (
+            "source => 0, target => 5, capacity => seats",
+            ("0", "5"),
+            "out",
+        ),
+        (
+            "source => 5, target => 0, capacity => seats, direction => 'in'",
+            ("5", "0"),
+            "in",
+        ),
+        (
+            "source => 0, target => 5, capacity => seats, direction => 'both'",
+            ("0", "5"),
+            "both",
+        ),
+    ] {
+        let want = if direction == "both" { "24.0" } else { "23.0" };
+        assert_eq!(
+            check_flows(&ctx, "net", "net", args, ends, direction).await,
+            want,
+            "{args}"
+        );
+    }
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT src, dst, edge, capacity, flow \
+             FROM max_flow_edges(net, source => 0, target => 5, capacity => seats) \
+             WHERE edge IN (2, 4, 6, 7, 8)"
+        )
+        .await,
+        "\
++-----+-----+------+----------+------+
+| src | dst | edge | capacity | flow |
++-----+-----+------+----------+------+
+| 1   | 3   | 2    | 12.0     | 12.0 |
+| 2   | 4   | 4    | 14.0     | 11.0 |
+| 3   | 5   | 6    | 20.0     | 19.0 |
+| 4   | 3   | 7    | 7.0      | 7.0  |
+| 4   | 5   | 8    | 4.0      | 4.0  |
++-----+-----+------+----------+------+"
+    );
+    // 'in' from 5 to 0: the same rows, src and dst the way the flow runs.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT src, dst, edge, flow FROM max_flow_edges(net, source => 5, target => 0, \
+             capacity => seats, direction => 'in') WHERE edge IN (2, 6, 8)"
+        )
+        .await,
+        "\
++-----+-----+------+------+
+| src | dst | edge | flow |
++-----+-----+------+------+
+| 3   | 1   | 2    | 12.0 |
+| 5   | 3   | 6    | 19.0 |
+| 5   | 4   | 8    | 4.0  |
++-----+-----+------+------+"
+    );
+}
+
+#[tokio::test]
+async fn edge_flows_on_parallel_rows_and_both_ways() {
+    let ctx = airports().await;
+    // The two CDG -> NCE rows carry 1 each (NetworkX, which merges them, has
+    // capacity 1 on its one edge: nx.maximum_flow_value(G, 'CDG', 'NCE') ==
+    // 1 there, 2 here as max_flow counts rows). The self-loop carries none.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT * FROM max_flow_edges(air, source => 'CDG', target => 'NCE')"
+        )
+        .await,
+        "\
++-----+-----+------+----------+------+
+| src | dst | edge | capacity | flow |
++-----+-----+------+----------+------+
+| CDG | NCE | 8    | 1.0      | 1.0  |
+| CDG | NCE | 9    | 1.0      | 1.0  |
++-----+-----+------+----------+------+"
+    );
+    // Undirected, with a row each way counted twice: NetworkX on
+    // U = nx.Graph with capacity the number of rows between two airports
+    // gives JFK -> NCE 2, JFK -> SNN 1 and NCE -> JFK 2.
+    for (args, ends, want) in [
+        (
+            "source => 'JFK', target => 'NCE', direction => 'both'",
+            ("'JFK'", "'NCE'"),
+            "2.0",
+        ),
+        (
+            "source => 'JFK', target => 'SNN', direction => 'both'",
+            ("'JFK'", "'SNN'"),
+            "1.0",
+        ),
+        (
+            "source => 'NCE', target => 'JFK', direction => 'both'",
+            ("'NCE'", "'JFK'"),
+            "2.0",
+        ),
+        (
+            "source => 'LHR', target => 'JFK'",
+            ("'LHR'", "'JFK'"),
+            "2.0",
+        ),
+    ] {
+        let direction = if args.contains("'both'") {
+            "both"
+        } else {
+            "out"
+        };
+        assert_eq!(
+            check_flows(&ctx, "air", "air_edges", args, ends, direction).await,
+            want,
+            "{args}"
+        );
+    }
+    // Into SNN the one route ends with DUB -> SNN, as stored, and from NCE
+    // the two CDG -> NCE rows run against their storage.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT src, dst, edge, flow FROM max_flow_edges(air, source => 'JFK', \
+             target => 'SNN', direction => 'both') WHERE dst = 'SNN' UNION ALL \
+             SELECT src, dst, edge, flow FROM max_flow_edges(air, source => 'NCE', \
+             target => 'JFK', direction => 'both') WHERE src = 'NCE' ORDER BY edge"
+        )
+        .await,
+        "\
++-----+-----+------+------+
+| src | dst | edge | flow |
++-----+-----+------+------+
+| DUB | SNN | 7    | 1.0  |
+| NCE | CDG | 8    | 1.0  |
+| NCE | CDG | 9    | 1.0  |
++-----+-----+------+------+"
+    );
+    // No row for an id not in the graph or for a target out of reach.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT count(*) AS n FROM (SELECT * FROM max_flow_edges(air, \
+             source => (SELECT 'ZZZ'), target => 'NCE') UNION ALL SELECT * FROM \
+             max_flow_edges(air, source => 'SYD', target => 'JFK'))"
+        )
+        .await,
+        "+---+\n| n |\n+---+\n| 0 |\n+---+"
+    );
+    assert_eq!(
+        error(
+            &ctx,
+            "SELECT * FROM max_flow_edges(air, source => 'JFK', target => 'JFK')"
+        )
+        .await,
+        "max_flow_edges(): the source and the target are the same node"
     );
 }

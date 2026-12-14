@@ -30,6 +30,35 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   `tests/conformance/duckpgq/docs/`, with each difference on the reviewed
   list.
 
+- **`max_flow_edges`: where a maximum flow goes, edge by edge.**
+  `SELECT * FROM max_flow_edges(routes, source => 'LHR', target => 'SYD',
+  capacity => seats)` takes `max_flow`'s parameters and returns one
+  `(src, dst, edge, capacity, flow)` row per edge carrying flow, ordered by
+  `edge` (NetworkX `maximum_flow`'s flow dict). `src -> dst` is the way the
+  flow runs: as stored for `'out'`, reversed for `'in'`, and for `'both'`
+  the way the edge's net flow goes. Flows are within capacity, conserved at
+  every node but the source and the target, and those leaving the source sum
+  to `max_flow`. Parallel rows are edges of their own. Cycles of flow,
+  opposite flows on parallel rows included, are cancelled, so every row is
+  on a route from source to target. One maximum flow of many, the same on
+  every run and thread count.
+- **What-if runs: `exclude` and `exclude_edges` leave nodes or edges out of
+  the graph for one call** (URSA-131). `connected_components(flights,
+  exclude => (SELECT id FROM airports WHERE code = 'DEN'))` runs on the
+  network with Denver closed, with no second view or `CREATE PROPERTY
+  GRAPH`. Every algorithm, statistic, `neighbors_agg`, layout and
+  `algorithms()` takes both. `exclude` takes node ids as `seeds` does (a
+  query, a list or one id); an excluded node leaves the graph with its edges,
+  as NetworkX's `remove_nodes_from`: it has no row, and PageRank, closeness
+  and the statistics count only the nodes left. `exclude_edges` takes a
+  query of `(src, dst)` pairs, each removing the edge rows stored from one to
+  the other, as `remove_edges_from`; every node stays. Neither builds a
+  second index: excluded edges are masked out of the graph's own, and
+  excluded nodes leave a compacted copy of it. Component labels are those of
+  the run without the exclusion. A query's ids that are not nodes are
+  skipped, with a notice. Traversals take neither yet, and there is no
+  `LATERAL` form for a sweep yet.
+
 - **`max_flow` and `min_cut`: how much can get from one node to another,
   and which edges limit it** (URSA-130). `SELECT * FROM max_flow(routes,
   source => 'LHR', target => 'SYD', capacity => seats)` returns one row,
@@ -87,6 +116,16 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   a disconnected graph. It takes `weight` and `direction` as `closeness`
   does (`'out'` is NetworkX's on `G.reverse()`, `'in'` on `G`, `'both'` on
   the undirected graph).
+
+- **`haversine(lat1, lon1, lat2, lon2)`: the great-circle distance between
+  two points** (URSA-134). Kilometres, as a `DOUBLE`, from degrees with the
+  latitude first, on a sphere of radius 6371.0088 km (the IUGG mean radius,
+  the one DuckDB's `ST_Distance_Sphere` uses, which answers in metres). For
+  weighting a graph of places by distance. A NULL argument gives NULL; a
+  latitude beyond ±90 is an error (usually swapped arguments); any
+  longitude is taken. The airlines use case's `prep_sample.sql` uses it in
+  place of the formula written out, and gives the same sample, byte for
+  byte.
 
 ### Changed
 
