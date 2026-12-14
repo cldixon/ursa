@@ -205,6 +205,25 @@ A path mode says what a path may repeat: `WALK` (the default) anything, `TRAIL` 
 
 The graph functions, such as `pagerank(karate)`, are table functions: see [Algorithms](/docs/algorithms/).
 
+## Functions Ursa adds
+
+`haversine(lat1, lon1, lat2, lon2)` is the great-circle distance between two points, in kilometres, a `DOUBLE`. The arguments are degrees, latitude first. The Earth is taken as a sphere of radius 6371.0088 km, the mean radius, so the answer can differ from the distance on the ellipsoid by up to about 0.5%. It is the haversine formula, and it weights the edges of a graph of places:
+
+```sql
+SELECT round(haversine(40.6413, -73.7781, 33.9416, -118.4085), 1) AS jfk_lax_km;
+```
+
+```text
+┌────────────┐
+│ jfk_lax_km │
+│  Float64   │
+├────────────┤
+│     3974.3 │
+└────────────┘
+```
+
+A NULL argument gives NULL. A latitude beyond ±90 is an error, since it usually means the latitude and longitude are swapped; a longitude may be any number. DuckDB's spatial extension has the same distance as `ST_Distance_Sphere(p1, p2)`, in metres: multiply by 1000.
+
 ## Coming from DuckDB
 
 Ursa's SQL works like DuckDB's in the ways you use most: you name a file in `FROM`, `read_csv` and friends take DuckDB's options, and the shell takes the same flags and dot-commands. The engine underneath is DataFusion, though, so some things differ:

@@ -20,6 +20,7 @@ pub mod database;
 mod duckdb_functions;
 pub mod error;
 mod file_table;
+mod geo_functions;
 pub mod graph;
 pub mod notices;
 pub mod options;
@@ -111,6 +112,8 @@ pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
     graph::register_functions(&ctx).expect("registering a relation planner cannot fail");
     // DuckDB's names for DataFusion's functions: list_value, strftime, … (#417).
     duckdb_functions::register(&ctx);
+    // haversine(lat1, lon1, lat2, lon2), in kilometres (URSA-134).
+    geo_functions::register(&ctx);
     let reads = read_functions::ReadFunctions::new(ctx.state().config())
         .expect("the session config has a place for read_* tables");
     ctx.register_relation_planner(Arc::new(reads))
