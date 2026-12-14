@@ -9,7 +9,6 @@
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.0",
-    "@fontsource/ibm-plex-mono": "5.3.0",
     "@lucide/svelte": "1.90.0",
     "@sveltejs/vite-plugin-svelte": "7.3.1",
     "@xterm/addon-fit": "0.11.0",
@@ -37,7 +36,10 @@
     "test:console-panels": "bun tests/console-panels.ts",
     "test:console-editor": "bun tests/console-editor.ts",
     "test:console-history": "bun tests/console-history.ts",
+    "test:console-record": "bun tests/console-record.ts",
     "test:console-inspector": "bun tests/console-inspector.ts",
+    "test:console-paired": "bun tests/console-paired.ts",
+    "test:console-workspace": "bun tests/console-workspace.ts",
     "test:console-all": "bun tests/console-all.ts",
     "preview": "bun scripts/preview.ts"
   }

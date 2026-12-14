@@ -12,6 +12,8 @@
   --chip-bg: color-mix(in srgb, var(--accent) 12%, var(--bg));
   --chip-fg: color-mix(in srgb, var(--accent) 80%, var(--fg));
   --status-bg: var(--side-bg);
+  /* The console's monospace: the design system's Geist Mono. */
+  --mono: var(--ursa-font-mono);
   /* The connection's dot: the state is in words beside it too. */
   --state-ok: #1d8a5f;
   --state-wait: #b7791f;
@@ -47,9 +49,26 @@
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-.panel:focus-visible,
 .statusbar:focus-visible {
   outline-offset: -2px;
+}
+/* A panel with the keyboard (F6, a skip link) is not a selection, so it
+   takes no violet ring: a 1px inset line in the muted text colour (4.5:1 on
+   the ground, so it is still plainly seen) and a bar before its title in
+   the text colour (URSA-92). */
+.panel:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--muted);
+}
+.panel:focus-visible > .panel-head .panel-toggle { color: var(--fg); }
+.panel:focus-visible > .panel-head::before {
+  content: "";
+  flex: none;
+  width: 3px;
+  height: 14px;
+  margin-right: 2px;
+  border-radius: 2px;
+  background: var(--fg);
 }
 
 /* ---------------------------------------------------------------- skip links */
@@ -87,6 +106,69 @@
 .icon-button .fill { fill: currentColor; opacity: 0; }
 .icon-button[aria-expanded="true"] .fill { opacity: 0.35; }
 .icon-button:hover, .theme:hover { color: var(--prompt); }
+
+/* Paired mode (§4.8, presence.js): a chip for the agents (mint: the agent),
+   what each does, Pause; then a disc for you (violet). */
+.presence { display: flex; align-items: center; gap: 8px; margin-right: 6px; min-width: 0; }
+.presence[hidden] { display: none; }
+.presence [hidden] { display: none !important; }
+.presence-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 4px 0 5px;
+  border: 1px solid var(--ursa-actor-agent-rule);
+  border-radius: 999px;
+  background: var(--ursa-actor-agent-tint);
+  font-size: 12.5px;
+}
+.presence-agents { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.presence-agent { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+.presence-disc, .presence-you {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.presence-disc.agent { background: var(--ursa-actor-agent-fill); color: var(--ursa-on-actor-agent); }
+.presence-you { width: 30px; height: 30px; background: var(--ursa-actor-you); color: #fff; cursor: default; }
+.presence-name { color: var(--ursa-actor-agent); font-weight: 600; }
+.presence-doing { min-width: 0; max-width: 260px; overflow: hidden; text-overflow: ellipsis; color: var(--fg); }
+.presence-agent[data-state="idle"] .presence-doing, .presence-agent[data-state="paused"] .presence-doing { color: var(--muted); }
+.presence-time { flex: none; min-width: 6.5ch; color: var(--muted); font-family: var(--mono); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.presence-cancel, .presence-pause {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--ursa-actor-agent-rule);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.presence-cancel { padding: 0 8px; color: var(--muted); }
+.presence-cancel:hover, .presence-pause:hover { border-color: var(--ursa-actor-agent); color: var(--fg); }
+.presence-pause svg { width: 13px; height: 13px; }
+.presence-pause[data-paused="true"] { background: var(--ursa-actor-agent-fill); border-color: var(--ursa-actor-agent-fill); color: var(--ursa-on-actor-agent); }
+@media (max-width: 1100px) {
+  .presence-doing { max-width: 140px; }
+}
+@media (max-width: 760px) {
+  .presence-doing, .presence-time, .presence-name { display: none; }
+  .presence-you { display: none; }
+}
 
 /* ---------------------------------------------------------------- columns */
 
@@ -174,7 +256,7 @@
   border-radius: 999px;
   background: var(--chip-bg);
   color: var(--chip-fg);
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: var(--mono);
   font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.02em;
@@ -217,7 +299,7 @@ body.resizing-rows { cursor: row-resize; user-select: none; }
   border-top: 1px solid var(--border);
   background: var(--status-bg);
   color: var(--muted);
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: var(--mono);
   font-size: 12px;
   white-space: nowrap;
 }

@@ -12,13 +12,16 @@
 //   here), whose commands go through the pane's commands sink: History.
 // - The table's selection: the row of the active cell (table.js's "row"),
 //   one field per line, its name and type beside its whole value (long text
-//   in full, wrapped; NULL dimmed).
+//   in full, wrapped; NULL dimmed). Numbers are shown as the table shows
+//   them (numbers.js), the whole value in their tooltip (URSA-92).
 // - It shows whichever was selected last. When that goes (the graph's
 //   selection is cleared, the drawing closes, the row's tab closes), it shows
 //   the other if it is still selected, and else says what to select.
 // - Keyboard: the shown fields are one Tab stop (they scroll with the
 //   arrows); the graph's buttons are buttons, `i` in the graph view moves
 //   here and Esc goes back. What it shows is announced politely.
+import { shownNumber } from "./numbers.js";
+
 const svg = (inner) => `<svg viewBox="0 0 16 16" aria-hidden="true">${inner}</svg>`;
 const ICON = {
   row: svg('<g fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M2 6.5h12M2 9.8h12"/></g><path d="M2.7 7.1h10.6v2.1H2.7z" fill="currentColor" opacity=".55"/>'),
@@ -117,7 +120,12 @@ export function mountInspector(mount, { results }) {
         const dd = el("dd");
         if (f.text === undefined) dd.append(Object.assign(el("span", "ix-wait"), { textContent: "loading…" }));
         else if (f.text === null) dd.append(Object.assign(el("span", "ix-null"), { textContent: "NULL" }));
-        else dd.append(Object.assign(el("span", "ix-value"), { textContent: f.text }));
+        else if (f.numeric) {
+          const shown = shownNumber(f.text, f.fullType);
+          const value = Object.assign(el("span", "ix-value"), { textContent: shown });
+          if (shown !== f.text) value.title = f.text;
+          dd.append(value);
+        } else dd.append(Object.assign(el("span", "ix-value"), { textContent: f.text }));
         line.append(dt, dd);
         return line;
       }),

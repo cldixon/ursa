@@ -17,10 +17,13 @@ async fn console() -> Session {
         )
         .await
         .unwrap();
+    // Its joining (`presence`) is not what the tests are about.
+    let _ = shell.take_events().await;
     shell
 }
 
-/// `op`, and the `activity` events it caused.
+/// `op`, and the `activity` events it caused as they end (`state:
+/// "done"`; each was sent as `running` too, when it started).
 async fn activity(shell: &mut Session, op: &str, args: Value) -> Vec<Value> {
     let _ = shell.handle(op, args, Vec::new()).await;
     shell
@@ -28,7 +31,7 @@ async fn activity(shell: &mut Session, op: &str, args: Value) -> Vec<Value> {
         .await
         .iter()
         .map(Event::to_json)
-        .filter(|e| e["event"] == "activity")
+        .filter(|e| e["event"] == "activity" && e["state"] != "running")
         .collect()
 }
 
@@ -54,7 +57,10 @@ async fn a_query_is_sent_as_activity_with_its_client() {
     let e = one(&mut shell, "query", json!({"sql": sql})).await;
     assert_eq!(e["event"], "activity");
     assert_eq!(e["id"], 1);
-    assert_eq!(e["client"], json!({"name": "console", "kind": "human"}));
+    assert_eq!(
+        e["client"],
+        json!({"id": "c1", "name": "console", "kind": "human"})
+    );
     assert_eq!(e["op"], "query");
     assert_eq!(e["summary"], sql);
     assert_eq!(e["result"], "r1");
@@ -122,8 +128,22 @@ async fn activity_follows_the_catalog_event() {
             Vec::new(),
         )
         .await;
-    let events: Vec<_> = shell.take_events().await.iter().map(|e| e.name).collect();
-    assert_eq!(events, ["catalog", "activity"]);
+    let events: Vec<_> = shell
+        .take_events()
+        .await
+        .iter()
+        .map(|e| (e.name, e.fields["state"].as_str().unwrap_or("").to_string()))
+        .collect();
+    // Sent as it started, then the catalog it changed, then as it ended.
+    let named = |n, s: &str| (n, s.to_string());
+    assert_eq!(
+        events,
+        [
+            named("activity", "running"),
+            named("catalog", ""),
+            named("activity", "done")
+        ]
+    );
 }
 
 #[tokio::test]
@@ -302,7 +322,11 @@ async fn history_keeps_the_last_500() {
             .await;
     }
     let events = shell.take_events().await;
-    assert_eq!(events.len(), HISTORY_LIMIT + 5);
+    let done = events
+        .iter()
+        .filter(|e| e.fields["state"] == "done")
+        .count();
+    assert_eq!(done, HISTORY_LIMIT + 5);
     let all = history(&mut shell, json!({})).await;
     let entries = all["entries"].as_array().unwrap();
     assert_eq!(entries.len(), HISTORY_LIMIT);

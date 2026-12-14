@@ -111,10 +111,26 @@ pub(crate) async fn connection(socket: WebSocket, shared: Arc<Shared>) {
             }
             Read::Closed => break,
         };
+        let mut request = request;
         let id = request.id;
         let answer = |result| out.send(Outgoing::Reply(Some(id.into()), result));
-        if request.op == "hello" && client.is_none() {
-            client = request.args.get("client").cloned();
+        // Who this connection is, with the id the server gives it (§4.8):
+        // its `hello` reaches the session with it.
+        if request.op == "hello" {
+            if client.is_none() {
+                client = request
+                    .args
+                    .get("client")
+                    .filter(|c| c.is_object())
+                    .cloned()
+                    .map(|mut c| {
+                        c["id"] = json!(shared.sessions.client_id());
+                        c
+                    });
+            }
+            if let Some(c) = &client {
+                request.args["client"] = c.clone();
+            }
         }
         match (request.op.as_str(), &session) {
             ("hello", _) => match attach(&shared, &mut session, &request.args, &out) {
@@ -123,6 +139,11 @@ pub(crate) async fn connection(socket: WebSocket, shared: Arc<Shared>) {
                 Ok(handle) if handle.shared && handle.hello.get().is_some() => {
                     let mut result = handle.hello.get().cloned().unwrap_or_default();
                     name_session(&mut result, &handle);
+                    // The session never sees this hello: say it joined.
+                    result["client"] = client.clone().unwrap_or(Value::Null);
+                    if let Some(c) = &client {
+                        join(&handle, c, super::session::JOIN, c.clone());
+                    }
                     let _ = answer(Ok(Reply {
                         result,
                         parts: Vec::new(),
@@ -139,6 +160,9 @@ pub(crate) async fn connection(socket: WebSocket, shared: Arc<Shared>) {
                     let _ = answer(Err(e));
                 }
             },
+            ("cancel", Some(handle)) if request.args.get("client").is_some() => {
+                let _ = answer(cancel_client(&request.args, handle, &client));
+            }
             ("cancel", _) => cancel(&request.args, &running, answer),
             // The process's memory, as the session would say: it needs no
             // turn.
@@ -158,6 +182,15 @@ pub(crate) async fn connection(socket: WebSocket, shared: Arc<Shared>) {
     // Whatever this connection still has queued or running is cancelled
     // (the senders are dropped), and its replies are not waited for.
     running.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    // Its client has gone from the session's presence.
+    if let (Some(handle), Some(id)) = (&session, client.as_ref().and_then(|c| c["id"].as_str())) {
+        join(
+            handle,
+            &client.clone().unwrap_or_default(),
+            super::session::LEAVE,
+            json!(id),
+        );
+    }
     replier.abort();
     drop((queue, out, session));
     // The writer ends once it has written what it was given (a close frame).
@@ -216,6 +249,44 @@ fn attach(
     handle.listen(out);
     *session = Some(handle.clone());
     Ok(handle)
+}
+
+/// Tell the session a client joined or left (`op` is [`JOIN`] or
+/// [`LEAVE`]): no reply is waited for.
+///
+/// [`JOIN`]: super::session::JOIN
+/// [`LEAVE`]: super::session::LEAVE
+fn join(handle: &SessionHandle, client: &Value, op: &str, args: Value) {
+    let (_, cancel) = watch::channel(false);
+    let (reply, _) = oneshot::channel();
+    handle.send(Job {
+        client: Some(client.clone()),
+        op: op.to_string(),
+        args,
+        parts: Vec::new(),
+        cancel,
+        reply,
+    });
+}
+
+/// `cancel {client}`: a human stops the request an agent client runs now
+/// (§4.8). Nothing running is not an error.
+fn cancel_client(args: &Value, handle: &SessionHandle, me: &Option<Value>) -> Result<Reply, Error> {
+    if me.as_ref().is_some_and(|c| c["kind"] == "agent") {
+        return Err(Error::forbidden(
+            "only a human may cancel another client's request",
+        ));
+    }
+    let Some(id) = args.get("client").and_then(Value::as_str) else {
+        return Err(Error::protocol(
+            "cancel's client is a client's id, such as \"c2\"",
+        ));
+    };
+    let stopped = handle.cancel_client(id);
+    Ok(Reply {
+        result: json!({"stopped": stopped}),
+        parts: Vec::new(),
+    })
 }
 
 /// Queue `request` on the session, cancellable by its id.

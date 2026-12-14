@@ -1,7 +1,9 @@
 // The Ursa Console's page (design/console.md §6), `ursa serve`'s at
 // /console/: the layout (layout.js), the session (session.js) and the status
-// bar, which says whether the page is connected, to what engine and with what
-// root, and shows the request running, with a Cancel button.
+// bar, which says whether the page is connected (and, in paired mode, how many
+// clients share the session), to what engine and with what root, and shows the
+// request running, with a Cancel button. The header's presence chip
+// (presence.js) shows the agents in the session, with Pause.
 //
 // The panels are mount points for the issues that fill them (each panel's
 // placeholder names its issue):
@@ -15,8 +17,10 @@ import { setupLayout } from "./layout.js";
 import { createResults } from "./results.js";
 import { mountCatalog } from "./catalog.js";
 import { mountSources } from "./sources.js";
-import { mountHistory } from "./history.js";
+import { mountRecord } from "./history.js";
 import { mountInspector } from "./inspector.js";
+import { paired } from "./paired.js";
+import { mountPresence } from "./presence.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -53,9 +57,11 @@ function showState() {
   countdown = null;
   // The state is said once (role=status reads its changes); the countdown is
   // beside it, not live.
+  // With others in the session (§4.8), how many: "Connected · 2 in this session".
+  const others = paired.capable("clients") ? paired.clients.length : 0;
   $("connection").textContent =
     state === "connected"
-      ? `Connected${hello.session?.kind ? ` · ${hello.session.kind} session` : ""}`
+      ? `Connected${others > 1 ? ` · ${others} in this session` : hello.session?.kind ? ` · ${hello.session.kind} session` : ""}`
       : state === "connecting"
         ? "Connecting…"
         : `Disconnected${reason ? `: ${reason}` : ""}.`;
@@ -84,6 +90,8 @@ function showState() {
   }
 }
 session.on("state", showState);
+paired.on("presence", showState);
+paired.on("connect", showState);
 $("reconnect").addEventListener("click", () => session.reconnect());
 
 // The request running: the oldest the console is waiting for (the session
@@ -135,9 +143,11 @@ session.start();
 // The Results panel (URSA-14). `ursaConsole.run(sql)` is what the editor
 // (URSA-13, editor.js) calls to run SQL into it.
 const results = createResults({ mount: layout.panels.results, session });
-const run = (sql) => results.run(sql);
+const run = (sql, options) => results.run(sql, options);
 
-window.ursaConsole = { session, panels: layout.panels, layout, results, run };
+window.ursaConsole = { session, paired, panels: layout.panels, layout, results, run };
+// Who is in the session, in the header (C4): the agents, Pause, and you.
+window.ursaConsole.presence = mountPresence($("presence"));
 
 // The panels (each module's header says what it does).
 window.ursaConsole.catalog = mountCatalog(layout.panels.catalog); // URSA-15
@@ -145,6 +155,8 @@ window.ursaConsole.sources = mountSources(layout.panels.sources); // URSA-16
 // The Inspector (URSA-23): the selected row, node or edge; the graph pane's
 // inspector docks in it.
 window.ursaConsole.inspector = mountInspector(layout.panels.inspector, { results });
-// History (URSA-17): the session's, and the graph pane's commands go there.
-window.ursaConsole.history = mountHistory(layout.panels.history, { session, results });
+// The Record (URSA-17, URSA-93): the session's, with paired mode's notes,
+// findings and proposals; the graph pane's commands go there. It is
+// ursaConsole.history too, by its older name.
+window.ursaConsole.record = window.ursaConsole.history = mountRecord(layout.panels.history, { session, results, paired });
 results.setCommandsSink(window.ursaConsole.history.sink);

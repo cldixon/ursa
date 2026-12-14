@@ -11,7 +11,7 @@
   <title>Ursa Console</title>
   <meta name="description" content="Ursa's console: SQL and graphs over a live engine session on this machine.">
   <script src="/theme.js"></script>
-  <link rel="preload" href="/fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/geist-mono-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/fonts.css">
   <link rel="stylesheet" href="/tokens.css">
   <link rel="stylesheet" href="/style.css">
@@ -32,7 +32,7 @@
     <a href="#results">Skip to the results</a>
     <a href="#sources">Skip to the sources</a>
     <a href="#inspector">Skip to the inspector</a>
-    <a href="#history">Skip to the history</a>
+    <a href="#history">Skip to the Record</a>
     <a href="#status">Skip to the status bar</a>
   </nav>
 
@@ -47,6 +47,9 @@
       <span class="label"><b>Ursa</b> <span class="label-rest">Console</span></span>
     </a>
     <div class="console-head-side right">
+      <!-- Paired mode (§4.8): the agents in the session, what each does, and
+           Pause; then you (presence.js). Hidden with no agent. -->
+      <div id="presence" class="presence" hidden></div>
       <button id="toggle-right" type="button" class="icon-button" aria-controls="right" aria-expanded="true"
               aria-label="Inspector and history" title="Show or hide the inspector and history">
         <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M14.5 5v14"/></g><path class="fill" d="M15.5 6.5H19v11h-3.5z"/></svg>
@@ -59,7 +62,7 @@
   </header>
 
   <!-- Three columns (design/console.md §6): sources and catalog; the editor
-       over the results; the inspector over History. The splitters resize
+       over the results; the inspector over the Record. The splitters resize
        them (drag, or focus one and use the arrow keys; Enter folds a side
        column away). Under 1024px the side columns become drawers. Each
        panel's body (data-mount) is where its issue mounts its UI. -->
@@ -132,9 +135,9 @@
         </div>
       </section>
       <div class="splitter rows" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="inspector"
-           aria-label="Resize the inspector and history" data-split="right"></div>
+           aria-label="Resize the inspector and the Record" data-split="right"></div>
       <section id="history" class="panel" aria-labelledby="history-title" tabindex="-1" data-panel="history">
-        <h2 class="panel-head"><button type="button" id="history-title" class="panel-toggle" aria-expanded="true" aria-controls="history-body"><svg class="chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>History</button></h2>
+        <h2 class="panel-head"><button type="button" id="history-title" class="panel-toggle" aria-expanded="true" aria-controls="history-body"><svg class="chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Record</button></h2>
         <div id="history-body" class="panel-body" data-mount="history">
           <div class="placeholder">
             <span class="issue">URSA-17</span>

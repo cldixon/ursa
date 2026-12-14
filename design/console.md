@@ -288,6 +288,65 @@ Every event goes to every connection attached to the session, whichever one's re
 - **Arrow Flight SQL:** browsers can't speak gRPC without a proxy, and it has no notion of graphs, the open graph, or events. A Flight SQL endpoint for BI tools could be added to `ursa-server` later, beside this protocol.
 - **Server-rendered graphs:** the graph view's interactivity (picking, camera, aggregation as you zoom) needs the scene in the browser, and the layout already runs well there.
 
+### 4.8 Paired mode: clients, graph tabs, the Record
+
+C4's additions (URSA-88; the design is the Linear document *Console design: humans and agents in one session*, and its boards in Paper). Each is additive and behind a capability in `hello`'s reply: `clients`, `graphs`, `selection`, `record` (notes and findings), `proposals` and `pause`. A client that knows none of them, such as the shell's page, works as before.
+
+**Clients and presence** (capability `clients`).
+
+- A request that makes an entry in the Record says which in its reply, as `entry`: a client cites it (a finding's `steps`) without waiting for its `activity`.
+- Each connection is a client with an `id` the server gives it (`c1`, `c2`, …). `hello`'s reply says it: `client: {id, name, kind}`. A session with one client (the browser demo's) calls it `c1`.
+- `activity` entries and every event below name a client as `{id, name, kind}`.
+- `clients` gives `{clients: [presence]}`, and a `presence` event `{clients: [presence]}` is sent whenever it changes: a client joins or leaves, a request starts or ends, the agents are paused, a client focuses a graph, an agent's proposals start or stop waiting.
+- A presence is `{id, name, kind, state, doing?, since?, graph?, waiting?}`:
+  - `state` is `idle`, `running`, `paused` (an agent whose requests are held) or `waiting` (an agent with proposals waiting on a human, and nothing running);
+  - `doing` is what runs, as its `activity` summary; `since` is when it started (ms since the epoch), so a page shows "running louvain · 4.2 s";
+  - `graph` is the graph tab the client shows; `waiting` counts its pending proposals.
+
+**Running steps.** `activity` is sent when a request that makes an entry starts, with `state: "running"`, and again when it ends, with `state: "done"` and the same `id`. A client keeps the later one. A cancelled request ends with `error: "cancelled"`.
+
+**Cancelling and pausing** (capability `pause`).
+
+- `cancel {client}` (instead of `target`) stops the request that client is running now. Only a human may cancel another client's request, and only an agent's. Natively only, like `cancel {target}`.
+- `agent.pause` holds every request from an agent client that has not started; `agent.resume` runs them, in the order they came, before anything newer. Only a human may pause or resume. Both send `presence`. A held request may still be cancelled by its own client. While agents are paused, a human's requests run as they come: they overtake the held ones, which is the one exception to §4.5's single order.
+
+**Graph tabs** (capability `graphs`). The session keeps up to 8 open graphs, each a drawing with its own expansions, hides, undo and version.
+
+- A graph is `{id, owner, title, result?, nodes, edges, version}`. `id` is `g1`, `g2`, …; `owner` is the client that opened it.
+- `graph.open` takes `new: true` to open a graph in a tab of its own; without it, it replaces the drawing in the client's focused graph, as before (the shell's page). With `graph` and no `text` or `result`, it changes nothing and sends that graph as it is now: how a page draws a tab it did not open, or redraws one another client changed. Its result gains `graph`, `owner`, `version`, and the drawing's `nodes` and `edges`.
+- `graph.explore`, `graph.find`, `graph.notShown`, `graph.inspect` and `graph.close` take `graph`. Without it, they act on the client's focused graph; a client that has focused none acts on the graph open now, except that an agent never falls back to a graph it did not open.
+- `graph.focus {graph}` says which tab a client shows. `graph.open` focuses the client on the graph it opened. Focus is the client's own: it never changes another's.
+- `graphs` lists the open graphs, and a `graphs` event `{graphs: [...]}` is sent when one opens, closes or is renamed.
+- A `graph` event `{graph, by, version, nodes, edges}` is sent when a graph's drawing changes. It carries no delta: a page showing that graph says it changed and redraws it when its user asks (P3), with `graph.open {graph}`.
+- **Ownership.** A human may explore any graph. An agent's `graph.explore` on a graph it does not own fails with kind `forbidden`, saying to post a proposal.
+- **Limits.** Opening a ninth graph closes the least recently used one that no client is focused on; if every graph is focused, the opening fails. Closing a graph sends `graphs`, and makes its proposals stale.
+- `version` starts at 1 and counts the drawing's changes: a step that changed what is shown, an undo, a redo, a new drawing in the same tab.
+
+**Selections** (capability `selection`).
+
+- `selection.set {graph?, nodes}` sets the client's selection in a graph (node slots, as the view numbers them) and sends a `selection` event `{client, graph, nodes}`.
+- `selections {graph?}` gives every client's selection in a graph: `{graph, selections: [{client, nodes}]}`.
+- An agent's `graph.find` selects what it found in the agent's own selection, and sends `selection`. A human's selection is set by the page, as the user clicks.
+- `explorer.selection` is a table of every selection in the session: `client`, `client_name`, `graph` and `id` (the node's key, as text). It changes as selections do, and is never stored in a database.
+
+**Notes and findings** (capability `record`). They are entries in the Record: the `history` op gives them, and `activity` sends them, with `op` `note` or `finding`.
+
+- `note.post {text, anchor?}` adds a note and gives `{id}`. `anchor` is what it is about: `{selection: {graph, nodes}}`, `{result}`, `{finding}` or `{proposal}`. Anyone may post one.
+- `finding.post {claim, body?, steps, graph?, state?}` adds a finding and gives `{id}`. `steps` are the ids of the entries that support it; `graph` the tab that shows it. `state` is `new` or `drafting` (the claim may then be empty).
+- `finding.set {id, state?, claim?, body?, steps?, note?}` changes one. Its author may change the claim, the body and the steps, and move it from `drafting` to `new`. A human may set `opened`, `kept`, `dismissed`, or `new` again (Undo).
+- A finding's entry carries `finding: {id, claim, body, steps, graph, state, by, kept_by?}`, updated in place, and each change sends a `finding` event `{finding}`.
+
+**Proposals** (capability `proposals`).
+
+- `proposal.post {summary, command, graph, version?}` proposes a graph step on a graph: an explore command (`.expand 33 …`), or a `.graph …` that opens a new tab. Only an agent may post one. `version` defaults to the graph's version now. It gives `{id}`.
+- `proposal.preview {id, on?}` (a human): with `on` (the default), it runs the step on a copy of the graph and replies with its delta (part `delta`, UGR) and `{nodes, edges}` counts, without changing anything. One proposal at a time is previewing; `on: false` ends it.
+- `proposal.apply {id}` (a human) runs the step on the graph as the human who applied it. Its `activity` entry credits both: `client` is the human, and `proposed: {id, client}` names the agent's proposal.
+- `proposal.decline {id, note?}` (a human) declines it; `proposal.restore {id}` (a human) makes a declined one pending again (Undo), or stale if its graph has moved on.
+- States: `pending`, `previewing`, `applied`, `declined`, `stale`. A proposal becomes stale when its graph's version moves past the one it was made for, or its graph closes; a stale proposal cannot be previewed or applied.
+- A proposal's entry carries `proposal: {id, summary, command, graph, version, state, by, decided_by?, note?}`, updated in place, and each change sends a `proposal` event `{proposal}`.
+
+**Errors.** A new kind, `forbidden`: the client may not do this (an agent applying a proposal, a human posting one, an agent exploring a graph it does not own).
+
 ## 5. `ursa serve`
 
 ```
@@ -308,7 +367,7 @@ ursa serve [DATABASE | DIRECTORY] [--port N] [--no-open] [--read-only]
 The native engine reads any file and any bucket the user's credentials reach, so the server must be reachable only by the user's own browser tab.
 
 - **Bind to `127.0.0.1` and `::1` only.** There is no flag to bind elsewhere in v1.
-- **A token:** 32 random bytes, base64url, made at startup, in the printed link (`/console/?token=…`; either page takes it). The server takes it from the URL once: it answers with an `HttpOnly`, `SameSite=Strict` cookie named for its port (`ursa_token_4280`; cookies are shared across a host's ports) and a redirect to the same address without it, so the token never reaches the page's scripts or its share links. The WebSocket (`/session`) and the served directory's files (`/data/`, with byte ranges) need it: the cookie, or `?token=` for clients that are not browsers. The page's own files need no token: they hold no data. *(Changed by the spike, #536: it was kept in `sessionStorage`.)*
+- **A token:** 32 random bytes, base64url, made at startup, in the printed link (`/console/?token=…`; either page takes it). The server takes it from the URL once: it answers with an `HttpOnly`, `SameSite=Strict` cookie named for its port (`ursa_token_4280`; cookies are shared across a host's ports) and a redirect to the same address without it, so the token never reaches the page's scripts or its share links. The WebSocket (`/session`) and the served directory's files (`/data/`, with byte ranges) need it: the cookie, or `?token=` for clients that are not browsers. Such a client must still send an `Origin` the server allows (`http://127.0.0.1:PORT`), as the scripted agent does (`web/scripts/agent.ts`): an upgrade without one is refused. The page's own files need no token: they hold no data. *(Changed by the spike, #536: it was kept in `sessionStorage`.)*
 - **The token is on no command line.** A process's arguments are visible to every user of the machine (`ps`), and `open`, `xdg-open` or `cmd /C start` may run as long as the browser it starts, so the browser is not given the link. `ursa serve` writes a page that redirects to it (`<meta http-equiv="refresh">`, with a link), `open.html` in a new directory in the temporary directory, which only the user can read (on Unix, mode 0700 and the file 0600; on Windows, `%TEMP%` is under the user's profile, and the directory and file inherit its permissions), opens that file, and removes it when the server stops. The browser reads the link from the file. A navigation from a `file://` page is cross-site, so the redirect's request to the page carries no `SameSite=Strict` cookie, but it needs none: the response to `?token=` sets the cookie (a top-level navigation may set one, whatever its initiator), and the page's own requests, its WebSocket and `/data/`, are same-site and carry it. Checked in headless Chromium given the file as its argument, as `xdg-open` gives it. *(URSA-20. A one-time code in the opened URL was the other way: it would still be on a command line, and whoever read it first could redeem it, so the file it is, as Jupyter does. A browser that cannot read the temporary directory, such as Ubuntu's snap Firefox with its own /tmp, shows an error, and the printed link still works.)*
 - **`Origin` must be the server's own,** `http://127.0.0.1:PORT` or `http://localhost:PORT`, on every WebSocket upgrade. This stops other sites' pages from connecting, even ones that learned the token.
 - **`Host` must be `127.0.0.1:PORT` or `localhost:PORT`.** This stops DNS rebinding.
@@ -356,6 +415,15 @@ The console is plain JavaScript modules served as they are, like the shell, with
 
 - **History (URSA-17):** `history.js`, with `history.css`. The session's history, from the `activity` event and, on every (re)connect, `history`, merged by `id`: a second tab on the shared session and an agent's steps (C4) show in it as they happen. Each entry: the statement or command (mono, two lines at most), the client (an agent's marked as one), the time it started, how long it took, and its rows, nodes and edges, or its error. Drawings sit under the query whose result they drew, and graph steps under their drawing, on a guide line; the list is oldest first, scrolled to its end as entries come. Choosing an entry shows its result's tab if this page still has it (a drawing's or a step's: that tab's Graph view); else it offers Run again (and Put in the editor), with why: closed, dropped, run elsewhere, failed or cancelled. Copy as SQL copies a script the shell replays, as its share link keeps one: the statements and graph steps that succeeded and changed something, in order, without `.tables` and the other commands that only look; a drawing is `.graph`, or `.graph <query>` when it is not of the result just before it. It is an `<ol>` (nested for the groups) with one Tab stop, Up, Down, Home and End, Enter to choose and Escape to close an offer; new entries are said in a polite live region. It takes the graph pane's commands (`results.setCommandsSink`): each runs in the pane, and its entry says what asked for it. *(Decided in URSA-17: the Results panel's Steps list under the graph is kept only for a page without History, as a fallback; with History it would show the same steps twice and take room from the graph.)* Choosing an entry whose result another page made offers Run again rather than opening that result: the Results panel opens tabs for what it ran.
 
+- **Paired mode, as built (C4: URSA-90, URSA-93, URSA-94, URSA-97):**
+  - *The state* is `paired.js`: this page's client, presence, the graph tabs, every client's selection, findings and proposals, asked for again on each reconnect. The page joins as "You", or the name in `ursa-console-name`.
+  - *Graph tabs* (`results.js`): a result's first drawing opens a tab of its own (`graph.open {result, new: true}`), and every step names its `graph`. Switching tabs keeps each one's positions and camera on the page (the pane's `snapshotState`, `restoreState`), with no request. An agent's tabs are tabs here too, with a mint dot (yours violet). A change another client made never redraws a tab: a shown one gets "Claude changed this graph · Update", a hidden one an unread dot.
+  - *Presence* (`presence.js`): the header's chip, "Claude · running … · 4.2 s" with Cancel, "waiting on you · N proposals", "idle" or "paused", with Pause or Resume, and your initial. The status bar says how many are in the session.
+  - *The agent's selection* is dashed mint halos with a "Claude is looking at N" label that follows the camera, and a legend.
+  - *Previews*: `results.previewProposal`, `exitPreview` and `applyProposal` draw a proposal's delta as ghosts under a dashed banner; Esc leaves it. A `.graph` proposal is previewed in a temporary tab.
+  - *The Record* (`history.js`, `mountRecord`; History renamed): author bars, violet for you and mint for an agent; filters All, You, the agent, Findings; a running entry with its time and Cancel, replaced in place when done; notes with their anchors; finding cards (drafting, new, opened, kept, dismissed) and proposal cards (pending, previewing, declined, stale; an applied one is its step, crediting both); a composer for SQL, a dot-command or a note, which can attach your selection. Copy as SQL keeps kept findings as comments and applied steps.
+  - *The scripted agent* (`web/scripts/agent.ts`, the Bridges demo in `agent-demo.json`) drives a session from a script, for the demo and the suites `paired`, `workspace` and `record`.
+  - *Not yet:* an agent's turn (what it read, its steps grouped), which the protocol does not carry; a page keeping its client id across a reload, so its tabs stay its own; the log layout (board H2) as a layout of its own.
 - **The inspector (URSA-23):** `inspector.js`, with `inspector.css`. It shows what was selected last, in full: a node or an edge in a Graph view, or a table's row. The graph's is the graph pane's own inspector (`graph-inspector.js`), docked in the panel through `createPane`'s `inspector` option rather than floating over the view: the same label, degree, row or rows, and buttons (expand, hide, pin, path from here), whose commands go through the sink to History, marked as from the inspector; docked, it has no close button and the view keeps no room for it, and it tells its host what it shows (an `inspectorchange` event). The shell passes no mount, so its floating inspector is as it was. A table's selected row is its active cell's (`table.js`: picked by the pointer or the keyboard, marked in the gutter), shown one field a line, its name and type beside its whole value. When the selection shown goes (cleared, its drawing or its tab closed), the panel shows the other if there is one, and else says what to select. The fields are one Tab stop; `i` in the graph moves into the panel and Esc goes back; what it shows is said politely. *(Decided in URSA-23: one inspector, in the panel, not one over the graph and one beside it. A page that hides the right column hides the inspector with it.)*
 
 **The result tabs (URSA-14).** `results.js` and `table.js`, with `results.css`.
@@ -400,8 +468,8 @@ The protocol makes an agent a second client of the same session. That gives the 
     - `catalog`, `sources`, `graph_open` and `graph_explore`;
     - `graph_snapshot`, a PNG of the graph view as the human sees it, through the view's offscreen read-back (`ursa-viz`'s snapshot), which the page sends on request;
     - `selection`, the nodes the human has selected.
-- **C4, paired mode:**
-  - The agent's requests run on the human's session. They appear in the console's History and the graph pane as they happen (the `activity` and `graph` events), marked as the agent's.
+- **C4, paired mode** (§4.8 has the protocol):
+  - The agent's requests run on the human's session. They appear in the console's Record (History, renamed) as they happen, marked as the agent's. The agent draws in graph tabs of its own, and changes one of the human's only through a proposal the human applies: the human's view changes only when the human acts.
   - The human can pause the agent's queue, and the session can be `--read-only`.
   - `explorer.selection` (graph-explorer.md §4, #447) lets the agent query what the human picked: "why are these five connected?"
 

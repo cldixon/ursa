@@ -199,6 +199,86 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   values are the same; only the column type changes, and only for string ids.
   The default, `'utf8'`, is unchanged. For measurement; it may change or go.
 
+- **The console's History is the Record: what you and an agent did, and
+  said, in one list** (URSA-93, URSA-94, `design/console.md` §4.8). Each
+  entry has a bar in its author's colour, violet for you and mint for the
+  agent, and says "You" for this page and the agent by name. A running step
+  shows as running, its time ticking, with Cancel (`cancel {client}` for an
+  agent's), and is replaced in place when it ends. Filters (All, You, the
+  agent, Findings) are kept in the browser. A composer under the list posts
+  a note, with your selection attached if you choose, or runs SQL or a
+  dot-command. Findings and proposals are cards that change in place with
+  their state: a finding is drafting, new, opened (its graph shown), kept or
+  dismissed, with Undo; a proposal is pending, previewing, applied (its step
+  credits both: "Claude proposed · you applied"), declined, with Undo, or
+  out of date, with Ask Claude to redo. New findings and proposals are
+  announced politely. Copy as SQL keeps applied steps and kept findings (as
+  `-- finding:` lines) and leaves out notes, dismissed findings and declined
+  proposals. Covered by `web/tests/console-record.ts`, which drives an agent
+  over a WebSocket of its own, and `web/tests/console-history.ts`.
+- **Paired mode: a human and an agent in one shared session** (URSA-89,
+  URSA-97, `design/console.md` §4.8). `ursa serve` gives each connection a
+  client id and sends `presence` as clients join and leave. Each drawing is
+  a graph tab with an owner, up to eight; an agent explores only its own
+  tabs, and changes a human's only through `proposal.post`, which the human
+  previews, applies or declines. Steps are sent as `running` when they start
+  and `done` when they end. A human can stop an agent's request with
+  `cancel {client}` and hold its requests with `agent.pause`. Selections,
+  notes and findings are shared, and `explorer.selection` queries what each
+  client has selected. The shell's one graph works as before. Covered by
+  `ursa-shell/src/session_paired_tests.rs` and `ursa-server/tests/paired.rs`.
+- **A scripted agent pairs with the console** (URSA-90). `web/scripts/agent.ts`
+  joins `ursa serve`'s shared session as an agent, with the token in the
+  socket's address and the page's `Origin`, and runs a script of protocol
+  steps, logging each reply and event. Its demo, `agent-demo.json`, tells
+  the karate club's "Bridges" story: a tab of its own, `.expand` and
+  `.find`, a selection, a note, a finding from drafting to new, and a
+  proposal on the human's tab. `web/tests/console-paired.ts` runs it beside a
+  human client and checks presence, `forbidden`, that the human's tab
+  changes only when a proposal is applied, preview, apply, `cancel {client}`
+  and pause; `console-all.ts` runs it as `paired`.
+- **The console is a workspace a human and an agent share** (URSA-97,
+  URSA-94, C4). A result's drawing is a graph tab of its own, and switching
+  tabs puts each drawing back as it was left, positions and camera, with no
+  call to the engine. The agent's graph tabs are tabs too, with a mint dot
+  beside your violet ones. Its changes never redraw what you see: a shown
+  tab says "Claude changed this graph · Update", and a hidden one gets an
+  unread dot. The header shows what the agent is doing ("running louvain ·
+  4.2 s", with Cancel), Pause and Resume, and your initials; the status bar
+  says how many share the session. The agent's selection is drawn as dashed
+  mint halos with "Claude is looking at 3", and yours is sent to the
+  session. A proposal can be previewed as ghosts under a banner (Apply, Exit
+  preview, Esc), with nothing applied until you choose; the Record calls
+  `results.previewProposal`, `exitPreview`, `applyProposal` and `showGraph`.
+  `web/tests/console-workspace.ts` checks it in the browser, with
+  `scripts/agent.ts` as the agent; `console-all.ts` runs it as `workspace`.
+- **The design system names who did a thing: you or the agent**
+  (URSA-91). `ursa-design` gains actor tokens that follow the mode but not
+  the palette: `--ursa-actor-you` (violet), and the agent's mint in
+  `--ursa-actor-agent`, `-fill`, `-tint`, `-rule` and `-dash`, with
+  `--ursa-on-actor-agent` for text on the fill. Their contrast floors join
+  the token tests, and `web/tests/app-ground.test.ts` checks them on the
+  apps' black ground too.
+
+- **The graph view draws the agent's side of paired mode** (C4): another
+  client's selection as a dashed mint ring round each of its nodes, beside
+  the person's own selection ring and never changing it, and a proposal's
+  delta previewed as ghosts (hollow dashed nodes and dashed edges for what
+  it would add, struck nodes for what it would hide) with nothing written
+  to the drawing, so ending the preview leaves the frame as it was, bit
+  for bit. A preview places a new node where applying the delta would
+  start it. `ursa-viz` has `setOtherSelection`, `otherSelectionBox` (for a
+  label such as "Claude is looking at 3"), `setGhost`, `clearGhost`,
+  `ghostCounts` and `setCamera`, and the themes `agent` and `ghost`
+  colours (`--graph-agent`, `--graph-ghost`); the graph pane has
+  `setOtherSelection`, `otherSelectionBox`, `onFrame`, `preview`,
+  `exitPreview`, and `snapshotState` and `restoreState` (positions, camera
+  and both selections) for graph tabs. `ursa-viz`'s `ghost` tests check
+  the placement against `applyDelta`'s, what goes and comes back, a
+  refused delta and an undo previewed; `highlight`'s check the new flag
+  and that the agent and ghost colours are at least 3:1 and apart from
+  the others; `render`'s check the shader and its uniforms.
+
 ### Changed
 
 - **A list-valued `SET` is a clear error** (URSA-140): `SET name = ['a']`
@@ -239,6 +319,28 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   reach every other node. `n` counts every node, so with a vertex table
   more keys give lower scores. `wf_improved => false` gives the unscaled
   score.
+
+- **The graph view's selection is your colour, and its pins are sky**
+  (URSA-91). Selection rings take `--ursa-actor-you`, so selected and mine
+  are one idea; pins leave mint for Borealis's sky (#1450B4 by day,
+  #7FC4F2 by night), which the agent now owns: `--graph-agent` for its
+  nodes and `--graph-ghost` for a proposal's ghost nodes. The ground test
+  checks each mark is 3:1 on the ground and its own colour.
+- **The console is set in Geist Mono, as the shell and the site are**
+  (URSA-92). Its editor, results, panels and Inspector use the design
+  system's `--ursa-font-mono` in place of IBM Plex Mono, which the build no
+  longer copies and the page no longer loads.
+- **The Catalog leads with graphs and your tables** (URSA-92). Property
+  graphs come first, then the tables and views, at the top level: the
+  engine's `datafusion › public` folders are no longer shown. Other schemas
+  and attached databases follow as folders, and system schemas come last,
+  closed. The engine sends no row counts, so a table still shows its column
+  count. `tests/console-panels.ts` checks the order, the flat list and the
+  tree's keys.
+- **A focused panel is no longer marked like a selection** (URSA-92). F6 or
+  a skip link marks the panel with a 1px inset line in the muted text
+  colour and a bar before its title, in place of the violet ring, so it
+  stays plainly visible. `tests/console.ts` checks it.
 
 ### Removed
 
@@ -321,6 +423,28 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   `Physical plan does not support logical expression OuterReferenceColumn`.
   A pattern still cannot read a table outside it; join on its output
   columns.
+
+- **The console's first run no longer fails** (URSA-92). The editor began
+  with a query of `karate_edges.parquet`, which most roots do not have. It
+  now starts empty, and the empty editor says what to do: pick a file in
+  Sources or a table in the Catalog, or type SQL, with the keys to run it.
+  The keys are no longer shown over the editor at all times, and the old
+  starter text, kept untouched, reads as empty. `tests/console-editor.ts`
+  checks the empty state, that it goes with text, and the old text.
+- **A failed statement's error is shown once** (URSA-92). The editor shows
+  it at the statement, as before; the Results panel no longer repeats the
+  message, but says in one line that the statement failed and that the
+  error is in the editor. History keeps its summary line. A query run from
+  History, with no editor in the way, still shows the whole error over the
+  results. `tests/console-editor.ts` checks the Results panel's line.
+- **Floats no longer print binary noise in the console** (URSA-92). The
+  result table and the Inspector show numbers by type: integers grouped in
+  thousands (`1,234,567`), floats to six significant digits with trailing
+  zeros dropped (`0.3`, not `0.30000000000000004`), and an exponent only
+  below 0.0001 or from 10^15. The whole value is in the tooltip, and Ctrl+C
+  and Export are unchanged. `tests/numbers.test.ts` covers the rules, and
+  the results and Inspector e2e tests check what is shown, the tooltip and
+  the copy.
 
 ## [0.15.3] — 2026-12-13
 

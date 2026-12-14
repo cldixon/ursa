@@ -703,71 +703,18 @@ impl LiveResult {
         Ok(changes)
     }
 
-    /// Give the new nodes without a position one: beside the placed node a
-    /// new edge joins each to, the `k`-th around a node `k` golden angles
-    /// round and a little farther out; or, with no such edge, around the
-    /// middle of the drawing.
+    /// Give the new nodes without a position one ([`place_beside`]).
     fn place(&self, new_nodes_from: usize, new_edges_from: usize, parts: &mut Parts<'_>) {
-        let (x, y) = (&mut *parts.x, &mut *parts.y);
-        let n = x.len();
-        // The drawing's extent, without the nodes to place: of a few
-        // thousand of its nodes, evenly taken, so that it costs the same
-        // for any graph.
-        let stride = new_nodes_from.div_ceil(PLACE_SAMPLE).max(1);
-        let sample = |v: &[f32]| -> Vec<f32> {
-            v[..new_nodes_from]
-                .iter()
-                .step_by(stride)
-                .copied()
-                .collect()
-        };
-        let placed = bounds(&sample(x), &sample(y));
-        let (centre, step) = match placed {
-            Some((x0, y0, x1, y1)) => {
-                let area = (x1 - x0).max(1e-3) * (y1 - y0).max(1e-3);
-                (
-                    ((x0 + x1) / 2.0, (y0 + y1) / 2.0),
-                    0.5 * (area / new_nodes_from as f32).sqrt(),
-                )
-            }
-            None => ((0.0, 0.0), 1.0),
-        };
-        let mut children: HashMap<usize, u32> = HashMap::new();
-        let mut beside = |x: &mut [f32], y: &mut [f32], i: usize, parent: Option<usize>| {
-            let (px, py) = parent.map_or(centre, |p| (x[p], y[p]));
-            let k = children.entry(parent.unwrap_or(usize::MAX)).or_insert(0);
-            let (angle, r) = (*k as f32 * GOLDEN_ANGLE, step * ((*k + 1) as f32).sqrt());
-            *k += 1;
-            x[i] = px + r * angle.cos();
-            y[i] = py + r * angle.sin();
-        };
-        let (src, dst) = (
+        let (x, new_x) = parts.x.split_at_mut(new_nodes_from);
+        let (y, new_y) = parts.y.split_at_mut(new_nodes_from);
+        place_beside(
+            x,
+            y,
+            new_x,
+            new_y,
             &self.result.src()[new_edges_from..],
             &self.result.dst()[new_edges_from..],
         );
-        // A node placed in one pass can be the parent in the next: a chain
-        // of new nodes takes a pass a link.
-        loop {
-            let mut placed_any = false;
-            for (&s, &d) in src.iter().zip(dst) {
-                let (s, d) = (s as usize, d as usize);
-                let todo = |i: usize| i >= new_nodes_from && x[i].is_nan();
-                match (todo(s), todo(d)) {
-                    (true, false) => beside(x, y, s, Some(d)),
-                    (false, true) => beside(x, y, d, Some(s)),
-                    _ => continue,
-                }
-                placed_any = true;
-            }
-            if !placed_any {
-                break;
-            }
-        }
-        for i in new_nodes_from..n {
-            if x[i].is_nan() {
-                beside(x, y, i, None);
-            }
-        }
     }
 
     fn counts(&self) -> &Counts {
@@ -859,6 +806,79 @@ impl LiveResult {
                 range: self.size_range.filter(|r| r.0 <= r.1),
             },
             color,
+        }
+    }
+}
+
+/// Give the new nodes without a position one: beside the placed node a
+/// new edge joins each to, the `k`-th around a node `k` golden angles
+/// round and a little farther out; or, with no such edge, around the
+/// middle of the drawing. What a delta's new nodes start from
+/// ([`LiveResult::apply`]), and where a preview draws them
+/// ([`crate::ghost`]).
+///
+/// `x` and `y` are the placed nodes, `0..x.len()`; `new_x` and `new_y`
+/// the new ones, from `x.len()` on, `NaN` where one is to be placed.
+/// `src` and `dst` are the new edges, by node index.
+pub(crate) fn place_beside(
+    x: &[f32],
+    y: &[f32],
+    new_x: &mut [f32],
+    new_y: &mut [f32],
+    src: &[u32],
+    dst: &[u32],
+) {
+    let from = x.len();
+    // The drawing's extent, without the nodes to place: of a few
+    // thousand of its nodes, evenly taken, so that it costs the same
+    // for any graph.
+    let stride = from.div_ceil(PLACE_SAMPLE).max(1);
+    let sample = |v: &[f32]| -> Vec<f32> { v.iter().step_by(stride).copied().collect() };
+    let placed = bounds(&sample(x), &sample(y));
+    let (centre, step) = match placed {
+        Some((x0, y0, x1, y1)) => {
+            let area = (x1 - x0).max(1e-3) * (y1 - y0).max(1e-3);
+            (
+                ((x0 + x1) / 2.0, (y0 + y1) / 2.0),
+                0.5 * (area / from as f32).sqrt(),
+            )
+        }
+        None => ((0.0, 0.0), 1.0),
+    };
+    let mut children: HashMap<usize, u32> = HashMap::new();
+    let mut beside = |nx: &mut [f32], ny: &mut [f32], i: usize, parent: Option<usize>| {
+        let (px, py) = match parent {
+            None => centre,
+            Some(p) if p < from => (x[p], y[p]),
+            Some(p) => (nx[p - from], ny[p - from]),
+        };
+        let k = children.entry(parent.unwrap_or(usize::MAX)).or_insert(0);
+        let (angle, r) = (*k as f32 * GOLDEN_ANGLE, step * ((*k + 1) as f32).sqrt());
+        *k += 1;
+        nx[i - from] = px + r * angle.cos();
+        ny[i - from] = py + r * angle.sin();
+    };
+    // A node placed in one pass can be the parent in the next: a chain
+    // of new nodes takes a pass a link.
+    loop {
+        let mut placed_any = false;
+        for (&s, &d) in src.iter().zip(dst) {
+            let (s, d) = (s as usize, d as usize);
+            let todo = |i: usize| i >= from && new_x.get(i - from).is_some_and(|v| v.is_nan());
+            match (todo(s), todo(d)) {
+                (true, false) => beside(new_x, new_y, s, Some(d)),
+                (false, true) => beside(new_x, new_y, d, Some(s)),
+                _ => continue,
+            }
+            placed_any = true;
+        }
+        if !placed_any {
+            break;
+        }
+    }
+    for i in from..from + new_x.len() {
+        if new_x[i - from].is_nan() {
+            beside(new_x, new_y, i, None);
         }
     }
 }

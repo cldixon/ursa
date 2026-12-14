@@ -16,7 +16,7 @@
  *   `<style>` elements xterm.js adds at run time for its DOM renderer (the
  *   cell size and the theme's colours); their contents change with the font
  *   and theme, so no hash can name them.
- * - `font-src 'self'`: Geist, Geist Mono and IBM Plex Mono, under /fonts/.
+ * - `font-src 'self'`: Geist and Geist Mono, under /fonts/.
  * - `img-src 'self'`: the shell has no images and no favicon, but a browser
  *   asks for /favicon.ico by itself; it may, and gets a 404, not a CSP error.
  * - `base-uri 'none'`, `form-action 'none'`, `object-src 'none'`: the page

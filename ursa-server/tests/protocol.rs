@@ -287,14 +287,34 @@ async fn it_stops_cleanly_whenever_it_is_asked() {
 }
 
 /// The next message that is not an `activity` event (which
-/// [`every_connection_on_a_session_hears_its_activity`] checks).
+/// [`every_connection_on_a_session_hears_its_activity`] checks) or a
+/// `presence` one (`tests/paired.rs`).
 async fn next_but_activity(socket: &mut common::Socket) -> Value {
     loop {
         let message = next_message(socket).await;
-        if message["event"] != "activity" {
+        if message["event"] != "activity" && message["event"] != "presence" {
             return message;
         }
     }
+}
+
+/// The next message but `presence` and a step's `running` entry (§4.8): a
+/// done entry, an event or a reply.
+async fn next_done(socket: &mut common::Socket) -> Value {
+    loop {
+        let message = next_message(socket).await;
+        let running = message["event"] == "activity" && message["state"] == "running";
+        if message["event"] != "presence" && !running {
+            return message;
+        }
+    }
+}
+
+/// A client as the session names it, without the id the server gave it.
+fn named(client: &Value) -> Value {
+    let mut client = client.clone();
+    client.as_object_mut().unwrap().remove("id");
+    client
 }
 
 /// The `catalog` event goes to every connection on the session, before the
@@ -355,9 +375,12 @@ async fn every_connection_on_a_session_hears_its_activity() {
         &[],
     )
     .await;
-    let event = next_message(&mut console).await;
+    let event = next_done(&mut console).await;
     assert_eq!(event["event"], "activity", "{event}");
-    assert_eq!(event["client"], json!({"name": "console", "kind": "human"}));
+    assert_eq!(
+        named(&event["client"]),
+        json!({"name": "console", "kind": "human"})
+    );
     assert_eq!(
         (
             event["op"].as_str(),
@@ -370,17 +393,20 @@ async fn every_connection_on_a_session_hears_its_activity() {
     // Then the reply, with its rows.
     assert_eq!(receive(&mut console).await.0["id"], 1);
     // The second connection hears it too.
-    assert_eq!(next_message(&mut agent).await, event);
+    assert_eq!(next_done(&mut agent).await, event);
 
     // The agent's request is the agent's, though the session is shared.
     send(&mut agent, 1, "query", json!({"sql": "SELECT nope"}), &[]).await;
-    let failed = next_message(&mut console).await;
-    assert_eq!(failed["client"], json!({"name": "claude", "kind": "agent"}));
+    let failed = next_done(&mut console).await;
+    assert_eq!(
+        named(&failed["client"]),
+        json!({"name": "claude", "kind": "agent"})
+    );
     assert!(
         failed["error"].as_str().unwrap().contains("nope"),
         "{failed}"
     );
-    assert_eq!(next_message(&mut agent).await, failed);
+    assert_eq!(next_done(&mut agent).await, failed);
     assert_eq!(receive(&mut agent).await.0["id"], 1);
 
     // A session of its own hears none of it.

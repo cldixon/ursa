@@ -20,7 +20,8 @@ use ursa_core::algo::{fa2_seed_positions, Fa2Params};
 use ursa_core::topology::UndirectedCsr;
 
 use crate::budget::{split, total_units, Frame, FrameBudget};
-use crate::highlight::{flag, BadHighlight, HighlightState, MARK_REACH};
+use crate::ghost::{Ghost, GhostCounts};
+use crate::highlight::{flag, BadHighlight, HighlightState, MARK_REACH, OTHER_REACH};
 use crate::interact::nearest_edge;
 use crate::live::{Changes, Drawn, Info, LiveResult, Parts};
 use crate::model::{GraphDelta, GraphResult, ModelError, Op, Room, Source, UgrError};
@@ -105,6 +106,8 @@ pub struct View {
     /// The detail texture: what it holds, and the refinement that fills
     /// it ([`crate::refine`]).
     detail: Detail,
+    /// A proposal's preview, drawn over the rest ([`View::set_ghost`]).
+    ghost: Option<Ghost>,
 }
 
 /// The detail texture's side of a view.
@@ -653,6 +656,7 @@ impl View {
             spatial: Spatial::default(),
             level: None,
             detail: Detail::default(),
+            ghost: None,
         };
         view.spatial.max_radius = max_radius(&view.style.radius);
         if view.live.is_some() {
@@ -739,6 +743,10 @@ impl View {
                 theme: &self.theme,
             },
         )?;
+        // A preview was read against the result as it was.
+        if self.ghost.take().is_some() {
+            self.renderer.set_ghost(device, queue, &[], &[]);
+        }
         if let Some((x, y)) = positions {
             self.x.copy_from_slice(x);
             self.y.copy_from_slice(y);
@@ -1107,6 +1115,115 @@ impl View {
                 .collect();
             self.renderer.set_front_nodes(device, queue, &nodes);
         }
+        if front && self.ghost.is_some() {
+            self.upload_ghost(device, queue);
+        }
+    }
+
+    /// Preview `delta` (paired mode's proposal): draw what it would add and
+    /// take away as ghosts over the view ([`crate::ghost`]), until
+    /// [`View::clear_ghost`]. Nothing is written to the result, the
+    /// positions, the flags or the camera: clearing it leaves the frame as
+    /// it was. One preview at a time: this replaces the last. Applying a
+    /// delta ([`View::apply`]) clears it.
+    ///
+    /// The view must have been made from a result. If an index the delta
+    /// names is not there, nothing changes.
+    pub fn set_ghost(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        delta: &GraphDelta,
+    ) -> Result<GhostCounts, ModelError> {
+        let Some(live) = self.live.as_ref() else {
+            return Err(ModelError(
+                "this view was not made from a result, so it has none to preview a delta on".into(),
+            ));
+        };
+        let ghost = Ghost::plan(live.result(), delta)?;
+        let counts = ghost.counts();
+        self.ghost = Some(ghost);
+        self.upload_ghost(device, queue);
+        Ok(counts)
+    }
+
+    /// Stop previewing: no ghost is drawn. Returns whether there was one.
+    pub fn clear_ghost(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+        if self.ghost.take().is_none() {
+            return false;
+        }
+        self.renderer.set_ghost(device, queue, &[], &[]);
+        self.detail.stale = true;
+        true
+    }
+
+    /// What the preview shows, if there is one ([`View::set_ghost`]).
+    pub fn ghost_counts(&self) -> Option<GhostCounts> {
+        self.ghost.as_ref().map(Ghost::counts)
+    }
+
+    /// Write the preview's ghosts where the nodes are now.
+    fn upload_ghost(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let Some(ghost) = &self.ghost else {
+            return;
+        };
+        let flags = self.highlight.flags();
+        let hidden = |v: u32| flags[v as usize] & flag::HIDDEN != 0;
+        let (nodes, edges) = ghost.instances(&self.x, &self.y, &self.style.radius, hidden);
+        let nodes: Vec<FrontNode> = nodes
+            .iter()
+            .map(|n| FrontNode::ghost(n.x, n.y, n.radius, n.going))
+            .collect();
+        self.renderer.set_ghost(device, queue, &nodes, &edges);
+        // Ghosts are drawn over the texture: the canvas needs a frame.
+        self.detail.stale = true;
+    }
+
+    /// The box around another client's selection ([`flag::OTHER`]) as it
+    /// is drawn, its dashed rings included: `(left, top, right, bottom)`
+    /// in canvas pixels, and how many shown nodes it has. `None` with none.
+    pub fn other_selection_box(&self) -> Option<((f32, f32, f32, f32), usize)> {
+        let scale = self.radius_scale();
+        let mut count = 0;
+        let mut b = (
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        );
+        for i in self.highlight.other_nodes() {
+            let i = i as usize;
+            let (px, py) = self.camera.to_pixel(self.x[i], self.y[i]);
+            if !(px.is_finite() && py.is_finite()) {
+                continue;
+            }
+            let reach = (self.style.radius[i] * scale).max(crate::highlight::MIN_FRONT_RADIUS)
+                + OTHER_REACH;
+            b = (
+                b.0.min(px - reach),
+                b.1.min(py - reach),
+                b.2.max(px + reach),
+                b.3.max(py + reach),
+            );
+            count += 1;
+        }
+        (count > 0).then_some((b, count))
+    }
+
+    /// Put the camera at `center`, `pixels_per_unit` canvas pixels a unit
+    /// of the layout (as [`View::camera`] gave them): a drawing's camera
+    /// saved and restored. It stops following the layout, as a pan does.
+    pub fn set_camera(&mut self, center: (f32, f32), pixels_per_unit: f32) {
+        if !(center.0.is_finite() && center.1.is_finite())
+            || !(pixels_per_unit.is_finite() && pixels_per_unit > 0.0)
+        {
+            return;
+        }
+        self.moved();
+        self.follow = false;
+        self.camera.center = center;
+        self.camera.pixels_per_unit = pixels_per_unit;
+        self.uncull();
     }
 
     /// The highlight and the hidden nodes of `result`

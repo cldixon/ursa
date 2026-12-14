@@ -1,0 +1,59 @@
+{
+  "name": "Bridges",
+  "about": "Who ties Zachary's karate club together? The human shows Mr. Hi's circle; the agent finds the members whose ties cross to the Officer's side, draws them in a tab of its own, writes it up, and proposes the step that shows it in the human's tab.",
+  "needs": "A graph `karate` (members, ties) and a tab the human shows: README.md, 'The scripted agent'.",
+  "steps": [
+    { "op": "clients", "save": "who", "say": "Who is here, and which tab does the human show?" },
+    { "op": "graphs", "say": "The open tabs, and whose each is." },
+    {
+      "op": "query",
+      "args": { "sql": "SELECT a.id AS member, a.club, count(*) AS ties_across FROM ties t JOIN members a ON a.id = t.src JOIN members b ON b.id = t.dst WHERE a.club <> b.club GROUP BY a.id, a.club ORDER BY ties_across DESC, member" },
+      "save": "across",
+      "say": "Which members have ties to the other faction?"
+    },
+    {
+      "op": "graph.open",
+      "args": { "text": "SELECT * FROM hop(karate, seeds => [33], steps => 1, direction => 'both')", "new": true, "title": "Bridges" },
+      "save": "mine",
+      "say": "A tab of my own: the Officer's circle."
+    },
+    { "op": "finding.post", "args": { "state": "drafting", "graph": "$mine.graph", "steps": ["$across.entry"] }, "save": "draft", "say": "Start a finding, still drafting." },
+    { "op": "graph.explore", "args": { "graph": "$mine.graph", "command": ".expand 32" }, "save": "expanded", "say": "Expand 32: it brings in 2, from Mr. Hi's side." },
+    { "op": "graph.find", "args": { "graph": "$mine.graph", "command": ".find WHERE club = 'Mr. Hi'" }, "save": "found", "say": "Find Mr. Hi's members in the Officer's circle." },
+    { "op": "selection.set", "args": { "graph": "$mine.graph", "nodes": "$found.selected" }, "say": "Keep them as my selection, for the human to see." },
+    { "op": "graph.focus", "args": { "graph": "$mine.graph" }, "say": "Say which tab I am showing." },
+    {
+      "op": "query",
+      "args": { "sql": "SELECT b.id, m.club, b.betweenness FROM betweenness(karate) b JOIN members m ON m.id = b.id ORDER BY b.betweenness DESC LIMIT 5" },
+      "save": "rank",
+      "say": "Does betweenness agree?"
+    },
+    {
+      "op": "note.post",
+      "args": { "text": "These four of Mr. Hi's members reach into the Officer's circle. 2 has four ties across, more than anyone.", "anchor": { "selection": { "graph": "$mine.graph", "nodes": "$found.selected" } } },
+      "say": "A note on the selection."
+    },
+    {
+      "op": "finding.set",
+      "args": {
+        "id": "$draft.id",
+        "state": "new",
+        "claim": "Member 2 is the club's bridge",
+        "body": "Of the eleven ties between the factions, four are 2's, and 2 has the highest betweenness. Expanding 32 in the Officer's circle brings in 2 and nobody else.",
+        "steps": ["$across.entry", "$expanded.entry", "$rank.entry"]
+      },
+      "say": "The finding is ready: drafting to new."
+    },
+    {
+      "op": "proposal.post",
+      "args": { "summary": "Show 2's ties to the Officer's side", "command": ".expand 2", "graph": "$who.clients[kind=human].graph" },
+      "save": "proposal",
+      "say": "Propose the step in the human's tab: theirs to preview and apply."
+    },
+    {
+      "op": "note.post",
+      "args": { "text": "Preview it: 9, 27, 28 and 32 join, all of them the Officer's.", "anchor": { "proposal": "$proposal.id" } },
+      "say": "And say what to look for."
+    }
+  ]
+}

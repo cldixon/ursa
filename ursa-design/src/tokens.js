@@ -103,9 +103,35 @@ export const codeRoles = {
   "code-error": "error",
 };
 
+/**
+ * Actors: who did something, in a paired session (URSA-91). "You" is the
+ * person at the keyboard (selected and mine are one idea); "agent" is the
+ * agent working with them, in mint. These do not follow data-palette: they
+ * are the same over Night and Borealis and change only with the mode.
+ *   actor-you          your marks: text, rings, selection
+ *   actor-agent        the agent's text and borders
+ *   actor-agent-fill   a solid agent fill (the Apply button); dark mode's
+ *                      mint is a fill only behind dark text
+ *   on-actor-agent     text on that fill
+ *   actor-agent-tint   the agent's quiet background (a proposal card)
+ *   actor-agent-rule   the agent's hairline, decoration only
+ *   actor-agent-dash   the dashed "not yet" border: 3:1, so it can be seen
+ */
+export const actors = {
+  //                     light       dark
+  "actor-you": ["#6A4CF0", "#9B85FF"],
+  "actor-agent": ["#0E7A5C", "#34D6A6"],
+  "actor-agent-fill": ["#0E7A5C", "#34D6A6"],
+  "on-actor-agent": ["#FFFFFF", "#062A22"],
+  "actor-agent-tint": ["#EAF8F3", "#0F1F1B"],
+  "actor-agent-rule": ["#A8DCCB", "#2A5A4B"],
+  "actor-agent-dash": ["#5A9783", "#2F6F5C"],
+};
+
 /** The contrast each role needs against the page it sits on (WCAG AA). */
 export const contrastFloors = [
-  // [foreground role, background role, minimum ratio]
+  // [foreground role, background role, minimum ratio, palettes it holds in
+  // (all when absent)]
   ["fg", "bg", 7],
   ["muted", "bg", 4.5],
   ["link", "bg", 4.5],
@@ -116,6 +142,21 @@ export const contrastFloors = [
   ["link", "surface", 4.5],
   ["accent", "surface", 4.5],
   ["on-primary", "primary", 4.5],
+  // Actors. Text roles take 4.5:1, marks that are not text (the fill's edge,
+  // the dashed border) 3:1. Borealis's dark ground is a bright navy, and two
+  // floors hold only over Night (and the apps' black, tested in web/): your
+  // violet on Borealis's dark panel is 3.8:1 and the dash on its ground
+  // 2.3:1. Nothing uses Borealis in dark mode yet.
+  ["actor-you", "bg", 4.5],
+  ["actor-you", "surface", 4.5, ["night"]],
+  ["actor-agent", "bg", 4.5],
+  ["actor-agent", "surface", 4.5],
+  ["actor-agent", "actor-agent-tint", 4.5],
+  ["fg", "actor-agent-tint", 4.5],
+  ["muted", "actor-agent-tint", 4.5],
+  ["on-actor-agent", "actor-agent-fill", 4.5],
+  ["actor-agent-fill", "bg", 3],
+  ["actor-agent-dash", "bg", 3, ["night"]],
 ];
 
 export const type = {

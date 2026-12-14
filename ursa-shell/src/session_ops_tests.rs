@@ -368,7 +368,7 @@ async fn sources_attach_is_attach() {
     let attached = shell
         .handle("sources.attach", json!({"url": url}), Vec::new())
         .await;
-    assert_eq!(attached.unwrap().result, json!({}));
+    assert_eq!(attached.unwrap().result, json!({"entry": 2}));
     let _ = shell.take_events().await;
     let created = op_events(
         &mut shell,
