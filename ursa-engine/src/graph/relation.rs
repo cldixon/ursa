@@ -2900,7 +2900,11 @@ fn reads_only_files(source: &Arc<dyn TableSource>) -> bool {
     let Ok(provider) = source_as_provider(source) else {
         return false;
     };
-    if provider.downcast_ref::<ListingTable>().is_some() {
+    if provider.downcast_ref::<ListingTable>().is_some()
+        || provider
+            .downcast_ref::<crate::hive::HiveFileTable>()
+            .is_some()
+    {
         return true;
     }
     match provider.downcast_ref::<ViewTable>() {

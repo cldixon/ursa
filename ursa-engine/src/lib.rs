@@ -22,10 +22,13 @@ pub mod error;
 mod file_table;
 mod geo_functions;
 pub mod graph;
+pub mod hive;
 pub mod notices;
 pub mod options;
 pub mod paths;
 pub mod read_functions;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod remote_cache;
 pub mod serial;
 pub mod session_files;
 pub mod stores;

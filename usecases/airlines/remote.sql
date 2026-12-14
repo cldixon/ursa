@@ -2,8 +2,8 @@
 --   ursa -f usecases/airlines/remote.sql
 -- Each month is one Parquet file under https://data.ursagraph.dev/usecases/airlines/v1/
 -- (manifest.json lists them). HTTPS cannot list a directory, so the months are named;
--- with S3 credentials for the bucket, a glob over t100/segment/ reads them all and
--- adds year and month columns from the path.
+-- the view still gets year and month columns from the year=/month= directories.
+-- What is read is kept in Ursa's local cache, so a second run reads nothing remote.
 
 -- A year of US domestic flights, read straight from R2: one Parquet file per month.
 CREATE VIEW segments AS

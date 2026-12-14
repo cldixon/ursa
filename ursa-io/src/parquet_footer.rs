@@ -128,15 +128,26 @@ pub async fn check_listed_files(state: &dyn Session, table: &ListingTable) -> Re
     if options.format.downcast_ref::<ValidParquet>().is_none() {
         return Ok(());
     }
+    // The locations at once: each is a round trip over object storage.
+    let mut checks = Vec::new();
     for url in table.table_paths() {
-        let store = state.runtime_env().object_store(url)?;
-        let mut files = url
-            .list_all_files(state, store.as_ref(), &options.file_extension)
-            .await?;
-        while let Some(file) = files.try_next().await? {
-            if file.size == 0 {
-                check_parquet_file(store.as_ref(), &file).await?;
-            }
+        checks.push(check_location(state, url, &options.file_extension));
+    }
+    futures::future::try_join_all(checks).await?;
+    Ok(())
+}
+
+/// [`check_listed_files`] for one location.
+async fn check_location(
+    state: &dyn Session,
+    url: &datafusion::datasource::listing::ListingTableUrl,
+    extension: &str,
+) -> Result<()> {
+    let store = state.runtime_env().object_store(url)?;
+    let mut files = url.list_all_files(state, store.as_ref(), extension).await?;
+    while let Some(file) = files.try_next().await? {
+        if file.size == 0 {
+            check_parquet_file(store.as_ref(), &file).await?;
         }
     }
     Ok(())
@@ -185,7 +196,24 @@ impl ValidParquet {
             .insert(key);
         Ok(())
     }
+
+    /// [`ValidParquet::check`] each of `objects`, [`CONCURRENCY`] at a time:
+    /// over object storage each check is a round trip, so one file after
+    /// another costs a round trip per file (URSA-156).
+    async fn check_all(&self, store: &dyn ObjectStore, objects: Vec<ObjectMeta>) -> Result<()> {
+        for chunk in objects.chunks(CONCURRENCY) {
+            let mut checks = Vec::with_capacity(chunk.len());
+            for object in chunk {
+                checks.push(self.check(store, object));
+            }
+            futures::future::try_join_all(checks).await?;
+        }
+        Ok(())
+    }
 }
+
+/// How many files are checked, or listed, at once.
+pub const CONCURRENCY: usize = 32;
 
 #[async_trait]
 impl FileFormat for ValidParquet {
@@ -207,9 +235,7 @@ impl FileFormat for ValidParquet {
         store: &Arc<dyn ObjectStore>,
         objects: &[ObjectMeta],
     ) -> Result<datafusion::arrow::datatypes::SchemaRef> {
-        for object in objects {
-            self.check(store.as_ref(), object).await?;
-        }
+        self.check_all(store.as_ref(), objects.to_vec()).await?;
         self.inner.infer_schema(state, store, objects).await
     }
 
@@ -260,11 +286,13 @@ impl FileFormat for ValidParquet {
         // A file listed after the schema was inferred (a directory or glob
         // that gained one) is checked before it is opened.
         let store = state.runtime_env().object_store(&conf.object_store_url)?;
+        let mut files = Vec::new();
         for group in &conf.file_groups {
             for file in group.iter() {
-                self.check(store.as_ref(), &file.object_meta).await?;
+                files.push(file.object_meta.clone());
             }
         }
+        self.check_all(store.as_ref(), files).await?;
         self.inner.create_physical_plan(state, conf).await
     }
 
