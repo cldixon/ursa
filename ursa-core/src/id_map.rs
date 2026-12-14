@@ -731,6 +731,45 @@ fn gather_strings<'a>(
     Ok(unsafe { StringArray::new_unchecked(offsets, Buffer::from_vec(bytes), None) })
 }
 
+/// A `Utf8View` column of `n` rows whose row `r` is the value `at(r) = (s,
+/// i)`: row `i` of `sources[s]`. Each row is a 16-byte view into its
+/// source's own value buffer (ids of 12 bytes or fewer are held in the view
+/// itself): no id byte is copied, and the buffers are shared, not cloned
+/// (URSA-78). Each view is placed without reading any other row's, so a long
+/// column is built on every thread. Every `(s, i)` must be a row of a
+/// source; nulls are read as their (empty) value, so the sources should have
+/// none.
+///
+/// A source's buffer must stay under 4 GiB (a view's offset is a `u32`);
+/// a `Utf8` source always does.
+pub fn string_views(
+    sources: &[&StringArray],
+    n: usize,
+    at: impl Fn(usize) -> (usize, usize) + Sync,
+) -> StringViewArray {
+    use crate::parallel::*;
+    const CHUNK: usize = 4096;
+    let mut views = vec![0u128; n];
+    let fill = |(c, out): (usize, &mut [u128])| {
+        for (k, view) in out.iter_mut().enumerate() {
+            let (s, i) = at(c * CHUNK + k);
+            let source = sources[s];
+            let start = source.value_offsets()[i] as u32;
+            *view = arrow::array::builder::make_view(source.value(i).as_bytes(), s as u32, start);
+        }
+    };
+    if intern_in_parallel(n) {
+        views.par_chunks_mut(CHUNK).enumerate().for_each(fill);
+    } else {
+        views.chunks_mut(CHUNK).enumerate().for_each(fill);
+    }
+    let buffers: Vec<Buffer> = sources.iter().map(|s| s.values().clone()).collect();
+    // SAFETY: each view is `make_view` of a whole value of a source, whose
+    // bytes are valid UTF-8, at that value's place in the source's value
+    // buffer, which is buffer `s` of the array.
+    unsafe { StringViewArray::new_unchecked(ScalarBuffer::from(views), buffers, None) }
+}
+
 /// The panic of a [`gather_strings`] of more than 2 GiB of ids where no error
 /// can be returned, as the Arrow builder it replaced had it.
 const GATHER_OVERFLOW: &str = "byte array offset overflow";
@@ -2378,6 +2417,22 @@ impl IdMap {
         }
     }
 
+    /// User ids for a list of dense indices as a `Utf8View` column of views
+    /// into the id store's own buffer ([`string_views`]): 16 bytes a row and
+    /// no id byte copied, against a copy of every id's bytes for
+    /// [`Self::gather_user`] (URSA-78). The same strings. `None` for integer
+    /// ids.
+    pub fn gather_view(&self, dense: &[u32]) -> Option<StringViewArray> {
+        let IdMap::Utf8 { .. } = self else {
+            return None;
+        };
+        let ids = self.user_id_array();
+        let ids = ids.as_any().downcast_ref::<StringArray>()?;
+        Some(string_views(&[ids], dense.len(), |row| {
+            (0, dense[row] as usize)
+        }))
+    }
+
     /// Resolve a user-id array to dense indices (`None` for ids not in the map).
     /// The array's type must match the map's id type; a mismatch is an
     /// [`IdError::MixedTypes`]. Nulls resolve to `None`. Used for traversal
@@ -3719,5 +3774,52 @@ mod tests {
         // Just under the limit is not refused by the sum (and is not
         // gathered here: it would take 2 GiB).
         assert!(i32::try_from(2047usize << 20).is_ok());
+    }
+
+    /// A view column of ids holds the strings a gathered one does, over
+    /// short (inlined) and long ids, in parallel and not, and points into
+    /// the id store's buffer rather than a copy of it (URSA-78).
+    #[test]
+    fn a_view_of_ids_is_the_gathered_strings_without_their_bytes() {
+        let n = 3 * PARALLEL_MIN_ROWS;
+        let distinct: Vec<String> = (0..n)
+            .map(|i| match i % 2 {
+                0 => format!("n{i}"),
+                _ => format!("did:plc:{i:024}"),
+            })
+            .collect();
+        let column: StringArray = distinct.iter().map(|s| Some(s.as_str())).collect();
+        let map = IdMap::from_user_ids(&column).unwrap();
+        for len in [0, 5, n] {
+            let dense: Vec<u32> = (0..len as u32)
+                .map(|row| row * 7919 % map.len() as u32)
+                .collect();
+            let view = map.gather_view(&dense).unwrap();
+            view.to_data().validate_full().unwrap();
+            let gathered = map.gather_user(&dense);
+            let gathered = gathered.as_any().downcast_ref::<StringArray>().unwrap();
+            assert!(view.iter().eq(gathered.iter()), "{len} rows");
+            let ids = map.user_id_array();
+            let store = ids.as_any().downcast_ref::<StringArray>().unwrap();
+            assert_eq!(view.data_buffers().len(), 1);
+            assert_eq!(view.data_buffers()[0].as_ptr(), store.values().as_ptr());
+        }
+        assert!(IdMap::from_ids([1, 2]).gather_view(&[0]).is_none());
+    }
+
+    /// Rows that repeat ids past the 2 GiB a `Utf8` column's offsets hold
+    /// (URSA-45) are no limit for views: 3,000 rows of one 1 MiB id are 3 GiB
+    /// of strings, which [`gather_strings`] refuses, in 48 KB of views.
+    #[test]
+    fn views_of_ids_are_not_bound_by_utf8_offsets() {
+        let id = "x".repeat(1 << 20);
+        let map = IdMap::from_user_ids(&StringArray::from(vec![id.as_str(), "y"])).unwrap();
+        let dense = vec![0u32; 3000];
+        let view = map.gather_view(&dense).unwrap();
+        assert_eq!(view.len(), 3000);
+        assert_eq!(view.views().inner().len(), 3000 * 16);
+        assert!(view.iter().all(|v| v == Some(id.as_str())));
+        let bytes: usize = view.iter().map(|v| v.map_or(0, str::len)).sum();
+        assert!(bytes > i32::MAX as usize);
     }
 }

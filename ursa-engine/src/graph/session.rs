@@ -48,6 +48,12 @@ pub(crate) fn collapse_held_rule() -> Arc<dyn PhysicalOptimizerRule + Send + Syn
     Arc::new(CollapseHeldInputs)
 }
 
+/// The analyzer rule that gives graph results' node ids the session's
+/// `ursa.id_output` type (URSA-78).
+pub(crate) fn id_output_rule() -> Arc<dyn datafusion::optimizer::AnalyzerRule + Send + Sync> {
+    Arc::new(super::id_output::IdOutputRule)
+}
+
 /// The query planner that plans graph nodes.
 pub(crate) fn query_planner() -> Arc<dyn QueryPlanner + Send + Sync> {
     Arc::new(UrsaQueryPlanner)

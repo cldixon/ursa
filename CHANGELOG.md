@@ -110,6 +110,13 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   longitude is taken. The airlines use case's `prep_sample.sql` uses it in
   place of the formula written out, and gives the same sample, byte for
   byte.
+- **Experimental: `SET ursa.id_output = 'view'`** (URSA-78 spike). A
+  per-node result's `id` column and a `GRAPH_TABLE` path search's node keys
+  (`vertices(p)` included) come back as `Utf8View`, 16-byte views into the
+  graph index's own ids, in place of a copy of every id string; `'dictionary'`
+  gives a per-node `id` as `Dictionary(UInt32, Utf8)` over every id. The
+  values are the same; only the column type changes, and only for string ids.
+  The default, `'utf8'`, is unchanged. For measurement; it may change or go.
 
 ### Changed
 
