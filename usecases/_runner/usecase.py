@@ -10,7 +10,9 @@ database:
 In ``setup.sql`` and the queries, ``{data}`` stands for the size's data
 directory (absolute, with forward slashes). For ``sample`` that is the
 committed ``sample/`` directory; for ``mid`` and ``full`` it is
-``<cache>/<size>``, where ``prep.py`` wrote it, or ``--data``.
+``<cache>/<size>``, where ``prep.py`` wrote it, or ``--data``. ``--data`` can
+also be a URL (``https://``, ``s3://``, ...): the queries then read the data
+where it is, through Ursa's object store.
 
 On ``sample``, each query's whole answer (header first, then every row in
 order) is checked against ``expected/NN-name.csv``, floats to the relative
@@ -71,16 +73,20 @@ def default_ursa() -> str:
     return str(built) if built.exists() else "ursa"
 
 
-def data_dir(usecase: Path, size: str, data: Path | None, cache: Path) -> Path:
+def is_url(data: object) -> bool:
+    return isinstance(data, str) and "://" in data
+
+
+def data_dir(usecase: Path, size: str, data: str | None, cache: Path) -> Path | str:
     if data:
-        return data.resolve()
+        return data.rstrip("/") if is_url(data) else Path(data).resolve()
     if size == "sample":
         return usecase / "sample"
     return (cache / size).resolve()
 
 
-def fill(sql: str, data: Path) -> str:
-    return sql.replace("{data}", data.as_posix())
+def fill(sql: str, data: Path | str) -> str:
+    return sql.replace("{data}", data if isinstance(data, str) else data.as_posix())
 
 
 def read_csv(path: Path) -> list[list[str]]:
@@ -88,7 +94,7 @@ def read_csv(path: Path) -> list[list[str]]:
         return list(csv.reader(f))
 
 
-def plan_for(usecase: Path, size: str, data: Path, rel_tol: float) -> list[Step]:
+def plan_for(usecase: Path, size: str, data: Path | str, rel_tol: float) -> list[Step]:
     """``define``, then one step per query; on ``sample``, with its expected answer."""
     plan = [Step("define", fill((usecase / "setup.sql").read_text(), data), "setup")]
     for q in sorted((usecase / "queries").glob("*.sql")):
@@ -136,7 +142,9 @@ def main(usecase: Path, argv: list[str] | None = None) -> int:
         description=f"{spec['name']}: {spec['story']}",
     )
     ap.add_argument("--size", choices=SIZES, default="sample", help="default: sample")
-    ap.add_argument("--data", type=Path, help="the size's data directory (overrides --cache)")
+    ap.add_argument(
+        "--data", help="the size's data directory, or a URL to read it from (overrides --cache)"
+    )
     ap.add_argument(
         "--cache",
         type=Path,
@@ -172,7 +180,7 @@ def main(usecase: Path, argv: list[str] | None = None) -> int:
             first = next((ln for ln in s.sql.splitlines() if ln.startswith("--")), "")
             print(f"{s.name:28} {s.group:8} {first.lstrip('- ')}")
         return 0
-    if not data.is_dir():
+    if not is_url(data) and not data.is_dir():
         sys.exit(f"run.py: no data at {data}; run fetch.py and prep.py --size {a.size} first")
     setup, queries = plan[:1], select(plan[1:], a.steps, a.skip)
     if a.update_expected:
@@ -193,7 +201,9 @@ def main(usecase: Path, argv: list[str] | None = None) -> int:
         "usecase": usecase.name,
         "name": spec["name"],
         "size": a.size,
-        "data": str(data.relative_to(REPO)) if data.is_relative_to(REPO) else str(data),
+        "data": str(data.relative_to(REPO))
+        if not is_url(data) and data.is_relative_to(REPO)
+        else str(data),
         "ursa_version": version,
         "host": host_info(),
         "memory_measure": memory_measure(),

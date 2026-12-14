@@ -9,6 +9,9 @@ What it publishes, from the fetch cache (``--cache``, as ``fetch.py``):
 - ``t100/segment/year=YYYY/month=MM/data.parquet``: the same rows, one Parquet
   file per month with named columns, written by ``ursa`` (``t100_segment.sql``).
   Hive-style directories: ``year`` and ``month`` come from the path.
+- ``mid/``: the prepared T-100 graph over every published month,
+  ``nodes.parquet`` and ``edges.parquet`` (``prep_mid.sql``), for
+  ``run.py --size mid --data https://data.ursagraph.dev/usecases/airlines/v1/mid``.
 - ``sample/``: the prepared OpenFlights graph, ``nodes.parquet`` and
   ``edges.parquet``, from this directory's ``sample/``.
 - ``manifest.json``: every file's path, size, SHA-256 and source, and each
@@ -245,6 +248,25 @@ def main() -> int:
                 month=p["month"],
                 rows=p["rows"],
                 built_from=p["from"],
+            )
+        # The prepared mid graph over every month, for run.py --data <URL>/mid.
+        sys.path.insert(0, str(HERE))
+        from prep import build_mid
+
+        months = sorted(stage.glob("t100/segment/year=*/month=*/data.parquet"))
+        build_mid(
+            [p.as_posix() for p in months],
+            (stage / "openflights/airports.dat").as_posix(),
+            stage / "mid",
+            ursa,
+        )
+        first, last = (f"{p.parts[-3][5:]}-{p.parts[-2][6:]}" for p in (months[0], months[-1]))
+        for name in ("nodes.parquet", "edges.parquet"):
+            add(
+                stage / "mid" / name,
+                f"mid/{name}",
+                f"{T100_SOURCE['name']}, {first} to {last} (prepared by prep_mid.sql)",
+                "prepared",
             )
 
     for name in ("nodes.parquet", "edges.parquet"):

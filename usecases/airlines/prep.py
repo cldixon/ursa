@@ -39,13 +39,18 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import os
 import shutil
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+R2 = "https://data.ursagraph.dev/usecases/airlines/v1"
+# Cloudflare turns away Python's default User-Agent.
+USER_AGENT = "ursa-usecases (+https://ursagraph.dev)"
 REPO = HERE.parent.parent
 
 LICENCE = (
@@ -118,19 +123,48 @@ def sample(raw: Path, out: Path, ursa: str) -> None:
     print(f"{c['airports']:,} airports, {c['pairs']:,} routes")
 
 
-def mid(raw: Path, out: Path, ursa: str) -> None:
-    t100 = raw / "t100" / "segment"
-    if not any(t100.glob("year=*/month=*/data.parquet")):
-        sys.exit(f"prep.py: no T-100 months in {t100}; run fetch.py first")
-    airports = raw / "airports.dat"
-    if not airports.exists():
-        sys.exit(f"prep.py: {airports} missing; run fetch.py first")
+def r2_files(months: str) -> tuple[list[str], str]:
+    """The T-100 month URLs and the airports.dat URL, from the published manifest."""
+    req = urllib.request.Request(f"{R2}/manifest.json", headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        manifest = json.load(resp)
+    entries = sorted(
+        (f for f in manifest["files"] if f["path"].startswith("t100/segment/")),
+        key=lambda f: (f["year"], f["month"]),
+    )
+    if months != "all":
+        entries = entries[-int(months) :]
+    return [f"{R2}/{f['path']}" for f in entries], f"{R2}/openflights/airports.dat"
+
+
+def mid(raw: Path, out: Path, ursa: str, from_r2: bool, months: str) -> None:
+    if from_r2:
+        files, airports = r2_files(months)
+    else:
+        found = sorted((raw / "t100" / "segment").glob("year=*/month=*/data.parquet"))
+        if not found:
+            sys.exit(f"prep.py: no T-100 months in {raw / 't100/segment'}; run fetch.py first")
+        if months != "all":
+            found = found[-int(months) :]
+        files = [p.resolve().as_posix() for p in found]
+        airports = (raw / "airports.dat").resolve().as_posix()
+        if not Path(airports).exists():
+            sys.exit(f"prep.py: {airports} missing; run fetch.py first")
+    build_mid(files, airports, out, ursa)
+
+
+def build_mid(files: list[str], airports: str, out: Path, ursa: str) -> None:
+    """Run prep_mid.sql on these T-100 month files (paths or URLs)."""
+    print(
+        f"T-100: {len(files)} months, {files[0].split('segment/')[1][:18]} to "
+        f"{files[-1].split('segment/')[1][:18]}"
+    )
     out.mkdir(parents=True, exist_ok=True)
     sql = (
         (HERE / "prep_mid.sql")
         .read_text()
-        .replace("{t100}", t100.resolve().as_posix() + "/")
-        .replace("{airports}", airports.resolve().as_posix())
+        .replace("{t100}", "[" + ", ".join(f"'{f}'" for f in files) + "]")
+        .replace("{airports}", airports)
         .replace("{out}", out.resolve().as_posix())
     )
     run_sql(ursa, sql)
@@ -150,12 +184,18 @@ def main() -> int:
     )
     ap.add_argument("--out", type=Path, help="default: sample/ here, or <cache>/mid")
     ap.add_argument("--ursa", default=default_ursa())
+    ap.add_argument(
+        "--from-r2",
+        action="store_true",
+        help="mid: read the T-100 months straight from data.ursagraph.dev, not the cache",
+    )
+    ap.add_argument("--months", default="all", help="mid: the latest N months, or 'all' (default)")
     a = ap.parse_args()
     raw = a.cache / "raw"
     if a.size == "sample":
         sample(raw, a.out or HERE / "sample", a.ursa)
     else:
-        mid(raw, a.out or a.cache / "mid", a.ursa)
+        mid(raw, a.out or a.cache / "mid", a.ursa, a.from_r2, a.months)
     return 0
 
 

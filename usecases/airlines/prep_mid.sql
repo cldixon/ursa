@@ -1,12 +1,12 @@
 -- The mid size, from BTS T-100 Domestic Segment (all carriers), in SQL.
--- prep.py runs it with {t100} (the directory of monthly Parquet files that
--- fetch.py downloads, year=YYYY/month=MM/data.parquet), {airports} (the
--- OpenFlights airports.dat) and {out} filled in.
+-- prep.py runs it with {t100} (a list of monthly Parquet files: the ones
+-- fetch.py downloaded, or their https://data.ursagraph.dev URLs with
+-- --from-r2), {airports} (OpenFlights airports.dat, a path or URL) and {out}.
 -- A T-100 row is one carrier, month, airport pair, service class and aircraft
 -- type, so the edges are an aggregation over the months: passengers and seats
 -- summed per airport pair. Scheduled passenger service only (class 'F').
 
-CREATE VIEW seg AS SELECT * FROM '{t100}'
+CREATE VIEW seg AS SELECT * FROM read_parquet({t100})
   WHERE service_class = 'F' AND passengers > 0 AND origin <> dest;
 
 -- T-100 names airports by code and has no coordinates: OpenFlights gives the
