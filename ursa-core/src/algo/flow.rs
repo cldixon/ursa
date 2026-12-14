@@ -47,7 +47,17 @@ pub enum FlowError {
     NotANumber { edge: u32 },
     /// The source reaches the target along rows of infinite capacity only.
     Unbounded,
+    /// A node is among both the sources and the targets.
+    SharedNode,
+    /// A hop limit the flow does not support yet (above
+    /// [`MAX_HOPS_SUPPORTED`]).
+    TooManyHops { max_hops: u32 },
 }
+
+/// The largest hop limit [`max_flow_between`] takes: 1, nonstop, and 2, one
+/// stop. Paths of three edges or more share edges in ways that need a linear
+/// program, not a closed form.
+pub const MAX_HOPS_SUPPORTED: u32 = 2;
 
 impl fmt::Display for FlowError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -58,6 +68,12 @@ impl fmt::Display for FlowError {
                 f,
                 "the flow is unbounded: a path from the source to the target has infinite \
                  capacity on every edge"
+            ),
+            FlowError::SharedNode => write!(f, "a node is both a source and a target"),
+            FlowError::TooManyHops { max_hops } => write!(
+                f,
+                "max_hops => {max_hops} is not supported yet: 1 (direct edges) and 2 (one \
+                 intermediate node) are; NULL allows paths of any length"
             ),
         }
     }
@@ -253,7 +269,63 @@ pub fn max_flow(
     target: u32,
     direction: Direction,
 ) -> Result<MaxFlow, FlowError> {
-    solve(topo, mask, capacity, source, target, direction, false).map(|s| s.cut)
+    solve(topo, mask, capacity, &[source], &[target], direction, false).map(|s| s.cut)
+}
+
+/// The maximum flow from the nodes `sources` to the nodes `targets`, and its
+/// minimum cut, as [`max_flow`] for one of each: flow may leave any source
+/// and reach any target, as from a super source with an edge of unlimited
+/// capacity to each source, to a super sink with one from each target. The
+/// two sets must not share a node; repeats are ignored, and an empty set has
+/// no flow.
+///
+/// With `max_hops`, only paths of at most that many edges carry flow
+/// (`max_hops => 2` is nonstop plus one-stop capacity on a route network).
+/// A path of the most flow never passes through another source or target (its
+/// part from the last source to the first target is a shorter path), so for
+/// at most 2 hops the paths are the direct edges from a source to a target,
+/// each carrying its capacity, and the two-edge paths through each other
+/// node `v`, which share no edge with any other path: their flow is the less
+/// of the capacity into `v` from the sources and out of `v` to the targets.
+/// The minimum cut is the direct edges and, for each such `v`, the edges on
+/// its lighter side, the side nearer the targets on a tie; its capacities sum
+/// to the flow. Above [`MAX_HOPS_SUPPORTED`], an error.
+pub fn max_flow_between(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    capacity: Option<&[f64]>,
+    sources: &[u32],
+    targets: &[u32],
+    direction: Direction,
+    max_hops: Option<u32>,
+) -> Result<MaxFlow, FlowError> {
+    match max_hops {
+        None => solve(topo, mask, capacity, sources, targets, direction, false).map(|s| s.cut),
+        Some(k) => hop_limited(topo, mask, capacity, sources, targets, direction, k).map(|h| h.cut),
+    }
+}
+
+/// [`max_flow_edges`] between the nodes `sources` and `targets`, with paths
+/// of at most `max_hops` edges when given, as [`max_flow_between`] reads
+/// them. What enters a node that is neither a source nor a target leaves it;
+/// what leaves the sources, less what enters them, is `value`. Within a hop
+/// limit, each path's edges carry its flow in edge order, filling one before
+/// the next.
+pub fn max_flow_edges_between(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    capacity: Option<&[f64]>,
+    sources: &[u32],
+    targets: &[u32],
+    direction: Direction,
+    max_hops: Option<u32>,
+) -> Result<EdgeFlows, FlowError> {
+    match max_hops {
+        None => edge_flows(topo, mask, capacity, sources, targets, direction),
+        Some(k) => {
+            hop_limited(topo, mask, capacity, sources, targets, direction, k).map(|h| h.flows)
+        }
+    }
 }
 
 /// A maximum flow edge by edge: the rows that carry some of it.
@@ -298,17 +370,29 @@ pub fn max_flow_edges(
     target: u32,
     direction: Direction,
 ) -> Result<EdgeFlows, FlowError> {
-    let solved = solve(topo, mask, capacity, source, target, direction, true)?;
+    edge_flows(topo, mask, capacity, &[source], &[target], direction)
+}
+
+fn edge_flows(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    capacity: Option<&[f64]>,
+    sources: &[u32],
+    targets: &[u32],
+    direction: Direction,
+) -> Result<EdgeFlows, FlowError> {
+    let solved = solve(topo, mask, capacity, sources, targets, direction, true)?;
     let Solved {
         arcs,
         arc_edge,
         residual,
         cut,
     } = solved;
-    // Each pair's flow, as a row from the node it leaves to the one it enters.
+    // Each pair's flow, as a row from the node it leaves to the one it enters
+    // (the edge rows' arcs only: a super source's or sink's come after).
     let (mut tail, mut head, mut flow) = (Vec::new(), Vec::new(), Vec::new());
     let mut pair = Vec::new();
-    for (i, &(u, v, c, _)) in arcs.iter().enumerate() {
+    for (i, &(u, v, c, _)) in arcs.iter().enumerate().take(arc_edge.len()) {
         let (from, to, f) = match direction {
             // The reverse arc starts empty and holds exactly what was sent.
             Direction::Out | Direction::In => (u, v, residual.cap[2 * i + 1].min(c)),
@@ -356,12 +440,43 @@ struct Solved {
     cut: MaxFlow,
 }
 
+/// The sources and targets, sorted, each once; an error if they share a
+/// node.
+fn endpoints(sources: &[u32], targets: &[u32]) -> Result<(Vec<u32>, Vec<u32>), FlowError> {
+    let set = |nodes: &[u32]| {
+        let mut nodes = nodes.to_vec();
+        nodes.sort_unstable();
+        nodes.dedup();
+        nodes
+    };
+    let (sources, targets) = (set(sources), set(targets));
+    if sources.iter().any(|s| targets.binary_search(s).is_ok()) {
+        return Err(match (sources.len(), targets.len()) {
+            (1, 1) => FlowError::SameNode,
+            _ => FlowError::SharedNode,
+        });
+    }
+    Ok((sources, targets))
+}
+
+/// The arcs and cut of no flow: a source or target set is empty.
+fn no_flow(n: usize, targets: &[u32]) -> MaxFlow {
+    let mut source_side = vec![true; n];
+    for &t in targets {
+        source_side[t as usize] = false;
+    }
+    MaxFlow {
+        source_side,
+        ..MaxFlow::default()
+    }
+}
+
 fn solve(
     topo: &Topology,
     mask: Option<&EdgeMask>,
     capacity: Option<&[f64]>,
-    source: u32,
-    target: u32,
+    sources: &[u32],
+    targets: &[u32],
     direction: Direction,
     edge_flows: bool,
 ) -> Result<Solved, FlowError> {
@@ -372,10 +487,16 @@ fn solve(
             "capacities length must equal the edge count"
         );
     }
-    if source == target {
-        return Err(FlowError::SameNode);
-    }
+    let (sources, targets) = endpoints(sources, targets)?;
     let n = topo.n_nodes();
+    if sources.is_empty() || targets.is_empty() {
+        return Ok(Solved {
+            arcs: Vec::new(),
+            arc_edge: Vec::new(),
+            residual: Residual::new(n, &[], false),
+            cut: no_flow(n, &targets),
+        });
+    }
     let cap_of = |e: u32| capacity.map_or(1.0, |c| c[e as usize]);
     // The kept rows in edge order, with their ends.
     const NONE: u32 = u32::MAX;
@@ -410,8 +531,20 @@ fn solve(
             arc_edge.push(e as u32);
         }
     }
+    // One source and one target are the ends themselves; several are joined
+    // to a super source and a super sink, nodes `n` and `n + 1`, by arcs of
+    // unlimited capacity after the edge rows'.
+    let (source, target, nodes) = match (sources.as_slice(), targets.as_slice()) {
+        ([s], [t]) => (*s, *t, n),
+        _ => {
+            let (s, t) = (n as u32, n as u32 + 1);
+            arcs.extend(sources.iter().map(|&v| (s, v, f64::INFINITY, 0.0)));
+            arcs.extend(targets.iter().map(|&v| (v, t, f64::INFINITY, 0.0)));
+            (s, t, n + 2)
+        }
+    };
     let track_net = edge_flows && direction == Direction::Both;
-    let mut residual = Residual::new(n, &arcs, track_net);
+    let mut residual = Residual::new(nodes, &arcs, track_net);
     if residual.levels(source, |c| c == f64::INFINITY)[target as usize] >= 0 {
         return Err(FlowError::Unbounded);
     }
@@ -425,6 +558,7 @@ fn solve(
     let source_side: Vec<bool> = residual
         .reaching(target)
         .into_iter()
+        .take(n)
         .map(|reaches| !reaches)
         .collect();
     let mut cut = MaxFlow::default();
@@ -454,6 +588,169 @@ fn solve(
         residual,
         cut,
     })
+}
+
+/// A flow within a hop limit, and its cut.
+struct HopLimited {
+    cut: MaxFlow,
+    flows: EdgeFlows,
+}
+
+/// [`max_flow_between`] and [`max_flow_edges_between`] with paths of at
+/// most `max_hops` edges (see [`max_flow_between`]).
+fn hop_limited(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    capacity: Option<&[f64]>,
+    sources: &[u32],
+    targets: &[u32],
+    direction: Direction,
+    max_hops: u32,
+) -> Result<HopLimited, FlowError> {
+    if max_hops > MAX_HOPS_SUPPORTED {
+        return Err(FlowError::TooManyHops { max_hops });
+    }
+    if let Some(c) = capacity {
+        assert_eq!(
+            c.len(),
+            topo.n_edges(),
+            "capacities length must equal the edge count"
+        );
+    }
+    let (sources, targets) = endpoints(sources, targets)?;
+    let n = topo.n_nodes();
+    let cap_of = |e: u32| capacity.map_or(1.0, |c| c[e as usize]);
+    // 0: neither, 1: a source, 2: a target.
+    let mut role = vec![0u8; n];
+    for &s in &sources {
+        role[s as usize] = 1;
+    }
+    for &t in &targets {
+        role[t as usize] = 2;
+    }
+    // The rows a path can use, in edge order, oriented the way the flow
+    // would run: (edge, from, to). A row between a source (or target) and a
+    // node that is neither goes into `into` (or `out_of`) of that node.
+    let mut direct: Vec<(u32, u32, u32)> = Vec::new();
+    let mut into: Vec<Vec<(u32, u32, u32)>> = vec![Vec::new(); n];
+    let mut out_of: Vec<Vec<(u32, u32, u32)>> = vec![Vec::new(); n];
+    const NONE: u32 = u32::MAX;
+    let mut ends = vec![(NONE, NONE); topo.n_edges()];
+    let out = topo.out();
+    for u in 0..n as u32 {
+        out.for_each_neighbor_row(u, |v, e| {
+            if mask.is_none_or(|m| m.keep(e)) {
+                ends[e as usize] = (u, v);
+            }
+        });
+    }
+    for (e, &(u, v)) in ends.iter().enumerate() {
+        if u == NONE {
+            continue;
+        }
+        let e = e as u32;
+        if cap_of(e).is_nan() {
+            return Err(FlowError::NotANumber { edge: e });
+        }
+        if u == v {
+            continue;
+        }
+        let ways: &[(u32, u32)] = match direction {
+            Direction::Out => &[(u, v)],
+            Direction::In => &[(v, u)],
+            Direction::Both => &[(u, v), (v, u)],
+        };
+        for &(a, b) in ways {
+            match (role[a as usize], role[b as usize]) {
+                (1, 2) if max_hops >= 1 => direct.push((e, a, b)),
+                (1, 0) if max_hops >= 2 => into[b as usize].push((e, a, b)),
+                (0, 2) if max_hops >= 2 => out_of[a as usize].push((e, a, b)),
+                _ => {}
+            }
+        }
+    }
+    if sources.is_empty() || targets.is_empty() {
+        return Ok(HopLimited {
+            cut: no_flow(n, &targets),
+            flows: EdgeFlows::default(),
+        });
+    }
+    let total = |rows: &[(u32, u32, u32)]| rows.iter().map(|r| cap_of(r.0).max(0.0)).sum::<f64>();
+    let mut cut_rows: Vec<u32> = Vec::new();
+    // Per row carrying flow: (edge, from, to, flow).
+    let mut carried: Vec<(u32, u32, u32, f64)> = Vec::new();
+    let mut source_side: Vec<bool> = role.iter().map(|&r| r != 2).collect();
+    for &(e, a, b) in &direct {
+        let c = cap_of(e);
+        if c == f64::INFINITY {
+            return Err(FlowError::Unbounded);
+        }
+        cut_rows.push(e);
+        if c > 0.0 {
+            carried.push((e, a, b, c));
+        }
+    }
+    for v in 0..n {
+        let (a, b) = (&into[v], &out_of[v]);
+        if a.is_empty() || b.is_empty() {
+            // No path through v; it reaches the targets if it has an edge
+            // to one.
+            source_side[v] = role[v] != 2 && b.is_empty();
+            continue;
+        }
+        let (ta, tb) = (total(a), total(b));
+        if ta == f64::INFINITY && tb == f64::INFINITY {
+            return Err(FlowError::Unbounded);
+        }
+        // The lighter side is cut, the side nearer the targets on a tie.
+        let near_sources = ta < tb;
+        cut_rows.extend(if near_sources { a } else { b }.iter().map(|r| r.0));
+        source_side[v] = !near_sources;
+        let f = ta.min(tb);
+        if f > 0.0 {
+            for side in [a, b] {
+                // Fill the side's rows in edge order.
+                let mut left = f;
+                for &(e, from, to) in side {
+                    if left <= 0.0 {
+                        break;
+                    }
+                    let take = cap_of(e).max(0.0).min(left);
+                    if take > 0.0 {
+                        carried.push((e, from, to, take));
+                        left -= take;
+                    }
+                }
+            }
+        }
+    }
+    cut_rows.sort_unstable();
+    let mut cut = MaxFlow {
+        source_side,
+        ..MaxFlow::default()
+    };
+    for e in cut_rows {
+        let (u, v) = ends[e as usize];
+        let c = cap_of(e);
+        cut.src.push(u);
+        cut.dst.push(v);
+        cut.edge.push(e);
+        cut.capacity.push(c);
+        cut.value += c;
+    }
+    carried.sort_unstable_by_key(|r| r.0);
+    let mut flows = EdgeFlows {
+        value: cut.value,
+        ..EdgeFlows::default()
+    };
+    for (e, from, to, f) in carried {
+        flows.src.push(from);
+        flows.dst.push(to);
+        flows.edge.push(e);
+        flows.capacity.push(cap_of(e));
+        flows.flow.push(f);
+    }
+    Ok(HopLimited { cut, flows })
 }
 
 /// Cancel every cycle of a flow: rows `tail[k] -> head[k]` carrying
@@ -899,5 +1196,219 @@ mod tests {
                 assert_eq!(f.value, best, "round {round} {dir:?}");
             }
         }
+    }
+
+    fn xorshift(seed: u64) -> impl FnMut() -> u64 {
+        let mut rng = seed;
+        move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        }
+    }
+
+    /// Several sources and targets: the flow from a super source to a super
+    /// sink added to the graph, with unbounded edges to and from them.
+    #[test]
+    fn sets_of_sources_and_targets_are_a_super_source_and_sink() {
+        let mut next = xorshift(99);
+        for round in 0..40 {
+            let n = 8usize;
+            let m = 18;
+            let (mut src, mut dst, mut cap) = (vec![], vec![], vec![]);
+            for _ in 0..m {
+                src.push((next() % n as u64) as u32);
+                dst.push((next() % n as u64) as u32);
+                cap.push((next() % 6) as f64);
+            }
+            let t = Topology::build(n, src.clone(), dst.clone());
+            let (sources, targets) = (vec![0u32, 1, 1], vec![6u32, 7]);
+            for dir in [Direction::Out, Direction::In, Direction::Both] {
+                // The same graph with node 8 joined to 0 and 1, and 6 and 7
+                // to 9, by rows that run the way `dir` reads them.
+                let (mut s2, mut d2, mut c2) = (src.clone(), dst.clone(), cap.clone());
+                for (a, b) in [(8, 0), (8, 1), (6, 9), (7, 9)] {
+                    let (a, b) = match dir {
+                        Direction::In => (b, a),
+                        _ => (a, b),
+                    };
+                    s2.push(a);
+                    d2.push(b);
+                    c2.push(f64::INFINITY);
+                }
+                let big = Topology::build(n + 2, s2, d2);
+                let got =
+                    max_flow_between(&t, None, Some(&cap), &sources, &targets, dir, None).unwrap();
+                let want = match max_flow(&big, None, Some(&c2), 8, 9, dir) {
+                    Ok(f) => f.value,
+                    // 'both' reads the unbounded edges both ways too, so a
+                    // target reaches the super source; skip it there.
+                    Err(FlowError::Unbounded) => continue,
+                    Err(e) => panic!("{e}"),
+                };
+                assert_eq!(got.value, want, "round {round} {dir:?}");
+                let cut: f64 = got.capacity.iter().sum();
+                assert_eq!(cut, got.value, "round {round} {dir:?}");
+                let flows =
+                    max_flow_edges_between(&t, None, Some(&cap), &sources, &targets, dir, None)
+                        .unwrap();
+                assert_eq!(flows.value, got.value);
+                // Conservation away from the sources and targets, and what
+                // leaves the sources is the flow.
+                let mut balance = vec![0.0f64; n];
+                for k in 0..flows.edge.len() {
+                    assert!(flows.flow[k] > 0.0 && flows.flow[k] <= flows.capacity[k]);
+                    balance[flows.src[k] as usize] -= flows.flow[k];
+                    balance[flows.dst[k] as usize] += flows.flow[k];
+                }
+                for v in 2..6 {
+                    assert_eq!(balance[v], 0.0, "round {round} {dir:?} node {v}");
+                }
+                assert_eq!(-(balance[0] + balance[1]), got.value);
+            }
+        }
+        let t = Topology::build(3, vec![0, 1], vec![1, 2]);
+        assert_eq!(
+            max_flow_between(&t, None, None, &[0, 1], &[1, 2], Direction::Out, None),
+            Err(FlowError::SharedNode)
+        );
+        assert_eq!(
+            max_flow_between(&t, None, None, &[], &[2], Direction::Out, None)
+                .unwrap()
+                .value,
+            0.0
+        );
+    }
+
+    /// Within two hops, the flow is the maximum flow over only the rows a
+    /// path of at most two edges can use (from a source to a target, or
+    /// between a source or target and a node that is neither), where every
+    /// path has at most two edges.
+    #[test]
+    fn two_hops_is_the_flow_over_the_rows_two_hop_paths_use() {
+        let mut next = xorshift(4242);
+        for round in 0..60 {
+            let n = 9usize;
+            let m = 30;
+            let (mut src, mut dst, mut cap) = (vec![], vec![], vec![]);
+            for _ in 0..m {
+                src.push((next() % n as u64) as u32);
+                dst.push((next() % n as u64) as u32);
+                cap.push((next() % 5) as f64);
+            }
+            let t = Topology::build(n, src.clone(), dst.clone());
+            let (sources, targets) = (vec![0u32, 1], vec![7u32, 8]);
+            let role = |v: u32| match v {
+                0 | 1 => 1,
+                7 | 8 => 2,
+                _ => 0,
+            };
+            for dir in [Direction::Out, Direction::In] {
+                // Each row as the flow would run along it.
+                let ends = |e: usize| match dir {
+                    Direction::In => (dst[e], src[e]),
+                    _ => (src[e], dst[e]),
+                };
+                for k in [1u32, 2] {
+                    let keep: Vec<bool> = (0..m)
+                        .map(|e| {
+                            let (a, b) = ends(e);
+                            matches!((role(a), role(b)), (1, 2))
+                                || (k == 2 && matches!((role(a), role(b)), (1, 0) | (0, 2)))
+                        })
+                        .collect();
+                    let mask = EdgeMask::from_bools(&keep);
+                    let want = max_flow_between(
+                        &t,
+                        Some(&mask),
+                        Some(&cap),
+                        &sources,
+                        &targets,
+                        dir,
+                        None,
+                    )
+                    .unwrap()
+                    .value;
+                    let got =
+                        max_flow_between(&t, None, Some(&cap), &sources, &targets, dir, Some(k))
+                            .unwrap();
+                    assert_eq!(got.value, want, "round {round} {dir:?} k={k}");
+                    // Removing the cut leaves no path of k edges or fewer.
+                    let mut cut = vec![false; m];
+                    for &e in &got.edge {
+                        cut[e as usize] = true;
+                    }
+                    let alive = |e: usize| keep[e] && !cut[e] && cap[e] >= 0.0;
+                    for e in 0..m {
+                        let (a, b) = ends(e);
+                        if alive(e) && role(a) == 1 && role(b) == 2 {
+                            panic!("round {round}: direct row {e} survives the cut");
+                        }
+                        if k == 2 && alive(e) && role(a) == 1 && role(b) == 0 {
+                            let through = (0..m).any(|f| {
+                                let (c, d) = ends(f);
+                                alive(f) && c == b && role(d) == 2
+                            });
+                            assert!(!through, "round {round}: a path through {b} survives");
+                        }
+                    }
+                    let flows = max_flow_edges_between(
+                        &t,
+                        None,
+                        Some(&cap),
+                        &sources,
+                        &targets,
+                        dir,
+                        Some(k),
+                    )
+                    .unwrap();
+                    let mut balance = vec![0.0f64; n];
+                    for i in 0..flows.edge.len() {
+                        assert!(flows.flow[i] > 0.0 && flows.flow[i] <= flows.capacity[i]);
+                        assert!(keep[flows.edge[i] as usize]);
+                        balance[flows.src[i] as usize] -= flows.flow[i];
+                        balance[flows.dst[i] as usize] += flows.flow[i];
+                    }
+                    for v in 2..7 {
+                        assert_eq!(balance[v], 0.0, "round {round} node {v}");
+                    }
+                    assert_eq!(balance[7] + balance[8], got.value);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hop_limits() {
+        // 0 -> 1 -> 2 -> 3 and 0 -> 3 and 0 -> 4 -> 3, capacities 5, 5, 5, 2,
+        // 3, 1.
+        let t = Topology::build(5, vec![0, 1, 2, 0, 0, 4], vec![1, 2, 3, 3, 4, 3]);
+        let cap = [5.0, 5.0, 5.0, 2.0, 3.0, 1.0];
+        let f = |k| max_flow_between(&t, None, Some(&cap), &[0], &[3], Direction::Out, k);
+        assert_eq!(f(None).unwrap().value, 8.0);
+        assert_eq!(f(Some(1)).unwrap().value, 2.0);
+        // Through 4, the lighter side is 4 -> 3.
+        let two = f(Some(2)).unwrap();
+        assert_eq!(two.value, 3.0);
+        assert_eq!(two.edge, vec![3, 5]);
+        assert_eq!(f(Some(3)), Err(FlowError::TooManyHops { max_hops: 3 }));
+        assert_eq!(f(Some(0)).unwrap().value, 0.0);
+        let edges =
+            max_flow_edges_between(&t, None, Some(&cap), &[0], &[3], Direction::Out, Some(2))
+                .unwrap();
+        assert_eq!(edges.edge, vec![3, 4, 5]);
+        assert_eq!(edges.flow, vec![2.0, 1.0, 1.0]);
+        // An unbounded direct edge, or an unbounded path through a node.
+        let inf = [5.0, 5.0, 5.0, f64::INFINITY, 3.0, 1.0];
+        assert_eq!(
+            max_flow_between(&t, None, Some(&inf), &[0], &[3], Direction::Out, Some(1)),
+            Err(FlowError::Unbounded)
+        );
+        let inf = [5.0, 5.0, 5.0, 2.0, f64::INFINITY, f64::INFINITY];
+        assert_eq!(
+            max_flow_between(&t, None, Some(&inf), &[0], &[3], Direction::Out, Some(2)),
+            Err(FlowError::Unbounded)
+        );
     }
 }
