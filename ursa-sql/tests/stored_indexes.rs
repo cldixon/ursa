@@ -110,9 +110,16 @@ fn counts(ctx: &SessionContext) -> (u64, u64) {
     (index_builds(ctx), index_loads(ctx))
 }
 
-/// Close a session as a process exit would: drop it, which waits for its
-/// index writes and releases the database.
+/// Close a session as a process exit does: flush its stored indexes (which
+/// waits for its index writes and appends what its indexes built since), as
+/// the CLI does before it exits, then drop it, which releases the database.
+///
+/// The flush comes first because dropping the session alone does not keep
+/// the order: the index cache and the database are both session config
+/// extensions, dropped in no fixed order, and once the cache has dropped an
+/// index there is nothing left to append from it.
 fn close(ctx: SessionContext) {
+    ursa_engine::database::flush(&ctx.state());
     drop(ctx);
 }
 
