@@ -64,8 +64,9 @@ use datafusion::datasource::MemTable;
 use datafusion::error::Result;
 use ursa_core::catalog::{ColumnType, Family};
 
+use super::exclude::{EXCLUDE, EXCLUDE_EDGES};
 use super::functions::{self, plan, sql_value, ALGORITHMS, URSA_FUNCTIONS};
-use super::traversal::{OutputType, TraversalParamType, TRAVERSALS};
+use super::traversal::{OutputType, TraversalParam, TraversalParamType, TRAVERSALS};
 
 /// The `ursa_functions()` table function.
 #[derive(Debug)]
@@ -214,6 +215,10 @@ pub fn functions_batch() -> Result<RecordBatch> {
                 .append_value(functions::sql_doc(p));
             params.append(true);
         }
+        // Every catalog function can leave nodes or edges out (URSA-131).
+        for p in [&EXCLUDE, &EXCLUDE_EDGES] {
+            append_param(params, p);
+        }
         parameters.append(true);
         for d in spec.directions() {
             directions.values().append_value(d);
@@ -252,46 +257,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
         networkx.append_option(spec.networkx);
         let params = parameters.values();
         for p in spec.params {
-            let (ty, choices): (&str, &[&str]) = match &p.ty {
-                TraversalParamType::Nodes => ("node ids", &[]),
-                TraversalParamType::Node => ("node id", &[]),
-                TraversalParamType::Param(ty) => (functions::sql_type(p.name, *ty), ty.choices()),
-            };
-            params
-                .field_builder::<StringBuilder>(0)
-                .expect("name")
-                .append_value(p.name);
-            params
-                .field_builder::<StringBuilder>(1)
-                .expect("type")
-                .append_value(ty);
-            params
-                .field_builder::<StringBuilder>(2)
-                .expect("default")
-                .append_value(p.default.as_ref().map_or("required".to_string(), sql_value));
-            let choice_list = params
-                .field_builder::<ListBuilder<Box<dyn datafusion::arrow::array::ArrayBuilder>>>(3)
-                .expect("choices");
-            for c in choices {
-                choice_list
-                    .values()
-                    .as_any_mut()
-                    .downcast_mut::<StringBuilder>()
-                    .expect("choices are strings")
-                    .append_value(c);
-            }
-            choice_list.append(true);
-            // Only `distances`' `max_distance` has a range: any count is a
-            // traversal.
-            params
-                .field_builder::<StringBuilder>(4)
-                .expect("range")
-                .append_option(functions::range_text(&p.range));
-            params
-                .field_builder::<StringBuilder>(5)
-                .expect("doc")
-                .append_value(p.doc);
-            params.append(true);
+            append_param(params, p);
         }
         parameters.append(true);
         for d in spec.directions() {
@@ -324,6 +290,9 @@ pub fn functions_batch() -> Result<RecordBatch> {
     duckpgq.append_value(false);
     summary.append_value(ALGORITHMS_SUMMARY);
     networkx.append_null();
+    for p in [&EXCLUDE, &EXCLUDE_EDGES] {
+        append_param(parameters.values(), p);
+    }
     parameters.append(true);
     directions.append(true);
     outputs.append(true);
@@ -349,6 +318,51 @@ pub fn functions_batch() -> Result<RecordBatch> {
         .map(|i| i as u32)
         .collect();
     Ok(take_record_batch(&batch, &UInt32Array::from(order))?)
+}
+
+/// One row of a parameter list: a traversal's parameter, or `exclude` and
+/// `exclude_edges`.
+fn append_param(params: &mut StructBuilder, p: &TraversalParam) {
+    let (ty, choices): (&str, &[&str]) = match &p.ty {
+        TraversalParamType::Nodes if p.name == EXCLUDE_EDGES.name => ("query", &[]),
+        TraversalParamType::Nodes => ("node ids", &[]),
+        TraversalParamType::Node => ("node id", &[]),
+        TraversalParamType::Param(ty) => (functions::sql_type(p.name, *ty), ty.choices()),
+    };
+    params
+        .field_builder::<StringBuilder>(0)
+        .expect("name")
+        .append_value(p.name);
+    params
+        .field_builder::<StringBuilder>(1)
+        .expect("type")
+        .append_value(ty);
+    params
+        .field_builder::<StringBuilder>(2)
+        .expect("default")
+        .append_value(p.default.as_ref().map_or("required".to_string(), sql_value));
+    let choice_list = params
+        .field_builder::<ListBuilder<Box<dyn datafusion::arrow::array::ArrayBuilder>>>(3)
+        .expect("choices");
+    for c in choices {
+        choice_list
+            .values()
+            .as_any_mut()
+            .downcast_mut::<StringBuilder>()
+            .expect("choices are strings")
+            .append_value(c);
+    }
+    choice_list.append(true);
+    // Only `distances`' `max_distance` has a range.
+    params
+        .field_builder::<StringBuilder>(4)
+        .expect("range")
+        .append_option(functions::range_text(&p.range));
+    params
+        .field_builder::<StringBuilder>(5)
+        .expect("doc")
+        .append_value(p.doc);
+    params.append(true);
 }
 
 #[cfg(test)]

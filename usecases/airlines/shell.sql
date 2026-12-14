@@ -19,15 +19,11 @@ FROM shortest_path(flights,
                    target => (SELECT id FROM airports WHERE code = 'LYR')) p
 JOIN airports s ON s.id = p.src JOIN airports t ON t.id = p.dst
 ORDER BY p.step;
--- Close Denver: which airports lose every connection?
-CREATE VIEW open_airports AS SELECT * FROM airports WHERE code <> 'DEN';
-CREATE VIEW open_routes AS SELECT * FROM routes
-  WHERE src IN (SELECT id FROM open_airports) AND dst IN (SELECT id FROM open_airports);
-CREATE PROPERTY GRAPH flights_without_den
-  VERTEX TABLES (open_airports)
-  EDGE TABLES (open_routes SOURCE KEY (src) REFERENCES open_airports (id)
-                           DESTINATION KEY (dst) REFERENCES open_airports (id));
-WITH after AS (SELECT id, connected_components AS c FROM connected_components(flights_without_den)),
+-- Close Denver: which airports lose every connection? exclude => leaves the
+-- airport and its routes out of the graph for one call.
+WITH after AS (SELECT id, connected_components AS c
+               FROM connected_components(flights,
+                 exclude => (SELECT id FROM airports WHERE code = 'DEN'))),
      main AS (SELECT c FROM after GROUP BY c ORDER BY count(*) DESC LIMIT 1)
 SELECT a.code, a.city FROM after JOIN airports a USING (id)
 WHERE after.c <> (SELECT c FROM main) AND a.id IN (

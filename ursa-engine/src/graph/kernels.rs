@@ -22,7 +22,9 @@ use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::ScalarValue;
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::AggKind;
-use ursa_core::catalog::{ColumnType, Evaluator, Inputs, OutputDtype};
+use ursa_core::algo::Subgraph;
+use ursa_core::catalog::{Call, ColumnType, Evaluator, Inputs, OutputDtype};
+use ursa_core::topology::EdgeMask;
 
 use super::gather;
 use super::index::GraphIndex;
@@ -52,6 +54,7 @@ use crate::notices::{NoticeLevel, Notifier};
 /// not given is not read (URSA-76). An `id` column given as node numbers
 /// ([`Columns::with_node_numbers`]) is the row numbers, its ids read for the
 /// rows a limit keeps (URSA-98).
+#[allow(clippy::too_many_arguments)]
 pub fn batch(
     index: &GraphIndex,
     outputs: &[Output],
@@ -60,28 +63,60 @@ pub fn batch(
     per_node: bool,
     columns: &Columns,
     notifier: &Notifier,
+    exclusion: Option<&Exclusion>,
 ) -> Result<RecordBatch> {
     let first = usize::from(per_node);
+    // Excluded edges are masked out of the index; excluded nodes leave it,
+    // so the calls run over the compacted graph, its weights and values
+    // gathered to its edges and nodes (URSA-131).
+    let (topology, mask, sub) = match exclusion {
+        None => (&*index.topology, None, None),
+        Some(Exclusion::Edges(mask)) => (&*index.topology, Some(mask), None),
+        Some(Exclusion::Nodes(sub)) => (&sub.topology, None, Some(sub)),
+    };
+    let sub_weights: Vec<Vec<f64>> = match sub {
+        Some(sub) => weights
+            .iter()
+            .map(|w| sub.edges.iter().map(|&e| w[e as usize]).collect())
+            .collect(),
+        None => Vec::new(),
+    };
+    let sub_values: Option<Vec<Option<f64>>> = sub
+        .zip(values)
+        .map(|(sub, v)| sub.nodes.iter().map(|&n| v.values[n as usize]).collect());
     // The evaluator memoizes by weight address: the columns outlive it.
-    let mut eval = Evaluator::new(&index.topology, None);
-    let mut rows = per_node.then(|| index.topology.n_nodes());
+    let mut eval = Evaluator::new(topology, mask);
+    let mut rows = per_node.then(|| topology.n_nodes());
     let mut computed = Vec::with_capacity(outputs.len());
     for (i, o) in outputs.iter().enumerate() {
         // An output of the SQL engine's own (`functions::outputs`).
         let column = if o.field >= o.call.spec().outputs.len() {
             engine_output(index, o)?
         } else {
+            let weights = o.weight.map(|i| match sub {
+                Some(_) => sub_weights[i].as_slice(),
+                None => weights[i].as_slice(),
+            });
+            let node_values = match &sub_values {
+                Some(v) => Some(v.as_slice()),
+                None => values.map(|v| v.values.as_slice()),
+            };
             let inputs = Inputs {
-                weights: o.weight.map(|i| weights[i].as_slice()),
+                weights,
                 attribute: o
                     .call
                     .spec()
                     .reads_attribute()
-                    .then_some(values.map(|v| v.values.as_slice()))
+                    .then_some(node_values)
                     .flatten(),
             };
-            eval.column(&o.call, inputs, o.field, OutputDtype::F64)
-                .map_err(|e| DataFusionError::Internal(format!("{}: {e}", o.call.name())))?
+            let column = eval
+                .column(&o.call, inputs, o.field, OutputDtype::F64)
+                .map_err(|e| DataFusionError::Internal(format!("{}: {e}", o.call.name())))?;
+            match sub {
+                Some(sub) => in_parent(index, sub, o, column),
+                None => column,
+            }
         };
         rows.get_or_insert(column.len());
         computed.push(columns.has(first + i).then_some(column));
@@ -92,16 +127,26 @@ pub fn batch(
     // A relabelled index (#172) gives its nodes' rows in original (first-seen)
     // order, as an index that was not relabelled gives them: its id column
     // and each kernel's column are gathered into that order.
+    // The compacted graph's nodes are in original order already.
     let order = index
         .topology
         .nodes_in_original_order()
-        .filter(|_| per_node);
+        .filter(|_| per_node && sub.is_none());
     let ordered = values.and_then(|v| v.ordered.as_ref());
     columns.batch(rows.unwrap_or(0), |i| {
         if i < first {
             // Each row's node number in place of its id, to be read back
             // after a limit (`super::late_ids`): row `r` is the node whose
             // original (first-seen) number is `r`.
+            if let Some(sub) = sub {
+                // The kept nodes: their original numbers, or their ids.
+                if columns.node_numbers() {
+                    let numbers = sub.nodes.iter().map(|&v| index.topology.original_id(v));
+                    return Ok(Arc::new(UInt32Array::from_iter_values(numbers)));
+                }
+                let dense = UInt32Array::from(sub.nodes.clone());
+                return Ok(take(index.ids.user_id_array().as_ref(), &dense, None)?);
+            }
             if columns.node_numbers() {
                 let n = u32::try_from(index.topology.n_nodes())
                     .map_err(|_| DataFusionError::Internal("more nodes than u32 numbers".into()))?;
@@ -130,6 +175,42 @@ pub fn batch(
             None => Ok(column),
         }
     })
+}
+
+/// What a call leaves out of the graph (URSA-131): edges, masked out of the
+/// index, or nodes (with any edges), which leave it.
+#[derive(Debug)]
+pub enum Exclusion {
+    /// Only edges: the graph keeps every node.
+    Edges(EdgeMask),
+    /// Nodes, and with them every edge at one of them, and any edges
+    /// excluded too: the calls run over the compacted graph.
+    Nodes(Box<Subgraph>),
+}
+
+/// A column of output `o` computed over `sub` in its parent's terms: a
+/// per-edge function's nodes and edges as the parent's, and the labels of
+/// `connected_components` and `label_propagation`, which name a node, as
+/// the parent's original numbers, so a component is named as it is in a run
+/// without the exclusion when its smallest node is kept.
+fn in_parent(index: &GraphIndex, sub: &Subgraph, o: &Output, column: ArrayRef) -> ArrayRef {
+    let ty = o.call.spec().outputs.get(o.field).map(|s| s.ty);
+    let names_node = matches!(
+        o.call,
+        Call::ConnectedComponents { .. } | Call::LabelPropagation { .. }
+    );
+    let map = |f: &dyn Fn(u32) -> u32| -> ArrayRef {
+        let values = column.as_primitive::<UInt32Type>().values();
+        Arc::new(UInt32Array::from_iter_values(values.iter().map(|&x| f(x))))
+    };
+    match ty {
+        Some(ColumnType::Node) => map(&|v| sub.nodes[v as usize]),
+        Some(ColumnType::Edge) => map(&|e| sub.edges[e as usize]),
+        Some(ColumnType::UInt32) if names_node => {
+            map(&|l| index.topology.original_id(sub.nodes[l as usize]))
+        }
+        _ => column,
+    }
 }
 
 /// An output the SQL engine adds to a catalog function's

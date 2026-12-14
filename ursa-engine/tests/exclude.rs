@@ -1,0 +1,490 @@
+//! Leaving nodes or edges out of the graph for one call (URSA-131), against
+//! NetworkX.
+//!
+//! `exclude =>` removes nodes as `G.remove_nodes_from` does, and
+//! `exclude_edges =>` edges as `G.remove_edges_from` does. Every expected
+//! value is a literal produced by NetworkX 3.7 on the karate rows, as its
+//! comment says, with `G = nx.DiGraph(rows)` and `U = nx.Graph(rows)`.
+
+use std::path::Path;
+
+use datafusion::arrow::util::pretty::pretty_format_batches;
+use datafusion::common::TableReference;
+use datafusion::prelude::SessionContext;
+use ursa_engine::graph::{registry_of, EdgeTable, GraphDef, VertexTable};
+use ursa_engine::{new_session, user_message};
+
+async fn karate() -> SessionContext {
+    let ctx = new_session();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../datasets/karate_edges.csv");
+    ctx.sql(&format!(
+        "CREATE VIEW ties AS SELECT * FROM '{}'",
+        path.display()
+    ))
+    .await
+    .unwrap();
+    registry_of(&ctx).put(GraphDef {
+        name: "karate".into(),
+        edges: EdgeTable::new(TableReference::bare("ties"), "src", "dst"),
+        vertices: None,
+    });
+    ctx
+}
+
+async fn table(ctx: &SessionContext, sql: &str) -> String {
+    let frame = ctx.sql(sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+    let batches = frame
+        .collect()
+        .await
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    pretty_format_batches(&batches).unwrap().to_string()
+}
+
+async fn error(ctx: &SessionContext, sql: &str) -> String {
+    match ctx.sql(sql).await {
+        Ok(frame) => match frame.collect().await {
+            Ok(_) => panic!("{sql} should have failed"),
+            Err(e) => user_message(&e),
+        },
+        Err(e) => user_message(&e),
+    }
+}
+
+#[tokio::test]
+async fn excluded_nodes_leave_the_graph() {
+    let ctx = karate().await;
+    // Node 0 leaves; 11, whose only edge was to 0, stays, isolated.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT count(*) AS n FROM pagerank(karate, direction => 'both', exclude => [0])"
+        )
+        .await,
+        "\
++----+
+| n  |
++----+
+| 33 |
++----+"
+    );
+    // U.remove_node(0); nx.pagerank(U, tol=1e-15, max_iter=10000): the
+    // isolated 11 gets its teleport share of 33 nodes, not 34.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT id, round(pagerank, 6) AS pagerank FROM pagerank(karate, \
+             direction => 'both', tol => 1e-12, max_iter => 1000, exclude => [0]) \
+             WHERE id = 11 OR pagerank > 0.04 ORDER BY pagerank DESC, id"
+        )
+        .await,
+        "\
++----+----------+
+| id | pagerank |
++----+----------+
+| 33 | 0.11562  |
+| 32 | 0.081299 |
+| 1  | 0.063585 |
+| 2  | 0.0628   |
+| 3  | 0.040392 |
+| 11 | 0.004666 |
++----+----------+"
+    );
+    // U.remove_nodes_from([0, 33]); nx.closeness_centrality(U): the share
+    // of the nodes reached is out of 32.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT id, round(closeness, 6) AS closeness FROM closeness(karate, \
+             direction => 'both', exclude => (SELECT * FROM (VALUES (0), (33)) t(id))) \
+             ORDER BY closeness DESC, id LIMIT 5"
+        )
+        .await,
+        "\
++----+-----------+
+| id | closeness |
++----+-----------+
+| 2  | 0.468867  |
+| 32 | 0.468867  |
+| 8  | 0.373357  |
+| 30 | 0.373357  |
+| 1  | 0.366569  |
++----+-----------+"
+    );
+    // nx.connected_components(U - 0): {1, ...} of 27, {4, 5, 6, 10, 16},
+    // {11}. A label is the component's first node in first-seen order, as
+    // without the exclusion: 11 was the eleventh node seen (10 counting
+    // from 0).
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT connected_components AS c, count(*) AS n, min(id) AS first \
+             FROM connected_components(karate, exclude => 0) GROUP BY c ORDER BY c"
+        )
+        .await,
+        "\
++----+----+-------+
+| c  | n  | first |
++----+----+-------+
+| 1  | 27 | 1     |
+| 4  | 5  | 4     |
+| 10 | 1  | 11    |
++----+----+-------+"
+    );
+    // U - 0 has 33 nodes and 62 edges.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT n_nodes, n_edges, n_components FROM describe(karate, full => true, \
+             exclude => [0])"
+        )
+        .await,
+        "\
++---------+---------+--------------+
+| n_nodes | n_edges | n_components |
++---------+---------+--------------+
+| 33      | 62      | 3            |
++---------+---------+--------------+"
+    );
+    // One exclusion for every call of algorithms().
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT * FROM algorithms(karate, degree(direction => 'both'), \
+             c => connected_components(), exclude => [0]) WHERE id IN (0, 1, 4, 11) ORDER BY id"
+        )
+        .await,
+        "\
++----+--------+----+
+| id | degree | c  |
++----+--------+----+
+| 1  | 8      | 1  |
+| 4  | 2      | 4  |
+| 11 | 0      | 10 |
++----+--------+----+"
+    );
+}
+
+#[tokio::test]
+async fn weights_and_values_follow_the_kept_edges_and_nodes() {
+    let ctx = karate().await;
+    // G with weight (u + v) % 5 + 1, G.remove_node(33); nx.pagerank(G,
+    // weight='weight', tol=1e-15, max_iter=10000).
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT id, round(pagerank, 6) AS p FROM pagerank(karate, \
+             weight => (src + dst) % 5 + 1, tol => 1e-12, max_iter => 1000, exclude => [33]) \
+             ORDER BY p DESC, id LIMIT 5"
+        )
+        .await,
+        "\
++----+----------+
+| id | p        |
++----+----------+
+| 32 | 0.216141 |
+| 31 | 0.064529 |
+| 16 | 0.04683  |
+| 29 | 0.037649 |
+| 10 | 0.034685 |
++----+----------+"
+    );
+    // sum(U.neighbors(1)) and sum(U.neighbors(2)) in U - 0, each node's
+    // value its id.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT id, neighbors_agg FROM neighbors_agg(karate, \
+             values => (SELECT src AS id, CAST(src AS DOUBLE) FROM ties \
+                        UNION SELECT dst, CAST(dst AS DOUBLE) FROM ties), \
+             direction => 'both', agg => 'sum', exclude => [0]) WHERE id IN (0, 1, 2) \
+             ORDER BY id"
+        )
+        .await,
+        "\
++----+---------------+
+| id | neighbors_agg |
++----+---------------+
+| 1  | 112.0         |
+| 2  | 128.0         |
++----+---------------+"
+    );
+}
+
+#[tokio::test]
+async fn per_edge_rows_are_the_edge_tables() {
+    let ctx = karate().await;
+    // nx.bridges(U - 0), each named by its row in the edge table.
+    assert_eq!(
+        table(&ctx, "SELECT * FROM bridges(karate, exclude => [0])").await,
+        "\
++-----+-----+------+
+| src | dst | edge |
++-----+-----+------+
+| 1   | 17  | 20   |
+| 1   | 21  | 22   |
+| 3   | 12  | 33   |
++-----+-----+------+"
+    );
+    // nx.edge_betweenness_centrality(U - 0, normalized=False): 62 edges.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT src, dst, edge, round(edge_betweenness, 6) AS eb, count(*) OVER () AS n \
+             FROM edge_betweenness(karate, direction => 'both', exclude => [0]) \
+             ORDER BY eb DESC, edge LIMIT 3"
+        )
+        .await,
+        "\
++-----+-----+------+-----------+----+
+| src | dst | edge | eb        | n  |
++-----+-----+------+-----------+----+
+| 2   | 32  | 31   | 36.0005   | 62 |
+| 13  | 33  | 45   | 35.015218 | 62 |
+| 1   | 2   | 16   | 26.087179 | 62 |
++-----+-----+------+-----------+----+"
+    );
+}
+
+#[tokio::test]
+async fn excluded_edges_keep_every_node() {
+    let ctx = karate().await;
+    // U.remove_edges_from([(0, 31), (32, 33)]);
+    // nx.betweenness_centrality(U, normalized=False).
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT id, round(betweenness, 6) AS b FROM betweenness(karate, \
+             direction => 'both', \
+             exclude_edges => (SELECT * FROM (VALUES (0, 31), (32, 33)) t(src, dst))) \
+             ORDER BY b DESC, id LIMIT 5"
+        )
+        .await,
+        "\
++----+------------+
+| id | b          |
++----+------------+
+| 0  | 213.142674 |
+| 33 | 173.655922 |
+| 2  | 110.684676 |
+| 32 | 83.894322  |
+| 8  | 44.616972  |
++----+------------+"
+    );
+    // Every edge at 11 gone: 11 stays, with degree 0. An edge is a stored
+    // row, so (11, 0) names no edge: rows run 0 -> 11.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT id, degree FROM degree(karate, direction => 'both', \
+             exclude_edges => (SELECT src, dst FROM ties WHERE dst = 11)) \
+             WHERE id IN (0, 11) ORDER BY id"
+        )
+        .await,
+        "\
++----+--------+
+| id | degree |
++----+--------+
+| 0  | 15     |
+| 11 | 0      |
++----+--------+"
+    );
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT degree FROM degree(karate, direction => 'both', \
+             exclude_edges => (SELECT * FROM (VALUES (11, 0)) t(src, dst))) WHERE id = 11"
+        )
+        .await,
+        "\
++--------+
+| degree |
++--------+
+| 1      |
++--------+"
+    );
+    // Both at once: the nodes' edges and the edges given.
+    assert_eq!(
+        table(
+            &ctx,
+            "SELECT n_nodes, n_edges FROM describe(karate, exclude => [0], \
+             exclude_edges => (SELECT src, dst FROM ties WHERE src = 1))"
+        )
+        .await,
+        "\
++---------+---------+
+| n_nodes | n_edges |
++---------+---------+
+| 33      | 54      |
++---------+---------+"
+    );
+}
+
+#[tokio::test]
+async fn messages() {
+    let ctx = karate().await;
+    for (sql, message) in [
+        (
+            "SELECT * FROM degree(karate, exclude => [99])",
+            "degree(exclude =>): 99 is not a node of graph 'karate'",
+        ),
+        (
+            "SELECT * FROM degree(karate, exclude => 'a')",
+            "degree(exclude =>) must be node ids of graph 'karate', which are integers; got 'a'",
+        ),
+        (
+            "SELECT * FROM degree(karate, exclude => (SELECT src, dst FROM ties))",
+            "degree(exclude =>) must be a query of one column of node ids; it returns 2 columns",
+        ),
+        (
+            "SELECT * FROM degree(karate, exclude => 1, exclude => 2)",
+            "degree() was given 'exclude' more than once",
+        ),
+        (
+            "SELECT * FROM degree(karate, exclude_edges => [1, 2])",
+            "degree(exclude_edges =>) must be a query of two columns, the source and \
+             destination ids of each edge, as exclude_edges => (SELECT src, dst FROM ...); \
+             got [1, 2]",
+        ),
+        (
+            "SELECT * FROM degree(karate, exclude_edges => (SELECT src FROM ties))",
+            "degree(exclude_edges =>) must be a query of two columns, the source and \
+             destination ids of each edge, as exclude_edges => (SELECT src, dst FROM ...); \
+             it returns 1 columns",
+        ),
+        (
+            "SELECT * FROM degree(karate, exclude_edges => (SELECT 1.5, 2.5))",
+            "degree(exclude_edges =>) must be node ids of graph 'karate', which are integers; \
+             got a column of type Float64",
+        ),
+    ] {
+        assert_eq!(error(&ctx, sql).await, message, "{sql}");
+    }
+    // Ids from a query that are not nodes are skipped; NULL leaves nothing
+    // out.
+    for sql in [
+        "SELECT count(*) AS n FROM degree(karate, exclude => (SELECT 99))",
+        "SELECT count(*) AS n FROM degree(karate, exclude => NULL, exclude_edges => NULL)",
+    ] {
+        assert_eq!(
+            table(&ctx, sql).await,
+            "\
++----+
+| n  |
++----+
+| 34 |
++----+",
+            "{sql}"
+        );
+    }
+}
+
+/// A graph large enough that its index renumbers its nodes (#172), so the
+/// compacted graph's order and labels are put back in the parent's terms;
+/// checked against the same graph built from the kept rows, with the kept
+/// nodes as its vertex table.
+#[tokio::test]
+async fn a_relabelled_index_gives_the_kept_rows_graph() {
+    let ctx = new_session();
+    for sql in [
+        "CREATE VIEW big_edges AS SELECT value % 20011 AS src, \
+         (value * 7919 + 13) % 20011 AS dst FROM range(70000)",
+        "CREATE VIEW big_nodes AS SELECT DISTINCT src AS id FROM big_edges \
+         UNION SELECT DISTINCT dst FROM big_edges",
+        "CREATE VIEW kept_nodes AS SELECT id FROM big_nodes WHERE id % 97 <> 0",
+        "CREATE VIEW kept_edges AS SELECT * FROM big_edges \
+         WHERE src % 97 <> 0 AND dst % 97 <> 0",
+        "CREATE VIEW other_edges AS SELECT * FROM big_edges WHERE src % 97 <> 0",
+    ] {
+        ctx.sql(sql).await.unwrap();
+    }
+    registry_of(&ctx).put(GraphDef {
+        name: "big".into(),
+        edges: EdgeTable::new(TableReference::bare("big_edges"), "src", "dst"),
+        vertices: None,
+    });
+    registry_of(&ctx).put(GraphDef {
+        name: "kept".into(),
+        edges: EdgeTable::new(TableReference::bare("kept_edges"), "src", "dst"),
+        vertices: Some(VertexTable::new(TableReference::bare("kept_nodes"), "id")),
+    });
+    registry_of(&ctx).put(GraphDef {
+        name: "other".into(),
+        edges: EdgeTable::new(TableReference::bare("other_edges"), "src", "dst"),
+        vertices: Some(VertexTable::new(TableReference::bare("big_nodes"), "id")),
+    });
+    let exclude = "exclude => (SELECT id FROM big_nodes WHERE id % 97 = 0)";
+    let same = |sql: String| {
+        let ctx = &ctx;
+        async move {
+            assert_eq!(
+                table(ctx, &sql).await,
+                "\
++------+
+| diff |
++------+
+| 0    |
++------+",
+                "{sql}"
+            );
+        }
+    };
+    same(format!(
+        "SELECT count(*) AS diff FROM degree(big, direction => 'both', {exclude}) a \
+         FULL JOIN degree(kept, direction => 'both') b USING (id) \
+         WHERE a.degree IS DISTINCT FROM b.degree"
+    ))
+    .await;
+    same(format!(
+        "SELECT count(*) AS diff FROM pagerank(big, tol => 1e-12, max_iter => 1000, {exclude}) a \
+         FULL JOIN pagerank(kept, tol => 1e-12, max_iter => 1000) b USING (id) \
+         WHERE a.pagerank IS NULL OR b.pagerank IS NULL OR abs(a.pagerank - b.pagerank) > 1e-12"
+    ))
+    .await;
+    // Edges only: masked out of the parent's index, every node kept.
+    same(
+        "SELECT count(*) AS diff FROM pagerank(big, tol => 1e-12, max_iter => 1000, \
+         exclude_edges => (SELECT src, dst FROM big_edges WHERE src % 97 = 0)) a \
+         FULL JOIN pagerank(other, tol => 1e-12, max_iter => 1000) b USING (id) \
+         WHERE a.pagerank IS NULL OR b.pagerank IS NULL OR abs(a.pagerank - b.pagerank) > 1e-12"
+            .to_string(),
+    )
+    .await;
+    // The same partition: each component of one is one of the other.
+    same(format!(
+        "SELECT count(DISTINCT (a.connected_components, b.connected_components)) \
+         - count(DISTINCT a.connected_components) AS diff \
+         FROM connected_components(big, {exclude}) a \
+         JOIN connected_components(kept) b USING (id)"
+    ))
+    .await;
+    // In the order the parent's rows come, without the excluded ones, and
+    // through a limit, which reads the ids of the rows it keeps only.
+    assert_eq!(
+        table(
+            &ctx,
+            &format!(
+                "SELECT id, degree FROM degree(big, direction => 'both', {exclude}) \
+                 ORDER BY degree DESC, id LIMIT 3"
+            )
+        )
+        .await,
+        table(
+            &ctx,
+            "SELECT id, degree FROM degree(kept, direction => 'both') \
+             ORDER BY degree DESC, id LIMIT 3"
+        )
+        .await
+    );
+    // Unordered, the kept rows come in the parent's order (on one
+    // partition, which nothing reorders).
+    ctx.sql("SET datafusion.execution.target_partitions = 1")
+        .await
+        .unwrap();
+    same(format!(
+        "SELECT count(*) AS diff FROM \
+         (SELECT id, row_number() OVER () AS r FROM degree(big, {exclude})) a \
+         JOIN (SELECT id, row_number() OVER () AS r FROM degree(big) \
+               WHERE id % 97 <> 0) b USING (r) WHERE a.id <> b.id"
+    ))
+    .await;
+}

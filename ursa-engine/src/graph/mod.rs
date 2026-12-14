@@ -59,6 +59,7 @@ pub use describe::{describe_graph, show_graphs};
 pub use schema::{edges_plan, edges_plan_from, nodes_plan, nodes_plan_from, GraphSchema};
 
 mod catalog_table;
+mod exclude;
 mod exec;
 pub mod functions;
 mod gather;

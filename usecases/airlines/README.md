@@ -70,7 +70,10 @@ and a real network, not today's schedule.
 
 - `flights`: airports and routes.
 - `flights_without_den`: the same tables with Denver and its routes filtered
-  out by views, so every algorithm runs on "Denver closed" unchanged.
+  out by views, for `06-denver-reach.sql`: `hop` is a traversal, and
+  traversals take no `exclude =>` yet. `05-denver-stranded.sql` needs no
+  second graph: `connected_components(flights, exclude => …)` leaves Denver
+  and its routes out for that one call.
 - `country_flights`: countries, and an edge per pair of countries with a
   route between them, weighted by how many. Built by a `GROUP BY` over the
   routes joined to their airports' countries.
@@ -246,10 +249,12 @@ the answers agree. From
 | Time to answer, s (whole process, cold) | 0.15 | 0.80 | 0.53 |
 | Peak RSS, MB | 95 | 149 | 127 |
 
-Ursa's version is longer, not shorter, and it's worth saying why. `read_csv`
+Ursa's version was longer, not shorter, and it's worth saying why. `read_csv`
 has no `nullstr` (URSA-35), so `\N` is filtered by hand; and closing Denver
-takes a view and a second graph, where NetworkX takes `G.subgraph(...)`
-(URSA-131). What Ursa saves is the handoffs: no DataFrame, no conversion into
+took a view and a second graph, where NetworkX takes `G.subgraph(...)`.
+Since URSA-131 it takes `exclude => 'DEN'` in the call, and `ursa.sql` is 27
+lines with the same answers (the table above is the report's, measured
+before). What Ursa saves is the handoffs: no DataFrame, no conversion into
 a graph object, no mapping of node indices back to codes. The aggregation and
 the graph analysis are the same SQL.
 
@@ -267,8 +272,9 @@ today. Each has an issue:
 - **Single-airline routing** ("where can I go from Denver on United alone?"):
   a condition on a quantified edge isn't supported yet (URSA-34).
 - **Capacity**: no max-flow or min-cut (URSA-130), for when `mid` has seats.
-- **What-if sweeps**: excluding a node takes a view and a second graph; there's
-  no `exclude =>` parameter or way to run an algorithm once per row (URSA-131).
+- **What-if sweeps**: `exclude =>` closes an airport for one call (URSA-131),
+  but there's no way yet to run an algorithm once per row of a list (a
+  `LATERAL` call), and traversals such as `hop` take no `exclude =>`.
   `articulation_points` answers the one sweep this use case needed.
 - **Edge betweenness**: which routes carry the most shortest trips (the rest of
   URSA-129).

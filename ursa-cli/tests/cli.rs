@@ -1269,7 +1269,11 @@ fn ursa_functions_lists_the_catalog() {
 {\"name\":\"weight\",\"type\":\"expression\",\"default\":\"NULL\",\"choices\":[],\
 \"range\":null,\"doc\":\"A non-negative weight per edge; null is unweighted.\"},\
 {\"name\":\"direction\",\"type\":\"string\",\"default\":\"'out'\",\"choices\":[\"out\",\"in\",\"both\"],\
-\"range\":null,\"doc\":\"Follow out-edges, in-edges, or both (the undirected view).\"}],\
+\"range\":null,\"doc\":\"Follow out-edges, in-edges, or both (the undirected view).\"},\
+{\"name\":\"exclude\",\"type\":\"node ids\",\"default\":\"NULL\",\"choices\":[],\
+\"range\":null,\"doc\":\"Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out.\"},\
+{\"name\":\"exclude_edges\",\"type\":\"query\",\"default\":\"NULL\",\"choices\":[],\
+\"range\":null,\"doc\":\"Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out.\"}],\
 \"directions\":[\"out\",\"in\",\"both\"],\
 \"outputs\":[{\"name\":\"pagerank\",\"type\":\"Float64\",\"nullable\":false}],\
 \"same_as\":null,\"duckpgq\":true}]\n"
@@ -1285,27 +1289,27 @@ fn ursa_functions_lists_the_catalog() {
         out,
         "\
 name,family,parameters,directions
-degree,algorithm,1,out in both
-pagerank,algorithm,5,out in both
-connected_components,algorithm,1,\"\"
-triangle_count,algorithm,0,\"\"
-clustering_coefficient,algorithm,0,\"\"
-betweenness,algorithm,4,out in both
-closeness,algorithm,3,out in both
-harmonic,algorithm,2,out in both
-label_propagation,algorithm,3,\"\"
-louvain,algorithm,4,\"\"
-articulation_points,algorithm,0,\"\"
-bridges,algorithm,0,\"\"
-edge_betweenness,algorithm,4,out in both
-core_number,algorithm,0,\"\"
-layout_fa2,layout,9,\"\"
-layout_fr,layout,4,\"\"
-neighbors_agg,aggregation,4,out in both
-density,statistic,1,out in both
-avg_path_length,statistic,2,out in both
-diameter,statistic,2,out in both
-describe,statistic,3,out in both
+degree,algorithm,3,out in both
+pagerank,algorithm,7,out in both
+connected_components,algorithm,3,\"\"
+triangle_count,algorithm,2,\"\"
+clustering_coefficient,algorithm,2,\"\"
+betweenness,algorithm,6,out in both
+closeness,algorithm,5,out in both
+harmonic,algorithm,4,out in both
+label_propagation,algorithm,5,\"\"
+louvain,algorithm,6,\"\"
+articulation_points,algorithm,2,\"\"
+bridges,algorithm,2,\"\"
+edge_betweenness,algorithm,6,out in both
+core_number,algorithm,2,\"\"
+layout_fa2,layout,11,\"\"
+layout_fr,layout,6,\"\"
+neighbors_agg,aggregation,6,out in both
+density,statistic,3,out in both
+avg_path_length,statistic,4,out in both
+diameter,statistic,4,out in both
+describe,statistic,5,out in both
 hop,traversal,3,out in both
 shortest_path,traversal,4,out in both
 distances,traversal,4,out in both
@@ -1314,9 +1318,9 @@ induced_edges,traversal,1,\"\"
 max_flow,traversal,4,out in both
 max_flow_edges,traversal,4,out in both
 min_cut,traversal,4,out in both
-algorithms,combinator,0,\"\"
-weakly_connected_component,algorithm,0,\"\"
-local_clustering_coefficient,algorithm,0,\"\"
+algorithms,combinator,2,\"\"
+weakly_connected_component,algorithm,2,\"\"
+local_clustering_coefficient,algorithm,2,\"\"
 "
     );
     assert_eq!(

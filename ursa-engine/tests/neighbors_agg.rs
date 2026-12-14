@@ -489,13 +489,15 @@ async fn listed_by_ursa_functions() {
     assert_eq!(
         out,
         "\
-+-------------+-----------+------------+---------+
-| family      | name      | type       | default |
-+-------------+-----------+------------+---------+
-| aggregation | values    | query      | NULL    |
-| aggregation | direction | string     | 'out'   |
-| aggregation | attribute | expression | NULL    |
-| aggregation | agg       | string     | 'mean'  |
-+-------------+-----------+------------+---------+"
++-------------+---------------+------------+---------+
+| family      | name          | type       | default |
++-------------+---------------+------------+---------+
+| aggregation | values        | query      | NULL    |
+| aggregation | direction     | string     | 'out'   |
+| aggregation | attribute     | expression | NULL    |
+| aggregation | agg           | string     | 'mean'  |
+| aggregation | exclude       | node ids   | NULL    |
+| aggregation | exclude_edges | query      | NULL    |
++-------------+---------------+------------+---------+"
     );
 }

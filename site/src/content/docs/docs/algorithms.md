@@ -47,6 +47,8 @@ What there is:
 - **Traversals:** `hop`, `random_walk`, `shortest_path`, `distances` and `induced_edges` (below).
 - **Flow:** `max_flow`, `max_flow_edges` and `min_cut`, how much can get from one node to another, which edges carry it, and which limit it (below).
 
+Every algorithm and statistic can leave nodes or edges out of the graph for one call, `exclude => …` and `exclude_edges => …` ([below](#what-if-a-node-or-an-edge-closed)).
+
 ## Direction
 
 Every edge is stored from `src` to `dst`. Algorithms that walk edges take a `direction`:
@@ -269,6 +271,66 @@ LIMIT 3;
 ```
 
 Like `bridges`, it runs on its own, not inside `algorithms`.
+
+## What if a node or an edge closed?
+
+Every algorithm and statistic takes `exclude` and `exclude_edges`, to run on the graph with some nodes or edges left out, without defining a second graph. `exclude` takes node ids, as `hop`'s `seeds` does: a query of one column, a list or one id. An excluded node leaves the graph with every edge at it, as NetworkX's `G.remove_nodes_from` removes it: it has no row in the result, and counts toward nothing, so PageRank shares its teleport among the nodes left, and a statistic counts only them. Every other node stays, one left with no edge too. Without the instructor, node 0, the club falls into the three parts `articulation_points` counted above, member 11 a part on its own:
+
+```sql
+SELECT connected_components AS component, count(*) AS members
+FROM connected_components(karate, exclude => 0)
+GROUP BY component
+ORDER BY members DESC;
+```
+
+```text
+┌───────────┬─────────┐
+│ component │ members │
+│  UInt32   │  Int64  │
+├───────────┼─────────┤
+│         1 │      27 │
+│         4 │       5 │
+│        11 │       1 │
+└───────────┴─────────┘
+```
+
+A component is named as it is without the exclusion, by its first node, so the two runs join on it.
+
+`exclude_edges` takes a query of two columns, the source and destination ids of each edge to leave out, as `G.remove_edges_from` takes them: every row from the first to the second goes, in the direction the edge table stores it (give both directions to close a two-way route stored as two rows). Every node stays. Closing the club's only bridge leaves member 11 on its own:
+
+```sql
+SELECT count(*) AS members, count(DISTINCT connected_components) AS components
+FROM connected_components(karate, exclude_edges => (SELECT src, dst FROM bridges(karate)));
+```
+
+```text
+┌─────────┬────────────┐
+│ members │ components │
+│  Int64  │   Int64    │
+├─────────┼────────────┤
+│      34 │          2 │
+└─────────┴────────────┘
+```
+
+The two can be given together, and inside `algorithms` they apply to every function in the call. Neither builds a second index: the call runs over the graph's own, its edges masked out or its nodes left out of a compacted copy. A query's ids that are not nodes are skipped (a notice says how many); a literal one is an error. Traversals do not take them yet. PageRank over the 32 members left without the club's two leaders, 0 and 33:
+
+```sql
+SELECT id, round(pagerank, 3) AS pagerank
+FROM pagerank(karate, direction => 'both', exclude => (SELECT id FROM members WHERE id IN (0, 33)))
+ORDER BY pagerank DESC
+LIMIT 3;
+```
+
+```text
+┌───────┬──────────┐
+│  id   │ pagerank │
+│ Int64 │ Float64  │
+├───────┼──────────┤
+│    32 │    0.116 │
+│     2 │    0.085 │
+│     1 │    0.082 │
+└───────┴──────────┘
+```
 
 ## Traversals
 
