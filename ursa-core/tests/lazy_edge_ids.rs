@@ -7,6 +7,9 @@
 //! the transpose's, also built late. Every kernel must give the same bytes on
 //! each, plain, weighted and masked; and an unweighted, unmasked kernel must
 //! never build them.
+//!
+//! A build may keep the rows' targets too (URSA-73), and the in-adjacency is
+//! then a counting sort over them: the same arrays, on any thread count.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -52,26 +55,47 @@ enum Ids {
     InMemory,
     #[cfg(unix)]
     Spilled,
+    /// In memory, the rows' targets kept too (URSA-73).
+    InMemoryWithTargets,
+    /// Spilled, the rows' targets too, as the engine builds a plain index.
+    #[cfg(unix)]
+    SpilledWithTargets,
 }
 
 fn build(n: u32, (s, d): &(Vec<u32>, Vec<u32>), order: NodeOrder, ids: Ids) -> Topology {
     let mut rows = |src: &[u32]| -> Option<Arc<dyn RowSource>> {
         match ids {
             Ids::Eager => None,
-            Ids::InMemory => Some(Arc::new(src.to_vec())),
+            Ids::InMemory | Ids::InMemoryWithTargets => Some(Arc::new(src.to_vec())),
             #[cfg(unix)]
-            Ids::Spilled => Some(Arc::new(
+            Ids::Spilled | Ids::SpilledWithTargets => Some(Arc::new(
                 ursa_core::topology::SpilledRows::write(src).expect("a temporary file"),
             )),
         }
     };
-    Topology::build_with_rows(n as usize, s.clone(), d.clone(), order, &mut rows)
+    let keep_targets = match ids {
+        Ids::InMemoryWithTargets => true,
+        #[cfg(unix)]
+        Ids::SpilledWithTargets => true,
+        _ => false,
+    };
+    Topology::build_keeping_rows(
+        n as usize,
+        s.clone(),
+        d.clone(),
+        order,
+        &mut rows,
+        keep_targets,
+    )
 }
 
 const LAZY: &[Ids] = &[
     Ids::InMemory,
     #[cfg(unix)]
     Ids::Spilled,
+    Ids::InMemoryWithTargets,
+    #[cfg(unix)]
+    Ids::SpilledWithTargets,
 ];
 
 /// Every kernel that reads no edge row, on `t`: none of them may build the
@@ -312,6 +336,48 @@ fn counted(n: u32, (s, d): &(Vec<u32>, Vec<u32>), order: NodeOrder) -> (Topology
     (t, source)
 }
 
+/// [`counted`], the rows' targets kept too (URSA-73): (topology, sources,
+/// targets as the build kept them, after any relabel).
+fn counted_with_targets(
+    n: u32,
+    (s, d): &(Vec<u32>, Vec<u32>),
+    order: NodeOrder,
+) -> (Topology, Arc<Counted>, Arc<Counted>) {
+    let sources = Arc::new(Counted {
+        rows: s.clone(),
+        ..Counted::default()
+    });
+    let targets: Arc<std::sync::Mutex<Option<Arc<Counted>>>> = Arc::default();
+    let (kept, kept_targets) = (Arc::clone(&sources), Arc::clone(&targets));
+    let mut calls = 0;
+    let t = Topology::build_keeping_rows(
+        n as usize,
+        s.clone(),
+        d.clone(),
+        order,
+        &mut |rows| {
+            calls += 1;
+            if calls == 1 {
+                return Some(Arc::clone(&kept) as Arc<dyn RowSource>);
+            }
+            let rows = Arc::new(Counted {
+                rows: rows.to_vec(),
+                ..Counted::default()
+            });
+            *kept_targets.lock().unwrap() = Some(Arc::clone(&rows));
+            Some(rows as Arc<dyn RowSource>)
+        },
+        true,
+    );
+    assert_eq!(calls, 2, "the sources, then the targets");
+    let targets = targets
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the targets were kept");
+    (t, sources, targets)
+}
+
 fn no_ids(t: &Topology) -> bool {
     !t.out().edge_ids.is_built() && t.incoming_if_built().is_none_or(|i| !i.edge_ids.is_built())
 }
@@ -385,6 +451,98 @@ fn plain_kernels_never_build_ids_or_read_the_rows_whole() {
             assert_eq!(&t.incoming().edge_ids[..], &eager.incoming().edge_ids[..]);
             assert_eq!(source.reads(), (0, 5 * m), "{name} {first}");
             assert!(!t.out().edge_ids.is_built(), "{name} {first}");
+        }
+    }
+}
+
+/// URSA-73: the in-adjacency's edge ids derived from the out-adjacency's
+/// (how a stored in-adjacency, which leaves them out, has them) are the
+/// transpose's, whether the out-ids are held, the identity or read back,
+/// and on the compressed layout.
+#[test]
+fn edge_ids_of_the_transpose_are_the_in_adjacencys() {
+    use ursa_core::topology::EdgeIds;
+    for (name, n, rows, order) in graphs() {
+        let eager = build(n, &rows, order, Ids::Eager);
+        let want = eager.incoming().edge_ids.detached();
+        for ids in [Ids::Eager, Ids::InMemory, Ids::InMemoryWithTargets] {
+            let t = build(n, &rows, order, ids);
+            let derived = EdgeIds::of_transpose(t.out(), t.n_nodes());
+            assert!(!derived.is_built(), "{name} {ids:?}");
+            assert_eq!(&derived[..], &want[..], "{name} {ids:?}");
+            // Once the out-ids are held, too.
+            let _ = t.out().edge_ids.get();
+            let derived = EdgeIds::of_transpose(t.out(), t.n_nodes());
+            assert_eq!(&derived[..], &want[..], "{name} {ids:?}, held");
+        }
+        let compressed = build(n, &rows, order, Ids::Eager).compressed(None);
+        let derived = EdgeIds::of_transpose(compressed.out(), compressed.n_nodes());
+        assert_eq!(derived, compressed.incoming().edge_ids, "{name} compressed");
+    }
+}
+
+/// URSA-73: with the rows' targets kept, the first in-direction kernel
+/// transposes by one counting sort over them (the targets read twice, the
+/// sources once, no gather through the out-adjacency); its in-ids read the
+/// targets twice more and the sources not at all. Every array, and every
+/// result, is the one the sources alone give.
+#[test]
+fn kept_targets_transpose_by_counting_and_give_the_same_arrays() {
+    for (name, n, rows, order) in graphs() {
+        let m = rows.0.len();
+        if rows.0.windows(2).all(|w| w[0] <= w[1]) {
+            continue; // identity ids: no source at all
+        }
+        let (reference, _) = counted(n, &rows, order);
+        let (t, sources, targets) = counted_with_targets(n, &rows, order);
+        assert_eq!(t.out().targets, reference.out().targets, "{name}");
+        assert_eq!(
+            format!("{:?}", bfs_distances(&t, 0, Direction::In)),
+            format!("{:?}", bfs_distances(&reference, 0, Direction::In)),
+            "{name}"
+        );
+        assert_eq!(sources.reads(), (0, m), "{name}");
+        assert_eq!(targets.reads(), (0, 2 * m), "{name}");
+        assert_eq!(t.incoming().offsets, reference.incoming().offsets, "{name}");
+        assert_eq!(t.incoming().targets, reference.incoming().targets, "{name}");
+        assert!(no_ids(&t), "{name}");
+        assert_eq!(
+            &t.incoming().edge_ids[..],
+            &reference.incoming().edge_ids[..],
+            "{name}"
+        );
+        assert_eq!(sources.reads(), (0, m), "{name}");
+        assert_eq!(targets.reads(), (0, 4 * m), "{name}");
+        assert!(!t.out().edge_ids.is_built(), "{name}");
+    }
+}
+
+/// URSA-73: the counting sort over kept targets gives the same in-adjacency
+/// serially (a build on a pool's worker is serial) as in parallel (the eager
+/// reference, and every other test, build on the global pool).
+#[cfg(feature = "rayon")]
+#[test]
+fn kept_targets_transpose_the_same_on_any_thread_count() {
+    for (name, n, rows, order) in graphs() {
+        let want = build(n, &rows, order, Ids::Eager);
+        let want_in = want.incoming();
+        for threads in [1, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let (offsets, targets, ids) = pool.install(|| {
+                let t = build(n, &rows, order, Ids::InMemoryWithTargets);
+                let inc = t.incoming();
+                (
+                    inc.offsets.clone(),
+                    inc.targets.clone(),
+                    inc.edge_ids.detached(),
+                )
+            });
+            assert_eq!(offsets, want_in.offsets, "{name} {threads}");
+            assert_eq!(targets, want_in.targets, "{name} {threads}");
+            assert_eq!(&ids[..], &want_in.edge_ids[..], "{name} {threads}");
         }
     }
 }

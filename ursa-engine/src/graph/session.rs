@@ -48,6 +48,12 @@ pub(crate) fn collapse_held_rule() -> Arc<dyn PhysicalOptimizerRule + Send + Syn
     Arc::new(CollapseHeldInputs)
 }
 
+/// The analyzer rule that gives graph results' node ids the session's
+/// `ursa.id_output` type (URSA-78).
+pub(crate) fn id_output_rule() -> Arc<dyn datafusion::optimizer::AnalyzerRule + Send + Sync> {
+    Arc::new(super::id_output::IdOutputRule)
+}
+
 /// The analyzer rule that runs a graph function in a `LATERAL` join once per
 /// row (URSA-131; see [`super::apply`]).
 pub(crate) fn apply_rule() -> Arc<dyn datafusion::optimizer::AnalyzerRule + Send + Sync> {

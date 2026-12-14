@@ -191,6 +191,13 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   longitude is taken. The airlines use case's `prep_sample.sql` uses it in
   place of the formula written out, and gives the same sample, byte for
   byte.
+- **Experimental: `SET ursa.id_output = 'view'`** (URSA-78 spike). A
+  per-node result's `id` column and a `GRAPH_TABLE` path search's node keys
+  (`vertices(p)` included) come back as `Utf8View`, 16-byte views into the
+  graph index's own ids, in place of a copy of every id string; `'dictionary'`
+  gives a per-node `id` as `Dictionary(UInt32, Utf8)` over every id. The
+  values are the same; only the column type changes, and only for string ids.
+  The default, `'utf8'`, is unchanged. For measurement; it may change or go.
 
 ### Changed
 
@@ -258,6 +265,54 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   the old path stops working once this merges; the docs point to the new one.
 - `ursa-cli` stable releases now become the repository's latest GitHub
   Release. `--latest=false` had kept the Python package's release there.
+
+### Performance
+
+- **The reverse adjacency is stored without its edge ids, and built by one
+  counting sort in the process that built the index** (URSA-73). A stored
+  index's reverse adjacency (the in-edges, which `direction => 'in'` and
+  `'both'`, label propagation, closeness and betweenness read) held an edge
+  id per edge beside its targets, 4 B/edge, though only a weighted query
+  over the in-edges reads them, and they are the forward adjacency's ids
+  transposed. It is now stored without them: a reader derives them from the
+  forward ones the first time a query needs them, and stores them then as a
+  chunk of their own, which later processes map. And the process that
+  builds a large index (65,536 edges or more) now writes each row's target
+  to its temporary directory beside each row's source (another 4 B/edge
+  there), so its first in-direction query sorts the rows into the reverse
+  adjacency by a counting sort over the two, where it used to read the
+  sources three times and gather each target through the forward
+  adjacency, holding 4 B/edge more for the pass. Each in-node still lists
+  its edges in row order, so every result is the same, bit for bit, on any
+  thread count. On 120M edges (skewed random rows over 8M node slots, 4
+  cores shared with another build, before and after interleaved, 3 rounds,
+  each step its own process): the stored index with its reverse adjacency
+  fell from 2.19 GB to 1.71 GB (the reverse adjacency's part from 1.02 GB
+  to 0.54 GB; the forward part is unchanged, 1.17 GB); the first
+  `degree(g, direction => 'in')` in the building process from 5.9–8.5 s to
+  2.0–2.1 s, and that process, which also writes the reverse adjacency,
+  from 20.4–22.3 s to 12.0–12.2 s, its peak RSS from 3.5–3.6 GiB to
+  3.2–3.5 GiB; an in-direction query over the stored reverse adjacency in a
+  later process touches 1.78 GiB rather than 2.23 GiB of mapped pages. The
+  first weighted query over the in-edges in a later process derives the ids
+  (10.0–13.3 s against 9.5–10.0 s; the next process maps them, 2.1–2.9 s
+  against 2.2–2.4 s). The build writes 4 B/edge more to the temporary
+  directory: +0.2–0.4 s on 100M edges in the core alone, within the noise
+  of the end-to-end runs. PageRank does not read the reverse adjacency
+  (URSA-69), and its times did not change. Measured with
+  `cargo run --release -p ursa-core --example edge_ids_memory -- --kernel
+  transpose --edges 100000000 [--keep-targets]` (the transpose alone: 5.2 s
+  to 1.8 s) and the `ursa` binary over a Parquet edge list.
+
+  **Index format version 7.** It differs from version 6 only in the reverse
+  adjacency's chunk, which leaves its edge ids out (version 6 stored them
+  unless they were the identity), and in a new chunk for those ids once a
+  query has derived them. Version 6 files, and versions 2 to 5, are still
+  read, with the same results. A writable database rewrites a version 6
+  index that has a reverse adjacency in version 7 (with a notice); one
+  without is left as it is, and a reverse adjacency appended to it is
+  written as version 6 stores it. An older `ursa` does not read a version 7
+  file: it builds the index again.
 
 ### Fixed
 

@@ -109,7 +109,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use super::index_file::{
-    self, Encoded, EncodedChunk, IndexKey, MainPart, CHUNK_INCOMING, CHUNK_WEIGHTS,
+    self, Encoded, EncodedChunk, IndexKey, MainPart, CHUNK_INCOMING, CHUNK_IN_EDGE_IDS,
+    CHUNK_WEIGHTS,
 };
 use crate::graph::GraphIndex;
 use crate::notices::{self, NoticeLevel, Notifier};
@@ -307,6 +308,9 @@ struct Live {
     /// Chunks not appended for want of room: said once, not tried again.
     declined: HashSet<(u32, Vec<u8>)>,
     graph: String,
+    /// The file's format version: a chunk appended to it is written as
+    /// that version reads it (`EncodedChunk::incoming_in_version`).
+    version: u32,
 }
 
 impl IndexStore {
@@ -539,6 +543,7 @@ impl IndexStore {
                         chunks,
                         declined: HashSet::new(),
                         graph: entry.graph.clone(),
+                        version: stored.version,
                     },
                 );
                 if self.writable {
@@ -549,7 +554,14 @@ impl IndexStore {
                     }
                 }
                 drop(state);
-                if stored.version != index_file::VERSION && self.writable {
+                // A version 6 file differs only in its in-adjacency's chunk:
+                // one without is read, and appended to, as it is.
+                let upgrades = match stored.version {
+                    index_file::VERSION => false,
+                    index_file::VERSION_6 => has_incoming,
+                    _ => true,
+                };
+                if upgrades && self.writable {
                     let version = stored.version;
                     self.upgrade(key, &index, &entry.graph, version, has_incoming, notifier);
                 }
@@ -574,7 +586,9 @@ impl IndexStore {
     /// processes map it instead of reading it whole; one 0.11 wrote
     /// (version 3), so they find its node ids' lookup table in the file
     /// instead of building it; or one 0.12 or 0.13 wrote (version 4 or 5),
-    /// so its edge ids are left out when they are the rows' own order. Its in-adjacency, if the file has one, is
+    /// so its edge ids are left out when they are the rows' own order; or
+    /// one 0.14 or 0.15 wrote (version 6) with an in-adjacency, so that
+    /// chunk drops its edge ids (URSA-73). Its in-adjacency, if the file has one, is
     /// read first, to be stored with it; weights stored with it are
     /// evaluated again when next needed.
     fn upgrade(
@@ -591,6 +605,10 @@ impl IndexStore {
             index_file::VERSION_2 => "it is read whole",
             index_file::VERSION_3 => {
                 "each process that looks a node up by its id builds the ids' lookup table"
+            }
+            index_file::VERSION_6 => {
+                "its reverse adjacency holds edge ids that the current format derives from the \
+                 forward ones"
             }
             _ => "it holds edge ids that the current format leaves out (their rows' own order)",
         };
@@ -690,7 +708,7 @@ impl IndexStore {
             size.saturating_add(match &index.topology.out().packed {
                 None => incoming_estimate(n, m),
                 // About the out-adjacency's bytes again (#173).
-                Some(p) => compressed_incoming_estimate(n, m, p.bytes.len() as u64),
+                Some(p) => compressed_incoming_estimate(n, p.bytes.len() as u64),
             })
         });
         let file = format!("{:016x}.idx", key.hash());
@@ -816,10 +834,15 @@ impl IndexStore {
             let Some(index) = live.index.upgrade() else {
                 continue;
             };
-            let (main, graph) = (live.main, live.graph.clone());
+            let (main, graph, version) = (live.main, live.graph.clone(), live.version);
             let mut todo: Vec<(u32, Vec<u8>)> = Vec::new();
-            if index.topology.incoming_if_built().is_some() {
+            if let Some(incoming) = index.topology.incoming_if_built() {
                 todo.push((CHUNK_INCOMING, Vec::new()));
+                // Its edge ids, once a query has paid to build them: a
+                // version 7 in-adjacency leaves them out (URSA-73).
+                if version >= index_file::VERSION && incoming.edge_ids.was_built_late() {
+                    todo.push((CHUNK_IN_EDGE_IDS, Vec::new()));
+                }
             }
             let weight_sets = index.weight_sets();
             todo.extend(
@@ -832,6 +855,16 @@ impl IndexStore {
                 let Some(entry) = state.entries.iter().position(|e| e.file == file) else {
                     break;
                 };
+                // The ids go with a stored in-adjacency only.
+                let stored_incoming = (CHUNK_INCOMING, Vec::new());
+                if kind == CHUNK_IN_EDGE_IDS
+                    && !state
+                        .live
+                        .get(&file)
+                        .is_some_and(|l| l.chunks.contains(&stored_incoming))
+                {
+                    continue;
+                }
                 let columns: Vec<&[f64]> = match kind {
                     CHUNK_WEIGHTS => weight_sets
                         .iter()
@@ -846,9 +879,18 @@ impl IndexStore {
                         &columns,
                         start,
                     ),
-                    _ => EncodedChunk::incoming(
+                    CHUNK_IN_EDGE_IDS => EncodedChunk::in_edge_ids(
+                        &index
+                            .topology
+                            .incoming_if_built()
+                            .expect("checked above")
+                            .edge_ids,
+                        start,
+                    ),
+                    _ => EncodedChunk::incoming_in_version(
                         index.topology.incoming_if_built().expect("checked above"),
                         start,
+                        version,
                     ),
                 };
                 let size = state.entries[entry].size;
@@ -999,6 +1041,7 @@ impl IndexStore {
                 chunks,
                 declined: HashSet::new(),
                 graph: graph.to_string(),
+                version: index_file::VERSION,
             },
         );
         state.live.retain(|_, live| live.index.strong_count() > 0);
@@ -1108,25 +1151,24 @@ pub fn manifest_bytes(dir: &Path) -> u64 {
 }
 
 /// About how many bytes the in-adjacency of an index of `n_nodes` nodes and
-/// `n_edges` edges adds to its file: its offsets, targets and edge ids, and
-/// a little for the chunk's header and table.
+/// `n_edges` edges adds to its file: its offsets and targets (its edge ids
+/// are not stored, URSA-73), and a little for the chunk's header and table.
 pub fn incoming_estimate(n_nodes: u64, n_edges: u64) -> u64 {
     n_nodes
         .saturating_add(1)
         .saturating_mul(8)
-        .saturating_add(n_edges.saturating_mul(8))
+        .saturating_add(n_edges.saturating_mul(4))
         .saturating_add(4096)
 }
 
 /// [`incoming_estimate`] for a compressed index (#173) whose out-adjacency's
-/// segments take `bytes`: its slot and byte offsets, about as many bytes,
-/// and its edge ids.
-pub fn compressed_incoming_estimate(n_nodes: u64, n_edges: u64, bytes: u64) -> u64 {
+/// segments take `bytes`: its slot and byte offsets, and about as many
+/// bytes.
+pub fn compressed_incoming_estimate(n_nodes: u64, bytes: u64) -> u64 {
     n_nodes
         .saturating_add(1)
         .saturating_mul(16)
         .saturating_add(bytes)
-        .saturating_add(n_edges.saturating_mul(4))
         .saturating_add(4096)
 }
 
@@ -1243,6 +1285,7 @@ fn sync_dir(dir: &Path) {
 fn chunk_noun(kind: u32) -> &'static str {
     match kind {
         CHUNK_WEIGHTS => "evaluated weights",
+        CHUNK_IN_EDGE_IDS => "reverse adjacency's edge ids",
         _ => "reverse adjacency",
     }
 }
@@ -1383,9 +1426,10 @@ mod tests {
             .describe("club.ursa"),
             "stored in club.ursa (1.5 GiB, with its reverse adjacency)"
         );
-        // 95.7M edges over 10M nodes: about 806 MiB more.
+        // 95.7M edges over 10M nodes: about 441 MiB more, its edge ids not
+        // stored (URSA-73).
         let more = incoming_estimate(10_000_000, 95_700_000);
-        assert!((800 << 20..810 << 20).contains(&more), "{more}");
+        assert!((436 << 20..446 << 20).contains(&more), "{more}");
     }
 
     #[test]

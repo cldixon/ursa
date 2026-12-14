@@ -13,6 +13,7 @@
 use std::sync::Arc;
 
 use datafusion::catalog::DynamicFileCatalog;
+use datafusion::execution::SessionStateBuilder;
 use datafusion::prelude::{SessionConfig, SessionContext};
 
 mod blocking;
@@ -94,7 +95,15 @@ pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
     let ctx = ctx.with_physical_optimizer_rule(Arc::new(serial::SingleTask));
     // Last of all: hide the inputs a path search over a held index skips.
     let ctx = ctx.with_physical_optimizer_rule(graph::collapse_held_rule());
-    let mut state = ctx.build();
+    let state = ctx.build();
+    // First of the analyzer rules, before type coercion: graph results' id
+    // type as `ursa.id_output` says (URSA-78 spike).
+    let analyzer: Vec<_> = std::iter::once(graph::id_output_rule())
+        .chain(state.analyzer().rules.iter().cloned())
+        .collect();
+    let mut state = SessionStateBuilder::new_from_existing(state)
+        .with_analyzer_rules(analyzer)
+        .build();
     // Parquet files have their footers checked before the parquet crate
     // reads them: a truncated or fake file is an error, not a panic (#332).
     state
