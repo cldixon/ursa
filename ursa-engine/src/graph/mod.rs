@@ -58,6 +58,7 @@ pub use define::{
 pub use describe::{describe_graph, show_graphs};
 pub use schema::{edges_plan, edges_plan_from, nodes_plan, nodes_plan_from, GraphSchema};
 
+pub mod apply;
 mod catalog_table;
 mod exclude;
 mod exec;
@@ -92,8 +93,8 @@ pub use index::{
 };
 pub use node::{GraphAlgorithmNode, GraphTraversalNode, Output};
 pub(crate) use session::{
-    collapse_held_rule, edge_order_rule, late_ids_rule, query_planner, register_functions,
-    tie_order_rule, with_algorithms,
+    apply_rule, collapse_held_rule, edge_order_rule, late_ids_rule, query_planner,
+    register_functions, tie_order_rule, with_algorithms,
 };
 pub use vertex_keys::vertex_key_counts;
 

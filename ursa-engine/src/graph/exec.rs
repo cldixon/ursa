@@ -150,6 +150,19 @@ impl ExtensionPlanner for GraphPlanner {
                 Arc::new(node.schema().as_arrow().clone()),
             )?)));
         }
+        if let Some(node) = node.as_any().downcast_ref::<super::apply::GraphApplyNode>() {
+            let state = session_state
+                .as_any()
+                .downcast_ref::<datafusion::execution::context::SessionState>()
+                .ok_or_else(|| {
+                    DataFusionError::Internal("a LATERAL graph call needs a session state".into())
+                })?;
+            return Ok(Some(Arc::new(super::apply::GraphApplyExec::try_new(
+                node,
+                Arc::clone(&physical_inputs[0]),
+                state,
+            )?)));
+        }
         if let Some(node) = node.as_any().downcast_ref::<GraphTraversalNode>() {
             let unique = unique(&node.graph, &node.source, &node.destination);
             return plan_traversal(node, logical_inputs, physical_inputs, unique).map(Some);

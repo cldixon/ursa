@@ -168,6 +168,47 @@ impl RelationPlanner for GraphFunctions {
                 }
             }
         }
+        // `LATERAL connected_components(g, exclude => h.id)`: a graph
+        // function whose arguments may read the tables before it (URSA-131).
+        // Planned as the call it is, its outer columns left as references;
+        // the join that holds it becomes a `GraphApply` (see `super::apply`).
+        if let TableFactor::Function {
+            lateral: true,
+            name,
+            args,
+            with_ordinality: false,
+            alias,
+        } = &relation
+        {
+            let is_graph_function = match name.0.as_slice() {
+                [part] => part.as_ident().is_some_and(|i| {
+                    let f = context.normalize_ident(i.clone());
+                    f == ALGORITHMS
+                        || functions::lookup(&f).is_some()
+                        || traversal::lookup(&f).is_some()
+                        || functions::duckpgq(&f).is_some()
+                }),
+                _ => false,
+            };
+            if is_graph_function {
+                let table = TableFactor::Table {
+                    name: name.clone(),
+                    alias: alias.clone(),
+                    args: Some(ast::TableFunctionArgs {
+                        args: args.clone(),
+                        settings: None,
+                    }),
+                    with_hints: Vec::new(),
+                    version: None,
+                    with_ordinality: false,
+                    partitions: Vec::new(),
+                    json_path: None,
+                    sample: None,
+                    index_hints: Vec::new(),
+                };
+                return self.plan_relation(table, context);
+            }
+        }
         let TableFactor::Table {
             name,
             args: Some(args),
