@@ -20,6 +20,9 @@
 //! AWS CLI uses. A profile can hold static keys, an SSO login, a role to
 //! assume or a `credential_process`; `aws-config` resolves each as the AWS
 //! SDKs do. See [`aws_profile`].
+//!
+//! Every remote store is wrapped in [`crate::remote_cache::CachedStore`], the
+//! local cache of remote files' metadata and bytes (native builds only).
 
 use std::sync::Arc;
 
@@ -42,9 +45,41 @@ pub async fn ensure_object_store(runtime: &RuntimeEnv, url: &Url) -> Result<()> 
     if url.scheme() == "file" || runtime.object_store_registry.get_store(url).is_ok() {
         return Ok(());
     }
+    // Files are opened at once (URSA-156): the first to need a store builds
+    // it, and the rest wait for it rather than each building one (an S3
+    // store asks where its bucket is).
+    static BUILDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _building = BUILDING.lock().await;
+    if runtime.object_store_registry.get_store(url).is_ok() {
+        return Ok(());
+    }
     let store = build_object_store(url).await?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let store: Arc<dyn ObjectStore> = Arc::new(crate::remote_cache::CachedStore::new(
+        store,
+        &url[..Position::BeforePath],
+    ));
     runtime.register_object_store(&store_base(url)?, store);
     Ok(())
+}
+
+/// Copy the session's `ursa.remote_*` settings to the remote cache of the
+/// process (see [`crate::remote_cache`]), before a statement reads.
+pub fn start_statement(config: &datafusion::prelude::SessionConfig) {
+    sync_cache_settings(config);
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::remote_cache::new_statement();
+}
+
+/// [`start_statement`] without starting one: the settings only.
+pub fn sync_cache_settings(config: &datafusion::prelude::SessionConfig) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (enabled, limit, ttl) = crate::options::remote_cache(config);
+        crate::remote_cache::configure(enabled, limit, ttl);
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = config;
 }
 
 /// [`ensure_object_store`] for a location written in SQL (a `COPY … TO` target

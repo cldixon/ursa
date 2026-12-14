@@ -29,6 +29,9 @@ async-trait = "0.1"
 futures = "0.3"
 # The bytes a Parquet reader is handed (graph::view::rows); already in the tree.
 bytes = "1"
+# Decodes a partition value in a path (`city=New%20York`; already in the
+# tree via url).
+percent-encoding = "2"
 # The glob type DataFusion's `ListingTableUrl` filters a listing with.
 glob = "0.3"
 # The lock type of `SessionContext::state_weak_ref` (already in the tree via DataFusion).
@@ -62,6 +65,10 @@ ursa-core = { path = "../ursa-core", version = "0.16.0-dev", features = ["rayon"
 # browser build runs them one after another, with the same rows.
 rayon = { workspace = true }
 object_store = { workspace = true, features = ["fs", "aws", "gcp", "azure"] }
+# The remote cache's keys (remote_cache.rs; already in the tree via DataFusion).
+blake3 = "1.8"
+# A cached file's modification time (already in the tree via object_store).
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 # The free space on a database's disk, which the default
 # `ursa.index_storage_limit` is a share of (#353; already in the tree via

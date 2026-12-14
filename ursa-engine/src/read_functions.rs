@@ -11,7 +11,10 @@
 //!   `compression`;
 //! - `read_json`: `compression`, and `format => 'array'` for a file holding
 //!   one JSON array of objects rather than one object per line;
-//! - `read_parquet`: none.
+//! - `read_parquet`: none of its own.
+//!
+//! Each also takes `hive_partitioning => true|false`, as DuckDB does: whether
+//! `key=value` directories in the paths are columns (see [`crate::hive`]).
 //!
 //! The first argument is a path or a list of paths (`['a.csv', 'b.csv']`).
 //! Options are named, `name => value` as Ursa's graph functions take them,
@@ -84,7 +87,7 @@ impl Function {
     /// The options the function takes.
     fn options(self) -> &'static [&'static str] {
         match self {
-            Function::Parquet => &[],
+            Function::Parquet => &["hive_partitioning"],
             Function::Csv => &[
                 "header",
                 "delim",
@@ -92,9 +95,10 @@ impl Function {
                 "delimiter",
                 "quote",
                 "compression",
+                "hive_partitioning",
             ],
-            Function::Json => &["compression", "format"],
-            Function::NdJson => &["compression"],
+            Function::Json => &["compression", "format", "hive_partitioning"],
+            Function::NdJson => &["compression", "hive_partitioning"],
         }
     }
 
@@ -163,6 +167,7 @@ impl Drop for OpenReads {
 /// Open the table of every `read_*` call in `statement`, for [`ReadFunctions`]
 /// to plan. Keep the result until the statement is planned.
 pub async fn open_reads(state: &SessionState, statement: &DFStatement) -> Result<OpenReads> {
+    crate::stores::start_statement(state.config());
     let mut calls = Calls::default();
     collect(statement, &mut calls)?;
     if calls.calls.is_empty() {
@@ -389,6 +394,10 @@ fn parse_call(name: &str, function: Function, args: &TableFunctionArgs) -> Resul
         match canonical {
             "header" => {
                 options.has_header = Some(boolean(value).ok_or_else(|| invalid("true or false"))?)
+            }
+            "hive_partitioning" => {
+                options.hive_partitioning =
+                    Some(boolean(value).ok_or_else(|| invalid("true or false"))?)
             }
             "delim" | "quote" => {
                 let byte = string(value)
@@ -622,11 +631,11 @@ mod tests {
         assert_eq!(
             message("read_csv('a.csv', hedaer => true)"),
             "read_csv() has no option 'hedaer'; did you mean 'header'? (it takes header, \
-             delim, sep, delimiter, quote, compression)"
+             delim, sep, delimiter, quote, compression, hive_partitioning)"
         );
         assert_eq!(
             message("read_parquet('a.parquet', header => true)"),
-            "read_parquet() has no option 'header' (it takes none)"
+            "read_parquet() has no option 'header' (it takes hive_partitioning)"
         );
         assert_eq!(
             message("read_csv(1)"),
