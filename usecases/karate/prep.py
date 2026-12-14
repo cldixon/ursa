@@ -1,5 +1,5 @@
-"""Write the committed ``sample/`` from the karate club CSVs bundled in the
-Python package: ``nodes.parquet`` (``id``, ``club``), ``edges.parquet``
+"""Write the committed ``sample/`` from the karate club CSVs bundled in
+``datasets/``: ``nodes.parquet`` (``id``, ``club``), ``edges.parquet``
 (``src``, ``dst``, one row per friendship) and ``PROVENANCE.md``. The work is
 one SQL statement per file, run by ``ursa``; it rebuilds the sample byte for
 byte. There is no ``mid`` or ``full``: the club is 34 people.

@@ -12,7 +12,7 @@ const body = source.replace(/^# Changelog\s*\n/, "");
 
 const page = `---
 title: Changelog
-description: Every change to Ursa, the ursa CLI and the Python library, newest first.
+description: Every change to Ursa and the ursa CLI, newest first.
 editUrl: https://github.com/cldixon/ursa/edit/main/CHANGELOG.md
 ---
 

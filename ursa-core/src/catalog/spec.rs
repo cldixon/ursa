@@ -307,7 +307,7 @@ pub struct FunctionSpec {
     /// The NetworkX call it matches, as `docs/semantics.md` pins it (`G` the
     /// `DiGraph` of the rows, `U = nx.Graph(G)`); `None` where nothing is pinned.
     pub networkx: Option<&'static str>,
-    /// The parameters besides the graph, in the Python API's order.
+    /// The parameters besides the graph, in the order a call lists them.
     pub params: &'static [ParamSpec],
     pub outputs: &'static [OutputSpec],
     pub shape: Shape,
@@ -365,24 +365,7 @@ impl FunctionSpec {
     pub fn reads_attribute(&self) -> bool {
         self.params.iter().any(|p| p.ty == ParamType::Attribute)
     }
-
-    /// Whether the Python library offers the function: all but
-    /// [`SQL_ONLY`]'s.
-    pub fn in_python(&self) -> bool {
-        !SQL_ONLY.contains(&self.name)
-    }
 }
-
-/// The functions only the SQL engine offers: added after the Python library
-/// was put on hold (it takes no new features), so it has no signature, no
-/// parity fixture and no plan verb for them.
-pub const SQL_ONLY: &[&str] = &[
-    "harmonic",
-    "articulation_points",
-    "bridges",
-    "edge_betweenness",
-    "core_number",
-];
 
 /// The keys that open every [`Shape::PerEdge`] function's outputs: the
 /// edge's ends and its row.
@@ -474,7 +457,7 @@ const LAYOUT_K: ParamSpec = param(
 .within(Range::above(0.0));
 const XY: &[OutputSpec] = &[out("x", ColumnType::Float32), out("y", ColumnType::Float32)];
 
-/// Every graph function the Python API exposes, besides the traversals.
+/// Every graph function, besides the traversals (`ursa-engine`'s `traversal`).
 pub static FUNCTIONS: &[FunctionSpec] = &[
     FunctionSpec {
         name: "degree",
@@ -908,29 +891,6 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             gravity: v.float("gravity"),
             seed: v.seed("seed"),
         },
-    },
-    FunctionSpec {
-        name: "layout_random",
-        family: Family::Layout,
-        summary: "A deterministic spread over a phyllotactic spiral.",
-        networkx: None,
-        params: &[LAYOUT_K, SEED],
-        outputs: XY,
-        shape: Shape::PerNode,
-        build: |v| Call::LayoutRandom {
-            k: v.float("k"),
-            seed: v.seed("seed"),
-        },
-    },
-    FunctionSpec {
-        name: "layout_circle",
-        family: Family::Layout,
-        summary: "Nodes evenly spaced on a circle, in node order.",
-        networkx: None,
-        params: &[LAYOUT_K],
-        outputs: XY,
-        shape: Shape::PerNode,
-        build: |v| Call::LayoutCircle { k: v.float("k") },
     },
     FunctionSpec {
         name: "neighbors_agg",

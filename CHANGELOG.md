@@ -123,6 +123,12 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   PyPI until it is yanked, and in git as the tag `v0.5.0`. Everything the
   library did, SQL does: `scan_edges(...)` plus `ur.pagerank(e)` is
   `CREATE PROPERTY GRAPH` plus `SELECT * FROM pagerank(g)`.
+- The code that only the Python library reached is gone too: the
+  `layout_random` and `layout_circle` kernels (SQL never exposed them), and
+  `ursa-io`'s Parquet and CSV scan, store and dry-run modules. `ursa-io` now
+  holds only what the engine uses: the topology build, the node-id rules and
+  the Parquet footer check. A null in a graph's `src` or `dst` column now
+  reads "null value in src/dst column", without the Python `on_null` hint.
 - The sample datasets (karate, Les Misérables, Florentine families, kite)
   moved from `python/ursa/datasets/data/` to `datasets/`. A download link to
   the old path stops working once this merges; the docs point to the new one.

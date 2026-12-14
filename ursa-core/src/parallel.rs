@@ -15,9 +15,7 @@
 //! or off. A kernel therefore switches `use rayon::prelude::*;` to
 //! `use crate::parallel::*;` and needs no other change.
 //!
-//! (Only `ursa-core` carries this shim. `ursa-plan` keeps rayon unconditionally — it
-//! pulls in DataFusion and is never a wasm target, so the flag stops at the core
-//! boundary.)
+//! (Only `ursa-core` carries this shim; the flag stops at the core boundary.)
 
 #[cfg(feature = "rayon")]
 pub use rayon::prelude::*;

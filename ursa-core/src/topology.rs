@@ -1663,9 +1663,8 @@ impl LazyIncoming {
 
 /// The shared, immutable topology index.
 ///
-/// Lives on the `EdgeFrame` as `Arc<Topology>`. Property-only transformations
-/// clone the `Arc` (the index-preservation contract); structural transformations
-/// drop it and it rebuilds lazily on the next graph op.
+/// Shared as `Arc<Topology>` (the engine's index cache holds one per graph),
+/// so every query over the same graph reads one index.
 #[derive(Debug)]
 pub struct Topology {
     n_nodes: usize,

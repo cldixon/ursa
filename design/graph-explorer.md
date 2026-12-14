@@ -1,10 +1,10 @@
 # The Graph Explorer: query → graph → explore
 
 > **Status:** design, November 2026, for `ursa` 0.12 and after. Nothing here is built yet.
-> **Tracks:** #280 (graph view), #281 (exploration), #343 (Python widget and HTML export), #395 (layouts in SQL).
+> **Tracks:** #280 (graph view), #281 (exploration), #343 (HTML export), #395 (layouts in SQL).
 > **Issue drafts:** [`graph-explorer-issues.md`](graph-explorer-issues.md). **Measurement scripts:** [`graph-explorer/`](graph-explorer/).
 
-Ursa's web shell runs SQL on a real engine in the browser. This design makes it "a Neo4j Browser on Ursa": type a query, see its result as a graph, and explore from there. It also makes the visualization a capability of the `ursa-viz` crate, so the Python notebook widget, an exported HTML page and a native window reuse it.
+Ursa's web shell runs SQL on a real engine in the browser. This design makes it "a Neo4j Browser on Ursa": type a query, see its result as a graph, and explore from there. It also makes the visualization a capability of the `ursa-viz` crate, so an exported HTML page and a native window reuse it.
 
 ## Summary
 
@@ -12,8 +12,8 @@ Ursa's web shell runs SQL on a real engine in the browser. This design makes it 
 2. **Exploration is made of shell commands.** A double-click on node 33 runs `.expand 33`, which is echoed in the terminal, is kept in history and replays from a share link like any other command. Each command is defined by the SQL it runs (`hop` plus a new `induced_edges`). `.graph sql` folds the whole exploration into one SQL statement.
 3. **The open graph is a table.** `explorer.nodes`, `explorer.edges` and `explorer.selection` are temporary views of what is drawn, so the terminal can query the picture, and a query can change it (`.graph + QUERY`).
 4. **Scale comes from the layout's own hierarchy.** The coarse-to-fine ForceAtlas2 already builds a deterministic pyramid of the graph. The same pyramid gives the first paint (a coarse level, drawn within half a second), the aggregated view when zoomed out, and the order in which edges are drawn. A frame budget decides how many edges a frame draws while the view moves, and the rest are drawn when it rests.
-5. **Memory is shared by not rebuilding, not by a shared heap.** Copying a million edges through JavaScript costs 5 ms. What costs is that three wasm instances each rebuild the graph: 350 ms on the page's thread and about 150 MB of heap at 1M edges. Phase 0 and Phase 3 remove the rebuilds. A threaded build with one shared memory is a later, time-boxed spike, because it needs a nightly toolchain and cannot run in notebooks or exported pages.
-6. **`ursa-viz` becomes a core and its front ends.** The core (the graph-result model, the scene, level of detail, picking, history) has no GPU and no browser in it. Rendering is a feature. The web shell, the widget, the HTML export and a native window are thin.
+5. **Memory is shared by not rebuilding, not by a shared heap.** Copying a million edges through JavaScript costs 5 ms. What costs is that three wasm instances each rebuild the graph: 350 ms on the page's thread and about 150 MB of heap at 1M edges. Phase 0 and Phase 3 remove the rebuilds. A threaded build with one shared memory is a later, time-boxed spike, because it needs a nightly toolchain and cannot run in exported pages.
+6. **`ursa-viz` becomes a core and its front ends.** The core (the graph-result model, the scene, level of detail, picking, history) has no GPU and no browser in it. Rendering is a feature. The web shell, the HTML export and a native window are thin.
 
 The phases, each of which ships something a user can use:
 
@@ -24,7 +24,7 @@ The phases, each of which ships something a user can use:
 | 2 | Explore: expand, hide, pin, undo, inspector, search, the phone layout | #281 |
 | 3 | Scale: frame budget, first paint from coarse levels, aggregation, 5M edges | #280 |
 | 4 | History → SQL: `.graph sql`, shared explorations, export | #281 |
-| 5 | Beyond the web: the notebook widget and HTML export on the same core | #343 |
+| 5 | Beyond the web: the HTML export on the same core | #343 |
 
 Most of Phases 3 and 5 does not depend on Phase 2 and can run beside it.
 
@@ -49,7 +49,7 @@ Read from the code on `main` at `7650a1c` and measured locally. The numbers are 
 | Drawing | 1-pixel edges of one colour. No direction, weight, highlight, label or dimming. |
 | Phone | One-pointer drag pans. **There is no way to zoom**: no pinch, and the `+` and `-` keys need a keyboard. |
 | Scale | Every frame draws every edge. A hard cap of 2M edges and 4M nodes. |
-| Reuse | The resolution logic is in `ursa-wasm`, so the CLI and Python cannot use it. The Python view (#343) does not exist. |
+| Reuse | The resolution logic is in `ursa-wasm`, so the CLI cannot use it. |
 
 What `.graph` draws today after each kind of result on the karate graph (`graph-explorer/rules-today.cjs`):
 
@@ -106,7 +106,7 @@ So a click can be answered in about 10 ms of engine time. The one gap is **the e
 
 Checked in the engine: `vertices(p)`, `edges(p)` (the edges' rows in the edge table, counted from 0), `element_id(p)` (the two alternating; integer keys only) and `path_length(p)` exist, and so do `hop` and `shortest_path`. A path variable is only allowed on a single quantified edge. An algorithm, and `hop`, run on one vertex table and one edge table; `GRAPH_TABLE` spans all of a graph's tables.
 
-**The browser has no stored index.** The memory-mapped index of 0.11 is native only (`ursa-engine/src/database/mapped.rs` is compiled out on wasm32). In the browser the index is built once per session and cached (`IndexCache`), which is what the 8 ms above measures. The stored index serves the same explorer where the engine is native: the notebook widget's kernel, and later `ursa ui club.ursa`.
+**The browser has no stored index.** The memory-mapped index of 0.11 is native only (`ursa-engine/src/database/mapped.rs` is compiled out on wasm32). In the browser the index is built once per session and cached (`IndexCache`), which is what the 8 ms above measures. The stored index serves the same explorer where the engine is native: later, `ursa ui club.ursa`.
 
 ## 2. The competitive landscape
 
@@ -410,19 +410,18 @@ ursa-engine    graph::view: the result → graph rules, .graph's clauses, the ex
    │             (moved from ursa-wasm/src/graph.rs; depends on ursa-viz's model only)
    │
 front ends     ursa-wasm + web/      the shell: commands, the pane, the terminal
-               ursa-py               the notebook widget, HTML export (#343)
                ursa-cli              .graph … TO 'graph.html'; later ursa ui, a native window
 ```
 
 The rules:
 
-- **The core never calls an engine.** It takes results and deltas, and gives back what to draw and what the user did. A front end with an engine (the shell's worker, a notebook's kernel) runs the SQL; one without (an exported page) still has selection, hide, pin, search within the view and undo.
-- **SQL lives in `ursa-engine`.** `ursa-viz` knows nothing of SQL or Arrow, as today. `ursa-engine::graph::view` reads Arrow results, applies the rules, and writes a `GraphResult`. Moving `.graph`'s resolution there from `ursa-wasm` is what lets the CLI and Python use it.
-- **A front end is thin.** It owns the window or canvas, input events, text and the panels. The shell and the widget share the panels as `ursa-viz/ui/`, plain DOM with no framework, styled by CSS custom properties, which each host sets.
+- **The core never calls an engine.** It takes results and deltas, and gives back what to draw and what the user did. A front end with an engine (the shell's worker, the native CLI) runs the SQL; one without (an exported page) still has selection, hide, pin, search within the view and undo.
+- **SQL lives in `ursa-engine`.** `ursa-viz` knows nothing of SQL or Arrow, as today. `ursa-engine::graph::view` reads Arrow results, applies the rules, and writes a `GraphResult`. Moving `.graph`'s resolution there from `ursa-wasm` is what lets the CLI use it.
+- **A front end is thin.** It owns the window or canvas, input events, text and the panels. The shell and the HTML export share the panels as `ursa-viz/ui/`, plain DOM with no framework, styled by CSS custom properties, which each host sets.
 
 ### The wire format
 
-A `GraphResult` and a `GraphDelta` cross four boundaries: engine worker → page, kernel → widget, file → exported page, and later a native server → browser. One format serves all four: **UGR**, a small JSON header followed by aligned little-endian sections.
+A `GraphResult` and a `GraphDelta` cross three boundaries: engine worker → page, file → exported page, and later a native server → browser. One format serves all three: **UGR**, a small JSON header followed by aligned little-endian sections.
 
 ```text
 "UGR1" · header length · header (JSON: counts, columns and their types, highlights, encodings, provenance)
@@ -431,8 +430,8 @@ A `GraphResult` and a `GraphDelta` cross four boundaries: engine worker → page
 ```
 
 - Rust reads sections with `bytemuck`; JavaScript reads them as typed arrays over the buffer, with no parsing and no copy.
-- It is a transferable `ArrayBuffer`, a notebook comm's binary buffer, or a base64 block in an HTML file.
-- Arrow IPC was the alternative. It would put an Arrow reader in the viz wasm (several hundred KB) to read five flat arrays, and Arrow's schema metadata would still need the JSON. Producers that have Arrow (the engine, `ursa-py`) convert once, where Arrow already is.
+- It is a transferable `ArrayBuffer`, or a base64 block in an HTML file.
+- Arrow IPC was the alternative. It would put an Arrow reader in the viz wasm (several hundred KB) to read five flat arrays, and Arrow's schema metadata would still need the JSON. Producers that have Arrow (the engine) convert once, where Arrow already is.
 
 ### Threads, instances and memory
 
@@ -450,7 +449,7 @@ Today there are three wasm instances, each with its own memory: the engine in a 
 
 - **Cross-origin isolation** (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`). For the shell this is free: every resource is same-origin already, as the CSP requires. Tested with the two headers added in front of the preview server (`graph-explorer/coi-proxy.ts`): `crossOriginIsolated` is true, a shared `WebAssembly.Memory` can be made, the datasets load with range requests, `.graph` draws, `.share` makes its link, and the console reports no error. The headers are compatible with the CSP as it stands; `frame-ancestors 'none'` already forbids embedding.
 - **A threaded wasm build:** `-C target-feature=+atomics,+bulk-memory` with a rebuilt standard library, which is nightly-only (`-Z build-std`). The workspace pins stable 1.97. DataFusion, tokio and object_store would run threaded in the browser for the first time.
-- **A host that sends the headers.** A notebook does not (Jupyter, Colab and VS Code's webviews are not cross-origin isolated), and neither does an HTML file opened from disk. So the widget and the export can never rely on it, and the unshared build has to stay.
+- **A host that sends the headers.** An HTML file opened from disk does not. So the export can never rely on it, and the unshared build has to stay.
 
 **Decision.**
 
@@ -514,20 +513,19 @@ A screen reader hears each change through the status line, which is already a li
 
 What each front end takes from `ursa-viz`:
 
-| | web shell | notebook widget (#343) | HTML export (#343) | native |
-|---|---|---|---|---|
-| model, UGR | ✓ | ✓ | ✓ | ✓ |
-| scene, interact, lod, spatial | ✓ | ✓ | ✓ | ✓ |
-| render | wasm, WebGPU/WebGL2 | the same wasm bundle | the same, embedded | wgpu native |
-| layout | wasm worker | the kernel, on every core, streamed | precomputed | native threads |
-| `ui/` panels | ✓ | ✓ | ✓ | its own |
-| engine | wasm worker | the kernel (`ursa-py`), with the stored index | none | native |
-| expand | 10 ms in the tab | a round trip to the kernel | within what was exported | native |
+| | web shell | HTML export (#343) | native |
+|---|---|---|---|
+| model, UGR | ✓ | ✓ | ✓ |
+| scene, interact, lod, spatial | ✓ | ✓ | ✓ |
+| render | wasm, WebGPU/WebGL2 | the same, embedded | wgpu native |
+| layout | wasm worker | precomputed | native threads |
+| `ui/` panels | ✓ | ✓ | its own |
+| engine | wasm worker | none | native |
+| expand | 10 ms in the tab | within what was exported | native |
 
-- **The notebook widget** is the shell's pane without the terminal. `ur.view(result)` takes any Arrow table and applies the same rules, because they are in `ursa-engine`. The widget's front end is the same wasm bundle and `ui/` module, in an anywidget. An expand goes to the kernel as a message, the kernel runs `hop` on the native engine (on a `.ursa` database, the memory-mapped index: this is where 0.11's point queries pay off), and the delta comes back as a UGR buffer. The layout runs in the kernel on every core and streams positions, as #343 plans.
 - **The HTML export** is one file: the wasm bundle (gzip, base64, about 1.4 MB), `ui/`, and a UGR payload with positions already computed, so it opens drawn. It has no engine. It can carry a **halo**: `halo => 1` also exports the neighbours of what is shown, hidden, so a reader can expand one step with no engine. It works from `file://`, so it never uses shared memory.
 - **The CLI** gets the export for nothing: `.graph karate SIZE BY pagerank TO 'karate.html'` in the native shell writes the same file. That is the first way to use the view locally, before any window.
-- **A native window** (`ursa ui`, or `show()` from Python) is `View` on a winit surface with the same core. It is not planned here; nothing in the core may assume a browser, and the `web` feature stays the only place `web_sys` appears.
+- **A native window** (`ursa ui`) is `View` on a winit surface with the same core. It is not planned here; nothing in the core may assume a browser, and the `web` feature stays the only place `web_sys` appears.
 
 ## 9. Performance targets
 
@@ -605,11 +603,11 @@ Two rules for the numbers:
 
 ### Phase 5: beyond the web
 
-- **Ships:** `ur.view(…)` in a notebook, `save("graph.html")`, and `.graph … TO 'file.html'` in the CLI.
-- **Scope:** `ursa-viz/ui/` as a shared module; the widget on UGR with kernel-side expansion; the HTML exporter with precomputed positions and an optional halo; the CLI's export.
-- **Depends on:** Phase 0 for the export and a static widget; Phase 2 for expansion in the widget. It is #343's second half, re-planned on this design.
-- **Risks:** wheel size (the bundle is about 1 MB gzipped, behind an extra); notebooks' sandboxes (no workers from blob URLs in some hosts: the widget falls back to laying out in the kernel only).
-- **Done when:** the same graph result gives the same picture, read back, in the shell, a notebook and an exported file.
+- **Ships:** `.graph … TO 'file.html'` in the CLI: one self-contained HTML file.
+- **Scope:** `ursa-viz/ui/` as a shared module; the HTML exporter with precomputed positions and an optional halo; the CLI's export.
+- **Depends on:** Phase 0 for the export. It is #343's second half, re-planned on this design.
+- **Risks:** binary size (the bundle is about 1 MB gzipped, behind a cargo feature).
+- **Done when:** the same graph result gives the same picture, read back, in the shell and an exported file.
 
 ## 11. Decisions
 

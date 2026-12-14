@@ -41,10 +41,6 @@ LIMIT 3;
 
 The engine is built on [Apache DataFusion](https://datafusion.apache.org/), so the rest of SQL works as DataFusion runs it: joins, aggregates, window functions, `COPY … TO`.
 
-## The Python library
-
-Ursa began as a Python library, `ursa-graph`, with a Polars-shaped DataFrame API over the same Rust core. It was retired in 0.16.0: Ursa is a SQL engine now. The SQL functions are the same kernels and give the values the library gave.
-
 ## Where to go next
 
 - [Quickstart](/docs/quickstart/): define a graph and run algorithms on it.

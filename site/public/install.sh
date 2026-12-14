@@ -126,8 +126,8 @@ unsupported() {
 }
 
 # The newest published, non-prerelease ursa-cli release, e.g. 0.6.0. The
-# repository's releases also hold the Python package (tags v*), so GitHub's
-# "latest release" is not ursa-cli's; scan the list for the first ursa-cli-v* tag.
+# repository's releases also hold other tags (v*, nightly), so GitHub's
+# "latest release" may not be ursa-cli's; scan the list for the first ursa-cli-v* tag.
 latest_version() {
     url="${URSA_RELEASES_URL:-https://api.github.com/repos/$REPO/releases?per_page=100}"
     json="$tmp/releases.json"

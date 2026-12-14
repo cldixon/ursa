@@ -1,7 +1,7 @@
 //! Neighbour aggregation in SQL (#262): `neighbors_agg(g, values => (SELECT
 //! id, value FROM ...), agg => 'mean', direction => 'both')`, and its
 //! `attribute =>` form over the graph's node table. Its values against the
-//! Python library are in `parity.rs`.
+//! reference fixture are in `parity.rs`.
 
 use std::path::{Path, PathBuf};
 

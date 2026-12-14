@@ -62,7 +62,7 @@ use super::trace::{self, Stopwatch};
 use crate::blocks::{for_each_task, Blocks};
 use crate::topology::{Adjacency, EdgeMask, Topology};
 
-/// PageRank parameters, mirroring `ur.pagerank(...)`. The defaults are
+/// PageRank parameters, as SQL's `pagerank(g, ...)` takes them. The defaults are
 /// NetworkX's (`alpha=0.85, max_iter=100, tol=1e-06`). The stop is the
 /// field's common one, not NetworkX's: a run has converged once the L1
 /// change of an iteration, over scores that sum to 1, is under `tol`, as in

@@ -9,8 +9,7 @@ and imports are its own. Reads the prepared graph (``prep.py``):
 
 The Python libraries ingest the dense arrays (the fair, fast path for each).
 ``ursa-sql`` is not run here: ``compare.py`` drives the ``ursa`` binary
-directly. (Until 0.16.0 an ``ursa-df`` engine ran the Python DataFrame library
-here too; it was retired with that library.)
+directly.
 
 Writes the result (``ids``, ``values``) to ``--out`` as ``.npz`` and prints one
 JSON object of measurements to stdout. Usage (normally only from compare.py)::

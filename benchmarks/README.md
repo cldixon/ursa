@@ -11,8 +11,6 @@ Everything here measures Ursa: speed, memory, scale and correctness, against its
 
 The plan that ties these together (metrics, tiers, cadence, and the current baseline) is [`SQL_PERFORMANCE.md`](SQL_PERFORMANCE.md).
 
-Until 0.16.0 two more harnesses lived here: the cross-library flywheel (`ursa_bench/`) and the plan-layer A/B matrix (`plan_matrix/`). Both drove the Python DataFrame library, and both were retired with it.
-
 **Results.**
 - **Rendered reports are committed; raw rows are not.** That includes [`reports/ursa-sql-benchmark.html`](reports/ursa-sql-benchmark.html) (open it in a browser), `bluesky_cloud/reports/*.md`, and `compare/results/*.md`.
 - Raw `results.json` files stay in each run's output folder and in the AWS bucket.

@@ -56,7 +56,7 @@ use std::hash::BuildHasher;
 ///
 /// **Null endpoints.** With a fixed node set, an edge with a null source or
 /// destination is dropped, as above. Without one, [`EdgeInterner::push`]
-/// refuses it ([`IdError::Null`]: the Python library's `on_null="error"`)
+/// refuses it ([`IdError::Null`])
 /// unless the interner was made with [`EdgeInterner::dropping_nulls`], the
 /// SQL engine's rule (#336): such an edge is then dropped, counted in
 /// [`EdgeInterner::n_dropped`] and marked in [`EdgeInterner::kept_rows`],
@@ -1921,8 +1921,8 @@ pub enum IdMap {
 /// Errors raised while building an [`IdMap`] from Arrow edge columns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdError {
-    /// A `src`/`dst` value was null. The spec's lean is *error by default*, with an
-    /// `on_null="drop"` opt-in resolved at a higher layer.
+    /// A `src`/`dst` value was null, with no opt-in to drop such edges
+    /// ([`EdgeInterner::dropping_nulls`]).
     Null,
     /// `src` and `dst` had different id types (e.g. one string, one integer).
     MixedTypes,
@@ -1951,10 +1951,7 @@ pub enum IdError {
 impl std::fmt::Display for IdError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            IdError::Null => write!(
-                f,
-                "null value in src/dst column; set on_null=\"drop\" to skip"
-            ),
+            IdError::Null => write!(f, "null value in src/dst column"),
             IdError::MixedTypes => write!(
                 f,
                 "src and dst node-id columns must have the same type (both int64 or both string)"
@@ -2023,8 +2020,8 @@ fn as_int64(arr: &dyn Array) -> &Int64Array {
 /// A borrowing view over a `Utf8`, `LargeUtf8` or `Utf8View` id array, reading
 /// each layout natively. This replaces a cast to `Utf8`, which (a) **fails** once
 /// the concatenated string data exceeds `i32::MAX` bytes — exactly what engines
-/// emit for large string columns, so a valid big id column would panic across
-/// PyO3 — and (b) copies the whole column before interning even on success.
+/// emit for large string columns, so a valid big id column would fail to
+/// load — and (b) copies the whole column before interning even on success.
 /// `Utf8View` is what DataFusion, Polars and recent pyarrow produce for strings
 /// (a Parquet scan, `pa.string_view()`), so it is read as-is too.
 enum StrView<'a> {
@@ -2509,7 +2506,7 @@ mod tests {
 
     #[test]
     fn dropping_nulls_drops_and_counts_edges_with_a_null_end() {
-        // Without the opt-in, a null endpoint is refused (on_null="error").
+        // Without the opt-in, a null endpoint is refused.
         let mut interner = EdgeInterner::with_capacity(2);
         assert_eq!(
             interner.push(

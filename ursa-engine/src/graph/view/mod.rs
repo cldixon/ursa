@@ -1,6 +1,6 @@
 //! A result as a graph (design §3 and §6, #425): what `.graph` draws, as a
 //! [`GraphResult`] any front end can show: the browser shell, and the CLI
-//! and the notebook after it.
+//! after it.
 //!
 //! [`of_command`] reads `.graph`'s text, `[SOURCE] [ON graph] [AS …]
 //! [NODES (query)] [SIZE BY x] [COLOR BY y] [LAYOUT l] [POSITIONS (query)]`:

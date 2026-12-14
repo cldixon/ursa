@@ -14,7 +14,7 @@
 //! is worth evaluating as prior art before writing kernels from scratch.
 //!
 //! Every kernel takes a `&Topology` and returns dense, `u32`-indexed results;
-//! translation back to user ids happens at the Arrow boundary in `ursa-plan`.
+//! translation back to user ids happens at the Arrow boundary in `ursa-engine`.
 
 mod betweenness;
 mod bfs;
@@ -82,8 +82,7 @@ pub use induced::{induced_edges, InducedEdges};
 pub use kcore::{core_number, core_number_over};
 pub use label_prop::{label_propagation, Labels};
 pub use layout::{
-    fa2_seed_positions, layout_circle, layout_fa2, layout_fr, layout_random, Fa2Params, Fa2State,
-    LayoutParams, Positions,
+    fa2_seed_positions, layout_fa2, layout_fr, Fa2Params, Fa2State, LayoutParams, Positions,
 };
 pub use levels::{layout_layers, layout_rings, LayersParams, RingsParams, NO_LEVEL};
 pub use louvain::{louvain, louvain_parallel_by_default, louvain_weighted, PARALLEL_FROM_EDGES};

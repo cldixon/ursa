@@ -9,7 +9,7 @@ Ursa's SQL engine against the graph libraries the July flywheel raced, on the Bl
 | `rustworkx` | `rustworkx` 0.18.1 | `PyDiGraph` + `extend_from_edge_list` |
 | `networkx` | `networkx` 3.7 | `DiGraph` + `add_edges_from` |
 
-Until 0.16.0 an `ursa-df` engine ran the Python DataFrame library (`ursa-graph` on PyPI) here too; it was retired with that library, and the 2026-11-18 results still show it. This runner keeps NumPy arrays throughout, so it scales past the ~1M edges the retired `ursa_bench` flywheel could reach.
+This runner keeps NumPy arrays throughout, so it scales to billions of edges. (The 2026-11-18 results also show an `ursa-df` engine, since removed.)
 
 ## Files
 
