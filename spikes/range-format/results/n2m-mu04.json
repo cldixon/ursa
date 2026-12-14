@@ -1,0 +1,494 @@
+{
+  "graph": {
+    "nodes": 2000000,
+    "edges": 49851588,
+    "mu": 0.4,
+    "mean_out_degree": 24.925794,
+    "max_out_degree": 5326,
+    "max_in_degree": 902621
+  },
+  "configs": [
+    {
+      "order": "given",
+      "page_kib": 64,
+      "hot_nodes": 16384,
+      "file_bytes": 176942044,
+      "adj_bytes": 120619560,
+      "adj_bytes_per_edge": 2.419573073579923,
+      "pages": 1841,
+      "hot_index_bytes": 306100,
+      "open": {
+        "rounds": 1,
+        "kib": 314.92578125
+      },
+      "queries": {
+        "lookup_uniform": {
+          "rounds_p50": 2.0,
+          "rounds_p90": 2.0,
+          "rounds_max": 2,
+          "requests_p50": 3.0,
+          "requests_p90": 3.0,
+          "kib_p50": 32.0,
+          "kib_p90": 32.0,
+          "kib_mean": 31.6
+        },
+        "lookup_popular": {
+          "rounds_p50": 2.0,
+          "rounds_p90": 2.0,
+          "rounds_max": 2,
+          "requests_p50": 3.0,
+          "requests_p90": 3.0,
+          "kib_p50": 32.0,
+          "kib_p90": 32.0,
+          "kib_mean": 20.64
+        },
+        "hop1_keys_scores": {
+          "rounds_p50": 3.0,
+          "rounds_p90": 3.0,
+          "rounds_max": 3,
+          "requests_p50": 18.0,
+          "requests_p90": 83.0,
+          "kib_p50": 96.109375,
+          "kib_p90": 143.01123046875003,
+          "kib_mean": 111.075
+        },
+        "hop2_count": {
+          "rounds_p50": 3.0,
+          "rounds_p90": 3.0,
+          "rounds_max": 3,
+          "requests_p50": 11.0,
+          "requests_p90": 40.0,
+          "kib_p50": 704.3564453125,
+          "kib_p90": 2855.9064453125006,
+          "kib_mean": 1281.157353515625
+        },
+        "topk_100": {
+          "rounds_p50": 0,
+          "rounds_p90": 0,
+          "kib_p50": 0,
+          "kib_p90": 0,
+          "requests_p50": 0,
+          "requests_p90": 0,
+          "kib_mean": 0,
+          "rounds_max": 0
+        }
+      }
+    },
+    {
+      "order": "in_degree",
+      "page_kib": 64,
+      "hot_nodes": 16384,
+      "file_bytes": 171414794,
+      "adj_bytes": 115093318,
+      "adj_bytes_per_edge": 2.3087191926564103,
+      "pages": 1757,
+      "hot_index_bytes": 305092,
+      "open": {
+        "rounds": 1,
+        "kib": 313.94140625
+      },
+      "queries": {
+        "lookup_uniform": {
+          "rounds_p50": 2.0,
+          "rounds_p90": 2.0,
+          "rounds_max": 2,
+          "requests_p50": 3.0,
+          "requests_p90": 3.0,
+          "kib_p50": 32.0,
+          "kib_p90": 32.0,
+          "kib_mean": 31.6
+        },
+        "lookup_popular": {
+          "rounds_p50": 2.0,
+          "rounds_p90": 2.0,
+          "rounds_max": 2,
+          "requests_p50": 3.0,
+          "requests_p90": 3.0,
+          "kib_p50": 32.0,
+          "kib_p90": 32.0,
+          "kib_mean": 20.64
+        },
+        "hop1_keys_scores": {
+          "rounds_p50": 3.0,
+          "rounds_p90": 3.0,
+          "rounds_max": 3,
+          "requests_p50": 16.0,
+          "requests_p90": 68.30000000000007,
+          "kib_p50": 96.17041015625,
+          "kib_p90": 218.06533203125005,
+          "kib_mean": 129.84177490234376
+        },
+        "hop2_count": {
+          "rounds_p50": 3.0,
+          "rounds_p90": 3.0,
+          "rounds_max": 3,
+          "requests_p50": 10.5,
+          "requests_p90": 36.10000000000001,
+          "kib_p50": 672.64013671875,
+          "kib_p90": 2782.7525390625,
+          "kib_mean": 1247.157255859375
+        },
+        "topk_100": {
+          "rounds_p50": 0,
+          "rounds_p90": 0,
+          "kib_p50": 0,
+          "kib_p90": 0,
+          "requests_p50": 0,
+          "requests_p90": 0,
+          "kib_mean": 0,
+          "rounds_max": 0
+        }
+      }
+    },
+    {
+      "order": "community",
+      "page_kib": 64,
+      "hot_nodes": 16384,
+      "file_bytes": 158970549,
+      "adj_bytes": 102651353,
+      "adj_bytes_per_edge": 2.0591390789797908,
+      "pages": 1567,
+      "hot_index_bytes": 302812,
+      "open": {
+        "rounds": 1,
+        "kib": 311.71484375
+      },
+      "queries": {
+        "lookup_uniform": {
+          "rounds_p50": 2.0,
+          "rounds_p90": 2.0,
+          "rounds_max": 2,
+          "requests_p50": 3.0,
+          "requests_p90": 3.0,
+          "kib_p50": 32.0,
+          "kib_p90": 32.0,
+          "kib_mean": 31.6
+        },
+        "lookup_popular": {
+          "rounds_p50": 2.0,
+          "rounds_p90": 2.0,
+          "rounds_max": 2,
+          "requests_p50": 3.0,
+          "requests_p90": 3.0,
+          "kib_p50": 32.0,
+          "kib_p90": 32.0,
+          "kib_mean": 20.64
+        },
+        "hop1_keys_scores": {
+          "rounds_p50": 3.0,
+          "rounds_p90": 3.0,
+          "rounds_max": 3,
+          "requests_p50": 12.0,
+          "requests_p90": 46.0,
+          "kib_p50": 98.07373046875,
+          "kib_p90": 155.68525390625,
+          "kib_mean": 117.98307861328125
+        },
+        "hop2_count": {
+          "rounds_p50": 3.0,
+          "rounds_p90": 3.0,
+          "rounds_max": 3,
+          "requests_p50": 8.0,
+          "requests_p90": 27.0,
+          "kib_p50": 480.24853515625,
+          "kib_p90": 2150.0022460937507,
+          "kib_mean": 941.860380859375
+        },
+        "topk_100": {
+          "rounds_p50": 0,
+          "rounds_p90": 0,
+          "kib_p50": 0,
+          "kib_p90": 0,
+          "requests_p50": 0,
+          "requests_p90": 0,
+          "kib_mean": 0,
+          "rounds_max": 0
+        }
+      }
+    },
+    {
+      "order": "community",
+      "page_kib": 64,
+      "hot_nodes": 0,
+      "file_bytes": 158663894,
+      "adj_bytes": 102606854,
+      "adj_bytes_per_edge": 2.058246449441089,
+      "pages": 1566,
+      "hot_index_bytes": 40656,
+      "open": {
+        "rounds": 1,
+        "kib": 55.703125
+      },
+      "queries": {
+        "lookup_uniform": {
+          "rounds_p50": 2.0,
+          "rounds_p90": 2.0,
+          "rounds_max": 2,
+          "requests_p50": 3.0,
+          "requests_p90": 3.0,
+          "kib_p50": 32.0,
+          "kib_p90": 32.0,
+          "kib_mean": 32.0
+        },
+        "lookup_popular": {
+          "rounds_p50": 2.0,
+          "rounds_p90": 2.0,
+          "rounds_max": 2,
+          "requests_p50": 3.0,
+          "requests_p90": 3.0,
+          "kib_p50": 32.0,
+          "kib_p90": 32.0,
+          "kib_mean": 32.0
+        },
+        "hop1_keys_scores": {
+          "rounds_p50": 3.0,
+          "rounds_p90": 3.0,
+          "rounds_max": 3,
+          "requests_p50": 16.0,
+          "requests_p90": 54.0,
+          "kib_p50": 116.0859375,
+          "kib_p90": 218.31289062500002,
+          "kib_mean": 145.5833056640625
+        },
+        "hop2_count": {
+          "rounds_p50": 3.0,
+          "rounds_p90": 3.0,
+          "rounds_max": 3,
+          "requests_p50": 7.0,
+          "requests_p90": 29.10000000000001,
+          "kib_p50": 479.8203125,
+          "kib_p90": 2102.0070312500015,
+          "kib_mean": 922.042431640625
+        },
+        "topk_100": {
+          "rounds_p50": 0,
+          "rounds_p90": 0,
+          "kib_p50": 0,
+          "kib_p90": 0,
+          "requests_p50": 0,
+          "requests_p90": 0,
+          "kib_mean": 0,
+          "rounds_max": 0
+        }
+      }
+    },
+    {
+      "order": "community",
+      "page_kib": 16,
+      "hot_nodes": 16384,
+      "file_bytes": 159026937,
+      "adj_bytes": 102651353,
+      "adj_bytes_per_edge": 2.0591390789797908,
+      "pages": 6266,
+      "hot_index_bytes": 359200,
+      "open": {
+        "rounds": 1,
+        "kib": 366.78125
+      },
+      "queries": {
+        "lookup_uniform": {
+          "rounds_p50": 2.0,
+          "rounds_p90": 2.0,
+          "rounds_max": 2,
+          "requests_p50": 3.0,
+          "requests_p90": 3.0,
+          "kib_p50": 32.0,
+          "kib_p90": 32.0,
+          "kib_mean": 31.6
+        },
+        "lookup_popular": {
+          "rounds_p50": 2.0,
+          "rounds_p90": 2.0,
+          "rounds_max": 2,
+          "requests_p50": 3.0,
+          "requests_p90": 3.0,
+          "kib_p50": 32.0,
+          "kib_p90": 32.0,
+          "kib_mean": 20.64
+        },
+        "hop1_keys_scores": {
+          "rounds_p50": 3.0,
+          "rounds_p90": 3.0,
+          "rounds_max": 3,
+          "requests_p50": 12.0,
+          "requests_p90": 46.0,
+          "kib_p50": 50.1005859375,
+          "kib_p90": 107.62587890625002,
+          "kib_mean": 69.9716796875
+        },
+        "hop2_count": {
+          "rounds_p50": 3.0,
+          "rounds_p90": 3.0,
+          "rounds_max": 3,
+          "requests_p50": 9.0,
+          "requests_p90": 32.300000000000026,
+          "kib_p50": 175.9794921875,
+          "kib_p90": 643.6153320312503,
+          "kib_mean": 305.159296875
+        },
+        "topk_100": {
+          "rounds_p50": 0,
+          "rounds_p90": 0,
+          "kib_p50": 0,
+          "kib_p90": 0,
+          "requests_p50": 0,
+          "requests_p90": 0,
+          "kib_mean": 0,
+          "rounds_max": 0
+        }
+      }
+    },
+    {
+      "order": "community",
+      "page_kib": 32,
+      "hot_nodes": 16384,
+      "file_bytes": 158989341,
+      "adj_bytes": 102651353,
+      "adj_bytes_per_edge": 2.0591390789797908,
+      "pages": 3133,
+      "hot_index_bytes": 321604,
+      "open": {
+        "rounds": 1,
+        "kib": 330.06640625
+      },
+      "queries": {
+        "lookup_uniform": {
+          "rounds_p50": 2.0,
+          "rounds_p90": 2.0,
+          "rounds_max": 2,
+          "requests_p50": 3.0,
+          "requests_p90": 3.0,
+          "kib_p50": 32.0,
+          "kib_p90": 32.0,
+          "kib_mean": 31.6
+        },
+        "lookup_popular": {
+          "rounds_p50": 2.0,
+          "rounds_p90": 2.0,
+          "rounds_max": 2,
+          "requests_p50": 3.0,
+          "requests_p90": 3.0,
+          "kib_p50": 32.0,
+          "kib_p90": 32.0,
+          "kib_mean": 20.64
+        },
+        "hop1_keys_scores": {
+          "rounds_p50": 3.0,
+          "rounds_p90": 3.0,
+          "rounds_max": 3,
+          "requests_p50": 12.0,
+          "requests_p90": 46.0,
+          "kib_p50": 66.08154296875,
+          "kib_p90": 123.65546875000001,
+          "kib_mean": 85.98419189453125
+        },
+        "hop2_count": {
+          "rounds_p50": 3.0,
+          "rounds_p90": 3.0,
+          "rounds_max": 3,
+          "requests_p50": 8.0,
+          "requests_p90": 30.300000000000026,
+          "kib_p50": 288.0478515625,
+          "kib_p90": 1187.3339843750002,
+          "kib_mean": 524.29763671875
+        },
+        "topk_100": {
+          "rounds_p50": 0,
+          "rounds_p90": 0,
+          "kib_p50": 0,
+          "kib_p90": 0,
+          "requests_p50": 0,
+          "requests_p90": 0,
+          "kib_mean": 0,
+          "rounds_max": 0
+        }
+      }
+    },
+    {
+      "order": "community",
+      "page_kib": 256,
+      "hot_nodes": 16384,
+      "file_bytes": 158956449,
+      "adj_bytes": 102651353,
+      "adj_bytes_per_edge": 2.0591390789797908,
+      "pages": 392,
+      "hot_index_bytes": 288712,
+      "open": {
+        "rounds": 1,
+        "kib": 297.9453125
+      },
+      "queries": {
+        "lookup_uniform": {
+          "rounds_p50": 2.0,
+          "rounds_p90": 2.0,
+          "rounds_max": 2,
+          "requests_p50": 3.0,
+          "requests_p90": 3.0,
+          "kib_p50": 32.0,
+          "kib_p90": 32.0,
+          "kib_mean": 31.6
+        },
+        "lookup_popular": {
+          "rounds_p50": 2.0,
+          "rounds_p90": 2.0,
+          "rounds_max": 2,
+          "requests_p50": 3.0,
+          "requests_p90": 3.0,
+          "kib_p50": 32.0,
+          "kib_p90": 32.0,
+          "kib_mean": 20.64
+        },
+        "hop1_keys_scores": {
+          "rounds_p50": 3.0,
+          "rounds_p90": 3.0,
+          "rounds_max": 3,
+          "requests_p50": 12.0,
+          "requests_p90": 46.0,
+          "kib_p50": 290.09619140625,
+          "kib_p90": 347.72275390625003,
+          "kib_mean": 309.96008056640625
+        },
+        "hop2_count": {
+          "rounds_p50": 3.0,
+          "rounds_p90": 3.0,
+          "rounds_max": 3,
+          "requests_p50": 7.0,
+          "requests_p90": 21.0,
+          "kib_p50": 1568.5712890625,
+          "kib_p90": 6740.048144531254,
+          "kib_mean": 3039.14623046875
+        },
+        "topk_100": {
+          "rounds_p50": 0,
+          "rounds_p90": 0,
+          "kib_p50": 0,
+          "kib_p90": 0,
+          "requests_p50": 0,
+          "requests_p90": 0,
+          "kib_mean": 0,
+          "rounds_max": 0
+        }
+      }
+    }
+  ],
+  "v6_baseline_hop1": {
+    "rounds_p50": 5.0,
+    "requests_p50": 14.0,
+    "requests_p90": 42.0,
+    "kib_p50": 12.138671875,
+    "kib_p90": 97.34296875000001,
+    "note": "keys only, no scores; after open (1 round, 16 KiB); in-degree order"
+  },
+  "args": {
+    "nodes": 2000000,
+    "degree": 32.0,
+    "mu": 0.4,
+    "seed": 7,
+    "queries": 400,
+    "page_kib": 64,
+    "col_nodes": 4096,
+    "hot": 16384,
+    "merge_gap": 16384,
+    "out": "results/n2m-mu04.json"
+  }
+}
