@@ -100,6 +100,12 @@ pub const DUCKPGQ_NAMES: &[DuckPgqName] = &[
         column: "componentid",
     },
     DuckPgqName {
+        name: "strongly_connected_component",
+        function: "connected_components",
+        fixed: &[("mode", "strong")],
+        column: "componentid",
+    },
+    DuckPgqName {
         name: "local_clustering_coefficient",
         function: "clustering_coefficient",
         fixed: &[],
@@ -176,6 +182,31 @@ pub fn duckpgq_path_function(name: &str) -> Option<String> {
                  source => …, target => …)"
         )
     })
+}
+
+/// DuckPGQ's table functions that Ursa does not run under DuckPGQ's name, with
+/// the Ursa function to call instead (URSA-145).
+///
+/// `dijkstra(graph, vertex_table, edge_table, weight, source)` came to DuckPGQ
+/// in December 2026, outside its documentation, and returns every vertex
+/// (NULL for one not reached) with a distance typed as the weight is. Ursa's
+/// `distances` answers the same question but returns only the nodes reached,
+/// as `FLOAT64`, so the name waits until DuckPGQ's signature settles.
+pub const DUCKPGQ_REFUSED: &[(&str, &str)] = &[(
+    "dijkstra",
+    "dijkstra() is DuckPGQ's name, which Ursa does not run yet; for the cheapest \
+     distance from one source, call distances(g, <vertex table>, <edge table>, source => …, \
+     weight => <column>), which returns a row for each node it reaches",
+)];
+
+/// The message for a call of DuckPGQ's table function `name`, if Ursa refuses
+/// it ([`DUCKPGQ_REFUSED`]).
+pub fn duckpgq_refused(name: &str) -> Option<String> {
+    let name = name.to_ascii_lowercase();
+    DUCKPGQ_REFUSED
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, why)| why.to_string())
 }
 
 /// `describe`'s count of the edges left out of the graph because an endpoint

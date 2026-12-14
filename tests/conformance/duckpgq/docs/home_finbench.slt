@@ -1,0 +1,108 @@
+# DuckPGQ's documentation, the home page's financial examples (docs/index.md
+# at duckpgq-docs c30c190; see README.md). The page shows no results; the
+# expected rows are DuckPGQ's on the local data below.
+
+# local data: in place of ATTACH 'https://…/finbench.duckdb' AS finbench and
+# use finbench. Account 2 sends money to 16607023625929101 and to the blocked
+# account 3.
+statement ok
+CREATE TABLE Account AS SELECT * FROM (VALUES (16607023625929101, false), (2, false), (3, true), (4, false)) t(accountId, isBlocked);
+CREATE TABLE Company AS SELECT * FROM (VALUES (10, 'Duck Ltd')) t(companyId, companyName);
+CREATE TABLE Loan AS SELECT * FROM (VALUES (20, 1000.0)) t(loanId, loanAmount);
+CREATE TABLE Medium AS SELECT * FROM (VALUES (30, 'POS')) t(mediumId, mediumType);
+CREATE TABLE Person AS SELECT * FROM (VALUES (40, 'Ada')) t(personId, personName);
+CREATE TABLE AccountTransferAccount AS SELECT fromId, toId, amount, CAST(createTime AS TIMESTAMP) AS createTime FROM (VALUES
+  (2, 16607023625929101, 5000000.0, '2022-08-01 00:00:00'), (2, 3, 100.0, '2022-08-01 00:00:00'),
+  (2, 4, 9000000.0, '2022-10-01 00:00:00'), (16607023625929101, 3, 6000000.0, '2022-07-20 00:00:00')
+) t(fromId, toId, amount, createTime);
+CREATE TABLE AccountRepayLoan AS SELECT * FROM (VALUES (2, 20)) t(accountId, loanId);
+CREATE TABLE AccountWithdrawAccount AS SELECT * FROM (VALUES (2, 4)) t(fromId, toId);
+CREATE TABLE CompanyApplyLoan AS SELECT * FROM (VALUES (10, 20)) t(companyId, loanId);
+CREATE TABLE CompanyGuaranteeCompany AS SELECT * FROM (VALUES (10, 10)) t(fromId, toId);
+CREATE TABLE CompanyInvestCompany AS SELECT * FROM (VALUES (10, 10)) t(investorId, companyId);
+CREATE TABLE CompanyOwnAccount AS SELECT * FROM (VALUES (10, 2)) t(companyId, accountId);
+CREATE TABLE LoanDepositAccount AS SELECT * FROM (VALUES (20, 2)) t(loanId, accountId);
+CREATE TABLE MediumSignInAccount AS SELECT * FROM (VALUES (30, 2)) t(mediumId, accountId);
+CREATE TABLE PersonApplyLoan AS SELECT * FROM (VALUES (40, 20)) t(personId, loanId);
+CREATE TABLE PersonGuaranteePerson AS SELECT * FROM (VALUES (40, 40)) t(fromId, toId);
+CREATE TABLE PersonInvestCompany AS SELECT * FROM (VALUES (40, 10)) t(investorId, companyId);
+CREATE TABLE PersonOwnAccount AS SELECT * FROM (VALUES (40, 2)) t(personId, accountId);
+
+# id: docs/home/10  Financial Data, Setup, after its ATTACH and use
+statement ok
+INSTALL duckpgq FROM community;
+LOAD duckpgq;
+SET active_grammar_extensions = ['duckpgq'];
+CREATE OR REPLACE PROPERTY GRAPH finbench
+VERTEX TABLES (
+  Account, Company, Loan,
+  Medium, Person
+)
+EDGE TABLES (
+  AccountRepayLoan        SOURCE KEY (accountId) REFERENCES Account (accountId)
+                          DESTINATION KEY (loanId) REFERENCES Loan (loanId)
+                          LABEL repay,
+  AccountTransferAccount  SOURCE KEY (fromId) REFERENCES Account (accountId)
+                          DESTINATION KEY (toId) REFERENCES Account (AccountId)
+                          LABEL transfer,
+  AccountWithdrawAccount  SOURCE KEY (fromId) REFERENCES Account (accountId)
+                          DESTINATION KEY (toId) REFERENCES Account (AccountId)
+                          LABEL withdraw,
+  CompanyApplyLoan        SOURCE KEY (companyId) REFERENCES Company (companyId)
+                          DESTINATION KEY (loanId) REFERENCES Loan (loanId)
+                          LABEL companyApply,
+  CompanyGuaranteeCompany SOURCE KEY (fromId) REFERENCES Company (companyId)
+                          DESTINATION KEY (toId) REFERENCES Company (companyId)
+                          LABEL companyGuarantee,
+  CompanyInvestCompany    SOURCE KEY (investorId) REFERENCES Company (companyId)
+                          DESTINATION KEY (companyId) REFERENCES Company (companyId)
+                          LABEL companyInvest,
+  CompanyOwnAccount       SOURCE KEY (companyId) REFERENCES Company (companyId)
+                          DESTINATION KEY (accountId) REFERENCES Account (accountId)
+                          LABEL companyOwn,
+  LoanDepositAccount      SOURCE KEY (loanId) REFERENCES Loan (loanId)
+                          DESTINATION KEY (accountId) REFERENCES Account (accountId)
+                          LABEL deposit,
+  MediumSignInAccount     SOURCE KEY (mediumId) REFERENCES Medium (mediumId)
+                          DESTINATION KEY (accountId) REFERENCES Account (accountId)
+                          LABEL signIn,
+  PersonApplyLoan         SOURCE KEY (personId) REFERENCES Person (personId)
+                          DESTINATION KEY (loanId) REFERENCES Loan (loanId)
+                          LABEL personApply,
+  PersonGuaranteePerson   SOURCE KEY (fromId) REFERENCES Person (personId)
+                          DESTINATION KEY (toId) REFERENCES Person (personId)
+                          LABEL personGuarantee,
+  PersonInvestCompany     SOURCE KEY (investorId) REFERENCES Person (personId)
+                          DESTINATION KEY (companyId) REFERENCES Company (companyId)
+                          LABEL personInvest,
+  PersonOwnAccount        SOURCE KEY (personId) REFERENCES Person (personId)
+                          DESTINATION KEY (accountId) REFERENCES Account (accountId)
+                          LABEL personOwn
+);
+
+# id: docs/home/11  Find blocked accounts via transfers
+query II
+FROM GRAPH_TABLE (
+  finbench
+  MATCH (src:Account where src.accountId = 16607023625929101)
+    <-[e1:transfer]-(mid:Account)
+    -[e2:transfer]->(dst:Account where dst.isBlocked = true)
+  COLUMNS (src.accountId as src_id, dst.accountId as dst_id)
+)
+SELECT src_id, dst_id
+WHERE src_Id <> dst_id;
+----
+16607023625929101 3
+
+# id: docs/home/12  Filter high-value transfers by time: every vertex's columns
+query ITIT rowsort
+FROM GRAPH_TABLE (
+  finbench
+  MATCH (src:Account)-[e:Transfer]->(dst:Account)
+  WHERE '2022-07-13 09:18:33.137' < e.createtime
+    AND e.createtime < '2022-09-03 02:31:47.812'
+    AND e.amount > 4829783
+  );
+----
+2 false 16607023625929101 false
+16607023625929101 false 3 true

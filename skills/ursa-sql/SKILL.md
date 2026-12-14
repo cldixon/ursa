@@ -302,9 +302,9 @@ ORDER BY b.club;
 Write the standard form first; Ursa's additions are extensions, and a query that uses one runs on Ursa only.
 
 - **Standard (SQL/PGQ):** `CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person) EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id) LABEL Knows)`, and `SELECT * FROM GRAPH_TABLE (g MATCH (a:Person)-[k:Knows]->(b) COLUMNS (a.id, b.id))`. A statement never starts with `MATCH`, and there is no `RETURN`: that is Cypher, and Ursa refuses it with the `GRAPH_TABLE` form.
-- **DuckPGQ's algorithm calls (no standard covers algorithms):** a table function with the graph, a vertex table and an edge table, by position: `pagerank(pg, Student, know)`. DuckPGQ's names run too, with DuckPGQ's columns: `weakly_connected_component(pg, Student, know)` returns `id, componentid` (it is `connected_components(mode => 'weak')`), and `local_clustering_coefficient(pg, Student, know)` returns `id, local_clustering_coefficient`. Unquoted names fold to lower case, so write `componentId` without quotes. Values are NetworkX's: DuckPGQ's PageRank scores differ (they sum to 0.94 on its test graph), the order of nodes does not.
+- **DuckPGQ's algorithm calls (no standard covers algorithms):** a table function with the graph, a vertex table and an edge table, by position, bare or as strings as DuckPGQ's docs write them: `pagerank(pg, Student, know)` or `pagerank('pg', 'Person', 'Knows')`. DuckPGQ's names run too, with DuckPGQ's columns: `weakly_connected_component(pg, Student, know)` and `strongly_connected_component(pg, Student, know)` return `id, componentid` (they are `connected_components(mode => 'weak')` and `mode => 'strong'`), and `local_clustering_coefficient(pg, Student, know)` returns `id, local_clustering_coefficient`. DuckPGQ's setup lines, `INSTALL duckpgq`, `LOAD duckpgq` and `SET active_grammar_extensions = ['duckpgq']`, run and do nothing: SQL/PGQ is built in. Unquoted names fold to lower case, so write `componentId` without quotes. Values are NetworkX's: DuckPGQ's PageRank scores differ (they sum to 0.94 on its test graph), the order of nodes does not.
 - **Ursa's extensions:** named parameters (`damping => 0.9`), the implied pair on a graph of one edge table (`pagerank(g)`), `g.nodes` and `g.edges`, `algorithms()`, `direction =>`, `hop`, `shortest_path`, `distances`, `random_walk`, `induced_edges`, `max_flow`, `max_flow_edges`, `min_cut`, `neighbors_agg`, the statistics and layouts, and graphs without vertex tables.
-- **Not in Ursa:** DuckPGQ's scalar path functions (`iterativelength`, `shortestpath`, `reachability`, `cheapest_path_length`); match a path with `GRAPH_TABLE … ANY SHORTEST`, or call `shortest_path()`.
+- **Not in Ursa:** DuckPGQ's scalar path functions (`iterativelength`, `shortestpath`, `reachability`, `cheapest_path_length`); match a path with `GRAPH_TABLE … ANY SHORTEST`, or call `shortest_path()`. DuckPGQ's `dijkstra()`; call `distances(g, source => …, weight => w)`. `PRAGMA show_property_graphs`; use `SHOW GRAPHS`.
 
 ## The .ursa database file
 
@@ -334,20 +334,6 @@ Error: pagerank() takes its parameters by name, as name => value; got 0.9. Write
   |
 1 | SELECT * FROM pagerank(karate, 0.9);
   |                                ^^^
-```
-
-**A quoted graph name.** A graph is an identifier, not a string:
-
-```sql
-SELECT * FROM degree('karate');
-```
-
-```text
-Error: the first argument of degree() must be the name of a graph; got 'karate' (write the name without quotes: karate)
- --> <command>:1:22
-  |
-1 | SELECT * FROM degree('karate');
-  |                      ^^^^^^^^
 ```
 
 **A chain of `JOIN … USING (id)`.** DataFusion cannot resolve `id` after the second `USING`. Use one `algorithms()` call instead:
