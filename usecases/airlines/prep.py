@@ -22,9 +22,10 @@ Both sizes have the same shape, so the same queries run on either:
 is not in ``airports.dat``, and self-loops are left out, and counted in
 ``sample/PROVENANCE.md``.
 
-``--size mid`` reads one year of BTS T-100 Segment (all carriers) from
-``<cache>/raw/t100/`` and writes ``<cache>/mid/``. Untested until the data is
-fetched (see README.md).
+``--size mid`` reads the BTS T-100 Domestic Segment months ``fetch.py``
+downloaded to ``<cache>/raw/t100/segment/`` (the latest 12 by default), joins
+the airports to OpenFlights for their ids and coordinates, and writes
+``<cache>/mid/``.
 
 Usage::
 
@@ -118,15 +119,18 @@ def sample(raw: Path, out: Path, ursa: str) -> None:
 
 
 def mid(raw: Path, out: Path, ursa: str) -> None:
-    files = sorted((raw / "t100").glob("*.csv"))
-    if not files:
-        sys.exit(f"prep.py: no T-100 CSV in {raw / 't100'}; see README.md, 'mid'")
+    t100 = raw / "t100" / "segment"
+    if not any(t100.glob("year=*/month=*/data.parquet")):
+        sys.exit(f"prep.py: no T-100 months in {t100}; run fetch.py first")
+    airports = raw / "airports.dat"
+    if not airports.exists():
+        sys.exit(f"prep.py: {airports} missing; run fetch.py first")
     out.mkdir(parents=True, exist_ok=True)
-    t100 = "[" + ", ".join(f"'{p.resolve().as_posix()}'" for p in files) + "]"
     sql = (
         (HERE / "prep_mid.sql")
         .read_text()
-        .replace("{t100}", t100)
+        .replace("{t100}", t100.resolve().as_posix() + "/")
+        .replace("{airports}", airports.resolve().as_posix())
         .replace("{out}", out.resolve().as_posix())
     )
     run_sql(ursa, sql)

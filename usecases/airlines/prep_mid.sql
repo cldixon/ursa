@@ -1,38 +1,63 @@
--- The mid size, from one year of BTS T-100 Segment (all carriers), in SQL.
--- prep.py runs it with {t100} (a list of the CSV files) and {out} filled in.
--- A T-100 row is one carrier, month, airport pair and aircraft type, so the
--- edges are an aggregation over the year: passengers and seats summed per
--- airport pair. Scheduled passenger service only (CLASS 'F').
+-- The mid size, from BTS T-100 Domestic Segment (all carriers), in SQL.
+-- prep.py runs it with {t100} (the directory of monthly Parquet files that
+-- fetch.py downloads, year=YYYY/month=MM/data.parquet), {airports} (the
+-- OpenFlights airports.dat) and {out} filled in.
+-- A T-100 row is one carrier, month, airport pair, service class and aircraft
+-- type, so the edges are an aggregation over the months: passengers and seats
+-- summed per airport pair. Scheduled passenger service only (class 'F').
 
-CREATE VIEW seg AS SELECT * FROM read_csv({t100})
-  WHERE "CLASS" = 'F' AND "PASSENGERS" > 0 AND "ORIGIN_AIRPORT_ID" <> "DEST_AIRPORT_ID";
+CREATE VIEW seg AS SELECT * FROM '{t100}'
+  WHERE service_class = 'F' AND passengers > 0 AND origin <> dest;
+
+-- T-100 names airports by code and has no coordinates: OpenFlights gives the
+-- id, name, country and coordinates of the US airports it has. The rest (small
+-- Alaskan strips and seaplane bases, mostly) get an id from 100,000,000 up, in
+-- code order, and NULL coordinates.
+CREATE VIEW openflights AS
+  SELECT CAST(column_1 AS BIGINT) AS id, CAST(column_5 AS VARCHAR) AS iata,
+         CAST(column_2 AS VARCHAR) AS name, CAST(column_4 AS VARCHAR) AS country,
+         CAST(column_7 AS DOUBLE) AS lat, CAST(column_8 AS DOUBLE) AS lon
+  FROM read_csv('{airports}', header => false);
 
 CREATE VIEW ends AS
-  SELECT "ORIGIN_AIRPORT_ID" AS id, "ORIGIN" AS code, "ORIGIN_CITY_NAME" AS city,
-         "ORIGIN_COUNTRY_NAME" AS country FROM seg
-  UNION ALL
-  SELECT "DEST_AIRPORT_ID", "DEST", "DEST_CITY_NAME", "DEST_COUNTRY_NAME" FROM seg;
+  SELECT code, min(city) AS city FROM (
+    SELECT origin AS code, origin_city_name AS city FROM seg
+    UNION ALL SELECT dest, dest_city_name FROM seg)
+  GROUP BY code;
 
--- T-100 has no coordinates: lat and lon are NULL.
-COPY (SELECT CAST(id AS BIGINT) AS id, CAST(min(code) AS VARCHAR) AS code,
-             CAST(min(city) AS VARCHAR) AS name, CAST(min(city) AS VARCHAR) AS city,
-             CAST(min(country) AS VARCHAR) AS country,
-             CAST(NULL AS DOUBLE) AS lat, CAST(NULL AS DOUBLE) AS lon
-      FROM ends GROUP BY id ORDER BY id)
+CREATE VIEW codes AS
+  SELECT e.code, e.city, o.id AS of_id, o.name, o.country, o.lat, o.lon
+  FROM ends e
+  -- US airports only: small FAA codes like 06A can be another country's IATA code.
+  LEFT JOIN (SELECT iata, min(id) AS id FROM openflights
+             WHERE country IN ('United States', 'Puerto Rico', 'Virgin Islands', 'Guam',
+                               'Northern Mariana Islands', 'American Samoa')
+             GROUP BY iata) m ON m.iata = e.code
+  LEFT JOIN openflights o ON o.id = m.id;
+
+CREATE VIEW ids AS
+  SELECT code, coalesce(of_id, 100000000 + row_number() OVER (
+           PARTITION BY of_id IS NULL ORDER BY code)) AS id
+  FROM codes;
+
+COPY (SELECT CAST(i.id AS BIGINT) AS id, CAST(c.code AS VARCHAR) AS code,
+             CAST(coalesce(c.name, c.city) AS VARCHAR) AS name,
+             CAST(c.city AS VARCHAR) AS city,
+             CAST(coalesce(c.country, 'United States') AS VARCHAR) AS country,
+             c.lat, c.lon
+      FROM codes c JOIN ids i USING (code) ORDER BY 1)
   TO '{out}/nodes.parquet';
 
--- DISTANCE is in miles.
-COPY (SELECT CAST("ORIGIN_AIRPORT_ID" AS BIGINT) AS src,
-             CAST("DEST_AIRPORT_ID" AS BIGINT) AS dst,
-             CAST(count(DISTINCT "UNIQUE_CARRIER") AS INT) AS airlines,
-             CAST(string_agg(DISTINCT "UNIQUE_CARRIER", ' ' ORDER BY "UNIQUE_CARRIER")
-                  AS VARCHAR) AS carriers,
+-- distance is in miles.
+COPY (SELECT CAST(s.id AS BIGINT) AS src, CAST(d.id AS BIGINT) AS dst,
+             CAST(count(DISTINCT carrier) AS INT) AS airlines,
+             CAST(string_agg(DISTINCT carrier, ' ' ORDER BY carrier) AS VARCHAR) AS carriers,
              -- T-100 reports the operating carrier: every airline operates.
-             CAST(count(DISTINCT "UNIQUE_CARRIER") AS INT) AS operators,
-             CAST(string_agg(DISTINCT "UNIQUE_CARRIER", ' ' ORDER BY "UNIQUE_CARRIER")
-                  AS VARCHAR) AS operated_by,
-             round(max("DISTANCE") * 1.609344, 1) AS distance_km,
-             CAST(sum("PASSENGERS") AS BIGINT) AS passengers,
-             CAST(sum("SEATS") AS BIGINT) AS seats
-      FROM seg GROUP BY 1, 2 ORDER BY 1, 2)
+             CAST(count(DISTINCT carrier) AS INT) AS operators,
+             CAST(string_agg(DISTINCT carrier, ' ' ORDER BY carrier) AS VARCHAR) AS operated_by,
+             round(max(distance) * 1.609344, 1) AS distance_km,
+             CAST(sum(passengers) AS BIGINT) AS passengers,
+             CAST(sum(seats) AS BIGINT) AS seats
+      FROM seg JOIN ids s ON s.code = seg.origin JOIN ids d ON d.code = seg.dest
+      GROUP BY 1, 2 ORDER BY 1, 2)
   TO '{out}/edges.parquet';
