@@ -14,9 +14,9 @@ storm, a strike, a runway closure).
 - **Edges:** one per airport pair and direction with a nonstop route, however
   many airlines fly it. Directed (`src` to `dst`). 37,123 in the sample.
 - **Weights:** `distance_km`, the great-circle distance between the two
-  airports (haversine, mean Earth radius). `airlines` counts the airlines
-  selling the route and `carriers` lists their codes; `operators` and
-  `operated_by` do the same without codeshares.
+  airports (`haversine`, mean Earth radius 6371.0088 km). `airlines` counts
+  the airlines selling the route and `carriers` lists their codes;
+  `operators` and `operated_by` do the same without codeshares.
 
 | File | Columns |
 |---|---|
@@ -273,15 +273,16 @@ today. Each has an issue:
 - **Edge betweenness**: which routes carry the most shortest trips (the rest of
   URSA-129).
 - **Reading the raw files**: `read_csv` has no `nullstr` (URSA-35), names
-  headerless columns `column_1` where DuckDB has `column0` (URSA-133), and
-  there's no great-circle distance function (URSA-134).
+  headerless columns `column_1` where DuckDB has `column0` (URSA-133).
 
 Found here and fixed since in 0.16.0-dev: closeness now has the
 Wasserman–Faust scaling and a `harmonic` companion (URSA-127); `distances`
 gives kilometres from one airport to all others (URSA-128);
 `articulation_points`, `bridges` and `core_number` (URSA-129, used by
 `15-worst-closure`); PageRank's and the diameter's defaults no longer stop
-early without a notice (URSA-132).
+early without a notice (URSA-132); `haversine(lat1, lon1, lat2, lon2)` gives
+the great-circle distance in kilometres, so `prep_sample.sql` no longer
+writes the formula out (URSA-134).
 
 ## Data and licence
 

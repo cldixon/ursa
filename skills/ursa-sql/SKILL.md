@@ -171,6 +171,8 @@ ORDER BY id;
 └─────────┴───────────┘
 ```
 
+For places, weight by distance: `haversine(lat1, lon1, lat2, lon2)` is the great-circle distance in kilometres (degrees in, latitude first; a sphere of radius 6371.0088 km; NULL in gives NULL; a latitude beyond ±90 is an error). Join the node coordinates onto the edges in a view, as in `CREATE VIEW routes AS SELECT e.*, haversine(a.lat, a.lon, b.lat, b.lon) AS km FROM edges e JOIN airports a ON a.id = e.src JOIN airports b ON b.id = e.dst`, then pass `weight => km`. DuckDB's `ST_Distance_Sphere` is the same distance in metres.
+
 ## Neighbour aggregation: neighbors_agg()
 
 `neighbors_agg` aggregates a value of each node over its neighbours, and returns one row per node: `id` and `neighbors_agg` (a `DOUBLE`; an unsigned integer for `count` and `n_unique`; the values' own type for `min` and `max` of strings, dates and times). There are two ways to give the values:

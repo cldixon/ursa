@@ -72,6 +72,16 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   does (`'out'` is NetworkX's on `G.reverse()`, `'in'` on `G`, `'both'` on
   the undirected graph).
 
+- **`haversine(lat1, lon1, lat2, lon2)`: the great-circle distance between
+  two points** (URSA-134). Kilometres, as a `DOUBLE`, from degrees with the
+  latitude first, on a sphere of radius 6371.0088 km (the IUGG mean radius,
+  the one DuckDB's `ST_Distance_Sphere` uses, which answers in metres). For
+  weighting a graph of places by distance. A NULL argument gives NULL; a
+  latitude beyond ±90 is an error (usually swapped arguments); any
+  longitude is taken. The airlines use case's `prep_sample.sql` uses it in
+  place of the formula written out, and gives the same sample, byte for
+  byte.
+
 ### Changed
 
 - **PageRank's defaults are NetworkX's, and an answer that is not final
