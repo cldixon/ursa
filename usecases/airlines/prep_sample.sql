@@ -74,13 +74,11 @@ COPY (SELECT a.id, CAST(coalesce(a.iata, a.icao, '') AS VARCHAR) AS code,
       FROM raw_airports a WHERE a.id IN (SELECT id FROM used) ORDER BY a.id)
   TO '{out}/nodes.parquet';
 
--- Great-circle distance by the haversine formula, mean Earth radius.
+-- Great-circle distance in km (haversine: a sphere of the mean Earth radius,
+-- 6371.0088 km).
 COPY (SELECT p.src, p.dst, p.airlines, CAST(p.carriers AS VARCHAR) AS carriers,
              p.operators, CAST(p.operated_by AS VARCHAR) AS operated_by,
-             round(2 * 6371.0088 * asin(sqrt(
-               power(sin(radians(b.lat - a.lat) / 2), 2)
-               + cos(radians(a.lat)) * cos(radians(b.lat))
-                 * power(sin(radians(b.lon - a.lon) / 2), 2))), 1) AS distance_km,
+             round(haversine(a.lat, a.lon, b.lat, b.lon), 1) AS distance_km,
              CAST(NULL AS BIGINT) AS passengers, CAST(NULL AS BIGINT) AS seats
       FROM pairs p
       JOIN raw_airports a ON a.id = p.src

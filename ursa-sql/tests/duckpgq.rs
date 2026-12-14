@@ -262,15 +262,16 @@ async fn ursa_functions_lists_duckpgqs_names() {
 | weakly_connected_component   | algorithm | connected_components   | true    |
 +------------------------------+-----------+------------------------+---------+";
     assert_eq!(table, expected);
-    // Its parameters are the function's, less the ones its name fixes; its
-    // output is DuckPGQ's column.
+    // Its parameters are the function's, less the ones its name fixes (so
+    // only the exclusions every function takes); its output is DuckPGQ's
+    // column.
     let wcc = ok(
         &ctx,
         "SELECT array_length(parameters) AS n, outputs[1]['name'] AS column \
          FROM ursa_functions() WHERE name = 'weakly_connected_component'",
     )
     .await;
-    assert!(wcc.contains("| 0 | componentid |"), "{wcc}");
+    assert!(wcc.contains("| 2 | componentid |"), "{wcc}");
 }
 
 #[tokio::test]

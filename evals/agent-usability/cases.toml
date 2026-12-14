@@ -1,0 +1,245 @@
+# Agent usability cases for Ursa.
+#
+# Each case is a task an agent gets with only the `ursa` binary, the files the
+# case names and Ursa's public docs. The agent writes its answer as JSON in the
+# shape `answer` describes; grade.py checks it against `expected`.
+#
+# Expected values come from reference.py (NetworkX), not from Ursa, so a case
+# also fails if Ursa itself answers wrongly.
+#
+# Fields:
+#   id        stable name, used as the answer key
+#   level     1 basics, 2 algorithms and joins, 3 paths and patterns, 4 workflow
+#   files     what is copied into the workspace (datasets/ or fixtures/)
+#   prompt    what the agent is told, word for word
+#   answer    the JSON shape the agent must write
+#   expected  the right answer; `check` says how each key is compared
+#   check     key -> "exact" | "set" | "ordered" | "num:<tol>" | "file:<kind>"
+#   traps     what this case is really testing (not shown to the agent)
+
+[[case]]
+id = "count-nodes-edges"
+level = 1
+files = ["datasets/karate_edges.csv"]
+prompt = """
+karate_edges.csv is Zachary's karate club: one row per friendship between two
+members. How many members (nodes) and friendships (edges) does the graph have?
+"""
+answer = '{"nodes": <int>, "edges": <int>}'
+expected = { nodes = 34, edges = 78 }
+check = { nodes = "exact", edges = "exact" }
+traps = "First contact: install check, CREATE PROPERTY GRAPH, describe() or count(*)."
+
+[[case]]
+id = "top-degree"
+level = 1
+files = ["datasets/karate_edges.csv"]
+prompt = """
+Using karate_edges.csv (each friendship is listed once), which five members have
+the most friends? Give their ids from most to fewest friends, and each one's
+number of friends.
+"""
+answer = '{"ids": [<int> x5], "degrees": [<int> x5]}'
+expected = { ids = [33, 0, 32, 2, 1], degrees = [17, 16, 12, 10, 9] }
+check = { ids = "ordered", degrees = "ordered" }
+traps = "degree() defaults to direction 'out'. An undirected edge list needs direction => 'both'."
+
+[[case]]
+id = "string-ids-betweenness"
+level = 1
+files = ["datasets/florentine_edges.csv"]
+prompt = """
+florentine_edges.csv lists marriage ties between Renaissance Florentine families
+(family names, not numbers). Which three families have the highest betweenness
+centrality, highest first?
+"""
+answer = '{"top3": [<family name> x3]}'
+expected = { top3 = ["Medici", "Guadagni", "Albizzi"] }
+check = { top3 = "ordered" }
+traps = "String node ids; betweenness direction (the default 'out' gives a different order)."
+
+[[case]]
+id = "graph-stats"
+level = 2
+files = ["datasets/karate_edges.csv"]
+prompt = """
+For the karate club friendship graph (karate_edges.csv, undirected), report the
+total number of triangles, the diameter, the average shortest path length and
+the density.
+"""
+answer = '{"triangles": <int>, "diameter": <int>, "avg_path_length": <float>, "density": <float>}'
+expected = { triangles = 45, diameter = 5, avg_path_length = 2.4082, density = 0.139 }
+check = { triangles = "exact", diameter = "exact", avg_path_length = "num:0.001", density = "num:0.001" }
+traps = "triangle_count is per node (sum / 3). Statistics take direction too."
+
+[[case]]
+id = "pagerank-by-club"
+level = 2
+files = ["datasets/karate_edges.csv", "datasets/karate_nodes.csv"]
+prompt = """
+karate_nodes.csv says which club each member joined after the split ('Mr. Hi' or
+'Officer'). Treating friendships as undirected, what is the average PageRank
+of the members of each club?
+"""
+answer = '{"Mr. Hi": <float>, "Officer": <float>}'
+expected = { "Mr. Hi" = 0.0305, Officer = 0.0283 }
+check = { "Mr. Hi" = "num:0.0005", Officer = "num:0.0005" }
+traps = "Vertex tables and a join on id; pagerank direction."
+
+[[case]]
+id = "cross-club-ties"
+level = 2
+files = ["datasets/karate_edges.csv", "datasets/karate_nodes.csv"]
+prompt = """
+Using karate_edges.csv and karate_nodes.csv: how many friendships join two
+members of different clubs? And which members have more than half of their
+friends in the other club?
+"""
+answer = '{"cross_edges": <int>, "majority_other_club": [<int>, ...]}'
+expected = { cross_edges = 11, majority_other_club = [8] }
+check = { cross_edges = "exact", majority_other_club = "set" }
+traps = "Plain SQL joins, or GRAPH_TABLE, or neighbors_agg. Counting each tie once."
+
+[[case]]
+id = "weak-points"
+level = 2
+files = ["datasets/kite_edges.csv"]
+prompt = """
+kite_edges.csv is the Krackhardt kite, a small undirected network. Which nodes
+would split the network if removed, and which edges would?
+"""
+answer = '{"articulation_points": [<int>, ...], "bridges": [[<int>, <int>], ...]}'
+expected = { articulation_points = [7, 8], bridges = [[7, 8], [8, 9]] }
+check = { articulation_points = "set", bridges = "edges" }
+traps = "Finding articulation_points (per-node boolean) and bridges (per edge)."
+
+[[case]]
+id = "brokers"
+level = 2
+files = ["datasets/lesmis_edges.csv"]
+prompt = """
+lesmis_edges.csv links characters of Les Misérables who appear in the same
+chapter (weight = number of co-appearances). Which three characters do the most
+to connect otherwise separate parts of the story? Rank them, say which measure
+you used, and explain the top one in a sentence.
+"""
+answer = '{"top3": [<name> x3], "measure": "<text>", "explanation": "<text>"}'
+expected = { top3 = ["Valjean", "Myriel", "Gavroche"] }
+check = { top3 = "ordered" }
+traps = "Open-ended wording: the agent must pick betweenness itself, undirected, unweighted."
+
+[[case]]
+id = "dense-core"
+level = 2
+files = ["datasets/lesmis_edges.csv"]
+prompt = """
+In the Les Misérables co-appearance network (lesmis_edges.csv), find the most
+tightly knit group in the k-core sense: the largest k for which a k-core exists,
+and the characters in it.
+"""
+answer = '{"k": <int>, "members": [<name>, ...]}'
+expected = { k = 9, members = ["Bahorel", "Bossuet", "Combeferre", "Courfeyrac", "Enjolras", "Feuilly", "Gavroche", "Grantaire", "Joly", "Mabeuf", "Marius", "Prouvaire"] }
+check = { k = "exact", members = "set" }
+traps = "core_number; filtering to the max."
+
+[[case]]
+id = "common-friends-pgq"
+level = 3
+files = ["datasets/karate_edges.csv"]
+prompt = """
+Using SQL/PGQ pattern matching (GRAPH_TABLE), find the members of the karate club
+who are friends with both member 0 and member 33. Friendships are listed once
+each, in either direction. Include the query you used.
+"""
+answer = '{"ids": [<int>, ...], "query": "<sql>"}'
+expected = { ids = [8, 13, 19, 31] }
+check = { ids = "set", query = "contains:GRAPH_TABLE" }
+traps = "Undirected edge pattern -[]- and de-duplication."
+
+[[case]]
+id = "weighted-path"
+level = 3
+files = ["datasets/lesmis_edges.csv"]
+prompt = """
+In lesmis_edges.csv, how many hops is the shortest chain of co-appearances from
+Champtercier to Gavroche? Then find the route that follows the strongest ties,
+taking each edge's cost as 1 / weight: give the characters on it in order and
+its total cost.
+"""
+answer = '{"hops": <int>, "strong_path": [<name>, ...], "strong_cost": <float>}'
+expected = { hops = 3, strong_path = ["Champtercier", "Myriel", "Valjean", "Marius", "Gavroche"], strong_cost = 1.5026 }
+check = { hops = "exact", strong_path = "ordered", strong_cost = "num:0.001" }
+traps = "shortest_path direction on an undirected list; weight as an expression; reading a path as rows."
+
+[[case]]
+id = "max-flow"
+level = 3
+files = ["datasets/karate_edges.csv"]
+prompt = """
+In the karate club, how many chains of friendship from member 0 to member 33 can
+be found that share no friendship with each other? Friendships are undirected.
+"""
+answer = '{"disjoint_chains": <int>}'
+expected = { disjoint_chains = 10 }
+check = { disjoint_chains = "exact" }
+traps = "Recognising edge-disjoint paths as max flow with unit capacity, direction => 'both'."
+
+[[case]]
+id = "duckpgq-port"
+level = 3
+files = ["datasets/karate_edges.csv", "datasets/karate_nodes.csv", "fixtures/duckpgq_karate.sql"]
+prompt = """
+duckpgq_karate.sql was written for DuckDB with the DuckPGQ extension. Get it
+running on Ursa with as few changes as possible, and report its three results.
+Save your version as duckpgq_karate_ursa.sql.
+"""
+answer = '{"components": <int>, "clustering_0": <float>, "hops_0_33": <int>, "changes": "<what you changed and why>"}'
+expected = { components = 1, clustering_0 = 0.15, hops_0_33 = 2 }
+check = { components = "exact", clustering_0 = "num:0.001", hops_0_33 = "exact", "duckpgq_karate_ursa.sql" = "file:runs" }
+traps = "Migration docs: INSTALL/LOAD, CREATE TABLE AS, FROM-first, DuckPGQ function names."
+
+[[case]]
+id = "persist-db"
+level = 4
+files = ["datasets/karate_edges.csv", "datasets/karate_nodes.csv"]
+prompt = """
+Set up a reusable Ursa database file, club.ursa, in your workspace. It should
+define a property graph named club over karate_edges.csv and karate_nodes.csv,
+so that `ursa club.ursa -c "SELECT count(*) FROM club.nodes"` works in a fresh
+process. Also write top_pagerank.sql: run as `ursa club.ursa -f top_pagerank.sql`,
+it prints the five members with the highest PageRank (friendships undirected).
+"""
+answer = '{"top5": [<int> x5]}'
+expected = { top5 = [33, 0, 32, 2, 1] }
+check = { top5 = "ordered", "club.ursa" = "file:db", "top_pagerank.sql" = "file:script" }
+traps = ".ursa files, relative paths, -f, persistence across processes."
+
+[[case]]
+id = "export-parquet"
+level = 4
+files = ["datasets/lesmis_edges.csv"]
+prompt = """
+Write lesmis_metrics.parquet with one row per character of lesmis_edges.csv and
+the columns id, degree, pagerank and community (Louvain), all computed treating
+the co-appearances as undirected and unweighted. Report how many rows it has.
+"""
+answer = '{"rows": <int>}'
+expected = { rows = 77 }
+check = { rows = "exact", "lesmis_metrics.parquet" = "file:parquet" }
+traps = "algorithms() with several functions, COPY ... TO, column naming."
+
+[[case]]
+id = "messy-routes"
+level = 4
+files = ["fixtures/routes.csv"]
+prompt = """
+routes.csv is a small set of one-way airline routes (semicolon-separated, with
+the distance in miles). Which airport has the most departing routes? Which
+airports cannot be reached from DEN by following the routes in their direction?
+And what is the shortest trip in miles from DEN to SJU: the airports in order
+and the total miles?
+"""
+answer = '{"most_departures": "<code>", "unreachable_from_den": ["<code>", ...], "den_sju_path": ["<code>", ...], "den_sju_miles": <number>}'
+expected = { most_departures = "DEN", unreachable_from_den = ["PDX", "SAN", "SFO"], den_sju_path = ["DEN", "ATL", "MIA", "SJU"], den_sju_miles = 2838 }
+check = { most_departures = "exact", unreachable_from_den = "set", den_sju_path = "ordered", den_sju_miles = "num:0.5" }
+traps = "read_csv with a delimiter; directed semantics (the default is right here); reachability with hop/distances."

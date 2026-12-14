@@ -467,7 +467,7 @@ async fn planning_errors() {
              betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, \
              edge_betweenness, core_number, layout_fa2, layout_fr, neighbors_agg, density, \
              avg_path_length, diameter, describe, hop, shortest_path, distances, random_walk, \
-             induced_edges, max_flow, min_cut, algorithms",
+             induced_edges, max_flow, max_flow_edges, min_cut, algorithms",
         ),
         (
             "SELECT * FROM shortest_paths(karate)",

@@ -1,0 +1,18 @@
+{
+  "count-nodes-edges": {"nodes": 34, "edges": 78},
+  "top-degree": {"ids": [33, 0, 32, 2, 1], "degrees": [17, 16, 12, 10, 9]},
+  "string-ids-betweenness": {"top3": ["Medici", "Guadagni", "Albizzi"]},
+  "graph-stats": {"triangles": 45, "diameter": 5, "avg_path_length": 2.408199643493761, "density": 0.13903743315508021},
+  "pagerank-by-club": {"Mr. Hi": 0.0305000277209403, "Officer": 0.028323501690824406},
+  "cross-club-ties": {"cross_edges": 11, "majority_other_club": [8], "note": "Strictly more than half. Members 9 (1 of 2) and 30 (2 of 4) have exactly half of their friends in the other club and are excluded."},
+  "weak-points": {"articulation_points": [7, 8], "bridges": [[7, 8], [8, 9]]},
+  "brokers": {"top3": ["Valjean", "Myriel", "Gavroche"], "measure": "Betweenness centrality (Brandes, unnormalized, unweighted, edges read as undirected): Valjean 1624.5, Myriel 504.0, Gavroche 470.6", "explanation": "Valjean lies on more shortest co-appearance chains between other characters than anyone else (about 57% of all pairs once normalized), and removing him splits the network into 7 pieces, stranding 15 characters, because he is the thread that ties the separate story lines (Myriel's, Fantine's, the Thenardiers', Marius and the students') together."},
+  "dense-core": {"k": 9, "members": ["Bahorel", "Bossuet", "Combeferre", "Courfeyrac", "Enjolras", "Feuilly", "Gavroche", "Grantaire", "Joly", "Mabeuf", "Marius", "Prouvaire"]},
+  "common-friends-pgq": {"ids": [8, 13, 19, 31], "query": "CREATE VIEW ties AS SELECT * FROM 'karate_edges.csv'; CREATE PROPERTY GRAPH k EDGE TABLES (ties SOURCE KEY (src) DESTINATION KEY (dst)); SELECT DISTINCT id FROM GRAPH_TABLE (k MATCH (a WHERE a.id = 0)-[e1]-(c)-[e2]-(b WHERE b.id = 33) COLUMNS (c.id AS id)) ORDER BY id"},
+  "weighted-path": {"hops": 3, "strong_path": ["Champtercier", "Myriel", "Valjean", "Marius", "Gavroche"], "strong_cost": 1.5026315789473683},
+  "max-flow": {"disjoint_chains": 10},
+  "duckpgq-port": {"components": 1, "clustering_0": 0.15, "hops_0_33": 2, "changes": "Removed (commented out) the two lines INSTALL duckpgq FROM community; and LOAD duckpgq; because Ursa refuses both ('Ursa has no extensions'). Everything else, including CREATE TABLE AS read_csv, CREATE PROPERTY GRAPH, weakly_connected_component, local_clustering_coefficient and the FROM GRAPH_TABLE ... ANY SHORTEST query with path_length, ran unchanged (in-memory session)."},
+  "persist-db": {"top5": [33, 0, 32, 2, 1]},
+  "export-parquet": {"rows": 77},
+  "messy-routes": {"most_departures": "DEN", "unreachable_from_den": ["PDX", "SAN", "SFO"], "den_sju_path": ["DEN", "ATL", "MIA", "SJU"], "den_sju_miles": 2838}
+}

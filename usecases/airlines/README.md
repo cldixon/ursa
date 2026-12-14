@@ -14,9 +14,9 @@ storm, a strike, a runway closure).
 - **Edges:** one per airport pair and direction with a nonstop route, however
   many airlines fly it. Directed (`src` to `dst`). 37,123 in the sample.
 - **Weights:** `distance_km`, the great-circle distance between the two
-  airports (haversine, mean Earth radius). `airlines` counts the airlines
-  selling the route and `carriers` lists their codes; `operators` and
-  `operated_by` do the same without codeshares.
+  airports (`haversine`, mean Earth radius 6371.0088 km). `airlines` counts
+  the airlines selling the route and `carriers` lists their codes;
+  `operators` and `operated_by` do the same without codeshares.
 
 | File | Columns |
 |---|---|
@@ -70,7 +70,10 @@ and a real network, not today's schedule.
 
 - `flights`: airports and routes.
 - `flights_without_den`: the same tables with Denver and its routes filtered
-  out by views, so every algorithm runs on "Denver closed" unchanged.
+  out by views, for `06-denver-reach.sql`: `hop` is a traversal, and
+  traversals take no `exclude =>` yet. `05-denver-stranded.sql` needs no
+  second graph: `connected_components(flights, exclude => …)` leaves Denver
+  and its routes out for that one call.
 - `country_flights`: countries, and an edge per pair of countries with a
   route between them, weighted by how many. Built by a `GROUP BY` over the
   routes joined to their airports' countries.
@@ -286,10 +289,12 @@ the answers agree. From
 | Time to answer, s (whole process, cold) | 0.15 | 0.80 | 0.53 |
 | Peak RSS, MB | 95 | 149 | 127 |
 
-Ursa's version is longer, not shorter, and it's worth saying why. `read_csv`
+Ursa's version was longer, not shorter, and it's worth saying why. `read_csv`
 has no `nullstr` (URSA-35), so `\N` is filtered by hand; and closing Denver
-takes a view and a second graph, where NetworkX takes `G.subgraph(...)`
-(URSA-131). What Ursa saves is the handoffs: no DataFrame, no conversion into
+took a view and a second graph, where NetworkX takes `G.subgraph(...)`.
+Since URSA-131 it takes `exclude => 'DEN'` in the call, and `ursa.sql` is 27
+lines with the same answers (the table above is the report's, measured
+before). What Ursa saves is the handoffs: no DataFrame, no conversion into
 a graph object, no mapping of node indices back to codes. The aggregation and
 the graph analysis are the same SQL.
 
@@ -306,21 +311,24 @@ today. Each has an issue:
 
 - **Single-airline routing** ("where can I go from Denver on United alone?"):
   a condition on a quantified edge isn't supported yet (URSA-34).
-- **What-if sweeps**: excluding a node takes a view and a second graph; there's
-  no `exclude =>` parameter or way to run an algorithm once per row (URSA-131).
+- **Capacity**: no max-flow or min-cut (URSA-130), for when `mid` has seats.
+- **What-if sweeps**: `exclude =>` closes an airport for one call (URSA-131),
+  but there's no way yet to run an algorithm once per row of a list (a
+  `LATERAL` call), and traversals such as `hop` take no `exclude =>`.
   `articulation_points` answers the one sweep this use case needed.
 - **Edge betweenness**: which routes carry the most shortest trips (the rest of
   URSA-129).
 - **Reading the raw files**: `read_csv` has no `nullstr` (URSA-35), names
-  headerless columns `column_1` where DuckDB has `column0` (URSA-133), and
-  there's no great-circle distance function (URSA-134).
+  headerless columns `column_1` where DuckDB has `column0` (URSA-133).
 
 Found here and fixed since in 0.16.0-dev: closeness now has the
 Wasserman–Faust scaling and a `harmonic` companion (URSA-127); `distances`
 gives kilometres from one airport to all others (URSA-128);
 `articulation_points`, `bridges` and `core_number` (URSA-129, used by
 `15-worst-closure`); PageRank's and the diameter's defaults no longer stop
-early without a notice (URSA-132).
+early without a notice (URSA-132); `haversine(lat1, lon1, lat2, lon2)` gives
+the great-circle distance in kilometres, so `prep_sample.sql` no longer
+writes the formula out (URSA-134).
 
 ## Data and licence
 
