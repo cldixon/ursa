@@ -74,7 +74,7 @@ pub use distances::{distances, distances_masked, Distances};
 pub use edge_betweenness::{
     edge_betweenness, edge_betweenness_weighted, edge_rows, undirected_edge_rows, EdgeScores,
 };
-pub use flow::{max_flow, FlowError, MaxFlow};
+pub use flow::{max_flow, max_flow_edges, EdgeFlows, FlowError, MaxFlow};
 pub use hop::{
     k_hop, k_hop_distances_masked, k_hop_masked, k_hop_reached_masked, k_hop_reached_set,
 };

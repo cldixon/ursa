@@ -600,6 +600,7 @@ distances,traversal
 random_walk,traversal
 induced_edges,traversal
 max_flow,traversal
+max_flow_edges,traversal
 min_cut,traversal
 algorithms,combinator
 weakly_connected_component,algorithm
@@ -643,8 +644,8 @@ direction,string,'out'
         )
         .await,
         "name\navg_path_length\nbetweenness\ncloseness\ndegree\ndensity\ndescribe\ndiameter\n\
-         distances\nedge_betweenness\nharmonic\nhop\nmax_flow\nmin_cut\nneighbors_agg\npagerank\n\
-         shortest_path\n"
+         distances\nedge_betweenness\nharmonic\nhop\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\n\
+         pagerank\nshortest_path\n"
     );
     // A traversal's node ids are required; its outputs have the graph's id
     // type.
@@ -678,6 +679,10 @@ max_flow,source,node id,required
 max_flow,target,node id,required
 max_flow,capacity,expression,NULL
 max_flow,direction,string,'out'
+max_flow_edges,source,node id,required
+max_flow_edges,target,node id,required
+max_flow_edges,capacity,expression,NULL
+max_flow_edges,direction,string,'out'
 min_cut,source,node id,required
 min_cut,target,node id,required
 min_cut,capacity,expression,NULL
@@ -712,6 +717,11 @@ induced_edges,src,Int64 or Utf8
 induced_edges,dst,Int64 or Utf8
 induced_edges,edge,Int64
 max_flow,max_flow,Float64
+max_flow_edges,src,Int64 or Utf8
+max_flow_edges,dst,Int64 or Utf8
+max_flow_edges,edge,Int64
+max_flow_edges,capacity,Float64
+max_flow_edges,flow,Float64
 min_cut,src,Int64 or Utf8
 min_cut,dst,Int64 or Utf8
 min_cut,edge,Int64
@@ -785,6 +795,8 @@ async fn every_function_runs_on_an_empty_graph() {
         "SELECT count(*) AS n FROM random_walk(empty, seeds => (SELECT 'Valjean'), steps => 3)",
         "SELECT count(*) AS n FROM max_flow(empty, source => (SELECT 'Valjean'), target \
          => (SELECT 'Marius'), capacity => weight)",
+        "SELECT count(*) AS n FROM max_flow_edges(empty, source => (SELECT 'Valjean'), \
+         target => (SELECT 'Marius'), direction => 'both')",
         "SELECT count(*) AS n FROM min_cut(empty, source => (SELECT 'Valjean'), target \
          => (SELECT 'Marius'))",
     ] {
@@ -806,7 +818,7 @@ async fn trivial_layouts_are_hidden() {
                betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, \
                edge_betweenness, core_number, layout_fa2, layout_fr, neighbors_agg, density, \
                avg_path_length, diameter, describe, hop, shortest_path, distances, random_walk, \
-               induced_edges, max_flow, min_cut, algorithms";
+               induced_edges, max_flow, max_flow_edges, min_cut, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
     let unknown_nested = |name: &str| {

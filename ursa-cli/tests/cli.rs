@@ -1312,6 +1312,7 @@ distances,traversal,4,out in both
 random_walk,traversal,4,\"\"
 induced_edges,traversal,1,\"\"
 max_flow,traversal,4,out in both
+max_flow_edges,traversal,4,out in both
 min_cut,traversal,4,out in both
 algorithms,combinator,0,\"\"
 weakly_connected_component,algorithm,0,\"\"

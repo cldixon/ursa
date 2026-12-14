@@ -9,7 +9,7 @@ description: Every graph function in Ursa SQL, its parameters and its output, ge
 
 Every graph function Ursa's SQL engine offers. The page is generated from `SELECT * FROM ursa_functions()`, so it matches the engine you run.
 
-An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. `bridges` and `edge_betweenness` return one row per edge instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score). A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a flow and the edges that limit it. `algorithms` runs several per-node functions in one call.
+An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. `bridges` and `edge_betweenness` return one row per edge instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score). A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a flow, the edges that carry it and the edges that limit it. `algorithms` runs several per-node functions in one call.
 
 A parameter's default is the SQL literal used when the parameter is left out. `required` means the call must give it. A `string` parameter with choices takes one of them, quoted: `direction => 'both'`. An `expression` parameter takes an expression over the edge table's columns: `weight => log10(1 + weight)`, or for `neighbors_agg`'s `attribute` over the node table's. A `query` parameter takes a subquery in parentheses.
 
@@ -431,7 +431,7 @@ layout_fr(graph, iterations => 300, k => 1.0, gravity => 0.02, seed => NULL)
 
 ## Traversals
 
-[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`min_cut`](#min_cut)
+[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut)
 
 ### hop
 
@@ -530,7 +530,7 @@ induced_edges(graph, nodes => …)
 
 ### max_flow
 
-The maximum flow from source to target: one row, max_flow, the most that can be sent when every edge carries at most its capacity. Without a capacity each edge carries 1, so the flow is the number of paths that share no edge. Parallel edges add their capacities; a self-loop carries nothing. min_cut gives the edges that limit it. With direction 'both' an edge carries up to its capacity either way. No row if source or target is not in the graph.
+The maximum flow from source to target: one row, max_flow, the most that can be sent when every edge carries at most its capacity. Without a capacity each edge carries 1, so the flow is the number of paths that share no edge. Parallel edges add their capacities; a self-loop carries nothing. min_cut gives the edges that limit it, max_flow_edges the flow on each edge. With direction 'both' an edge carries up to its capacity either way. No row if source or target is not in the graph.
 
 ```text
 max_flow(graph, source => …, target => …, capacity => NULL, direction => 'out')
@@ -548,6 +548,27 @@ max_flow(graph, source => …, target => …, capacity => NULL, direction => 'ou
 **Returns:** `max_flow` (Float64)
 
 **NetworkX:** `nx.maximum_flow_value(G, source, target, capacity=...) (both: on U, a row each way between two nodes adding up)`
+
+### max_flow_edges
+
+A maximum flow from source to target, edge by edge: one (src, dst, edge, capacity, flow) row per edge that carries flow, edge its row in the edge table, ordered by edge. src and dst are the edge's ends the way the flow runs: as stored for direction 'out', reversed for 'in', and for 'both' whichever way the edge's net flow goes. Each flow is above 0 and at most the capacity; what enters a node leaves it, except at source and target; the flows out of source sum to max_flow. No edge carries flow both ways and no cycle of edges carries flow, so every row is on a route from source to target. Many flows are maximum; this is one, the same every run.
+
+```text
+max_flow_edges(graph, source => …, target => …, capacity => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `source` | node id | `required` | – | The node the flow leaves: an id, or a query of one value. |
+| `target` | node id | `required` | – | The node the flow reaches: an id, or a query of one value. |
+| `capacity` | expression | `NULL` | – | A non-negative capacity per edge; null is 1 per edge. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64), `capacity` (Float64), `flow` (Float64)
+
+**NetworkX:** `nx.maximum_flow(G, source, target, capacity=...)[1]: its positive entries (the flow is maximum, the split among edges may differ)`
 
 ### min_cut
 
