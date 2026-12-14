@@ -501,3 +501,27 @@ async fn listed_by_ursa_functions() {
 +-------------+---------------+------------+---------+"
     );
 }
+
+/// articulation_points takes node weights the same two ways (URSA-163): an
+/// expression over the node table gives what the query of ids and values
+/// gives.
+#[tokio::test]
+async fn articulation_points_weighs_by_attribute_too() {
+    let ctx = session().await;
+    let a = table(
+        &ctx,
+        "SELECT id, stranded_weight FROM articulation_points(karate, attribute => id * id) \
+         ORDER BY id",
+    )
+    .await
+    .unwrap();
+    let b = table(
+        &ctx,
+        "SELECT id, stranded_weight FROM articulation_points(karate, \
+         values => (SELECT id, id * id FROM members)) ORDER BY id",
+    )
+    .await
+    .unwrap();
+    assert_eq!(a, b);
+    assert!(a.contains("| 0  | 554.0           |"), "{a}");
+}

@@ -256,7 +256,8 @@ pub fn functions_batch() -> Result<RecordBatch> {
         summary.append_value(spec.summary);
         networkx.append_option(spec.networkx);
         let params = parameters.values();
-        for p in spec.params {
+        // A traversal leaves nodes or edges out as a catalog function does.
+        for p in spec.params.iter().chain([&EXCLUDE, &EXCLUDE_EDGES]) {
             append_param(params, p);
         }
         parameters.append(true);

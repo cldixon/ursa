@@ -81,6 +81,8 @@ pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
         .with_session_id(session_id)
         .with_catalog_list(catalogs)
         .with_query_planner(graph::query_planner())
+        // A graph function in a LATERAL join, once per row (URSA-131).
+        .with_analyzer_rule(graph::apply_rule())
         .with_physical_optimizer_rule(graph::edge_order_rule())
         // Ties under a limit settled by the function's row order (URSA-108).
         .with_physical_optimizer_rule(graph::tie_order_rule())

@@ -107,7 +107,37 @@ pub fn lowpoint(topo: &Topology, mask: Option<&EdgeMask>) -> Lowpoint {
 /// The lowpoint search over a resolved undirected adjacency (sorted,
 /// deduplicated, no self-loops).
 pub fn lowpoint_over(adj: &UndirectedCsr) -> Lowpoint {
+    search(adj, None).0
+}
+
+/// How much weight each node strands (URSA-163): the total of `weight` over
+/// the nodes [`ArticulationPoints::stranded`] counts, those of its component
+/// left outside the largest piece when it is removed. Of pieces of equal
+/// size, the heaviest is the largest, so the weight stranded is the least
+/// those sizes allow. 0 for a node that is not an articulation point. Over
+/// the edges `mask` keeps, read as undirected; `weight` has one entry per
+/// node.
+///
+/// The sums are taken in the search's order, so they can differ in the last
+/// bits from a sum in another order.
+pub fn stranded_weight(topo: &Topology, mask: Option<&EdgeMask>, weight: &[f64]) -> Vec<f64> {
+    assert_eq!(weight.len(), topo.n_nodes(), "one weight per node");
+    search(undirected_view(topo, mask).get(), Some(weight))
+        .1
+        .expect("weighed")
+}
+
+/// The lowpoint search, and with `weight` each node's stranded weight.
+fn search(adj: &UndirectedCsr, weight: Option<&[f64]>) -> (Lowpoint, Option<Vec<f64>>) {
     let n = adj.offsets.len().saturating_sub(1);
+    let weighed = weight.is_some();
+    let w = |v: usize| weight.map_or(0.0, |w| w[v]);
+    // The weights beside the sizes: each subtree's, the separated
+    // subtrees', and the largest separated subtree's.
+    let wn = if weighed { n } else { 0 };
+    let mut size_w = vec![0.0f64; wn];
+    let mut cut_off_w = vec![0.0f64; wn];
+    let mut largest_w = vec![0.0f64; wn];
     // `disc` doubles as the visited mark.
     let mut disc = vec![NONE; n];
     let mut low = vec![0u32; n];
@@ -139,6 +169,9 @@ pub fn lowpoint_over(adj: &UndirectedCsr) -> Lowpoint {
                 disc[v as usize] = time;
                 low[v as usize] = time;
                 size[v as usize] = 1;
+                if weighed {
+                    size_w[v as usize] = w(v as usize);
+                }
                 time += 1;
                 order.push(v);
                 stack.push((v, adj.offsets[v as usize] as usize));
@@ -170,15 +203,27 @@ pub fn lowpoint_over(adj: &UndirectedCsr) -> Lowpoint {
             let (v, p) = (v as usize, p as usize);
             low[p] = low[p].min(low[v]);
             size[p] += size[v];
+            if weighed {
+                size_w[p] += size_w[v];
+            }
             if low[v] >= disc[p] {
                 separated[p] += 1;
                 cut_off[p] += size[v];
+                if weighed {
+                    cut_off_w[p] += size_w[v];
+                    // The largest piece: the most nodes, then the most
+                    // weight.
+                    if (size[v], size_w[v]) > (largest[p], largest_w[p]) {
+                        largest_w[p] = size_w[v];
+                    }
+                }
                 largest[p] = largest[p].max(size[v]);
             }
             cut_edge[v] = low[v] > disc[p];
         }
         // The component is done: its size is the root's subtree.
         let component = size[root as usize];
+        let component_w = if weighed { size_w[root as usize] } else { 0.0 };
         for &v in &order[first..] {
             let v = v as usize;
             let is_root = parent[v] == NONE;
@@ -189,18 +234,37 @@ pub fn lowpoint_over(adj: &UndirectedCsr) -> Lowpoint {
             } else {
                 component - 1 - cut_off[v]
             };
+            if weighed {
+                let rest_w = if is_root {
+                    0.0
+                } else {
+                    component_w - w(v) - cut_off_w[v]
+                };
+                // What the largest piece leaves out of the component, less v.
+                let kept_w = match (largest[v], largest_w[v]) > (rest, rest_w) {
+                    true => largest_w[v],
+                    false => rest_w,
+                };
+                let pieces = separated[v] + u32::from(!is_root);
+                // Not an articulation point: nothing is stranded.
+                cut_off_w[v] = match pieces > 1 {
+                    true => cut_off_w[v] + rest_w - kept_w,
+                    false => 0.0,
+                };
+            }
             separated[v] += u32::from(!is_root);
             let biggest = largest[v].max(rest);
             // `cut_off` becomes `stranded`: what the largest piece leaves out.
             cut_off[v] = component - 1 - biggest;
         }
     }
-    Lowpoint {
+    let lowpoint = Lowpoint {
         parent,
         cut_edge,
         pieces: separated,
         stranded: cut_off,
-    }
+    };
+    (lowpoint, weighed.then_some(cut_off_w))
 }
 
 /// The articulation points of `topo` over the edges `mask` keeps, read as
@@ -535,5 +599,80 @@ mod tests {
         assert_eq!(ap.stranded[1], 1);
         assert_eq!(ap.stranded[(n / 2) as usize], n / 2 - 1);
         assert_eq!(bridges_from(&t, None, &search).len(), n as usize - 1);
+    }
+
+    /// The weight each node strands, against removing it and weighing the
+    /// pieces its component falls into: every piece but the largest (most
+    /// nodes, then most weight).
+    #[test]
+    fn stranded_weight_is_the_pieces_but_the_largest() {
+        let mut rng = 777u64;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        for round in 0..200 {
+            let n = 3 + (next() % 9) as usize;
+            let m = (next() % (2 * n as u64)) as usize;
+            let (mut src, mut dst) = (vec![], vec![]);
+            for _ in 0..m {
+                src.push((next() % n as u64) as u32);
+                dst.push((next() % n as u64) as u32);
+            }
+            // Small integers, with ties, so sums are exact.
+            let weight: Vec<f64> = (0..n).map(|_| (next() % 4) as f64).collect();
+            let t = Topology::build(n, src.clone(), dst.clone());
+            let got = stranded_weight(&t, None, &weight);
+            let points = articulation_points(&t, None);
+            let component = |skip: Option<usize>| -> Vec<usize> {
+                let mut label = vec![usize::MAX; n];
+                for start in 0..n {
+                    if Some(start) == skip || label[start] != usize::MAX {
+                        continue;
+                    }
+                    label[start] = start;
+                    let mut stack = vec![start];
+                    while let Some(u) = stack.pop() {
+                        for i in 0..m {
+                            let (a, b) = (src[i] as usize, dst[i] as usize);
+                            for (x, y) in [(a, b), (b, a)] {
+                                if x == u && Some(y) != skip && label[y] == usize::MAX {
+                                    label[y] = start;
+                                    stack.push(y);
+                                }
+                            }
+                        }
+                    }
+                }
+                label
+            };
+            let whole = component(None);
+            for v in 0..n {
+                let without = component(Some(v));
+                // The pieces of v's component without v: (size, weight).
+                let mut pieces: std::collections::BTreeMap<usize, (u32, f64)> = Default::default();
+                for u in 0..n {
+                    if u != v && whole[u] == whole[v] {
+                        let p = pieces.entry(without[u]).or_insert((0, 0.0));
+                        p.0 += 1;
+                        p.1 += weight[u];
+                    }
+                }
+                let mut sizes: Vec<(u32, f64)> = pieces.into_values().collect();
+                sizes.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let want = match sizes.len() > 1 {
+                    true => sizes[..sizes.len() - 1].iter().map(|p| p.1).sum(),
+                    false => 0.0,
+                };
+                assert_eq!(got[v], want, "round {round} node {v}");
+                assert_eq!(
+                    points.pieces[v] as usize,
+                    sizes.len(),
+                    "round {round} node {v}"
+                );
+            }
+        }
     }
 }
