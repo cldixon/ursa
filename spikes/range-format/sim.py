@@ -352,8 +352,14 @@ def run(args):
     hop_seeds = rng.choice(act, k)
 
     results = {
-        "graph": {"nodes": n, "edges": int(m), "mu": args.mu, "mean_out_degree": m / n,
-                  "max_out_degree": int(outdeg.max()), "max_in_degree": int(indeg.max())},
+        "graph": {
+            "nodes": n,
+            "edges": int(m),
+            "mu": args.mu,
+            "mean_out_degree": m / n,
+            "max_out_degree": int(outdeg.max()),
+            "max_in_degree": int(indeg.max()),
+        },
         "configs": [],
     }
 
@@ -367,13 +373,20 @@ def run(args):
     for name, pk, hot in configs:
         t = time.time()
         L = Layout(n, src, dst, orders[name], indeg, pk * KIB, args.col_nodes, hot)
-        res = {"order": name, "page_kib": pk, "hot_nodes": hot,
-               "file_bytes": int(L.size), "adj_bytes": int(L.adj_bytes),
-               "adj_bytes_per_edge": L.adj_bytes / m, "pages": L.n_pages,
-               "hot_index_bytes": int(L.hot_bytes),
-               "open": {"rounds": 1, "kib": (L.hdr + L.hot_bytes) / KIB}, "queries": {}}
+        res = {
+            "order": name,
+            "page_kib": pk,
+            "hot_nodes": hot,
+            "file_bytes": int(L.size),
+            "adj_bytes": int(L.adj_bytes),
+            "adj_bytes_per_edge": L.adj_bytes / m,
+            "pages": L.n_pages,
+            "hot_index_bytes": int(L.hot_bytes),
+            "open": {"rounds": 1, "kib": (L.hdr + L.hot_bytes) / KIB},
+            "queries": {},
+        }
 
-        def measure(label, fn, seeds):
+        def measure(label, fn, seeds, L=L, res=res):
             rows = []
             for s in seeds:
                 # after open: the header, directory and hot index are cached
@@ -382,9 +395,13 @@ def run(args):
                 rows.append((r.rounds, r.requests, r.bytes))
             a = np.array(rows)
             res["queries"][label] = {
-                "rounds_p50": pct(a[:, 0], 50), "rounds_p90": pct(a[:, 0], 90), "rounds_max": int(a[:, 0].max()),
-                "requests_p50": pct(a[:, 1], 50), "requests_p90": pct(a[:, 1], 90),
-                "kib_p50": pct(a[:, 2], 50) / KIB, "kib_p90": pct(a[:, 2], 90) / KIB,
+                "rounds_p50": pct(a[:, 0], 50),
+                "rounds_p90": pct(a[:, 0], 90),
+                "rounds_max": int(a[:, 0].max()),
+                "requests_p50": pct(a[:, 1], 50),
+                "requests_p90": pct(a[:, 1], 90),
+                "kib_p50": pct(a[:, 2], 50) / KIB,
+                "kib_p90": pct(a[:, 2], 90) / KIB,
                 "kib_mean": float(a[:, 2].mean()) / KIB,
             }
 
@@ -392,16 +409,28 @@ def run(args):
         measure("lookup_popular", q_lookup, pop)
         measure("hop1_keys_scores", q_hop1, hop_seeds)
         measure("hop2_count", q_hop2_count, hop_seeds[: max(50, k // 4)])
-        res["queries"]["topk_100"] = {"rounds_p50": 0, "rounds_p90": 0, "kib_p50": 0, "kib_p90": 0,
-                                      "requests_p50": 0, "requests_p90": 0, "kib_mean": 0, "rounds_max": 0}
+        res["queries"]["topk_100"] = {
+            "rounds_p50": 0,
+            "rounds_p90": 0,
+            "kib_p50": 0,
+            "kib_p90": 0,
+            "requests_p50": 0,
+            "requests_p90": 0,
+            "kib_mean": 0,
+            "rounds_max": 0,
+        }
         results["configs"].append(res)
         q = res["queries"]
-        print(f"  {name:>10} page={pk:>3}KiB hot={hot:>6}: file {L.size / 2**20:7.1f} MiB, "
-              f"{L.adj_bytes / m:.2f} B/edge, hot index {L.hot_bytes / KIB:6.1f} KiB | "
-              f"lookup rounds {q['lookup_uniform']['rounds_p50']:.0f} | hop1 rounds {q['hop1_keys_scores']['rounds_p50']:.0f} req p50/p90 {q['hop1_keys_scores']['requests_p50']:.0f}/{q['hop1_keys_scores']['requests_p90']:.0f} "
-              f"KiB p50/p90 {q['hop1_keys_scores']['kib_p50']:.0f}/{q['hop1_keys_scores']['kib_p90']:.0f} | "
-              f"hop2 req p50/p90 {q['hop2_count']['requests_p50']:.0f}/{q['hop2_count']['requests_p90']:.0f} KiB p50/p90 "
-              f"{q['hop2_count']['kib_p50']:.0f}/{q['hop2_count']['kib_p90']:.0f} ({time.time() - t:.0f}s)")
+        lk, h1, h2 = q["lookup_uniform"], q["hop1_keys_scores"], q["hop2_count"]
+        print(
+            f"  {name:>10} page={pk:>3}KiB hot={hot:>6}: file {L.size / 2**20:7.1f} MiB, "
+            f"{L.adj_bytes / m:.2f} B/edge, hot index {L.hot_bytes / KIB:6.1f} KiB | "
+            f"lookup rounds {lk['rounds_p50']:.0f} | hop1 rounds {h1['rounds_p50']:.0f} "
+            f"req p50/p90 {h1['requests_p50']:.0f}/{h1['requests_p90']:.0f} "
+            f"KiB p50/p90 {h1['kib_p50']:.0f}/{h1['kib_p90']:.0f} | "
+            f"hop2 req p50/p90 {h2['requests_p50']:.0f}/{h2['requests_p90']:.0f} "
+            f"KiB p50/p90 {h2['kib_p50']:.0f}/{h2['kib_p90']:.0f} ({time.time() - t:.0f}s)"
+        )
 
     # The v6 baseline, read in place with the same reader: open (header and
     # section table), a lookup-table slot, the id there to confirm it, the
@@ -418,17 +447,23 @@ def run(args):
         r.round([(IDS + 8 * v, IDS + 8 * v + 8)])
         r.round([(OFF + 8 * v, OFF + 8 * v + 16)])
         r.round([(TGT + 4 * off[v], TGT + 4 * off[v + 1])])
-        nb = adj[off[v]:off[v + 1]]
+        nb = adj[off[v] : off[v + 1]]
         r.round([(IDS + 8 * int(u), IDS + 8 * int(u) + 8) for u in nb])
         rows.append((r.rounds, r.requests, r.bytes))
     a = np.array(rows)
-    results["v6_baseline_hop1"] = {"rounds_p50": pct(a[:, 0], 50), "requests_p50": pct(a[:, 1], 50),
-                                   "requests_p90": pct(a[:, 1], 90),
-                                   "kib_p50": pct(a[:, 2], 50) / KIB, "kib_p90": pct(a[:, 2], 90) / KIB,
-                                   "note": "keys only, no scores; after open (1 round, 16 KiB); in-degree order"}
-    print(f"  v6 baseline hop1 (keys only, in-degree order): rounds {pct(a[:, 0], 50):.0f}, "
-          f"req p50/p90 {pct(a[:, 1], 50):.0f}/{pct(a[:, 1], 90):.0f}, "
-          f"KiB p50/p90 {pct(a[:, 2], 50) / KIB:.0f}/{pct(a[:, 2], 90) / KIB:.0f}")
+    results["v6_baseline_hop1"] = {
+        "rounds_p50": pct(a[:, 0], 50),
+        "requests_p50": pct(a[:, 1], 50),
+        "requests_p90": pct(a[:, 1], 90),
+        "kib_p50": pct(a[:, 2], 50) / KIB,
+        "kib_p90": pct(a[:, 2], 90) / KIB,
+        "note": "keys only, no scores; after open (1 round, 16 KiB); in-degree order",
+    }
+    print(
+        f"  v6 baseline hop1 (keys only, in-degree order): rounds {pct(a[:, 0], 50):.0f}, "
+        f"req p50/p90 {pct(a[:, 1], 50):.0f}/{pct(a[:, 1], 90):.0f}, "
+        f"KiB p50/p90 {pct(a[:, 2], 50) / KIB:.0f}/{pct(a[:, 2], 90) / KIB:.0f}"
+    )
     return results
 
 
