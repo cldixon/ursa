@@ -516,7 +516,7 @@ fn read_functions() {
     assert_eq!(
         headline(e.clone()),
         "Error: read_csv() has no option 'qoute'; did you mean 'quote'? (it takes header, \
-         delim, sep, delimiter, quote, compression)\n"
+         delim, sep, delimiter, quote, compression, hive_partitioning)\n"
     );
     // The option is marked (URSA-24).
     let marked = e.lines().nth(4).unwrap();

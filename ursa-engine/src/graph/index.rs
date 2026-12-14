@@ -336,9 +336,11 @@ pub fn fingerprint(plan: &LogicalPlan) -> Option<String> {
             return Ok(TreeNodeRecursion::Stop);
         }
         if let LogicalPlan::TableScan(scan) = node {
-            let listing = source_as_provider(&scan.source)
-                .ok()
-                .and_then(|p| p.downcast_ref::<ListingTable>().map(listing_key));
+            let listing = source_as_provider(&scan.source).ok().and_then(|p| {
+                p.downcast_ref::<ListingTable>()
+                    .map(listing_key)
+                    .or_else(|| p.downcast_ref::<crate::hive::HiveFileTable>().map(hive_key))
+            });
             match listing {
                 Some(listing) => {
                     let name = scan.table_name.to_string();
@@ -412,6 +414,22 @@ fn listing_key(table: &ListingTable) -> String {
         "paths {paths:?}; extension {:?}; {}; partitions {partitions:?}; order {order:?}",
         options.file_extension,
         format_key(options.format.as_ref())
+    )
+}
+
+/// What a list of files with partition columns from their paths reads (see
+/// [`crate::hive`]): the partition columns, and each set of values with its
+/// files.
+fn hive_key(table: &crate::hive::HiveFileTable) -> String {
+    let groups: Vec<String> = table
+        .groups()
+        .iter()
+        .map(|(values, listing)| format!("{values:?} {}", listing_key(listing)))
+        .collect();
+    format!(
+        "hive partitions {:?}; {}",
+        table.partition_names(),
+        groups.join("; ")
     )
 }
 
@@ -556,10 +574,22 @@ pub async fn file_identities(
     files.sort();
     files.dedup();
     let database = database_of_config(context.session_config());
-    let mut identities = Vec::with_capacity(files.len());
-    for (url, location) in files {
-        let store = context.runtime_env().object_store(&url)?;
-        let meta = store.head(&location).await?;
+    // Every file's metadata at once: over object storage each is a round
+    // trip (URSA-156).
+    let mut heads = Vec::with_capacity(files.len());
+    for (url, location) in &files {
+        heads.push(head_of(context, url, location));
+    }
+    let mut metas = Vec::with_capacity(files.len());
+    for (head, (url, location)) in futures::future::try_join_all(heads)
+        .await?
+        .into_iter()
+        .zip(files)
+    {
+        metas.push((url, location, head));
+    }
+    let mut identities = Vec::with_capacity(metas.len());
+    for (url, location, meta) in metas {
         let store = url.to_string();
         // A local file by its path, inside a database's directory relative
         // to it, so the key survives moving the two together.
@@ -582,6 +612,16 @@ pub async fn file_identities(
     }
     identities.sort();
     Ok(identities)
+}
+
+/// The metadata of `location` in `url`'s store.
+async fn head_of(
+    context: &TaskContext,
+    url: &datafusion::execution::object_store::ObjectStoreUrl,
+    location: &object_store::path::Path,
+) -> Result<object_store::ObjectMeta> {
+    let store = context.runtime_env().object_store(url)?;
+    Ok(store.head(location).await?)
 }
 
 /// The object store URL of the local file system.

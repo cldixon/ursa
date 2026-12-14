@@ -29,7 +29,7 @@ SELECT count(*) AS ties FROM 'karate_edges.csv';
 └───────┘
 ```
 
-CSV and JSON files may be compressed: `.csv.gz`, `.jsonl.zst`, and `.bz2` and `.xz` too. A directory or a glob (`'edges/*.parquet'`) reads every file in it, and a `year=2024/` directory becomes a `year` column. To use a file in several queries, name it as a view:
+CSV and JSON files may be compressed: `.csv.gz`, `.jsonl.zst`, and `.bz2` and `.xz` too. A directory or a glob (`'edges/*.parquet'`) reads every file in it, and a `year=2024/` directory becomes a `year` column. So does a list of files, or one file, whose paths have the same `key=value` directories, as in DuckDB; see [partition columns](#partition-columns). To use a file in several queries, name it as a view:
 
 ```sql
 CREATE VIEW ties AS SELECT * FROM 'karate_edges.csv';
@@ -61,6 +61,24 @@ SELECT count(*) AS ties FROM read_csv('karate_edges.csv', header => true, delim 
 | `read_json`    | `compression`; `format`: `'newline_delimited'` (the default) or `'array'`, for a file that holds one JSON array of objects |
 
 `compression` is `'auto'` (from the extension, the default), `'none'`, `'gzip'`, `'bzip2'`, `'xz'` or `'zstd'`. Options are named with `=>`, or with `=` as DuckDB writes them.
+
+Each also takes `hive_partitioning` (`true` or `false`), described next.
+
+### Partition columns
+
+A dataset split into `key=value` directories, one per month say, gets a column for each key. That works for a directory or glob, and for a list of files, which is the only way to read such a dataset over HTTPS, since a web server cannot be listed:
+
+<!-- skip -->
+```sql
+SELECT year, month, sum(passengers) AS passengers
+FROM read_parquet([
+  'https://data.ursagraph.dev/usecases/airlines/v1/t100/segment/year=2026/month=08/data.parquet',
+  'https://data.ursagraph.dev/usecases/airlines/v1/t100/segment/year=2026/month=09/data.parquet'
+])
+GROUP BY ALL ORDER BY month;
+```
+
+Every file must have the same keys in the same order. The values are strings, typed as DataFusion types a directory's, so `WHERE year = 2026` and `WHERE month = '09'` both work, and a filter on the partition columns alone skips the files it rules out before reading them. A file that has a column of the same name keeps its own column, as in DuckDB. `hive_partitioning => false` turns partition columns off, for a directory too; `hive_partitioning => true` makes a list without matching `key=value` directories an error.
 
 ## Write a file with COPY
 
@@ -128,6 +146,24 @@ The region comes from `AWS_REGION` or `AWS_DEFAULT_REGION`, or else Ursa asks S3
 **Azure Blob Storage**: set `AZURE_STORAGE_ACCOUNT_NAME`, then an account key (`AZURE_STORAGE_ACCOUNT_KEY`), workload identity, a service principal, a SAS token, the Azure CLI's login (`AZURE_USE_AZURE_CLI=true`), or a managed identity.
 
 **HTTPS** URLs are read without credentials.
+
+### The local cache
+
+Over object storage, each round trip costs more than the work a query does on the data. So Ursa keeps what it reads from a remote file on the local disk: the file's size and ETag, and the byte ranges a query read, in 1 MiB blocks. The next query, or the next `ursa` process, reads them from disk:
+
+| Reading 12 monthly Parquet files from `https://data.ursagraph.dev` | Before | Now, first run | Now, again |
+| --- | --- | --- | --- |
+| `usecases/airlines/remote.sql` (graph, PageRank, betweenness) | 16.2 s | 1.6 s | 0.25 s |
+
+A file's size and ETag are trusted for `ursa.remote_metadata_ttl` seconds (300 by default), then asked again. Data blocks are kept under the ETag, so a file that changed is read again, never mixed with its old bytes; if it changes during a query, the query stops with an error that names it. These settings control the cache:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `ursa.remote_cache` | `true` | `false` reads every remote file from the store, as before. |
+| `ursa.remote_cache_limit` | `2GiB` | The most data the cache keeps; past it, the least recently used blocks are removed. |
+| `ursa.remote_metadata_ttl` | `300` | Seconds to trust a file's size and ETag; `0` asks once per statement. |
+
+The cache lives in `URSA_CACHE_DIR` if it is set, else in `ursa/remote` under your cache directory (`~/.cache` on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows). Deleting it is always safe. Local files are never cached.
 
 ## Output formats
 

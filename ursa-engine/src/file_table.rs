@@ -25,7 +25,9 @@ use datafusion::common::parsers::CompressionTypeVariant;
 use datafusion::common::GetExt;
 use datafusion::datasource::file_format::json::JsonFormatFactory;
 use datafusion::datasource::file_format::{FileFormat as DataFusionFileFormat, FileFormatFactory};
-use datafusion::datasource::listing::{ListingOptions, ListingTable, ListingTableConfig};
+use datafusion::datasource::listing::{
+    ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl,
+};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::execution::context::SessionState;
 use datafusion::logical_expr::CreateExternalTable;
@@ -136,6 +138,10 @@ pub struct FileOptions {
     pub quote: Option<u8>,
     /// JSON: one object per line (`true`), or one array of objects (`false`).
     pub newline_delimited: Option<bool>,
+    /// Whether `key=value` directories are partition columns: `None` when
+    /// the paths look like it, `Some(true)` an error if they do not, and
+    /// `Some(false)` never (see [`crate::hive`]).
+    pub hive_partitioning: Option<bool>,
 }
 
 /// Open `locations` (paths, globs, directories or URLs) as one listing table,
@@ -148,28 +154,29 @@ pub async fn open_files(
     options: &FileOptions,
 ) -> Result<Arc<dyn TableProvider>> {
     let shown = locations.join("', '");
+    crate::stores::sync_cache_settings(state.config());
+    // Each location's URL and first file, all at once: over object storage
+    // each is a round trip (a HEAD, or a listing), and a list of 15 remote
+    // files asked one after another waited 15 of them (URSA-156).
+    let mut resolving = Vec::with_capacity(locations.len());
+    for location in locations {
+        resolving.push(resolve_location(state, location));
+    }
+    let resolved = futures::future::try_join_all(resolving).await?;
     let mut urls = Vec::with_capacity(locations.len());
     let mut first_file = None;
     // Each location's first file's extensions (`.jsonl.gz`), to list by.
     let mut extensions = Vec::with_capacity(locations.len());
-    for location in locations {
-        // A file the session keeps under this name (#517) is the one read.
-        let url = match crate::session_files::existing(state.runtime_env(), location).await {
-            Some(kept) => session_table_url(state.config(), &kept)?,
-            None => session_table_url(state.config(), location)?,
-        };
-        ensure_object_store(state.runtime_env(), url.get_url()).await?;
-        let store = state.runtime_env().object_store(&url)?;
-        let file = url
-            .list_all_files(state, store.as_ref(), "")
-            .await
-            .map_err(|e| explain(location, &e))?
-            .next()
-            .await
-            .transpose()
-            .map_err(|e| explain(location, &e))?
-            .ok_or_else(|| DataFusionError::Plan(format!("no file found at '{location}'")))?;
-        let (ext, suffix) = extensions_of(file.location.as_ref())?;
+    // Each location's file, when it names one file (not a directory or glob).
+    let mut single_files = Vec::with_capacity(locations.len());
+    for Resolved {
+        url,
+        ext,
+        suffix,
+        single_file,
+    } in resolved
+    {
+        single_files.push(single_file);
         // A directory or glob lists the files with the first file's extension
         // and compression suffix, as DataFusion's `infer_options` does; a file
         // whose extension names no format (`read_csv('data.txt')`) by its own.
@@ -235,18 +242,104 @@ pub async fn open_files(
     } else {
         String::new()
     };
-    let config = ListingTableConfig::new_with_multi_paths(urls)
-        .with_listing_options(ListingOptions::new(file_format).with_file_extension(extension))
-        .infer_partitions_from_path(state)
-        .await
-        .map_err(|e| explain(&shown, &e))?
+    let listing = ListingOptions::new(file_format).with_file_extension(extension);
+    // A list of files (or one file) with the same `key=value` directories:
+    // partition columns from each file's path, as DuckDB gives them (URSA-155).
+    let files: Option<Vec<String>> = single_files.into_iter().collect();
+    if let (Some(files), false) = (files, options.hive_partitioning == Some(false)) {
+        let paths: Vec<&str> = files.iter().map(String::as_str).collect();
+        match crate::hive::shared_partitions(&paths) {
+            Some((keys, values)) => {
+                let file_schema = ListingTableConfig::new_with_multi_paths(urls.clone())
+                    .with_listing_options(listing.clone())
+                    .infer_schema(state)
+                    .await
+                    .map_err(|e| explain(&shown, &e))?
+                    .file_schema
+                    .ok_or_else(|| DataFusionError::Internal("no schema inferred".into()))?;
+                let table = crate::hive::HiveFileTable::try_new(
+                    urls,
+                    &listing,
+                    file_schema,
+                    &keys,
+                    values,
+                )?;
+                for (_, group) in table.groups() {
+                    ursa_io::parquet_footer::check_listed_files(state, group).await?;
+                }
+                return Ok(Arc::new(table));
+            }
+            None if options.hive_partitioning == Some(true) => {
+                return Err(DataFusionError::Plan(format!(
+                    "cannot read '{shown}' with hive_partitioning => true: each file's path \
+                     must have the same key=value directories (year=2026/month=09/), in the \
+                     same order"
+                )));
+            }
+            None => {}
+        }
+    }
+    let mut config = ListingTableConfig::new_with_multi_paths(urls).with_listing_options(listing);
+    if options.hive_partitioning != Some(false) {
+        config = config
+            .infer_partitions_from_path(state)
+            .await
+            .map_err(|e| explain(&shown, &e))?;
+    }
+    let mut config = config
         .infer_schema(state)
         .await
         .map_err(|e| explain(&shown, &e))?;
+    // A file column with a partition's name wins, as in DuckDB (URSA-155):
+    // the partition is dropped, rather than a duplicate field name.
+    if let (Some(schema), Some(listing)) = (&config.file_schema, &mut config.options) {
+        listing
+            .table_partition_cols
+            .retain(|(name, _)| schema.field_with_name(name).is_err());
+    }
     let table = ListingTable::try_new(config)?;
     // An empty Parquet file is an error naming it, not zero rows.
     ursa_io::parquet_footer::check_listed_files(state, &table).await?;
     Ok(Arc::new(table))
+}
+
+/// A location, resolved: its table URL, with its store registered, and the
+/// extension and compression suffix of its first file.
+struct Resolved {
+    url: ListingTableUrl,
+    ext: Option<String>,
+    suffix: Option<String>,
+    /// The path of the one file the location names, or `None` for a
+    /// directory or glob.
+    single_file: Option<String>,
+}
+
+async fn resolve_location(state: &SessionState, location: &str) -> Result<Resolved> {
+    // A file the session keeps under this name (#517) is the one read.
+    let url = match crate::session_files::existing(state.runtime_env(), location).await {
+        Some(kept) => session_table_url(state.config(), &kept)?,
+        None => session_table_url(state.config(), location)?,
+    };
+    ensure_object_store(state.runtime_env(), url.get_url()).await?;
+    let store = state.runtime_env().object_store(&url)?;
+    let file = url
+        .list_all_files(state, store.as_ref(), "")
+        .await
+        .map_err(|e| explain(location, &e))?
+        .next()
+        .await
+        .transpose()
+        .map_err(|e| explain(location, &e))?
+        .ok_or_else(|| DataFusionError::Plan(format!("no file found at '{location}'")))?;
+    let (ext, suffix) = extensions_of(file.location.as_ref())?;
+    let single_file = (url.get_glob().is_none() && file.location == *url.prefix())
+        .then(|| file.location.to_string());
+    Ok(Resolved {
+        url,
+        ext,
+        suffix,
+        single_file,
+    })
 }
 
 /// `CREATE EXTERNAL TABLE … STORED AS PARQUET`: DataFusion's table factory,

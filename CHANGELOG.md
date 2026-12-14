@@ -14,6 +14,35 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **Remote files are cached on local disk, and asked for at once**
+  (URSA-156, URSA-157). Reads of `https://`, `s3://`, `gs://` and `az://`
+  files go through a cache of each file's size and ETag and of the byte
+  ranges read (1 MiB blocks keyed by URL and ETag), shared by every `ursa`
+  process. `usecases/airlines/remote.sql`, 12 monthly Parquet files on
+  data.ursagraph.dev, went from 16.2 s to 1.6 s on its first run and 0.25 s
+  after; each query of the airlines use case over R2 went from 2 to 4 s to
+  0.04 s, as fast as local files. Metadata is trusted for
+  `ursa.remote_metadata_ttl` seconds (default 300); a block not cached yet
+  is fetched with `If-Match` on the ETag, so a file that changed mid-query
+  is an error naming it, never a mix of versions. `ursa.remote_cache =
+  false` turns it off, and `ursa.remote_cache_limit` (default 2GiB) bounds
+  it. The directory is `URSA_CACHE_DIR`, else `ursa/remote` under the
+  user's cache directory. Separately, the per-file steps that ran one file
+  after another (resolving each location of a list, the Parquet footer
+  check, the empty-file check, and the graph index's ETag check) now run
+  at once: with the cache off, `remote.sql` takes 8.6 s instead of 16.2 s.
+
+- **Hive partition columns for a list of files** (URSA-155).
+  `read_parquet(['…/year=2026/month=08/data.parquet', …])`, or one such
+  file, gets `year` and `month` columns, as in DuckDB and as a directory
+  read already did; over HTTPS a list is the only way to read a partitioned
+  dataset. The columns have a directory read's types, and a filter on them
+  alone skips the files it rules out. `read_*(…, hive_partitioning =>
+  false)` turns partition columns off (for a directory too), and `=> true`
+  makes a list without matching `key=value` directories an error. A file
+  column with a partition's name now wins, as in DuckDB, where a directory
+  read failed with "duplicate qualified field name".
+
 - **Close each hub in turn in one query: graph functions in a `LATERAL`
   join** (URSA-131). `SELECT h.code, count(DISTINCT c.connected_components)
   FROM hubs h, LATERAL connected_components(flights, exclude => h.id) c

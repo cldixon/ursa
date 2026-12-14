@@ -469,6 +469,20 @@ extensions_options! {
         /// the same in either, but for the last bits of floating-point sums
         /// and the choice among equally short paths. Default plain.
         pub index_layout: IndexLayout, default = IndexLayout::Plain
+        /// Whether reads of remote files (https://, s3://, gs://, az://) go
+        /// through Ursa's local cache: their size and ETag, and the bytes
+        /// read, are kept on disk, so a second query, or a new process, does
+        /// not ask for them again. The directory is URSA_CACHE_DIR, else
+        /// ursa/remote under the user's cache directory. Default true.
+        pub remote_cache: bool, default = true
+        /// The most bytes of remote file data the cache keeps on disk; past
+        /// it the least recently used blocks are removed. Default 2GiB.
+        pub remote_cache_limit: ByteSize, default = ByteSize(2 << 30)
+        /// How many seconds a remote file's size and ETag are trusted before
+        /// it is asked again, by this process or another. A file that
+        /// changes within that time is an error naming it, never a mix of
+        /// the two versions. 0 asks on every query. Default 300.
+        pub remote_metadata_ttl: u64, default = 300
         /// Internal, for diagnosis: false builds a new graph index with its
         /// nodes in first-seen order instead of relabelled by in-degree for
         /// locality (#172), to compare the two. An index is cached and
@@ -568,6 +582,22 @@ pub fn build_read_ahead_set(config: &SessionConfig) -> Option<u64> {
         .extensions
         .get::<UrsaOptions>()
         .and_then(|o| o.build_read_ahead.bytes())
+}
+
+/// The session's remote cache settings: `ursa.remote_cache`,
+/// `ursa.remote_cache_limit` and `ursa.remote_metadata_ttl`.
+pub fn remote_cache(config: &SessionConfig) -> (bool, u64, u64) {
+    config
+        .options()
+        .extensions
+        .get::<UrsaOptions>()
+        .map_or((true, 2 << 30, 300), |o| {
+            (
+                o.remote_cache,
+                o.remote_cache_limit.0,
+                o.remote_metadata_ttl,
+            )
+        })
 }
 
 /// The session's `ursa.index_storage_limit`, if it was `SET`; `None` when it
