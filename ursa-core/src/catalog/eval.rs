@@ -14,11 +14,12 @@ use super::stats;
 use crate::algo::{
     articulation_points_from, betweenness, betweenness_weighted, bridges_from, closeness_directed,
     closeness_weighted_directed, clustering_from_degrees, connected_components_strong,
-    connected_components_weak, core_number, degree, harmonic, harmonic_weighted, label_propagation,
-    layout_circle, layout_fa2, layout_fa2_multilevel, layout_fr, layout_random, louvain,
-    louvain_weighted, lowpoint, neighbor_aggregate, pagerank, pagerank_weighted, symmetric_view,
-    symmetric_view_weighted, triangles_and_degrees, undirected_view, Fa2Multilevel, Fa2Params,
-    LayoutParams, Lowpoint, MultilevelParams, PageRankParams,
+    connected_components_weak, core_number, degree, edge_betweenness, edge_betweenness_weighted,
+    edge_rows, harmonic, harmonic_weighted, label_propagation, layout_fa2, layout_fa2_multilevel,
+    layout_fr, louvain, louvain_weighted, lowpoint, neighbor_aggregate, pagerank,
+    pagerank_weighted, symmetric_view, symmetric_view_weighted, triangles_and_degrees,
+    undirected_edge_rows, undirected_view, Fa2Multilevel, Fa2Params, LayoutParams, Lowpoint,
+    MultilevelParams, PageRankParams,
 };
 use crate::topology::{Direction, EdgeMask, Topology};
 
@@ -111,7 +112,7 @@ impl std::error::Error for DispatchError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Caveat {
     /// An iterative function reached its `max_iter` before its convergence
-    /// test passed: `pagerank` (the L1 change under node count × `tol`) or
+    /// test passed: `pagerank` (the L1 change under `tol`) or
     /// `label_propagation` (a sweep that changes no label).
     NotConverged {
         function: &'static str,
@@ -401,12 +402,6 @@ impl<'a> Evaluator<'a> {
             } => xy(in_original(topo, |topo| {
                 layout_fr(topo, mask, layout_params(iterations, k, gravity, seed))
             })),
-            Call::LayoutRandom { k, seed } => xy(in_original(topo, |topo| {
-                layout_random(topo, layout_params(300, k, 0.02, seed))
-            })),
-            Call::LayoutCircle { k } => xy(in_original(topo, |topo| {
-                layout_circle(topo, layout_params(300, k, 0.02, None))
-            })),
             Call::Degree { direction } => {
                 one(Arc::new(UInt32Array::from(degree(topo, mask, direction))))
             }
@@ -538,6 +533,48 @@ impl<'a> Evaluator<'a> {
                     (_, None) => betweenness(topo, mask, sample, seed),
                 };
                 one(Arc::new(Float64Array::from(scores)))
+            }
+            Call::EdgeBetweenness {
+                sample,
+                seed,
+                direction,
+            } => {
+                let rows = match (direction, weights) {
+                    // `Both`: Brandes over the symmetric view, each pair's two
+                    // directed scores averaged (NetworkX's halving).
+                    (Direction::Both, Some(w)) => {
+                        let (sym, sw) = self.symmetric_weighted(w);
+                        let scores = edge_betweenness_weighted(sym, sw, None, sample, seed);
+                        undirected_edge_rows(topo, mask, sym, &scores)
+                    }
+                    (Direction::Both, None) => {
+                        let sym = self.symmetric();
+                        let scores = edge_betweenness(sym, None, sample, seed);
+                        undirected_edge_rows(topo, mask, sym, &scores)
+                    }
+                    // `In`: the reversed graph keeps the edge ids.
+                    (Direction::In, w) => {
+                        let rev = self.transposed();
+                        let scores = match w {
+                            Some(w) => edge_betweenness_weighted(rev, w, mask, sample, seed),
+                            None => edge_betweenness(rev, mask, sample, seed),
+                        };
+                        edge_rows(topo, mask, &scores)
+                    }
+                    (_, w) => {
+                        let scores = match w {
+                            Some(w) => edge_betweenness_weighted(topo, w, mask, sample, seed),
+                            None => edge_betweenness(topo, mask, sample, seed),
+                        };
+                        edge_rows(topo, mask, &scores)
+                    }
+                };
+                vec![
+                    Arc::new(UInt32Array::from(rows.src)),
+                    Arc::new(UInt32Array::from(rows.dst)),
+                    Arc::new(UInt32Array::from(rows.edge)),
+                    Arc::new(Float64Array::from(rows.score)),
+                ]
             }
             Call::LabelPropagation {
                 max_iter,

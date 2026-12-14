@@ -91,3 +91,67 @@ SELECT shortestpath(0, 5, 0, 3);
 # id: duckpgq/summarize/1  SUMMARIZE PROPERTY GRAPH on a graph of two edge tables names the pair to describe
 statement error name the pair to describe
 SUMMARIZE PROPERTY GRAPH pg;
+
+# id: duckpgq/quoted/1  the graph, vertex label and edge label as strings, as DuckPGQ's docs write them (URSA-139)
+query I
+SELECT id FROM pagerank('pg', 'Person', 'Knows') ORDER BY pagerank DESC;
+----
+3
+0
+2
+1
+4
+
+# id: duckpgq/quoted/2  the same rows as the bare names
+query I
+SELECT count(*) FROM pagerank('pg', 'Person', 'Knows') p JOIN pagerank(pg, Person, Knows) q ON p.id = q.id AND p.pagerank = q.pagerank;
+----
+5
+
+# id: duckpgq/quoted/3
+query I
+SELECT count(DISTINCT componentId) FROM weakly_connected_component('pg', 'Student', 'know');
+----
+1
+
+# id: duckpgq/quoted/4
+query IR
+SELECT id, round(local_clustering_coefficient, 3) FROM local_clustering_coefficient('pg', 'Person', 'Knows') ORDER BY id;
+----
+0 1.0
+1 1.0
+2 1.0
+3 0.5
+4 0.0
+
+# id: duckpgq/quoted/5  a string names a table in any case, as DuckPGQ lowers it
+query I
+SELECT count(*) FROM weakly_connected_component('PG', 'STUDENT', 'Know');
+----
+5
+
+# id: duckpgq/scc/1  strongly_connected_component (URSA-145): 0, 1, 2 and 3 reach each other; nobody reaches 4
+query II
+SELECT count(*), count(DISTINCT componentId) FROM strongly_connected_component('pg', 'Person', 'Knows');
+----
+5 2
+
+# id: duckpgq/scc/2
+query I
+SELECT count(DISTINCT componentId) FROM strongly_connected_component(pg, Student, know) WHERE id < 4;
+----
+1
+
+# id: duckpgq/scc/3  an edge table between two vertex tables
+statement error goes from vertex table 'student' to 'school'
+SELECT * FROM strongly_connected_component(pg, Student, studyAt);
+
+# id: duckpgq/dijkstra/1  dijkstra(graph, vertex table, edge table, weight, source), outside DuckPGQ's docs (URSA-145)
+query II
+SELECT id, distance FROM dijkstra('pg', 'Student', 'know', 'createDate', 0) ORDER BY id;
+----
+0 0
+1 10
+2 11
+3 12
+4 NULL

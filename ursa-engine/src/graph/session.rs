@@ -48,6 +48,12 @@ pub(crate) fn collapse_held_rule() -> Arc<dyn PhysicalOptimizerRule + Send + Syn
     Arc::new(CollapseHeldInputs)
 }
 
+/// The analyzer rule that runs a graph function in a `LATERAL` join once per
+/// row (URSA-131; see [`super::apply`]).
+pub(crate) fn apply_rule() -> Arc<dyn datafusion::optimizer::AnalyzerRule + Send + Sync> {
+    Arc::new(super::apply::GraphApplyRule)
+}
+
 /// The query planner that plans graph nodes.
 pub(crate) fn query_planner() -> Arc<dyn QueryPlanner + Send + Sync> {
     Arc::new(UrsaQueryPlanner)

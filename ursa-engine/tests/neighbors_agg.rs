@@ -1,7 +1,7 @@
 //! Neighbour aggregation in SQL (#262): `neighbors_agg(g, values => (SELECT
 //! id, value FROM ...), agg => 'mean', direction => 'both')`, and its
 //! `attribute =>` form over the graph's node table. Its values against the
-//! Python library are in `parity.rs`.
+//! reference fixture are in `parity.rs`.
 
 use std::path::{Path, PathBuf};
 
@@ -14,7 +14,7 @@ use ursa_engine::{new_session, user_message};
 
 fn data(file: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../python/ursa/datasets/data")
+        .join("../datasets")
         .join(file)
 }
 
@@ -489,13 +489,39 @@ async fn listed_by_ursa_functions() {
     assert_eq!(
         out,
         "\
-+-------------+-----------+------------+---------+
-| family      | name      | type       | default |
-+-------------+-----------+------------+---------+
-| aggregation | values    | query      | NULL    |
-| aggregation | direction | string     | 'out'   |
-| aggregation | attribute | expression | NULL    |
-| aggregation | agg       | string     | 'mean'  |
-+-------------+-----------+------------+---------+"
++-------------+---------------+------------+---------+
+| family      | name          | type       | default |
++-------------+---------------+------------+---------+
+| aggregation | values        | query      | NULL    |
+| aggregation | direction     | string     | 'out'   |
+| aggregation | attribute     | expression | NULL    |
+| aggregation | agg           | string     | 'mean'  |
+| aggregation | exclude       | node ids   | NULL    |
+| aggregation | exclude_edges | query      | NULL    |
++-------------+---------------+------------+---------+"
     );
+}
+
+/// articulation_points takes node weights the same two ways (URSA-163): an
+/// expression over the node table gives what the query of ids and values
+/// gives.
+#[tokio::test]
+async fn articulation_points_weighs_by_attribute_too() {
+    let ctx = session().await;
+    let a = table(
+        &ctx,
+        "SELECT id, stranded_weight FROM articulation_points(karate, attribute => id * id) \
+         ORDER BY id",
+    )
+    .await
+    .unwrap();
+    let b = table(
+        &ctx,
+        "SELECT id, stranded_weight FROM articulation_points(karate, \
+         values => (SELECT id, id * id FROM members)) ORDER BY id",
+    )
+    .await
+    .unwrap();
+    assert_eq!(a, b);
+    assert!(a.contains("| 0  | 554.0           |"), "{a}");
 }

@@ -12,7 +12,7 @@ fn data(file: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("python/ursa/datasets/data")
+        .join("datasets")
         .join(file)
 }
 

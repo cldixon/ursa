@@ -13,7 +13,7 @@ fn data(file: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("python/ursa/datasets/data")
+        .join("datasets")
         .join(file)
 }
 
@@ -887,13 +887,13 @@ async fn show_graphs() {
     assert_eq!(
         pretty(&ok(&ctx, "SHOW GRAPHS").await),
         "\
-+-------------------+-----------------------------------------------------+--------+-------------+--------------+------------+--------+--------+
-| name              | edge_table                                          | source | destination | vertex_table | vertex_key | status | reason |
-+-------------------+-----------------------------------------------------+--------+-------------+--------------+------------+--------+--------+
-| florentine        | '../python/ursa/datasets/data/florentine_edges.csv' | src    | dst         |              |            | ok     |        |
-| karate            | ties                                                | src    | dst         | members      | id         | ok     |        |
-| karate_edges_only | ties                                                | src    | dst         |              |            | ok     |        |
-+-------------------+-----------------------------------------------------+--------+-------------+--------------+------------+--------+--------+"
++-------------------+------------------------------------+--------+-------------+--------------+------------+--------+--------+
+| name              | edge_table                         | source | destination | vertex_table | vertex_key | status | reason |
++-------------------+------------------------------------+--------+-------------+--------------+------------+--------+--------+
+| florentine        | '../datasets/florentine_edges.csv' | src    | dst         |              |            | ok     |        |
+| karate            | ties                               | src    | dst         | members      | id         | ok     |        |
+| karate_edges_only | ties                               | src    | dst         |              |            | ok     |        |
++-------------------+------------------------------------+--------+-------------+--------------+------------+--------+--------+"
     );
     // NULL, not an empty string, without a vertex table.
     let batches = ok(&ctx, "SHOW GRAPHS").await;
@@ -951,7 +951,7 @@ async fn describe_graph() {
 
 /// The Florentine families' marriages, as a path relative to this crate (where
 /// tests run).
-const FLORENTINE: &str = "../python/ursa/datasets/data/florentine_edges.csv";
+const FLORENTINE: &str = "../datasets/florentine_edges.csv";
 
 /// Florentine families: string ids, from a file path.
 #[tokio::test]
@@ -968,13 +968,13 @@ async fn describe_graph_with_string_ids_over_a_file() {
     assert_eq!(
         pretty(&ok(&ctx, "DESCRIBE GRAPH florentine").await),
         "\
-+------------+-------------+-----------+-------------+------------------------------------------------------------------------------------------------------------------+
-| table_name | column_name | data_type | role        | origin                                                                                                           |
-+------------+-------------+-----------+-------------+------------------------------------------------------------------------------------------------------------------+
-| nodes      | id          | Utf8      | node id     | '../python/ursa/datasets/data/florentine_edges.csv'.src, '../python/ursa/datasets/data/florentine_edges.csv'.dst |
-| edges      | src         | Utf8      | source      | '../python/ursa/datasets/data/florentine_edges.csv'.src                                                          |
-| edges      | dst         | Utf8      | destination | '../python/ursa/datasets/data/florentine_edges.csv'.dst                                                          |
-+------------+-------------+-----------+-------------+------------------------------------------------------------------------------------------------------------------+"
++------------+-------------+-----------+-------------+--------------------------------------------------------------------------------+
+| table_name | column_name | data_type | role        | origin                                                                         |
++------------+-------------+-----------+-------------+--------------------------------------------------------------------------------+
+| nodes      | id          | Utf8      | node id     | '../datasets/florentine_edges.csv'.src, '../datasets/florentine_edges.csv'.dst |
+| edges      | src         | Utf8      | source      | '../datasets/florentine_edges.csv'.src                                         |
+| edges      | dst         | Utf8      | destination | '../datasets/florentine_edges.csv'.dst                                         |
++------------+-------------+-----------+-------------+--------------------------------------------------------------------------------+"
     );
 }
 

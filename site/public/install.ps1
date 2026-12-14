@@ -79,8 +79,8 @@
     } elseif ($env:URSA_VERSION) {
         $version = $env:URSA_VERSION -replace '^ursa-cli-v', '' -replace '^v', ''
     } else {
-        # The repository's releases also hold the Python package (tags v*), so
-        # GitHub's "latest release" is not ursa-cli's: take the first published,
+        # The repository's releases also hold other tags (v*, nightly), so
+        # GitHub's "latest release" may not be ursa-cli's: take the first published,
         # non-prerelease ursa-cli-v* release in the list (newest first).
         Write-Host 'Finding the newest ursa release...'
         $releasesUrl = if ($env:URSA_RELEASES_URL) { $env:URSA_RELEASES_URL } else { "https://api.github.com/repos/$Repo/releases?per_page=100" }

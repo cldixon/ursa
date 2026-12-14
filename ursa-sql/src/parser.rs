@@ -10,8 +10,9 @@ use std::fmt;
 
 use datafusion::error::{DataFusionError, Result};
 use datafusion::sql::parser::{DFParser, DFParserBuilder, Statement as DFStatement};
-use datafusion::sql::sqlparser::ast::{Ident, ObjectName};
+use datafusion::sql::sqlparser::ast::{Expr, Ident, ObjectName, Value};
 use datafusion::sql::sqlparser::dialect::{Dialect, GenericDialect};
+use datafusion::sql::sqlparser::keywords::Keyword;
 use datafusion::sql::sqlparser::parser::ParserError;
 use datafusion::sql::sqlparser::tokenizer::{Location, Token, Tokenizer};
 
@@ -51,6 +52,39 @@ pub enum UrsaStatement {
     ShowGraphs,
     /// `ATTACH [DATABASE] 'file.ursa' [AS name]`.
     Attach(Attach),
+    /// DuckPGQ's setup, which Ursa needs no part of: `INSTALL duckpgq [FROM
+    /// community]`, `LOAD duckpgq` and `SET active_grammar_extensions =
+    /// ['duckpgq']` (URSA-140). Each runs as a no-op with a notice that
+    /// SQL/PGQ is built in, so a DuckPGQ script runs from its first line.
+    DuckPgqSetup(DuckPgqSetup),
+}
+
+/// One of DuckPGQ's setup statements ([`UrsaStatement::DuckPgqSetup`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DuckPgqSetup {
+    Install,
+    Load,
+    SetGrammarExtensions,
+}
+
+impl DuckPgqSetup {
+    /// The statement, as Ursa writes it.
+    pub fn text(self) -> &'static str {
+        match self {
+            DuckPgqSetup::Install => "INSTALL duckpgq",
+            DuckPgqSetup::Load => "LOAD duckpgq",
+            DuckPgqSetup::SetGrammarExtensions => "SET active_grammar_extensions = ['duckpgq']",
+        }
+    }
+
+    /// The notice it gives.
+    pub fn notice(self) -> String {
+        format!(
+            "SQL/PGQ is built into Ursa, so {} does nothing; CREATE PROPERTY GRAPH and \
+             GRAPH_TABLE work in every session",
+            self.text()
+        )
+    }
 }
 
 /// `CREATE PROPERTY GRAPH`: Ursa's subset of SQL/PGQ (see
@@ -94,6 +128,9 @@ impl UrsaStatement {
             UrsaStatement::SummarizeGraph(_) => "SUMMARIZE PROPERTY GRAPH",
             UrsaStatement::ShowGraphs => "SHOW GRAPHS",
             UrsaStatement::Attach(_) => "ATTACH",
+            UrsaStatement::DuckPgqSetup(DuckPgqSetup::Install) => "INSTALL",
+            UrsaStatement::DuckPgqSetup(DuckPgqSetup::Load) => "LOAD",
+            UrsaStatement::DuckPgqSetup(DuckPgqSetup::SetGrammarExtensions) => "SET",
         }
     }
 }
@@ -131,6 +168,7 @@ impl fmt::Display for UrsaStatement {
                 }
                 Ok(())
             }
+            UrsaStatement::DuckPgqSetup(s) => write!(f, "{}", s.text()),
         }
     }
 }
@@ -298,6 +336,9 @@ impl<'a> UrsaParser<'a> {
         // (#300): SQL/PGQ matches inside GRAPH_TABLE, in FROM.
         if self.word(0, "MATCH") || (self.word(0, "OPTIONAL") && self.word(1, "MATCH")) {
             return Err(DataFusionError::NotImplemented(CYPHER_MATCH.to_string()));
+        }
+        if let Some(setup) = self.parse_duckpgq_setup()? {
+            return Ok(UrsaStatement::DuckPgqSetup(setup));
         }
         if let Some(message) = self.duckdb_statement() {
             return Err(DataFusionError::NotImplemented(message.to_string()));
@@ -468,6 +509,62 @@ impl<'a> UrsaParser<'a> {
         }))
     }
 
+    /// DuckPGQ's setup statements ([`DuckPgqSetup`]), if the next statement
+    /// is one. `SET active_grammar_extensions` with a list other than
+    /// `['duckpgq']` is refused: Ursa has no grammar extensions to turn on,
+    /// and SQL/PGQ cannot be turned off.
+    fn parse_duckpgq_setup(&mut self) -> Result<Option<DuckPgqSetup>> {
+        if self.word(0, "INSTALL") && self.word(1, "duckpgq") {
+            self.consume_words(&["INSTALL", "duckpgq"]);
+            if self.consume_word("FROM") {
+                // The repository: `community`, or a URL.
+                self.df.parser.next_token();
+            }
+            return Ok(Some(DuckPgqSetup::Install));
+        }
+        if self.word(0, "LOAD") && self.word(1, "duckpgq") {
+            self.consume_words(&["LOAD", "duckpgq"]);
+            return Ok(Some(DuckPgqSetup::Load));
+        }
+        if !(self.word(0, "SET") && self.word(1, "active_grammar_extensions")) {
+            return Ok(None);
+        }
+        self.consume_words(&["SET", "active_grammar_extensions"]);
+        let parser = &mut self.df.parser;
+        if !parser.consume_token(&Token::Eq) && !parser.parse_keyword(Keyword::TO) {
+            return Err(
+                parser.expected("= after SET active_grammar_extensions", parser.peek_token())?
+            );
+        }
+        let value = parser.parse_expr()?;
+        let names: Option<Vec<String>> = match &value {
+            Expr::Array(array) => array
+                .elem
+                .iter()
+                .map(|e| match e {
+                    Expr::Value(v) => match &v.value {
+                        Value::SingleQuotedString(s) => Some(s.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect(),
+            _ => None,
+        };
+        match names {
+            Some(names)
+                if !names.is_empty() && names.iter().all(|n| n.eq_ignore_ascii_case("duckpgq")) =>
+            {
+                Ok(Some(DuckPgqSetup::SetGrammarExtensions))
+            }
+            _ => Err(DataFusionError::NotImplemented(format!(
+                "SET active_grammar_extensions = {value} is not supported: Ursa has no grammar \
+                 extensions, and SQL/PGQ is built in. SET active_grammar_extensions = ['duckpgq'] \
+                 is accepted, and does nothing"
+            ))),
+        }
+    }
+
     fn parse_attach(&mut self) -> Result<UrsaStatement, ParserError> {
         self.consume_word("ATTACH");
         self.consume_word("DATABASE");
@@ -513,7 +610,8 @@ const DUCKDB_STATEMENTS: &[(&str, &str)] = &[
     (
         "PRAGMA",
         "PRAGMA is not supported; use SHOW ALL, SHOW name or SET name = value for settings, \
-         and SELECT * FROM ursa_functions() for the graph functions",
+         SHOW GRAPHS for the property graphs, and SELECT * FROM ursa_functions() for the graph \
+         functions",
     ),
 ];
 
@@ -831,6 +929,32 @@ mod tests {
         // The word in a string or a quoted name is not the clause.
         parse_sql("SELECT 'tablesample' AS x").unwrap();
         parse_sql("SELECT \"TABLESAMPLE\" FROM t").unwrap();
+    }
+
+    #[test]
+    fn duckpgq_setup_parses_as_itself() {
+        for (sql, setup) in [
+            ("INSTALL duckpgq FROM community", DuckPgqSetup::Install),
+            ("install DUCKPGQ", DuckPgqSetup::Install),
+            ("LOAD duckpgq", DuckPgqSetup::Load),
+            (
+                "SET active_grammar_extensions = ['duckpgq']",
+                DuckPgqSetup::SetGrammarExtensions,
+            ),
+            (
+                "set active_grammar_extensions to ['DuckPGQ', 'duckpgq']",
+                DuckPgqSetup::SetGrammarExtensions,
+            ),
+        ] {
+            assert_eq!(one(sql), UrsaStatement::DuckPgqSetup(setup), "{sql}");
+            // Its text parses back to it.
+            assert_eq!(one(setup.text()), UrsaStatement::DuckPgqSetup(setup));
+        }
+        // SET of any other setting is DataFusion's.
+        assert!(matches!(
+            one("SET datafusion.execution.batch_size = 10"),
+            UrsaStatement::DataFusion(_)
+        ));
     }
 
     #[test]

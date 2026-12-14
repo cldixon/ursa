@@ -1240,9 +1240,9 @@ finding and makes it new ("Member 2 is the club's bridge"), and proposes
 
 ## Datasets
 
-- The library's bundled sample graphs (`python/ursa/datasets/data/`), each as
+- The library's bundled sample graphs (`datasets/`), each as
   CSV and as Parquet. They are redistributed from NetworkX under its 3-clause BSD
-  licence (see `python/ursa/datasets/LICENSES.md`).
+  licence (see `datasets/LICENSES.md`).
 - `rmat_1m_edges.parquet`: a seeded R-MAT graph with 1,000,000 edges over
   46,318 nodes, made by `benchmarks/sql_scale/gen.py`. Generated here, so it is
   ours to publish (CC0).

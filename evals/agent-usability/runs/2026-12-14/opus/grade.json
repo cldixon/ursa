@@ -1,0 +1,315 @@
+[
+  {
+    "id": "count-nodes-edges",
+    "level": 1,
+    "pass": true,
+    "answered": true,
+    "checks": [
+      {
+        "key": "nodes",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "edges",
+        "ok": true,
+        "note": ""
+      }
+    ]
+  },
+  {
+    "id": "top-degree",
+    "level": 1,
+    "pass": true,
+    "answered": true,
+    "checks": [
+      {
+        "key": "ids",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "degrees",
+        "ok": true,
+        "note": ""
+      }
+    ]
+  },
+  {
+    "id": "string-ids-betweenness",
+    "level": 1,
+    "pass": true,
+    "answered": true,
+    "checks": [
+      {
+        "key": "top3",
+        "ok": true,
+        "note": ""
+      }
+    ]
+  },
+  {
+    "id": "graph-stats",
+    "level": 2,
+    "pass": true,
+    "answered": true,
+    "checks": [
+      {
+        "key": "triangles",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "diameter",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "avg_path_length",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "density",
+        "ok": true,
+        "note": ""
+      }
+    ]
+  },
+  {
+    "id": "pagerank-by-club",
+    "level": 2,
+    "pass": true,
+    "answered": true,
+    "checks": [
+      {
+        "key": "Mr. Hi",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "Officer",
+        "ok": true,
+        "note": ""
+      }
+    ]
+  },
+  {
+    "id": "cross-club-ties",
+    "level": 2,
+    "pass": true,
+    "answered": true,
+    "checks": [
+      {
+        "key": "cross_edges",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "majority_other_club",
+        "ok": true,
+        "note": ""
+      }
+    ]
+  },
+  {
+    "id": "weak-points",
+    "level": 2,
+    "pass": true,
+    "answered": true,
+    "checks": [
+      {
+        "key": "articulation_points",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "bridges",
+        "ok": true,
+        "note": ""
+      }
+    ]
+  },
+  {
+    "id": "brokers",
+    "level": 2,
+    "pass": true,
+    "answered": true,
+    "checks": [
+      {
+        "key": "top3",
+        "ok": true,
+        "note": ""
+      }
+    ]
+  },
+  {
+    "id": "dense-core",
+    "level": 2,
+    "pass": true,
+    "answered": true,
+    "checks": [
+      {
+        "key": "k",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "members",
+        "ok": true,
+        "note": ""
+      }
+    ]
+  },
+  {
+    "id": "common-friends-pgq",
+    "level": 3,
+    "pass": true,
+    "answered": true,
+    "checks": [
+      {
+        "key": "ids",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "query",
+        "ok": true,
+        "note": ""
+      }
+    ]
+  },
+  {
+    "id": "weighted-path",
+    "level": 3,
+    "pass": true,
+    "answered": true,
+    "checks": [
+      {
+        "key": "hops",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "strong_path",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "strong_cost",
+        "ok": true,
+        "note": ""
+      }
+    ]
+  },
+  {
+    "id": "max-flow",
+    "level": 3,
+    "pass": true,
+    "answered": true,
+    "checks": [
+      {
+        "key": "disjoint_chains",
+        "ok": true,
+        "note": ""
+      }
+    ]
+  },
+  {
+    "id": "duckpgq-port",
+    "level": 3,
+    "pass": true,
+    "answered": true,
+    "checks": [
+      {
+        "key": "components",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "clustering_0",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "hops_0_33",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "duckpgq_karate_ursa.sql",
+        "ok": true,
+        "note": ""
+      }
+    ]
+  },
+  {
+    "id": "persist-db",
+    "level": 4,
+    "pass": true,
+    "answered": true,
+    "checks": [
+      {
+        "key": "top5",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "club.ursa",
+        "ok": true,
+        "note": "club.nodes has 34 rows"
+      },
+      {
+        "key": "top_pagerank.sql",
+        "ok": true,
+        "note": "ran"
+      }
+    ]
+  },
+  {
+    "id": "export-parquet",
+    "level": 4,
+    "pass": true,
+    "answered": true,
+    "checks": [
+      {
+        "key": "rows",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "lesmis_metrics.parquet",
+        "ok": true,
+        "note": "77 rows, Valjean degree 36, pagerank sum 1.000"
+      }
+    ]
+  },
+  {
+    "id": "messy-routes",
+    "level": 4,
+    "pass": true,
+    "answered": true,
+    "checks": [
+      {
+        "key": "most_departures",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "unreachable_from_den",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "den_sju_path",
+        "ok": true,
+        "note": ""
+      },
+      {
+        "key": "den_sju_miles",
+        "ok": true,
+        "note": ""
+      }
+    ]
+  }
+]

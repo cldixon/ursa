@@ -1,0 +1,49 @@
+# The worked example: the template filled in with the karate club data that
+# ships in the repository's datasets/. Every field is described in
+# usecases/_template/usecase.toml.
+
+slug = "karate"
+name = "Zachary's karate club"
+story = "Who leads a club that is about to split, who holds it together, and could the graph have predicted the split?"
+
+[[sources]]
+name = "Zachary's karate club: 34 members, 78 friendships, and each member's faction after the split"
+# Bundled in this repository (from networkx.karate_club_graph); nothing to download.
+url = "datasets/karate_edges.csv"
+licence = "BSD 3-Clause, as distributed with NetworkX; https://github.com/networkx/networkx/blob/main/LICENSE.txt"
+snapshot = "W. W. Zachary (1977), as in NetworkX; bundled in commit bcd5623"
+sha256 = "1ac49fbcf994ab06ab6b37adc447b9183890c5fba9c3a2ee656bbc505cc8bd51"
+file = "karate_edges.csv"
+manual = false
+
+[[sources]]
+name = "Each member's faction ('Mr. Hi' or 'Officer')"
+url = "datasets/karate_nodes.csv"
+licence = "BSD 3-Clause, as distributed with NetworkX; https://github.com/networkx/networkx/blob/main/LICENSE.txt"
+snapshot = "W. W. Zachary (1977), as in NetworkX; bundled in commit bcd5623"
+sha256 = "461784050d8238b88b37eeec8f6a0a106a0278113e6653631f5ac1f340f3d77b"
+file = "karate_nodes.csv"
+manual = false
+
+[sizes.sample]
+what = "The whole club: 34 members and 78 friendships"
+data = "sample"
+machine = "any laptop, well under a second; CI"
+
+[sizes.mid]
+what = "None: the dataset is 34 nodes"
+data = ""
+machine = ""
+
+[sizes.full]
+what = "None: the dataset is 34 nodes"
+data = ""
+machine = ""
+
+[engines]
+ursa = "0.16.0-dev (this checkout)"
+networkx = "3.7"
+python = "3.12"
+
+[check]
+rel_tol = 1e-6

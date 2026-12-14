@@ -26,7 +26,6 @@ on:
       - "ursa-io/**"
       - "ursa-engine/**"
       - "ursa-sql/**"
-      - "ursa-plan/**"
       - "Cargo.lock"
       - "Cargo.toml"
       - "rust-toolchain.toml"

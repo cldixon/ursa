@@ -1,0 +1,24 @@
+# ruff: lint + format for the repository's Python scripts (the benchmark
+# harnesses under benchmarks/ and the use cases under usecases/). CI runs
+# `uvx ruff check .` and `uvx ruff format --check .`.
+line-length = 100
+
+[lint]
+select = [
+    "E",    # pycodestyle errors
+    "F",    # pyflakes
+    "I",    # isort
+    "UP",   # pyupgrade
+    "B",    # flake8-bugbear
+    "SIM",  # flake8-simplify
+    "A",    # flake8-builtins
+    "RUF",  # ruff-specific
+]
+ignore = ["A001", "A002", "A004"]
+
+[lint.per-file-ignores]
+# The benchmark tools intentionally use:
+#  - B008: argparse/typer-style default-value idioms;
+#  - RUF001/002/003: unicode in human-facing text (× ≈ µs ✗ and accented graph-
+#    model names like Erdős–Rényi / Barabási–Albert) that reads better than ASCII.
+"benchmarks/**" = ["B008", "RUF001", "RUF002", "RUF003"]

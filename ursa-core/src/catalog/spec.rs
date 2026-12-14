@@ -307,7 +307,7 @@ pub struct FunctionSpec {
     /// The NetworkX call it matches, as `docs/semantics.md` pins it (`G` the
     /// `DiGraph` of the rows, `U = nx.Graph(G)`); `None` where nothing is pinned.
     pub networkx: Option<&'static str>,
-    /// The parameters besides the graph, in the Python API's order.
+    /// The parameters besides the graph, in the order a call lists them.
     pub params: &'static [ParamSpec],
     pub outputs: &'static [OutputSpec],
     pub shape: Shape,
@@ -365,18 +365,7 @@ impl FunctionSpec {
     pub fn reads_attribute(&self) -> bool {
         self.params.iter().any(|p| p.ty == ParamType::Attribute)
     }
-
-    /// Whether the Python library offers the function: all but
-    /// [`SQL_ONLY`]'s.
-    pub fn in_python(&self) -> bool {
-        !SQL_ONLY.contains(&self.name)
-    }
 }
-
-/// The functions only the SQL engine offers: added after the Python library
-/// was put on hold (it takes no new features), so it has no signature, no
-/// parity fixture and no plan verb for them.
-pub const SQL_ONLY: &[&str] = &["harmonic", "articulation_points", "bridges", "core_number"];
 
 /// The keys that open every [`Shape::PerEdge`] function's outputs: the
 /// edge's ends and its row.
@@ -468,7 +457,7 @@ const LAYOUT_K: ParamSpec = param(
 .within(Range::above(0.0));
 const XY: &[OutputSpec] = &[out("x", ColumnType::Float32), out("y", ColumnType::Float32)];
 
-/// Every graph function the Python API exposes, besides the traversals.
+/// Every graph function, besides the traversals (`ursa-engine`'s `traversal`).
 pub static FUNCTIONS: &[FunctionSpec] = &[
     FunctionSpec {
         name: "degree",
@@ -741,6 +730,45 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         build: |_| Call::Bridges,
     },
     FunctionSpec {
+        name: "edge_betweenness",
+        family: Family::Algorithm,
+        summary: "Edge betweenness centrality (Brandes), unnormalized: for each edge, the pairs of \
+                  nodes whose shortest paths run along it, a pair split evenly over its shortest \
+                  paths. One (src, dst, edge, edge_betweenness) row per edge, ordered by edge. \
+                  Every row is its own edge, so parallel rows share a pair; a self-loop scores \
+                  0. With direction 'both', one row per pair of nodes joined either way, edge \
+                  the first row joining them, as bridges names it.",
+        networkx: Some(
+            "nx.edge_betweenness_centrality(G, normalized=False) with no repeated row (in: on \
+             G.reverse(), the same exact values; both: \
+             nx.edge_betweenness_centrality(U, normalized=False))",
+        ),
+        params: &[
+            param(
+                "sample",
+                ParamType::OptionalFloat,
+                Value::Null,
+                "Estimate from this fraction of the sources; null is exact.",
+            )
+            .within(Range::above_up_to(0.0, 1.0)),
+            WEIGHT,
+            SEED,
+            DIRECTION_ALL,
+        ],
+        outputs: &[
+            EDGE_KEYS[0],
+            EDGE_KEYS[1],
+            EDGE_KEYS[2],
+            out("edge_betweenness", ColumnType::Float64),
+        ],
+        shape: Shape::PerEdge,
+        build: |v| Call::EdgeBetweenness {
+            sample: v.optional_float("sample"),
+            seed: v.seed("seed"),
+            direction: v.direction("direction"),
+        },
+    },
+    FunctionSpec {
         name: "core_number",
         family: Family::Algorithm,
         summary: "The largest k such that the node is in the k-core, the largest subgraph in \
@@ -863,29 +891,6 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             gravity: v.float("gravity"),
             seed: v.seed("seed"),
         },
-    },
-    FunctionSpec {
-        name: "layout_random",
-        family: Family::Layout,
-        summary: "A deterministic spread over a phyllotactic spiral.",
-        networkx: None,
-        params: &[LAYOUT_K, SEED],
-        outputs: XY,
-        shape: Shape::PerNode,
-        build: |v| Call::LayoutRandom {
-            k: v.float("k"),
-            seed: v.seed("seed"),
-        },
-    },
-    FunctionSpec {
-        name: "layout_circle",
-        family: Family::Layout,
-        summary: "Nodes evenly spaced on a circle, in node order.",
-        networkx: None,
-        params: &[LAYOUT_K],
-        outputs: XY,
-        shape: Shape::PerNode,
-        build: |v| Call::LayoutCircle { k: v.float("k") },
     },
     FunctionSpec {
         name: "neighbors_agg",

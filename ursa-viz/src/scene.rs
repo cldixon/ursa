@@ -19,8 +19,7 @@ use ursa_core::topology::UndirectedCsr;
 /// dense node indexes below `n_nodes`.
 ///
 /// Dense indexes keep the view independent of where the graph came from: the
-/// SQL shell maps its result's `src`/`dst` ids to them, and the DataFrame API
-/// already has them in its topology.
+/// SQL shell maps its result's `src`/`dst` ids to them.
 ///
 /// A graph is two things. What a frame needs is the node count and the
 /// edge list, which is all [`Graph::new`] keeps: making one reads the edges

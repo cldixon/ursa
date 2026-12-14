@@ -1,0 +1,74 @@
+# The airline route network: which airports hold it together, and what breaks
+# when one closes. Every field is described in usecases/_template/usecase.toml.
+
+slug = "airlines"
+name = "Airline networks"
+story = "Which airports hold the world's route network together, and what breaks when one closes."
+
+[[sources]]
+name = "OpenFlights airports"
+url = "https://data.ursagraph.dev/usecases/airlines/v1/openflights/airports.dat"
+origin = "https://raw.githubusercontent.com/jpatokal/openflights/2e38b7b630b1ad1341e36357ede6eb8b8247d544/data/airports.dat"
+licence = "ODbL 1.0 (database), DbCL 1.0 (contents); https://github.com/jpatokal/openflights/blob/master/data/LICENSE"
+snapshot = "2e38b7b (repository head on 2026-12-12; routes last updated June 2014)"
+sha256 = "9387cdb38df5bd664da823f8ccb69fdd9b33a1888f5b7cca09c34a3cd9ff59f9"
+file = "airports.dat"
+
+[[sources]]
+name = "OpenFlights airlines"
+url = "https://data.ursagraph.dev/usecases/airlines/v1/openflights/airlines.dat"
+origin = "https://raw.githubusercontent.com/jpatokal/openflights/2e38b7b630b1ad1341e36357ede6eb8b8247d544/data/airlines.dat"
+licence = "ODbL 1.0 (database), DbCL 1.0 (contents); https://github.com/jpatokal/openflights/blob/master/data/LICENSE"
+snapshot = "2e38b7b"
+sha256 = "39be1a432e8b04ebc12860c29281c974a9cb52169c82b2456a835d66ab1548a1"
+file = "airlines.dat"
+
+[[sources]]
+name = "OpenFlights routes"
+url = "https://data.ursagraph.dev/usecases/airlines/v1/openflights/routes.dat"
+origin = "https://raw.githubusercontent.com/jpatokal/openflights/2e38b7b630b1ad1341e36357ede6eb8b8247d544/data/routes.dat"
+licence = "ODbL 1.0 (database), DbCL 1.0 (contents); https://github.com/jpatokal/openflights/blob/master/data/LICENSE"
+snapshot = "2e38b7b"
+sha256 = "bd373706238134f619c624c606dccc74c05c2582a977c489c81de501735f2390"
+file = "routes.dat"
+
+# BTS T-100 Domestic Segment, all carriers: the `mid` size. transtats.bts.gov
+# needs a browser download, so the files are mirrored on data.ursagraph.dev
+# (publish.py), one Parquet file per month; fetch.py downloads the months the
+# manifest lists, checking each against the manifest's SHA-256.
+[[sources]]
+name = "BTS T-100 Domestic Segment (Data Bank 28DS), all carriers"
+url = "https://data.ursagraph.dev/usecases/airlines/v1/manifest.json"
+origin = "https://www.transtats.bts.gov/Tables.asp?QO_VQ=EEE"
+licence = "US government work, public domain"
+snapshot = "2025-10 to 2026-09 (db28seg.dd.wac.202510.202609.asc, downloaded 2026-12-13)"
+sha256 = ""
+file = "t100/segment"
+manifest = true
+
+[sizes.sample]
+what = "All of OpenFlights: 3,400 airports with routes and 37,000 airport pairs, nonstop"
+data = "sample"
+machine = "any laptop, seconds; CI"
+
+[sizes.mid]
+what = "BTS T-100 Domestic Segment, the latest 12 months: every carrier's monthly passengers and seats per US domestic route"
+data = "<cache>/mid"
+machine = "a 16 GB laptop, minutes"
+
+[sizes.full]
+what = "None yet: OpenFlights is small enough to be the sample, and T-100 for one year is mid"
+data = ""
+machine = ""
+
+# The versions every number in reports/ was measured with.
+[engines]
+ursa = "0.16.0-dev (this checkout)"
+networkx = "3.7"
+igraph = "1.0.0"
+# compare/from_raw/ only: the raw-file comparison reads and aggregates with pandas.
+pandas = "2.3.3"
+python = "3.12.3"
+
+[check]
+rel_tol = 1e-6

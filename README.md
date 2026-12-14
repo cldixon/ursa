@@ -27,7 +27,7 @@ Or build it with Cargo (`cargo install ursa-cli`), or download a binary from the
 This example uses Zachary's karate club: 34 members and the 78 friendships between them. Download the edge list and start the shell with a database file:
 
 ```bash
-curl -LO https://raw.githubusercontent.com/cldixon/ursa/main/python/ursa/datasets/data/karate_edges.csv
+curl -LO https://raw.githubusercontent.com/cldixon/ursa/main/datasets/karate_edges.csv
 ursa club.ursa
 ```
 
@@ -88,7 +88,7 @@ SELECT * FROM GRAPH_TABLE (club
 
 - **Files are tables.** Ursa reads Parquet, CSV, JSON/NDJSON and Arrow where they are: on disk, behind globs, or at `s3://`, `gs://`, `az://` and `https://` URLs. It also has DuckDB's `read_parquet`, `read_csv` and `read_json`. `COPY … TO` writes results back out.
 - **A graph is an edge table.** SQL/PGQ's `CREATE PROPERTY GRAPH` names an edge table and its endpoints. Vertex tables, labels and several tables per graph are optional.
-- **The standard algorithms.** PageRank, degree, connected components, triangles and clustering, closeness, harmonic centrality and betweenness, Louvain and label propagation, articulation points, bridges and k-cores, neighbour aggregation, hops, random walks, shortest paths and force-directed layouts. Each is a table function with named parameters that you can join to anything on `id`. `SELECT * FROM ursa_functions()` lists them all.
+- **The standard algorithms.** PageRank, degree, connected components, triangles and clustering, closeness, harmonic centrality, betweenness and edge betweenness, Louvain and label propagation, articulation points, bridges and k-cores, neighbour aggregation, hops, random walks, shortest paths, maximum flow and minimum cut, and force-directed layouts. Each is a table function with named parameters that you can join to anything on `id`. `SELECT * FROM ursa_functions()` lists them all.
 - **Pattern matching.** `GRAPH_TABLE` matches nodes, edges and paths of any length, with `ANY SHORTEST`, `SHORTEST k` and the path modes. [DuckPGQ](https://ursagraph.dev/docs/sql/#coming-from-sqlpgq-or-duckpgq) graph definitions and queries run as written.
 - **Feels like DuckDB.** One binary, a shell with dot-commands, and `ursa -c` and `ursa -f` for scripts. `--format json` produces output for programs. A `.ursa` database file keeps your views, graphs and the indexes Ursa builds.
 - **In a browser.** [Ursa Shell](https://shell.ursagraph.dev) runs the same engine, compiled to WebAssembly, in a web page. `ursa serve` opens the shell in a browser tab on your own machine, with the graph view beside it.
@@ -106,8 +106,6 @@ SELECT * FROM GRAPH_TABLE (club
 
 Ursa is pre-1.0. The newest release is `ursa-cli` 0.15.3. The SQL surface may still change between minor versions. The [changelog](CHANGELOG.md) records every change.
 
-**The Python library is on hold.** Ursa started as a Python package, [`ursa-graph`](https://pypi.org/project/ursa-graph/), with a Polars-shaped API over the same engine. It still builds and its tests still run, but it gets no new features and may not be maintained. See [`python/README.md`](python/README.md).
-
 ## How it is built
 
 Ursa is written in Rust and built on [Apache DataFusion](https://datafusion.apache.org/) and Apache Arrow.
@@ -118,12 +116,10 @@ Ursa is written in Rust and built on [Apache DataFusion](https://datafusion.apac
 | `ursa-sql` | Ursa's SQL statements (`CREATE PROPERTY GRAPH`, `GRAPH_TABLE`, `ATTACH`, …) on top of DataFusion's parser. |
 | `ursa-engine` | The SQL engine: a DataFusion session with graph plan nodes, the graph catalog, the index cache and the `.ursa` database file. |
 | `ursa-core` | The CSR graph index and the kernels. Parallel with `rayon`; compiles for `wasm32` without it. |
-| `ursa-io` | Reading Parquet, CSV and JSON, locally or from object storage. |
+| `ursa-io` | Edge columns to a graph index, the node-id rules, and the Parquet footer check. |
 | `ursa-shell`, `ursa-server`, `ursa-viz` | The shell session shared by the CLI and the browser, `ursa serve`'s server, and the graph view. |
 | `ursa-wasm`, `web/` | The engine compiled to WebAssembly, and Ursa Shell. |
-| `ursa-plan`, `ursa-py`, `python/` | The Python library (on hold). |
-
-The design document is [`design/SPEC.md`](design/SPEC.md).
+| `datasets/` | The small sample graphs (karate, Les Misérables, …) the docs, tests and shell use. |
 
 ## Develop
 

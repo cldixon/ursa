@@ -6,13 +6,118 @@ All notable changes to this project are recorded here. The format follows
 
 Two packages are recorded here, versioned apart. The `ursa` command-line
 tool is the crate `ursa-cli`; its releases, 0.6.0 onward, come first. The
-Python package `ursa-graph` (import name `ursa`) is on hold and has its own
-versions, 0.1.0 to 0.5.0, listed at the bottom under
+Python package `ursa-graph` (import name `ursa`) was retired in 0.16.0; its
+versions, 0.1.0 to 0.5.0, are kept at the bottom under
 [Python package `ursa-graph`](#python-package-ursa-graph).
 
 ## [Unreleased]
 
 ### Added
+
+- **Close each hub in turn in one query: graph functions in a `LATERAL`
+  join** (URSA-131). `SELECT h.code, count(DISTINCT c.connected_components)
+  FROM hubs h, LATERAL connected_components(flights, exclude => h.id) c
+  GROUP BY h.code` runs the call once per row of the tables before it, its
+  arguments reading that row. Any graph function works, traversals too, as
+  does a `LATERAL` subquery around one; `LEFT JOIN LATERAL ... ON TRUE`
+  keeps a row whose call returns nothing, and an `ON` condition filters
+  each row's results. Each distinct value runs one call, on the graph's
+  cached index. A new `GraphApply` plan node does it, shown by `EXPLAIN`.
+  `LATERAL GRAPH_TABLE` is still refused.
+- **Traversals take `exclude` and `exclude_edges`** (URSA-131). `hop`,
+  `shortest_path`, `distances`, `random_walk`, `induced_edges`,
+  `max_flow`, `max_flow_edges` and `min_cut` leave nodes and edges out as
+  the other functions do: a traversal follows no excluded edge and never
+  reaches an excluded node, and an excluded seed, source or target gives no
+  rows. The graph's own index is masked; nothing is rebuilt.
+- **Nonstop and one-stop capacity: `max_steps` on `max_flow`,
+  `max_flow_edges` and `min_cut`** (URSA-164). `max_steps => 1` counts only
+  direct edges from a source to a target, `max_steps => 2` also the paths
+  through one other node. Within two hops no two paths share an edge, so
+  the flow is exact: each direct edge's capacity, plus for each node in
+  between the less of what reaches it from the sources and what leaves it
+  for the targets. The cut is the direct edges and each in-between node's
+  lighter side, and sums to the flow. Three hops or more is refused for now.
+- **Flows between sets of nodes** (URSA-164). `source =>` and `target =>`
+  take several nodes, a list or a query: `max_flow(routes, source =>
+  ['JFK', 'LGA', 'EWR'], target => ['SFO', 'OAK', 'SJC'], capacity =>
+  seats)` is the flow from a super source feeding every source to a super
+  sink draining every target, without building those nodes in SQL. No node
+  may be both.
+- **Weighted stranded counts: `stranded_weight` in `articulation_points`**
+  (URSA-163). Given node weights, `values => (SELECT id, passengers FROM
+  airports)` or `attribute => <expr>` over the node table, the result also
+  has `stranded_weight`, the total weight of the nodes `stranded` counts.
+  With `exclude =>` or a `LATERAL` sweep, "which closure strands the most
+  passengers" is one query. Without weights the result is unchanged.
+
+- **DuckPGQ's documentation runs from its first line** (URSA-139, URSA-140,
+  URSA-142, URSA-145). The graph functions take the graph, vertex label and
+  edge label as strings, as DuckPGQ's docs write them for DuckDB 2.0:
+  `pagerank('snb', 'Person', 'Knows')` is `pagerank(snb, Person, Knows)`,
+  and Ursa's own calls take a quoted graph too. `INSTALL duckpgq [FROM
+  community]`, `LOAD duckpgq` and `SET active_grammar_extensions =
+  ['duckpgq']` run as no-ops, with a notice that SQL/PGQ is built in; any
+  other extension or grammar list is refused with a clear error.
+  `strongly_connected_component(g, vertex, edge)` is DuckPGQ's name for
+  `connected_components(mode => 'strong')`, with its column `componentid`.
+  DuckPGQ's new `dijkstra()` is refused with a pointer to `distances()`.
+  The conformance suite now runs the examples of DuckPGQ's docs pages (home,
+  SQL/PGQ, property graph, graph functions, pragmas) as written, in
+  `tests/conformance/duckpgq/docs/`, with each difference on the reviewed
+  list.
+
+- **`max_flow_edges`: where a maximum flow goes, edge by edge.**
+  `SELECT * FROM max_flow_edges(routes, source => 'LHR', target => 'SYD',
+  capacity => seats)` takes `max_flow`'s parameters and returns one
+  `(src, dst, edge, capacity, flow)` row per edge carrying flow, ordered by
+  `edge` (NetworkX `maximum_flow`'s flow dict). `src -> dst` is the way the
+  flow runs: as stored for `'out'`, reversed for `'in'`, and for `'both'`
+  the way the edge's net flow goes. Flows are within capacity, conserved at
+  every node but the source and the target, and those leaving the source sum
+  to `max_flow`. Parallel rows are edges of their own. Cycles of flow,
+  opposite flows on parallel rows included, are cancelled, so every row is
+  on a route from source to target. One maximum flow of many, the same on
+  every run and thread count.
+- **What-if runs: `exclude` and `exclude_edges` leave nodes or edges out of
+  the graph for one call** (URSA-131). `connected_components(flights,
+  exclude => (SELECT id FROM airports WHERE code = 'DEN'))` runs on the
+  network with Denver closed, with no second view or `CREATE PROPERTY
+  GRAPH`. Every algorithm, statistic, `neighbors_agg`, layout and
+  `algorithms()` takes both. `exclude` takes node ids as `seeds` does (a
+  query, a list or one id); an excluded node leaves the graph with its edges,
+  as NetworkX's `remove_nodes_from`: it has no row, and PageRank, closeness
+  and the statistics count only the nodes left. `exclude_edges` takes a
+  query of `(src, dst)` pairs, each removing the edge rows stored from one to
+  the other, as `remove_edges_from`; every node stays. Neither builds a
+  second index: excluded edges are masked out of the graph's own, and
+  excluded nodes leave a compacted copy of it. Component labels are those of
+  the run without the exclusion. A query's ids that are not nodes are
+  skipped, with a notice.
+
+- **`max_flow` and `min_cut`: how much can get from one node to another,
+  and which edges limit it** (URSA-130). `SELECT * FROM max_flow(routes,
+  source => 'LHR', target => 'SYD', capacity => seats)` returns one row,
+  the maximum flow (NetworkX `maximum_flow_value`); `min_cut` takes the same
+  parameters and returns one `(src, dst, edge, capacity)` row per edge of a
+  minimum cut, `edge` being the edge table's row, capacities summing to the
+  flow. Of several minimum cuts it is the one nearest the target, as
+  NetworkX's `minimum_cut` picks it, whichever maximum flow is found.
+  `capacity` is an expression over the edge columns; without one every edge
+  carries 1, and the flow is the number of paths that share no edge.
+  Parallel rows add their capacities. `direction => 'both'` lets an edge
+  carry flow either way, `'in'` sends it against the rows. Dinic's
+  algorithm, serial and deterministic. A source that is the target, a NaN
+  capacity, or a path of infinite capacity throughout is an error.
+
+- **`edge_betweenness`: which edges carry the most shortest paths**
+  (URSA-129). One `(src, dst, edge, edge_betweenness)` row per edge, as
+  `bridges` names edges, with Brandes betweenness credited to the edge,
+  unnormalized (NetworkX `edge_betweenness_centrality(normalized=False)`).
+  It takes `weight`, `sample`, `seed` and `direction` as `betweenness`
+  does. Every row is its own edge, so parallel rows share a pair; with
+  `direction => 'both'` an edge stored both ways is one row, named by its
+  first. Scores are the same on any thread count.
 
 - **`distances`: how far every node is from one source** (URSA-128).
   `SELECT * FROM distances(flights, source => 1, weight => distance_km)`
@@ -47,6 +152,16 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   a disconnected graph. It takes `weight` and `direction` as `closeness`
   does (`'out'` is NetworkX's on `G.reverse()`, `'in'` on `G`, `'both'` on
   the undirected graph).
+
+- **`haversine(lat1, lon1, lat2, lon2)`: the great-circle distance between
+  two points** (URSA-134). Kilometres, as a `DOUBLE`, from degrees with the
+  latitude first, on a sphere of radius 6371.0088 km (the IUGG mean radius,
+  the one DuckDB's `ST_Distance_Sphere` uses, which answers in metres). For
+  weighting a graph of places by distance. A NULL argument gives NULL; a
+  latitude beyond ±90 is an error (usually swapped arguments); any
+  longitude is taken. The airlines use case's `prep_sample.sql` uses it in
+  place of the formula written out, and gives the same sample, byte for
+  byte.
 
 - **The console's History is the Record: what you and an agent did, and
   said, in one list** (URSA-93, URSA-94, `design/console.md` §4.8). Each
@@ -130,11 +245,19 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
 
 ### Changed
 
-- **PageRank's defaults and stop are NetworkX's, and an answer that is not
-  final says so** (URSA-132). `pagerank` runs up to `max_iter => 100` (was
-  30) and stops when an iteration changes the scores by less than node
-  count × `tol` in total, as NetworkX does (it was `tol`), so its default
-  scores are NetworkX's default scores. A run that reaches `max_iter`
+- **A list-valued `SET` is a clear error** (URSA-140): `SET name = ['a']`
+  said `Unsupported expr Array(…)`; it now says a setting takes one value.
+  The `PRAGMA` refusal names `SHOW GRAPHS` for the property graphs.
+
+- **PageRank's defaults are NetworkX's, and an answer that is not final
+  says so** (URSA-132). `pagerank` runs up to `max_iter => 100` (was 30)
+  and still stops when an iteration changes the scores by less than `tol`
+  in total, the stop most engines use (cuGraph, graph-tool, the GAP
+  benchmark). NetworkX stops at node count × `tol` instead, which loosens
+  as the graph grows: its default scores on a graph of a few thousand nodes
+  can be a percent short of converged. Ursa's default scores are
+  NetworkX's at `tol=1e-6 / n`; `tol => 1e-6 * n` gives NetworkX's default
+  scores. A run that reaches `max_iter`
   first returns its scores with a notice: `pagerank() did not converge in
   100 iterations (max_iter => 100), so its scores are approximate; pass a
   larger max_iter, such as max_iter => 1000`, alone or in
@@ -183,7 +306,39 @@ versions, 0.1.0 to 0.5.0, listed at the bottom under
   colour and a bar before its title, in place of the violet ring, so it
   stays plainly visible. `tests/console.ts` checks it.
 
+### Removed
+
+- **The Python DataFrame library is retired.** Ursa began as "Polars for
+  graphs" and is now a SQL engine, so the Python package `ursa-graph`
+  (import name `ursa`) and everything that only it used are gone from the
+  repository: the `python/` package, the `ursa-py` (PyO3 bindings) and
+  `ursa-plan` (its own DataFusion executor) crates, the pytest suite,
+  `pyproject.toml` and `uv.lock`, the wheel-building `release.yml` workflow
+  and CI's pytest job, the `ursa_bench` flywheel and `plan_matrix`
+  benchmarks, and the `ursa-df` engine of the cross-library comparison. The
+  SQL engine never depended on them. Its last release, 0.5.0, stays on
+  PyPI until it is yanked, and in git as the tag `v0.5.0`. Everything the
+  library did, SQL does: `scan_edges(...)` plus `ur.pagerank(e)` is
+  `CREATE PROPERTY GRAPH` plus `SELECT * FROM pagerank(g)`.
+- The code that only the Python library reached is gone too: the
+  `layout_random` and `layout_circle` kernels (SQL never exposed them), and
+  `ursa-io`'s Parquet and CSV scan, store and dry-run modules. `ursa-io` now
+  holds only what the engine uses: the topology build, the node-id rules and
+  the Parquet footer check. A null in a graph's `src` or `dst` column now
+  reads "null value in src/dst column", without the Python `on_null` hint.
+- The sample datasets (karate, Les Misérables, Florentine families, kite)
+  moved from `python/ursa/datasets/data/` to `datasets/`. A download link to
+  the old path stops working once this merges; the docs point to the new one.
+- `ursa-cli` stable releases now become the repository's latest GitHub
+  Release. `--latest=false` had kept the Python package's release there.
+
 ### Fixed
+
+- **`LATERAL (FROM GRAPH_TABLE (… WHERE a.id = p.id …))` is refused with
+  the documented message** (URSA-141), instead of DataFusion's
+  `Physical plan does not support logical expression OuterReferenceColumn`.
+  A pattern still cannot read a table outside it; join on its output
+  columns.
 
 - **The console's first run no longer fails** (URSA-92). The editor began
   with a query of `karate_edges.parquet`, which most roots do not have. It
@@ -3797,8 +3952,8 @@ walks; `louvain`'s default on a graph of 10 million edges or more.
 ## Python package `ursa-graph`
 
 The Python library's own releases (distribution `ursa-graph`, import
-name `ursa`). It is on hold; the SQL engine and the `ursa` CLI above
-grew out of it.
+name `ursa`). It was retired in 0.16.0 and its code removed; the SQL engine
+and the `ursa` CLI above grew out of it.
 
 ## [0.5.0] — 2026-10-31
 

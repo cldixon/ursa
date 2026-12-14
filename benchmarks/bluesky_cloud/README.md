@@ -17,7 +17,7 @@ So what works on EC2 runs unchanged on Fargate.
 
 | File | What it is |
 |---|---|
-| `run.py` | The benchmark. Every step is its own `ursa` process, with wall/user/sys time, peak memory (footprint, and RSS from `wait4`), notices, and correctness checks. Standard library only; `boto3` for `s3://` |
+| `run.py` | The benchmark. Every step is its own `ursa` process, with wall/user/sys time, peak memory (footprint, and RSS from `wait4`), notices, and correctness checks. The measuring is the shared runner's, `usecases/_runner/ursa_runner.py`, which `run.py` finds beside itself or in the checkout. Standard library only; `boto3` for `s3://` |
 | `smoke_data.py` | Writes a small synthetic stand-in for the two data files, for smoke tests |
 | `Dockerfile` | `debian:bookworm-slim`, a released `ursa` installed with the public install script, and `run.py` |
 | `stack.yml` | CloudFormation: S3 bucket, ECR, VPC, ECS cluster, Fargate task definition, IAM roles, GitHub OIDC role, the cloud-session operator user, and the instance reaper |
@@ -173,6 +173,7 @@ This is how the full graph ran. The instance's first boot installs the released 
 ```bash
 BUCKET=$(./bench-cloud.sh outputs | awk '/ Bucket /{print $4}')
 aws s3 cp run.py s3://$BUCKET/data/tools/run.py       # first: the instance copies data/ when it boots
+aws s3 cp ../../usecases/_runner/ursa_runner.py s3://$BUCKET/data/tools/ursa_runner.py   # run.py imports it
 URSA_VERSION=0.12.0 ./bench-cloud.sh ec2-up
 ./bench-cloud.sh ec2-exec 'cloud-init status --wait'  # first boot done: data copied, ursa installed
 # Detached, so it outlives the SSM command. The steps are the full-graph run's: graph g

@@ -3,8 +3,8 @@
 **Status:** updated 2026-11-18. Baseline through `ursa-cli` 0.10.0, including the first full-graph run and the first cross-library comparison (#378).
 **How to run each harness:** `benchmarks/README.md` (the map), `bluesky_cloud/README.md`, `compare/README.md`.
 
-This is the plan for measuring the SQL engine and the `ursa` CLI the way
-the flywheel measured the Python DataFrame library, plus the baseline so far.
+This is the plan for measuring the SQL engine and the `ursa` CLI, plus the
+baseline so far.
 The baseline comes from four field-test rounds (0.6.0, 0.7.0, 0.9.0, 0.10.0),
 the runs in AWS, and the first cross-library comparison.
 
@@ -14,13 +14,10 @@ the runs in AWS, and the first cross-library comparison.
 
 | Harness | Path | What it measures | Direction | Carry over? |
 |---|---|---|---|---|
-| **Flywheel** (cross-library) | `benchmarks/ursa_bench/` | Ursa (Python) vs NetworkX, rustworkx and igraph, one kernel at a time | DataFrame | **The method, yes; the code, partly.** Subprocess isolation, failures as data, a correctness oracle, a thread sweep, interleaved rounds, Parquet results, then a report. Its Ursa adapter is the Python API; add an `ursa-sql` adapter |
-| **Criterion kernels** | `ursa-core/benches/`, `.github/workflows/bench.yml` (weekly) | The Rust kernels and CSR build on ER and R-MAT graphs, 10k–1M edges | Both | **As is.** Both front ends share these kernels |
-| **Plan matrix** | `benchmarks/plan_matrix/` | Two builds of Ursa (A/B) over 21 plan-layer scenarios | DataFrame | **The A/B pattern, yes.** It needs SQL scenarios |
+| **Criterion kernels** | `ursa-core/benches/`, `.github/workflows/bench.yml` (weekly) | The Rust kernels and CSR build on ER and R-MAT graphs, 10k–1M edges | SQL | **As is.** The SQL engine runs these kernels |
 | **SQL scale** | `benchmarks/sql_scale/{gen,run,patterns,isolated}.py` | The `ursa` binary on seeded R-MAT, 1M–20M edges: first and second query, stored index, GRAPH_TABLE vs traversals, isolated vertices | SQL | **Yes.** It's the synthetic tier of the new program |
-| **Bluesky, laptop** | `~/projects/ursa-bluesky` (outside the repo) | The Python wheel on Bluesky snapshots (95.7M, 367M, 983M) with `phys_footprint` | DataFrame | Superseded by the next row |
 | **Bluesky, cloud** | `benchmarks/bluesky_cloud/` | The released `ursa` binary on the real Bluesky graph: 29 steps, 23 correctness checks, on a laptop, EC2 or Fargate | SQL | **New:** the real-data tier (T3) |
-| **Cross-library comparison** | `benchmarks/compare/` (#378) | `ursa-sql`, `ursa-df` (DataFrame), igraph, rustworkx and NetworkX on Bluesky cuts of 5.1M–2.4B edges, checked against `ursa-sql`. NumPy throughout, so it scales where the flywheel stops | Both | **New:** the cross-engine tier (T4), without DuckPGQ so far |
+| **Cross-library comparison** | `benchmarks/compare/` (#378) | `ursa-sql`, igraph, rustworkx and NetworkX on Bluesky cuts of 5.1M–2.4B edges, checked against `ursa-sql`. NumPy throughout, so it scales to the full graph | SQL | **New:** the cross-engine tier (T4), without DuckPGQ so far |
 
 Rendered reports are committed: `reports/ursa-sql-benchmark.html`, `bluesky_cloud/reports/*.md` and `compare/results/*.md`.
 
@@ -38,7 +35,7 @@ Every number is per step, in its own process, with provenance: ursa version, git
 | **Index size** | Stored `.idx` bytes, out-adjacency only and after the reverse is added | Disk and the storage limit (N32) |
 | **Build throughput** | Source rows read per second, and edges kept per second | Shows a scan-bound build (2.4B rows read to keep 95.7M edges) |
 | **CPU use** | user + sys ÷ wall | 1.0 on 12 cores means serial: the clearest signal for N30 and Louvain's local moving |
-| **Correctness** | The result against a cross-checked expected value (plain SQL, or the previous release) | A fast wrong answer is a failure, as in the flywheel |
+| **Correctness** | The result against a cross-checked expected value (plain SQL, or the previous release) | A fast wrong answer is a failure |
 | **Status** | ok, error, timeout, memory, unsupported | Failures are data |
 | **Cost per run** (cloud) | Task or instance hours × price | Keeps automated runs honest |
 
@@ -54,14 +51,14 @@ Every number is per step, in its own process, with provenance: ursa version, git
 
 | Tier | What | Where | When | Gate? |
 |---|---|---|---|---|
-| T0 smoke | `run.py` on `smoke_data.py` (1M edges), all 31 steps; the flywheel `smoke` | CI (`ubuntu-24.04-arm`), seconds | every PR | **Yes:** every step runs |
+| T0 smoke | `run.py` on `smoke_data.py` (1M edges), all 31 steps | CI (`ubuntu-24.04-arm`), seconds | every PR | **Yes:** every step runs |
 | T1 kernels | criterion (`ursa-core`) | CI, weekly | weekly + on demand | no (noisy runners) |
 | T2 synthetic scale | `sql_scale` R-MAT, 1M–100M edges, int and string ids, weighted, isolated vertices | EC2 r7g, or Fargate | each release + on demand | A/B against the previous release, beyond the noise floor |
 | T3 real scale | `bluesky_cloud`: 95.7M with checks; 983M; 2.42B | Fargate (16 vCPU / 120 GB) or EC2 | each release (95.7M), monthly or on demand (full graph) | **Yes, for correctness:** 23 checks |
-| T4 cross-engine | `compare/`: `ursa-sql`, `ursa-df`, igraph, rustworkx, NetworkX (DuckDB + DuckPGQ to add), on the same machine in the same run | laptop (5.1M), EC2 (95.7M, 983M) | each minor release | no; a leaderboard and a gaps list |
+| T4 cross-engine | `compare/`: `ursa-sql`, igraph, rustworkx, NetworkX (DuckDB + DuckPGQ to add), on the same machine in the same run | laptop (5.1M), EC2 (95.7M, 983M) | each minor release | no; a leaderboard and a gaps list |
 
 **Noise.**
-- The plan matrix measured 20–25% swings on a shared 4-core VM. Repeat each T2/T3 step (`--repeat 3`, take the median) and run a second baseline to estimate the noise floor.
+- Earlier A/B runs measured 20–25% swings on a shared 4-core VM. Repeat each T2/T3 step (`--repeat 3`, take the median) and run a second baseline to estimate the noise floor.
 - Fargate's hardware generation isn't selectable, and its disk is slower than gp3 (§4.2). Use EC2 for numbers you'll publish, and Fargate for correctness and regression trends.
 
 ## 4. Baseline
@@ -160,22 +157,22 @@ The report is `bluesky_cloud/reports/2026-11-18-ec2-r7g.4xlarge-full-0.10.0.md`.
 
 `compare/` on the Bluesky follows before 2023-06-01: 5,119,823 deduplicated edges, 107,689 nodes. Every engine agrees with `ursa-sql` on every algorithm it has. Cold is file to result; peak is the cell's own process. Full table: `compare/results/2026-11-18-laptop-bsky-5m.md`.
 
-| Cold / peak | ursa-df | ursa-sql | igraph 1.0.0 | rustworkx 0.18.1 | NetworkX 3.7 |
+| Cold / peak | ursa-sql | igraph 1.0.0 | rustworkx 0.18.1 | NetworkX 3.7 |
 |---|---|---|---|---|---|
-| PageRank | **0.17 s** / 0.20 GB | 0.34 s / 0.24 GB | 1.21 s / 1.07 GB | 1.70 s / 0.99 GB | 6.79 s / 2.30 GB |
-| Strong components | **0.12 s** | 0.29 s | 0.91 s | 1.21 s | 5.37 s |
-| Triangles | **1.26 s** | 1.40 s | unsupported | unsupported | 35.3 s |
-| Louvain | **0.50 s** | 0.66 s | 15.4 s | unsupported | 50.0 s |
+| PageRank | **0.34 s** / 0.24 GB | 1.21 s / 1.07 GB | 1.70 s / 0.99 GB | 6.79 s / 2.30 GB |
+| Strong components | **0.29 s** | 0.91 s | 1.21 s | 5.37 s |
+| Triangles | **1.40 s** | unsupported | unsupported | 35.3 s |
+| Louvain | **0.66 s** | 15.4 s | unsupported | 50.0 s |
 
-- At this size the DataFrame API is a little faster than SQL. SQL starts a process and loads its stored index for each query (~60 ms here).
-- Both Ursa engines use about a fifth of the others' memory.
+- SQL starts a process and loads its stored index for each query (~60 ms here).
+- Ursa uses about a fifth of the others' memory.
 - Two fairness fixes the first run found:
   - NetworkX and rustworkx stop PageRank at an L1 change below `n * tol`, so they get `tol / n`.
   - Library imports happen before the clock starts.
 
-## 5. The gaps list (the flywheel's output)
+## 5. The gaps list
 
-As in the flywheel, the program's product is a to-do list. Today's, from the reports and the AWS runs:
+The program's product is a to-do list. Today's, from the reports and the AWS runs:
 
 Fixed in 0.10.0: N29 (build notice), N30 (serial build), N31 (Louvain memory), N32 (storage limit), N34 / N35 (CSV lists, JSON nulls). Open, from the 0.10.0 report:
 
@@ -204,4 +201,4 @@ Done: the full-graph run (§4.3), the cross-library harness and its first result
 
 - The field-test reports (outside the repo): `sql-cli-0.6.0-test-findings.md`, `sql-cli-0.7.0-retest.md`, `sql-cli-0.9.0-retest.md`, `sql-cli-0.10.0-retest.md`
 - `benchmarks/bluesky_cloud/reports/` (every run since 2026-11-17) and `benchmarks/compare/results/`
-- `benchmarks/README.md`, `benchmarks/sql_scale/*.py`, `benchmarks/plan_matrix/`
+- `benchmarks/README.md`, `benchmarks/sql_scale/*.py`, and the retired `benchmarks/plan_matrix/` (in git history before 0.16.0)

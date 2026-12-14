@@ -24,9 +24,9 @@ LIMIT 3;
 │  id   │      pagerank       │
 │ Int64 │       Float64       │
 ├───────┼─────────────────────┤
-│    33 │ 0.10091791674871207 │
-│     0 │ 0.09700181758983706 │
-│    32 │ 0.07169213006588288 │
+│    33 │ 0.10091893648817557 │
+│     0 │ 0.09699751091990577 │
+│    32 │ 0.07169303486619161 │
 └───────┴─────────────────────┘
 ```
 
@@ -40,10 +40,6 @@ LIMIT 3;
 - **A database file keeps your work.** `ursa club.ursa` keeps your views, graphs and the graph indexes Ursa builds, so the next query does not rebuild them.
 
 The engine is built on [Apache DataFusion](https://datafusion.apache.org/), so the rest of SQL works as DataFusion runs it: joins, aggregates, window functions, `COPY … TO`.
-
-## The Python library
-
-Ursa began as a Python library, [`ursa-graph`](https://pypi.org/project/ursa-graph/) on PyPI, with a Polars-shaped DataFrame API over the same Rust core. It is on hold: Ursa is developed as a SQL engine now, and the library may not be maintained. Its algorithms are the same kernels and give the same values. See [its README](https://github.com/cldixon/ursa/tree/main/python).
 
 ## Where to go next
 

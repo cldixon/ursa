@@ -1,6 +1,6 @@
 //! Neighbour aggregation — a per-node segmented reduction over the CSR.
 //!
-//! `ur.neighbors(edges, direction).agg(ur.col("capacity").mean())` computes, for
+//! `neighbors_agg(g, attribute => capacity, agg => 'mean')` computes, for
 //! each node `u`, an aggregate of an attribute over `u`'s neighbours. The
 //! attribute arrives already aligned to dense node index (`attr[v]` is node `v`'s
 //! value, or `None` if it has no attribute row); the reduction walks each node's

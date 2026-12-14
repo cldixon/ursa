@@ -1,22 +1,21 @@
 # Cross-library comparison at Bluesky scale (#378)
 
-Ursa's two entry points against the graph libraries the July flywheel raced, on the Bluesky follows graph at four sizes:
+Ursa's SQL engine against the graph libraries the July flywheel raced, on the Bluesky follows graph at four sizes:
 
 | Engine | Package | How it runs |
 |---|---|---|
 | `ursa-sql` | `ursa-cli` 0.10.0, the released binary | `CREATE PROPERTY GRAPH` + table functions; one `ursa` process per query; index stored in a `.ursa` database |
-| `ursa-df` | `ursa-graph` 0.5.0, the PyPI wheel | `ur.scan_edges(...)` + `ur.pagerank(...)` etc., `.collect()` |
 | `igraph` | `igraph` 1.0.0 | `Graph(n, edges)` from a NumPy array |
 | `rustworkx` | `rustworkx` 0.18.1 | `PyDiGraph` + `extend_from_edge_list` |
 | `networkx` | `networkx` 3.7 | `DiGraph` + `add_edges_from` |
 
-`benchmarks/ursa_bench` (the flywheel) has the same method: a process per cell, failures recorded as data, a correctness check. But it passes edges and results as Python lists and dicts, so it stops near 1M edges. This runner keeps NumPy arrays throughout.
+This runner keeps NumPy arrays throughout, so it scales to billions of edges. (The 2026-11-18 results also show an `ursa-df` engine, since removed.)
 
 ## Files
 
 | File | What it does |
 |---|---|
-| `prep.py` | One graph size: keep follows before a date, drop self-loops and duplicates, and write `edges.parquet` (for both Ursa engines) and `dense.npz` (dense ids, for the Python libraries). Charged to no engine |
+| `prep.py` | One graph size: keep follows before a date, drop self-loops and duplicates, and write `edges.parquet` (for `ursa-sql`) and `dense.npz` (dense ids, for the Python libraries). Charged to no engine |
 | `cell.py` | One measured cell: an engine runs one algorithm, in its own process. Prints JSON measurements and writes the result |
 | `compare.py` | Runs every engine × algorithm on a prepared graph with a time limit and memory ceiling per cell, checks results against `ursa-sql`, and writes `results.json` and `summary.md` |
 | `ec2-run.sh` | On an instance from `../bluesky_cloud/bench-cloud.sh ec2-up`: install the pinned libraries, prepare sizes from `/work/data`, run, upload to S3 |
@@ -68,7 +67,7 @@ igraph and rustworkx have no per-node triangle count, and rustworkx has no Louva
 
 ```bash
 uv venv /tmp/cmpvenv && uv pip install -p /tmp/cmpvenv/bin/python \
-    "ursa-graph==0.5.0" "igraph==1.0.0" "networkx==3.7" "rustworkx==0.18.1" pyarrow numpy scipy
+    "igraph==1.0.0" "networkx==3.7" "rustworkx==0.18.1" pyarrow numpy scipy
 /tmp/cmpvenv/bin/python prep.py --source ~/Downloads/ICPSR_300499-V1.1/deidentified_follows_edgelist.parquet \
     --before 2023-06-01 --out /tmp/cmp/bsky-5m
 /tmp/cmpvenv/bin/python compare.py --graph /tmp/cmp/bsky-5m --out /tmp/cmp/bsky-5m-out \

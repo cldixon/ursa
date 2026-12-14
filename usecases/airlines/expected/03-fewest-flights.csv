@@ -1,0 +1,5 @@
+flight,from_code,from_city,to_code,to_city
+1,USH,Ushuaia,EZE,Buenos Aires
+2,EZE,Buenos Aires,FRA,Frankfurt
+3,FRA,Frankfurt,OSL,Oslo
+4,OSL,Oslo,LYR,Svalbard

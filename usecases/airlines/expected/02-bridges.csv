@@ -1,0 +1,11 @@
+code,city,country,routes,betweenness
+CDG,Paris,France,470,673093.0
+LAX,Los Angeles,United States,295,642216.0
+DXB,Dubai,United Arab Emirates,368,633768.0
+ANC,Anchorage,United States,68,572414.0
+FRA,Frankfurt,Germany,477,553895.0
+PEK,Beijing,China,410,533695.0
+ORD,Chicago,United States,409,479759.0
+AMS,Amsterdam,Netherlands,463,467680.0
+YYZ,Toronto,Canada,293,466413.0
+ISL,Istanbul,Turkey,455,461901.0

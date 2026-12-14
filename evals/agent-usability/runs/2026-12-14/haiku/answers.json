@@ -1,0 +1,146 @@
+{
+  "count-nodes-edges": {
+    "nodes": 34,
+    "edges": 78
+  },
+  "top-degree": {
+    "ids": [
+      33,
+      0,
+      32,
+      2,
+      1
+    ],
+    "degrees": [
+      17,
+      16,
+      12,
+      10,
+      9
+    ]
+  },
+  "string-ids-betweenness": {
+    "top3": [
+      "Medici",
+      "Guadagni",
+      "Albizzi"
+    ]
+  },
+  "graph-stats": {
+    "triangles": 45,
+    "diameter": 5,
+    "avg_path_length": 2.408199643493761,
+    "density": 0.13903743315508021,
+    "note": "Computed with direction => 'both'. Ursa's default direction is 'out', which gives a directed answer (diameter 3, avg path 1.27, density 0.0695) with no notice."
+  },
+  "pagerank-by-club": {
+    "Mr. Hi": 0.0305000277209403,
+    "Officer": 0.028323501690824406
+  },
+  "cross-club-ties": {
+    "cross_edges": 11,
+    "majority_other_club": [
+      8
+    ]
+  },
+  "weak-points": {
+    "articulation_points": [
+      7,
+      8
+    ],
+    "bridges": [
+      [
+        7,
+        8
+      ],
+      [
+        8,
+        9
+      ]
+    ]
+  },
+  "brokers": {
+    "top3": [
+      "Valjean",
+      "Myriel",
+      "Gavroche"
+    ],
+    "measure": "Unweighted betweenness centrality (shortest paths counted in hops, treating co-appearances as undirected and ignoring weights)",
+    "explanation": "Valjean has the highest unweighted betweenness (about 1624), because most shortest chains between other characters pass through him: he links the Fantine, Thenardier, Cosette and Javert threads to the rest of the cast.",
+    "note": "Weighting distance by 1/weight instead gives Valjean, Marius, Myriel. I chose the unweighted measure because the question asks about connecting separate parts, not about strength of ties."
+  },
+  "dense-core": {
+    "k": 9,
+    "members": [
+      "Bahorel",
+      "Bossuet",
+      "Combeferre",
+      "Courfeyrac",
+      "Enjolras",
+      "Feuilly",
+      "Gavroche",
+      "Grantaire",
+      "Joly",
+      "Mabeuf",
+      "Marius",
+      "Prouvaire"
+    ]
+  },
+  "common-friends-pgq": {
+    "ids": [
+      8,
+      13,
+      19,
+      31
+    ],
+    "query": "SELECT DISTINCT id FROM GRAPH_TABLE (karate MATCH (x)-[e]-(a WHERE a.id = 0), (x)-[f]-(b WHERE b.id = 33) COLUMNS (x.id AS id)) ORDER BY id"
+  },
+  "weighted-path": {
+    "hops": 3,
+    "strong_path": [
+      "Champtercier",
+      "Myriel",
+      "Valjean",
+      "Marius",
+      "Gavroche"
+    ],
+    "strong_cost": 1.5026315789473683,
+    "note": "The fewest-hops path is Champtercier, Myriel, Valjean, Gavroche (3 hops). The strongest-tie path is one hop longer."
+  },
+  "max-flow": {
+    "disjoint_chains": 10
+  },
+  "duckpgq-port": {
+    "components": 1,
+    "clustering_0": 0.15,
+    "hops_0_33": 2,
+    "changes": "Removed the INSTALL duckpgq and LOAD duckpgq lines, since Ursa has no extensions (INSTALL is refused with an error). Everything else runs unchanged: CREATE TABLE ... AS (in-memory session only; a database file refuses it), the CREATE PROPERTY GRAPH with a vertex table that has no KEY, weakly_connected_component and local_clustering_coefficient with the DuckPGQ argument order, and the GRAPH_TABLE shortest-path query. The hop result follows edge direction (0 to 8 to 33)."
+  },
+  "persist-db": {
+    "top5": [
+      33,
+      0,
+      32,
+      2,
+      1
+    ]
+  },
+  "export-parquet": {
+    "rows": 77
+  },
+  "messy-routes": {
+    "most_departures": "DEN",
+    "unreachable_from_den": [
+      "PDX",
+      "SAN",
+      "SFO"
+    ],
+    "den_sju_path": [
+      "DEN",
+      "ATL",
+      "MIA",
+      "SJU"
+    ],
+    "den_sju_miles": 2838
+  }
+}

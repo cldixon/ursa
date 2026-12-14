@@ -1,8 +1,7 @@
-"""Scale test of the ``ursa`` SQL binary, with the Python library alongside.
+"""Scale test of the ``ursa`` SQL binary.
 
-Every step runs as its own process, so each one's wall time and memory are
-its own: the release ``ursa`` binary for SQL, and a fresh interpreter for the
-Python library. Memory is the child's own peak footprint, measured as
+Every step runs as its own process (the release ``ursa`` binary), so each
+one's wall time and memory are its own. Memory is the child's own peak footprint, measured as
 ``bluesky_cloud/run.py`` measures it (#533): on Linux the peak of ``RssAnon +
 RssShmem`` sampled from ``/proc``, on macOS the lifetime peak
 ``phys_footprint``. Neither counts the clean file pages of a memory-mapped
@@ -29,10 +28,8 @@ Per dataset (an ``rmat-<size>-<int|str>.parquet`` from ``gen.py``), in a fresh
 
 Each SQL step reports the graph indexes it built and loaded
 (``URSA_INDEX_STATS=1``); after ``first_query`` the stored index's size on
-disk is recorded. The Python steps scan the same Parquet with
-``ur.scan_edges`` and ``.collect()`` the same algorithm with the same
-parameters; with no stored index, each builds its index afresh. Both report
-the number of result rows, so the two can be checked against each other.
+disk is recorded. Each step reports the number of result rows. (The CSV's
+``engine`` and ``inner_s`` columns are kept so older rows still load.)
 
 A step that runs past ``--timeout`` or whose memory passes ``--mem-limit-gb`` is
 killed and recorded as ``timeout`` or ``memory``; a failing step is recorded
@@ -42,7 +39,7 @@ Raw rows go to ``--out`` (CSV, appended with a run id), and a summary table is
 printed (medians over ``--repeat`` runs). Usage::
 
     cargo build --release -p ursa-cli
-    uv run --group bench python benchmarks/sql_scale/run.py \\
+    uv run --no-project --with pyarrow python benchmarks/sql_scale/run.py \\
         --data DIR --work DIR --out results.csv
     python benchmarks/sql_scale/run.py --help
 """
@@ -52,7 +49,6 @@ from __future__ import annotations
 import argparse
 import csv
 import importlib.util
-import json
 import os
 import platform
 import re
@@ -90,16 +86,6 @@ SQL_STEPS = [
     "hop",
     "weighted",
     "weighted_again",
-    "algorithms",
-]
-PY_STEPS = [
-    "first_query",
-    "pagerank_both",
-    "components",
-    "louvain",
-    "degree",
-    "hop",
-    "weighted",
     "algorithms",
 ]
 
@@ -225,40 +211,6 @@ def sql_steps(edges: Path, weighted: Path | None, seeds: list) -> dict[str, str]
     return steps
 
 
-# The Python child: import, scan, build and compute, timing the part after the
-# import. One step per process, as the SQL steps are.
-PY_CHILD = r"""
-import json, sys, time
-t0 = time.perf_counter()
-import ursa as ur
-t1 = time.perf_counter()
-step, path, wpath, seeds = sys.argv[1], sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
-e = ur.scan_edges(path, src="src", dst="dst")
-if step == "first_query":
-    f = ur.pagerank(e).collect()
-elif step == "pagerank_both":
-    f = ur.pagerank(e, direction="both").collect()
-elif step == "components":
-    f = ur.connected_components(e).collect()
-elif step == "louvain":
-    f = ur.louvain(e, seed=1).collect()
-elif step == "degree":
-    f = ur.degree(e).collect()
-elif step == "hop":
-    f = ur.hop(e, n=2).from_(seeds).collect()
-elif step == "weighted":
-    w = ur.scan_edges(wpath, src="src", dst="dst")
-    f = ur.pagerank(w, weight=ur.col("weight")).collect()
-elif step == "algorithms":
-    f = e.nodes().with_columns(
-        degree=ur.degree(e), pagerank=ur.pagerank(e), louvain=ur.louvain(e, seed=1)
-    ).collect()
-else:
-    raise SystemExit(f"unknown step {step}")
-t2 = time.perf_counter()
-print(json.dumps({"rows": len(f), "import_s": t1 - t0, "inner_s": t2 - t1}))
-"""
-
 STATS = re.compile(r"graph indexes built (\d+), loaded (\d+)")
 
 
@@ -289,63 +241,33 @@ def run_dataset(
     env = {**os.environ, "URSA_INDEX_STATS": "1"}
     limit = args.mem_limit_gb * 1024
 
-    if "sql" in args.engines:
-        dbdir = work / name
-        if dbdir.exists():
-            for p in sorted(dbdir.rglob("*"), reverse=True):
-                p.unlink() if p.is_file() else p.rmdir()
-        dbdir.mkdir(parents=True, exist_ok=True)
-        db = dbdir / f"{name}.ursa"
-        for step, query in sql_steps(edges, weighted, seeds).items():
-            if args.steps and step not in args.steps:
-                continue
-            status, wall, mem, rss, out, err = measure(
-                [str(args.ursa), str(db), "-c", query],
-                cwd=dbdir,
-                env=env,
-                timeout=args.timeout,
-                mem_limit_mb=limit,
-            )
-            row = Row(run_id, name, edges_count, "sql", step, rep, status, wall, mem, rss)
-            if m := STATS.search(err):
-                row.built, row.loaded = int(m[1]), int(m[2])
-            row.rows = first_number(out)
-            if status != "ok":
-                row.note = err.strip().splitlines()[-1][:200] if err.strip() else ""
-            if step == "first_query":
-                row.index_bytes = index_bytes(db)
-            rows.append(row)
-            print(fmt_row(row), file=sys.stderr, flush=True)
+    dbdir = work / name
+    if dbdir.exists():
+        for p in sorted(dbdir.rglob("*"), reverse=True):
+            p.unlink() if p.is_file() else p.rmdir()
+    dbdir.mkdir(parents=True, exist_ok=True)
+    db = dbdir / f"{name}.ursa"
+    for step, query in sql_steps(edges, weighted, seeds).items():
+        if args.steps and step not in args.steps:
+            continue
+        status, wall, mem, rss, out, err = measure(
+            [str(args.ursa), str(db), "-c", query],
+            cwd=dbdir,
+            env=env,
+            timeout=args.timeout,
+            mem_limit_mb=limit,
+        )
+        row = Row(run_id, name, edges_count, "sql", step, rep, status, wall, mem, rss)
+        if m := STATS.search(err):
+            row.built, row.loaded = int(m[1]), int(m[2])
+        row.rows = first_number(out)
+        if status != "ok":
+            row.note = err.strip().splitlines()[-1][:200] if err.strip() else ""
+        if step == "first_query":
+            row.index_bytes = index_bytes(db)
+        rows.append(row)
+        print(fmt_row(row), file=sys.stderr, flush=True)
 
-    if "python" in args.engines:
-        for step in PY_STEPS:
-            if args.steps and step not in args.steps:
-                continue
-            if step == "weighted" and weighted is None:
-                continue
-            status, wall, mem, rss, out, err = measure(
-                [
-                    str(args.python),
-                    "-c",
-                    PY_CHILD,
-                    step,
-                    str(edges),
-                    str(weighted or ""),
-                    json.dumps(seeds),
-                ],
-                cwd=work,
-                env=os.environ.copy(),
-                timeout=args.timeout,
-                mem_limit_mb=limit,
-            )
-            row = Row(run_id, name, edges_count, "python", step, rep, status, wall, mem, rss)
-            if status == "ok":
-                result = json.loads(out.strip().splitlines()[-1])
-                row.rows, row.inner_s = result["rows"], result["inner_s"]
-            else:
-                row.note = err.strip().splitlines()[-1][:200] if err.strip() else ""
-            rows.append(row)
-            print(fmt_row(row), file=sys.stderr, flush=True)
     return rows
 
 
@@ -391,20 +313,20 @@ def summary(rows: list[Row]) -> str:
         if idx:
             out.append(f"Stored index: {idx / 2**20:.0f} MiB\n")
         out.append("Each cell: wall time / memory MB (peak RSS MB), medians.\n")
-        out.append("| step | SQL | Python | SQL built/loaded |")
-        out.append("|---|---|---|---|")
+        out.append("| step | SQL | built/loaded |")
+        out.append("|---|---|---|")
         for step in SQL_STEPS:
-            s, p = by.get(("sql", step), []), by.get(("python", step), [])
-            if not s and not p:
+            s = by.get(("sql", step), [])
+            if not s:
                 continue
             bl = f"{s[0].built}/{s[0].loaded}" if s and s[0].built is not None else ""
-            out.append(f"| {step} | {cell(s)} | {cell(p)} | {bl} |")
+            out.append(f"| {step} | {cell(s)} | {bl} |")
     return "\n".join(out)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Scale test of the ursa SQL binary (and the Python library).",
+        description="Scale test of the ursa SQL binary.",
     )
     parser.add_argument("--data", type=Path, required=True, help="directory of gen.py output")
     parser.add_argument("--work", type=Path, required=True, help="directory for .ursa files")
@@ -417,13 +339,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--ursa", type=Path, default=REPO / "target" / "release" / "ursa", help="ursa binary"
     )
-    parser.add_argument(
-        "--python",
-        type=Path,
-        default=Path(sys.executable),
-        help="interpreter with ursa installed (default: this one)",
-    )
-    parser.add_argument("--engines", default="sql,python", help="default: %(default)s")
     parser.add_argument("--steps", default="", help="only these steps (comma-separated)")
     parser.add_argument("--timeout", type=float, default=900, help="seconds per step")
     parser.add_argument(
@@ -432,7 +347,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repeat", type=int, default=1, help="runs of every step (median)")
     parser.add_argument("--label", default="", help="free text stored with every row")
     args = parser.parse_args(argv)
-    args.engines = set(args.engines.split(","))
     args.steps = set(filter(None, args.steps.split(",")))
     args.work.mkdir(parents=True, exist_ok=True)
 

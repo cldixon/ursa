@@ -61,7 +61,7 @@ CREATE PROPERTY GRAPH karate
 - The source and destination columns must both be integers (of any width) or both strings. Cast in the view if they aren't.
 - A graph is a schema: `karate.edges` and `karate.nodes` are tables.
 - With `VERTEX TABLES`, the vertex table's keys are the nodes: a node on no edge is still a node (degree 0, a row in every algorithm's result). An edge whose source or destination is not a key is dropped, as in DuckPGQ; `describe(g)` counts them in `n_dropped_edges`. An edge with a NULL source or destination is dropped and counted the same way, with or without a vertex table, by every algorithm, traversal and `GRAPH_TABLE` alike; without a vertex table its other end is a node only if another edge has it. `g.nodes` lists exactly the nodes the algorithms see; `g.edges` is every row of the edge table. A vertex table's key must be unique and not NULL: one with a duplicate or NULL key is refused by the algorithms, `g.nodes` and `GRAPH_TABLE` alike (from 0.12), so deduplicate it in a view first (`SELECT DISTINCT ON (id) * FROM t WHERE id IS NOT NULL ORDER BY id`). (From `ursa` 0.7; in 0.6.0 the algorithms see only the edges' endpoints.) Keys with no edges cost the algorithms next to nothing (from 0.8), but they count: PageRank's scores sum to 1 over every key, so more keys means lower scores, and each is a community of its own, so count communities as `SELECT count(*) FROM (SELECT louvain FROM louvain(g) GROUP BY louvain HAVING count(*) > 1)`, not `count(DISTINCT louvain)`.
-- A subgraph is a graph over a view that filters the edges. With the parent's `VERTEX TABLES`, it keeps every node (as a Python filtered frame does); without, its nodes are only the endpoints of the kept edges. `describe(g, nodes => 'touched')` counts only the nodes on a kept edge.
+- A subgraph is a graph over a view that filters the edges. With the parent's `VERTEX TABLES`, it keeps every node; without, its nodes are only the endpoints of the kept edges. `describe(g, nodes => 'touched')` counts only the nodes on a kept edge.
 - The syntax is SQL/PGQ's, so DuckPGQ graph definitions run as written (from `ursa` 0.7; 0.6.0 takes one vertex table with a `KEY` and one edge table). A graph can have several vertex and edge tables, `AS` names, `LABEL` and `PROPERTIES`. A vertex `KEY` can be left out: it is then the table's primary key, or the column the edges `REFERENCES`. Keys are one column.
 - An algorithm runs on one vertex table and one edge table. With one edge table the pair is implied (`pagerank(karate)`); otherwise name it after the graph, as DuckPGQ does: `pagerank(social, person, knows)`. A graph of several tables has no `nodes`/`edges` tables; query its tables by their own names.
 
@@ -99,16 +99,18 @@ LIMIT 3;
 │  id   │      pagerank       │
 │ Int64 │       Float64       │
 ├───────┼─────────────────────┤
-│    33 │ 0.10345460652842155 │
-│     0 │ 0.09923208031303205 │
-│    32 │ 0.07330616298815512 │
+│    33 │ 0.10346302655532816 │
+│     0 │ 0.09922606398153283 │
+│    32 │ 0.07331263552568053 │
 └───────┴─────────────────────┘
 ```
 
 - An algorithm returns one row per node: `id` plus a column named after the function (`pagerank`, `degree`, `louvain`, ...). Rows have no order: always `ORDER BY`.
 - A statistic (`density`, `diameter`, `avg_path_length`, `describe`) returns one row.
-- An answer that is not final by default comes with a notice on stderr (from 0.16): `pagerank` (defaults `max_iter => 100`, `tol => 1e-6`, NetworkX's, and NetworkX's stop: total change under node count × `tol`) and `label_propagation` (`max_iter => 100` sweeps) say when they stop at `max_iter` before converging; raise `max_iter`. `diameter` is exact by default up to 2^30 node and edge visits (any graph of 4,096 nodes and 258,000 edges), and above that a lower bound from 128 sources, with a notice; `approximate => false` is always exact, `approximate => true` always the bound.
-- Weak points: `articulation_points(g)` returns per node `articulation_point` (removing it splits its component), `pieces` (how many parts the component falls into without it) and `stranded` (nodes outside the largest part); `core_number(g)` the node's k-core number, each neighbour counted once. `bridges(g)` returns one row per edge whose removal splits a component, not per node: `src`, `dst` and `edge` (the edge table's row, from 0), ordered by `edge`. Two rows the same way between two nodes are two edges, so neither is a bridge; a row each way is one edge. All three read edges as undirected and take no direction.
+- An answer that is not final by default comes with a notice on stderr (from 0.16): `pagerank` (defaults `max_iter => 100`, `tol => 1e-6`, NetworkX's values, with the field's usual stop: total (L1) change of the scores under `tol`, not NetworkX's looser node count × `tol`) and `label_propagation` (`max_iter => 100` sweeps) say when they stop at `max_iter` before converging; raise `max_iter`. `diameter` is exact by default up to 2^30 node and edge visits (any graph of 4,096 nodes and 258,000 edges), and above that a lower bound from 128 sources, with a notice; `approximate => false` is always exact, `approximate => true` always the bound.
+- Weak points: `articulation_points(g)` returns per node `articulation_point` (removing it splits its component), `pieces` (how many parts the component falls into without it) and `stranded` (nodes outside the largest part); with node weights, `values => (SELECT id, value FROM ...)` or `attribute => <expr over the node table>`, also `stranded_weight` (the stranded nodes' total weight, e.g. passengers; no value weighs 0); `core_number(g)` the node's k-core number, each neighbour counted once. `bridges(g)` returns one row per edge whose removal splits a component, not per node: `src`, `dst` and `edge` (the edge table's row, from 0), ordered by `edge`. Two rows the same way between two nodes are two edges, so neither is a bridge; a row each way is one edge. All three read edges as undirected and take no direction.
+- `edge_betweenness(g, sample =>, weight =>, seed =>, direction =>)` (from 0.16): Brandes betweenness per edge, unnormalized, one `(src, dst, edge, edge_betweenness)` row per edge ordered by `edge`, not per node. Every row is its own edge, so parallel rows share a pair; a self-loop scores 0. With `direction => 'both'`, one row per pair of nodes joined either way, named by its first row (as `bridges`). It does not go inside `algorithms()`.
+- What-if, without a second graph (from 0.16): every algorithm, statistic and `algorithms()` takes `exclude => <node ids>` (a query of one column, a list or one id, as `seeds`) and `exclude_edges => (SELECT src, dst FROM ...)` (each edge's source and destination ids). An excluded node leaves the graph with its edges, as NetworkX's `remove_nodes_from`: no row for it, and it counts toward nothing (PageRank, closeness, statistics count only the nodes left). An excluded edge is a stored row `src -> dst`, as `remove_edges_from`; give both directions to close a route stored both ways. Every other node stays. `connected_components(flights, exclude => (SELECT id FROM airports WHERE code = 'DEN'))`. Component labels match the run without the exclusion. Traversals take both too (no step onto an excluded node; an excluded seed, source or target gives no rows). To sweep, closing each node of a list in turn, use a `LATERAL` join: `SELECT h.code, count(DISTINCT c.connected_components) FROM hubs h, LATERAL connected_components(flights, exclude => h.id) c GROUP BY h.code` runs one call per row (also `LEFT JOIN LATERAL ... ON TRUE`, and a LATERAL subquery around a call). `LATERAL GRAPH_TABLE` is still refused.
 - `direction` is `'out'` (the default), `'in'` or `'both'`, in any case. For an undirected edge list stored once per edge, use `'both'` (`'undirected'` is refused). `triangle_count`, `clustering_coefficient`, `louvain`, `label_propagation`, `articulation_points`, `bridges` and `core_number` take no direction: they read the graph as undirected. `connected_components` takes `mode => 'weak'` or `'strong'` instead.
 - Stochastic algorithms take `seed => n` (`random_walk` takes `random_seed => n`). Set it to get the same result twice.
 - Named arguments are written `name => value`; `name = value` and `name := value` work too.
@@ -169,6 +171,8 @@ ORDER BY id;
 │ Valjean │         1 │
 └─────────┴───────────┘
 ```
+
+For places, weight by distance: `haversine(lat1, lon1, lat2, lon2)` is the great-circle distance in kilometres (degrees in, latitude first; a sphere of radius 6371.0088 km; NULL in gives NULL; a latitude beyond ±90 is an error). Join the node coordinates onto the edges in a view, as in `CREATE VIEW routes AS SELECT e.*, haversine(a.lat, a.lon, b.lat, b.lon) AS km FROM edges e JOIN airports a ON a.id = e.src JOIN airports b ON b.id = e.dst`, then pass `weight => km`. DuckDB's `ST_Distance_Sphere` is the same distance in metres.
 
 ## Neighbour aggregation: neighbors_agg()
 
@@ -252,6 +256,7 @@ FROM hop(karate,
 - `shortest_path(g, source =>, target =>, weight =>, direction =>)`: one edge per row with `step` (its 0-based position) and `cost`. Exactly one source and one target. No path, or `source` equal to `target`, gives no rows.
 - `distances(g, source =>, weight =>, direction =>, max_distance =>)`: the distance from one source to every node it reaches, one `(id, distance, hops, predecessor)` row per node, the source included at distance 0 with a NULL `predecessor`. `distance` (Float64) is the least total weight, or without `weight` the number of edges; `hops` is the edges on the path taken and `predecessor` the node before the last. `max_distance` is an inclusive cut-off (NetworkX's `cutoff`). Unreached nodes have no row, so on a disconnected graph only the source's component comes back. Rows are ordered by distance, then hops. Of several shortest paths it takes the one of fewest edges, then the predecessor first in the graph's node order. Use it, not `shortest_path`, for "how far is every node from X".
 - `random_walk(g, seeds =>, steps =>, walks_per_node =>, random_seed =>)`: one `(walk_id, step, id)` row per step.
+- `max_flow(g, source =>, target =>, capacity =>, direction =>)` (from 0.16): one row, `max_flow` (Float64), the most that can go from source to target with each edge carrying at most `capacity` (an expression over the edge columns; without it, 1 per edge, which counts the paths with no edge in common). Parallel rows add up; `direction => 'both'` lets an edge carry either way. `min_cut(...)`, same parameters: the edges that limit it, one `(src, dst, edge, capacity)` row per edge ordered by `edge`, capacities summing to `max_flow` (NetworkX's `minimum_cut`, the cut nearest the target). `max_flow_edges(...)`, same parameters: where the flow goes, one `(src, dst, edge, capacity, flow)` row per edge carrying flow, ordered by `edge`; `src -> dst` is the way the flow runs (as stored for 'out', reversed for 'in', the net way for 'both'), flows conserve at every node but source and target and those leaving source sum to `max_flow`; one maximum flow of many (deterministic, acyclic, no edge both ways), so compare totals, not single edges, with NetworkX's `maximum_flow`. Source equal to target is an error; an id from a query that is not a node gives no rows. `source` and `target` also take several nodes (a list or a query), as a super source and sink: `max_flow(fg, source => ['JFK', 'LGA', 'EWR'], target => ['SFO', 'OAK', 'SJC'], capacity => seats)`; none may be in both. `max_steps => 1` (direct edges only) or `2` (also through one other node: nonstop plus one-stop capacity) limits the paths, on all three; 3 or more is refused for now.
 - A literal id that is not a node of the graph is an error (`hop(seeds =>): 99 is not a node of graph 'karate'`). Ids from a subquery that are not nodes are skipped, with a notice of how many.
 - `induced_edges(g, nodes =>)`: the graph's edges whose two ends are both in `nodes` (a list or a query, as seeds), one `(src, dst, edge)` row per edge; `edge` is its row in the edge table. Read from the index: use it instead of `WHERE src IN (…) AND dst IN (…)` on the edge table.
 
@@ -297,9 +302,9 @@ ORDER BY b.club;
 Write the standard form first; Ursa's additions are extensions, and a query that uses one runs on Ursa only.
 
 - **Standard (SQL/PGQ):** `CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person) EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id) LABEL Knows)`, and `SELECT * FROM GRAPH_TABLE (g MATCH (a:Person)-[k:Knows]->(b) COLUMNS (a.id, b.id))`. A statement never starts with `MATCH`, and there is no `RETURN`: that is Cypher, and Ursa refuses it with the `GRAPH_TABLE` form.
-- **DuckPGQ's algorithm calls (no standard covers algorithms):** a table function with the graph, a vertex table and an edge table, by position: `pagerank(pg, Student, know)`. DuckPGQ's names run too, with DuckPGQ's columns: `weakly_connected_component(pg, Student, know)` returns `id, componentid` (it is `connected_components(mode => 'weak')`), and `local_clustering_coefficient(pg, Student, know)` returns `id, local_clustering_coefficient`. Unquoted names fold to lower case, so write `componentId` without quotes. Values are NetworkX's: DuckPGQ's PageRank scores differ (they sum to 0.94 on its test graph), the order of nodes does not.
-- **Ursa's extensions:** named parameters (`damping => 0.9`), the implied pair on a graph of one edge table (`pagerank(g)`), `g.nodes` and `g.edges`, `algorithms()`, `direction =>`, `hop`, `shortest_path`, `distances`, `random_walk`, `induced_edges`, `neighbors_agg`, the statistics and layouts, and graphs without vertex tables.
-- **Not in Ursa:** DuckPGQ's scalar path functions (`iterativelength`, `shortestpath`, `reachability`, `cheapest_path_length`); match a path with `GRAPH_TABLE … ANY SHORTEST`, or call `shortest_path()`.
+- **DuckPGQ's algorithm calls (no standard covers algorithms):** a table function with the graph, a vertex table and an edge table, by position, bare or as strings as DuckPGQ's docs write them: `pagerank(pg, Student, know)` or `pagerank('pg', 'Person', 'Knows')`. DuckPGQ's names run too, with DuckPGQ's columns: `weakly_connected_component(pg, Student, know)` and `strongly_connected_component(pg, Student, know)` return `id, componentid` (they are `connected_components(mode => 'weak')` and `mode => 'strong'`), and `local_clustering_coefficient(pg, Student, know)` returns `id, local_clustering_coefficient`. DuckPGQ's setup lines, `INSTALL duckpgq`, `LOAD duckpgq` and `SET active_grammar_extensions = ['duckpgq']`, run and do nothing: SQL/PGQ is built in. Unquoted names fold to lower case, so write `componentId` without quotes. Values are NetworkX's: DuckPGQ's PageRank scores differ (they sum to 0.94 on its test graph), the order of nodes does not.
+- **Ursa's extensions:** named parameters (`damping => 0.9`), the implied pair on a graph of one edge table (`pagerank(g)`), `g.nodes` and `g.edges`, `algorithms()`, `direction =>`, `hop`, `shortest_path`, `distances`, `random_walk`, `induced_edges`, `max_flow`, `max_flow_edges`, `min_cut`, `neighbors_agg`, the statistics and layouts, and graphs without vertex tables.
+- **Not in Ursa:** DuckPGQ's scalar path functions (`iterativelength`, `shortestpath`, `reachability`, `cheapest_path_length`); match a path with `GRAPH_TABLE … ANY SHORTEST`, or call `shortest_path()`. DuckPGQ's `dijkstra()`; call `distances(g, source => …, weight => w)`. `PRAGMA show_property_graphs`; use `SHOW GRAPHS`.
 
 ## The .ursa database file
 
@@ -331,20 +336,6 @@ Error: pagerank() takes its parameters by name, as name => value; got 0.9. Write
   |                                ^^^
 ```
 
-**A quoted graph name.** A graph is an identifier, not a string:
-
-```sql
-SELECT * FROM degree('karate');
-```
-
-```text
-Error: the first argument of degree() must be the name of a graph; got 'karate' (write the name without quotes: karate)
- --> <command>:1:22
-  |
-1 | SELECT * FROM degree('karate');
-  |                      ^^^^^^^^
-```
-
 **A chain of `JOIN … USING (id)`.** DataFusion cannot resolve `id` after the second `USING`. Use one `algorithms()` call instead:
 
 ```sql
@@ -367,7 +358,7 @@ SELECT * FROM layout_circle(karate);
 ```
 
 ```text
-Error: there is no graph function 'layout_circle'. The graph functions are: degree, pagerank, connected_components, triangle_count, clustering_coefficient, betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, core_number, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, diameter, describe, hop, shortest_path, distances, random_walk, induced_edges, algorithms
+Error: there is no graph function 'layout_circle'. The graph functions are: degree, pagerank, connected_components, triangle_count, clustering_coefficient, betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, edge_betweenness, core_number, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, diameter, describe, hop, shortest_path, distances, random_walk, induced_edges, max_flow, max_flow_edges, min_cut, algorithms
  --> <command>:1:15
   |
 1 | SELECT * FROM layout_circle(karate);

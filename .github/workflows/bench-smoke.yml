@@ -10,12 +10,14 @@ on:
     paths:
       - "benchmarks/bluesky_cloud/**"
       - "benchmarks/compare/**"
+      - "usecases/_runner/**"
       - ".github/workflows/bench-smoke.yml"
   push:
     branches: [main]
     paths:
       - "benchmarks/bluesky_cloud/**"
       - "benchmarks/compare/**"
+      - "usecases/_runner/**"
       - ".github/workflows/bench-smoke.yml"
   workflow_dispatch:
 
@@ -50,8 +52,8 @@ jobs:
       - name: Python libraries for the comparison
         run: |
           uv venv /tmp/cmpvenv -p 3.12
-          uv pip install -p /tmp/cmpvenv/bin/python "ursa-graph==0.5.0" "igraph==1.0.0" \
-            "networkx==3.7" "rustworkx==0.18.1" pyarrow numpy scipy
+          uv pip install -p /tmp/cmpvenv/bin/python "igraph==1.0.0" "networkx==3.7" \
+            "rustworkx==0.18.1" pyarrow numpy scipy
 
       - name: Synthetic data
         run: |

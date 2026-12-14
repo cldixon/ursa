@@ -17,7 +17,7 @@ use std::process::{Command, Output, Stdio};
 /// A directory holding the data files the page downloads.
 fn data_dir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../python/ursa/datasets/data");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../datasets");
     for file in ["karate_edges.csv", "karate_nodes.csv", "lesmis_edges.csv"] {
         std::fs::copy(data.join(file), dir.path().join(file)).unwrap();
     }
@@ -200,11 +200,11 @@ fn the_getting_started_page_runs_as_written() {
             "│    id    │       pagerank       │",
             "│   Utf8   │       Float64        │",
             "├──────────┼──────────────────────┤",
-            "│ Valjean  │  0.09957628217876385 │",
-            "│ Marius   │ 0.051665652353078385 │",
-            "│ Myriel   │ 0.039250993615993414 │",
-            "│ Cosette  │  0.03691400220269323 │",
-            "│ Enjolras │ 0.036601919123326596 │",
+            "│ Valjean  │   0.0995583148561022 │",
+            "│ Marius   │  0.05166805427412376 │",
+            "│ Myriel   │  0.03923177918504168 │",
+            "│ Cosette  │  0.03690961981216875 │",
+            "│ Enjolras │ 0.036616581510694794 │",
             "└──────────┴──────────────────────┘",
         ])
     );

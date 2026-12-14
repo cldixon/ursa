@@ -21,7 +21,7 @@ use ursa_viz::model::{GraphDelta, GraphResult, Key, Op, Values, NULL};
 
 fn data(file: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../python/ursa/datasets/data")
+        .join("../datasets")
         .join(file)
 }
 

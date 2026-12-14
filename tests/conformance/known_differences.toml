@@ -86,3 +86,99 @@ id     = "duckpgq/pagerank/1"
 kind   = "numeric-reference"
 issue  = 298
 reason = "Results stay pinned to NetworkX (decided 2026-11-06): Ursa's scores sum to 1, DuckPGQ's to 0.94. Every DuckPGQ score is Ursa's times about 0.94, node 4's too, whose score is only the teleport term (it has no in-edges); no node here lacks out-edges, so dangling nodes are not the cause. The order of the nodes is the same (duckpgq/pagerank/2)."
+
+[[difference]]
+id     = "errors/9"
+kind   = "unsupported"
+issue  = 414
+reason = "A GRAPH_TABLE that refers to tables outside it, here through a LATERAL subquery (URSA-141). It used to reach DataFusion's physical planner."
+error  = "GRAPH_TABLE cannot refer to tables outside it yet"
+
+[[difference]]
+id     = "duckpgq/dijkstra/1"
+kind   = "unsupported"
+reason = "DuckPGQ added dijkstra() in December 2026, outside its documentation (URSA-145). It returns every vertex, NULL for one not reached, typed as the weight is; Ursa's distances() returns only the nodes reached, as FLOAT64. The name waits until DuckPGQ's signature settles; the refusal names distances()."
+error  = "dijkstra\\(\\) is DuckPGQ's name, which Ursa does not run yet; .*distances\\("
+
+# DuckPGQ's documentation examples (duckpgq/docs/, URSA-142).
+
+[[difference]]
+id     = "docs/sql_pgq/9"
+kind   = "deliberate"
+reason = "vertices(p), and the vertices in element_id(p), are the nodes' keys in Ursa, as element_id(a) of a node is; DuckPGQ gives their rowids. edges(p) is the edges' rows in both."
+
+[[difference]]
+id     = "docs/home/3"
+kind   = "deliberate"
+reason = "element_id(p) lists the nodes' keys in Ursa, DuckPGQ their rowids (see docs/sql_pgq/9)."
+
+[[difference]]
+id     = "docs/home/7"
+kind   = "unsupported"
+reason = "An edge table whose two key columns have different types: ticket_flights goes from a text ticket_no to an integer flight_id."
+error  = "must both be integers or both be strings"
+
+[[difference]]
+id     = "docs/home/8"
+kind   = "unsupported"
+reason = "A table has no rowid column in Ursa, so edges(p) cannot be joined back on rowid; join on the edge table's own columns instead."
+error  = "No field named f.rowid"
+
+[[difference]]
+id     = "docs/home/12"
+kind   = "deliberate"
+reason = "A GRAPH_TABLE without COLUMNS returns every named node's and edge's properties in Ursa, as COLUMNS (*) does (#413). DuckPGQ on DuckDB 2.0 returns only the nodes'. Whether to follow is open; see the PR for URSA-142."
+
+[[difference]]
+id     = "docs/property_graph/3"
+kind   = "unsupported"
+reason = "SUMMARIZE PROPERTY GRAPH is a statement, not a subquery, in Ursa, and returns describe(g)'s one row for a graph of one edge table. DuckPGQ returns a row per vertex and edge table, with counts and degree quartiles (URSA-145)."
+error  = "Expected: \\), found: GRAPH"
+
+[[difference]]
+id     = "docs/property_graph/4"
+kind   = "unsupported"
+reason = "Keys of more than one column."
+error  = "multi-column keys are not supported yet"
+
+[[difference]]
+id     = "docs/property_graph/5"
+kind   = "unsupported"
+reason = "DataFusion has no foreign key constraints."
+error  = "Foreign key constraints are not currently supported"
+
+[[difference]]
+id     = "docs/property_graph/6"
+kind   = "unsupported"
+reason = "SOURCE and DESTINATION without KEY, which read the keys from foreign key constraints."
+error  = "SOURCE without KEY is not supported yet"
+
+[[difference]]
+id     = "docs/property_graph/7"
+kind   = "unsupported"
+reason = "DataFusion has no foreign key constraints."
+error  = "Foreign key constraints are not currently supported"
+
+[[difference]]
+id     = "docs/property_graph/8"
+kind   = "unsupported"
+reason = "SOURCE and DESTINATION without KEY are refused before the ambiguity DuckPGQ reports."
+error  = "SOURCE without KEY is not supported yet"
+
+[[difference]]
+id     = "docs/property_graph/13"
+kind   = "unsupported"
+reason = "Ursa has no PRAGMA; the refusal names SHOW GRAPHS."
+error  = "PRAGMA is not supported; .*SHOW GRAPHS for the property graphs"
+
+[[difference]]
+id     = "docs/pragma/1"
+kind   = "unsupported"
+reason = "Ursa has no PRAGMA; the refusal names SHOW GRAPHS."
+error  = "PRAGMA is not supported; .*SHOW GRAPHS for the property graphs"
+
+[[difference]]
+id     = "docs/pragma/3"
+kind   = "unsupported"
+reason = "Ursa has no PRAGMA create_vertex_table; the SQL it runs (docs/pragma/4) works as written."
+error  = "PRAGMA is not supported"

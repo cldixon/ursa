@@ -1,7 +1,7 @@
 //! The M2 surface (#236): every catalog function, `weight =>`, `algorithms()`,
-//! statistics, subgraphs and `ursa_functions()`. Values against the Python
-//! library are in `parity.rs`; this file checks shapes, sharing, the index
-//! cache and the messages.
+//! statistics, subgraphs and `ursa_functions()`. Values against the
+//! reference fixture are in `parity.rs`; this file checks shapes, sharing,
+//! the index cache and the messages.
 
 use std::path::{Path, PathBuf};
 
@@ -14,7 +14,7 @@ use ursa_engine::{new_session, user_message};
 
 fn data(file: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../python/ursa/datasets/data")
+        .join("../datasets")
         .join(file)
 }
 
@@ -269,7 +269,7 @@ async fn algorithms_errors() {
     }
 }
 
-/// Statistics: one row, no `id`, the Python API's parameters.
+/// Statistics: one row, no `id`.
 #[tokio::test]
 async fn statistics_return_one_row() {
     let ctx = session().await;
@@ -287,7 +287,7 @@ async fn statistics_return_one_row() {
 | 34      | 78      | 0.13903743315508021 | 4.588235294117647 | 1            | 0               |
 +---------+---------+---------------------+-------------------+--------------+-----------------+"
     );
-    // Without `full`, n_components is NULL, as in Python.
+    // Without `full`, n_components is NULL.
     assert_eq!(
         csv(
             &ctx,
@@ -378,15 +378,14 @@ async fn weights_match_getting_started() {
 +----------+----------------------+
 | id       | pagerank             |
 +----------+----------------------+
-| Valjean  | 0.09957628217876385  |
-| Marius   | 0.051665652353078385 |
-| Myriel   | 0.039250993615993414 |
-| Cosette  | 0.03691400220269323  |
-| Enjolras | 0.036601919123326596 |
+| Valjean  | 0.0995583148561022   |
+| Marius   | 0.05166805427412376  |
+| Myriel   | 0.03923177918504168  |
+| Cosette  | 0.03690961981216875  |
+| Enjolras | 0.036616581510694794 |
 +----------+----------------------+"
     );
-    // The Python library's louvain(weight=log10(1 + weight), seed=7), over a
-    // frame with that column precomputed.
+    // A weight expression, evaluated per edge (`log` is base 10).
     assert_eq!(
         table(
             &ctx,
@@ -507,8 +506,7 @@ async fn weight_errors() {
 }
 
 /// Getting Started, "Subgraphs": a graph over a filtered view is its own
-/// graph, whose nodes are the endpoints of the kept edges. The Python library
-/// gives 3 for a graph over the same rows.
+/// graph, whose nodes are the endpoints of the kept edges.
 #[tokio::test]
 async fn subgraphs_match_getting_started() {
     let ctx = new_session();
@@ -585,6 +583,7 @@ label_propagation,algorithm
 louvain,algorithm
 articulation_points,algorithm
 bridges,algorithm
+edge_betweenness,algorithm
 core_number,algorithm
 layout_fa2,layout
 layout_fr,layout
@@ -598,8 +597,12 @@ shortest_path,traversal
 distances,traversal
 random_walk,traversal
 induced_edges,traversal
+max_flow,traversal
+max_flow_edges,traversal
+min_cut,traversal
 algorithms,combinator
 weakly_connected_component,algorithm
+strongly_connected_component,algorithm
 local_clustering_coefficient,algorithm
 "
     );
@@ -631,6 +634,28 @@ max_iter,integer,100
 tol,number,1e-6
 weight,expression,NULL
 direction,string,'out'
+exclude,node ids,NULL
+exclude_edges,query,NULL
+"
+    );
+    // Every catalog function, algorithms() and every traversal take the
+    // exclusions, last.
+    assert_eq!(
+        csv(
+            &ctx,
+            "SELECT family, count(*) AS functions \
+             FROM (SELECT family, unnest(parameters) AS p FROM ursa_functions()) \
+             WHERE p['name'] = 'exclude_edges' GROUP BY family ORDER BY family"
+        )
+        .await,
+        "\
+family,functions
+aggregation,1
+algorithm,17
+combinator,1
+layout,2
+statistic,4
+traversal,8
 "
     );
     assert_eq!(
@@ -640,7 +665,8 @@ direction,string,'out'
         )
         .await,
         "name\navg_path_length\nbetweenness\ncloseness\ndegree\ndensity\ndescribe\ndiameter\n\
-         distances\nharmonic\nhop\nneighbors_agg\npagerank\nshortest_path\n"
+         distances\nedge_betweenness\nharmonic\nhop\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\n\
+         pagerank\nshortest_path\n"
     );
     // A traversal's node ids are required; its outputs have the graph's id
     // type.
@@ -657,19 +683,50 @@ name,param,type,default
 hop,seeds,node ids,required
 hop,steps,integer,1
 hop,direction,string,'out'
+hop,exclude,node ids,NULL
+hop,exclude_edges,query,NULL
 shortest_path,source,node id,required
 shortest_path,target,node id,required
 shortest_path,weight,expression,NULL
 shortest_path,direction,string,'out'
+shortest_path,exclude,node ids,NULL
+shortest_path,exclude_edges,query,NULL
 distances,source,node id,required
 distances,weight,expression,NULL
 distances,direction,string,'out'
 distances,max_distance,number or NULL,NULL
+distances,exclude,node ids,NULL
+distances,exclude_edges,query,NULL
 random_walk,seeds,node ids,required
 random_walk,steps,integer,required
 random_walk,walks_per_node,integer,1
 random_walk,random_seed,integer or NULL,NULL
+random_walk,exclude,node ids,NULL
+random_walk,exclude_edges,query,NULL
 induced_edges,nodes,node ids,required
+induced_edges,exclude,node ids,NULL
+induced_edges,exclude_edges,query,NULL
+max_flow,source,node ids,required
+max_flow,target,node ids,required
+max_flow,capacity,expression,NULL
+max_flow,direction,string,'out'
+max_flow,max_steps,integer or NULL,NULL
+max_flow,exclude,node ids,NULL
+max_flow,exclude_edges,query,NULL
+max_flow_edges,source,node ids,required
+max_flow_edges,target,node ids,required
+max_flow_edges,capacity,expression,NULL
+max_flow_edges,direction,string,'out'
+max_flow_edges,max_steps,integer or NULL,NULL
+max_flow_edges,exclude,node ids,NULL
+max_flow_edges,exclude_edges,query,NULL
+min_cut,source,node ids,required
+min_cut,target,node ids,required
+min_cut,capacity,expression,NULL
+min_cut,direction,string,'out'
+min_cut,max_steps,integer or NULL,NULL
+min_cut,exclude,node ids,NULL
+min_cut,exclude_edges,query,NULL
 "
     );
     assert_eq!(
@@ -699,6 +756,16 @@ random_walk,id,Int64 or Utf8
 induced_edges,src,Int64 or Utf8
 induced_edges,dst,Int64 or Utf8
 induced_edges,edge,Int64
+max_flow,max_flow,Float64
+max_flow_edges,src,Int64 or Utf8
+max_flow_edges,dst,Int64 or Utf8
+max_flow_edges,edge,Int64
+max_flow_edges,capacity,Float64
+max_flow_edges,flow,Float64
+min_cut,src,Int64 or Utf8
+min_cut,dst,Int64 or Utf8
+min_cut,edge,Int64
+min_cut,capacity,Float64
 "
     );
     assert_eq!(
@@ -766,14 +833,20 @@ async fn every_function_runs_on_an_empty_graph() {
         "SELECT count(*) AS n FROM shortest_path(empty, source => (SELECT 'Valjean'), target \
          => (SELECT 'Marius'), weight => weight)",
         "SELECT count(*) AS n FROM random_walk(empty, seeds => (SELECT 'Valjean'), steps => 3)",
+        "SELECT count(*) AS n FROM max_flow(empty, source => (SELECT 'Valjean'), target \
+         => (SELECT 'Marius'), capacity => weight)",
+        "SELECT count(*) AS n FROM max_flow_edges(empty, source => (SELECT 'Valjean'), \
+         target => (SELECT 'Marius'), direction => 'both')",
+        "SELECT count(*) AS n FROM min_cut(empty, source => (SELECT 'Valjean'), target \
+         => (SELECT 'Marius'))",
     ] {
         assert_eq!(csv(&ctx, sql).await, "n\n0\n", "{sql}");
     }
 }
 
-/// The trivial layouts (`layout_random`, `layout_circle`) are hidden in SQL,
-/// as they are from Python's public API: a call fails as an unknown function
-/// does, and nothing suggests or lists them. `layout_fa2` and `layout_fr`
+/// The trivial layouts (`layout_random`, `layout_circle`) are not functions:
+/// a call fails as an unknown function does, and nothing suggests or lists
+/// them. `layout_fa2` and `layout_fr`
 /// are offered (`tests/layouts.rs`).
 #[tokio::test]
 async fn trivial_layouts_are_hidden() {
@@ -783,8 +856,9 @@ async fn trivial_layouts_are_hidden() {
                     articulation_points, core_number, layout_fa2, layout_fr";
     let all = "degree, pagerank, connected_components, triangle_count, clustering_coefficient, \
                betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, \
-               core_number, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
-               diameter, describe, hop, shortest_path, distances, random_walk, induced_edges, algorithms";
+               edge_betweenness, core_number, layout_fa2, layout_fr, neighbors_agg, density, \
+               avg_path_length, diameter, describe, hop, shortest_path, distances, random_walk, \
+               induced_edges, max_flow, max_flow_edges, min_cut, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
     let unknown_nested = |name: &str| {

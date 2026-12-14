@@ -3,9 +3,8 @@
 //! The pure-Rust heart of Ursa: a compressed-sparse-row (CSR) **topology index**
 //! and the **algorithm kernels** that run over it. This crate has *no* DataFusion
 //! dependency — it takes Arrow columns (or plain dense slices) plus a shared
-//! [`Topology`] in, and hands plain Rust vectors out. `ursa-plan` is responsible
-//! for wrapping these kernels as DataFusion `ExecutionPlan`s; `ursa-py` exposes
-//! them to Python.
+//! [`Topology`] in, and hands plain Rust vectors out. `ursa-engine` wraps these
+//! kernels as DataFusion table functions and graph nodes for the SQL engine.
 //!
 //! The governing rule (from the design spec):
 //!

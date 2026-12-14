@@ -1,7 +1,7 @@
 //! Traversals as table functions: `hop`, `shortest_path`, `distances` and
 //! `random_walk`, their node-id arguments (a list, a subquery, one id), plans
-//! and errors. Their values against the Python library are in `parity.rs`;
-//! `distances`, which the Python library does not have, is held to
+//! and errors. Their values against the reference fixture are in
+//! `parity.rs`; `distances`, which the fixture does not have, is held to
 //! NetworkX's values here.
 
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use ursa_engine::{new_session, user_message};
 
 fn data(file: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../python/ursa/datasets/data")
+        .join("../datasets")
         .join(file)
 }
 
@@ -281,8 +281,7 @@ async fn node_ids_three_ways() {
     assert_eq!(rows(&ctx, sql).await, 2);
 }
 
-/// An id that is not in the graph reaches nothing, as in the Python library
-/// (#225); so does a null, an empty list, or a subquery with no rows.
+/// An id that is not in the graph reaches nothing (#225); so does a null, an empty list, or a subquery with no rows.
 #[tokio::test]
 async fn no_ids_reach_nothing() {
     let ctx = karate_and_lesmis().await;

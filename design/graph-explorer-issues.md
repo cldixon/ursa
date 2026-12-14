@@ -40,7 +40,7 @@ Drafts for the design in [`graph-explorer.md`](graph-explorer.md), ready to file
 
 **For #343** (add to part 2):
 
-> Part 2 is re-planned on `design/graph-explorer.md` §8 as P5-1 … P5-4: the widget and the export use the same result → graph rules (in `ursa-engine`), the same wire format and the same panels as the shell.
+> Part 2 is re-planned on `design/graph-explorer.md` §8 as P5-1, P5-3 and P5-4: the export uses the same result → graph rules (in `ursa-engine`), the same wire format and the same panels as the shell.
 
 ---
 
@@ -71,7 +71,7 @@ Drafts for the design in [`graph-explorer.md`](graph-explorer.md), ready to file
 
 **Parent:** #280. **Depends on:** P0-1.
 
-**Goal.** The logic that turns a source and its `NODES`, `SIZE BY` and `COLOR BY` clauses into a graph is usable by the CLI and Python, not only the browser.
+**Goal.** The logic that turns a source and its `NODES`, `SIZE BY` and `COLOR BY` clauses into a graph is usable by the CLI, not only the browser.
 
 **Scope.**
 - Move `ursa-wasm/src/graph.rs` (parsing the clauses, `Source`, `build_indexed`, `resolve`, `size_by`, `color_by`) to `ursa-engine/src/graph/view/`. `ursa-engine` depends on `ursa-viz` with default features off.
@@ -691,7 +691,7 @@ This is the stopgap for the full rules (P1-3), small enough to ship first.
 
 ## Phase 5: beyond the web
 
-### P5-1 `[viz] ursa-viz/ui: the explorer's panels as a framework-free module the shell and the widget share`
+### P5-1 `[viz] ursa-viz/ui: the explorer's panels as a framework-free module the shell and the HTML export share`
 
 **Parent:** #343. **Depends on:** P1-8; P2-5 for the inspector.
 
@@ -700,44 +700,27 @@ This is the stopgap for the full rules (P1-3), small enough to ship first.
 **Scope.**
 - `ursa-viz/ui/` as ES modules with no dependencies and no build step: `mountExplorer(element, {view, onCommand, theme})`, plus the UGR reader (P0-1). Styled by CSS custom properties with defaults; no global styles.
 - Move the shell's legend, tooltip, selection, inspector and label overlay into it. `web/public/graph.js` keeps only the shell's wiring (the terminal's queue, the pane, timings).
-- `onCommand(text)` is the only way out: the shell feeds it to the terminal, a widget sends it to its kernel, an exported page handles the local ones.
+- `onCommand(text)` is the only way out: the shell feeds it to the terminal, an exported page handles the local ones.
 - Works under the shell's CSP (no inline style attributes beyond what the CSP allows, no `eval`), and in a shadow root.
 
 **Acceptance.** e2e passes with the shell using the module. A static test page mounts the explorer on a UGR fixture with no shell and passes the same hover, select and legend checks.
 
 **Tests.** e2e; a bun + Playwright test of the standalone page.
 
-### P5-2 `[python] ur.view(…): a notebook widget on the shared core, with expansion in the kernel`
-
-**Parent:** #343 (part 2). **Depends on:** P0-1, P0-2, P5-1; P2-1 for expansion.
-
-**Goal.** The same view in Jupyter, VS Code and Colab, from any Arrow table or SQL result.
-
-**Scope.**
-- `ur.view(result, on=None, size=None, color=None, …)` accepts an Arrow table, a SQL result or a graph, applies the result → graph rules in `ursa-engine` through `ursa-py`, and returns an anywidget.
-- The wheel carries the `ursa-viz` web bundle and `ui/` behind the `ursa-graph[viz]` extra. The graph travels as one UGR buffer.
-- The layout runs in the kernel on every core (`Fa2Multilevel` natively) and streams positions; saved positions skip it.
-- With a session behind the result, the widget's commands go to the kernel: `.expand` runs `hop` and `induced_edges` on the native engine (on a `.ursa` database, the memory-mapped index) and returns a delta. Without one, the local commands only.
-- `view.selection` is readable from Python.
-
-**Acceptance.** In a headless notebook run, `ur.view(sql("SELECT * FROM hop(…)"))` draws rings; a simulated double-click returns a delta from the kernel in ≤50 ms on a 1M-edge stored database; `view.selection` reflects a click.
-
-**Tests.** The widget's model round-trips; a headless browser test of the front end on fixtures (reusing `ursa-viz/tests/browser/view.ts`); a kernel-side test of the command handler.
-
-### P5-3 `[python] HTML export: one self-contained file with saved positions and an optional halo`
+### P5-3 `[viz] HTML export: one self-contained file with saved positions and an optional halo`
 
 **Parent:** #343 (part 2). **Depends on:** P0-1, P5-1.
 
-**Goal.** `ur.view(…).save("graph.html")` gives a page that opens anywhere, drawn.
+**Goal.** An exported `graph.html` opens anywhere, drawn.
 
 **Scope.**
 - One file: the wasm bundle (gzip, base64, decompressed with `DecompressionStream`), `ui/`, and the UGR payload with positions computed before export.
 - No engine and no network. Local commands work: select, hide, pin, search within the view, undo, fit.
 - `halo=1` also embeds the neighbours of the shown nodes and the edges among them, hidden, so `.expand` works one step offline.
 - Works from `file://` (no workers from files: the layout is precomputed, and nothing needs a worker). No shared memory.
-- The exporter is Rust in `ursa-engine::graph::view` (so P5-4 can call it), exposed through `ursa-py`.
+- The exporter is Rust in `ursa-engine::graph::view`, so P5-4 can call it.
 
-**Acceptance.** The file opens from disk in headless Chromium with no network and draws the same frame as the widget (read back). karate's file is under 2 MB. With `halo=1`, expanding a boundary node adds its neighbours.
+**Acceptance.** The file opens from disk in headless Chromium with no network and draws the same frame as the shell (read back). karate's file is under 2 MB. With `halo=1`, expanding a boundary node adds its neighbours.
 
 **Tests.** A headless test opening the file from `file://`; size check.
 

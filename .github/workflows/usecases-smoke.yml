@@ -1,0 +1,110 @@
+name: Use cases smoke
+
+# Every use case's committed sample (usecases/*/sample/) against an `ursa`
+# built from this commit: each query runs in its own process through the
+# shared runner and its answer is checked against usecases/*/expected/. Then
+# each use case's comparison (usecases/*/compare/compare.py), on the sample
+# only, with the libraries pinned in its usecase.toml. Seconds of work after
+# the build; not a timing gate. See usecases/README.md.
+on:
+  pull_request:
+    paths:
+      - "usecases/**"
+      - "ursa-core/**"
+      - "ursa-engine/**"
+      - "ursa-sql/**"
+      - "ursa-io/**"
+      - "ursa-cli/**"
+      - "ursa-shell/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/usecases-smoke.yml"
+  push:
+    branches: [main]
+    paths:
+      - "usecases/**"
+      - "ursa-core/**"
+      - "ursa-engine/**"
+      - "ursa-sql/**"
+      - "ursa-io/**"
+      - "ursa-cli/**"
+      - "ursa-shell/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/usecases-smoke.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  smoke:
+    name: use cases (sample)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.97.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: usecases-release
+
+      - name: Build ursa
+        run: |
+          cargo build --release --locked -p ursa-cli
+          echo "$GITHUB_WORKSPACE/target/release" >> "$GITHUB_PATH"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Python for the comparisons
+        run: |
+          uv venv /tmp/cmpvenv -p 3.12
+          uv pip install -p /tmp/cmpvenv/bin/python "networkx==3.7" "igraph==1.0.0" \
+            pyarrow numpy scipy
+
+      - name: Every use case's sample, checked
+        run: |
+          ursa --version
+          status=0
+          for d in usecases/*/; do
+            slug=$(basename "$d")
+            case "$slug" in _*) continue ;; esac
+            [ -d "$d/sample" ] || continue
+            echo "::group::$slug"
+            python3 "$d/run.py" --size sample --out "/tmp/usecases/$slug/sample" || status=1
+            echo "::endgroup::"
+          done
+          exit $status
+
+      - name: Every use case's comparison, on the sample
+        run: |
+          status=0
+          for d in usecases/*/; do
+            slug=$(basename "$d")
+            case "$slug" in _*) continue ;; esac
+            [ -f "$d/compare/compare.py" ] || continue
+            echo "::group::$slug"
+            /tmp/cmpvenv/bin/python "$d/compare/compare.py" --data "$d/sample" \
+              --out "/tmp/usecases/$slug/compare" --python /tmp/cmpvenv/bin/python \
+              --ursa "$(command -v ursa)" --timeout 600 || status=1
+            echo "::endgroup::"
+          done
+          exit $status
+
+      - name: Job summary
+        if: always()
+        run: |
+          for f in /tmp/usecases/*/sample/summary.md /tmp/usecases/*/compare/summary.md; do
+            [ -f "$f" ] && { cat "$f"; echo; } >> "$GITHUB_STEP_SUMMARY"
+          done

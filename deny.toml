@@ -7,9 +7,8 @@
 # Fail on any RUSTSEC advisory (vulnerability / unmaintained / unsound) or yanked
 # crate in Cargo.lock. The ignore list below waives only *pre-existing transitive*
 # advisories that we cannot act on today — every one is pulled by the
-# DataFusion → arrow → object_store → pyo3 chain, whose versions are cross-pinned
-# (the workspace pins datafusion 55, arrow/arrow-pyarrow 59, pyo3 0.29 and
-# object_store 0.13 together; see the root Cargo.toml), so clearing them requires a
+# DataFusion → arrow → object_store chain, whose versions are cross-pinned
+# (the workspace pins datafusion 55, arrow 59 and object_store 0.13 together; see the root Cargo.toml), so clearing them requires a
 # coordinated upgrade, not a change we can make in isolation. `cargo update`
 # confirms no in-semver patched version is reachable. Nothing first-party is
 # waived, and any NEW advisory in a crate we control still fails the gate.

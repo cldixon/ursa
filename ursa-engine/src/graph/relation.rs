@@ -52,7 +52,7 @@ use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::catalog::default_table_source::{provider_as_source, source_as_provider};
 use datafusion::catalog::view::ViewTable;
 use datafusion::catalog::CatalogProviderList;
-use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::common::SchemaError;
 use datafusion::common::{Column, DFSchema, TableReference};
 use datafusion::datasource::listing::ListingTable;
@@ -79,13 +79,14 @@ use futures::FutureExt;
 use ursa_core::algo::AggKind;
 use ursa_core::catalog::{Call, FunctionSpec};
 
+use super::exclude::{EDGES_QUERY, EXCLUDE, EXCLUDE_EDGES};
 use super::functions::{
     self, did_you_mean, is_per_node, nested_signature, plan, signature, DuckPgqName, Given,
     Literal, ALGORITHMS, VALUES_QUERY,
 };
 use super::kernels;
 use super::node::{
-    endpoint_id_type, weight_column, GraphAlgorithmNode, GraphTraversalNode, Output,
+    endpoint_id_type, weight_column, Excluded, GraphAlgorithmNode, GraphTraversalNode, Output,
     WEIGHTED_DESTINATION, WEIGHTED_SOURCE,
 };
 use super::path_search::{PathColumns, PathSearchNode, Search};
@@ -142,6 +143,11 @@ impl Target {
     }
 }
 
+/// The refusal for `LATERAL GRAPH_TABLE`, and for a pattern that reads a
+/// table outside it (#414).
+const OUTSIDE_REFERENCE: &str = "in GRAPH_TABLE: a GRAPH_TABLE cannot refer to tables outside it \
+     yet, so LATERAL is not supported; join on its output columns instead";
+
 const ALGORITHMS_SIGNATURE: &str =
     "algorithms(<graph>, degree(direction => 'both'), community => louvain(seed => 1), ...)";
 
@@ -158,11 +164,49 @@ impl RelationPlanner for GraphFunctions {
                     .as_ident()
                     .is_some_and(|i| context.normalize_ident(i.clone()) == super::pattern::FUNCTION)
                 {
-                    return Err(plan(
-                        "in GRAPH_TABLE: a GRAPH_TABLE cannot refer to tables outside it yet, so LATERAL is not supported; join on its output columns instead"
-                            .to_string(),
-                    ));
+                    return Err(plan(OUTSIDE_REFERENCE.to_string()));
                 }
+            }
+        }
+        // `LATERAL connected_components(g, exclude => h.id)`: a graph
+        // function whose arguments may read the tables before it (URSA-131).
+        // Planned as the call it is, its outer columns left as references;
+        // the join that holds it becomes a `GraphApply` (see `super::apply`).
+        if let TableFactor::Function {
+            lateral: true,
+            name,
+            args,
+            with_ordinality: false,
+            alias,
+        } = &relation
+        {
+            let is_graph_function = match name.0.as_slice() {
+                [part] => part.as_ident().is_some_and(|i| {
+                    let f = context.normalize_ident(i.clone());
+                    f == ALGORITHMS
+                        || functions::lookup(&f).is_some()
+                        || traversal::lookup(&f).is_some()
+                        || functions::duckpgq(&f).is_some()
+                }),
+                _ => false,
+            };
+            if is_graph_function {
+                let table = TableFactor::Table {
+                    name: name.clone(),
+                    alias: alias.clone(),
+                    args: Some(ast::TableFunctionArgs {
+                        args: args.clone(),
+                        settings: None,
+                    }),
+                    with_hints: Vec::new(),
+                    version: None,
+                    with_ordinality: false,
+                    partitions: Vec::new(),
+                    json_path: None,
+                    sample: None,
+                    index_hints: Vec::new(),
+                };
+                return self.plan_relation(table, context);
             }
         }
         let TableFactor::Table {
@@ -192,7 +236,9 @@ impl RelationPlanner for GraphFunctions {
         } else if let Some(d) = functions::duckpgq(&function_name) {
             Target::DuckPgq(d)
         } else {
-            if let Some(why) = functions::duckpgq_path_function(&function_name) {
+            if let Some(why) = functions::duckpgq_path_function(&function_name)
+                .or_else(|| functions::duckpgq_refused(&function_name))
+            {
                 return Err(plan(why));
             }
             // Not ours, unless its first argument names a graph: then it is a
@@ -237,25 +283,40 @@ impl RelationPlanner for GraphFunctions {
             )));
         }
         let (graph, rest) = self.graph_argument(target, args, context)?;
+        // `exclude =>` and `exclude_edges =>` (URSA-131), on every function.
+        let (exclusions, rest) = Exclusions::take(target, rest, context)?;
         let edges = self.edge_table(&graph, context)?;
         let vertices = self.vertex_keys(&graph, context)?;
         let mut weights = WeightSet::new(edges.schema().as_ref().clone());
         let (outputs, per_node) = match target {
-            Target::Function(spec) if spec.reads_attribute() => {
+            // A neighbour aggregation's node values, or articulation_points'
+            // optional ones (URSA-163).
+            Target::Function(spec)
+                if spec.reads_attribute()
+                    || (functions::takes_node_weights(spec) && gives_values(&rest, context)) =>
+            {
                 let nodes = |c: &dyn RelationPlannerContext| {
                     self.table_source(&TableReference::partial(graph.name.as_str(), "nodes"), c)
                 };
                 let node = values_node(spec, &graph, edges, vertices, rest, context, &nodes)?;
+                let node = exclusions.apply(node, target.name(), context)?;
                 let plan = LogicalPlan::Extension(Extension {
                     node: Arc::new(node),
                 });
                 return planned(plan, target, alias);
             }
             Target::Function(spec) => {
+                // Node values given as NULL are none.
+                let rest = match functions::takes_node_weights(spec) {
+                    true => without_values(rest, context),
+                    false => rest,
+                };
                 let (call, weight) = resolve_call(spec, rest, context, &mut weights, "")?;
                 let outputs = functions::outputs(spec)
                     .iter()
                     .enumerate()
+                    // No node values, no column of theirs.
+                    .filter(|(_, o)| !functions::needs_node_weights(o))
                     .map(|(field, o)| Output {
                         name: o.name.to_string(),
                         call,
@@ -288,6 +349,12 @@ impl RelationPlanner for GraphFunctions {
             Target::Algorithms => (algorithms(rest, context, &mut weights)?, true),
             Target::Traversal(spec) => {
                 let node = traversal_node(spec, &graph, edges, vertices, rest, context)?;
+                let node = match exclusions.plans(&node.graph, &node.id_type, spec.name, context)? {
+                    Some((nodes, edges, excluded)) => {
+                        node.with_exclusions(nodes, edges, excluded)?
+                    }
+                    None => node,
+                };
                 let plan = LogicalPlan::Extension(Extension {
                     node: Arc::new(node),
                 });
@@ -295,6 +362,7 @@ impl RelationPlanner for GraphFunctions {
             }
         };
         let node = node(&graph, edges, vertices, weights, outputs, per_node)?;
+        let node = exclusions.apply(node, target.name(), context)?;
         let plan = LogicalPlan::Extension(Extension {
             node: Arc::new(node),
         });
@@ -368,6 +436,8 @@ fn values_node(
     }
     let mut weights = WeightSet::new(edges.schema().as_ref().clone());
     let (call, _) = resolve_call(spec, literals, context, &mut weights, "")?;
+    // Node weights, as articulation_points takes them: numbers only.
+    let weighs = !spec.reads_attribute();
     // Strings, dates and times are compared, not added.
     let by_order = matches!(
         call,
@@ -456,6 +526,13 @@ fn values_node(
             "{f}({param} =>): the first column must be node ids of graph '{}', which are \
              {kind}; got a column of type {ids}",
             graph.name
+        )));
+    }
+    if weighs && !(value == &DataType::Null || can_cast_types(value, &DataType::Float64))
+        || weighs && kernels::is_ordered(value)
+    {
+        return Err(plan(format!(
+            "{f}({param} =>): the node weights must be numbers; got a column of type {value}"
         )));
     }
     if kernels::is_ordered(value) {
@@ -575,7 +652,7 @@ fn traversal_node(
     // planned, so the id type comes first.
     let id_type = endpoint_id_type(&graph.name, &edges.input, &edges.source, &edges.destination)?;
     let ids = NodeIds {
-        spec,
+        function: spec.name,
         graph: &graph.name,
         id_type: &id_type,
     };
@@ -607,10 +684,136 @@ fn traversal_node(
     )
 }
 
+/// A call's `exclude =>` and `exclude_edges =>` arguments, as written
+/// (URSA-131; see [`super::exclude`]).
+#[derive(Default)]
+struct Exclusions {
+    nodes: Option<ast::Expr>,
+    edges: Option<ast::Expr>,
+}
+
+impl Exclusions {
+    /// The exclusions among `args`, and the other arguments. Inside
+    /// `algorithms()`, `exclude => degree()` names a column, not an
+    /// exclusion.
+    fn take(
+        target: Target,
+        args: Vec<FunctionArg>,
+        context: &dyn RelationPlannerContext,
+    ) -> Result<(Exclusions, Vec<FunctionArg>)> {
+        let f = target.name();
+        let mut exclusions = Exclusions::default();
+        let mut rest = Vec::with_capacity(args.len());
+        for arg in args {
+            if let FunctionArg::Named {
+                name,
+                arg: FunctionArgExpr::Expr(expr),
+                operator: FunctionArgOperator::RightArrow,
+            } = &arg
+            {
+                let name = context.normalize_ident(name.clone());
+                let slot = match name.as_str() {
+                    _ if matches!(expr, ast::Expr::Function(_)) => None,
+                    "exclude" => Some(&mut exclusions.nodes),
+                    "exclude_edges" => Some(&mut exclusions.edges),
+                    _ => None,
+                };
+                if let Some(slot) = slot {
+                    if slot.replace(expr.clone()).is_some() {
+                        return Err(plan(format!("{f}() was given '{name}' more than once")));
+                    }
+                    continue;
+                }
+            }
+            rest.push(arg);
+        }
+        // NULL leaves nothing out.
+        let is_null = |e: &Option<ast::Expr>| match e {
+            Some(ast::Expr::Value(v)) => v.value == Value::Null,
+            _ => false,
+        };
+        if is_null(&exclusions.nodes) {
+            exclusions.nodes = None;
+        }
+        if is_null(&exclusions.edges) {
+            exclusions.edges = None;
+        }
+        Ok((exclusions, rest))
+    }
+
+    /// `node`, leaving out the nodes and edges these give, each planned as
+    /// a child of it.
+    fn apply(
+        self,
+        node: GraphAlgorithmNode,
+        function: &str,
+        context: &mut dyn RelationPlannerContext,
+    ) -> Result<GraphAlgorithmNode> {
+        match self.plans(
+            &node.graph.clone(),
+            &node.id_type.clone(),
+            function,
+            context,
+        )? {
+            Some((nodes, edges, excluded)) => node.with_exclusions(nodes, edges, excluded),
+            None => Ok(node),
+        }
+    }
+
+    /// The plans of the nodes and the edges these leave out of `graph`,
+    /// whose node ids have type `id_type`, and the two as written; `None`
+    /// when nothing is left out.
+    #[allow(clippy::type_complexity)]
+    fn plans(
+        self,
+        graph: &str,
+        id_type: &DataType,
+        function: &str,
+        context: &mut dyn RelationPlannerContext,
+    ) -> Result<Option<(Option<Arc<LogicalPlan>>, Option<Arc<LogicalPlan>>, Excluded)>> {
+        if self.nodes.is_none() && self.edges.is_none() {
+            return Ok(None);
+        }
+        let ids = NodeIds {
+            function,
+            graph,
+            id_type,
+        };
+        let mut excluded = Excluded {
+            function: function.to_string(),
+            ..Excluded::default()
+        };
+        let nodes = match self.nodes {
+            Some(expr) => {
+                excluded.nodes = Some(expr.to_string());
+                excluded.nodes_from_query = matches!(expr, ast::Expr::Subquery(_));
+                Some(Arc::new(ids.input(&EXCLUDE, expr, context)?))
+            }
+            None => None,
+        };
+        let edges = match self.edges {
+            Some(ast::Expr::Subquery(query)) => {
+                excluded.edges = Some(ast::Expr::Subquery(query.clone()).to_string());
+                Some(Arc::new(ids.edges(query, context)?))
+            }
+            Some(other) => {
+                return Err(plan(format!(
+                    "{function}(exclude_edges =>) must be a query of two columns, the source \
+                     and destination ids of each edge, as exclude_edges => {EDGES_QUERY}; got \
+                     {other}"
+                )))
+            }
+            None => None,
+        };
+        Ok(Some((nodes, edges, excluded)))
+    }
+}
+
 /// Plans a traversal's node-id arguments, for the graph `graph` whose node
 /// ids have type `id_type`.
 struct NodeIds<'a> {
-    spec: &'static TraversalSpec,
+    /// The function called, for messages.
+    function: &'a str,
     graph: &'a str,
     id_type: &'a DataType,
 }
@@ -624,7 +827,7 @@ impl NodeIds<'_> {
         expr: ast::Expr,
         context: &mut dyn RelationPlannerContext,
     ) -> Result<LogicalPlan> {
-        let (f, p) = (self.spec.name, param.name);
+        let (f, p) = (self.function, param.name);
         match expr {
             ast::Expr::Subquery(query) => {
                 let subquery = context
@@ -677,7 +880,7 @@ impl NodeIds<'_> {
         elems: Vec<ast::Expr>,
         context: &mut dyn RelationPlannerContext,
     ) -> Result<LogicalPlan> {
-        let (f, p) = (self.spec.name, param.name);
+        let (f, p) = (self.function, param.name);
         if elems.is_empty() {
             let schema = Schema::new(vec![Field::new("id", DataType::Null, true)]);
             return Ok(LogicalPlan::EmptyRelation(EmptyRelation {
@@ -835,11 +1038,49 @@ impl NodeIds<'_> {
         Some(plan)
     }
 
+    /// The plan of `exclude_edges =>`'s query: two columns, the source and
+    /// destination ids of each edge.
+    fn edges(
+        &self,
+        query: Box<ast::Query>,
+        context: &mut dyn RelationPlannerContext,
+    ) -> Result<LogicalPlan> {
+        let f = self.function;
+        let edges = context
+            .plan(TableFactor::Derived {
+                lateral: false,
+                subquery: query,
+                alias: None,
+                sample: None,
+            })
+            .map_err(|e| {
+                plan(format!(
+                    "{f}(exclude_edges =>): {}",
+                    crate::user_message(&e).replace('\n', " ")
+                ))
+            })?;
+        let columns = edges.schema().fields().len();
+        if columns != 2 {
+            return Err(plan(format!(
+                "{f}(exclude_edges =>) must be a query of two columns, the source and \
+                 destination ids of each edge, as exclude_edges => {EDGES_QUERY}; it returns \
+                 {columns} columns"
+            )));
+        }
+        for field in edges.schema().fields() {
+            let ty = field.data_type();
+            if !traversal::is_node_id_type(ty, self.id_type) {
+                return Err(self.not_ids(&EXCLUDE_EDGES, &format!("a column of type {ty}")));
+            }
+        }
+        Ok(edges)
+    }
+
     /// The node ids given to `param` are not of the graph's id type: `got`
     /// says what they are.
     fn not_ids(&self, param: &TraversalParam, got: &str) -> DataFusionError {
         plan(traversal::not_node_ids(
-            self.spec.name,
+            self.function,
             param,
             self.graph,
             self.id_type,
@@ -963,8 +1204,7 @@ impl WeightSet {
     }
 }
 
-/// Whether a weight expression of type `t` can be cast to `f64` as a number
-/// (`ursa-plan`'s rule).
+/// Whether a weight expression of type `t` can be cast to `f64` as a number.
 fn is_numeric(t: &DataType) -> bool {
     use DataType::*;
     matches!(
@@ -1461,6 +1701,13 @@ impl GraphFunctions {
                 }
             },
         };
+        // A pattern that reads a column of a table outside it, as in a
+        // `LATERAL (FROM GRAPH_TABLE (… WHERE a.id = p.id …))` subquery, where
+        // the outer `p` is in scope (URSA-141): refused before DataFusion's
+        // physical planner meets the outer reference.
+        if plan.exists(|node| Ok(node.contains_outer_reference()))? {
+            return Err(DataFusionError::Plan(OUTSIDE_REFERENCE.to_string()));
+        }
         let plan = LogicalPlanBuilder::from(plan);
         let plan = match alias {
             Some(_) => plan.build()?,
@@ -2103,6 +2350,8 @@ impl GraphFunctions {
         args: &TableFunctionArgs,
         context: &dyn RelationPlannerContext,
     ) -> bool {
+        // A bare name only: a string is a file to read_csv('flights') and
+        // its siblings, whatever graphs there are.
         match args.args.first() {
             Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Identifier(ident)))) => self
                 .registry
@@ -2132,7 +2381,8 @@ impl GraphFunctions {
         };
         let graph = match args.next() {
             None => return Err(missing()),
-            Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Identifier(ident)))) => {
+            Some(arg) if name_argument(&arg).is_some() => {
+                let ident = name_argument(&arg).expect("matched by the guard");
                 self.graph(&context.normalize_ident(ident))?
             }
             Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Function(_))))
@@ -2142,33 +2392,29 @@ impl GraphFunctions {
             }
             Some(FunctionArg::Unnamed(other)) => {
                 return Err(plan(format!(
-                    "the first argument of {name}() must be the name of a graph; got {other}{}",
-                    quoted_name_hint(&other),
+                    "the first argument of {name}() must be the name of a graph; got {other}"
                 )))
             }
             Some(_) => return Err(missing()),
         };
-        // DuckPGQ's positional (vertex table, edge table). In algorithms(),
-        // whose other arguments are calls, a bare name is taken as one only if
-        // the graph has an element table by that name, so a call written
-        // without parentheses (`algorithms(g, degree)`) keeps its own error.
+        // DuckPGQ's positional (vertex table, edge table), bare or quoted
+        // (`pagerank('g', 'Person', 'Knows')`, as DuckPGQ's docs write them).
+        // In algorithms(), whose other arguments are calls, a name is taken as
+        // one only if the graph has an element table by that name, so a call
+        // written without parentheses (`algorithms(g, degree)`) keeps its own
+        // error.
         let mut args = args.peekable();
         let mut labels = Vec::new();
-        while let Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Identifier(ident)))) =
-            args.peek()
-        {
-            if matches!(target, Target::Algorithms) {
-                let label = context.normalize_ident(ident.clone());
-                if graph.vertex_table(&label).is_none() && graph.edge_table(&label).is_none() {
-                    break;
-                }
+        while let Some(ident) = args.peek().and_then(name_argument) {
+            let label = context.normalize_ident(ident);
+            if matches!(target, Target::Algorithms)
+                && graph.vertex_table(&label).is_none()
+                && graph.edge_table(&label).is_none()
+            {
+                break;
             }
-            let Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Identifier(ident)))) =
-                args.next()
-            else {
-                unreachable!("peeked")
-            };
-            labels.push(context.normalize_ident(ident));
+            args.next();
+            labels.push(label);
         }
         let rest: Vec<FunctionArg> = args.collect();
         // The pair is positional, as in DuckPGQ; a name for it is not read.
@@ -2341,14 +2587,22 @@ fn graph_table_usage() -> DataFusionError {
     )
 }
 
-/// "pagerank('g')" names a graph by a string; say how to write it.
-fn quoted_name_hint(arg: &FunctionArgExpr) -> String {
+/// The name a positional argument gives: a bare identifier, or a
+/// single-quoted string, which DuckPGQ's documentation writes for the graph,
+/// the vertex table and the edge table (`pagerank('snb', 'Person', 'Knows')`;
+/// DuckDB 2.0 deprecates the bare form). A string is read as the same name
+/// written bare, so it folds to lower case as an unquoted identifier does, as
+/// DuckPGQ lowers it.
+fn name_argument(arg: &FunctionArg) -> Option<ast::Ident> {
     match arg {
-        FunctionArgExpr::Expr(ast::Expr::Value(v)) => match &v.value {
-            Value::SingleQuotedString(s) => format!(" (write the name without quotes: {s})"),
-            _ => String::new(),
+        FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Identifier(ident))) => {
+            Some(ident.clone())
+        }
+        FunctionArg::Unnamed(FunctionArgExpr::Expr(ast::Expr::Value(v))) => match &v.value {
+            Value::SingleQuotedString(s) => Some(ast::Ident::new(s)),
+            _ => None,
         },
-        _ => String::new(),
+        _ => None,
     }
 }
 
@@ -2395,6 +2649,40 @@ fn named_args(args: Vec<FunctionArg>) -> Vec<FunctionArg> {
             other => other,
         })
         .collect()
+}
+
+/// `args` without `values =>` and `attribute =>`.
+fn without_values(
+    args: Vec<FunctionArg>,
+    context: &dyn RelationPlannerContext,
+) -> Vec<FunctionArg> {
+    args.into_iter()
+        .filter(|arg| match arg {
+            FunctionArg::Named { name, .. } => !matches!(
+                context.normalize_ident(name.clone()).as_str(),
+                "values" | "attribute"
+            ),
+            _ => true,
+        })
+        .collect()
+}
+
+/// Whether `args` give node values: `values =>` or `attribute =>`, not
+/// NULL.
+fn gives_values(args: &[FunctionArg], context: &dyn RelationPlannerContext) -> bool {
+    args.iter().any(|arg| match arg {
+        FunctionArg::Named {
+            name,
+            arg: FunctionArgExpr::Expr(expr),
+            operator: FunctionArgOperator::RightArrow,
+        } => {
+            matches!(
+                context.normalize_ident(name.clone()).as_str(),
+                "values" | "attribute"
+            ) && !matches!(expr, ast::Expr::Value(v) if v.value == Value::Null)
+        }
+        _ => false,
+    })
 }
 
 /// What `arg` is, for "did you mean" (#415).

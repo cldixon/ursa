@@ -7,6 +7,10 @@
 //! `connected_components(mode => 'weak')` with `componentid`, and
 //! `local_clustering_coefficient` is `clustering_coefficient` with
 //! `local_clustering_coefficient`. The values are Ursa's (NetworkX's).
+//! DuckPGQ's docs pass the three as strings, `pagerank('pg', 'Person',
+//! 'Knows')`, and Ursa takes that too (URSA-139). DuckPGQ's setup
+//! statements, `INSTALL duckpgq`, `LOAD duckpgq` and `SET
+//! active_grammar_extensions = ['duckpgq']`, run as no-ops (URSA-140).
 
 use datafusion::arrow::util::pretty::pretty_format_batches;
 use datafusion::prelude::SessionContext;
@@ -259,18 +263,20 @@ async fn ursa_functions_lists_duckpgqs_names() {
 +------------------------------+-----------+------------------------+---------+
 | local_clustering_coefficient | algorithm | clustering_coefficient | true    |
 | pagerank                     | algorithm |                        | true    |
+| strongly_connected_component | algorithm | connected_components   | true    |
 | weakly_connected_component   | algorithm | connected_components   | true    |
 +------------------------------+-----------+------------------------+---------+";
     assert_eq!(table, expected);
-    // Its parameters are the function's, less the ones its name fixes; its
-    // output is DuckPGQ's column.
+    // Its parameters are the function's, less the ones its name fixes (so
+    // only the exclusions every function takes); its output is DuckPGQ's
+    // column.
     let wcc = ok(
         &ctx,
         "SELECT array_length(parameters) AS n, outputs[1]['name'] AS column \
          FROM ursa_functions() WHERE name = 'weakly_connected_component'",
     )
     .await;
-    assert!(wcc.contains("| 0 | componentid |"), "{wcc}");
+    assert!(wcc.contains("| 2 | componentid |"), "{wcc}");
 }
 
 #[tokio::test]
@@ -314,4 +320,174 @@ async fn non_standard_forms_name_the_standard_one() {
     );
     // A table named like a graph is still read.
     ok(&ctx, "SELECT * FROM k.nodes").await;
+}
+
+#[tokio::test]
+async fn quoted_names_are_the_bare_names() {
+    let ctx = graphs().await;
+    // DuckPGQ's docs write the graph and the labels as strings (URSA-139).
+    same(
+        &ctx,
+        "SELECT * FROM pagerank('pg', 'Person', 'Knows') ORDER BY id",
+        "SELECT * FROM pagerank(pg, Person, Knows) ORDER BY id",
+    )
+    .await;
+    same(
+        &ctx,
+        "SELECT * FROM weakly_connected_component('pg', 'Student', 'know') ORDER BY id",
+        "SELECT * FROM weakly_connected_component(pg, Student, know) ORDER BY id",
+    )
+    .await;
+    same(
+        &ctx,
+        "SELECT * FROM local_clustering_coefficient('pg', 'Person', 'Knows') ORDER BY id",
+        "SELECT * FROM local_clustering_coefficient(pg, Student, know) ORDER BY id",
+    )
+    .await;
+    // Ursa's own calls take a quoted graph too, and algorithms() quoted labels.
+    same(
+        &ctx,
+        "SELECT * FROM degree('k') ORDER BY id",
+        "SELECT * FROM degree(k) ORDER BY id",
+    )
+    .await;
+    same(
+        &ctx,
+        "SELECT * FROM algorithms('pg', 'Student', 'know', degree()) ORDER BY id",
+        "SELECT * FROM algorithms(pg, Student, know, degree()) ORDER BY id",
+    )
+    .await;
+    // A string folds to lower case, as DuckPGQ lowers it, so its errors are
+    // the bare name's.
+    assert_eq!(
+        err(&ctx, "SELECT * FROM pagerank('pg', 'Persn', 'Knows')").await,
+        err(&ctx, "SELECT * FROM pagerank(pg, Persn, Knows)").await,
+    );
+    assert_eq!(
+        err(&ctx, "SELECT * FROM pagerank('nope')").await,
+        "graph 'nope' does not exist. The graphs are: k, pg"
+    );
+}
+
+#[tokio::test]
+async fn strongly_connected_component_is_connected_components_strong() {
+    let ctx = graphs().await;
+    same(
+        &ctx,
+        "SELECT id, componentId FROM strongly_connected_component('pg', 'Person', 'Knows') ORDER BY id",
+        "SELECT id, connected_components FROM connected_components(pg, Student, know, mode => 'strong') ORDER BY id",
+    )
+    .await;
+    assert_eq!(
+        err(
+            &ctx,
+            "SELECT * FROM strongly_connected_component(pg, Student, know, mode => 'weak')"
+        )
+        .await,
+        "strongly_connected_component() is DuckPGQ's name for connected_components(<graph>, \
+         mode => 'strong'), so it takes no 'mode'; for another mode, call \
+         connected_components(mode => …)"
+    );
+}
+
+#[tokio::test]
+async fn dijkstra_points_to_distances() {
+    let ctx = graphs().await;
+    let message = err(
+        &ctx,
+        "SELECT * FROM dijkstra('pg', 'Student', 'know', 'createDate', 0)",
+    )
+    .await;
+    assert!(
+        message.starts_with("dijkstra() is DuckPGQ's name, which Ursa does not run yet")
+            && message.contains("distances(g, <vertex table>, <edge table>, source => …"),
+        "{message}"
+    );
+    // What it points to runs.
+    ok(
+        &ctx,
+        "SELECT * FROM distances(pg, Student, know, source => 0, weight => createDate)",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn duckpgq_setup_runs_as_a_no_op_with_a_notice() {
+    let ctx = graphs().await;
+    let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = said.clone();
+    ursa_engine::notices::set_sink(
+        &ctx.state(),
+        Some(std::sync::Arc::new(move |n: &str| {
+            sink.lock().unwrap().push(n.to_string())
+        })),
+    );
+    // DuckPGQ's preamble, as every example in its docs opens (URSA-140).
+    ok(
+        &ctx,
+        "INSTALL duckpgq FROM community;
+         LOAD duckpgq;
+         SET active_grammar_extensions = ['duckpgq'];
+         install duckpgq;
+         set active_grammar_extensions to ['DuckPGQ'];",
+    )
+    .await;
+    let said = said.lock().unwrap().clone();
+    assert_eq!(said.len(), 5, "{said:?}");
+    assert_eq!(
+        said[0],
+        "SQL/PGQ is built into Ursa, so INSTALL duckpgq does nothing; CREATE PROPERTY GRAPH \
+         and GRAPH_TABLE work in every session"
+    );
+    assert!(said[2].contains("SET active_grammar_extensions = ['duckpgq'] does nothing"));
+    // Other extensions, and other grammar extensions, are refused.
+    assert!(err(&ctx, "INSTALL httpfs")
+        .await
+        .starts_with("INSTALL is not supported: Ursa has no extensions"));
+    assert!(err(&ctx, "LOAD spatial")
+        .await
+        .starts_with("LOAD is not supported: Ursa has no extensions"));
+    for sql in [
+        "SET active_grammar_extensions = ['duckpgq', 'other']",
+        "SET active_grammar_extensions = []",
+        "SET active_grammar_extensions = 'duckpgq'",
+    ] {
+        let message = err(&ctx, sql).await;
+        assert!(
+            message.contains(
+                "is not supported: Ursa has no grammar extensions, and SQL/PGQ is built in"
+            ),
+            "{sql}: {message}"
+        );
+    }
+    // Any other list-valued SET is a clear error, not a dump of the expression.
+    assert_eq!(
+        err(&ctx, "SET datafusion.execution.batch_size = [1, 2]").await,
+        "SET datafusion.execution.batch_size = [1, 2]: a setting takes one value, not a list. \
+         SHOW ALL lists the settings and their values"
+    );
+}
+
+#[tokio::test]
+async fn lateral_graph_table_with_an_outer_reference_is_refused() {
+    let ctx = graphs().await;
+    // URSA-141: this form used to reach DataFusion's physical planner.
+    let message = err(
+        &ctx,
+        "SELECT p.id, g.b FROM Student p, LATERAL (FROM GRAPH_TABLE (pg MATCH \
+         (a:Person)-[k:knows]->(b:Person) WHERE a.id = p.id COLUMNS (b.id AS b))) g",
+    )
+    .await;
+    assert_eq!(
+        message,
+        "in GRAPH_TABLE: a GRAPH_TABLE cannot refer to tables outside it yet, so LATERAL is not \
+         supported; join on its output columns instead"
+    );
+    // A LATERAL subquery whose GRAPH_TABLE reads nothing outside it runs.
+    ok(
+        &ctx,
+        "SELECT p.id, g.b FROM Student p, LATERAL (FROM GRAPH_TABLE (pg MATCH \
+         (a:Person)-[k:knows]->(b:Person) COLUMNS (a.id AS a, b.id AS b))) g WHERE g.a = p.id",
+    )
+    .await;
 }

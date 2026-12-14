@@ -1,22 +1,14 @@
-//! The traversals in SQL: `hop`, `shortest_path`, `distances`, `random_walk`
-//! and `induced_edges`.
+//! The traversals in SQL: `hop`, `shortest_path`, `distances`, `random_walk`,
+//! `induced_edges`, `max_flow`, `max_flow_edges` and `min_cut`.
 //!
 //! A traversal returns rows of its own (reached pairs, path edges, walk
 //! steps), not one row per node, and some of its parameters are sets of node
 //! ids rather than literals. So the traversals are not in
 //! `ursa_core::catalog`, whose specs, [`ursa_core::catalog::Call`]s and
 //! [`ursa_core::catalog::Evaluator`] describe per-node columns and one-row
-//! statistics; they are specified here, with the same names, defaults, checks
-//! and output columns as the Python library's `ur.hop(edges, n,
-//! direction).from_(seeds)`, `ur.shortest_path(edges, source, target, weight,
-//! direction)` and `ur.random_walk(edges, start, steps, walks_per_node,
-//! seed)` (`python/ursa/_graph.py`, `ursa-plan`'s `result.rs`), with SQL's
-//! own names where #415 gave every role one name ([`PYTHON_NAMES`]): SQL's
-//! `steps` and `seeds` are Python's `n` and `start`, SQL's `random_seed` is
-//! `random_walk`'s `seed`, and SQL's `id` and `step` columns are
-//! `random_walk`'s `node` and `shortest_path`'s `hop`. The parity fixture
-//! records the Python signatures and outputs, and `tests/parity.rs` holds
-//! these specs to them through that table.
+//! statistics; they are specified here: names, defaults, checks and output
+//! columns, one name per role (#415). `tests/parity.rs` holds `hop`,
+//! `shortest_path` and `random_walk` to a recorded reference fixture.
 //!
 //! The literal parameters use the catalog's [`ParamType`]s and are checked by
 //! the catalog's rules (a count is a non-negative integer below 2^32, a seed a
@@ -26,11 +18,8 @@
 //! graph's id type: literals as they are planned, a subquery's values when
 //! the node runs ([`not_node_ids`] words the error for both).
 //!
-//! The kernels are `ursa_core::algo`'s, called exactly as `ursa-plan` calls
-//! them, so the rows are the Python library's, in the same order. One
-//! deliberate difference: SQL's `hop` names its columns `(seed, id,
-//! distance)`, where Python's `EdgeFrame` has `(src, dst)` and no distance
-//! (#328); the parity test compares `seed` and `id` with `src` and `dst`.
+//! The kernels are `ursa_core::algo`'s. `hop` names its columns `(seed, id,
+//! distance)` (#328).
 //!
 //! A literal node id that names no node of the graph is an error (#416):
 //! `hop(seeds =>): 99 is not a node of graph 'pg'`. Ids from a subquery are
@@ -38,12 +27,11 @@
 //! many were ([`TraversalSpec::strict_ids`]; `induced_edges`, whose node set
 //! may name anything, skips them always).
 //!
-//! `induced_edges` (#432) is SQL's own: the Python library has no function
-//! for the edges among a node set ([`TraversalSpec::python`] is false), so
-//! the parity test leaves it out and `tests/traversals.rs` holds it to the
-//! join it stands for. So is `distances` (URSA-128), the distance from one
-//! source to every node it reaches, which `tests/traversals.rs` holds to
-//! NetworkX's values.
+//! `tests/traversals.rs` holds `induced_edges` (#432) to the join it stands
+//! for, and `distances` (URSA-128), the distance from one source to every
+//! node it reaches, to NetworkX's values; `max_flow` and `min_cut`
+//! (URSA-130) are the maximum flow between two nodes and the edges that
+//! bound it, and `max_flow_edges` the flow on each edge.
 
 use std::sync::Arc;
 
@@ -54,14 +42,16 @@ use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::{
-    distances_masked, induced_edges, k_hop_distances_masked, random_walk_masked,
-    shortest_path_masked, shortest_path_weighted_with_cost_masked,
+    distances_masked, induced_edges, k_hop_distances_masked, max_flow_between,
+    max_flow_edges_between, random_walk_masked, shortest_path_masked,
+    shortest_path_weighted_with_cost_masked, FlowError, MAX_HOPS_SUPPORTED,
 };
 use ursa_core::catalog::{
     direction_name, parse_direction, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
 };
 use ursa_core::{Direction, IdMap, Topology};
 
+use super::exclude::Masked;
 use super::functions::{
     direction_arg, expected_text, plan, range_text, sql_value, takes, unknown_param_text, Given,
     Literal,
@@ -132,6 +122,10 @@ impl TraversalParam {
     pub fn shown_default(&self) -> String {
         match (self.default, self.ty) {
             (Some(v), _) => sql_value(&v),
+            // A flow's ends are one node, or several (URSA-164).
+            (None, TraversalParamType::Nodes) if matches!(self.name, "source" | "target") => {
+                "<id>".to_string()
+            }
             (None, TraversalParamType::Nodes) => "[<id>, ...]".to_string(),
             (None, TraversalParamType::Node) => "<id>".to_string(),
             (None, TraversalParamType::Param(_)) => "<integer>".to_string(),
@@ -182,23 +176,10 @@ pub struct TraversalSpec {
     /// The parameters besides the graph, in SQL's order: the node ids first.
     pub params: &'static [TraversalParam],
     pub outputs: &'static [TraversalOutput],
-    /// Whether the Python library has the traversal, with the same
-    /// parameters and rows: the parity test holds those to it.
-    pub python: bool,
     /// Whether a literal node id that is not a node of the graph is an error
     /// (#416). Ids from a subquery are skipped either way, with a notice.
     pub strict_ids: bool,
 }
-
-/// The names SQL gives a traversal's parameters and columns where the Python
-/// library's differ (#415): `(function, SQL name, Python name)`.
-pub const PYTHON_NAMES: &[(&str, &str, &str)] = &[
-    ("hop", "steps", "n"),
-    ("random_walk", "seeds", "start"),
-    ("random_walk", "random_seed", "seed"),
-    ("random_walk", "id", "node"),
-    ("shortest_path", "step", "hop"),
-];
 
 impl TraversalSpec {
     /// The parameter called `name`.
@@ -306,7 +287,7 @@ const DIRECTION: TraversalParam = param(
     "Follow out-edges, in-edges, or both (the undirected view).",
 );
 
-/// Every traversal, in the Python API's order.
+/// Every traversal.
 pub static TRAVERSALS: &[TraversalSpec] = &[
     TraversalSpec {
         name: "hop",
@@ -342,7 +323,6 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                 Some(provenance::ROLE_DISTANCE),
             ),
         ],
-        python: true,
         strict_ids: true,
     },
     TraversalSpec {
@@ -383,7 +363,6 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
             out("step", OutputType::Int64, Some(provenance::ROLE_STEP)),
             out("cost", OutputType::Float64, None),
         ],
-        python: true,
         strict_ids: true,
     },
     TraversalSpec {
@@ -437,7 +416,6 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                 ..out("predecessor", OutputType::Id, None)
             },
         ],
-        python: false,
         strict_ids: true,
     },
     TraversalSpec {
@@ -476,7 +454,6 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
             out("step", OutputType::Int64, Some(provenance::ROLE_STEP)),
             out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
         ],
-        python: true,
         strict_ids: true,
     },
     TraversalSpec {
@@ -497,9 +474,117 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
             out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
             out("edge", OutputType::Int64, Some(provenance::ROLE_EDGE)),
         ],
-        python: false,
         strict_ids: false,
     },
+    TraversalSpec {
+        name: "max_flow",
+        summary: "The maximum flow from source to target: one row, max_flow, the most that can \
+                  be sent when every edge carries at most its capacity. Without a capacity each \
+                  edge carries 1, so the flow is the number of paths that share no edge. \
+                  Parallel edges add their capacities; a self-loop carries nothing. min_cut \
+                  gives the edges that limit it, max_flow_edges the flow on each edge. With direction 'both' an edge carries up to its \
+                  capacity either way. No row if source or target is not in the graph. \
+                  Several sources or targets act as one: the flow may leave any source and \
+                  reach any target. With max_steps, only paths of at most that many edges carry \
+                  flow (1: direct edges; 2: also through one other node).",
+        networkx: Some(
+            "nx.maximum_flow_value(G, source, target, capacity=...) (both: on U, a row each \
+             way between two nodes adding up)",
+        ),
+        params: FLOW_PARAMS,
+        outputs: &[out(
+            "max_flow",
+            OutputType::Float64,
+            Some(provenance::ROLE_METRIC),
+        )],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "max_flow_edges",
+        summary: "A maximum flow from source to target, edge by edge: one (src, dst, edge, \
+                  capacity, flow) row per edge that carries flow, edge its row in the edge \
+                  table, ordered by edge. src and dst are the edge's ends the way the flow \
+                  runs: as stored for direction 'out', reversed for 'in', and for 'both' \
+                  whichever way the edge's net flow goes. Each flow is above 0 and at most the \
+                  capacity; what enters a node leaves it, except at source and target; the \
+                  flows out of source sum to max_flow. No edge carries flow both ways and no \
+                  cycle of edges carries flow, so every row is on a route from source to \
+                  target. Many flows are maximum; this is one, the same every run. Takes \
+                  several sources or targets and max_steps as max_flow does; within max_steps, \
+                  each path's edges carry its flow, filled in edge order.",
+        networkx: Some(
+            "nx.maximum_flow(G, source, target, capacity=...)[1]: its positive entries (the \
+             flow is maximum, the split among edges may differ)",
+        ),
+        params: FLOW_PARAMS,
+        outputs: &[
+            out("src", OutputType::Id, Some(provenance::ROLE_SRC)),
+            out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
+            out("edge", OutputType::Int64, Some(provenance::ROLE_EDGE)),
+            out("capacity", OutputType::Float64, None),
+            out("flow", OutputType::Float64, None),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "min_cut",
+        summary: "A minimum cut between source and target: the edges whose removal leaves no \
+                  path from source to target, of least total capacity. One (src, dst, edge, \
+                  capacity) row per edge, in the direction the graph stores it, edge its row in \
+                  the edge table; rows are ordered by edge, and their capacities sum to \
+                  max_flow. Of the minimum cuts, the one nearest the target, as NetworkX picks \
+                  it: its edges enter the nodes that still reach the target once the maximum \
+                  flow is sent. Edges of capacity 0 that cross it are rows too. Takes several \
+                  sources or targets and max_steps as max_flow does; within max_steps, the cut \
+                  is the direct edges and, for each node in between, the edges on its lighter \
+                  side (the side nearer the target on a tie).",
+        networkx: Some(
+            "nx.minimum_cut(G, source, target, capacity=...): the edges from its first set to \
+             its second",
+        ),
+        params: FLOW_PARAMS,
+        outputs: &[
+            out("src", OutputType::Id, Some(provenance::ROLE_SRC)),
+            out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
+            out("edge", OutputType::Int64, Some(provenance::ROLE_EDGE)),
+            out("capacity", OutputType::Float64, None),
+        ],
+        strict_ids: true,
+    },
+];
+
+/// `max_flow`'s, `max_flow_edges`' and `min_cut`'s parameters.
+const FLOW_PARAMS: &[TraversalParam] = &[
+    param(
+        "source",
+        TraversalParamType::Nodes,
+        None,
+        "The node the flow leaves: an id, or several (a list or a query of one column), any \
+         of which the flow may leave.",
+    ),
+    param(
+        "target",
+        TraversalParamType::Nodes,
+        None,
+        "The node the flow reaches: an id, or several (a list or a query of one column), any \
+         of which the flow may reach. None may be a source.",
+    ),
+    param(
+        "capacity",
+        TraversalParamType::Param(ParamType::Weight),
+        Some(Value::Null),
+        "A non-negative capacity per edge; null is 1 per edge.",
+    ),
+    DIRECTION,
+    param(
+        "max_steps",
+        TraversalParamType::Param(ParamType::OptionalCount),
+        Some(Value::Null),
+        "Only paths of at most this many edges carry flow: 1 is the direct edges, 2 adds the \
+         paths through one other node (nonstop and one-stop). Null, the default, allows any \
+         length.",
+    )
+    .within(Range::at_least(1.0)),
 ];
 
 /// The traversal called `name`.
@@ -528,6 +613,18 @@ pub enum Traversal {
         random_seed: Option<u64>,
     },
     InducedEdges,
+    MaxFlow {
+        direction: Direction,
+        max_hops: Option<u32>,
+    },
+    MaxFlowEdges {
+        direction: Direction,
+        max_hops: Option<u32>,
+    },
+    MinCut {
+        direction: Direction,
+        max_hops: Option<u32>,
+    },
 }
 
 /// `distances`' `max_distance`: a finite number, at least 0. Compared and
@@ -570,6 +667,9 @@ impl Traversal {
             Traversal::Distances { .. } => "distances",
             Traversal::RandomWalk { .. } => "random_walk",
             Traversal::InducedEdges => "induced_edges",
+            Traversal::MaxFlow { .. } => "max_flow",
+            Traversal::MaxFlowEdges { .. } => "max_flow_edges",
+            Traversal::MinCut { .. } => "min_cut",
         };
         lookup(name).expect("every traversal has a spec")
     }
@@ -586,8 +686,16 @@ impl Traversal {
             | (Traversal::RandomWalk { steps, .. }, "steps") => Value::UInt(u64::from(*steps)),
             (Traversal::Hop { direction, .. }, "direction")
             | (Traversal::ShortestPath { direction }, "direction")
-            | (Traversal::Distances { direction, .. }, "direction") => {
+            | (Traversal::Distances { direction, .. }, "direction")
+            | (Traversal::MaxFlow { direction, .. }, "direction")
+            | (Traversal::MaxFlowEdges { direction, .. }, "direction")
+            | (Traversal::MinCut { direction, .. }, "direction") => {
                 Value::Str(direction_name(*direction))
+            }
+            (Traversal::MaxFlow { max_hops, .. }, "max_steps")
+            | (Traversal::MaxFlowEdges { max_hops, .. }, "max_steps")
+            | (Traversal::MinCut { max_hops, .. }, "max_steps") => {
+                max_hops.map_or(Value::Null, |k| Value::UInt(u64::from(k)))
             }
             (Traversal::Distances { max_distance, .. }, "max_distance") => {
                 max_distance.map_or(Value::Null, |m| Value::Float(m.0))
@@ -762,6 +870,20 @@ fn check(spec: &TraversalSpec, param: &TraversalParam, literal: &Literal) -> Res
             Some(i) if (0..=i128::from(u32::MAX)).contains(&i) => Ok(Value::UInt(i as u64)),
             _ => Err(expected(Expected::Count)),
         },
+        ParamType::OptionalCount => match (literal, int()) {
+            (Literal::Null, _) => Ok(Value::Null),
+            (_, Some(i)) if (0..=i128::from(u32::MAX)).contains(&i) => {
+                if !param.range.contains(i as f64) {
+                    return Err(plan(format!(
+                        "{}({name} =>) must be {}; got {literal}",
+                        spec.name,
+                        range_text(&param.range).unwrap_or_else(|| "a number".into())
+                    )));
+                }
+                Ok(Value::UInt(i as u64))
+            }
+            _ => Err(expected(Expected::CountOrNull)),
+        },
         ParamType::OptionalFloat => match literal {
             Literal::Null => Ok(Value::Null),
             Literal::Number(n) => match n.parse::<f64>() {
@@ -847,6 +969,18 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
         Value::UInt(u) => Some(u),
         _ => None,
     };
+    // A hop limit the flows support (URSA-164).
+    let max_hops = || -> Result<Option<u32>> {
+        match get("max_steps") {
+            Value::UInt(k) if k > u64::from(MAX_HOPS_SUPPORTED) => Err(plan(format!(
+                "{}(max_steps => {k}) is not supported yet: 1 (direct edges) and 2 (paths \
+                 through one other node) are, and NULL allows paths of any length",
+                spec.name
+            ))),
+            Value::UInt(k) => Ok(Some(k as u32)),
+            _ => Ok(None),
+        }
+    };
     let direction = |name: &str| match get(name) {
         Value::Str(s) => parse_direction(s).expect("a direction is checked"),
         other => unreachable!("a direction is checked: {other:?}"),
@@ -872,6 +1006,18 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             random_seed: seed("random_seed"),
         },
         "induced_edges" => Traversal::InducedEdges,
+        "max_flow" => Traversal::MaxFlow {
+            direction: direction("direction"),
+            max_hops: max_hops()?,
+        },
+        "max_flow_edges" => Traversal::MaxFlowEdges {
+            direction: direction("direction"),
+            max_hops: max_hops()?,
+        },
+        "min_cut" => Traversal::MinCut {
+            direction: direction("direction"),
+            max_hops: max_hops()?,
+        },
         other => unreachable!("no traversal {other}"),
     })
 }
@@ -892,13 +1038,19 @@ pub fn batch(
     schema: Arc<Schema>,
 ) -> Result<RecordBatch> {
     let columns = Columns::all(schema);
-    batch_of(topology, ids, traversal, nodes, weights, edge_row, &columns)
+    batch_masked(
+        topology, ids, traversal, nodes, weights, edge_row, &columns, None,
+    )
 }
 
 /// [`batch`], of the columns `columns` gives: the traversal is the same, and
 /// a column not given is not built (the ids of its nodes are not read,
-/// URSA-76).
-pub(crate) fn batch_of(
+/// URSA-76). It runs over the graph without what `left_out` leaves out
+/// (`exclude =>`, `exclude_edges =>`, URSA-131): the traversal follows only
+/// the edges its mask keeps, and an excluded node is as an id not in the
+/// graph, so a seed, source or target that is one gives no rows.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn batch_masked(
     topology: &Topology,
     ids: &IdMap,
     traversal: &Traversal,
@@ -906,17 +1058,31 @@ pub(crate) fn batch_of(
     weights: Option<&[f64]>,
     edge_row: &dyn Fn(u32) -> u64,
     columns: &Columns,
+    left_out: Option<&Masked>,
 ) -> Result<RecordBatch> {
     // A column, built when it is asked for.
     type Build<'a> = Box<dyn FnOnce() -> ArrayRef + 'a>;
     let node = |dense: Vec<u32>| -> Build { Box::new(move || ids.gather_user(&dense)) };
     let int = |values: Vec<i64>| -> Build { Box::new(move || Arc::new(Int64Array::from(values))) };
-    // An id not in the graph reaches nothing (#225), as in ursa-plan.
+    let mask = left_out.map(|l| &l.mask);
+    // An excluded node is not in the graph.
+    let kept: Vec<Vec<Option<u32>>>;
+    let nodes = match left_out {
+        Some(l) if l.keep.is_some() => {
+            kept = nodes
+                .iter()
+                .map(|ids| ids.iter().map(|d| d.filter(|&v| l.keeps(v))).collect())
+                .collect();
+            kept.as_slice()
+        }
+        _ => nodes,
+    };
+    // An id not in the graph reaches nothing (#225).
     let known = |i: usize| -> Vec<u32> { nodes[i].iter().flatten().copied().collect() };
     let (rows, builds): (usize, Vec<Build>) = match *traversal {
         Traversal::Hop { steps, direction } => {
             let (seed, reached, distance) =
-                k_hop_distances_masked(topology, None, &known(0), steps, direction);
+                k_hop_distances_masked(topology, mask, &known(0), steps, direction);
             let distance: Vec<i64> = distance.into_iter().map(i64::from).collect();
             (
                 distance.len(),
@@ -928,10 +1094,10 @@ pub(crate) fn batch_of(
             let route = match (one(0), one(1)) {
                 (Some(source), Some(target)) => match weights {
                     Some(w) => shortest_path_weighted_with_cost_masked(
-                        topology, None, w, source, target, direction,
+                        topology, mask, w, source, target, direction,
                     )
                     .map(|(path, costs)| (path, Some(costs))),
-                    None => shortest_path_masked(topology, None, source, target, direction)
+                    None => shortest_path_masked(topology, mask, source, target, direction)
                         .map(|path| (path, None)),
                 },
                 _ => None,
@@ -967,7 +1133,7 @@ pub(crate) fn batch_of(
             let reached = match nodes[0].first().copied().flatten() {
                 Some(source) => distances_masked(
                     topology,
-                    None,
+                    mask,
                     weights,
                     source,
                     max_distance.map(|m| m.0),
@@ -1009,7 +1175,7 @@ pub(crate) fn batch_of(
         } => {
             let walks = random_walk_masked(
                 topology,
-                None,
+                mask,
                 &known(0),
                 steps,
                 walks_per_node,
@@ -1022,12 +1188,96 @@ pub(crate) fn batch_of(
         }
         Traversal::InducedEdges => {
             // An id not in the graph is on no edge (#225), as for `hop`.
-            let edges = induced_edges(topology, &known(0));
+            let mut edges = induced_edges(topology, &known(0));
+            if let Some(mask) = mask {
+                // An excluded node is not in the set; an excluded edge is
+                // not among its edges.
+                let keep: Vec<bool> = edges.edge.iter().map(|&e| mask.keep(e)).collect();
+                let kept = |v: &mut Vec<u32>| {
+                    let mut k = keep.iter();
+                    v.retain(|_| *k.next().expect("one flag per edge"));
+                };
+                kept(&mut edges.src);
+                kept(&mut edges.dst);
+                kept(&mut edges.edge);
+            }
             let rows: Vec<i64> = edges.edge.iter().map(|&e| edge_row(e) as i64).collect();
             (
                 rows.len(),
                 vec![node(edges.src), node(edges.dst), int(rows)],
             )
+        }
+        Traversal::MaxFlowEdges {
+            direction,
+            max_hops,
+        } => {
+            // An id not in the graph has no flow to or from it: no row.
+            let (sources, targets) = (known(0), known(1));
+            let flows = match sources.is_empty() || targets.is_empty() {
+                false => max_flow_edges_between(
+                    topology, mask, weights, &sources, &targets, direction, max_hops,
+                )
+                .map_err(|e| flow_error(traversal.name(), e))?,
+                true => Default::default(),
+            };
+            let rows: Vec<i64> = flows.edge.iter().map(|&e| edge_row(e) as i64).collect();
+            let (capacity, flow) = (flows.capacity, flows.flow);
+            (
+                rows.len(),
+                vec![
+                    node(flows.src),
+                    node(flows.dst),
+                    int(rows),
+                    Box::new(move || Arc::new(Float64Array::from(capacity))),
+                    Box::new(move || Arc::new(Float64Array::from(flow))),
+                ],
+            )
+        }
+        Traversal::MaxFlow {
+            direction,
+            max_hops,
+        }
+        | Traversal::MinCut {
+            direction,
+            max_hops,
+        } => {
+            // An id not in the graph has no flow to or from it: no row.
+            let (sources, targets) = (known(0), known(1));
+            let flow = match sources.is_empty() || targets.is_empty() {
+                false => Some(
+                    max_flow_between(
+                        topology, mask, weights, &sources, &targets, direction, max_hops,
+                    )
+                    .map_err(|e| flow_error(traversal.name(), e))?,
+                ),
+                true => None,
+            };
+            match traversal {
+                Traversal::MaxFlow { .. } => {
+                    let value: Vec<f64> = flow.iter().map(|f| f.value).collect();
+                    (
+                        value.len(),
+                        vec![
+                            Box::new(move || Arc::new(Float64Array::from(value)) as ArrayRef)
+                                as Build,
+                        ],
+                    )
+                }
+                _ => {
+                    let cut = flow.unwrap_or_default();
+                    let rows: Vec<i64> = cut.edge.iter().map(|&e| edge_row(e) as i64).collect();
+                    let capacity = cut.capacity;
+                    (
+                        rows.len(),
+                        vec![
+                            node(cut.src),
+                            node(cut.dst),
+                            int(rows),
+                            Box::new(move || Arc::new(Float64Array::from(capacity))),
+                        ],
+                    )
+                }
+            }
         }
     };
     let mut builds: Vec<Option<Build>> = builds.into_iter().map(Some).collect();
@@ -1037,6 +1287,18 @@ pub(crate) fn batch_of(
         })?;
         Ok(build())
     })
+}
+
+/// A maximum flow's error as SQL says it: "max_flow(): the source and the
+/// target are the same node".
+fn flow_error(function: &str, e: FlowError) -> DataFusionError {
+    let text = match e {
+        FlowError::NotANumber { .. } => {
+            "capacity expression produced NaN; capacities must be numbers".to_string()
+        }
+        e => e.to_string(),
+    };
+    DataFusionError::Execution(format!("{function}(): {text}"))
 }
 
 #[cfg(test)]
@@ -1092,7 +1354,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_match_python() {
+    fn defaults_are_the_specs() {
         assert_eq!(
             call("hop", &[]).unwrap(),
             Traversal::Hop {
@@ -1205,6 +1467,7 @@ mod tests {
         for (function, name, given, want) in [
             ("hop", "n", Given::Integer, "steps"),
             ("hop", "max_hops", Given::Integer, "steps"),
+            ("max_flow", "max_hops", Given::Integer, "max_steps"),
             ("hop", "depth", Given::Integer, "steps"),
             ("hop", "k", Given::Integer, "steps"),
             ("hop", "start", Given::List, "seeds"),
@@ -1238,19 +1501,6 @@ mod tests {
             "random_walk() has no parameter 'stepz'. Its parameters are: seeds, steps, \
              walks_per_node, random_seed"
         );
-    }
-
-    /// Every SQL name that differs from the Python library's is listed, so
-    /// the parity test can map it.
-    #[test]
-    fn python_names_are_sql_names() {
-        for (function, sql, _) in PYTHON_NAMES {
-            let spec = lookup(function).unwrap();
-            assert!(
-                spec.param(sql).is_some() || spec.outputs.iter().any(|o| o.name == *sql),
-                "{function} has no {sql}"
-            );
-        }
     }
 
     #[test]

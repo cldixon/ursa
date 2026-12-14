@@ -62,10 +62,13 @@ use super::trace::{self, Stopwatch};
 use crate::blocks::{for_each_task, Blocks};
 use crate::topology::{Adjacency, EdgeMask, Topology};
 
-/// PageRank parameters, mirroring `ur.pagerank(...)`. The defaults are
-/// NetworkX's (`alpha=0.85, max_iter=100, tol=1e-06`), and so is the stop: a
-/// run has converged once the L1 change of an iteration is under
-/// `n * tol`, `n` counting every node (URSA-132).
+/// PageRank parameters, as SQL's `pagerank(g, ...)` takes them. The defaults are
+/// NetworkX's (`alpha=0.85, max_iter=100, tol=1e-06`). The stop is the
+/// field's common one, not NetworkX's: a run has converged once the L1
+/// change of an iteration, over scores that sum to 1, is under `tol`, as in
+/// cuGraph, graph-tool and the GAP benchmark. NetworkX (and rustworkx) stop
+/// under `n * tol`, which loosens as the graph grows; `tol` here bounds the
+/// distance left to the fixpoint at about `tol * d / (1 - d)` whatever `n`.
 #[derive(Debug, Clone, Copy)]
 pub struct PageRankParams {
     pub damping: f64,
@@ -90,7 +93,7 @@ pub struct PageRank {
     pub scores: Vec<f64>,
     /// The iterations run.
     pub iterations: u32,
-    /// Whether the last iteration's L1 change was under `n * tol`: `false`
+    /// Whether the last iteration's L1 change was under `tol`: `false`
     /// when the run stopped at `max_iter` (NetworkX raises
     /// `PowerIterationFailedConvergence` there). An empty graph has nothing
     /// to iterate and has converged.
@@ -271,8 +274,9 @@ impl Split {
 /// The result is per node, the isolated ones filled in, and bit for bit the
 /// full computation's.
 ///
-/// The run stops once an iteration's L1 change is under `n * tol`, as
-/// NetworkX's does, or after `max_iter` iterations; the result says which.
+/// The run stops once an iteration's L1 change is under `tol` (see
+/// [`PageRankParams`]), or after `max_iter` iterations; the result says
+/// which.
 fn power_iterate(
     n: usize,
     linked: Option<&Linked>,
@@ -282,7 +286,7 @@ fn power_iterate(
     mut sweep: impl FnMut(&[f64], f64, &mut [f64]),
 ) -> PageRank {
     let nf = n as f64;
-    let threshold = nf * params.tol;
+    let threshold = params.tol;
     let d = params.damping;
     let isolated = linked.map(|l| Isolated::new(l, dangling));
     let width = linked.map_or(n, Linked::len);
@@ -347,7 +351,7 @@ fn power_iterate(
     trace::say(|| {
         let secs = clock.secs();
         let why = match converged {
-            true => format!("converged: change {last_delta:.3e} is under n * tol, {threshold:.3e}"),
+            true => format!("converged: change {last_delta:.3e} is under tol, {threshold:.3e}"),
             false => format!("stopped at max_iter; last change {last_delta:.3e}"),
         };
         format!(

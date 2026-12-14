@@ -265,8 +265,8 @@ impl GraphIndex {
 pub type Weights = Arc<Vec<Arc<Vec<f64>>>>;
 
 /// How many sets of weight columns an index keeps. Each column is one `f64`
-/// per edge (80 MB at 10M edges), so the bound is small, as in ursa-plan's
-/// `WeightCache`: enough for a few weightings alternating over one graph.
+/// per edge (80 MB at 10M edges), so the bound is small: enough for a few
+/// weightings alternating over one graph.
 const WEIGHT_CAPACITY: usize = 4;
 
 /// Evaluated weights, held on the index so they live exactly as long as the

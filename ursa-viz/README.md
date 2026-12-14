@@ -7,14 +7,14 @@ capability, its performance and its correctness, not its looks.
 ## One view, any front end
 
 The crate takes a graph as a node count and dense `src`/`dst` node indexes,
-plus optional per-node values for size and colour. It knows nothing of SQL,
-DataFusion or Python:
+plus optional per-node values for size and colour. It knows nothing of SQL
+or DataFusion:
 
 - the **SQL shell** maps a result's `src`/`dst` ids to dense indexes;
-- the **DataFrame API** already has them in its topology.
+- the engine's graph results (`ursa-engine`'s `graph::view`) already carry them.
 
-Both can drive the same view: in the browser through the `web` feature, and,
-later, in a notebook widget or a native window through the same `View`.
+Both drive the same view: in the browser through the `web` feature, and,
+later, in a native window through the same `View`.
 
 | module | what |
 |---|---|
@@ -41,8 +41,8 @@ nothing to draw one.
 `model` (#424, [the design](../design/graph-explorer.md) §3 and §6) is the
 data everything drawn is made of. The engine produces it
 (`ursa_engine::graph::view`, #425: what `.graph` draws), and the web shell
-reads it as UGR with `ui/ugr.js`; the notebook widget and an exported page
-will read it the same way. A view can be made from a result and changed by
+reads it as UGR with `ui/ugr.js`; an exported page will read it the
+same way. A view can be made from a result and changed by
 its deltas ([below](#scenes-that-change-in-place)); the shell does not do
 so yet (#443): it hands the view the arrays it read.
 
@@ -1341,4 +1341,3 @@ HEADED=1 CHROME=/path/to/chrome bun run bench         # a real GPU
   before it). One other client's selection is drawn, in one colour; a
   removed edge in a preview is counted, not drawn; and a preview's ghosts
   are not drawn over a level or a cut.
-- **The DataFrame API:** a notebook widget over the same view.

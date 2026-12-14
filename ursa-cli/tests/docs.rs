@@ -22,7 +22,7 @@
 //!
 //! - A ```` ```sql ```` block runs. A page's blocks run in order, in one
 //!   database, `docs.ursa`, in a fresh directory that holds the bundled
-//!   datasets (`python/ursa/datasets/data/`). Each block is one
+//!   datasets (`datasets/`). Each block is one
 //!   `ursa docs.ursa -c "<block>"` process, so a block sees every view and
 //!   graph the blocks before it defined, as a reader typing them into one
 //!   shell would.
@@ -173,7 +173,7 @@ fn normalize(text: &str) -> String {
 /// A fresh directory holding the bundled datasets.
 fn data_dir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let data = workspace().join("python/ursa/datasets/data");
+    let data = workspace().join("datasets");
     for entry in std::fs::read_dir(&data).unwrap() {
         let path = entry.unwrap().path();
         if path.is_file() {
@@ -449,10 +449,11 @@ fn reference(rows: &[serde_json::Value]) -> String {
          An algorithm or a statistic takes the graph as its first argument, then named \
          parameters with `=>`. It returns one row per node: the node's `id` and its output \
          columns. `neighbors_agg` does too, from a value per node it reads, and so does a \
-         layout, its columns the node's position, `x` and `y`. `bridges` returns one row per \
-         edge it finds instead: the edge's ends, `src` and `dst`, and its row in the edge \
-         table, `edge`. A traversal \
-         returns rows of its own: the nodes reached, a path's edges, or walks. \
+         layout, its columns the node's position, `x` and `y`. `bridges` and \
+         `edge_betweenness` return one row per edge instead: the edge's ends, `src` and `dst`, \
+         and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score). \
+         A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a \
+         flow, the edges that carry it and the edges that limit it. \
          `algorithms` runs several per-node functions in one call.\n\n\
          A parameter's default is the SQL literal used when the parameter is left out. \
          `required` means the call must give it. A `string` parameter with choices takes one \
@@ -464,7 +465,17 @@ fn reference(rows: &[serde_json::Value]) -> String {
          one column, or one value. On a graph with integer ids, a string must be an integer, \
          such as `'7'`; floats (even `2.0`), booleans and dates are refused. On a graph with \
          string ids, an integer is taken as its string. A NULL, or an id not in the graph, \
-         matches no node.\n\n",
+         matches no node.\n\n\
+         Every function also takes `exclude` and `exclude_edges`, to run on the graph with \
+         some nodes or edges left out, without defining a second graph: \
+         `connected_components(flights, exclude => (SELECT id FROM airports WHERE code = \
+         'DEN'))`. An excluded node leaves the graph with every edge at it, as NetworkX's \
+         `remove_nodes_from` removes it: it has no row in the result and counts toward \
+         nothing, and a traversal neither reaches it nor starts from it. An excluded edge is a \
+         stored row from its source to its destination, as `remove_edges_from` removes it; \
+         every node stays. The call lines below leave the two out. To run a function once per \
+         row of a table, as closing each hub in turn, call it in a `LATERAL` join: \
+         `FROM hubs h, LATERAL connected_components(flights, exclude => h.id) c`.\n\n",
     );
     for (family, heading) in FAMILIES {
         let members: Vec<&serde_json::Value> = rows
@@ -509,7 +520,9 @@ fn function_section(row: &serde_json::Value) -> String {
 
     // The call, with every parameter at its default.
     let mut call = vec!["graph".to_string()];
-    for p in params {
+    // Every function's exclusions are said once, above.
+    let shown = |p: &&serde_json::Value| !matches!(text(p, "name"), "exclude" | "exclude_edges");
+    for p in params.iter().filter(shown) {
         let default = text(p, "default");
         call.push(format!(
             "{} => {}",

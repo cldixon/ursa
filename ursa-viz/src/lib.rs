@@ -3,9 +3,9 @@
 //!
 //! The crate is a library first. Its input is a graph as a node count and
 //! dense `src`/`dst` node indexes, plus optional per-node values for size and
-//! colour, so it knows nothing of SQL, DataFusion or Python: the browser shell
-//! maps a result's ids to dense indexes, and the DataFrame API already has them
-//! in its topology. Both can drive the same view.
+//! colour, so it knows nothing of SQL or DataFusion: the browser shell maps a
+//! result's ids to dense indexes, and the engine's graph results already have
+//! them (`ursa-engine`'s `graph::view`). Both drive the same view.
 //!
 //! - [`model`]: the graph-result model, deltas and the UGR wire format: what
 //!   the engine produces and every front end reads.

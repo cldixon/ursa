@@ -1,4 +1,4 @@
-"""Compare Ursa (SQL and DataFrame) with igraph, rustworkx and NetworkX.
+"""Compare Ursa's SQL engine with igraph, rustworkx and NetworkX.
 
 For each prepared graph (``prep.py``), every engine runs every algorithm in its
 own process, with a time limit and a memory ceiling:
@@ -7,7 +7,7 @@ own process, with a time limit and a memory ceiling:
   index in a fresh database (ingest), then one process per algorithm writes its
   result with the index stored (warm). Cold = ingest + warm. It is the reference
   the other engines' results are checked against.
-- ``ursa-df``, ``igraph``, ``rustworkx``, ``networkx``: ``cell.py`` in the given
+- ``igraph``, ``rustworkx``, ``networkx``: ``cell.py`` in the given
   Python interpreter. Cold = ingest + the first run; warm = a second run on the
   same handle (skipped when the first took over ``--warm-limit`` seconds).
 
@@ -24,7 +24,7 @@ process(es), status (``ok``, ``unsupported``, ``error``, ``timeout``,
 Writes ``results.json`` and ``summary.md`` to ``--out``. Usage::
 
     python compare.py --graph /tmp/cmp/bsky-5m --out /tmp/cmp/out \\
-        --engines ursa-sql,ursa-df,igraph,rustworkx,networkx --timeout 1800 --mem-limit-gb 100
+        --engines ursa-sql,igraph,rustworkx,networkx --timeout 1800 --mem-limit-gb 100
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import cell  # noqa: E402
 
-ENGINES = ("ursa-sql", "ursa-df", "igraph", "rustworkx", "networkx")
+ENGINES = ("ursa-sql", "igraph", "rustworkx", "networkx")
 THREAD_VARS = (
     "RAYON_NUM_THREADS",
     "OMP_NUM_THREADS",

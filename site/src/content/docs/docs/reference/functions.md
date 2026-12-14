@@ -9,15 +9,17 @@ description: Every graph function in Ursa SQL, its parameters and its output, ge
 
 Every graph function Ursa's SQL engine offers. The page is generated from `SELECT * FROM ursa_functions()`, so it matches the engine you run.
 
-An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. `bridges` returns one row per edge it finds instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`. A traversal returns rows of its own: the nodes reached, a path's edges, or walks. `algorithms` runs several per-node functions in one call.
+An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. `bridges` and `edge_betweenness` return one row per edge instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score). A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a flow, the edges that carry it and the edges that limit it. `algorithms` runs several per-node functions in one call.
 
 A parameter's default is the SQL literal used when the parameter is left out. `required` means the call must give it. A `string` parameter with choices takes one of them, quoted: `direction => 'both'`. An `expression` parameter takes an expression over the edge table's columns: `weight => log10(1 + weight)`, or for `neighbors_agg`'s `attribute` over the node table's. A `query` parameter takes a subquery in parentheses.
 
 A `node ids` or `node id` parameter takes integers or strings: a list, a query of one column, or one value. On a graph with integer ids, a string must be an integer, such as `'7'`; floats (even `2.0`), booleans and dates are refused. On a graph with string ids, an integer is taken as its string. A NULL, or an id not in the graph, matches no node.
 
+Every function also takes `exclude` and `exclude_edges`, to run on the graph with some nodes or edges left out, without defining a second graph: `connected_components(flights, exclude => (SELECT id FROM airports WHERE code = 'DEN'))`. An excluded node leaves the graph with every edge at it, as NetworkX's `remove_nodes_from` removes it: it has no row in the result and counts toward nothing, and a traversal neither reaches it nor starts from it. An excluded edge is a stored row from its source to its destination, as `remove_edges_from` removes it; every node stays. The call lines below leave the two out. To run a function once per row of a table, as closing each hub in turn, call it in a `LATERAL` join: `FROM hubs h, LATERAL connected_components(flights, exclude => h.id) c`.
+
 ## Algorithms
 
-[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`core_number`](#core_number) · [`weakly_connected_component`](#weakly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
+[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`edge_betweenness`](#edge_betweenness) · [`core_number`](#core_number) · [`weakly_connected_component`](#weakly_connected_component) · [`strongly_connected_component`](#strongly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
 
 ### degree
 
@@ -30,6 +32,8 @@ degree(graph, direction => 'out')
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -52,6 +56,8 @@ pagerank(graph, damping => 0.85, max_iter => 100, tol => 1e-6, weight => NULL, d
 | `tol` | number | `1e-6` | – | Converged once an iteration changes the scores by less than node count × tol in total (L1), as NetworkX. Must be at least 0. |
 | `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -72,6 +78,8 @@ connected_components(graph, mode => 'weak')
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
 | `mode` | string | `'weak'` | `'weak'`, `'strong'` | 'weak' ignores edge direction; 'strong' needs a path each way. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Returns:** One row per node: `id` (the node), `connected_components` (UInt32)
 
@@ -85,6 +93,11 @@ Per-node triangle count, reading edges as undirected.
 triangle_count(graph)
 ```
 
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
 **Returns:** One row per node: `id` (the node), `triangle_count` (UInt64)
 
 **NetworkX:** `nx.triangles(U)`
@@ -96,6 +109,11 @@ Local clustering coefficient, derived from the triangle counts.
 ```text
 clustering_coefficient(graph)
 ```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Returns:** One row per node: `id` (the node), `clustering_coefficient` (Float64)
 
@@ -115,6 +133,8 @@ betweenness(graph, sample => NULL, weight => NULL, seed => NULL, direction => 'o
 | `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
 | `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -135,6 +155,8 @@ closeness(graph, weight => NULL, direction => 'out', wf_improved => true)
 | `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `wf_improved` | boolean | `true` | – | Scale by the share of the other nodes reached; false gives reachable / sum of distances, under which a node that reaches one neighbour scores 1. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -154,6 +176,8 @@ harmonic(graph, weight => NULL, direction => 'out')
 |---|---|---|---|---|
 | `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -174,6 +198,8 @@ label_propagation(graph, max_iter => 100, seed => NULL, parallel => false)
 | `max_iter` | integer | `100` | – | Sweep cap; labels still changing when it is reached are said in a notice. Must be at least 1. |
 | `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
 | `parallel` | boolean | `false` | – | Vote in parallel sub-rounds: faster on many cores, and the same labels on any thread count, but different labels from the serial default, with no NetworkX equivalent. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Returns:** One row per node: `id` (the node), `label_propagation` (UInt32)
 
@@ -193,6 +219,8 @@ louvain(graph, weight => NULL, resolution => 1.0, seed => NULL, parallel => NULL
 | `resolution` | number | `1.0` | – | Modularity resolution; larger gives smaller communities. Must be above 0. |
 | `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
 | `parallel` | boolean or NULL | `NULL` | – | Move nodes in parallel sub-rounds: faster on many cores, and the same labels on any thread count, but different communities from the serial run, with no NetworkX equivalent. NULL, the default, is true for a graph of 10 million edges or more and false for a smaller one. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Returns:** One row per node: `id` (the node), `louvain` (UInt32)
 
@@ -203,10 +231,17 @@ louvain(graph, weight => NULL, resolution => 1.0, seed => NULL, parallel => NULL
 Whether removing the node splits its connected component (a cut vertex), reading edges as undirected; with pieces, how many parts the component falls into without it (0 for a node with no edge, 1 if nothing is cut off), and stranded, how many of its other nodes are left outside the largest part. A node on a component of its own cuts nothing from the others.
 
 ```text
-articulation_points(graph)
+articulation_points(graph, values => NULL, attribute => NULL)
 ```
 
-**Returns:** One row per node: `id` (the node), `articulation_point` (Boolean), `pieces` (UInt32), `stranded` (UInt32)
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `values` | query | `NULL` | – | A query of two columns, node ids then numbers: each node's weight (as its passengers). Given, stranded_weight is the total weight of the nodes stranded. Give this or attribute. |
+| `attribute` | expression | `NULL` | – | An expression over the graph's node table, each node's weight; as values. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Returns:** One row per node: `id` (the node), `articulation_point` (Boolean), `pieces` (UInt32), `stranded` (UInt32), `stranded_weight` (Float64)
 
 **NetworkX:** `nx.articulation_points(U) (pieces: how many of nx.biconnected_components(U) hold the node)`
 
@@ -218,9 +253,37 @@ The edges whose removal splits a connected component, reading edges as undirecte
 bridges(graph)
 ```
 
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
 **Returns:** One row per edge it finds: `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64)
 
 **NetworkX:** `nx.bridges(U) with no repeated row (with them: nx.bridges(nx.MultiDiGraph(rows).to_undirected()))`
+
+### edge_betweenness
+
+Edge betweenness centrality (Brandes), unnormalized: for each edge, the pairs of nodes whose shortest paths run along it, a pair split evenly over its shortest paths. One (src, dst, edge, edge_betweenness) row per edge, ordered by edge. Every row is its own edge, so parallel rows share a pair; a self-loop scores 0. With direction 'both', one row per pair of nodes joined either way, edge the first row joining them, as bridges names it.
+
+```text
+edge_betweenness(graph, sample => NULL, weight => NULL, seed => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `sample` | number or NULL | `NULL` | – | Estimate from this fraction of the sources; null is exact. Must be above 0 and at most 1. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** One row per edge it finds: `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64), `edge_betweenness` (Float64)
+
+**NetworkX:** `nx.edge_betweenness_centrality(G, normalized=False) with no repeated row (in: on G.reverse(), the same exact values; both: nx.edge_betweenness_centrality(U, normalized=False))`
 
 ### core_number
 
@@ -229,6 +292,11 @@ The largest k such that the node is in the k-core, the largest subgraph in which
 ```text
 core_number(graph)
 ```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Returns:** One row per node: `id` (the node), `core_number` (UInt32)
 
@@ -242,11 +310,35 @@ DuckPGQ's name for connected_components(<graph>, mode => 'weak'), with DuckPGQ's
 weakly_connected_component(graph)
 ```
 
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
 **Returns:** One row per node: `id` (the node), `componentid` (UInt32)
 
 **NetworkX:** `nx.connected_components(U) (strong: nx.strongly_connected_components(G))`
 
 **DuckPGQ:** `weakly_connected_component(graph, vertex_table, edge_table)` is DuckPGQ's call; it runs [`connected_components`](#connected_components) with DuckPGQ's column name.
+
+### strongly_connected_component
+
+DuckPGQ's name for connected_components(<graph>, mode => 'strong'), with DuckPGQ's column name, componentid. Values are Ursa's: A component label per node: weak (ignoring direction) or strong.
+
+```text
+strongly_connected_component(graph)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Returns:** One row per node: `id` (the node), `componentid` (UInt32)
+
+**NetworkX:** `nx.connected_components(U) (strong: nx.strongly_connected_components(G))`
+
+**DuckPGQ:** `strongly_connected_component(graph, vertex_table, edge_table)` is DuckPGQ's call; it runs [`connected_components`](#connected_components) with DuckPGQ's column name.
 
 ### local_clustering_coefficient
 
@@ -255,6 +347,11 @@ DuckPGQ's name for clustering_coefficient(<graph>), with DuckPGQ's column name, 
 ```text
 local_clustering_coefficient(graph)
 ```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Returns:** One row per node: `id` (the node), `local_clustering_coefficient` (Float64)
 
@@ -277,6 +374,8 @@ density(graph, direction => 'out')
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -296,6 +395,8 @@ avg_path_length(graph, sample => NULL, direction => 'out')
 |---|---|---|---|---|
 | `sample` | number or NULL | `NULL` | – | Estimate from this fraction of the sources; null is exact. Must be above 0 and at most 1. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -315,6 +416,8 @@ diameter(graph, approximate => NULL, direction => 'out')
 |---|---|---|---|---|
 | `approximate` | boolean or NULL | `NULL` | – | NULL (the default): exact when the graph is small enough, otherwise a lower bound, with a notice; false: always exact; true: always a lower bound from a bounded sample of sources, which may be below the true diameter. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -335,6 +438,8 @@ describe(graph, full => false, direction => 'out', nodes => 'all')
 | `full` | boolean | `false` | – | Also count the weak components (n_components is null otherwise). |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `nodes` | string | `'all'` | `'all'`, `'touched'` | Describe every node, or only those at an end of a kept edge. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -360,6 +465,8 @@ neighbors_agg(graph, values => NULL, direction => 'out', attribute => NULL, agg 
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `attribute` | expression | `NULL` | – | An expression over the graph's node table, the value of each node. Give this or values. |
 | `agg` | string | `'mean'` | `'mean'`, `'sum'`, `'min'`, `'max'`, `'count'`, `'n_unique'` | The aggregation; mean and sum need numbers, and min and max take numbers, strings, dates or times. count and n_unique return integers. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -388,6 +495,8 @@ layout_fa2(graph, multilevel => true, iterations => NULL, k => 1.0, gravity => 1
 | `theta` | number or NULL | `NULL` | – | Barnes-Hut opening angle, smaller more exact and slower; null is 1.0 coarse to fine, 0.5 flat. Must be at least 0. |
 | `jitter_tolerance` | number | `1.0` | – | Swinging tolerated before the step size is cut; larger converges faster and shakes more. Must be above 0. |
 | `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Returns:** One row per node: `id` (the node), `x` (Float32), `y` (Float32)
 
@@ -405,12 +514,14 @@ layout_fr(graph, iterations => 300, k => 1.0, gravity => 0.02, seed => NULL)
 | `k` | number | `1.0` | – | Ideal edge length; sets the units of the positions. Must be above 0. |
 | `gravity` | number | `0.02` | – | Pull toward the origin, which keeps components together. Must be at least 0. |
 | `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Returns:** One row per node: `id` (the node), `x` (Float32), `y` (Float32)
 
 ## Traversals
 
-[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges)
+[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut)
 
 ### hop
 
@@ -425,6 +536,8 @@ hop(graph, seeds => …, steps => 1, direction => 'out')
 | `seeds` | node ids | `required` | – | The nodes to start from: a list, a query of one column, or one id. |
 | `steps` | integer | `1` | – | How many steps to take. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -446,6 +559,8 @@ shortest_path(graph, source => …, target => …, weight => NULL, direction => 
 | `target` | node id | `required` | – | The node the path ends at: an id, or a query of one value. |
 | `weight` | expression | `NULL` | – | A non-negative weight per edge for the least-cost path; null is the fewest edges. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -467,6 +582,8 @@ distances(graph, source => …, weight => NULL, direction => 'out', max_distance
 | `weight` | expression | `NULL` | – | A non-negative weight per edge, summed along a path; null counts the edges. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `max_distance` | number or NULL | `NULL` | – | The farthest distance to return, inclusive; null is no limit. Must be at least 0. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -488,6 +605,8 @@ random_walk(graph, seeds => …, steps => …, walks_per_node => 1, random_seed 
 | `steps` | integer | `required` | – | How many steps each walk takes at most. |
 | `walks_per_node` | integer | `1` | – | How many walks start at each seed. |
 | `random_seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Returns:** `walk_id` (Int64), `step` (Int64), `id` (Int64 or Utf8)
 
@@ -502,10 +621,84 @@ induced_edges(graph, nodes => …)
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
 | `nodes` | node ids | `required` | – | The nodes whose edges to return: a list, a query of one column, or one id. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
 **Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64)
 
 **NetworkX:** `G.subgraph(nodes).edges()`
+
+### max_flow
+
+The maximum flow from source to target: one row, max_flow, the most that can be sent when every edge carries at most its capacity. Without a capacity each edge carries 1, so the flow is the number of paths that share no edge. Parallel edges add their capacities; a self-loop carries nothing. min_cut gives the edges that limit it, max_flow_edges the flow on each edge. With direction 'both' an edge carries up to its capacity either way. No row if source or target is not in the graph. Several sources or targets act as one: the flow may leave any source and reach any target. With max_steps, only paths of at most that many edges carry flow (1: direct edges; 2: also through one other node).
+
+```text
+max_flow(graph, source => …, target => …, capacity => NULL, direction => 'out', max_steps => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `source` | node ids | `required` | – | The node the flow leaves: an id, or several (a list or a query of one column), any of which the flow may leave. |
+| `target` | node ids | `required` | – | The node the flow reaches: an id, or several (a list or a query of one column), any of which the flow may reach. None may be a source. |
+| `capacity` | expression | `NULL` | – | A non-negative capacity per edge; null is 1 per edge. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `max_steps` | integer or NULL | `NULL` | – | Only paths of at most this many edges carry flow: 1 is the direct edges, 2 adds the paths through one other node (nonstop and one-stop). Null, the default, allows any length. Must be at least 1. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `max_flow` (Float64)
+
+**NetworkX:** `nx.maximum_flow_value(G, source, target, capacity=...) (both: on U, a row each way between two nodes adding up)`
+
+### max_flow_edges
+
+A maximum flow from source to target, edge by edge: one (src, dst, edge, capacity, flow) row per edge that carries flow, edge its row in the edge table, ordered by edge. src and dst are the edge's ends the way the flow runs: as stored for direction 'out', reversed for 'in', and for 'both' whichever way the edge's net flow goes. Each flow is above 0 and at most the capacity; what enters a node leaves it, except at source and target; the flows out of source sum to max_flow. No edge carries flow both ways and no cycle of edges carries flow, so every row is on a route from source to target. Many flows are maximum; this is one, the same every run. Takes several sources or targets and max_steps as max_flow does; within max_steps, each path's edges carry its flow, filled in edge order.
+
+```text
+max_flow_edges(graph, source => …, target => …, capacity => NULL, direction => 'out', max_steps => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `source` | node ids | `required` | – | The node the flow leaves: an id, or several (a list or a query of one column), any of which the flow may leave. |
+| `target` | node ids | `required` | – | The node the flow reaches: an id, or several (a list or a query of one column), any of which the flow may reach. None may be a source. |
+| `capacity` | expression | `NULL` | – | A non-negative capacity per edge; null is 1 per edge. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `max_steps` | integer or NULL | `NULL` | – | Only paths of at most this many edges carry flow: 1 is the direct edges, 2 adds the paths through one other node (nonstop and one-stop). Null, the default, allows any length. Must be at least 1. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64), `capacity` (Float64), `flow` (Float64)
+
+**NetworkX:** `nx.maximum_flow(G, source, target, capacity=...)[1]: its positive entries (the flow is maximum, the split among edges may differ)`
+
+### min_cut
+
+A minimum cut between source and target: the edges whose removal leaves no path from source to target, of least total capacity. One (src, dst, edge, capacity) row per edge, in the direction the graph stores it, edge its row in the edge table; rows are ordered by edge, and their capacities sum to max_flow. Of the minimum cuts, the one nearest the target, as NetworkX picks it: its edges enter the nodes that still reach the target once the maximum flow is sent. Edges of capacity 0 that cross it are rows too. Takes several sources or targets and max_steps as max_flow does; within max_steps, the cut is the direct edges and, for each node in between, the edges on its lighter side (the side nearer the target on a tie).
+
+```text
+min_cut(graph, source => …, target => …, capacity => NULL, direction => 'out', max_steps => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `source` | node ids | `required` | – | The node the flow leaves: an id, or several (a list or a query of one column), any of which the flow may leave. |
+| `target` | node ids | `required` | – | The node the flow reaches: an id, or several (a list or a query of one column), any of which the flow may reach. None may be a source. |
+| `capacity` | expression | `NULL` | – | A non-negative capacity per edge; null is 1 per edge. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `max_steps` | integer or NULL | `NULL` | – | Only paths of at most this many edges carry flow: 1 is the direct edges, 2 adds the paths through one other node (nonstop and one-stop). Null, the default, allows any length. Must be at least 1. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64), `capacity` (Float64)
+
+**NetworkX:** `nx.minimum_cut(G, source, target, capacity=...): the edges from its first set to its second`
 
 ## Combining functions
 
@@ -514,3 +707,8 @@ induced_edges(graph, nodes => …)
 ### algorithms
 
 Several per-node functions over one index, one row per node: algorithms(g, degree(direction => 'both'), community => louvain(seed => 1)). Each argument is a call with named parameters; its column is named by its key or after the function.
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |

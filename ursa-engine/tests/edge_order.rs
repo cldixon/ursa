@@ -17,7 +17,7 @@ use ursa_engine::new_session_with_config;
 
 fn data(file: &str) -> String {
     let path: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../python/ursa/datasets/data")
+        .join("../datasets")
         .join(file);
     path.display().to_string()
 }

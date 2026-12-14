@@ -4,7 +4,7 @@ From the Bluesky follows Parquet (or any Parquet with the two endpoint
 columns), keep the follows before ``--before`` (all, without it), drop
 self-loops and duplicate follows, and write to ``--out``:
 
-- ``edges.parquet``: ``src``, ``dst`` (int64), sorted. Read by both Ursa engines.
+- ``edges.parquet``: ``src``, ``dst`` (int64), sorted. Read by ``ursa-sql``.
 - ``dense.npz``: ``src``, ``dst`` as dense int32 indices 0..n-1, and ``ids``
   (int64, the original id of each index). Read by igraph, rustworkx, NetworkX.
   Skipped with ``--no-dense`` (the full graph needs ~100 GB to build it).

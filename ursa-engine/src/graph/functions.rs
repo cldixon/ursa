@@ -3,15 +3,11 @@
 //! the wording of every message about them.
 //!
 //! The catalog is the single source of truth for names, parameters, defaults,
-//! accepted values and output types, shared with the Python library, so a call
-//! means the same thing in both. This module only adds SQL's choices:
+//! accepted values and output types. This module only adds SQL's choices:
 //!
-//! - **Which functions.** Every algorithm, every statistic, the neighbour
-//!   aggregation, and the force-directed layouts `layout_fa2` and `layout_fr`
-//!   (#395), which return `(id, x, y)`. The trivial layouts (`layout_random`,
-//!   `layout_circle`) are left out ([`in_sql`]), as they are from the Python
-//!   library's public API: a call fails as an unknown function would, and no
-//!   message or listing names them.
+//! - **Which functions.** Every catalog function: every algorithm, every
+//!   statistic, the neighbour aggregation, and the force-directed layouts
+//!   `layout_fa2` and `layout_fr` (#395), which return `(id, x, y)`.
 //! - **Node values.** The neighbour aggregation (`neighbors_agg`) reads one
 //!   value per node. SQL gives them as a query of `(id, value)` rows,
 //!   `values => (SELECT id, age FROM people)` ([`VALUES`], a parameter only
@@ -42,8 +38,8 @@ use std::fmt;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::catalog::{
-    self, Arg, Call, ColumnType, Expected, Family, FunctionSpec, OutputSpec, ParamError,
-    ParamErrorKind, ParamSpec, ParamType, Range, Shape, Value,
+    self, Arg, Call, ColumnType, Expected, FunctionSpec, OutputSpec, ParamError, ParamErrorKind,
+    ParamSpec, ParamType, Range, Shape, Value,
 };
 
 /// The multi-algorithm table function: `algorithms(g, degree(), c => louvain())`.
@@ -52,25 +48,14 @@ pub const ALGORITHMS: &str = "algorithms";
 /// The function catalog as a table: `SELECT * FROM ursa_functions()`.
 pub const URSA_FUNCTIONS: &str = "ursa_functions";
 
-/// Whether SQL can call `spec` (see the module docs). Everything the engine
-/// reads from `ursa_core::catalog` goes through this predicate, so a function
-/// it rejects is unknown to SQL: not callable, not suggested, not listed by
-/// `ursa_functions()`.
-fn in_sql(spec: &FunctionSpec) -> bool {
-    spec.family != Family::Layout || SQL_LAYOUTS.contains(&spec.name)
-}
-
-/// The layouts SQL offers.
-const SQL_LAYOUTS: &[&str] = &["layout_fa2", "layout_fr"];
-
-/// The catalog function called `name`, if SQL can call it.
+/// The catalog function called `name`.
 pub fn lookup(name: &str) -> Option<&'static FunctionSpec> {
-    catalog::lookup(name).filter(|s| in_sql(s))
+    catalog::lookup(name)
 }
 
-/// Every catalog function SQL can call, in catalog order.
+/// Every catalog function, in catalog order.
 pub fn specs() -> impl Iterator<Item = &'static FunctionSpec> {
-    catalog::FUNCTIONS.iter().filter(|s| in_sql(s))
+    catalog::FUNCTIONS.iter()
 }
 
 /// The names of the graph table functions: the catalog's, the traversals,
@@ -112,6 +97,12 @@ pub const DUCKPGQ_NAMES: &[DuckPgqName] = &[
         name: "weakly_connected_component",
         function: "connected_components",
         fixed: &[("mode", "weak")],
+        column: "componentid",
+    },
+    DuckPgqName {
+        name: "strongly_connected_component",
+        function: "connected_components",
+        fixed: &[("mode", "strong")],
         column: "componentid",
     },
     DuckPgqName {
@@ -193,25 +184,74 @@ pub fn duckpgq_path_function(name: &str) -> Option<String> {
     })
 }
 
+/// DuckPGQ's table functions that Ursa does not run under DuckPGQ's name, with
+/// the Ursa function to call instead (URSA-145).
+///
+/// `dijkstra(graph, vertex_table, edge_table, weight, source)` came to DuckPGQ
+/// in December 2026, outside its documentation, and returns every vertex
+/// (NULL for one not reached) with a distance typed as the weight is. Ursa's
+/// `distances` answers the same question but returns only the nodes reached,
+/// as `FLOAT64`, so the name waits until DuckPGQ's signature settles.
+pub const DUCKPGQ_REFUSED: &[(&str, &str)] = &[(
+    "dijkstra",
+    "dijkstra() is DuckPGQ's name, which Ursa does not run yet; for the cheapest \
+     distance from one source, call distances(g, <vertex table>, <edge table>, source => …, \
+     weight => <column>), which returns a row for each node it reaches",
+)];
+
+/// The message for a call of DuckPGQ's table function `name`, if Ursa refuses
+/// it ([`DUCKPGQ_REFUSED`]).
+pub fn duckpgq_refused(name: &str) -> Option<String> {
+    let name = name.to_ascii_lowercase();
+    DUCKPGQ_REFUSED
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, why)| why.to_string())
+}
+
 /// `describe`'s count of the edges left out of the graph because an endpoint
-/// is NULL (#336) or not a key of its vertex table (#311). SQL's own column:
-/// the Python library refuses a NULL endpoint, or drops it before the graph
-/// (`on_null="drop"`), and has no vertex table, so it would always be 0 there.
+/// is NULL (#336) or not a key of its vertex table (#311).
 pub const N_DROPPED_EDGES: OutputSpec = OutputSpec {
     name: "n_dropped_edges",
     ty: ColumnType::Int64,
     nullable: false,
 };
 
+/// `articulation_points`' weight stranded (URSA-163): the total of the node
+/// values over the nodes `stranded` counts. A column only when the call
+/// gives node values.
+pub const STRANDED_WEIGHT: OutputSpec = OutputSpec {
+    name: "stranded_weight",
+    ty: ColumnType::Float64,
+    nullable: false,
+};
+
 /// The columns a call to `spec` returns in SQL, besides `id`: the catalog's,
-/// then for `describe` [`N_DROPPED_EDGES`]. An output's `field` indexes this
-/// list; past the catalog's own, the engine computes it (`kernels`).
+/// then for `describe` [`N_DROPPED_EDGES`] and for `articulation_points`
+/// [`STRANDED_WEIGHT`]. An output's `field` indexes this list; past the
+/// catalog's own, the engine computes it (`kernels`).
 pub fn outputs(spec: &FunctionSpec) -> Vec<OutputSpec> {
     let mut outputs = spec.outputs.to_vec();
     if spec.name == "describe" {
         outputs.push(N_DROPPED_EDGES);
     }
+    if takes_node_weights(spec) {
+        outputs.push(STRANDED_WEIGHT);
+    }
     outputs
+}
+
+/// Whether `spec` may be given node values, which add a column of its own:
+/// `articulation_points`, whose `stranded_weight` weighs what a cut vertex
+/// strands (URSA-163). Unlike a neighbour aggregation's, they are optional.
+pub fn takes_node_weights(spec: &FunctionSpec) -> bool {
+    spec.name == "articulation_points"
+}
+
+/// Whether output `o` of `spec` is a column only when the call gives node
+/// values ([`takes_node_weights`]).
+pub fn needs_node_weights(o: &OutputSpec) -> bool {
+    o.name == STRANDED_WEIGHT.name
 }
 
 /// Whether `spec` returns one row per node (an algorithm), as
@@ -255,6 +295,26 @@ pub const VALUES: ParamSpec = ParamSpec {
 const ATTRIBUTE_DOC: &str =
     "An expression over the graph's node table, the value of each node. Give this or values.";
 
+/// The node values `articulation_points` may take (URSA-163).
+const NODE_WEIGHTS: [ParamSpec; 2] = [
+    ParamSpec {
+        name: "values",
+        ty: ParamType::Attribute,
+        default: Value::Null,
+        range: Range::ANY,
+        doc: "A query of two columns, node ids then numbers: each node's weight (as its \
+              passengers). Given, stranded_weight is the total weight of the nodes stranded. \
+              Give this or attribute.",
+    },
+    ParamSpec {
+        name: "attribute",
+        ty: ParamType::Attribute,
+        default: Value::Null,
+        range: Range::ANY,
+        doc: "An expression over the graph's node table, each node's weight; as values.",
+    },
+];
+
 /// `neighbors_agg`'s `agg` in SQL, where `min` and `max` also take strings,
 /// dates and times.
 const AGG_DOC: &str = "The aggregation; mean and sum need numbers, and min and max take numbers, \
@@ -265,15 +325,21 @@ const AGG_DOC: &str = "The aggregation; mean and sum need numbers, and min and m
 pub fn sql_params(spec: &FunctionSpec) -> impl Iterator<Item = &'static ParamSpec> {
     let params: &'static [ParamSpec] = spec.params;
     let values = spec.reads_attribute().then_some(&VALUES);
+    let weights: &'static [ParamSpec] = match takes_node_weights(spec) {
+        true => &NODE_WEIGHTS,
+        false => &[],
+    };
     values
         .into_iter()
         .chain(params.iter().filter(|p| p.ty != ParamType::Dtype))
+        .chain(weights.iter())
 }
 
 /// A parameter's one-line description, as SQL reads it.
 pub fn sql_doc(p: &ParamSpec) -> &'static str {
     match (p.ty, p.name) {
-        (ParamType::Attribute, "attribute") => ATTRIBUTE_DOC,
+        // The catalog's own (neighbors_agg's), not articulation_points'.
+        (ParamType::Attribute, "attribute") if p.doc != NODE_WEIGHTS[1].doc => ATTRIBUTE_DOC,
         (ParamType::Choice(_), "agg") => AGG_DOC,
         _ => p.doc,
     }
@@ -407,7 +473,13 @@ pub fn suggest<'a>(
     OTHER_NAMES
         .iter()
         .filter(|(_, others)| others.contains(&name))
-        .find_map(|(ours, _)| fitting.iter().find(|n| *n == ours).copied())
+        .find_map(|(ours, _)| {
+            // A limit on a role is `max_<role>`: max_flow(max_steps =>).
+            fitting
+                .iter()
+                .find(|n| *n == ours || n.strip_prefix("max_") == Some(*ours))
+                .copied()
+        })
         .or_else(|| did_you_mean(name, fitting.iter().copied()))
 }
 
@@ -447,8 +519,7 @@ pub fn direction_arg(function: &str, param: &str, text: &str) -> Result<String> 
 /// boolean or `NULL`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Literal {
-    /// The number's text, sign included, so it parses exactly as Python
-    /// parses the same text.
+    /// The number's text, sign included, so it parses exactly as written.
     Number(String),
     String(String),
     Boolean(bool),
@@ -628,8 +699,11 @@ pub fn sql_value(value: &Value) -> String {
 /// values are shown as the query they take, and `attribute`, its
 /// alternative, is left out.
 fn defaults(spec: &FunctionSpec) -> Vec<String> {
+    let optional = takes_node_weights(spec);
     sql_params(spec)
         .filter_map(|p| match (p.ty, p.name) {
+            // Optional node values: NULL, none.
+            (ParamType::Attribute, "values") if optional => Some("values => NULL".to_string()),
             (ParamType::Attribute, "values") => Some(format!("{} => {VALUES_QUERY}", p.name)),
             (ParamType::Attribute, _) => None,
             _ => Some(format!("{} => {}", p.name, sql_value(&p.default))),
@@ -712,7 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_match_python() {
+    fn defaults_are_the_catalogs() {
         assert_eq!(
             call("pagerank", &[]).unwrap(),
             Call::PageRank {
@@ -770,7 +844,7 @@ mod tests {
                 direction: Direction::Both
             }
         );
-        // An integer is a number, as Python's float parameters take an int.
+        // An integer is a number: a float parameter takes an int.
         assert!(call("pagerank", &[("damping", num("1"))]).is_ok());
         // The ends of a range that are values (#416), and a NULL where the
         // type takes one.
@@ -1032,11 +1106,19 @@ mod tests {
         // `induced_edges(nodes => [...])` is the node set. Both are the nodes
         // the call is about, given two ways.
         const TWO_KINDS: &[&str] = &["nodes"];
+        // A path runs from one node to another; a flow runs from a set of
+        // sources to a set of targets, one id being a set of one.
+        const ONE_OR_MORE: &[&str] = &["source", "target"];
+        let widens =
+            |k: &str, l: &str| matches!((k, l), ("node id", "node ids") | ("node ids", "node id"));
         // One kind of value per name.
         for (f, name, k) in &params {
             for (g, other, l) in &params {
                 assert!(
-                    name != other || k == l || TWO_KINDS.contains(name),
+                    name != other
+                        || k == l
+                        || TWO_KINDS.contains(name)
+                        || (ONE_OR_MORE.contains(name) && widens(k, l)),
                     "{f}({name}) takes {k} but {g}({other}) takes {l}"
                 );
             }
@@ -1115,10 +1197,9 @@ mod tests {
     }
 
     #[test]
-    fn the_trivial_layouts_are_hidden() {
+    fn there_are_no_trivial_layouts() {
         for name in ["layout_random", "layout_circle"] {
-            assert!(catalog::lookup(name).is_some(), "{name} is in the catalog");
-            assert!(lookup(name).is_none(), "{name} is hidden from SQL");
+            assert!(lookup(name).is_none(), "{name} is not a function");
             assert!(names().all(|n| n != name));
             assert!(specs().all(|s| s.name != name));
         }
@@ -1126,7 +1207,7 @@ mod tests {
             assert!(lookup(name).is_some(), "{name} is in SQL");
             assert!(names().any(|n| n == name));
         }
-        // No suggestion leads to a hidden name.
+        // No suggestion leads to a removed name.
         for typo in ["layout_randm", "layout_circl"] {
             let suggestion = did_you_mean(typo, names());
             assert!(

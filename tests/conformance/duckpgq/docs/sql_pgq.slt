@@ -1,0 +1,138 @@
+# DuckPGQ's documentation, the SQL/PGQ page (docs/documentation/sql_pgq.md
+# at duckpgq-docs c30c190; see README.md). Expected results are DuckPGQ's on
+# the local data below.
+
+# id: docs/sql_pgq/1  Loading DuckPGQ
+statement ok
+INSTALL duckpgq FROM community;
+LOAD duckpgq;
+SET active_grammar_extensions = ['duckpgq'];
+
+# local data: in place of the LDBC SNB CSVs. Jan (14) knows Ali (16), Otto
+# (32), Bryn (33) and Hans (35); a second Ali (50) is two steps away.
+statement ok
+CREATE TABLE Person AS SELECT * FROM (VALUES
+  (14, 'Jan', 'Zakrzewski'), (16, 'Ali', 'Abouba'), (32, 'Otto', 'Richter'),
+  (33, 'Bryn', 'Davies'), (35, 'Hans', 'Johansson'), (40, 'Alexei', 'Kuznetsov'),
+  (41, 'Aleksandr', 'Belov'), (44, 'Abdul Haris', 'Tobing'), (50, 'Ali', 'Ahmed')
+) t(id, firstName, lastName);
+CREATE TABLE Person_knows_person AS SELECT Person1Id, Person2Id, CAST(creationDate AS TIMESTAMP) AS creationDate FROM (VALUES
+  (14, 16, '2012-05-01 10:00:00'), (14, 32, '2012-06-14 14:43:25'), (14, 33, '2012-09-23 01:53:26'),
+  (14, 35, '2012-06-30 02:45:34'), (16, 40, '2012-01-01 00:00:00'), (16, 32, '2012-01-02 00:00:00'),
+  (32, 41, '2012-01-03 00:00:00'), (16, 33, '2012-01-04 00:00:00'), (32, 33, '2012-01-05 00:00:00'),
+  (33, 50, '2012-01-06 00:00:00'), (35, 32, '2012-01-07 00:00:00'), (40, 44, '2012-01-08 00:00:00'),
+  (35, 16, '2012-01-09 00:00:00'), (40, 33, '2012-01-10 00:00:00')
+) t(Person1Id, Person2Id, creationDate);
+
+# id: docs/sql_pgq/2  Creating the property graph
+statement ok
+CREATE PROPERTY GRAPH snb
+VERTEX TABLES (
+    Person
+  )
+EDGE TABLES (
+    Person_knows_person
+        SOURCE KEY ( person1id ) REFERENCES Person ( id )
+        DESTINATION KEY ( person2id ) REFERENCES Person ( id )
+        LABEL Knows
+  );
+
+# id: docs/sql_pgq/3  friends of Jan
+query T rowsort
+FROM GRAPH_TABLE (snb
+  MATCH (a:Person WHERE a.firstName = 'Jan')-[k:Knows]->(b:Person)
+  COLUMNS (b.firstName)
+);
+----
+Ali
+Otto
+Bryn
+Hans
+
+# id: docs/sql_pgq/4  a WHERE over the whole pattern
+query TT rowsort
+FROM GRAPH_TABLE (snb
+  MATCH (a:Person)-[k:Knows]->(b:Person)
+  WHERE a.firstName = 'Jan' AND b.firstName <> 'Ali'
+  COLUMNS (b.firstName, k.creationDate)
+);
+----
+Otto 2012-06-14T14:43:25
+Bryn 2012-09-23T01:53:26
+Hans 2012-06-30T02:45:34
+
+# id: docs/sql_pgq/5  friends of friends, as one path
+query TT rowsort
+FROM GRAPH_TABLE (snb
+  MATCH (a:Person WHERE a.firstName = 'Jan')-[k:Knows]->(b:Person)-[k2:Knows]->(c:Person)
+  COLUMNS (b.firstName AS friend, c.firstName AS friend_of_friend)
+);
+----
+Ali Alexei
+Ali Otto
+Ali Bryn
+Otto Aleksandr
+Otto Bryn
+Bryn Ali
+Hans Otto
+Hans Ali
+
+# id: docs/sql_pgq/6  friends of friends, as two paths that share b
+query TT rowsort
+FROM GRAPH_TABLE (snb
+  MATCH (a:Person WHERE a.firstName = 'Jan')-[k:Knows]->(b:Person),
+        (b:Person)-[k2:Knows]->(c:Person)
+  COLUMNS (b.firstName AS friend, c.firstName AS friend_of_friend)
+);
+----
+Ali Alexei
+Ali Otto
+Ali Bryn
+Otto Aleksandr
+Otto Bryn
+Bryn Ali
+Hans Otto
+Hans Ali
+
+# id: docs/sql_pgq/7  ANY SHORTEST, the page's result on the local data
+query IT
+FROM GRAPH_TABLE (snb
+    MATCH p = ANY SHORTEST (a:Person WHERE a.firstName = 'Jan')-[k:knows]->+(b:Person)
+    COLUMNS (path_length(p) AS length, b.firstName)
+  )
+ORDER BY firstName, length
+LIMIT 5;
+----
+3 Abdul Haris
+2 Aleksandr
+2 Alexei
+1 Ali
+2 Ali
+
+# id: docs/sql_pgq/8  bounds on the shortest path's length
+query TI
+FROM GRAPH_TABLE (snb
+    MATCH p = ANY SHORTEST (a:Person WHERE a.firstName = 'Jan')-[k:knows]->{2,3}(b:Person)
+    COLUMNS (b.firstName, path_length(p) AS length)
+  )
+ORDER BY firstName, length
+LIMIT 3;
+----
+Abdul Haris 3
+Aleksandr 2
+Alexei 2
+
+# id: docs/sql_pgq/9  the path as rowids (each shortest path here is the only one)
+query TTTIT
+FROM GRAPH_TABLE (snb
+    MATCH p = ANY SHORTEST (a:Person WHERE a.firstName = 'Jan')-[k:knows]->+(b:Person)
+    COLUMNS (element_id(p), vertices(p), edges(p), path_length(p) AS length, b.firstName)
+  )
+ORDER BY firstName, length
+LIMIT 5;
+----
+[0, 0, 1, 4, 5, 11, 7] [0, 1, 5, 7] [0, 4, 11] 3 Abdul Haris
+[0, 1, 2, 6, 6] [0, 2, 6] [1, 6] 2 Aleksandr
+[0, 0, 1, 4, 5] [0, 1, 5] [0, 4] 2 Alexei
+[0, 0, 1] [0, 1] [0] 1 Ali
+[0, 2, 3, 9, 8] [0, 3, 8] [2, 9] 2 Ali

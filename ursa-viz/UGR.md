@@ -1,16 +1,15 @@
 # UGR: the wire format of a graph result
 
 UGR carries a `GraphResult` or a `GraphDelta` (`ursa-viz`'s `model`) between
-the engine and whatever draws it: an engine worker and its page, a kernel and
-a notebook widget, a file and an exported page (design §6, #424). It is a
+the engine and whatever draws it: an engine worker and its page, or a file and
+an exported page (design §6, #424). It is a
 small JSON header followed by aligned little-endian arrays, so that:
 
 - Rust reads and writes the arrays with `bytemuck`
   (`GraphResult::to_bytes` / `from_bytes`, and the same on `GraphDelta`);
 - JavaScript reads them as typed arrays over the buffer, with no parsing and
   no copy (`ui/ugr.js`);
-- the buffer is one transferable `ArrayBuffer`, one binary buffer of a
-  notebook comm, or one base64 block in an HTML file.
+- the buffer is one transferable `ArrayBuffer`, or one base64 block in an HTML file.
 
 This document is version 1 of the format, byte for byte. The model's
 invariants, which a decoder checks, are in the `model` module's docs.

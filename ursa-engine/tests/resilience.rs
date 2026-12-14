@@ -48,8 +48,7 @@ async fn graph(ctx: &SessionContext, name: &str, edges: &str, nodes: Option<&str
 
 async fn karate() -> SessionContext {
     let ctx = new_session();
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../python/ursa/datasets/data/karate_edges.csv");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../datasets/karate_edges.csv");
     ctx.sql(&format!(
         "CREATE VIEW ties AS SELECT * FROM '{}'",
         path.display()
@@ -367,6 +366,7 @@ async fn the_catalog_lists_them() {
 | articulation_points | algorithm | articulation_point | Boolean       |
 | articulation_points | algorithm | pieces             | UInt32        |
 | articulation_points | algorithm | stranded           | UInt32        |
+| articulation_points | algorithm | stranded_weight    | Float64       |
 | bridges             | algorithm | src                | Int64 or Utf8 |
 | bridges             | algorithm | dst                | Int64 or Utf8 |
 | bridges             | algorithm | edge               | Int64         |

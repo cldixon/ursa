@@ -18,7 +18,7 @@ fn data(file: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("python/ursa/datasets/data")
+        .join("datasets")
         .join(file)
 }
 
@@ -381,8 +381,8 @@ async fn an_inner_join_on_a_node_key_makes_the_other_column_one() {
         "+----+---------+---------------------+\n\
          | id | club    | pagerank            |\n\
          +----+---------+---------------------+\n\
-         | 33 | Officer | 0.2590491773753372  |\n\
-         | 32 | Officer | 0.09548948104425681 |\n\
+         | 33 | Officer | 0.25904714771295256 |\n\
+         | 32 | Officer | 0.09548932925521017 |\n\
          +----+---------+---------------------+"
     );
 }

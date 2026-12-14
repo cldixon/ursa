@@ -1,7 +1,7 @@
 //! The locality relabel round-trips through SQL (#172): an index of 65,536
 //! edges or more numbers its nodes by in-degree, and every result, read by
-//! user id, is the one an index in first-seen order gives (the Python
-//! library's build, `ursa_io::build_topology_batches`): the same component
+//! user id, is the one an index in first-seen order gives
+//! (`ursa_io::build_topology_batches`): the same component
 //! labels, counts and reached sets, and PageRank to within its last bits.
 //! Per-node rows come out in first-seen order, as before. The seeded
 //! community kernels follow the numbering, so their communities may differ:

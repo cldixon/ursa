@@ -665,7 +665,7 @@ fn brandes_from_weighted(
 /// still fully reproducible given the seed. The subset is drawn over the
 /// original node ids ([`Topology::original_ids`]), so a locality relabel
 /// (#172) samples the same nodes.
-fn sample_sources(topo: &Topology, frac: Option<f64>, seed: Option<u64>) -> Vec<u32> {
+pub(super) fn sample_sources(topo: &Topology, frac: Option<f64>, seed: Option<u64>) -> Vec<u32> {
     let n = topo.n_nodes();
     match frac {
         None => (0..n as u32).collect(),

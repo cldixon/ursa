@@ -29,7 +29,7 @@ The binary is called `ursa`. The prebuilt binaries for Linux, macOS and Windows 
 ## A first query
 
 ```bash
-curl -LO https://raw.githubusercontent.com/cldixon/ursa/main/python/ursa/datasets/data/karate_edges.csv
+curl -LO https://raw.githubusercontent.com/cldixon/ursa/main/datasets/karate_edges.csv
 ursa club.ursa
 ```
 

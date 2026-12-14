@@ -1,0 +1,11 @@
+code,city,routes,single_carrier,share
+CIA,Rome,100,100,1.0
+BGY,Bergamo,160,158,0.988
+CRL,Charleroi,166,164,0.988
+BVA,Beauvais,118,116,0.983
+KRK,Krakow,100,96,0.96
+PSA,Pisa,129,121,0.938
+MDW,Chicago,144,133,0.924
+VCP,Campinas,102,94,0.922
+LUX,Luxemburg,106,96,0.906
+STN,London,305,276,0.905

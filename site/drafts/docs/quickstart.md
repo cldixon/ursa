@@ -12,8 +12,8 @@ This page needs `ursa` installed (see [Installation](/docs/installation/)), or o
 This guide uses Zachary's karate club: 34 members of a club, and 78 friendships between them. Download the two files:
 
 ```bash
-curl -LO https://raw.githubusercontent.com/cldixon/ursa/main/python/ursa/datasets/data/karate_edges.csv
-curl -LO https://raw.githubusercontent.com/cldixon/ursa/main/python/ursa/datasets/data/karate_nodes.csv
+curl -LO https://raw.githubusercontent.com/cldixon/ursa/main/datasets/karate_edges.csv
+curl -LO https://raw.githubusercontent.com/cldixon/ursa/main/datasets/karate_nodes.csv
 ```
 
 Any file is a table. Name it in `FROM`:

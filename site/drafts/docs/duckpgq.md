@@ -9,7 +9,7 @@ If you know SQL/PGQ, the property graph part of the SQL standard (ISO/IEC 9075-1
 2. **Where the standard says nothing, Ursa does what DuckPGQ does.** No standard defines graph algorithms, so Ursa takes DuckPGQ's calls: `pagerank(pg, Student, know)`.
 3. **Ursa's own additions are extensions,** and this page marks them. The standard form works beside each one.
 
-Every claim on this page is checked by Ursa's SQL/PGQ and DuckPGQ conformance suite, `tests/conformance/` in the repository, or by the tests of the engine. The suite keeps a reviewed list of the cases where Ursa differs, and fails when one of them stops differing, so the list below stays true.
+Every claim on this page is checked by Ursa's SQL/PGQ and DuckPGQ conformance suite, `tests/conformance/` in the repository, or by the tests of the engine. The suite runs the examples of DuckPGQ's own documentation as the pages write them, on small local tables in place of its remote datasets. The suite keeps a reviewed list of the cases where Ursa differs, and fails when one of them stops differing, so the list below stays true.
 
 ## The example graph
 
@@ -23,6 +23,18 @@ CREATE VIEW StudyAt AS SELECT * FROM (VALUES (0,0),(1,0),(2,1),(3,1),(4,1)) t(pe
 ```
 
 ## What runs unchanged
+
+### Setup
+
+DuckPGQ's examples open with three lines that install the extension and turn on its grammar. Ursa has SQL/PGQ built in, so each runs and does nothing, and a DuckPGQ script runs from its first line:
+
+```sql
+INSTALL duckpgq FROM community;
+LOAD duckpgq;
+SET active_grammar_extensions = ['duckpgq'];
+```
+
+Each says so in a notice, which the shell writes to stderr: `ursa: SQL/PGQ is built into Ursa, so LOAD duckpgq does nothing; CREATE PROPERTY GRAPH and GRAPH_TABLE work in every session`. Any other extension, or another list of grammar extensions, is refused with an error that says why.
 
 ### Graph definitions
 
@@ -83,11 +95,11 @@ ORDER BY b;
 └───────┴───────┘
 ```
 
-`COLUMNS` may be left out, or written `COLUMNS (*)`, for every property of each variable, as DuckPGQ returns them. The predicates `SAME`, `ALL_DIFFERENT`, `IS LABELED`, `IS SOURCE OF` and `IS DESTINATION OF` are read in `WHERE` and `COLUMNS`. [Pattern matching](/docs/graphs/pattern-matching/) describes all of it.
+`COLUMNS` may be left out, or written `COLUMNS (*)`, for every property of each named variable (left out, DuckPGQ on DuckDB 2.0 returns only the nodes'; see [what differs](#what-differs)). The predicates `SAME`, `ALL_DIFFERENT`, `IS LABELED`, `IS SOURCE OF` and `IS DESTINATION OF` are read in `WHERE` and `COLUMNS`. [Pattern matching](/docs/graphs/pattern-matching/) describes all of it.
 
 ### DuckPGQ's algorithm calls
 
-DuckPGQ calls an algorithm as a table function with three arguments, the graph, a vertex table and an edge table, and Ursa takes the same call. The vertex and edge table may be named by their labels too (`pagerank(pg, Person, Knows)`).
+DuckPGQ calls an algorithm as a table function with three arguments, the graph, a vertex table and an edge table, and Ursa takes the same call. The vertex and edge table may be named by their labels too (`pagerank(pg, Person, Knows)`), and all three may be written as strings, as DuckPGQ's documentation writes them for DuckDB 2.0: `pagerank('pg', 'Person', 'Knows')` is the same call. A string folds to lower case, as a bare name does.
 
 ```sql
 SELECT id, pagerank FROM pagerank(pg, Student, know) ORDER BY id;
@@ -98,10 +110,10 @@ SELECT id, pagerank FROM pagerank(pg, Student, know) ORDER BY id;
 │  id   │       pagerank       │
 │ Int64 │       Float64        │
 ├───────┼──────────────────────┤
-│     0 │   0.3256587646236323 │
-│     1 │  0.12227028592188996 │
-│     2 │  0.17423547961114952 │
-│     3 │   0.3478354698433286 │
+│     0 │   0.3256595333889792 │
+│     1 │  0.12227026550952791 │
+│     2 │  0.17423517516245024 │
+│     3 │  0.34783502593904303 │
 │     4 │ 0.030000000000000006 │
 └───────┴──────────────────────┘
 ```
@@ -112,6 +124,7 @@ Where DuckPGQ names a function differently from Ursa, Ursa accepts DuckPGQ's nam
 |---|---|---|
 | `pagerank(pg, Student, know)` | `pagerank` | `pagerank` |
 | `weakly_connected_component(pg, Student, know)` | `connected_components(mode => 'weak')` | `componentid` |
+| `strongly_connected_component(pg, Student, know)` | `connected_components(mode => 'strong')` | `componentid` |
 | `local_clustering_coefficient(pg, Student, know)` | `clustering_coefficient` | `local_clustering_coefficient` |
 
 ```sql
@@ -163,6 +176,7 @@ SELECT name, same_as, duckpgq FROM ursa_functions() WHERE duckpgq;
 ├──────────────────────────────┼────────────────────────┼─────────┤
 │ pagerank                     │ NULL                   │ true    │
 │ weakly_connected_component   │ connected_components   │ true    │
+│ strongly_connected_component │ connected_components   │ true    │
 │ local_clustering_coefficient │ clustering_coefficient │ true    │
 └──────────────────────────────┴────────────────────────┴─────────┘
 ```
@@ -180,6 +194,11 @@ They are DuckPGQ's spellings, accepted so DuckPGQ's queries run. Ursa keeps no o
 | `-[e]->` and `~[e]~` | `~` follows an undirected edge | Every Ursa edge is directed: `~[e]~` is refused with a pointer to `-[e]-`, which follows an edge either way |
 | `direction => 'undirected'` | DuckPGQ's word | Refused with a pointer to `'both'` |
 | `iterativelength`, `shortestpath`, `reachability`, `cheapest_path_length` | DuckPGQ's scalar functions over its CSR, the plumbing of its `MATCH` | Not in Ursa; the error says to use `GRAPH_TABLE … ANY SHORTEST` or `shortest_path()` |
+| `dijkstra(pg, Student, know, weight, source)` | New in DuckPGQ, outside its documentation: every vertex, NULL for one not reached | Not yet; the error points to `distances(pg, Student, know, source => …, weight => …)`, which returns the nodes reached |
+| `SUMMARIZE PROPERTY GRAPH g`, or `FROM (SUMMARIZE PROPERTY GRAPH g)` | A row per vertex and edge table: counts, isolated sources and destinations, degree quartiles | A statement, not a subquery, that returns `describe(g)`'s one row, for a graph of one edge table |
+| A `GRAPH_TABLE` without `COLUMNS` | DuckPGQ on DuckDB 2.0 returns the properties of the named nodes | The properties of the named nodes and edges, as `COLUMNS (*)` returns them |
+| `vertices(p)`, and the vertices in `element_id(p)` | Each vertex's `rowid` | Each node's key, as `element_id(a)` is; `edges(p)` is the edges' rows in both |
+| `PRAGMA show_property_graphs` | Lists the property graphs | Ursa has no `PRAGMA`; the error points to `SHOW GRAPHS` |
 | `KEY (a, b)` on a vertex or edge table | Keys of several columns | Not supported yet |
 | `ONE ROW PER VERTEX` or `ONE ROW PER STEP` | Supported by the standard | Not supported yet |
 | `KEEP` over a pattern of several paths, a selector on a path of several edges | Supported by the standard | Not supported yet; write the selector before a path of one edge |

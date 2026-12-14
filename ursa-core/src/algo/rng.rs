@@ -43,7 +43,7 @@ impl SplitMix64 {
 ///
 /// The caller is responsible for imposing a content-canonical row order *before*
 /// mapping these indices onto rows, so the sample is independent of how the engine
-/// partitioned the input (see `ursa_plan::query::sample_rows`).
+/// partitioned the input.
 pub fn sample_indices(r: usize, k: usize, seed: Option<u64>) -> Vec<usize> {
     let k = k.min(r);
     let mut pool: Vec<usize> = (0..r).collect();
