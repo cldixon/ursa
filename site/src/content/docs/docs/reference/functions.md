@@ -17,7 +17,7 @@ A `node ids` or `node id` parameter takes integers or strings: a list, a query o
 
 ## Algorithms
 
-[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`edge_betweenness`](#edge_betweenness) · [`core_number`](#core_number) · [`weakly_connected_component`](#weakly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
+[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`edge_betweenness`](#edge_betweenness) · [`core_number`](#core_number) · [`weakly_connected_component`](#weakly_connected_component) · [`strongly_connected_component`](#strongly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
 
 ### degree
 
@@ -268,6 +268,20 @@ weakly_connected_component(graph)
 **NetworkX:** `nx.connected_components(U) (strong: nx.strongly_connected_components(G))`
 
 **DuckPGQ:** `weakly_connected_component(graph, vertex_table, edge_table)` is DuckPGQ's call; it runs [`connected_components`](#connected_components) with DuckPGQ's column name.
+
+### strongly_connected_component
+
+DuckPGQ's name for connected_components(<graph>, mode => 'strong'), with DuckPGQ's column name, componentid. Values are Ursa's: A component label per node: weak (ignoring direction) or strong.
+
+```text
+strongly_connected_component(graph)
+```
+
+**Returns:** One row per node: `id` (the node), `componentid` (UInt32)
+
+**NetworkX:** `nx.connected_components(U) (strong: nx.strongly_connected_components(G))`
+
+**DuckPGQ:** `strongly_connected_component(graph, vertex_table, edge_table)` is DuckPGQ's call; it runs [`connected_components`](#connected_components) with DuckPGQ's column name.
 
 ### local_clustering_coefficient
 

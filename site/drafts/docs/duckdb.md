@@ -211,5 +211,5 @@ For some others, the error says what to write: `len` is `length` (`cardinality` 
 
 - `SUMMARIZE` of a table or query;
 - `USING SAMPLE` and `TABLESAMPLE`. Both are refused with an error; for a sample of n rows, use `ORDER BY random() LIMIT n`;
-- `PRAGMA`, `INSTALL` and `LOAD`. Ursa has no extensions: object storage, Parquet, CSV and JSON are built in;
+- `PRAGMA`, `INSTALL` and `LOAD`. Ursa has no extensions: object storage, Parquet, CSV and JSON are built in. DuckPGQ's `INSTALL duckpgq`, `LOAD duckpgq` and `SET active_grammar_extensions = ['duckpgq']` are the exception: they run and do nothing, with a notice, since SQL/PGQ is built in;
 - `ATTACH … AS`. A session has one database.

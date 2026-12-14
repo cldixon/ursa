@@ -1,0 +1,39 @@
+# DuckPGQ's documentation, the pragmas page (docs/documentation/pragma.md at
+# duckpgq-docs c30c190; see README.md). Ursa has no PRAGMA statement; its
+# refusal names SHOW GRAPHS, the statement that lists property graphs.
+
+# id: docs/pragma/1  show_property_graphs
+statement ok
+CREATE TABLE people (id BIGINT, name VARCHAR);
+CREATE TABLE knows (source_id BIGINT, target_id BIGINT);
+CREATE PROPERTY GRAPH my_graph
+  VERTEX TABLES (people)
+  EDGE TABLES (
+    knows SOURCE KEY (source_id) REFERENCES people (id)
+          DESTINATION KEY (target_id) REFERENCES people (id)
+  );
+PRAGMA show_property_graphs;
+
+# id: docs/pragma/2  the edge table of create_vertex_table's example
+statement ok
+CREATE TABLE edges (src INT, dst INT);
+INSERT INTO edges VALUES (1, 2), (2, 3), (3, 1), (3, 4);
+
+# id: docs/pragma/3  create_vertex_table
+query I
+PRAGMA create_vertex_table('edges', 'src', 'dst', 'vertices', 'id');
+FROM vertices ORDER BY id;
+----
+1
+2
+3
+4
+
+# id: docs/pragma/4  the SQL create_vertex_table runs
+statement ok
+CREATE TABLE vertices AS
+SELECT DISTINCT id FROM (
+  SELECT src AS id FROM edges
+  UNION ALL
+  SELECT dst AS id FROM edges
+);

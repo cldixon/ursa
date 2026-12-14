@@ -14,6 +14,22 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **DuckPGQ's documentation runs from its first line** (URSA-139, URSA-140,
+  URSA-142, URSA-145). The graph functions take the graph, vertex label and
+  edge label as strings, as DuckPGQ's docs write them for DuckDB 2.0:
+  `pagerank('snb', 'Person', 'Knows')` is `pagerank(snb, Person, Knows)`,
+  and Ursa's own calls take a quoted graph too. `INSTALL duckpgq [FROM
+  community]`, `LOAD duckpgq` and `SET active_grammar_extensions =
+  ['duckpgq']` run as no-ops, with a notice that SQL/PGQ is built in; any
+  other extension or grammar list is refused with a clear error.
+  `strongly_connected_component(g, vertex, edge)` is DuckPGQ's name for
+  `connected_components(mode => 'strong')`, with its column `componentid`.
+  DuckPGQ's new `dijkstra()` is refused with a pointer to `distances()`.
+  The conformance suite now runs the examples of DuckPGQ's docs pages (home,
+  SQL/PGQ, property graph, graph functions, pragmas) as written, in
+  `tests/conformance/duckpgq/docs/`, with each difference on the reviewed
+  list.
+
 - **`max_flow` and `min_cut`: how much can get from one node to another,
   and which edges limit it** (URSA-130). `SELECT * FROM max_flow(routes,
   source => 'LHR', target => 'SYD', capacity => seats)` returns one row,
@@ -73,6 +89,10 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   the undirected graph).
 
 ### Changed
+
+- **A list-valued `SET` is a clear error** (URSA-140): `SET name = ['a']`
+  said `Unsupported expr Array(…)`; it now says a setting takes one value.
+  The `PRAGMA` refusal names `SHOW GRAPHS` for the property graphs.
 
 - **PageRank's defaults are NetworkX's, and an answer that is not final
   says so** (URSA-132). `pagerank` runs up to `max_iter => 100` (was 30)
@@ -134,6 +154,14 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   the old path stops working once this merges; the docs point to the new one.
 - `ursa-cli` stable releases now become the repository's latest GitHub
   Release. `--latest=false` had kept the Python package's release there.
+
+### Fixed
+
+- **`LATERAL (FROM GRAPH_TABLE (… WHERE a.id = p.id …))` is refused with
+  the documented message** (URSA-141), instead of DataFusion's
+  `Physical plan does not support logical expression OuterReferenceColumn`.
+  A pattern still cannot read a table outside it; join on its output
+  columns.
 
 ## [0.15.3] — 2026-12-13
 

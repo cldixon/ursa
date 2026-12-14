@@ -601,6 +601,7 @@ max_flow,traversal
 min_cut,traversal
 algorithms,combinator
 weakly_connected_component,algorithm
+strongly_connected_component,algorithm
 local_clustering_coefficient,algorithm
 "
     );

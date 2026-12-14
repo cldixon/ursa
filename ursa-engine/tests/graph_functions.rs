@@ -461,13 +461,19 @@ async fn planning_errors() {
             "there is no graph function 'pagerenk'; did you mean 'pagerank'?",
         ),
         (
-            "SELECT * FROM dijkstra(karate)",
-            "there is no graph function 'dijkstra'. The graph functions are: degree, \
+            "SELECT * FROM bellman_ford(karate)",
+            "there is no graph function 'bellman_ford'. The graph functions are: degree, \
              pagerank, connected_components, triangle_count, clustering_coefficient, \
              betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, \
              edge_betweenness, core_number, layout_fa2, layout_fr, neighbors_agg, density, \
              avg_path_length, diameter, describe, hop, shortest_path, distances, random_walk, \
              induced_edges, max_flow, min_cut, algorithms",
+        ),
+        (
+            "SELECT * FROM dijkstra(karate)",
+            "dijkstra() is DuckPGQ's name, which Ursa does not run yet; for the cheapest \
+             distance from one source, call distances(g, <vertex table>, <edge table>, source \
+             => …, weight => <column>), which returns a row for each node it reaches",
         ),
         (
             "SELECT * FROM shortest_paths(karate)",
@@ -552,9 +558,8 @@ async fn planning_errors() {
              max_iter => 100, tol => 1e-6, weight => NULL, direction => 'out')",
         ),
         (
-            "SELECT * FROM pagerank('karate')",
-            "the first argument of pagerank() must be the name of a graph; got 'karate' (write \
-             the name without quotes: karate)",
+            "SELECT * FROM pagerank('karat')",
+            "graph 'karat' does not exist; did you mean 'karate'?",
         ),
         (
             "SELECT * FROM pagerank(karate.edges)",

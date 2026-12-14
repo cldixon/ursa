@@ -1315,6 +1315,7 @@ max_flow,traversal,4,out in both
 min_cut,traversal,4,out in both
 algorithms,combinator,0,\"\"
 weakly_connected_component,algorithm,0,\"\"
+strongly_connected_component,algorithm,0,\"\"
 local_clustering_coefficient,algorithm,0,\"\"
 "
     );

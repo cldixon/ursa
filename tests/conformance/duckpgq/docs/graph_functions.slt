@@ -1,0 +1,71 @@
+# DuckPGQ's documentation, the graph functions page
+# (docs/documentation/graph_functions.md at duckpgq-docs c30c190; see
+# README.md). The page shows no results, so each call checks that the
+# example runs and returns DuckPGQ's columns; ../algorithms.slt checks the
+# values.
+
+# local data: in place of the two CREATE TABLE … AS SELECT * FROM
+# 'https://…csv' statements of the page's first example.
+statement ok
+CREATE TABLE Person AS SELECT * FROM (VALUES
+  (14, 'Jan'), (16, 'Ali'), (32, 'Otto'), (33, 'Bryn'), (35, 'Hans')
+) t(id, firstName);
+CREATE TABLE Person_knows_person AS SELECT * FROM (VALUES
+  (14, 16), (14, 32), (16, 32), (32, 33), (33, 14)
+) t(Person1Id, Person2Id);
+
+# id: docs/graph_functions/1  the page's first example, without its two CREATE TABLE … AS SELECT * FROM 'https://…'
+statement ok
+-- Load DuckPGQ and activate the SQL/PGQ syntax
+LOAD duckpgq;
+SET active_grammar_extensions = ['duckpgq'];
+-- Create the property graph
+CREATE PROPERTY GRAPH snb
+  VERTEX TABLES (
+    Person
+  )
+  EDGE TABLES (
+    Person_knows_person
+      SOURCE KEY (Person1Id) REFERENCES Person (id)
+      DESTINATION KEY (Person2Id) REFERENCES Person (id)
+      LABEL Knows
+  );
+
+# id: docs/graph_functions/2  Local Clustering Coefficient
+statement ok
+SELECT *
+FROM local_clustering_coefficient('snb', 'Person', 'Knows');
+
+# id: docs/graph_functions/3  its columns: the vertex key, then local_clustering_coefficient
+query I
+SELECT count(*) FROM (SELECT id, local_clustering_coefficient FROM local_clustering_coefficient('snb', 'Person', 'Knows'));
+----
+5
+
+# id: docs/graph_functions/4  Weakly Connected Component
+statement ok
+SELECT *
+FROM weakly_connected_component('snb', 'Person', 'Knows');
+
+# id: docs/graph_functions/5  its columns: the vertex key, then componentId; Hans (35), who knows nobody, is a component of his own
+query II
+SELECT count(*), count(DISTINCT componentId) FROM weakly_connected_component('snb', 'Person', 'Knows');
+----
+5 2
+
+# id: docs/graph_functions/6  PageRank
+statement ok
+SELECT *
+FROM pagerank('snb', 'Person', 'Knows');
+
+# id: docs/graph_functions/7  its columns: the vertex key, then pagerank
+query I
+SELECT count(*) FROM (SELECT id, pagerank FROM pagerank('snb', 'Person', 'Knows'));
+----
+5
+
+# id: docs/graph_functions/8  the bare names of earlier versions of the page
+query I
+SELECT count(*) FROM pagerank(snb, Person, Knows) p JOIN pagerank('snb', 'Person', 'Knows') q ON p.id = q.id AND p.pagerank = q.pagerank;
+----
+5

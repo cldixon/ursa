@@ -1,0 +1,165 @@
+# DuckPGQ's documentation, the property graph page
+# (docs/documentation/property_graph.md at duckpgq-docs c30c190; see
+# README.md). Expected results are DuckPGQ's on the local data below.
+
+# id: docs/property_graph/1  the grammar, activated
+statement ok
+SET active_grammar_extensions = ['duckpgq'];
+
+# local data: a subset of LDBC SNB, the tables of the page's first graph.
+statement ok
+CREATE TABLE Person AS SELECT * FROM (VALUES (14, 'Jan'), (16, 'Ali'), (32, 'Otto'), (33, 'Bryn')) t(id, firstName);
+CREATE TABLE Message AS SELECT * FROM (VALUES (100, 'hello'), (101, 'quack')) t(id, content);
+CREATE TABLE Forum AS SELECT * FROM (VALUES (1, 'Graph club'), (2, 'Ducks')) t(id, title);
+CREATE TABLE Person_knows_person AS SELECT * FROM (VALUES (14, 16), (14, 32), (16, 33), (32, 33)) t(Person1Id, Person2Id);
+CREATE TABLE Forum_hasMember_Person AS SELECT * FROM (VALUES (1, 14), (1, 16), (2, 33)) t(ForumId, PersonId);
+CREATE TABLE Person_likes_Message AS SELECT * FROM (VALUES (14, 100), (33, 101)) t(PersonId, id);
+
+# id: docs/property_graph/2  a graph of three vertex and three edge tables
+statement ok
+CREATE PROPERTY GRAPH snb
+VERTEX TABLES (
+  Person,
+  Message,
+  Forum
+)
+EDGE TABLES (
+  Person_knows_person     SOURCE KEY (Person1Id) REFERENCES Person (id)
+                          DESTINATION KEY (Person2Id) REFERENCES Person (id)
+                          LABEL Knows,
+  Forum_hasMember_Person  SOURCE KEY (ForumId) REFERENCES Forum (id)
+                          DESTINATION KEY (PersonId) REFERENCES Person (id)
+                          LABEL hasMember,
+  Person_likes_Message    SOURCE KEY (PersonId) REFERENCES Person (id)
+                          DESTINATION KEY (id) REFERENCES Message (id)
+                          LABEL likes_Message
+);
+
+# id: docs/property_graph/3  SUMMARIZE as a subquery, one row per table
+query TIIIRI rowsort
+SELECT table_name, vertex_count, edge_count, isolated_sources, avg_out_degree, max_out_degree
+FROM (SUMMARIZE PROPERTY GRAPH snb);
+----
+Person 4 NULL NULL NULL NULL
+Message 2 NULL NULL NULL NULL
+Forum 2 NULL NULL NULL NULL
+Person_knows_person NULL 4 1 1.3333333333333333 2
+Forum_hasMember_Person NULL 3 0 1.5 2
+Person_likes_Message NULL 2 2 1.0 1
+
+# local data: the tables of the composite key example.
+statement ok
+CREATE TABLE Passenger AS SELECT * FROM (VALUES (1, 'Ada')) t(id, name);
+CREATE TABLE Flight AS SELECT * FROM (VALUES ('KL', 1001)) t(carrier, number);
+CREATE TABLE books AS SELECT * FROM (VALUES (1, 'KL', 1001)) t(passenger_id, carrier, number);
+
+# id: docs/property_graph/4  Composite keys
+statement ok
+CREATE PROPERTY GRAPH travel
+VERTEX TABLES (Passenger, Flight)
+EDGE TABLES (
+  books SOURCE KEY (passenger_id) REFERENCES Passenger (id)
+        DESTINATION KEY (carrier, number) REFERENCES Flight (carrier, number)
+        LABEL Books
+);
+
+# id: docs/property_graph/5  Pre-defined PK-FK relations: the schema
+statement ok
+CREATE TABLE a (
+  id BIGINT PRIMARY KEY,
+  name VARCHAR
+);
+CREATE TABLE b (
+  id BIGINT PRIMARY KEY,
+  description VARCHAR
+);
+CREATE TABLE edge_ab (
+  id BIGINT PRIMARY KEY,
+  src BIGINT REFERENCES a(id),
+  dst BIGINT REFERENCES b(id)
+);
+
+# id: docs/property_graph/6  the keys inferred from the foreign keys
+statement ok
+CREATE PROPERTY GRAPH g_relationship
+VERTEX TABLES (a, b)
+EDGE TABLES (edge_ab SOURCE a DESTINATION b);
+
+# setup: the page's ambiguity example reuses the names Person,
+# Person_knows_Person and snb; names are case-insensitive, in DuckDB too.
+statement ok
+DROP PROPERTY GRAPH snb;
+DROP TABLE Person;
+DROP TABLE Person_knows_person;
+
+# id: docs/property_graph/7  two foreign keys to one table
+statement ok
+CREATE TABLE Person(
+	id BIGINT PRIMARY KEY
+);
+CREATE TABLE Person_knows_Person(
+	Person1Id BIGINT REFERENCES Person (id),
+	Person2Id BIGINT REFERENCES Person (id)
+);
+
+# setup: the edge table without its foreign keys, which DataFusion refuses
+# (docs/property_graph/7), so the examples that follow run.
+statement ok
+CREATE TABLE IF NOT EXISTS Person_knows_Person (Person1Id BIGINT, Person2Id BIGINT);
+
+# id: docs/property_graph/8  ambiguous without the keys
+statement error Multiple primary key - foreign key relationships detected
+CREATE PROPERTY GRAPH snb
+VERTEX TABLES (Person)
+EDGE TABLES (Person_knows_Person SOURCE Person DESTINATION Person);
+
+# id: docs/property_graph/9  Resolving Ambiguity
+statement ok
+CREATE PROPERTY GRAPH snb
+VERTEX TABLES (Person)
+EDGE TABLES (Person_knows_Person
+             SOURCE KEY (Person1Id) REFERENCES Person(id)
+             DESTINATION KEY (Person2Id) REFERENCES Person(id));
+
+# setup: the label example creates snb again, over a Person with rows.
+statement ok
+DROP PROPERTY GRAPH snb;
+DROP TABLE Person_knows_Person;
+DROP TABLE Person;
+CREATE TABLE Person AS SELECT * FROM (VALUES (14, 'Jan'), (16, 'Ali')) t(id, firstName);
+CREATE TABLE Person_knows_person AS SELECT * FROM (VALUES (14, 16)) t(Person1Id, Person2Id);
+
+# id: docs/property_graph/10  Label, with the one edge here as the first row
+query II
+CREATE PROPERTY GRAPH snb
+VERTEX TABLES (
+  Person
+)
+EDGE TABLES (
+	Person_knows_person SOURCE KEY (Person1Id) REFERENCES Person (id)
+                      DESTINATION KEY (Person2Id) REFERENCES Person (id)
+                      LABEL Knows
+);
+FROM GRAPH_TABLE (snb
+    MATCH (p:Person)-[k:Knows]->(p2:Person)
+    COLUMNS (p.id, p2.id)
+    )
+LIMIT 1;
+----
+14 16
+
+# setup: a graph pg for the DROP examples.
+statement ok
+CREATE PROPERTY GRAPH pg VERTEX TABLES (Person KEY (id));
+
+# id: docs/property_graph/11  DROP
+statement ok
+DROP PROPERTY GRAPH pg
+
+# id: docs/property_graph/12  DROP IF EXISTS, of a graph that no longer exists
+statement ok
+DROP PROPERTY GRAPH IF EXISTS pg
+
+# id: docs/property_graph/13  Listing property graphs
+statement ok
+PRAGMA show_property_graphs;

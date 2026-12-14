@@ -1,0 +1,90 @@
+# DuckPGQ's documentation, the home page's airline examples (docs/index.md
+# at duckpgq-docs c30c190; see README.md). The page shows no results; the
+# expected rows are DuckPGQ's on the local data below.
+
+# local data: in place of ATTACH 'https://…/airline-data-small.duckdb' as
+# airline and use airline. UKX reaches CNN in two flights, through KJA.
+# aircrafts_data and flights have primary keys, as in DuckPGQ's dataset.
+statement ok
+CREATE TABLE aircrafts_data (aircraft_code VARCHAR PRIMARY KEY, model VARCHAR);
+INSERT INTO aircrafts_data VALUES ('773', 'Boeing 777-300'), ('SU9', 'Sukhoi Superjet-100');
+CREATE TABLE airports_data AS SELECT * FROM (VALUES ('UKX', 'Ust-Kut'), ('KJA', 'Yemelyanovo'), ('CNN', 'Chulman'), ('OVB', 'Tolmachevo')) t(airport_code, airport_name);
+CREATE TABLE route AS SELECT * FROM (VALUES ('PG0001', 'UKX', 'KJA'), ('PG0002', 'KJA', 'CNN'), ('PG0003', 'UKX', 'OVB'), ('PG0004', 'OVB', 'KJA')) t(flight_no, departure_airport, arrival_airport);
+CREATE TABLE bookings AS SELECT * FROM (VALUES ('B1', 100.0), ('B2', 300.0), ('B3', 50.0)) t(book_ref, total_amount);
+CREATE TABLE tickets AS SELECT * FROM (VALUES ('T1', 'B1'), ('T2', 'B2'), ('T3', 'B3'), ('T4', 'B2')) t(ticket_no, book_ref);
+CREATE TABLE flights (flight_id BIGINT PRIMARY KEY, flight_no VARCHAR);
+INSERT INTO flights VALUES (1, 'PG0001'), (2, 'PG0002');
+CREATE TABLE seats AS SELECT * FROM (VALUES ('1A', 'Business'), ('2B', 'Economy')) t(seat_no, fare_conditions);
+CREATE TABLE ticket_flights AS SELECT * FROM (VALUES ('T1', 1), ('T2', 2)) t(ticket_no, flight_id);
+CREATE TABLE bookings_tickets AS SELECT * FROM (VALUES ('B1', 'T1'), ('B2', 'T2'), ('B3', 'T3'), ('B2', 'T4')) t(book_ref, ticket_no);
+CREATE TABLE boarding_passes AS SELECT * FROM (VALUES ('T1', '1A'), ('T2', '1A'), ('T3', '2B'), ('T4', '2B')) t(ticket_no, seat_no);
+
+# id: docs/home/7  Airline Data, Setup, after its ATTACH and use
+statement ok
+install duckpgq from community;
+load duckpgq;
+set active_grammar_extensions = ['duckpgq'];
+CREATE PROPERTY GRAPH flight_graph
+  VERTEX TABLES (
+    aircrafts_data, airports_data,
+    bookings, flights,
+    tickets, seats
+  )
+  EDGE TABLES (
+    route
+      SOURCE KEY (departure_airport) REFERENCES airports_data(airport_code)
+      DESTINATION KEY (arrival_airport) REFERENCES airports_data(airport_code),
+    ticket_flights
+      SOURCE KEY (ticket_no) REFERENCES tickets(ticket_no)
+      DESTINATION KEY (flight_id) REFERENCES flights(flight_id),
+    bookings_tickets
+      SOURCE KEY (book_ref) REFERENCES bookings(book_ref)
+      DESTINATION KEY (ticket_no) REFERENCES tickets(ticket_no),
+    boarding_passes
+      SOURCE KEY (ticket_no) REFERENCES tickets(ticket_no)
+      DESTINATION KEY (seat_no) REFERENCES seats(seat_no)
+);
+
+# setup: the graph without ticket_flights, which Ursa refuses (docs/home/7),
+# so the examples that follow run. Neither reads it.
+statement ok
+CREATE PROPERTY GRAPH flight_graph
+  VERTEX TABLES (aircrafts_data, airports_data, bookings, flights, tickets, seats)
+  EDGE TABLES (
+    route SOURCE KEY (departure_airport) REFERENCES airports_data(airport_code)
+          DESTINATION KEY (arrival_airport) REFERENCES airports_data(airport_code),
+    bookings_tickets SOURCE KEY (book_ref) REFERENCES bookings(book_ref)
+          DESTINATION KEY (ticket_no) REFERENCES tickets(ticket_no),
+    boarding_passes SOURCE KEY (ticket_no) REFERENCES tickets(ticket_no)
+          DESTINATION KEY (seat_no) REFERENCES seats(seat_no));
+
+# id: docs/home/8  Shortest Route Between Airports: the route rows of the path
+query TTTT rowsort
+FROM (
+  SELECT unnest(flights) AS flights
+    FROM GRAPH_TABLE (
+    flight_graph
+    MATCH o = ANY SHORTEST (a:airports_data WHERE a.airport_code = 'UKX')
+      -[fr:route]->*
+      (a2:airports_data WHERE a2.airport_code = 'CNN')
+    COLUMNS (edges(o) AS flights)
+  )
+)
+JOIN route f
+  ON f.rowid = flights;
+----
+0 PG0001 UKX KJA
+1 PG0002 KJA CNN
+
+# id: docs/home/9  Most Expensive Seats on Average
+query RT
+FROM GRAPH_TABLE (
+  flight_graph
+  MATCH (b:bookings)-[bt:bookings_tickets]->(t:tickets)-[bp:boarding_passes]->(s:seats)
+)
+SELECT round(avg(total_amount), 2) avg_amount, seat_no
+GROUP BY seat_no
+ORDER BY avg_amount DESC;
+----
+200.0 1A
+175.0 2B

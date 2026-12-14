@@ -134,7 +134,7 @@ edge := -[ … ]->  |  <-[ … ]-  |  -[ … ]-
 - **Variables** name what a node or edge binds to. A variable used twice is the same node: `MATCH (a)-[]->(b)-[]->(c), (a)-[]->(c)` finds triangles.
 - **Labels** say which tables a variable reads: `(p:person)` or `(p IS person)`. `(p:person|school)` reads either.
 - **Conditions** go inside a node or edge, `(a WHERE a.id = 0)`, or after the pattern, where they can use every variable.
-- **`COLUMNS`** left out, or `COLUMNS (*)`, returns every property of each variable, as DuckPGQ does.
+- **`COLUMNS`** left out, or `COLUMNS (*)`, returns every property of each named variable. (Left out, DuckPGQ on DuckDB 2.0 returns only the nodes'.)
 
 A `GRAPH_TABLE` joins to an algorithm like any table. The most central members tied to member 33:
 
@@ -220,7 +220,7 @@ Ursa's SQL works like DuckDB's in the ways you use most: you name a file in `FRO
 Most of what you write for SQL/PGQ or DuckPGQ runs in Ursa as it is. Ursa follows three rules:
 
 1. Where the standard says how, Ursa does it that way: `CREATE PROPERTY GRAPH` and `GRAPH_TABLE … MATCH`.
-2. Where the standard says nothing, Ursa does what DuckPGQ does. No standard defines graph algorithms, so Ursa takes DuckPGQ's calls, such as `pagerank(pg, Student, know)`, and its names, such as `weakly_connected_component`.
+2. Where the standard says nothing, Ursa does what DuckPGQ does. No standard defines graph algorithms, so Ursa takes DuckPGQ's calls, such as `pagerank(pg, Student, know)` or, as DuckPGQ's docs write it, `pagerank('pg', 'Person', 'Knows')`, and its names, such as `weakly_connected_component` and `strongly_connected_component`. DuckPGQ's setup lines, `INSTALL duckpgq`, `LOAD duckpgq` and `SET active_grammar_extensions = ['duckpgq']`, run and do nothing, since SQL/PGQ is built in.
 3. Ursa's own additions, such as named parameters (`damping => 0.9`), are extensions. The standard form works beside each one.
 
-The main differences: Ursa's PageRank scores sum to 1, as NetworkX's do, where DuckPGQ's sum to a little less. Every Ursa edge is directed, so `~[e]~` is refused with a pointer to `-[e]-`. Keys of several columns, `ONE ROW PER STEP` and `LATERAL GRAPH_TABLE` are not supported yet, and each is refused with a message, never read as something else.
+The main differences: Ursa's PageRank scores sum to 1, as NetworkX's do, where DuckPGQ's sum to a little less. Every Ursa edge is directed, so `~[e]~` is refused with a pointer to `-[e]-`. Keys of several columns, `ONE ROW PER STEP`, `LATERAL GRAPH_TABLE`, DuckPGQ's `dijkstra()` and `PRAGMA` are not supported yet, and each is refused with a message, never read as something else. The suite in `tests/conformance/` runs the examples of DuckPGQ's own docs as written, and lists every one that differs.
