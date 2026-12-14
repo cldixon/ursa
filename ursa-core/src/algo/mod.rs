@@ -46,6 +46,7 @@ pub mod quadtree;
 mod random_walk;
 mod rng;
 mod slot_weights;
+mod subgraph;
 mod subrounds;
 pub mod trace;
 pub use rng::sample_indices;
@@ -96,6 +97,7 @@ pub use pagerank::{pagerank, pagerank_weighted, PageRank, PageRankParams};
 #[doc(hidden)]
 pub use pagerank::{pagerank_pull, pagerank_with_budget};
 pub use random_walk::{random_walk, random_walk_masked, Walks};
+pub use subgraph::{without_nodes, Subgraph};
 pub use triangle::{
     per_node_triangles, triangle_count, triangles_and_degrees, undirected_view, UndirectedView,
 };

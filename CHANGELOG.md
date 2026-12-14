@@ -14,6 +14,23 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **What-if runs: `exclude` and `exclude_edges` leave nodes or edges out of
+  the graph for one call** (URSA-131). `connected_components(flights,
+  exclude => (SELECT id FROM airports WHERE code = 'DEN'))` runs on the
+  network with Denver closed, with no second view or `CREATE PROPERTY
+  GRAPH`. Every algorithm, statistic, `neighbors_agg`, layout and
+  `algorithms()` takes both. `exclude` takes node ids as `seeds` does (a
+  query, a list or one id); an excluded node leaves the graph with its edges,
+  as NetworkX's `remove_nodes_from`: it has no row, and PageRank, closeness
+  and the statistics count only the nodes left. `exclude_edges` takes a
+  query of `(src, dst)` pairs, each removing the edge rows stored from one to
+  the other, as `remove_edges_from`; every node stays. Neither builds a
+  second index: excluded edges are masked out of the graph's own, and
+  excluded nodes leave a compacted copy of it. Component labels are those of
+  the run without the exclusion. A query's ids that are not nodes are
+  skipped, with a notice. Traversals take neither yet, and there is no
+  `LATERAL` form for a sweep yet.
+
 - **`max_flow` and `min_cut`: how much can get from one node to another,
   and which edges limit it** (URSA-130). `SELECT * FROM max_flow(routes,
   source => 'LHR', target => 'SYD', capacity => seats)` returns one row,

@@ -79,13 +79,14 @@ use futures::FutureExt;
 use ursa_core::algo::AggKind;
 use ursa_core::catalog::{Call, FunctionSpec};
 
+use super::exclude::{EDGES_QUERY, EXCLUDE, EXCLUDE_EDGES};
 use super::functions::{
     self, did_you_mean, is_per_node, nested_signature, plan, signature, DuckPgqName, Given,
     Literal, ALGORITHMS, VALUES_QUERY,
 };
 use super::kernels;
 use super::node::{
-    endpoint_id_type, weight_column, GraphAlgorithmNode, GraphTraversalNode, Output,
+    endpoint_id_type, weight_column, Excluded, GraphAlgorithmNode, GraphTraversalNode, Output,
     WEIGHTED_DESTINATION, WEIGHTED_SOURCE,
 };
 use super::path_search::{PathColumns, PathSearchNode, Search};
@@ -237,6 +238,12 @@ impl RelationPlanner for GraphFunctions {
             )));
         }
         let (graph, rest) = self.graph_argument(target, args, context)?;
+        // `exclude =>` and `exclude_edges =>` (URSA-131), on every function
+        // but a traversal.
+        let (exclusions, rest) = match target {
+            Target::Traversal(_) => (Exclusions::default(), rest),
+            _ => Exclusions::take(target, rest, context)?,
+        };
         let edges = self.edge_table(&graph, context)?;
         let vertices = self.vertex_keys(&graph, context)?;
         let mut weights = WeightSet::new(edges.schema().as_ref().clone());
@@ -246,6 +253,7 @@ impl RelationPlanner for GraphFunctions {
                     self.table_source(&TableReference::partial(graph.name.as_str(), "nodes"), c)
                 };
                 let node = values_node(spec, &graph, edges, vertices, rest, context, &nodes)?;
+                let node = exclusions.apply(node, target.name(), context)?;
                 let plan = LogicalPlan::Extension(Extension {
                     node: Arc::new(node),
                 });
@@ -295,6 +303,7 @@ impl RelationPlanner for GraphFunctions {
             }
         };
         let node = node(&graph, edges, vertices, weights, outputs, per_node)?;
+        let node = exclusions.apply(node, target.name(), context)?;
         let plan = LogicalPlan::Extension(Extension {
             node: Arc::new(node),
         });
@@ -575,7 +584,7 @@ fn traversal_node(
     // planned, so the id type comes first.
     let id_type = endpoint_id_type(&graph.name, &edges.input, &edges.source, &edges.destination)?;
     let ids = NodeIds {
-        spec,
+        function: spec.name,
         graph: &graph.name,
         id_type: &id_type,
     };
@@ -607,10 +616,114 @@ fn traversal_node(
     )
 }
 
+/// A call's `exclude =>` and `exclude_edges =>` arguments, as written
+/// (URSA-131; see [`super::exclude`]).
+#[derive(Default)]
+struct Exclusions {
+    nodes: Option<ast::Expr>,
+    edges: Option<ast::Expr>,
+}
+
+impl Exclusions {
+    /// The exclusions among `args`, and the other arguments. Inside
+    /// `algorithms()`, `exclude => degree()` names a column, not an
+    /// exclusion.
+    fn take(
+        target: Target,
+        args: Vec<FunctionArg>,
+        context: &dyn RelationPlannerContext,
+    ) -> Result<(Exclusions, Vec<FunctionArg>)> {
+        let f = target.name();
+        let mut exclusions = Exclusions::default();
+        let mut rest = Vec::with_capacity(args.len());
+        for arg in args {
+            if let FunctionArg::Named {
+                name,
+                arg: FunctionArgExpr::Expr(expr),
+                operator: FunctionArgOperator::RightArrow,
+            } = &arg
+            {
+                let name = context.normalize_ident(name.clone());
+                let slot = match name.as_str() {
+                    _ if matches!(expr, ast::Expr::Function(_)) => None,
+                    "exclude" => Some(&mut exclusions.nodes),
+                    "exclude_edges" => Some(&mut exclusions.edges),
+                    _ => None,
+                };
+                if let Some(slot) = slot {
+                    if slot.replace(expr.clone()).is_some() {
+                        return Err(plan(format!("{f}() was given '{name}' more than once")));
+                    }
+                    continue;
+                }
+            }
+            rest.push(arg);
+        }
+        // NULL leaves nothing out.
+        let is_null = |e: &Option<ast::Expr>| match e {
+            Some(ast::Expr::Value(v)) => v.value == Value::Null,
+            _ => false,
+        };
+        if is_null(&exclusions.nodes) {
+            exclusions.nodes = None;
+        }
+        if is_null(&exclusions.edges) {
+            exclusions.edges = None;
+        }
+        Ok((exclusions, rest))
+    }
+
+    /// `node`, leaving out the nodes and edges these give, each planned as
+    /// a child of it.
+    fn apply(
+        self,
+        node: GraphAlgorithmNode,
+        function: &str,
+        context: &mut dyn RelationPlannerContext,
+    ) -> Result<GraphAlgorithmNode> {
+        if self.nodes.is_none() && self.edges.is_none() {
+            return Ok(node);
+        }
+        let ids = NodeIds {
+            function,
+            graph: &node.graph,
+            id_type: &node.id_type,
+        };
+        let mut excluded = Excluded {
+            function: function.to_string(),
+            ..Excluded::default()
+        };
+        let nodes = match self.nodes {
+            Some(expr) => {
+                excluded.nodes = Some(expr.to_string());
+                excluded.nodes_from_query = matches!(expr, ast::Expr::Subquery(_));
+                Some(Arc::new(ids.input(&EXCLUDE, expr, context)?))
+            }
+            None => None,
+        };
+        let edges = match self.edges {
+            Some(ast::Expr::Subquery(query)) => {
+                excluded.edges = Some(ast::Expr::Subquery(query.clone()).to_string());
+                Some(Arc::new(ids.edges(query, context)?))
+            }
+            Some(other) => {
+                return Err(plan(format!(
+                    "{function}(exclude_edges =>) must be a query of two columns, the source \
+                     and destination ids of each edge, as exclude_edges => {EDGES_QUERY}; got \
+                     {other}"
+                )))
+            }
+            None => None,
+        };
+        node.with_exclusions(nodes, edges, excluded)
+    }
+}
+
 /// Plans a traversal's node-id arguments, for the graph `graph` whose node
 /// ids have type `id_type`.
 struct NodeIds<'a> {
-    spec: &'static TraversalSpec,
+    /// The function called, for messages.
+    function: &'a str,
     graph: &'a str,
     id_type: &'a DataType,
 }
@@ -624,7 +737,7 @@ impl NodeIds<'_> {
         expr: ast::Expr,
         context: &mut dyn RelationPlannerContext,
     ) -> Result<LogicalPlan> {
-        let (f, p) = (self.spec.name, param.name);
+        let (f, p) = (self.function, param.name);
         match expr {
             ast::Expr::Subquery(query) => {
                 let subquery = context
@@ -677,7 +790,7 @@ impl NodeIds<'_> {
         elems: Vec<ast::Expr>,
         context: &mut dyn RelationPlannerContext,
     ) -> Result<LogicalPlan> {
-        let (f, p) = (self.spec.name, param.name);
+        let (f, p) = (self.function, param.name);
         if elems.is_empty() {
             let schema = Schema::new(vec![Field::new("id", DataType::Null, true)]);
             return Ok(LogicalPlan::EmptyRelation(EmptyRelation {
@@ -835,11 +948,49 @@ impl NodeIds<'_> {
         Some(plan)
     }
 
+    /// The plan of `exclude_edges =>`'s query: two columns, the source and
+    /// destination ids of each edge.
+    fn edges(
+        &self,
+        query: Box<ast::Query>,
+        context: &mut dyn RelationPlannerContext,
+    ) -> Result<LogicalPlan> {
+        let f = self.function;
+        let edges = context
+            .plan(TableFactor::Derived {
+                lateral: false,
+                subquery: query,
+                alias: None,
+                sample: None,
+            })
+            .map_err(|e| {
+                plan(format!(
+                    "{f}(exclude_edges =>): {}",
+                    crate::user_message(&e).replace('\n', " ")
+                ))
+            })?;
+        let columns = edges.schema().fields().len();
+        if columns != 2 {
+            return Err(plan(format!(
+                "{f}(exclude_edges =>) must be a query of two columns, the source and \
+                 destination ids of each edge, as exclude_edges => {EDGES_QUERY}; it returns \
+                 {columns} columns"
+            )));
+        }
+        for field in edges.schema().fields() {
+            let ty = field.data_type();
+            if !traversal::is_node_id_type(ty, self.id_type) {
+                return Err(self.not_ids(&EXCLUDE_EDGES, &format!("a column of type {ty}")));
+            }
+        }
+        Ok(edges)
+    }
+
     /// The node ids given to `param` are not of the graph's id type: `got`
     /// says what they are.
     fn not_ids(&self, param: &TraversalParam, got: &str) -> DataFusionError {
         plan(traversal::not_node_ids(
-            self.spec.name,
+            self.function,
             param,
             self.graph,
             self.id_type,

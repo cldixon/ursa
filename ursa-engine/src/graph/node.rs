@@ -25,6 +25,12 @@
 //! then values (see [`GraphAlgorithmNode::values`]). Like a traversal's node
 //! ids, it runs when the node runs.
 //!
+//! A call that leaves nodes or edges out of the graph (`exclude =>`,
+//! `exclude_edges =>`, URSA-131; see [`super::exclude`]) has one more child
+//! for each, last: node ids, one column, then edges, two columns of endpoint
+//! ids. They run when the node runs, and leave the first child, and so the
+//! index it keys, as it is.
+//!
 //! The node's output is `id` (for per-node functions) plus one column per
 //! [`Output`]: one per algorithm, two per layout (`x` and `y`), and a
 //! statistic's columns, in one row and with no `id`. A per-edge function
@@ -86,6 +92,14 @@ pub struct GraphAlgorithmNode {
     /// The node values a neighbour aggregation reads: a plan of two columns,
     /// node ids then values.
     pub values: Option<Arc<LogicalPlan>>,
+    /// The nodes the call leaves out of the graph (`exclude =>`, URSA-131):
+    /// a plan of one column of node ids.
+    pub exclude: Option<Arc<LogicalPlan>>,
+    /// The edges the call leaves out (`exclude_edges =>`): a plan of two
+    /// columns, the source and destination ids of each edge.
+    pub exclude_edges: Option<Arc<LogicalPlan>>,
+    /// The two as written, for `EXPLAIN`.
+    pub excluded: Excluded,
     /// The source and destination of each edge: column references into
     /// `input`.
     pub source: Expr,
@@ -176,6 +190,9 @@ impl GraphAlgorithmNode {
             weighted,
             vertices,
             values,
+            exclude: None,
+            exclude_edges: None,
+            excluded: Excluded::default(),
             source,
             destination,
             weights,
@@ -185,6 +202,41 @@ impl GraphAlgorithmNode {
             vertex_label,
             schema,
         })
+    }
+
+    /// This node, leaving out of the graph the nodes `exclude` gives (one
+    /// column of node ids) and the edges `exclude_edges` gives (two columns,
+    /// source and destination ids), written as `excluded` says.
+    pub fn with_exclusions(
+        mut self,
+        exclude: Option<Arc<LogicalPlan>>,
+        exclude_edges: Option<Arc<LogicalPlan>>,
+        excluded: Excluded,
+    ) -> Result<Self> {
+        if let Some(nodes) = &exclude {
+            let columns = nodes.schema().fields().len();
+            if columns != 1 {
+                return Err(plan(format!(
+                    "the nodes to exclude from graph '{}' must be one column of node ids; the \
+                     query returns {columns}",
+                    self.graph
+                )));
+            }
+        }
+        if let Some(edges) = &exclude_edges {
+            let columns = edges.schema().fields().len();
+            if columns != 2 {
+                return Err(plan(format!(
+                    "the edges to exclude from graph '{}' must be two columns, source and \
+                     destination ids; the query returns {columns}",
+                    self.graph
+                )));
+            }
+        }
+        self.exclude = exclude;
+        self.exclude_edges = exclude_edges;
+        self.excluded = excluded;
+        Ok(self)
     }
 
     /// The positions of the source and destination columns in the input.
@@ -210,6 +262,33 @@ impl GraphAlgorithmNode {
             })
             .collect();
         outputs.join(", ")
+    }
+}
+
+/// What a call leaves out of the graph, as written (URSA-131).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Excluded {
+    /// The function called, for messages.
+    pub function: String,
+    /// `exclude =>`'s argument.
+    pub nodes: Option<String>,
+    /// Whether it is a query, whose ids that are not nodes are skipped (a
+    /// literal id that is not a node is an error).
+    pub nodes_from_query: bool,
+    /// `exclude_edges =>`'s argument.
+    pub edges: Option<String>,
+}
+
+impl fmt::Display for Excluded {
+    /// `, exclude=[…], exclude_edges=(…)`, or nothing.
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        if let Some(nodes) = &self.nodes {
+            write!(f, ", exclude={nodes}")?;
+        }
+        if let Some(edges) = &self.edges {
+            write!(f, ", exclude_edges={edges}")?;
+        }
+        Ok(())
     }
 }
 
@@ -296,6 +375,7 @@ type Key<'a> = (
     &'a Vec<String>,
     bool,
     &'a Option<String>,
+    &'a Excluded,
 );
 
 impl GraphAlgorithmNode {
@@ -306,6 +386,7 @@ impl GraphAlgorithmNode {
             &self.weights,
             self.per_node,
             &self.vertex_label,
+            &self.excluded,
         )
     }
 }
@@ -321,6 +402,8 @@ impl PartialEq for GraphAlgorithmNode {
             && self.weighted == other.weighted
             && self.vertices == other.vertices
             && self.values == other.values
+            && self.exclude == other.exclude
+            && self.exclude_edges == other.exclude_edges
     }
 }
 
@@ -335,6 +418,8 @@ impl Hash for GraphAlgorithmNode {
         self.weighted.hash(state);
         self.vertices.hash(state);
         self.values.hash(state);
+        self.exclude.hash(state);
+        self.exclude_edges.hash(state);
     }
 }
 
@@ -364,7 +449,15 @@ impl PartialOrd for GraphAlgorithmNode {
             Ordering::Equal => {}
             unequal => return Some(unequal),
         }
-        self.values.partial_cmp(&other.values)
+        match self.values.partial_cmp(&other.values)? {
+            Ordering::Equal => {}
+            unequal => return Some(unequal),
+        }
+        match self.exclude.partial_cmp(&other.exclude)? {
+            Ordering::Equal => {}
+            unequal => return Some(unequal),
+        }
+        self.exclude_edges.partial_cmp(&other.exclude_edges)
     }
 }
 
@@ -378,6 +471,8 @@ impl UserDefinedLogicalNodeCore for GraphAlgorithmNode {
         inputs.extend(self.weighted.as_deref());
         inputs.extend(self.vertices.as_deref());
         inputs.extend(self.values.as_deref());
+        inputs.extend(self.exclude.as_deref());
+        inputs.extend(self.exclude_edges.as_deref());
         inputs
     }
 
@@ -393,11 +488,12 @@ impl UserDefinedLogicalNodeCore for GraphAlgorithmNode {
     fn fmt_for_explain(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(
             f,
-            "GraphAlgorithm: graph={}, edges=({}, {}), outputs=[{}]",
+            "GraphAlgorithm: graph={}, edges=({}, {}), outputs=[{}]{}",
             self.graph,
             self.source,
             self.destination,
-            self.display_outputs()
+            self.display_outputs(),
+            self.excluded
         )
     }
 
@@ -408,7 +504,9 @@ impl UserDefinedLogicalNodeCore for GraphAlgorithmNode {
         let expected = 1
             + usize::from(self.weighted.is_some())
             + usize::from(self.vertices.is_some())
-            + usize::from(self.values.is_some());
+            + usize::from(self.values.is_some())
+            + usize::from(self.exclude.is_some())
+            + usize::from(self.exclude_edges.is_some());
         if inputs.len() != expected {
             return Err(plan(format!(
                 "GraphAlgorithm takes {expected} inputs; got {}",
@@ -420,6 +518,8 @@ impl UserDefinedLogicalNodeCore for GraphAlgorithmNode {
         let weighted = self.weighted.as_ref().and_then(|_| inputs.next());
         let vertices = self.vertices.as_ref().and_then(|_| inputs.next());
         let values = self.values.as_ref().and_then(|_| inputs.next());
+        let exclude = self.exclude.as_ref().and_then(|_| inputs.next());
+        let exclude_edges = self.exclude_edges.as_ref().and_then(|_| inputs.next());
         Self::try_new(
             self.graph.clone(),
             input,
@@ -432,7 +532,8 @@ impl UserDefinedLogicalNodeCore for GraphAlgorithmNode {
             self.outputs.clone(),
             self.per_node,
             self.vertex_label.clone(),
-        )
+        )?
+        .with_exclusions(exclude, exclude_edges, self.excluded.clone())
     }
 
     /// Every output needs both endpoints and nothing else of the first input,
@@ -451,6 +552,12 @@ impl UserDefinedLogicalNodeCore for GraphAlgorithmNode {
             children.push(vec![0]);
         }
         if self.values.is_some() {
+            children.push(vec![0, 1]);
+        }
+        if self.exclude.is_some() {
+            children.push(vec![0]);
+        }
+        if self.exclude_edges.is_some() {
             children.push(vec![0, 1]);
         }
         Some(children)

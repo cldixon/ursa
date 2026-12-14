@@ -117,7 +117,7 @@ use super::index::{
 use super::kernels;
 use super::late_ids::IndexSlot;
 use super::node::{
-    weight_column, GraphAlgorithmNode, GraphTraversalNode, Output, WEIGHTED_DESTINATION,
+    weight_column, Excluded, GraphAlgorithmNode, GraphTraversalNode, Output, WEIGHTED_DESTINATION,
     WEIGHTED_SOURCE,
 };
 use super::path_search::{self, PathSearchNode, Search};
@@ -184,11 +184,25 @@ impl ExtensionPlanner for GraphPlanner {
             next,
             unique(&node.graph, &node.source, &node.destination),
         )?;
-        // A neighbour aggregation's node values are the last input.
-        let values = node
-            .values
-            .as_ref()
-            .and_then(|_| physical_inputs.last().cloned());
+        // Then a neighbour aggregation's node values, and the nodes and
+        // edges the call excludes.
+        let mut at = next + usize::from(node.vertices.is_some());
+        let mut take_input = |has: bool| -> Result<Option<Arc<dyn ExecutionPlan>>> {
+            if !has {
+                return Ok(None);
+            }
+            let input = physical_inputs.get(at).cloned().ok_or_else(|| {
+                DataFusionError::Internal("a graph node's inputs were not planned".to_string())
+            })?;
+            at += 1;
+            Ok(Some(input))
+        };
+        let values = take_input(node.values.is_some())?;
+        let exclude = ExcludeInputs {
+            nodes: take_input(node.exclude.is_some())?,
+            edges: take_input(node.exclude_edges.is_some())?,
+            excluded: node.excluded.clone(),
+        };
         Ok(Some(Arc::new(GraphAlgorithmExec::new(
             Shape {
                 edges: Edges {
@@ -207,6 +221,7 @@ impl ExtensionPlanner for GraphPlanner {
             Arc::clone(&physical_inputs[0]),
             weighted,
             values,
+            exclude,
         ))))
     }
 }
@@ -801,6 +816,24 @@ struct WeightedInput {
     fingerprint: Option<String>,
 }
 
+/// The nodes and edges a call leaves out of the graph (URSA-131): its last
+/// children.
+#[derive(Debug, Clone, Default)]
+struct ExcludeInputs {
+    /// Node ids, one column.
+    nodes: Option<Arc<dyn ExecutionPlan>>,
+    /// Edges, two columns: source and destination ids.
+    edges: Option<Arc<dyn ExecutionPlan>>,
+    excluded: Excluded,
+}
+
+impl ExcludeInputs {
+    /// The children, in order.
+    fn plans(&self) -> impl Iterator<Item = &Arc<dyn ExecutionPlan>> {
+        self.nodes.iter().chain(self.edges.iter())
+    }
+}
+
 /// Builds or fetches a graph index from its child's edge rows, and runs
 /// graph functions over it.
 #[derive(Debug)]
@@ -810,6 +843,7 @@ pub struct GraphAlgorithmExec {
     weighted: Option<WeightedInput>,
     /// A neighbour aggregation's node values: node ids, then values.
     values: Option<Arc<dyn ExecutionPlan>>,
+    exclude: ExcludeInputs,
     properties: Arc<PlanProperties>,
 }
 
@@ -819,6 +853,7 @@ impl GraphAlgorithmExec {
         input: Arc<dyn ExecutionPlan>,
         weighted: Option<WeightedInput>,
         values: Option<Arc<dyn ExecutionPlan>>,
+        exclude: ExcludeInputs,
     ) -> Self {
         let properties = Arc::new(PlanProperties::new(
             EquivalenceProperties::new(Arc::clone(shape.columns.schema())),
@@ -831,6 +866,7 @@ impl GraphAlgorithmExec {
             input,
             weighted,
             values,
+            exclude,
             properties,
         }
     }
@@ -857,6 +893,7 @@ impl GraphAlgorithmExec {
             Arc::clone(&self.input),
             self.weighted.clone(),
             self.values.clone(),
+            self.exclude.clone(),
         );
         Ok(Some((Arc::new(exec), slot)))
     }
@@ -878,6 +915,7 @@ impl GraphAlgorithmExec {
             Arc::clone(&self.input),
             self.weighted.clone(),
             self.values.clone(),
+            self.exclude.clone(),
         )))
     }
 
@@ -891,8 +929,8 @@ impl DisplayAs for GraphAlgorithmExec {
     fn fmt_as(&self, _t: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
         write!(
             f,
-            "GraphAlgorithmExec: graph={}, outputs=[{}]{}",
-            self.shape.edges.graph, self.shape.display, self.shape.columns
+            "GraphAlgorithmExec: graph={}, outputs=[{}]{}{}",
+            self.shape.edges.graph, self.shape.display, self.exclude.excluded, self.shape.columns
         )
     }
 }
@@ -911,6 +949,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
         children.extend(self.weighted.as_ref().map(|w| &w.plan));
         children.extend(self.shape.edges.vertices.as_ref().map(|v| &v.plan));
         children.extend(self.values.as_ref());
+        children.extend(self.exclude.plans());
         children
     }
 
@@ -953,7 +992,20 @@ impl ExecutionPlan for GraphAlgorithmExec {
             .values
             .as_ref()
             .map(|_| children.next().expect("checked above"));
-        Ok(Arc::new(Self::new(shape, input, weighted, values)))
+        let exclude = ExcludeInputs {
+            nodes: self
+                .exclude
+                .nodes
+                .as_ref()
+                .map(|_| children.next().expect("checked above")),
+            edges: self
+                .exclude
+                .edges
+                .as_ref()
+                .map(|_| children.next().expect("checked above")),
+            excluded: self.exclude.excluded.clone(),
+        };
+        Ok(Arc::new(Self::new(shape, input, weighted, values, exclude)))
     }
 
     /// Only the columns the projection above reads are built (URSA-76; see
@@ -977,6 +1029,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
                 Arc::clone(&self.input),
                 self.weighted.clone(),
                 self.values.clone(),
+                self.exclude.clone(),
             ))
         })
     }
@@ -995,6 +1048,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
         let input = Arc::clone(&self.input);
         let weighted = self.weighted.clone();
         let values_plan = self.values.clone();
+        let exclude = self.exclude.clone();
         let schema = Arc::clone(shape.columns.schema());
         let batch_size = context.session_config().batch_size();
         let run = async move {
@@ -1009,9 +1063,23 @@ impl ExecutionPlan for GraphAlgorithmExec {
                 }
                 None => None,
             };
+            let notifier = Notifier::of(context.session_config());
+            let nodes = match &exclude.nodes {
+                Some(plan) => Some(drain(plan, &[0], &context).await?),
+                None => None,
+            };
+            let edges = match &exclude.edges {
+                Some(plan) => Some(drain(plan, &[0, 1], &context).await?),
+                None => None,
+            };
+            let excluded = super::exclude::Excluding {
+                graph: &shape.edges.graph,
+                excluded: &exclude.excluded,
+                notifier: &notifier,
+            }
+            .exclusion(&index, nodes, edges)?;
             // The kernels are CPU-bound and parallel (rayon): keep them off
             // the async workers (inline in the browser, which has none).
-            let notifier = Notifier::of(context.session_config());
             let batch = crate::run_blocking(move || {
                 let weights = weights.as_deref().map_or(&[][..], Vec::as_slice);
                 // Said by the kernels: a run that did not converge, an
@@ -1026,6 +1094,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
                         shape.per_node,
                         &shape.columns,
                         &said,
+                        excluded.as_ref(),
                     )
                 };
                 // A kernel's own statistics (Louvain's levels) at
@@ -1400,7 +1469,7 @@ fn node_ids(
 /// "hop(seeds =>): 99 is not a node of graph 'pg'", or for several, the first
 /// three and the count: "hop(seeds =>): 5 ids are not nodes of graph 'pg':
 /// 97, 98, 99 and 2 more".
-fn not_nodes(function: &str, name: &str, graph: &str, missing: &[String]) -> String {
+pub(super) fn not_nodes(function: &str, name: &str, graph: &str, missing: &[String]) -> String {
     match missing {
         [one] => format!("{function}({name} =>): {one} is not a node of graph '{graph}'"),
         _ => {
@@ -1419,14 +1488,14 @@ fn not_nodes(function: &str, name: &str, graph: &str, missing: &[String]) -> Str
 
 /// The first value of `values` that does not cast to `id_type`, as SQL writes
 /// it (`'Valjean'`, `2.5`), for a message.
-fn first_uncast(values: &ArrayRef, id_type: &DataType) -> Option<String> {
+pub(super) fn first_uncast(values: &ArrayRef, id_type: &DataType) -> Option<String> {
     let lenient = cast(values, id_type).ok()?;
     let row = (0..values.len()).find(|&i| values.is_valid(i) && lenient.is_null(i))?;
     sql_text(values, row)
 }
 
 /// Row `row` of `values` as SQL writes it (`'Valjean'`, `2.5`).
-fn sql_text(values: &ArrayRef, row: usize) -> Option<String> {
+pub(super) fn sql_text(values: &ArrayRef, row: usize) -> Option<String> {
     let mut value = ScalarValue::try_from_array(values, row).ok()?;
     while let ScalarValue::Dictionary(_, inner) = value {
         value = *inner;
@@ -1513,6 +1582,8 @@ impl PhysicalOptimizerRule for KeepEdgeOrder {
                     // A neighbour aggregation's values give one value per
                     // node whatever their order: no sort.
                     keys.extend(exec.values.as_ref().map(|_| vec![]));
+                    // The nodes and edges to exclude are sets.
+                    keys.extend(exec.exclude.plans().map(|_| vec![]));
                     keys
                 } else if let Some(exec) = node.downcast_ref::<GraphTraversalExec>() {
                     let mut keys = vec![endpoint_keys(exec.shape.edges.endpoints)];
@@ -2012,7 +2083,7 @@ impl WeightReader {
 /// Every batch of `input`, partition by partition in order (decoded in
 /// parallel, see [`InOrder`]), as the columns
 /// `columns` of each non-empty batch.
-async fn drain(
+pub(super) async fn drain(
     input: &Arc<dyn ExecutionPlan>,
     columns: &[usize],
     context: &Arc<TaskContext>,

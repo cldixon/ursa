@@ -7,7 +7,9 @@ WITH before AS (
 ), main_before AS (
   SELECT c FROM before GROUP BY c ORDER BY count(*) DESC LIMIT 1
 ), after AS (
-  SELECT id, connected_components AS c FROM connected_components(flights_without_den)
+  -- The same network with Denver closed: the airport and every route at it.
+  SELECT id, connected_components AS c
+  FROM connected_components(flights, exclude => (SELECT id FROM airports WHERE code = 'DEN'))
 ), main_after AS (
   SELECT c FROM after GROUP BY c ORDER BY count(*) DESC LIMIT 1
 )

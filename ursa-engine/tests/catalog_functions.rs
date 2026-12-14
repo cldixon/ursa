@@ -634,6 +634,27 @@ max_iter,integer,100
 tol,number,1e-6
 weight,expression,NULL
 direction,string,'out'
+exclude,node ids,NULL
+exclude_edges,query,NULL
+"
+    );
+    // Every catalog function and algorithms() take the exclusions, last;
+    // a traversal does not (URSA-131).
+    assert_eq!(
+        csv(
+            &ctx,
+            "SELECT family, count(*) AS functions \
+             FROM (SELECT family, unnest(parameters) AS p FROM ursa_functions()) \
+             WHERE p['name'] = 'exclude_edges' GROUP BY family ORDER BY family"
+        )
+        .await,
+        "\
+family,functions
+aggregation,1
+algorithm,16
+combinator,1
+layout,2
+statistic,4
 "
     );
     assert_eq!(
