@@ -111,6 +111,16 @@ pub struct PropertyGraph {
     pub name: String,
     pub vertex_tables: Vec<VertexTable>,
     pub edge_tables: Vec<EdgeTable>,
+    /// Element names as written, case kept (`Person` for `person`), where
+    /// they differ: DuckPGQ's `SUMMARIZE PROPERTY GRAPH` names its tables so.
+    pub spellings: std::collections::BTreeMap<String, String>,
+}
+
+impl PropertyGraph {
+    /// The element table `name` as written.
+    pub fn spelled<'a>(&'a self, name: &'a str) -> &'a str {
+        self.spellings.get(name).map(String::as_str).unwrap_or(name)
+    }
 }
 
 /// A graph as an algorithm sees it: one edge table, and the vertex table its
@@ -260,6 +270,7 @@ impl From<GraphDef> for PropertyGraph {
             name: def.name,
             vertex_tables: def.vertices.into_iter().collect(),
             edge_tables: vec![def.edges],
+            spellings: Default::default(),
         }
     }
 }
@@ -617,6 +628,7 @@ mod tests {
             name: "g".into(),
             vertex_tables: Vec::new(),
             edge_tables: vec![EdgeTable::new(TableReference::bare("e"), "a", "b")],
+            spellings: Default::default(),
         });
         // The registry is shared by every handle on the session.
         assert_eq!(registry_of(&ctx).names(), vec!["g".to_string()]);

@@ -330,19 +330,31 @@ async fn drop_show_summarize_and_alter_graph() {
     let ctx = graphs().await;
     same(&ctx, "SHOW PROPERTY GRAPHS", "SHOW GRAPHS").await;
 
-    // SUMMARIZE PROPERTY GRAPH: describe(g) for one edge table.
+    // SUMMARIZE PROPERTY GRAPH: DuckPGQ's row per vertex and edge table, as
+    // a statement, a subquery or its table function.
     same(
         &ctx,
         "SUMMARIZE PROPERTY GRAPH k",
-        "SELECT * FROM describe(k)",
+        "SELECT * FROM summarize_property_graph('k')",
     )
     .await;
-    same(&ctx, "summarize graph k", "SELECT * FROM describe(k)").await;
+    same(
+        &ctx,
+        "summarize graph k",
+        "SELECT * FROM (SUMMARIZE PROPERTY GRAPH k)",
+    )
+    .await;
+    same(
+        &ctx,
+        "SELECT table_name, is_vertex_table, edge_count FROM (SUMMARIZE PROPERTY GRAPH pg) \
+         WHERE NOT is_vertex_table ORDER BY table_name",
+        "SELECT * FROM (VALUES ('know', false, 8), ('studyAt', false, 5)) \
+         t(table_name, is_vertex_table, edge_count)",
+    )
+    .await;
     assert_eq!(
-        err(&ctx, "SUMMARIZE PROPERTY GRAPH pg").await,
-        "graph 'pg' has 2 edge tables (know, studyat), and SUMMARIZE PROPERTY GRAPH summarizes \
-         a graph of one; name the pair to describe: SELECT * FROM describe(pg, <vertex table>, \
-         <edge table>)"
+        err(&ctx, "SELECT * FROM summarize_property_graph('nope')").await,
+        "graph 'nope' does not exist; SHOW GRAPHS lists the graphs"
     );
     // SUMMARIZE of a table is still refused.
     let m = err(&ctx, "SUMMARIZE Student").await;

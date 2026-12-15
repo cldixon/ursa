@@ -45,24 +45,12 @@ pub(crate) async fn describe(ctx: &SessionContext, statement: DescribeGraph) -> 
     ctx.read_batch(graph::describe_graph(&ctx.state(), &name).await?)
 }
 
-/// DuckPGQ's `SUMMARIZE PROPERTY GRAPH g`: `SELECT * FROM describe(g)`, for
-/// a graph of one edge table. For more, `describe` needs the pair to run on.
+/// DuckPGQ's `SUMMARIZE PROPERTY GRAPH g`: a row per vertex and edge table
+/// (see [`crate::summarize`]).
 pub(crate) async fn summarize(ctx: &SessionContext, statement: DescribeGraph) -> Result<DataFrame> {
     let name = graph_name(statement.name, normalizes(ctx))?;
-    if let Some(g) = graph::registry_of(ctx).get(&name) {
-        if g.edge_tables.len() > 1 {
-            let names: Vec<&str> = g.edge_tables.iter().map(|e| e.name.as_str()).collect();
-            return Err(DataFusionError::Plan(format!(
-                "graph '{name}' has {} edge tables ({}), and SUMMARIZE PROPERTY GRAPH \
-                 summarizes a graph of one; name the pair to describe: SELECT * FROM \
-                 describe({name}, <vertex table>, <edge table>)",
-                names.len(),
-                names.join(", ")
-            )));
-        }
-    }
-    let quoted = Ident::with_quote('"', name.replace('"', "\"\""));
-    ctx.sql(&format!("SELECT * FROM describe({quoted})")).await
+    let query = crate::summarize::rows_query(ctx, &name).await?;
+    ctx.sql(&query.to_string()).await
 }
 
 /// The definition `statement` makes, with its identifiers normalized. Vertex
@@ -70,10 +58,15 @@ pub(crate) async fn summarize(ctx: &SessionContext, statement: DescribeGraph) ->
 pub(crate) fn graph_def(statement: CreatePropertyGraph, normalize: bool) -> Result<GraphSpec> {
     let normalizer = IdentNormalizer::new(normalize);
     let name = graph_name(statement.name, normalize)?;
+    let mut spellings = std::collections::BTreeMap::new();
     let mut vertex_tables = Vec::new();
     for v in statement.vertices {
+        let written = spelling(v.alias.as_ref(), &v.table);
         let table = object_name_to_table_reference(v.table, normalize)?;
         let element = element_name(v.alias, &table, &normalizer);
+        if written != element {
+            spellings.insert(element.clone(), written);
+        }
         vertex_tables.push(VertexSpec {
             labels: labels(v.labels, &element, &normalizer),
             name: element,
@@ -83,8 +76,12 @@ pub(crate) fn graph_def(statement: CreatePropertyGraph, normalize: bool) -> Resu
     }
     let mut edge_tables = Vec::new();
     for e in statement.edges {
+        let written = spelling(e.alias.as_ref(), &e.table);
         let table = object_name_to_table_reference(e.table, normalize)?;
         let element = element_name(e.alias, &table, &normalizer);
+        if written != element {
+            spellings.insert(element.clone(), written);
+        }
         let (source, source_vertex, source_column) = endpoint(e.source, &vertex_tables, normalize)?;
         let (destination, destination_vertex, destination_column) =
             endpoint(e.destination, &vertex_tables, normalize)?;
@@ -106,7 +103,16 @@ pub(crate) fn graph_def(statement: CreatePropertyGraph, normalize: bool) -> Resu
         name,
         vertex_tables,
         edge_tables,
+        spellings,
     })
+}
+
+/// An element table's name as written: its `AS` name, or its table's.
+fn spelling(alias: Option<&Ident>, table: &ObjectName) -> String {
+    alias
+        .or_else(|| table.0.last().and_then(|p| p.as_ident()))
+        .map(|i| i.value.clone())
+        .unwrap_or_else(|| table.to_string())
 }
 
 /// An element table's name: its `AS` name, or else its table's name.

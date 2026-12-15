@@ -88,9 +88,25 @@ SELECT iterativelength(0, 5, 0, 3);
 statement error ANY SHORTEST
 SELECT shortestpath(0, 5, 0, 3);
 
-# id: duckpgq/summarize/1  SUMMARIZE PROPERTY GRAPH on a graph of two edge tables names the pair to describe
-statement error name the pair to describe
-SUMMARIZE PROPERTY GRAPH pg;
+# id: duckpgq/summarize/1  SUMMARIZE PROPERTY GRAPH: a row per vertex and edge table, worked out
+# by hand from DuckPGQ's definitions (summarize_property_graph.cpp). The
+# quartiles are left out: DuckDB's approx_quantile is not exact on four values.
+query TTTIIIIIIRIIRII rowsort
+SELECT table_name, source_table, destination_table, vertex_count, edge_count,
+       unique_source_count, unique_destination_count, isolated_sources, isolated_destinations,
+       avg_in_degree, min_in_degree, max_in_degree, avg_out_degree, min_out_degree, max_out_degree
+FROM summarize_property_graph('pg');
+----
+School NULL NULL 2 NULL NULL NULL NULL NULL NULL NULL NULL NULL NULL NULL
+Student NULL NULL 5 NULL NULL NULL NULL NULL NULL NULL NULL NULL NULL NULL
+know Student Student NULL 8 5 4 0 1 2.0 1 4 1.6 1 3
+studyAt Student School NULL 5 5 2 0 0 2.5 2 3 1.0 1 1
+
+# id: duckpgq/summarize/2  the statement gives the same 22 columns
+query I
+SELECT count(*) FROM (SUMMARIZE PROPERTY GRAPH pg) WHERE is_vertex_table;
+----
+2
 
 # id: duckpgq/quoted/1  the graph, vertex label and edge label as strings, as DuckPGQ's docs write them (URSA-139)
 query I

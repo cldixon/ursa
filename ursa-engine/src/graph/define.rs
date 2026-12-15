@@ -43,6 +43,9 @@ pub struct GraphSpec {
     pub name: String,
     pub vertex_tables: Vec<VertexSpec>,
     pub edge_tables: Vec<EdgeSpec>,
+    /// Element names as written, case kept (`Person` for `person`), where
+    /// they differ: DuckPGQ's `SUMMARIZE PROPERTY GRAPH` names its tables so.
+    pub spellings: std::collections::BTreeMap<String, String>,
 }
 
 /// A vertex table as written: its `KEY` may be left out.
@@ -85,6 +88,7 @@ impl From<super::GraphDef> for GraphSpec {
                 source_column: None,
                 destination_column: None,
             }],
+            spellings: Default::default(),
         }
     }
 }
@@ -334,6 +338,7 @@ fn resolve_keys(spec: &GraphSpec, providers: &[Arc<dyn TableProvider>]) -> Resul
         name: spec.name.clone(),
         vertex_tables,
         edge_tables: spec.edge_tables.iter().map(|e| e.edge.clone()).collect(),
+        spellings: spec.spellings.clone(),
     })
 }
 
