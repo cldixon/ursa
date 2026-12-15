@@ -21,6 +21,8 @@ use arrow::array::{
 };
 use arrow::buffer::{BooleanBuffer, Buffer, OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::DataType;
+use std::mem::MaybeUninit;
+
 use hashbrown::HashTable;
 use rustc_hash::FxHashMap;
 use std::hash::BuildHasher;
@@ -261,6 +263,12 @@ impl EdgeInterner {
         } else {
             missing((src, dst))
         };
+        self.settle_found(base, drops);
+    }
+
+    /// [`Self::settle`], told whether any end after `base` is MISS.
+    fn settle_found(&mut self, base: usize, drops: bool) {
+        let len = self.src_dense.len() - base;
         if !drops {
             if let Some(kept) = &mut self.kept {
                 kept.append_n(len, true);
@@ -427,48 +435,82 @@ impl EdgeInterner {
         }
         let len = src.len();
         // Each row's dense ends go straight after the edges kept so far, and
-        // [`Self::settle`] drops the rows that are not between two nodes.
+        // the rows that are not between two nodes are dropped after.
         let base = self.src_dense.len();
-        self.src_dense.resize(base + len, MISS);
-        self.dst_dense.resize(base + len, MISS);
-        {
+        self.src_dense.reserve(len);
+        self.dst_dense.reserve(len);
+        let missed = {
             let map = &*map;
-            // The dense id of each row from `start` of `arr`; MISS for a null or
-            // an id that is not a node.
-            let lookup = |arr: &dyn Array, out: &mut [u32], start: usize| match map {
-                IdMap::Int64 { to_dense, .. } => {
-                    let a = as_int64(arr);
-                    for (k, o) in out.iter_mut().enumerate() {
-                        let i = start + k;
-                        if a.is_valid(i) {
-                            *o = to_dense.get(a.value(i)).unwrap_or(MISS);
+            // The dense id of each row from `start` of `arr`, MISS for a null
+            // or an id that is not a node, into `out`; whether any was MISS.
+            // Every slot of `out` is written.
+            let lookup = |arr: &dyn Array, out: &mut [MaybeUninit<u32>], start: usize| -> bool {
+                let mut missed = false;
+                match map {
+                    IdMap::Int64 { to_dense, .. } => {
+                        let a = as_int64(arr);
+                        let values = &a.values()[start..start + out.len()];
+                        if a.null_count() == 0 {
+                            for (o, &v) in out.iter_mut().zip(values) {
+                                let d = to_dense.get_or_miss(v);
+                                missed |= d == MISS;
+                                o.write(d);
+                            }
+                        } else {
+                            for (k, (o, &v)) in out.iter_mut().zip(values).enumerate() {
+                                let d = match a.is_valid(start + k) {
+                                    true => to_dense.get_or_miss(v),
+                                    false => MISS,
+                                };
+                                missed |= d == MISS;
+                                o.write(d);
+                            }
+                        }
+                    }
+                    IdMap::Utf8 { ids, .. } => {
+                        let a = StrView::new(arr);
+                        for (k, o) in out.iter_mut().enumerate() {
+                            let i = start + k;
+                            let d = match a.is_null(i) {
+                                true => MISS,
+                                false => ids.get(a.value(i)).unwrap_or(MISS),
+                            };
+                            missed |= d == MISS;
+                            o.write(d);
                         }
                     }
                 }
-                IdMap::Utf8 { ids, .. } => {
-                    let a = StrView::new(arr);
-                    for (k, o) in out.iter_mut().enumerate() {
-                        let i = start + k;
-                        if !a.is_null(i) {
-                            *o = ids.get(a.value(i)).unwrap_or(MISS);
-                        }
-                    }
-                }
+                missed
             };
+            // Both ends of a run of rows in one task: one parallel pass a
+            // chunk, not one for each end and another to look for MISS.
             const CHUNK: usize = 4096;
-            let (s, d) = (&mut self.src_dense[base..], &mut self.dst_dense[base..]);
-            for (out, arr) in [(s, src), (d, dst)] {
-                if intern_in_parallel(len) {
-                    use crate::parallel::*;
-                    out.par_chunks_mut(CHUNK)
-                        .enumerate()
-                        .for_each(|(c, out)| lookup(arr, out, c * CHUNK));
-                } else {
-                    lookup(arr, out, 0);
-                }
+            let s = &mut self.src_dense.spare_capacity_mut()[..len];
+            let d = &mut self.dst_dense.spare_capacity_mut()[..len];
+            let both =
+                |(c, (s, d)): (usize, (&mut [MaybeUninit<u32>], &mut [MaybeUninit<u32>]))| {
+                    // Both, not `||`: every slot is written.
+                    lookup(src, s, c * CHUNK) | lookup(dst, d, c * CHUNK)
+                };
+            let missed = if intern_in_parallel(len) {
+                use crate::parallel::*;
+                s.par_chunks_mut(CHUNK)
+                    .zip(d.par_chunks_mut(CHUNK))
+                    .enumerate()
+                    .map(both)
+                    .reduce(|| false, |a, b| a | b)
+            } else {
+                both((0, (s, d)))
+            };
+            // SAFETY: `lookup` wrote each of the `len` slots after `base`,
+            // which `reserve` made room for.
+            unsafe {
+                self.src_dense.set_len(base + len);
+                self.dst_dense.set_len(base + len);
             }
-        }
-        self.settle(base);
+            missed
+        };
+        self.settle_found(base, missed);
         Ok(())
     }
 
@@ -1458,6 +1500,24 @@ impl IntIndex {
         }
     }
 
+    /// [`Self::get`], MISS for an id that is not here: for a direct table,
+    /// its slot as it is, with no test.
+    #[inline]
+    fn get_or_miss(&self, user: i64) -> u32 {
+        match &self.table {
+            IntTable::Direct { base, slot, .. } => {
+                // As in `get`: one comparison covers both ends, and a slot
+                // no id has taken holds MISS.
+                let off = user.wrapping_sub(*base) as u64;
+                match off < slot.len() as u64 {
+                    true => slot[off as usize],
+                    false => MISS,
+                }
+            }
+            _ => self.get(user).unwrap_or(MISS),
+        }
+    }
+
     /// The dense index of `user`, interning it as `to_user`'s next id if new.
     #[inline]
     fn intern(&mut self, user: i64, to_user: &mut IntIds) -> Result<u32, IdError> {
@@ -1892,25 +1952,39 @@ fn intern_two_phase(
     use crate::parallel::*;
     const CHUNK: usize = 4096;
     let base = sd.len();
-    sd.resize(base + len, MISS);
-    dd.resize(base + len, MISS);
+    sd.reserve(len);
+    dd.reserve(len);
     // Which chunks of rows have an id the map does not hold yet: the serial
-    // pass visits only those (#532).
+    // pass visits only those (#532). Both ends of a chunk are looked up in
+    // one task, and every slot is written, MISS where the map has no id.
     let mut missed = vec![false; len.div_ceil(CHUNK)];
     {
         let map = &*map;
-        for (out, is_dst) in [(&mut sd[base..], false), (&mut dd[base..], true)] {
-            out.par_chunks_mut(CHUNK)
-                .zip(missed.par_iter_mut())
-                .enumerate()
-                .for_each(|(c, (out, missed))| {
-                    for (k, o) in out.iter_mut().enumerate() {
-                        match lookup(map, is_dst, c * CHUNK + k) {
-                            Some(dense) => *o = dense,
-                            None => *missed = true,
-                        }
+        let fill = |out: &mut [MaybeUninit<u32>], is_dst: bool, start: usize, missed: &mut bool| {
+            for (k, o) in out.iter_mut().enumerate() {
+                o.write(match lookup(map, is_dst, start + k) {
+                    Some(dense) => dense,
+                    None => {
+                        *missed = true;
+                        MISS
                     }
                 });
+            }
+        };
+        sd.spare_capacity_mut()[..len]
+            .par_chunks_mut(CHUNK)
+            .zip(dd.spare_capacity_mut()[..len].par_chunks_mut(CHUNK))
+            .zip(missed.par_iter_mut())
+            .enumerate()
+            .for_each(|(c, ((s, d), missed))| {
+                fill(s, false, c * CHUNK, missed);
+                fill(d, true, c * CHUNK, missed);
+            });
+        // SAFETY: `fill` wrote each of the `len` slots after `base`, which
+        // `reserve` made room for.
+        unsafe {
+            sd.set_len(base + len);
+            dd.set_len(base + len);
         }
     }
     for (c, _) in missed.iter().enumerate().filter(|(_, &m)| m) {
@@ -2557,6 +2631,86 @@ mod tests {
             interner.push(&Int64Array::from(vec![1]), &Int64Array::from(vec![1])),
             Err(IdError::MixedTypes)
         );
+    }
+
+    #[test]
+    fn a_fixed_node_set_looks_up_long_chunks_as_short_ones() {
+        // Chunks long enough to be looked up in parallel (and a short one),
+        // with nulls and ids that are no node in either column, give the
+        // ends, the dropped count and the kept rows of a row-at-a-time
+        // lookup. Integer ids (a direct table, and one too sparse for it)
+        // and string ids.
+        let rows = 3 * PARALLEL_MIN_ROWS + 77;
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        // Node ids 0..1000 step 3 (spread 1000 apart in the sparse case);
+        // edge ends drawn from 0..1100, so some are no node, some null.
+        for spread in [1i64, 1_000_000_007] {
+            let nodes: Vec<i64> = (0..1000).step_by(3).map(|v| v * spread).collect();
+            let dense = |v: i64| {
+                (v % (3 * spread) == 0 && v < 1000 * spread).then(|| (v / (3 * spread)) as u32)
+            };
+            let end = |next: &mut dyn FnMut(u64) -> u64| match next(50) {
+                0 => None,
+                _ => Some(next(1100) as i64 * spread),
+            };
+            let (src, dst): (Vec<Option<i64>>, Vec<Option<i64>>) =
+                (0..rows).map(|_| (end(&mut next), end(&mut next))).unzip();
+            for chunk in [rows, 100] {
+                let mut interner = EdgeInterner::with_capacity(rows);
+                interner
+                    .push_nodes(&Int64Array::from(nodes.clone()))
+                    .unwrap();
+                interner.close_nodes();
+                for (s, d) in src.chunks(chunk).zip(dst.chunks(chunk)) {
+                    interner
+                        .push(&Int64Array::from(s.to_vec()), &Int64Array::from(d.to_vec()))
+                        .unwrap();
+                }
+                let pairs: Vec<Option<(u32, u32)>> = src
+                    .iter()
+                    .zip(&dst)
+                    .map(|(s, d)| Some((dense((*s)?)?, dense((*d)?)?)))
+                    .collect();
+                let dropped = pairs.iter().filter(|p| p.is_none()).count();
+                assert!(dropped > 0 && dropped < rows);
+                assert_eq!(interner.n_dropped(), dropped as u64);
+                let kept: Vec<bool> = interner.kept_rows().unwrap().iter().collect();
+                assert_eq!(kept, pairs.iter().map(Option::is_some).collect::<Vec<_>>());
+                let (_, sd, dd) = interner.finish();
+                let (es, ed): (Vec<u32>, Vec<u32>) = pairs.into_iter().flatten().unzip();
+                assert_eq!((sd, dd), (es, ed), "spread {spread}, chunk {chunk}");
+            }
+            // Strings, the same ids written out.
+            let text = |v: &Option<i64>| v.map(|v| v.to_string());
+            let mut interner = EdgeInterner::with_capacity(rows);
+            let names: Vec<String> = nodes.iter().map(|v| v.to_string()).collect();
+            interner.push_nodes(&StringArray::from(names)).unwrap();
+            interner.close_nodes();
+            interner
+                .push(
+                    &StringArray::from(src.iter().map(text).collect::<Vec<_>>()),
+                    &StringArray::from(dst.iter().map(text).collect::<Vec<_>>()),
+                )
+                .unwrap();
+            let pairs: Vec<(u32, u32)> = src
+                .iter()
+                .zip(&dst)
+                .filter_map(|(s, d)| Some((dense((*s)?)?, dense((*d)?)?)))
+                .collect();
+            assert_eq!(interner.n_dropped(), (rows - pairs.len()) as u64);
+            let (_, sd, dd) = interner.finish();
+            assert_eq!(
+                (sd, dd),
+                pairs.into_iter().unzip(),
+                "strings, spread {spread}"
+            );
+        }
     }
 
     #[test]
