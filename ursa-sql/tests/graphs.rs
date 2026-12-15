@@ -556,7 +556,8 @@ async fn definitions_are_checked_when_created() {
         (
             "CREATE PROPERTY GRAPH g EDGE TABLES (mixed SOURCE KEY (src) DESTINATION KEY (dst))",
             "the source and destination columns of edge table 'mixed' must both be integers or \
-             both be strings, but src is Int64 and dst is Utf8View",
+             both be strings, but src is Int64 and dst is Utf8View (they may differ only between \
+             two different vertex tables)",
         ),
         (
             "CREATE PROPERTY GRAPH g EDGE TABLES (floats SOURCE KEY (src) DESTINATION KEY (dst))",

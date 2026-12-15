@@ -45,19 +45,6 @@ CREATE PROPERTY GRAPH flight_graph
       DESTINATION KEY (seat_no) REFERENCES seats(seat_no)
 );
 
-# setup: the graph without ticket_flights, which Ursa refuses (docs/home/7),
-# so the examples that follow run. Neither reads it.
-statement ok
-CREATE PROPERTY GRAPH flight_graph
-  VERTEX TABLES (aircrafts_data, airports_data, bookings, flights, tickets, seats)
-  EDGE TABLES (
-    route SOURCE KEY (departure_airport) REFERENCES airports_data(airport_code)
-          DESTINATION KEY (arrival_airport) REFERENCES airports_data(airport_code),
-    bookings_tickets SOURCE KEY (book_ref) REFERENCES bookings(book_ref)
-          DESTINATION KEY (ticket_no) REFERENCES tickets(ticket_no),
-    boarding_passes SOURCE KEY (ticket_no) REFERENCES tickets(ticket_no)
-          DESTINATION KEY (seat_no) REFERENCES seats(seat_no));
-
 # id: docs/home/8  Shortest Route Between Airports: the route rows of the path
 query TTTT rowsort
 FROM (

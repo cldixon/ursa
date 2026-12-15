@@ -2117,7 +2117,12 @@ fn duckdb_habits() {
         "{graph} ALTER PROPERTY GRAPH karate ADD VERTEX TABLES (x)"
     ));
     assert!(e.contains("use CREATE OR REPLACE PROPERTY GRAPH"), "{e}");
-    assert!(csv(&format!("{graph} SUMMARIZE PROPERTY GRAPH karate")).contains("\n34,78,"));
+    let summary = csv(&format!("{graph} SUMMARIZE PROPERTY GRAPH karate"));
+    assert!(summary.contains("\nmembers,true,,,34,"), "{summary}");
+    assert!(
+        summary.contains("\nties,false,members,members,,78,"),
+        "{summary}"
+    );
 
     // ORDER BY ALL, SHOW 'file', TEMP tables.
     assert_eq!(
