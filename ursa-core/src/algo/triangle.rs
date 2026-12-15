@@ -102,20 +102,42 @@ pub fn per_node_triangles(adj: &UndirectedCsr) -> Vec<u64> {
 /// The view holds a slot for each end of each undirected edge, and with the
 /// transpose it took to build, it was most of the peak of the triangle
 /// kernels. Here the oriented lists are gathered straight from the
-/// out-adjacency instead: one pass for the undirected degrees, which rank
-/// the nodes, and one for the lists, each holding one slot per edge at its
-/// peak ([`Topology::gather_lists`]), and neither leaves anything cached on
-/// `topo`. The lists are the ones built from the view, so the counts are
-/// the same, and so are the degrees.
+/// out-adjacency instead, holding one slot per edge at their peak
+/// ([`Topology::gather_lists`]), and nothing is left cached on `topo`.
+///
+/// The nodes are ranked by their edge ends ([`Topology::edge_ends`]), which
+/// one pass counts, not by their undirected degrees, which took a gather of
+/// their own: the triangles found are the same in any order, and the ends
+/// order the nodes about as the degrees do, a reciprocated edge counting
+/// twice. Every node with an end is ranked, so every undirected edge is in
+/// a list, once, and a node's degree is its list's length and the lists it
+/// is in ([`Forward::degrees`]). The counts and the degrees are the ones
+/// of the view.
 pub fn triangles_and_degrees(topo: &Topology, mask: Option<&EdgeMask>) -> (Vec<u64>, Vec<u32>) {
     let n = topo.n_nodes();
     if let (None, Some(adj)) = (mask, topo.undirected_if_built()) {
         let degree = (0..n as u32).map(|u| adj.degree(u) as u32).collect();
         return (per_node_triangles(adj), degree);
     }
-    let degree = topo.undirected_degrees(mask);
-    let fwd = Forward::gather(topo, mask, &degree);
+    let ends = topo.edge_ends(mask);
+    let fwd = Forward::gather(topo, mask, &ends, 1);
+    drop(ends);
+    let degree = fwd.degrees(n);
     (count(fwd, n), degree)
+}
+
+/// The per-node triangle counts of [`triangles_and_degrees`], without the
+/// degrees: only the nodes with two ends or more are ranked, as a node
+/// with fewer has fewer than two neighbours and is in no triangle.
+pub fn triangles_only(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<u64> {
+    let n = topo.n_nodes();
+    if let (None, Some(adj)) = (mask, topo.undirected_if_built()) {
+        return per_node_triangles(adj);
+    }
+    let ends = topo.edge_ends(mask);
+    let fwd = Forward::gather(topo, mask, &ends, 2);
+    drop(ends);
+    count(fwd, n)
 }
 
 /// The per-node triangle counts of the `n` nodes over the oriented lists
@@ -281,16 +303,16 @@ struct Forward {
     lists: Vec<u32>,
 }
 
-/// The ranks of the `n` nodes of undirected degree `degree(v)`: the nodes of
-/// degree 2 or more ordered by `(degree, id)`, and `rank1[v]`, the rank of
+/// The ranks of the `n` nodes of degree `degree(v)`: the nodes of degree
+/// `min` or more ordered by `(degree, id)`, and `rank1[v]`, the rank of
 /// node `v` plus one, or 0 when it has none.
-fn ranks(n: usize, degree: impl Fn(u32) -> usize) -> (Vec<u32>, Vec<u32>) {
+fn ranks(n: usize, min: usize, degree: impl Fn(u32) -> usize) -> (Vec<u32>, Vec<u32>) {
     // A counting sort by degree, stable, so nodes of equal degree stay in
     // id order.
     let mut start: Vec<usize> = Vec::new();
     for v in 0..n as u32 {
         let d = degree(v);
-        if d >= 2 {
+        if d >= min {
             if start.len() <= d {
                 start.resize(d + 1, 0);
             }
@@ -305,7 +327,7 @@ fn ranks(n: usize, degree: impl Fn(u32) -> usize) -> (Vec<u32>, Vec<u32>) {
     let mut rank1 = vec![0u32; n];
     for v in 0..n as u32 {
         let d = degree(v);
-        if d >= 2 {
+        if d >= min {
             order[start[d]] = v;
             start[d] += 1;
             rank1[v as usize] = start[d] as u32;
@@ -318,7 +340,7 @@ impl Forward {
     /// The oriented lists of the undirected adjacency `adj`.
     fn build(adj: &UndirectedCsr) -> Forward {
         let n = adj.offsets.len().saturating_sub(1);
-        let (order, rank1) = ranks(n, |v| adj.degree(v));
+        let (order, rank1) = ranks(n, 2, |v| adj.degree(v));
         let n_ranked = order.len();
 
         // The ranks above rank `r` among the neighbours of its node.
@@ -376,13 +398,14 @@ impl Forward {
     }
 
     /// The oriented lists of the undirected view of `topo` over the edges
-    /// `mask` keeps, whose degrees are `degree`, gathered from the
-    /// out-adjacency without the view ([`Topology::gather_lists`]): each edge
-    /// between two ranked nodes goes to the list of its lower-ranked end, as
-    /// the higher rank, and each list is sorted and deduplicated. That is
-    /// the set of ranks [`Forward::build`] puts in it, in the same order.
-    fn gather(topo: &Topology, mask: Option<&EdgeMask>, degree: &[u32]) -> Forward {
-        let (order, rank1) = ranks(topo.n_nodes(), |v| degree[v as usize] as usize);
+    /// `mask` keeps, its nodes ranked by `degree` (from `min` up), gathered
+    /// from the out-adjacency without the view ([`Topology::gather_lists`]):
+    /// each edge between two ranked nodes goes to the list of its
+    /// lower-ranked end, as the higher rank, and each list is sorted and
+    /// deduplicated. Ranked by the view's degrees from 2 up, that is the set
+    /// of ranks [`Forward::build`] puts in it, in the same order.
+    fn gather(topo: &Topology, mask: Option<&EdgeMask>, degree: &[u32], min: usize) -> Forward {
+        let (order, rank1) = ranks(topo.n_nodes(), min, |v| degree[v as usize] as usize);
         let lists = topo.gather_lists(mask, order.len(), |u, w| {
             let (ru, rw) = (rank1[u as usize], rank1[w as usize]);
             // `u != w`, so their ranks differ unless neither has one.
@@ -396,6 +419,30 @@ impl Forward {
             offsets,
             lists,
         }
+    }
+
+    /// The degree of each of the `n` nodes in the undirected view these
+    /// lists were gathered from, every node with an edge ranked: a list
+    /// holds each undirected edge once, at its lower-ranked end, so a node's
+    /// neighbours are its list and the nodes whose lists it is in.
+    fn degrees(&self, n: usize) -> Vec<u32> {
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        let n_ranked = self.order.len();
+        let degree: Vec<AtomicU32> = (0..n).map(|_| AtomicU32::new(0)).collect();
+        let blocks = Blocks::of_offsets(&self.offsets);
+        blocks.for_each(|ranks| {
+            for r in ranks {
+                let list = self.list(r as u32);
+                if !list.is_empty() {
+                    degree[self.order[r] as usize].fetch_add(list.len() as u32, Relaxed);
+                }
+                for &w in list {
+                    degree[self.order[w as usize] as usize].fetch_add(1, Relaxed);
+                }
+            }
+        });
+        debug_assert!(n_ranked <= n);
+        degree.into_iter().map(AtomicU32::into_inner).collect()
     }
 
     /// The ranks above rank `r` that it has an edge to, ascending.
@@ -485,7 +532,7 @@ pub fn triangle_count(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<u64> {
     if topo.n_nodes() == 0 {
         return Vec::new();
     }
-    triangles_and_degrees(topo, mask).0
+    triangles_only(topo, mask)
 }
 
 #[cfg(test)]
@@ -695,14 +742,24 @@ mod tests {
                     let adj = t.build_undirected_reference(mask);
                     let degree: Vec<u32> = (0..n as u32).map(|u| adj.degree(u) as u32).collect();
                     let built = Forward::build(&adj);
-                    let gathered = Forward::gather(t, mask, &degree);
+                    let gathered = Forward::gather(t, mask, &degree, 2);
                     assert_eq!(gathered.order, built.order, "{n} nodes");
                     assert_eq!(gathered.offsets, built.offsets, "{n} nodes");
                     assert_eq!(gathered.lists, built.lists, "{n} nodes");
+                    // The ends bound the degrees, and are them up to 1: so
+                    // ranking by them from 1 up puts every edge in a list,
+                    // and from 2 up leaves out only nodes in no triangle.
+                    let ends = t.edge_ends(mask);
+                    for (&e, &d) in ends.iter().zip(&degree) {
+                        assert!(e >= d && (e > 1 || e == d), "{n} nodes");
+                    }
+                    let by_ends = Forward::gather(t, mask, &ends, 1);
+                    assert_eq!(by_ends.degrees(n), degree, "{n} nodes");
                     let counts = per_node_triangles(&adj);
                     let cc = clustering_from_triangles(&adj, &counts);
                     assert_eq!(got, (counts.clone(), degree));
                     assert_eq!(triangle_count(t, mask), counts);
+                    assert_eq!(triangles_only(t, mask), counts);
                     let bits: Vec<u64> = cc.into_iter().map(f64::to_bits).collect();
                     assert_eq!(got_bits, bits, "{n} nodes");
                 }
