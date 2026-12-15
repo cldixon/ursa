@@ -389,6 +389,32 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Performance
 
+- **An index build reads on every core of a large machine, and interns
+  its edges in half the time.** The build's read-ahead (`ursa.build_read_ahead`,
+  `auto`) was capped at 1 GiB; it now scales to 4 GiB (256 MiB per partition
+  of the source, still at most an eighth of the memory available), so 4
+  cores keep 1 GiB and 16 get 4 GiB. Interning an edge chunk is one fused
+  parallel pass, with no zeroing of the id columns and no second scan for
+  misses. On EC2 (r7g.4xlarge, 16 cores, the 2.4B-edge Bluesky graph) reading
+  and interning went from 27.0 s to 7.7 s, the build from 36.7 s to 17.4 s
+  and the whole step, with the index written to disk, from 87 s to 68 s,
+  for about 4.8 GB more peak memory (38.6 GB). Benchmark round 9.
+- **`triangle_count` and `clustering_coefficient` are faster than 0.14.0
+  again, at half its memory** (URSA-43 follow-up). 0.15.1 replaced the
+  cached undirected view with two passes over the edges, which made them
+  12–16% slower; nodes are now ranked by their edge ends in one pass, and
+  clustering's degrees come from the forward lists themselves. On the
+  95.7M-edge `bsky23` cut (EC2, 16 cores): triangles 5.7 s (0.15.3) and
+  5.2 s (0.14.0) → 4.1 s, at 1.1 GB against 0.14.0's 2.2 GB; the full
+  graph's 522 s → 497 s. Counts are unchanged.
+- **A weighted algorithm's first run over a stored index reads on every
+  core.** Checking that the weighted rows are the index's rows read the scan
+  about a partition at a time, looked up both ends of every row in the
+  vertex table even when the build had dropped none, and filled each row's
+  ends on one thread. A weighted PageRank's first run on the full Bluesky
+  graph (EC2, 16 cores) went from 295 s to 108 s (unweighted: 51 s);
+  `bsky23` locally (4 cores), 21.4 s → 15.7 s.
+
 - **The reverse adjacency is stored without its edge ids, and built by one
   counting sort in the process that built the index** (URSA-73). A stored
   index's reverse adjacency (the in-edges, which `direction => 'in'` and
@@ -436,6 +462,12 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   file: it builds the index again.
 
 ### Fixed
+
+- **A weighted algorithm over a filtered view of a large file no longer
+  aborts on a 16 GB machine.** Its weight column reserved the row count the
+  scan's statistics estimated, which under a filter is the whole file's:
+  19 GB for a 96M-edge cut of the 2.4B-row Bluesky file. An estimate now
+  reserves at most 16M rows, and the column grows.
 
 - **A session dropped without a flush keeps the index parts its queries
   built** (found in #632). The reverse adjacency and weights a query added

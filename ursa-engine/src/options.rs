@@ -106,7 +106,7 @@ impl ConfigField for IndexStorageLimit {
 }
 
 /// `ursa.build_read_ahead`: `auto` (the default: 256 MiB per partition of
-/// the plan read, at most 1 GiB and at most an eighth of the memory
+/// the plan read, at most 4 GiB and at most an eighth of the memory
 /// available) or a size `SET` for the session; 0 reads a build's partitions
 /// one after another (#385).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

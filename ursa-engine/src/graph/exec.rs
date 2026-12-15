@@ -2029,7 +2029,7 @@ async fn build_weighted(
     weighted: &WeightedInput,
     context: &Arc<TaskContext>,
 ) -> Result<(GraphIndex, WeightReader)> {
-    let mut weights = WeightReader::new(&weighted.weights, row_hint(&weighted.plan));
+    let mut weights = WeightReader::new(&weighted.weights, weight_rows_hint(&weighted.plan));
     let endpoints = (weighted.source, weighted.destination);
     let index = build_streamed(shape, &weighted.plan, endpoints, context, &mut weights).await?;
     Ok((index, weights))
@@ -2047,15 +2047,28 @@ async fn read_aligned(
 ) -> Result<bool> {
     let id_type = &shape.id_type;
     let mut rows = RowCheck::new(index);
-    let mut batches = InOrder::new(&weighted.plan, context);
+    // The scan cut into small units, as a build reads it (URSA-70, see
+    // [`in_units`]): the same rows in the same order, decoded on every core
+    // rather than about a partition at a time.
+    let plan = match cfg!(target_arch = "wasm32") {
+        true => Arc::clone(&weighted.plan),
+        false => in_units(
+            &weighted.plan,
+            context.session_config().options(),
+            UNIT_BYTES,
+        ),
+    };
+    let mut batches = InOrder::new(&plan, context);
     while let Some(batch) = batches.next().await {
         let mut batch = batch?;
         let mut src = cast(batch.column(weighted.source), id_type)?;
         let mut dst = cast(batch.column(weighted.destination), id_type)?;
         // The index holds only the edges between its nodes (keys of a
         // vertex table, and never a NULL end, #336): skip the others, as
-        // the build did.
-        if shape.vertices.is_some() || index.n_dropped() > 0 {
+        // the build did. A build that dropped none kept every row, so then
+        // there is nothing to look up: a row that is not between nodes now
+        // fails the check below as any other changed row does.
+        if index.n_dropped() > 0 {
             let keep = between_nodes(index, &src, &dst)?;
             if keep.true_count() < keep.len() {
                 batch = filter_record_batch(&batch, &keep)?;
@@ -2383,6 +2396,25 @@ fn row_hint(plan: &Arc<dyn ExecutionPlan>) -> usize {
         .and_then(|s| s.num_rows.get_value().copied())
         .unwrap_or(0)
 }
+
+/// The rows to size a weighted build's weight columns for: `plan`'s row
+/// count when its statistics know it exactly, otherwise at most
+/// [`INEXACT_WEIGHT_ROWS`]. An estimate can be the whole file's rows under a
+/// filter that keeps a few percent of them, and eight bytes a row of that
+/// was a 19 GB reservation for a 96M-edge cut of the 2.4B-edge Bluesky file,
+/// which a 16 GB machine refused outright; the columns grow as rows come.
+fn weight_rows_hint(plan: &Arc<dyn ExecutionPlan>) -> usize {
+    match plan_rows(plan) {
+        Some((n, true)) => usize::try_from(n).unwrap_or(usize::MAX),
+        Some((n, false)) => usize::try_from(n)
+            .unwrap_or(usize::MAX)
+            .min(INEXACT_WEIGHT_ROWS),
+        None => 0,
+    }
+}
+
+/// The most rows [`weight_rows_hint`] reserves for on an estimate.
+const INEXACT_WEIGHT_ROWS: usize = 1 << 24;
 
 /// What a build over `input` is for, as its notices say: the graph, and how
 /// much it reads, as far as `input`'s statistics know (#351). An exact count
@@ -2947,16 +2979,7 @@ struct RowCheck<'a> {
 
 impl<'a> RowCheck<'a> {
     fn new(index: &'a GraphIndex) -> Self {
-        let topology = &index.topology;
-        let n = topology.n_edges();
-        let out = topology.out();
-        let (mut source, mut destination) = (vec![0u32; n], vec![0u32; n]);
-        for u in 0..topology.n_nodes() as u32 {
-            out.for_each_neighbor_row(u, |v, row| {
-                source[row as usize] = u;
-                destination[row as usize] = v;
-            });
-        }
+        let (source, destination) = index.topology.out().row_ends();
         Self {
             index,
             source,
