@@ -20,8 +20,9 @@ storm, a strike, a runway closure).
 
 | File | Columns |
 |---|---|
-| `nodes.parquet` | `id` (BIGINT, the source's airport id), `code` (IATA, else ICAO), `name`, `city`, `country`, `lat`, `lon` |
+| `nodes.parquet` | `id` (BIGINT, the source's airport id), `code` (IATA, else ICAO), `name`, `city`, `country`, `lat`, `lon`; on T-100, airports with freight routes only too |
 | `edges.parquet` | `src`, `dst`, `airlines`, `carriers`, `operators`, `operated_by`, `distance_km`, `passengers`, `seats` (the last two NULL in the sample; T-100 only) |
+| `freight.parquet` | `src`, `dst`, `freight` (pounds, every service class), `belly_freight` (the part on scheduled passenger flights); T-100 only, empty in the sample |
 
 **The edges are an aggregation.** `routes.dat` has one row per airline per
 route, so a graph of airports needs a `GROUP BY` first: one edge per airport
@@ -65,10 +66,15 @@ and a real network, not today's schedule.
 | `13-country-network.sql` | The country graph: which countries are the crossroads of international travel? |
 | `14-route-map.sql` | Map positions and a force-directed layout (`layout_fr`) of every airport, for drawing (not checked) |
 | `15-worst-closure.sql` | Which single airport's closure would strand the most others? |
+| `16-freight-hubs.sql` | The freight network's hubs (PageRank by pounds of freight), beside their passenger rank (T-100 only) |
+| `17-freight-only.sql` | How much of the freight network has no passenger service, and how much freight rides in passenger planes (T-100 only) |
+| `18-stranded-passengers.sql` | Which airport's closure strands the most passengers (`articulation_points` with `values =>`) |
+| `19-stranded-towns.sql` | For the five worst of those, which towns are cut off (`connected_components` once per hub, in a `LATERAL` join) |
 
-`setup.sql` defines three graphs, each a view and a `CREATE PROPERTY GRAPH`:
+`setup.sql` defines four graphs, each a view and a `CREATE PROPERTY GRAPH`:
 
-- `flights`: airports and routes.
+- `flights`: airports and routes (the passenger network). `airports` is the
+  airports with a route; `all_airports` adds the freight-only ones.
 - `flights_without_den`: the same tables with Denver and its routes filtered
   out by views, for `06-denver-reach.sql`: `hop` is a traversal, and
   traversals take no `exclude =>` yet. `05-denver-stranded.sql` needs no
@@ -77,6 +83,8 @@ and a real network, not today's schedule.
 - `country_flights`: countries, and an edge per pair of countries with a
   route between them, weighted by how many. Built by a `GROUP BY` over the
   routes joined to their airports' countries.
+- `freight`: airports and an edge per airport pair with freight flown,
+  weighted by pounds (`freight.parquet`; empty in the sample).
 
 ### What the sample says
 
@@ -190,6 +198,22 @@ Reports: [local](reports/2026-12-14-cloud-4cpu-16gb-mid-0.16.0-dev.md),
 It is a US domestic graph, so queries 03 and 04 (Ushuaia to Svalbard) return
 no rows; the Denver and Anchorage questions are the interesting ones there.
 
+What the mid size says, on all 15 months (queries 16 to 19, the start of the
+second airlines study, URSA-159):
+
+- **Freight has its own hubs.** By PageRank on pounds of freight, Memphis
+  (FedEx) and Louisville (UPS) lead; they rank 91st and 96th for passengers.
+  Anchorage is third for freight and sixth for passengers, the only airport
+  near the top of both. Then Cincinnati (Amazon, DHL) and Indianapolis.
+- **Most freight never meets a passenger.** Of 10,974 freight routes, 3,134
+  have no passenger service, and they carry 37.2% of the freight; 186
+  airports have freight routes only. Passenger planes' holds carry 5.2% of it.
+- **Closures, in passengers.** Closing Denver strands 13 towns where 215,835
+  passengers boarded over the 15 months (Alliance, North Platte, Dodge City,
+  Gillette and nine more); Anchorage 15 towns and 156,256; Guam 3 (Saipan,
+  Tinian, Rota) and 125,749; Seattle only 2, Wenatchee and Walla Walla, but
+  100,418; O'Hare 8 and 97,003.
+
 ### Data on data.ursagraph.dev
 
 Everything this use case reads is public at
@@ -202,7 +226,7 @@ listing each file's size, SHA-256, source and licence:
 | `openflights/{airports,airlines,routes}.dat` | OpenFlights at 2e38b7b, as downloaded |
 | `t100/raw/db28seg.dd.wac.YYYYMM.YYYYMM.asc` | T-100 Domestic Segment exports, as downloaded from BTS |
 | `t100/segment/year=YYYY/month=MM/data.parquet` | the same rows, one file per month, named columns ([`t100_segment.sql`](t100_segment.sql)) |
-| `mid/{nodes,edges}.parquet` | the prepared T-100 graph over every published month |
+| `mid/{nodes,edges,freight}.parquet` | the prepared T-100 graph over every published month (`freight.parquet` from the next `publish.py` run) |
 | `sample/{nodes,edges}.parquet` | the prepared OpenFlights graph, as in `sample/` |
 
 Ursa reads them where they are, with nothing downloaded:

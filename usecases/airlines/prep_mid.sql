@@ -5,10 +5,16 @@
 -- A T-100 row is one carrier, month, airport pair, service class and aircraft
 -- type, so the edges are an aggregation over the months: passengers and seats
 -- summed per airport pair. Scheduled passenger service only (class 'F').
+-- freight.parquet is the freight network: pounds of freight per airport pair,
+-- over every service class (scheduled cargo 'G' and charters carry most of it).
 
-CREATE VIEW seg AS SELECT * FROM read_parquet({t100})
-  WHERE service_class = 'F' AND passengers > 0 AND origin <> dest;
+CREATE VIEW seg_all AS SELECT * FROM read_parquet({t100}) WHERE origin <> dest;
+CREATE VIEW seg AS SELECT * FROM seg_all WHERE service_class = 'F' AND passengers > 0;
+CREATE VIEW cargo AS SELECT * FROM seg_all WHERE freight > 0;
 
+-- nodes.parquet has every airport with a passenger or a freight route; the
+-- airports with freight only (cargo ramps like Rockford's) have no passenger
+-- edge, and setup.sql leaves them out of the passenger graph.
 -- T-100 names airports by code and has no coordinates: OpenFlights gives the
 -- id, name, country and coordinates of the US airports it has. The rest (small
 -- Alaskan strips and seaplane bases, mostly) get an id from 100,000,000 up, in
@@ -22,7 +28,9 @@ CREATE VIEW openflights AS
 CREATE VIEW ends AS
   SELECT code, min(city) AS city FROM (
     SELECT origin AS code, origin_city_name AS city FROM seg
-    UNION ALL SELECT dest, dest_city_name FROM seg)
+    UNION ALL SELECT dest, dest_city_name FROM seg
+    UNION ALL SELECT origin, origin_city_name FROM cargo
+    UNION ALL SELECT dest, dest_city_name FROM cargo)
   GROUP BY code;
 
 CREATE VIEW codes AS
@@ -61,3 +69,12 @@ COPY (SELECT CAST(s.id AS BIGINT) AS src, CAST(d.id AS BIGINT) AS dst,
       FROM seg JOIN ids s ON s.code = seg.origin JOIN ids d ON d.code = seg.dest
       GROUP BY 1, 2 ORDER BY 1, 2)
   TO '{out}/edges.parquet';
+
+-- The freight network, in pounds: all of it, and the part carried in the
+-- holds of scheduled passenger flights (class 'F').
+COPY (SELECT CAST(s.id AS BIGINT) AS src, CAST(d.id AS BIGINT) AS dst,
+             CAST(sum(freight) AS BIGINT) AS freight,
+             CAST(sum(CASE WHEN service_class = 'F' THEN freight ELSE 0 END) AS BIGINT) AS belly_freight
+      FROM cargo JOIN ids s ON s.code = cargo.origin JOIN ids d ON d.code = cargo.dest
+      GROUP BY 1, 2 ORDER BY 1, 2)
+  TO '{out}/freight.parquet';

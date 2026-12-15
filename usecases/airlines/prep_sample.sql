@@ -86,6 +86,13 @@ COPY (SELECT p.src, p.dst, p.airlines, CAST(p.carriers AS VARCHAR) AS carriers,
       ORDER BY p.src, p.dst)
   TO '{out}/edges.parquet';
 
+-- OpenFlights has no freight: an empty freight network, so setup.sql and the
+-- freight queries run on either size (T-100's is in prep_mid.sql).
+COPY (SELECT CAST(src AS BIGINT) AS src, CAST(dst AS BIGINT) AS dst,
+             CAST(NULL AS BIGINT) AS freight, CAST(NULL AS BIGINT) AS belly_freight
+      FROM pairs WHERE false)
+  TO '{out}/freight.parquet';
+
 -- What was left out, for PROVENANCE.md.
 SELECT (SELECT count(*) FROM raw_routes) AS routes_read,
        (SELECT count(*) FROM resolved WHERE stops <> '0') AS with_stops,

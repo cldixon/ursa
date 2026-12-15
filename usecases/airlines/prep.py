@@ -1,4 +1,4 @@
-"""Build ``nodes.parquet`` and ``edges.parquet`` for a size, from the cache.
+"""Build ``nodes.parquet``, ``edges.parquet`` and ``freight.parquet`` for a size, from the cache.
 
 The work is SQL, run by ``ursa``: ``prep_sample.sql`` and ``prep_mid.sql``.
 Both sources have one row per airline (and, for T-100, per month) on a route,
@@ -16,6 +16,9 @@ Both sizes have the same shape, so the same queries run on either:
   airline that sells the route (codeshares included); ``operators`` and
   ``operated_by``, the same without codeshares; ``distance_km``; and,
   for ``mid`` only, ``passengers`` and ``seats`` (NULL in the sample).
+- ``freight.parquet``: one row per directed airport pair with freight flown,
+  ``src``, ``dst``, ``freight`` and ``belly_freight`` (pounds); empty in the
+  sample, which has no freight.
 
 ``--size sample`` reads the three OpenFlights files and writes the committed
 ``sample/`` directory (about 400 KB). Routes with stops, routes whose airport
@@ -117,7 +120,7 @@ def sample(raw: Path, out: Path, ursa: str) -> None:
         "",
     ]
     (out / "PROVENANCE.md").write_text("\n".join(lines))
-    for k in ("nodes", "edges"):
+    for k in ("nodes", "edges", "freight"):
         p = out / f"{k}.parquet"
         print(f"wrote {p} ({p.stat().st_size:,} bytes)")
     print(f"{c['airports']:,} airports, {c['pairs']:,} routes")
@@ -168,7 +171,7 @@ def build_mid(files: list[str], airports: str, out: Path, ursa: str) -> None:
         .replace("{out}", out.resolve().as_posix())
     )
     run_sql(ursa, sql)
-    for k in ("nodes", "edges"):
+    for k in ("nodes", "edges", "freight"):
         p = out / f"{k}.parquet"
         print(f"wrote {p} ({p.stat().st_size:,} bytes)")
 
