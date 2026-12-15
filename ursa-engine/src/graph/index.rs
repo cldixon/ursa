@@ -51,7 +51,7 @@ use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use datafusion::arrow::array::ArrayRef;
@@ -639,6 +639,23 @@ pub struct IndexCache {
     clock: AtomicU64,
     builds: AtomicU64,
     loads: AtomicU64,
+    /// The stores this cache's indexes were stored in or loaded from. When
+    /// the cache drops, it flushes them first, so what its indexes built
+    /// since (the in-adjacency, weights) is appended whichever of the cache
+    /// and the database a session drops first.
+    stores: Mutex<Vec<Weak<IndexStore>>>,
+}
+
+impl Drop for IndexCache {
+    /// Append what the cached indexes built to the stores they came from,
+    /// while the cache still holds them. The database flushes again when it
+    /// drops; by then the work is done, or the cache is still alive.
+    fn drop(&mut self) {
+        let stores = std::mem::take(self.stores.get_mut().unwrap_or_else(|e| e.into_inner()));
+        for store in stores.iter().filter_map(Weak::upgrade) {
+            store.flush();
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -649,6 +666,18 @@ struct Slot {
 }
 
 impl IndexCache {
+    /// Note `store` as one to flush when the cache drops.
+    fn remember_store(&self, store: &Arc<IndexStore>) {
+        let mut stores = self.stores.lock().unwrap_or_else(|e| e.into_inner());
+        stores.retain(|s| s.strong_count() > 0);
+        if !stores
+            .iter()
+            .any(|s| std::ptr::eq(s.as_ptr(), Arc::as_ptr(store)))
+        {
+            stores.push(Arc::downgrade(store));
+        }
+    }
+
     /// How many indexes this cache has built.
     pub fn builds(&self) -> u64 {
         self.builds.load(Ordering::Relaxed)
@@ -768,6 +797,7 @@ impl IndexCache {
         // The stored key is portable: paths inside the database's directory
         // relative to it (the file identities already are).
         let stored = stored.map(|(store, dir)| {
+            self.remember_store(&store);
             (
                 store,
                 IndexKey::new(portable(&fingerprint, &dir), files.clone()),

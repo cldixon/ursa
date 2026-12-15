@@ -141,44 +141,9 @@ kind   = "unsupported"
 reason = "Keys of more than one column."
 error  = "multi-column keys are not supported yet"
 
-[[difference]]
-id     = "docs/property_graph/5"
-kind   = "unsupported"
-reason = "DataFusion has no foreign key constraints."
-error  = "Foreign key constraints are not currently supported"
 
-[[difference]]
-id     = "docs/property_graph/6"
-kind   = "unsupported"
-reason = "SOURCE and DESTINATION without KEY, which read the keys from foreign key constraints."
-error  = "SOURCE without KEY is not supported yet"
 
-[[difference]]
-id     = "docs/property_graph/7"
-kind   = "unsupported"
-reason = "DataFusion has no foreign key constraints."
-error  = "Foreign key constraints are not currently supported"
 
-[[difference]]
-id     = "docs/property_graph/8"
-kind   = "unsupported"
-reason = "SOURCE and DESTINATION without KEY are refused before the ambiguity DuckPGQ reports."
-error  = "SOURCE without KEY is not supported yet"
 
-[[difference]]
-id     = "docs/property_graph/13"
-kind   = "unsupported"
-reason = "Ursa has no PRAGMA; the refusal names SHOW GRAPHS."
-error  = "PRAGMA is not supported; .*SHOW GRAPHS for the property graphs"
 
-[[difference]]
-id     = "docs/pragma/1"
-kind   = "unsupported"
-reason = "Ursa has no PRAGMA; the refusal names SHOW GRAPHS."
-error  = "PRAGMA is not supported; .*SHOW GRAPHS for the property graphs"
 
-[[difference]]
-id     = "docs/pragma/3"
-kind   = "unsupported"
-reason = "Ursa has no PRAGMA create_vertex_table; the SQL it runs (docs/pragma/4) works as written."
-error  = "PRAGMA is not supported"

@@ -30,6 +30,7 @@ use datafusion::sql::sqlparser::ast::Statement as SqlStatement;
 mod copy_options;
 pub mod database;
 mod duckdb;
+mod foreign_keys;
 mod from_first;
 mod graph_ddl;
 pub mod graph_table;
@@ -110,9 +111,14 @@ pub async fn execute_with_text(
 
 async fn execute_inner(
     ctx: &SessionContext,
-    statement: UrsaStatement,
+    mut statement: UrsaStatement,
     text: Option<&str>,
 ) -> Result<DataFrame> {
+    // A graph's keys inferred from foreign keys are written in, so that a
+    // database stores them as if written.
+    if let UrsaStatement::CreatePropertyGraph(graph) = &mut statement {
+        foreign_keys::resolve(ctx, graph)?;
+    }
     match ursa_engine::database::database(&ctx.state()) {
         Some(db) => database::execute(ctx, &db, statement, text).await,
         None => match statement {
@@ -209,8 +215,10 @@ pub(crate) async fn run(ctx: &SessionContext, statement: UrsaStatement) -> Resul
             }
             // DuckDB's `SET threads` and `CREATE TEMP TABLE` (#417).
             duckdb::accept(&mut statement)?;
+            // Foreign keys, which DataFusion refuses, kept by Ursa (URSA-142).
+            let foreign_keys = foreign_keys::take(ctx, &mut statement)?;
             let written = statement.as_ref().clone();
-            match plan_and_run(ctx, *statement).await {
+            let result = match plan_and_run(ctx, *statement).await {
                 Ok(frame) => Ok(frame),
                 // DuckDB's `ORDER BY ALL`, planned again as positions.
                 Err(e) => match duckdb::retry(&written, &e) {
@@ -229,9 +237,17 @@ pub(crate) async fn run(ctx: &SessionContext, statement: UrsaStatement) -> Resul
                         None => Err(duckdb::explain(ctx, &written, e)),
                     },
                 },
+            };
+            if let (Ok(_), Some(pending)) = (&result, foreign_keys) {
+                pending.keep(ctx);
             }
+            result
         }
-        UrsaStatement::CreatePropertyGraph(statement) => graph_ddl::create(ctx, *statement).await,
+        UrsaStatement::CreatePropertyGraph(mut statement) => {
+            // DuckPGQ's `SOURCE v` without KEY, from the foreign keys.
+            foreign_keys::resolve(ctx, &mut statement)?;
+            graph_ddl::create(ctx, *statement).await
+        }
         UrsaStatement::DropPropertyGraph(statement) => graph_ddl::drop(ctx, statement),
         UrsaStatement::ShowGraphs => graph_ddl::show(ctx),
         UrsaStatement::DescribeGraph(statement) => graph_ddl::describe(ctx, statement).await,
