@@ -18,8 +18,8 @@ use crate::algo::{
     edge_rows, harmonic, harmonic_weighted, label_propagation, layout_fa2, layout_fa2_multilevel,
     layout_fr, louvain, louvain_weighted, lowpoint, neighbor_aggregate, pagerank,
     pagerank_weighted, symmetric_view, symmetric_view_weighted, triangles_and_degrees,
-    undirected_edge_rows, undirected_view, Fa2Multilevel, Fa2Params, LayoutParams, Lowpoint,
-    MultilevelParams, PageRankParams,
+    triangles_only, undirected_edge_rows, undirected_view, Fa2Multilevel, Fa2Params, LayoutParams,
+    Lowpoint, MultilevelParams, PageRankParams,
 };
 use crate::topology::{Direction, EdgeMask, Topology};
 
@@ -184,9 +184,10 @@ pub struct Evaluator<'a> {
     mask: Option<&'a EdgeMask>,
     /// Computed outputs, by call and weight address.
     pub(super) memo: HashMap<(Call, Option<usize>), Arc<[ArrayRef]>>,
-    /// The per-node triangle counts and undirected degrees (not the
-    /// undirected view: see [`triangles_and_degrees`]).
-    pub(super) triangles: Option<(Vec<u64>, Vec<u32>)>,
+    /// The per-node triangle counts and, once a call has needed them, the
+    /// undirected degrees (not the undirected view: see
+    /// [`triangles_and_degrees`]).
+    pub(super) triangles: Option<(Vec<u64>, Option<Vec<u32>>)>,
     /// The lowpoint search over the undirected view.
     pub(super) lowpoint: Option<Lowpoint>,
     /// The masked unweighted symmetric view (unmasked, the topology caches it).
@@ -337,15 +338,27 @@ impl<'a> Evaluator<'a> {
         self.transposed.get_or_insert_with(|| topo.transposed())
     }
 
+    /// The per-node triangle counts, computed on first use: without the
+    /// undirected degrees, which `triangle_count` does not need and which
+    /// cost a little more ([`triangles_only`]).
+    fn triangle_counts(&mut self) -> &[u64] {
+        let (topo, mask) = (self.topo, self.mask);
+        &self
+            .triangles
+            .get_or_insert_with(|| (triangles_only(topo, mask), None))
+            .0
+    }
+
     /// The per-node triangle counts and undirected degrees, computed on
-    /// first use.
-    fn triangles(&mut self) -> &(Vec<u64>, Vec<u32>) {
-        if self.triangles.is_none() {
-            self.triangles = Some(triangles_and_degrees(self.topo, self.mask));
-        }
-        self.triangles
-            .as_ref()
-            .expect("the intermediate was just populated")
+    /// first use; only the degrees if the counts are here already.
+    fn triangles(&mut self) -> (&[u64], &[u32]) {
+        let (topo, mask) = (self.topo, self.mask);
+        let (counts, degree) = self.triangles.get_or_insert_with(|| {
+            let (counts, degree) = triangles_and_degrees(topo, mask);
+            (counts, Some(degree))
+        });
+        let degree = degree.get_or_insert_with(|| topo.undirected_degrees(mask));
+        (counts, degree)
     }
 
     /// The lowpoint search, run on first use.
@@ -456,8 +469,8 @@ impl<'a> Evaluator<'a> {
                 if topo.n_nodes() == 0 {
                     return one(Arc::new(UInt64Array::from(Vec::<u64>::new())));
                 }
-                let (counts, _) = self.triangles();
-                one(Arc::new(UInt64Array::from(counts.clone())))
+                let counts = self.triangle_counts();
+                one(Arc::new(UInt64Array::from(counts.to_vec())))
             }
             Call::ClusteringCoefficient => {
                 if topo.n_nodes() == 0 {

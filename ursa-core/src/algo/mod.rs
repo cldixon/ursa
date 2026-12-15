@@ -101,7 +101,8 @@ pub use pagerank::{pagerank_pull, pagerank_with_budget};
 pub use random_walk::{random_walk, random_walk_masked, Walks};
 pub use subgraph::{without_nodes, Subgraph};
 pub use triangle::{
-    per_node_triangles, triangle_count, triangles_and_degrees, undirected_view, UndirectedView,
+    per_node_triangles, triangle_count, triangles_and_degrees, triangles_only, undirected_view,
+    UndirectedView,
 };
 pub use undirected::{symmetric_view, symmetric_view_weighted};
 pub use warm::{fa2_grow, place_new_nodes, warm_iterations, WarmParams};

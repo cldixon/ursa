@@ -2925,6 +2925,38 @@ impl Topology {
         }
     }
 
+    /// Each node's edge ends over the edges `mask` keeps, self-loops left
+    /// out: its out-edges and in-edges to other nodes, a parallel edge or an
+    /// edge and its reverse counted each time. At least the undirected
+    /// degree, and at most 1 only where that is the undirected degree too:
+    /// an end is a neighbour, and one end is one neighbour. One pass over
+    /// the out-adjacency and one count per node.
+    pub(crate) fn edge_ends(&self, mask: Option<&EdgeMask>) -> Vec<u32> {
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        let (out, n) = (&self.out, self.n_nodes);
+        if mask.is_some() {
+            // Built once here, not on first read inside the parallel pass.
+            let _ = out.edge_ids.get();
+        }
+        // A node's ends are at most the edges, which a `u32` counts.
+        let ends: Vec<AtomicU32> = (0..n).map(|_| AtomicU32::new(0)).collect();
+        each_node(
+            &out.offsets,
+            || (),
+            |_, u| {
+                let mut own = 0u32;
+                for_each_kept(out, u as u32, mask, |w| {
+                    own += 1;
+                    ends[w as usize].fetch_add(1, Relaxed);
+                });
+                if own > 0 {
+                    ends[u].fetch_add(own, Relaxed);
+                }
+            },
+        );
+        ends.into_iter().map(AtomicU32::into_inner).collect()
+    }
+
     /// Each node's undirected degree (its distinct neighbours other than
     /// itself over the edges `mask` keeps): the degree of
     /// [`Topology::undirected`], or of [`Topology::undirected_masked`], without
