@@ -770,6 +770,53 @@ impl Adjacency {
     pub fn degree(&self, u: u32) -> u32 {
         (self.offsets[u as usize + 1] - self.offsets[u as usize]) as u32
     }
+
+    /// Each edge row's two ends, `(node, neighbour)`, indexed by row: the
+    /// slot of row `e` holds `node[e] -> neighbour[e]` (for the out-adjacency,
+    /// source and destination). Every row is one slot, so each is written
+    /// once; in parallel over blocks of nodes when the rows are many, since a
+    /// weighted algorithm's first run over a stored index checks its rows
+    /// against these, 2.4B of them on the Bluesky graph.
+    pub fn row_ends(&self) -> (Vec<u32>, Vec<u32>) {
+        let n = self.offsets.len().saturating_sub(1);
+        let m = self.offsets.last().copied().unwrap_or(0) as usize;
+        let (mut node, mut neighbour) = (vec![0u32; m], vec![0u32; m]);
+        if n == 0 {
+            return (node, neighbour);
+        }
+        // Build the edge ids here, not from inside the parallel loop (a
+        // `OnceLock`: see `parallel::in_worker`).
+        let _ = self.edge_ids(0);
+        #[cfg(feature = "rayon")]
+        {
+            use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+            // SAFETY: `AtomicU32` has the size, alignment and bit validity of
+            // `u32`, and both vectors are borrowed mutably for as long as the
+            // slices are used, so nothing else reads or writes them meanwhile.
+            let atomic = |v: &mut Vec<u32>| unsafe {
+                &*(v.as_mut_slice() as *mut [u32] as *const [AtomicU32])
+            };
+            let (a, b) = (atomic(&mut node), atomic(&mut neighbour));
+            each_node(
+                &self.offsets,
+                || (),
+                |_, u| {
+                    self.for_each_neighbor_row(u as u32, |v, row| {
+                        a[row as usize].store(u as u32, Relaxed);
+                        b[row as usize].store(v, Relaxed);
+                    })
+                },
+            );
+        }
+        #[cfg(not(feature = "rayon"))]
+        for u in 0..n as u32 {
+            self.for_each_neighbor_row(u, |v, row| {
+                node[row as usize] = u;
+                neighbour[row as usize] = v;
+            });
+        }
+        (node, neighbour)
+    }
 }
 
 /// The nodes one task of a per-node pass over the chunks' histograms takes.
@@ -3379,6 +3426,20 @@ pub(crate) mod tests {
             assert_eq!(got.offsets, expect.offsets, "n={n} m={m}");
             assert_eq!(got.targets, expect.targets, "n={n} m={m}");
             assert_eq!(got.edge_ids, expect.edge_ids, "n={n} m={m}");
+        }
+    }
+
+    /// Each row's ends, filled in parallel over blocks of nodes on a large
+    /// graph, are the rows the topology was built from.
+    #[test]
+    fn row_ends_are_the_rows_built_from() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(107);
+        for (n, m) in [(1usize, 0usize), (7, 40), (50_000, 300_000)] {
+            let src: Vec<u32> = (0..m).map(|_| rng.gen_range(0..n as u32)).collect();
+            let dst: Vec<u32> = (0..m).map(|_| rng.gen_range(0..n as u32)).collect();
+            let t = Topology::build(n, src.clone(), dst.clone());
+            assert_eq!(t.out().row_ends(), (src, dst), "n={n} m={m}");
         }
     }
 
