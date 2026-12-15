@@ -100,6 +100,27 @@ impl SpilledRows {
     /// The bytes one write or read call moves, at most.
     const PIECE: usize = 4 << 20;
 
+    /// Write `bytes` to the start of `file`, a piece of [`Self::PIECE`] at a
+    /// time at its own offset: in parallel from [`Self::PARALLEL_MIN`]
+    /// bytes, else in order. The first error is returned.
+    fn write_pieces(file: &std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        let put = |(i, piece): (usize, &[u8])| file.write_all_at(piece, (i * Self::PIECE) as u64);
+        #[cfg(feature = "rayon")]
+        if bytes.len() >= Self::PARALLEL_MIN
+            && crate::parallel::current_num_threads() > 1
+            && !crate::parallel::in_worker()
+        {
+            use crate::parallel::*;
+            return bytes.par_chunks(Self::PIECE).enumerate().try_for_each(put);
+        }
+        bytes.chunks(Self::PIECE).enumerate().try_for_each(put)
+    }
+
+    /// The fewest bytes [`Self::write_pieces`] writes in parallel.
+    #[cfg_attr(not(feature = "rayon"), allow(dead_code))]
+    const PARALLEL_MIN: usize = 64 << 20;
+
     /// [`Self::write`], in the directory `dir`.
     pub fn write_in(dir: &std::path::Path, sources: &[u32]) -> std::io::Result<SpilledRows> {
         use std::io::Write;
@@ -122,8 +143,11 @@ impl SpilledRows {
         let removed = std::fs::remove_file(&path);
         // The file is little-endian. On a little-endian machine that is the
         // slice as it lies in memory, so it is written as it is, a few MiB a
-        // call, with no copy and no conversion: the spill runs on one thread
-        // inside the build (URSA-72).
+        // call, with no copy and no conversion (URSA-72). The pieces go to
+        // their own offsets, so a large spill writes them from several
+        // threads: it runs inside the build, which waits on it, and one
+        // thread copied about 4 GB/s into a memory-backed temporary
+        // directory, 5 s for the full Bluesky graph's sources and targets.
         let mut writer = &file;
         if cfg!(target_endian = "little") {
             // SAFETY: a `u32` is four initialized bytes, and the view spans
@@ -131,9 +155,7 @@ impl SpilledRows {
             let bytes: &[u8] = unsafe {
                 std::slice::from_raw_parts(sources.as_ptr().cast(), size_of_val(sources))
             };
-            for piece in bytes.chunks(Self::PIECE) {
-                writer.write_all(piece)?;
-            }
+            Self::write_pieces(&file, bytes)?;
         } else {
             let mut bytes = Vec::with_capacity(Self::PIECE);
             for chunk in sources.chunks(Self::PIECE / 4) {
@@ -947,6 +969,25 @@ mod tests {
     /// URSA-72: the spill file is the sources as little-endian `u32`s, and
     /// any range of them reads back, across more than one write or read
     /// call's worth.
+    #[test]
+    #[cfg(unix)]
+    fn a_large_spill_written_in_parallel_reads_back() {
+        // Past the size written from several threads, and not a whole
+        // number of pieces.
+        let n = SpilledRows::PARALLEL_MIN / 4 + SpilledRows::PIECE / 4 + 13;
+        let sources: Vec<u32> = (0..n as u32)
+            .map(|i| i.wrapping_mul(2_654_435_761))
+            .collect();
+        let spilled = SpilledRows::write(&sources).unwrap();
+        assert_eq!(spilled.len(), n);
+        let mut back = vec![0u32; n];
+        spilled.read(0, &mut back);
+        assert!(back == sources);
+        let mut part = vec![0u32; 1000];
+        spilled.read(n - 1000, &mut part);
+        assert_eq!(part, sources[n - 1000..]);
+    }
+
     #[test]
     fn spilled_rows_are_little_endian_and_read_back() {
         use std::os::unix::fs::FileExt;

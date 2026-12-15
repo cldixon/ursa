@@ -497,7 +497,11 @@ impl EdgeInterner {
                     .zip(d.par_chunks_mut(CHUNK))
                     .enumerate()
                     .map(both)
-                    .reduce(|| false, |a, b| a | b)
+                    // Not `any`, which would stop early: every chunk
+                    // writes its slots.
+                    .filter(|&missed| missed)
+                    .count()
+                    > 0
             } else {
                 both((0, (s, d)))
             };
