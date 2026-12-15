@@ -19,7 +19,7 @@ Every function also takes `exclude` and `exclude_edges`, to run on the graph wit
 
 ## Algorithms
 
-[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`edge_betweenness`](#edge_betweenness) · [`core_number`](#core_number) · [`weakly_connected_component`](#weakly_connected_component) · [`strongly_connected_component`](#strongly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
+[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`edge_betweenness`](#edge_betweenness) · [`core_number`](#core_number) · [`strength`](#strength) · [`eigenvector`](#eigenvector) · [`katz`](#katz) · [`robustness`](#robustness) · [`weakly_connected_component`](#weakly_connected_component) · [`strongly_connected_component`](#strongly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
 
 ### degree
 
@@ -53,7 +53,7 @@ pagerank(graph, damping => 0.85, max_iter => 100, tol => 1e-6, weight => NULL, d
 |---|---|---|---|---|
 | `damping` | number | `0.85` | – | Probability of following an edge. Must be between 0 and 1. |
 | `max_iter` | integer | `100` | – | Iteration cap; a run that reaches it before converging says so in a notice. Must be at least 1. |
-| `tol` | number | `1e-6` | – | Converged once an iteration changes the scores by less than node count × tol in total (L1), as NetworkX. Must be at least 0. |
+| `tol` | number | `1e-6` | – | Converged once an iteration changes the scores by less than tol in total (L1). NetworkX stops at node count × tol instead, looser as the graph grows; for its default scores pass tol => 1e-6 * <node count>. Must be at least 0. |
 | `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
@@ -63,7 +63,7 @@ pagerank(graph, damping => 0.85, max_iter => 100, tol => 1e-6, weight => NULL, d
 
 **Returns:** One row per node: `id` (the node), `pagerank` (Float64)
 
-**NetworkX:** `nx.pagerank(G, alpha=damping, max_iter=max_iter, tol=tol) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))`
+**NetworkX:** `nx.pagerank(G, alpha=damping, max_iter=max_iter, tol=tol / n) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))`
 
 **DuckPGQ:** `pagerank(graph, vertex_table, edge_table)`, with the same name and column.
 
@@ -302,6 +302,93 @@ core_number(graph)
 
 **NetworkX:** `nx.core_number(U) with self-loops removed`
 
+### strength
+
+Per-node strength, the weighted degree: the total weight of the node's edge rows in the direction (both: out and in, a self-loop twice, as degree counts it). Without a weight every row weighs 1, so it is degree as a number. On a route network with passengers as the weight, it is each airport's passengers.
+
+```text
+strength(graph, weight => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** One row per node: `id` (the node), `strength` (Float64)
+
+**NetworkX:** `G.out_degree(weight=w) (in: G.in_degree(weight=w); both: G.degree(weight=w)) with no repeated row`
+
+### eigenvector
+
+Eigenvector centrality: a node is central when central nodes link to it. Each round a node sums its in-neighbours' scores (times the edge weight), plus its own, and the scores are scaled to unit length (L2), from the uniform vector: NetworkX's power iteration. On a directed graph that is not strongly connected most scores tend to 0; use direction => 'both' for the undirected view. Stops as pagerank does: once a round changes the scores by less than tol in total (L1), with a notice if max_iter comes first.
+
+```text
+eigenvector(graph, max_iter => 1000, tol => 1e-6, weight => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `max_iter` | integer | `1000` | – | Round cap; a run that reaches it before converging says so in a notice. Must be at least 1. |
+| `tol` | number | `1e-6` | – | Converged once a round changes the scores by less than tol in total (L1). NetworkX's stop is node count × tol. Must be at least 0. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** One row per node: `id` (the node), `eigenvector` (Float64)
+
+**NetworkX:** `nx.eigenvector_centrality(G, max_iter=max_iter, tol=tol / n, weight=w) (in: on G.reverse(); both: on U)`
+
+### katz
+
+Katz centrality: every walk into a node counts, a walk of k edges weighted alpha^k, plus 1 for the node itself; scaled to unit length (L2). Unlike eigenvector it gives every node a score on any graph. Converges only when alpha is below 1 / the largest eigenvalue of the adjacency (a notice says when it did not). Directions and the stop as eigenvector's.
+
+```text
+katz(graph, alpha => 0.1, max_iter => 1000, tol => 1e-6, weight => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `alpha` | number | `0.1` | – | Attenuation per step of a walk; below 1 / the largest eigenvalue. Must be above 0. |
+| `max_iter` | integer | `1000` | – | Round cap; a run that reaches it before converging says so in a notice. Must be at least 1. |
+| `tol` | number | `1e-6` | – | Converged once a round changes the (unscaled) scores by less than tol in total (L1). NetworkX's stop is node count × tol. Must be at least 0. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** One row per node: `id` (the node), `katz` (Float64)
+
+**NetworkX:** `nx.katz_centrality(G, alpha=alpha, beta=1, max_iter=max_iter, tol=tol / n, weight=w) (in: on G.reverse(); both: on U)`
+
+### robustness
+
+The attack curve: nodes are removed one at a time, and after each removal the largest connected piece left is measured, reading edges as undirected. removed is the node's place in the order (from 1), largest_component the size of the largest piece once it and every node before it are gone. Orders: 'degree' (most neighbours first, counted once), 'adaptive' (counted again after each removal) and 'random' (failures, by seed); ties go to the node first in the graph. avg(largest_component) / count(*) is the robustness index R.
+
+```text
+robustness(graph, order => 'degree', seed => NULL, values => NULL, attribute => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `order` | string | `'degree'` | `'degree'`, `'adaptive'`, `'random'` | 'degree' (highest first, degrees of the whole graph), 'adaptive' (degrees counted again on what is left after each removal) or 'random'. |
+| `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
+| `values` | query | `NULL` | – | A query of two columns, node ids then numbers: each node's score (passengers, pagerank). Given, nodes are removed highest score first, and order is not read; a node with no score goes last. Give this or attribute. |
+| `attribute` | expression | `NULL` | – | An expression over the graph's node table, each node's score; as values. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Returns:** One row per node: `id` (the node), `removed` (UInt32), `largest_component` (UInt32)
+
 ### weakly_connected_component
 
 DuckPGQ's name for connected_components(<graph>, mode => 'weak'), with DuckPGQ's column name, componentid. Values are Ursa's: A component label per node: weak (ignoring direction) or strong.
@@ -361,7 +448,7 @@ local_clustering_coefficient(graph)
 
 ## Statistics
 
-[`density`](#density) · [`avg_path_length`](#avg_path_length) · [`diameter`](#diameter) · [`describe`](#describe)
+[`density`](#density) · [`avg_path_length`](#avg_path_length) · [`diameter`](#diameter) · [`transitivity`](#transitivity) · [`assortativity`](#assortativity) · [`describe`](#describe)
 
 ### density
 
@@ -424,6 +511,43 @@ diameter(graph, approximate => NULL, direction => 'out')
 **Returns:** One row: `diameter` (Int64)
 
 **NetworkX:** `nx.diameter(U) on a connected graph (both)`
+
+### transitivity
+
+The global clustering coefficient and the triangle count, reading edges as undirected: transitivity is three times the triangles over the connected triples (paths of two edges), 0 with no triangle; triangles counts each triangle once.
+
+```text
+transitivity(graph)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Returns:** One row: `transitivity` (Float64), `triangles` (Int64)
+
+**NetworkX:** `nx.transitivity(U) and sum(nx.triangles(U).values()) // 3`
+
+### assortativity
+
+Degree assortativity: the correlation of the degrees at the two ends of an edge, from -1 to 1. Positive when hubs link to hubs (social networks), negative when hubs link to small nodes (route and technological networks). 'out' pairs each row's source out-degree with its target in-degree; 'both' reads the graph as undirected. NULL when undefined: no edge, or every end of the same degree.
+
+```text
+assortativity(graph, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `direction` | string | `'out'` | `'out'`, `'both'` | 'out': source out-degree against target in-degree; 'both': the undirected view. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'both'`
+
+**Returns:** One row: `assortativity` (Float64, may be NULL)
+
+**NetworkX:** `nx.degree_assortativity_coefficient(G) with no repeated row (both: nx.degree_assortativity_coefficient(U))`
 
 ### describe
 

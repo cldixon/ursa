@@ -212,7 +212,7 @@ async fn algorithms_errors() {
             "algorithms(): there is no graph function 'upper'. The graph functions are: degree, \
              pagerank, connected_components, triangle_count, clustering_coefficient, \
              betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, \
-             core_number, layout_fa2, layout_fr",
+             core_number, strength, eigenvector, katz, robustness, layout_fa2, layout_fr",
         ),
         (
             "SELECT * FROM algorithms(karate, pagerank(0.9))",
@@ -585,12 +585,18 @@ articulation_points,algorithm
 bridges,algorithm
 edge_betweenness,algorithm
 core_number,algorithm
+strength,algorithm
+eigenvector,algorithm
+katz,algorithm
+robustness,algorithm
 layout_fa2,layout
 layout_fr,layout
 neighbors_agg,aggregation
 density,statistic
 avg_path_length,statistic
 diameter,statistic
+transitivity,statistic
+assortativity,statistic
 describe,statistic
 hop,traversal
 shortest_path,traversal
@@ -616,7 +622,7 @@ local_clustering_coefficient,algorithm
         "\
 name,summary,networkx,directions
 pagerank,PageRank (pull-based fixpoint); a dangling node spreads its score to all nodes. Scores sum to 1 over every node and isolated nodes count too: with a vertex table more keys give lower scores.,\
-\"nx.pagerank(G, alpha=damping, max_iter=max_iter, tol=tol) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))\",out in both
+\"nx.pagerank(G, alpha=damping, max_iter=max_iter, tol=tol / n) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))\",out in both
 "
     );
     // The list columns are lists and structs: unnest them in SQL.
@@ -651,10 +657,10 @@ exclude_edges,query,NULL
         "\
 family,functions
 aggregation,1
-algorithm,17
+algorithm,21
 combinator,1
 layout,2
-statistic,4
+statistic,6
 traversal,8
 "
     );
@@ -665,8 +671,8 @@ traversal,8
         )
         .await,
         "name\navg_path_length\nbetweenness\ncloseness\ndegree\ndensity\ndescribe\ndiameter\n\
-         distances\nedge_betweenness\nharmonic\nhop\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\n\
-         pagerank\nshortest_path\n"
+         distances\nedge_betweenness\neigenvector\nharmonic\nhop\nkatz\nmax_flow\nmax_flow_edges\n\
+         min_cut\nneighbors_agg\npagerank\nshortest_path\nstrength\n"
     );
     // A traversal's node ids are required; its outputs have the graph's id
     // type.
@@ -853,11 +859,13 @@ async fn trivial_layouts_are_hidden() {
     let ctx = session().await;
     let per_node = "degree, pagerank, connected_components, triangle_count, \
                     clustering_coefficient, betweenness, closeness, harmonic, label_propagation, louvain, \
-                    articulation_points, core_number, layout_fa2, layout_fr";
+                    articulation_points, core_number, strength, eigenvector, katz, robustness, \
+                    layout_fa2, layout_fr";
     let all = "degree, pagerank, connected_components, triangle_count, clustering_coefficient, \
                betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, \
-               edge_betweenness, core_number, layout_fa2, layout_fr, neighbors_agg, density, \
-               avg_path_length, diameter, describe, hop, shortest_path, distances, random_walk, \
+               edge_betweenness, core_number, strength, eigenvector, katz, robustness, layout_fa2, \
+               layout_fr, neighbors_agg, density, avg_path_length, diameter, transitivity, \
+               assortativity, describe, hop, shortest_path, distances, random_walk, \
                induced_edges, max_flow, max_flow_edges, min_cut, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");

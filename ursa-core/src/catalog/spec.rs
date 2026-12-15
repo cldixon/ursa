@@ -479,7 +479,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         family: Family::Algorithm,
         summary: "PageRank (pull-based fixpoint); a dangling node spreads its score to all nodes. Scores sum to 1 over every node and isolated nodes count too: with a vertex table more keys give lower scores.",
         networkx: Some(
-            "nx.pagerank(G, alpha=damping, max_iter=max_iter, tol=tol) (in: \
+            "nx.pagerank(G, alpha=damping, max_iter=max_iter, tol=tol / n) (in: \
              nx.pagerank(G.reverse()); both: nx.pagerank(U))",
         ),
         params: &[
@@ -502,8 +502,8 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                 ParamType::Float,
                 Value::Float(1e-6),
                 "Converged once an iteration changes the scores by less than tol in total (L1). \
-                 NetworkX's stop is node count × tol, looser as the graph grows: its scores are \
-                 tol => n * tol here.",
+                 NetworkX stops at node count × tol instead, looser as the graph grows; for \
+                 its default scores pass tol => 1e-6 * <node count>.",
             )
             .within(Range::at_least(0.0)),
             WEIGHT,

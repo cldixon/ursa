@@ -439,6 +439,9 @@ pub fn transitivity_from(triangles: &[u64], degree: &[u32]) -> Transitivity {
     }
 }
 
+/// Calls its argument with the degrees at the two ends of each edge.
+type EdgeEnds<'a> = Box<dyn Fn(&mut dyn FnMut(f64, f64)) + 'a>;
+
 /// Degree assortativity: the Pearson correlation of the degrees at the two
 /// ends of an edge (Newman 2002), `nx.degree_assortativity_coefficient`.
 /// Positive when hubs join hubs; negative when hubs join small nodes, as on
@@ -459,7 +462,7 @@ pub fn assortativity(topo: &Topology, mask: Option<&EdgeMask>, dir: Direction) -
     // Calls `f(x, y)` with the degrees at the ends of each edge, in node
     // order: twice, for the means and then the centred sums, so nothing is
     // stored per edge.
-    let pairs: Box<dyn Fn(&mut dyn FnMut(f64, f64)) + '_> = match dir {
+    let pairs: EdgeEnds<'_> = match dir {
         Direction::Both => {
             let view = crate::algo::undirected_view(topo, mask);
             Box::new(move |f: &mut dyn FnMut(f64, f64)| {

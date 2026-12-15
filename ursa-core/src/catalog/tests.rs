@@ -1528,3 +1528,29 @@ fn a_run_that_stops_at_max_iter_is_a_caveat() {
         );
     }
 }
+
+/// The function reference is generated from these docs, so a parameter's
+/// text is the one place that says what it does (URSA-150): every iterative
+/// function's `tol` states Ursa's own stop, the unscaled L1 change, and
+/// names NetworkX's node count × tol only as NetworkX's.
+#[test]
+fn every_tol_states_the_unscaled_stop() {
+    for spec in FUNCTIONS {
+        for p in spec.params.iter().filter(|p| p.name == "tol") {
+            assert!(
+                p.doc.contains("less than tol in total (L1)"),
+                "{}: {}",
+                spec.name,
+                p.doc
+            );
+            if let Some(at) = p.doc.find("node count") {
+                assert!(
+                    p.doc[..at].contains("NetworkX"),
+                    "{}: node count × tol is NetworkX's stop, not Ursa's: {}",
+                    spec.name,
+                    p.doc
+                );
+            }
+        }
+    }
+}

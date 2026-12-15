@@ -1258,14 +1258,14 @@ fn ursa_functions_lists_the_catalog() {
         out,
         "[{\"name\":\"pagerank\",\"family\":\"algorithm\",\
 \"summary\":\"PageRank (pull-based fixpoint); a dangling node spreads its score to all nodes. Scores sum to 1 over every node and isolated nodes count too: with a vertex table more keys give lower scores.\",\
-\"networkx\":\"nx.pagerank(G, alpha=damping, max_iter=max_iter, tol=tol) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))\",\
+\"networkx\":\"nx.pagerank(G, alpha=damping, max_iter=max_iter, tol=tol / n) (in: nx.pagerank(G.reverse()); both: nx.pagerank(U))\",\
 \"parameters\":[\
 {\"name\":\"damping\",\"type\":\"number\",\"default\":\"0.85\",\"choices\":[],\
 \"range\":\"between 0 and 1\",\"doc\":\"Probability of following an edge.\"},\
 {\"name\":\"max_iter\",\"type\":\"integer\",\"default\":\"100\",\"choices\":[],\
 \"range\":\"at least 1\",\"doc\":\"Iteration cap; a run that reaches it before converging says so in a notice.\"},\
 {\"name\":\"tol\",\"type\":\"number\",\"default\":\"1e-6\",\"choices\":[],\
-\"range\":\"at least 0\",\"doc\":\"Converged once an iteration changes the scores by less than node count × tol in total (L1), as NetworkX.\"},\
+\"range\":\"at least 0\",\"doc\":\"Converged once an iteration changes the scores by less than tol in total (L1). NetworkX stops at node count × tol instead, looser as the graph grows; for its default scores pass tol => 1e-6 * <node count>.\"},\
 {\"name\":\"weight\",\"type\":\"expression\",\"default\":\"NULL\",\"choices\":[],\
 \"range\":null,\"doc\":\"A non-negative weight per edge; null is unweighted.\"},\
 {\"name\":\"direction\",\"type\":\"string\",\"default\":\"'out'\",\"choices\":[\"out\",\"in\",\"both\"],\
@@ -1303,12 +1303,18 @@ articulation_points,algorithm,4,\"\"
 bridges,algorithm,2,\"\"
 edge_betweenness,algorithm,6,out in both
 core_number,algorithm,2,\"\"
+strength,algorithm,4,out in both
+eigenvector,algorithm,6,out in both
+katz,algorithm,7,out in both
+robustness,algorithm,6,\"\"
 layout_fa2,layout,11,\"\"
 layout_fr,layout,6,\"\"
 neighbors_agg,aggregation,6,out in both
 density,statistic,3,out in both
 avg_path_length,statistic,4,out in both
 diameter,statistic,4,out in both
+transitivity,statistic,2,\"\"
+assortativity,statistic,3,out both
 describe,statistic,5,out in both
 hop,traversal,5,out in both
 shortest_path,traversal,6,out in both

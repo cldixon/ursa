@@ -1134,7 +1134,10 @@ mod tests {
         // `seed` (the algorithms' and layouts' random seed) and
         // `random_walk`'s `random_seed`, renamed apart from `seeds` (#415), are
         // one role under two names until the algorithms' name is decided.
-        const SPLIT: &[(&str, &str)] = &[("seed", "random_seed")];
+        // `katz(alpha =>)` is the attenuation of a walk per step, the name
+        // NetworkX and igraph give it there, and not PageRank's damping,
+        // which NetworkX also calls alpha.
+        const SPLIT: &[(&str, &str)] = &[("seed", "random_seed"), ("alpha", "damping")];
         // `describe(nodes => 'touched')` chooses which nodes to describe;
         // `induced_edges(nodes => [...])` is the node set. Both are the nodes
         // the call is about, given two ways.
