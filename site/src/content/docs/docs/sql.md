@@ -25,7 +25,7 @@ CREATE PROPERTY GRAPH karate
   );
 ```
 
-- **An edge table** is any table or view. Each row is an edge from its `SOURCE KEY` column to its `DESTINATION KEY` column. The two columns must both be integers or both be strings.
+- **An edge table** is any table or view. Each row is an edge from its `SOURCE KEY` column to its `DESTINATION KEY` column. The two columns must both be integers or both be strings, unless the edge goes between two different vertex tables (from a text ticket number to an integer flight id, say); then each matches its own vertex table's key.
 - **A vertex table** defines the nodes and gives them attributes, keyed by its `KEY` column. Every key is a node, one with no edges included. An edge whose source or destination is not a key, or is NULL, is left out of the graph.
 - **A key identifies one row.** A vertex table with a duplicate or NULL key is refused when a query reads it. Deduplicate it in a view first: `SELECT DISTINCT ON (id) * FROM people WHERE id IS NOT NULL ORDER BY id`.
 - **The vertex table is optional.** Without one, the nodes are the endpoints of the edges: `CREATE PROPERTY GRAPH g EDGE TABLES (ties SOURCE KEY (src) DESTINATION KEY (dst))`.

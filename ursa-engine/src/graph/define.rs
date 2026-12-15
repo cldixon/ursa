@@ -698,33 +698,45 @@ fn validate(def: &PropertyGraph, schema_of: &dyn Fn(&TableReference) -> SchemaRe
         let source = column_type(&edges, table, &e.source, "SOURCE KEY")?;
         let destination = column_type(&edges, table, &e.destination, "DESTINATION KEY")?;
         // Two integer types, or two string types, are one id type: the index
-        // widens integers to Int64 (#416), as DuckDB casts them.
+        // widens integers to Int64 (#416), as DuckDB casts them. An edge
+        // between two different vertex tables may mix them (DuckPGQ's
+        // airline `ticket_flights`, from a text ticket to an integer
+        // flight): each end has its vertex table's type, and an algorithm
+        // over it reads both as strings.
         let families = (IdFamily::of(&source), IdFamily::of(&destination));
-        if source != destination && !matches!(families, (Some(s), Some(d)) if s == d) {
+        let (from, to) = (def.endpoint_vertex(e, true), def.endpoint_vertex(e, false));
+        let between_two = matches!((from, to), (Some(f), Some(t)) if f.name != t.name);
+        let one_family = matches!(families, (Some(s), Some(d)) if s == d);
+        if source != destination
+            && !one_family
+            && !(between_two && families.0.is_some() && families.1.is_some())
+        {
             return plan_err(format!(
                 "the source and destination columns of edge table '{table}' must both be \
-                 integers or both be strings, but {} is {source} and {} is {destination}",
+                 integers or both be strings, but {} is {source} and {} is {destination} \
+                 (they may differ only between two different vertex tables)",
                 e.source, e.destination
             ));
         }
-        let Some(family) = families.0 else {
+        let (Some(source_family), Some(destination_family)) = families else {
             return plan_err(format!(
                 "the endpoints of edge table '{table}' ({} and {}) are {source}; node ids must \
                  be integers or strings",
                 e.source, e.destination
             ));
         };
-        for v in [def.endpoint_vertex(e, true), def.endpoint_vertex(e, false)]
-            .into_iter()
-            .flatten()
-        {
+        for (v, family, endpoint_type) in [
+            (from, source_family, &source),
+            (to, destination_family, &destination),
+        ] {
+            let Some(v) = v else { continue };
             let key = column_type(&schema_of(&v.table), &v.table, &v.key, "KEY")?;
             match IdFamily::of(&key) {
                 None => return not_an_id_type(v, &key),
                 Some(f) if f != family => {
                     return plan_err(format!(
                         "the key of vertex table '{}' ({}) is {key}, but the endpoints of edge \
-                         table '{table}' are {source}; both must be integers or both strings",
+                         table '{table}' are {endpoint_type}; both must be integers or both strings",
                         v.table, v.key
                     ))
                 }

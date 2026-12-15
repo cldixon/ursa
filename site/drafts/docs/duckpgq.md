@@ -195,7 +195,7 @@ They are DuckPGQ's spellings, accepted so DuckPGQ's queries run. Ursa keeps no o
 | `direction => 'undirected'` | DuckPGQ's word | Refused with a pointer to `'both'` |
 | `iterativelength`, `shortestpath`, `reachability`, `cheapest_path_length` | DuckPGQ's scalar functions over its CSR, the plumbing of its `MATCH` | Not in Ursa; the error says to use `GRAPH_TABLE … ANY SHORTEST` or `shortest_path()` |
 | `dijkstra(pg, Student, know, weight, source)` | New in DuckPGQ, outside its documentation: every vertex, NULL for one not reached | Not yet; the error points to `distances(pg, Student, know, source => …, weight => …)`, which returns the nodes reached |
-| `SUMMARIZE PROPERTY GRAPH g`, or `FROM (SUMMARIZE PROPERTY GRAPH g)` | A row per vertex and edge table: counts, isolated sources and destinations, degree quartiles | A statement, not a subquery, that returns `describe(g)`'s one row, for a graph of one edge table |
+| `SUMMARIZE PROPERTY GRAPH g`, `FROM (SUMMARIZE PROPERTY GRAPH g)` or `summarize_property_graph('g')` | A row per vertex and edge table: counts, isolated sources and destinations, degree quartiles from DuckDB's `approx_quantile` | The same 22 columns and rows; the quartiles are DataFusion's `approx_percentile_cont`, which can differ on small tables |
 | A `GRAPH_TABLE` without `COLUMNS` | DuckPGQ on DuckDB 2.0 returns the properties of the named nodes | The properties of the named nodes and edges, as `COLUMNS (*)` returns them |
 | `vertices(p)`, and the vertices in `element_id(p)` | Each vertex's `rowid` | Each node's key, as `element_id(a)` is; `edges(p)` is the edges' rows in both |
 | `KEY (a, b)` on a vertex or edge table | Keys of several columns | Not supported yet |

@@ -383,3 +383,61 @@ async fn a_changed_vertex_file_rebuilds_the_stored_index() {
     );
     assert_eq!((index_builds(&ctx), index_loads(&ctx)), (0, 1));
 }
+
+/// An edge between two vertex tables may go from a string key to an integer
+/// one (DuckPGQ's airline `ticket_flights`, from a text ticket to an integer
+/// flight): `GRAPH_TABLE` joins each end on its own vertex table's key. An
+/// algorithm or a repeated edge never runs over such an edge, whatever its
+/// types, so no node id has to be both.
+#[tokio::test]
+async fn an_edge_between_two_vertex_tables_may_mix_key_types() {
+    let ctx = ursa_engine::new_session();
+    ok(
+        &ctx,
+        "CREATE VIEW tickets AS SELECT * FROM (VALUES ('T1', 'B1'), ('T2', 'B2'), ('T3', 'B3')) \
+           t(ticket_no, book_ref);
+         CREATE VIEW flights AS SELECT * FROM (VALUES (1, 'PG0001'), (2, 'PG0002')) \
+           t(flight_id, flight_no);
+         CREATE VIEW ticket_flights AS SELECT * FROM (VALUES ('T1', 1), ('T2', 2), ('T3', 1)) \
+           t(ticket_no, flight_id);
+         CREATE PROPERTY GRAPH g
+           VERTEX TABLES (tickets KEY (ticket_no), flights KEY (flight_id))
+           EDGE TABLES (ticket_flights
+             SOURCE KEY (ticket_no) REFERENCES tickets (ticket_no)
+             DESTINATION KEY (flight_id) REFERENCES flights (flight_id))",
+    )
+    .await;
+    assert_eq!(
+        ok(
+            &ctx,
+            "SELECT * FROM GRAPH_TABLE (g MATCH (t:tickets)-[e:ticket_flights]->(f:flights) \
+             COLUMNS (t.ticket_no, f.flight_id, f.flight_no)) ORDER BY ticket_no",
+        )
+        .await,
+        ["T1,1,PG0001", "T2,2,PG0002", "T3,1,PG0001"]
+    );
+    // Two tickets on one flight, through the integer end.
+    assert_eq!(
+        ok(
+            &ctx,
+            "SELECT * FROM GRAPH_TABLE (g MATCH (a:tickets)-[x:ticket_flights]->(f:flights)\
+             <-[y:ticket_flights]-(b:tickets) WHERE a.ticket_no < b.ticket_no \
+             COLUMNS (a.ticket_no AS a, b.ticket_no AS b))",
+        )
+        .await,
+        ["T1,T3"]
+    );
+    // Within one edge table, without vertex tables, the two ends still share
+    // a type: they are one kind of node.
+    let err = run(
+        &ctx,
+        "CREATE PROPERTY GRAPH h EDGE TABLES (ticket_flights SOURCE KEY (ticket_no) \
+         DESTINATION KEY (flight_id))",
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        ursa_engine::user_message(&err).contains("must both be integers or both be strings"),
+        "{err}"
+    );
+}

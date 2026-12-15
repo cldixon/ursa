@@ -112,11 +112,6 @@ id     = "docs/home/3"
 kind   = "deliberate"
 reason = "element_id(p) lists the nodes' keys in Ursa, DuckPGQ their rowids (see docs/sql_pgq/9)."
 
-[[difference]]
-id     = "docs/home/7"
-kind   = "unsupported"
-reason = "An edge table whose two key columns have different types: ticket_flights goes from a text ticket_no to an integer flight_id."
-error  = "must both be integers or both be strings"
 
 [[difference]]
 id     = "docs/home/8"
