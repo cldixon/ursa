@@ -487,11 +487,10 @@ impl EdgeInterner {
             const CHUNK: usize = 4096;
             let s = &mut self.src_dense.spare_capacity_mut()[..len];
             let d = &mut self.dst_dense.spare_capacity_mut()[..len];
-            let both =
-                |(c, (s, d)): (usize, (&mut [MaybeUninit<u32>], &mut [MaybeUninit<u32>]))| {
-                    // Both, not `||`: every slot is written.
-                    lookup(src, s, c * CHUNK) | lookup(dst, d, c * CHUNK)
-                };
+            let both = |(c, (s, d)): (usize, (&mut Slots, &mut Slots))| {
+                // Both, not `||`: every slot is written.
+                lookup(src, s, c * CHUNK) | lookup(dst, d, c * CHUNK)
+            };
             let missed = if intern_in_parallel(len) {
                 use crate::parallel::*;
                 s.par_chunks_mut(CHUNK)
@@ -1927,6 +1926,9 @@ fn build_int_slots(ids: &[i64]) -> Result<Vec<u32>, IdError> {
 /// Chunks at least this long intern their known ids in parallel (see
 /// [`intern_two_phase`]); shorter ones are not worth the fork.
 const PARALLEL_MIN_ROWS: usize = 1 << 15;
+
+/// Dense ends being written in place, in a vector's spare capacity.
+type Slots = [MaybeUninit<u32>];
 
 /// Marks an endpoint the parallel lookup did not find, and an unseen id's slot
 /// in the direct table ([`IntIndex`]). Dense ids stay below `u32::MAX` (the
