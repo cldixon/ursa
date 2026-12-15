@@ -23,10 +23,13 @@
 //! The budget is memory the build holds on top of the index it builds, so it
 //! is bounded on purpose (#385, N45). Unless `ursa.build_read_ahead` is `SET`,
 //! it is [`READ_AHEAD_PER_PARTITION`] (256 MiB) per partition of the plan, at
-//! most [`MAX_READ_AHEAD`] (1 GiB, what every build held before) and at most
-//! an eighth of the memory available to the process (see
-//! [`default_read_ahead`]): 1 GiB from 4 partitions up (one per core, as a
-//! rule), unless memory is short. Each partition but the one being read
+//! most [`MAX_READ_AHEAD`] (4 GiB) and at most an eighth of the memory
+//! available to the process (see [`default_read_ahead`]): 1 GiB from 4
+//! partitions (one per core, as a rule), 4 GiB from 16, unless memory is
+//! short. The cap was 1 GiB until round 9 of the Bluesky benchmark: on 16
+//! cores (EC2 r7g.4xlarge, 2.4B edges) the reader then waited 17.7 s of a
+//! 23.4 s read for rows to decode, and with 4 GiB it waited 0.2 s of 7.7 s
+//! (8 GiB was no faster), for 4.7 GB more peak memory. Each partition but the one being read
 //! needs room to decode ahead, or it waits and the one being read decodes
 //! alone; less than 1 GiB slowed a 96M-edge build on 4 cores by about 10%
 //! (512 MiB) to 13% (256 MiB), and more did not speed it up, since then
@@ -173,7 +176,7 @@ fn finer(whole: &FileScanConfig, split: &FileScanConfig) -> bool {
 /// The most bytes of decoded batches the partitions read ahead of the one
 /// being read may hold between them by default: about 64M `Int64` endpoint
 /// pairs.
-pub(crate) const MAX_READ_AHEAD: usize = 1 << 30;
+pub(crate) const MAX_READ_AHEAD: usize = 4 << 30;
 
 /// The default read-ahead per partition of the plan read.
 pub(crate) const READ_AHEAD_PER_PARTITION: usize = 256 << 20;
@@ -599,10 +602,12 @@ mod tests {
         const MIB: usize = 1 << 20;
         assert_eq!(default_read_ahead(1, None), 256 * MIB);
         assert_eq!(default_read_ahead(3, None), 768 * MIB);
-        assert_eq!(default_read_ahead(4, None), MAX_READ_AHEAD);
+        assert_eq!(default_read_ahead(4, None), 1024 * MIB);
+        assert_eq!(default_read_ahead(16, None), MAX_READ_AHEAD);
         assert_eq!(default_read_ahead(64, None), MAX_READ_AHEAD);
         // An eighth of the memory available, at most.
-        assert_eq!(default_read_ahead(16, Some(16 << 30)), MAX_READ_AHEAD);
+        assert_eq!(default_read_ahead(16, Some(16 << 30)), 2048 * MIB);
+        assert_eq!(default_read_ahead(16, Some(128 << 30)), MAX_READ_AHEAD);
         assert_eq!(default_read_ahead(16, Some(2 << 30)), 256 * MIB);
         assert_eq!(default_read_ahead(2, Some(8 << 30)), 512 * MIB);
         assert_eq!(default_read_ahead(4, Some(0)), 0);
