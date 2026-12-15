@@ -21,6 +21,7 @@ pub mod database;
 mod duckdb_functions;
 pub mod error;
 mod file_table;
+pub mod foreign_keys;
 mod geo_functions;
 pub mod graph;
 pub mod hive;
@@ -66,6 +67,7 @@ pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
     let config = database::with_database_slot(options::with_options(config));
     let config = notices::with_notice_slot(config);
     let config = read_functions::with_read_tables(config);
+    let config = foreign_keys::with_foreign_keys(config);
     let ctx = SessionContext::new_with_config(config);
     // Graph schemas are added to and dropped from the unwrapped catalogs.
     graph::registry_of(&ctx).set_catalogs(Arc::clone(ctx.state().catalog_list()));

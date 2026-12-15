@@ -102,11 +102,6 @@ CREATE TABLE Person_knows_Person(
 	Person2Id BIGINT REFERENCES Person (id)
 );
 
-# setup: the edge table without its foreign keys, which DataFusion refuses
-# (docs/property_graph/7), so the examples that follow run.
-statement ok
-CREATE TABLE IF NOT EXISTS Person_knows_Person (Person1Id BIGINT, Person2Id BIGINT);
-
 # id: docs/property_graph/8  ambiguous without the keys
 statement error Multiple primary key - foreign key relationships detected
 CREATE PROPERTY GRAPH snb

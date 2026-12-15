@@ -40,6 +40,25 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   - `assortativity(g, direction => 'out' | 'both')`: degree assortativity,
     `nx.degree_assortativity_coefficient`, NULL where NetworkX gives NaN.
 
+- **A row value before `IN (subquery)`** (URSA-165). `WHERE (src, dst)
+  NOT IN (SELECT src, dst FROM q)` runs, as in DuckDB and Postgres, as a
+  condition of `WHERE` or `HAVING`; it used to fail with "Too many columns!".
+  The answer is SQL's when there are NULLs, checked against DuckDB 2.0.1 on
+  random tables of two to four columns. It runs as joins on the equal
+  columns: `NOT IN` over a million rows on each side takes under a second.
+  A subquery that refers to the outer query is not supported yet (nor in
+  DuckDB), and elsewhere, as in the `SELECT` list, the error says to write
+  `EXISTS`.
+
+- **DuckPGQ's foreign keys and pragmas** (URSA-142 follow-up). `CREATE
+  TABLE` takes `REFERENCES` and `FOREIGN KEY`, which DataFusion refused;
+  Ursa keeps the keys and does not enforce them. `EDGE TABLES (e SOURCE a
+  DESTINATION b)` without `KEY` takes each column from `e`'s foreign key to
+  that table, and two to the same table are refused as ambiguous, as in
+  DuckPGQ. `PRAGMA show_property_graphs` is `SHOW GRAPHS`, and `PRAGMA
+  create_vertex_table(…)` makes the table of distinct endpoints. DuckPGQ's
+  docs examples: 51 of 58 run as written, up from 44.
+
 - **Remote files are cached on local disk, and asked for at once**
   (URSA-156, URSA-157). Reads of `https://`, `s3://`, `gs://` and `az://`
   files go through a cache of each file's size and ETag and of the byte
@@ -450,6 +469,13 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   since URSA-132. The parameter's text, from which the reference is
   generated, now says so, its NetworkX call is `tol=tol / n`, and a test
   holds every `tol` to it.
+
+- **A session dropped without a flush keeps the index parts its queries
+  built** (found in #632). The reverse adjacency and weights a query added
+  to a stored index were lost when the session's index cache was dropped
+  before its database, an order that depends on the build. The cache now
+  appends them when it drops. The CLI, which flushes before it exits, was
+  not affected; embedders and tests were.
 
 - **`LATERAL (FROM GRAPH_TABLE (… WHERE a.id = p.id …))` is refused with
   the documented message** (URSA-141), instead of DataFusion's

@@ -1,8 +1,13 @@
 -- Airports are nodes, nonstop routes are directed edges (one per airport pair
 -- and direction, however many airlines fly it). {data} is the size's data
 -- directory: sample/ is all of OpenFlights.
-CREATE VIEW airports AS FROM '{data}/nodes.parquet';
 CREATE VIEW routes AS FROM '{data}/edges.parquet';
+-- nodes.parquet also has the airports with freight routes only (none in the
+-- sample); the passenger network leaves them out.
+CREATE VIEW all_airports AS FROM '{data}/nodes.parquet';
+CREATE VIEW airports AS
+  SELECT * FROM all_airports
+  WHERE id IN (SELECT src FROM routes) OR id IN (SELECT dst FROM routes);
 CREATE PROPERTY GRAPH flights
   VERTEX TABLES (airports)
   EDGE TABLES (routes SOURCE KEY (src) REFERENCES airports (id)
@@ -34,3 +39,15 @@ CREATE PROPERTY GRAPH country_flights
   VERTEX TABLES (countries)
   EDGE TABLES (country_routes SOURCE KEY (src) REFERENCES countries (id)
                               DESTINATION KEY (dst) REFERENCES countries (id));
+
+-- The freight network (T-100 only; empty in the sample): an edge per airport
+-- pair with freight flown, weighted by pounds, over every airport that has a
+-- passenger or a freight route.
+CREATE VIEW freight_routes AS FROM '{data}/freight.parquet';
+CREATE VIEW freight_airports AS
+  SELECT * FROM all_airports
+  WHERE id IN (SELECT src FROM freight_routes) OR id IN (SELECT dst FROM freight_routes);
+CREATE PROPERTY GRAPH freight
+  VERTEX TABLES (freight_airports)
+  EDGE TABLES (freight_routes SOURCE KEY (src) REFERENCES freight_airports (id)
+                              DESTINATION KEY (dst) REFERENCES freight_airports (id));
