@@ -1,6 +1,6 @@
 # DuckPGQ's documentation, the pragmas page (docs/documentation/pragma.md at
-# duckpgq-docs c30c190; see README.md). Ursa has no PRAGMA statement; its
-# refusal names SHOW GRAPHS, the statement that lists property graphs.
+# duckpgq-docs c30c190; see README.md). Ursa takes these two pragmas;
+# show_property_graphs is SHOW GRAPHS. Any other PRAGMA is refused.
 
 # id: docs/pragma/1  show_property_graphs
 statement ok
@@ -28,6 +28,10 @@ FROM vertices ORDER BY id;
 2
 3
 4
+
+# setup: the page runs each example on its own
+statement ok
+DROP TABLE vertices;
 
 # id: docs/pragma/4  the SQL create_vertex_table runs
 statement ok

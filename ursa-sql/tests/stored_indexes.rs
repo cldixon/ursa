@@ -110,16 +110,12 @@ fn counts(ctx: &SessionContext) -> (u64, u64) {
     (index_builds(ctx), index_loads(ctx))
 }
 
-/// Close a session as a process exit does: flush its stored indexes (which
-/// waits for its index writes and appends what its indexes built since), as
-/// the CLI does before it exits, then drop it, which releases the database.
-///
-/// The flush comes first because dropping the session alone does not keep
-/// the order: the index cache and the database are both session config
-/// extensions, dropped in no fixed order, and once the cache has dropped an
-/// index there is nothing left to append from it.
+/// Close a session by dropping it, as an embedder does: dropping finishes
+/// its index writes, appends what its indexes built since, and releases the
+/// database. The CLI flushes before it exits too; dropping alone must be
+/// enough, whichever of the index cache and the database (both session
+/// config extensions) drops first.
 fn close(ctx: SessionContext) {
-    ursa_engine::database::flush(&ctx.state());
     drop(ctx);
 }
 
@@ -2003,5 +1999,29 @@ async fn a_vertex_table_build_gives_the_pinned_index() {
         stored,
         [5853336306129075454, 17996850105661940950],
         "the relabelled stored indexes changed"
+    );
+}
+
+/// A session dropped without a flush keeps the reverse adjacency its last
+/// query built, even when its index cache drops before its database (found
+/// in #632). Holding the database here makes that order certain: the
+/// session's cache drops with it, the database only after.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_dropped_without_a_flush_keeps_its_reverse_adjacency() {
+    use ursa_engine::database::index_file::{read_file, CHUNK_INCOMING};
+    let fixture = Fixture::new(10_000).await;
+    let ctx = open(&fixture.db()).await;
+    ok(&ctx, "SELECT count(*) FROM degree(g)").await;
+    // Let the index be stored, then build the reverse adjacency.
+    ursa_engine::database::flush(&ctx.state());
+    ok(&ctx, "SELECT count(*) FROM degree(g, direction => 'in')").await;
+    let database = ursa_engine::database::database(&ctx.state()).unwrap();
+    drop(ctx);
+    drop(database);
+    let (path, key) = the_index(&fixture);
+    let stored = read_file(&path, &key).unwrap();
+    assert!(
+        stored.chunks.iter().any(|c| c.kind == CHUNK_INCOMING),
+        "the reverse adjacency was not appended"
     );
 }

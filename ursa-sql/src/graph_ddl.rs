@@ -167,7 +167,16 @@ fn endpoint(
     normalize: bool,
 ) -> Result<(String, Option<String>, Option<String>)> {
     let normalizer = IdentNormalizer::new(normalize);
-    let key = normalizer.normalize(endpoint.key);
+    let Some(key) = endpoint.key else {
+        // Resolved from the foreign keys before this, in a session.
+        return Err(DataFusionError::Plan(
+            "SOURCE or DESTINATION without KEY takes its key from the edge table's foreign key, \
+             and none was found; name the column with SOURCE KEY (column) REFERENCES \
+             vertex_table (key)"
+                .into(),
+        ));
+    };
+    let key = normalizer.normalize(key);
     let Some(References { table, column }) = endpoint.references else {
         return Ok((key, None, None));
     };

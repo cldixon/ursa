@@ -491,3 +491,104 @@ async fn lateral_graph_table_with_an_outer_reference_is_refused() {
     )
     .await;
 }
+
+/// DuckPGQ's foreign keys (URSA-142): `REFERENCES` in `CREATE TABLE` is
+/// kept, not refused, and `SOURCE v DESTINATION w` without `KEY` takes each
+/// endpoint's column from the edge table's one foreign key to that table.
+#[tokio::test]
+async fn source_without_key_reads_the_foreign_keys() {
+    let ctx = ursa_engine::new_session();
+    ok(
+        &ctx,
+        "CREATE TABLE a (id BIGINT PRIMARY KEY, name VARCHAR);
+         CREATE TABLE b (id BIGINT PRIMARY KEY, description VARCHAR);
+         CREATE TABLE edge_ab (
+           id BIGINT PRIMARY KEY,
+           src BIGINT REFERENCES a(id),
+           dst BIGINT,
+           FOREIGN KEY (dst) REFERENCES b (id)
+         );
+         INSERT INTO a VALUES (1, 'x'), (2, 'y');
+         INSERT INTO b VALUES (10, 'p'), (20, 'q');
+         INSERT INTO edge_ab VALUES (100, 1, 20), (101, 2, 10);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (a, b) EDGE TABLES (edge_ab SOURCE a DESTINATION b)",
+    )
+    .await;
+    same(
+        &ctx,
+        "SELECT * FROM GRAPH_TABLE (g MATCH (x:a)-[e:edge_ab]->(y:b) COLUMNS (x.name, y.description)) \
+         ORDER BY name",
+        "VALUES ('x', 'q'), ('y', 'p')",
+    )
+    .await;
+
+    // Two foreign keys to one table: ambiguous, as in DuckPGQ.
+    ok(
+        &ctx,
+        "CREATE TABLE p (id BIGINT PRIMARY KEY);
+         CREATE TABLE knows (p1 BIGINT REFERENCES p (id), p2 BIGINT REFERENCES p (id))",
+    )
+    .await;
+    let message = err(
+        &ctx,
+        "CREATE PROPERTY GRAPH k VERTEX TABLES (p) EDGE TABLES (knows SOURCE p DESTINATION p)",
+    )
+    .await;
+    assert!(
+        message.contains("Multiple primary key - foreign key relationships detected"),
+        "{message}"
+    );
+
+    // None: the table has no foreign key to the vertex table.
+    let message = err(
+        &ctx,
+        "CREATE PROPERTY GRAPH k VERTEX TABLES (a, p) EDGE TABLES (knows SOURCE a DESTINATION p)",
+    )
+    .await;
+    assert!(
+        message.contains("knows has no foreign key to a"),
+        "{message}"
+    );
+
+    // A table dropped and created again has only the keys it declares now.
+    ok(
+        &ctx,
+        "DROP PROPERTY GRAPH g; DROP TABLE edge_ab;
+         CREATE TABLE edge_ab (id BIGINT, src BIGINT, dst BIGINT)",
+    )
+    .await;
+    let message = err(
+        &ctx,
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (a, b) \
+         EDGE TABLES (edge_ab SOURCE a DESTINATION b)",
+    )
+    .await;
+    assert!(
+        message.contains("edge_ab has no foreign key to a"),
+        "{message}"
+    );
+}
+
+/// DuckPGQ's pragmas: `show_property_graphs` lists the graphs, as `SHOW
+/// GRAPHS` does, and `create_vertex_table` makes a table of the distinct
+/// endpoints. Any other PRAGMA is refused.
+#[tokio::test]
+async fn duckpgq_pragmas_run() {
+    let ctx = graphs().await;
+    same(&ctx, "PRAGMA show_property_graphs", "SHOW GRAPHS").await;
+    ok(
+        &ctx,
+        "CREATE TABLE edges (src INT, dst INT);
+         INSERT INTO edges VALUES (1, 2), (2, 3), (3, 1), (3, 4);
+         PRAGMA create_vertex_table('edges', 'src', 'dst', 'vertices', 'id')",
+    )
+    .await;
+    same(
+        &ctx,
+        "SELECT id FROM vertices ORDER BY id",
+        "VALUES (1), (2), (3), (4)",
+    )
+    .await;
+    let message = err(&ctx, "PRAGMA version").await;
+    assert!(message.starts_with("PRAGMA is not supported"), "{message}");
+}

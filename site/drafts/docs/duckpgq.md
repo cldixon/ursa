@@ -49,7 +49,7 @@ EDGE TABLES (
   studyAt SOURCE KEY (personId) REFERENCES Student (id) DESTINATION KEY (schoolId) REFERENCES School (school_id));
 ```
 
-`REFERENCES Student` without a column list names the vertex table's key. `CREATE OR REPLACE`, `IF NOT EXISTS`, `PROPERTIES ARE ALL COLUMNS`, `PROPERTIES ALL COLUMNS EXCEPT (…)`, `NO PROPERTIES` and `DEFAULT LABEL` are read as the standard defines them. DuckPGQ's `DESCRIBE PROPERTY GRAPH`, `SHOW PROPERTY GRAPHS`, `DROP PROPERTY GRAPH` and `SUMMARIZE PROPERTY GRAPH` run too.
+`REFERENCES Student` without a column list names the vertex table's key. DuckPGQ's `SOURCE a DESTINATION b`, with no `KEY`, takes each column from the edge table's one foreign key to that vertex table, declared with `REFERENCES` in its `CREATE TABLE` (Ursa keeps foreign keys for this and does not enforce them); with two to the same table, write the keys. `PRAGMA show_property_graphs` is `SHOW GRAPHS`, and `PRAGMA create_vertex_table('edges', 'src', 'dst', 'vertices', 'id')` makes a table of the distinct endpoints, as in DuckPGQ. `CREATE OR REPLACE`, `IF NOT EXISTS`, `PROPERTIES ARE ALL COLUMNS`, `PROPERTIES ALL COLUMNS EXCEPT (…)`, `NO PROPERTIES` and `DEFAULT LABEL` are read as the standard defines them. DuckPGQ's `DESCRIBE PROPERTY GRAPH`, `SHOW PROPERTY GRAPHS`, `DROP PROPERTY GRAPH` and `SUMMARIZE PROPERTY GRAPH` run too.
 
 ### Pattern matching
 
@@ -198,7 +198,6 @@ They are DuckPGQ's spellings, accepted so DuckPGQ's queries run. Ursa keeps no o
 | `SUMMARIZE PROPERTY GRAPH g`, or `FROM (SUMMARIZE PROPERTY GRAPH g)` | A row per vertex and edge table: counts, isolated sources and destinations, degree quartiles | A statement, not a subquery, that returns `describe(g)`'s one row, for a graph of one edge table |
 | A `GRAPH_TABLE` without `COLUMNS` | DuckPGQ on DuckDB 2.0 returns the properties of the named nodes | The properties of the named nodes and edges, as `COLUMNS (*)` returns them |
 | `vertices(p)`, and the vertices in `element_id(p)` | Each vertex's `rowid` | Each node's key, as `element_id(a)` is; `edges(p)` is the edges' rows in both |
-| `PRAGMA show_property_graphs` | Lists the property graphs | Ursa has no `PRAGMA`; the error points to `SHOW GRAPHS` |
 | `KEY (a, b)` on a vertex or edge table | Keys of several columns | Not supported yet |
 | `ONE ROW PER VERTEX` or `ONE ROW PER STEP` | Supported by the standard | Not supported yet |
 | `KEEP` over a pattern of several paths, a selector on a path of several edges | Supported by the standard | Not supported yet; write the selector before a path of one edge |

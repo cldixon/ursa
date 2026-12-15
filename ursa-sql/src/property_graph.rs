@@ -59,10 +59,15 @@ pub struct EdgeTableDef {
     pub labels: Vec<LabelDef>,
 }
 
-/// `KEY (key) [REFERENCES table [(column)]]`, after `SOURCE` or `DESTINATION`.
+/// `KEY (key) [REFERENCES table [(column)]]`, after `SOURCE` or
+/// `DESTINATION`; or DuckPGQ's `SOURCE vertex` alone, with no key, whose key
+/// comes from the edge table's foreign key to the vertex table
+/// ([`crate::foreign_keys`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointDef {
-    pub key: Ident,
+    /// `None` for `SOURCE vertex` without `KEY`; `references` then names the
+    /// vertex table, without a column.
+    pub key: Option<Ident>,
     pub references: Option<References>,
 }
 
@@ -180,7 +185,13 @@ impl fmt::Display for EdgeTableDef {
 
 impl fmt::Display for EndpointDef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "KEY ({})", self.key)?;
+        let Some(key) = &self.key else {
+            if let Some(r) = &self.references {
+                write!(f, "{}", r.table)?;
+            }
+            return Ok(());
+        };
+        write!(f, "KEY ({key})")?;
         if let Some(r) = &self.references {
             write!(f, " REFERENCES {}", r.table)?;
             if let Some(column) = &r.column {
@@ -307,16 +318,23 @@ fn parse_edge_table(p: &mut Parser) -> Result<EdgeTableDef> {
 
 fn parse_endpoint(p: &mut Parser, side: &str) -> Result<EndpointDef> {
     if !consume_words(p, &["KEY"]) {
+        // DuckPGQ's `SOURCE vertex`: the key is the foreign key to it.
         if matches!(p.peek_token_ref().token, Token::Word(_)) {
-            return unsupported(
-                p,
-                &format!("{side} without KEY is"),
-                &format!("name the column with {side} KEY (column) REFERENCES vertex_table (key)"),
-            );
+            let table = p.parse_object_name(false)?;
+            return Ok(EndpointDef {
+                key: None,
+                references: Some(References {
+                    table,
+                    column: None,
+                }),
+            });
         }
-        return Ok(p.expected_ref("KEY", p.peek_token_ref())?);
+        return Ok(p.expected_ref(
+            &format!("KEY or a vertex table after {side}"),
+            p.peek_token_ref(),
+        )?);
     }
-    let key = parse_key(p)?;
+    let key = Some(parse_key(p)?);
     let references = if consume_words(p, &["REFERENCES"]) {
         let table = p.parse_object_name(false)?;
         let column = match p.peek_token_ref().token {
@@ -503,7 +521,7 @@ mod tests {
 
     fn endpoint(key: &str, references: Option<(&str, &str)>) -> EndpointDef {
         EndpointDef {
-            key: Ident::new(key),
+            key: Some(Ident::new(key)),
             references: references.map(|(table, column)| References {
                 table: name(&[table]),
                 column: Some(Ident::new(column)),
@@ -731,14 +749,6 @@ mod tests {
                 "CREATE PROPERTY GRAPH g VERTEX TABLES (v KEY (id))
                    EDGE TABLES (e SOURCE KEY (s) REFERENCES v (id, x) DESTINATION KEY (d))",
                 multi_column,
-            ),
-            (
-                "CREATE PROPERTY GRAPH g VERTEX TABLES (v KEY (id))
-                   EDGE TABLES (e SOURCE v DESTINATION v)",
-                (
-                    "SOURCE without KEY is",
-                    "name the column with SOURCE KEY (column) REFERENCES vertex_table (key)",
-                ),
             ),
             (
                 "CREATE PROPERTY GRAPH g VERTEX TABLES (v KEY (id) PROPERTIES (upper(name)))",
