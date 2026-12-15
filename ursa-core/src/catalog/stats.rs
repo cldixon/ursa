@@ -407,3 +407,104 @@ pub fn diameter(
         candidates: n,
     }
 }
+
+/// `transitivity`'s one row: the global clustering coefficient and the
+/// triangle count, reading edges as undirected.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transitivity {
+    /// Three times the triangles over the connected triples (paths of two
+    /// edges): `nx.transitivity(U)`; 0 when there is no triangle.
+    pub transitivity: f64,
+    /// The graph's triangles, each counted once.
+    pub triangles: i64,
+}
+
+/// Transitivity from the per-node triangle counts and undirected degrees of
+/// [`crate::algo::triangles_and_degrees`]. Each triangle is counted at each
+/// of its three corners, and a node of degree `d` is the middle of
+/// `d (d - 1) / 2` triples. The sums are of integers, so the value is the
+/// same however they were counted.
+pub fn transitivity_from(triangles: &[u64], degree: &[u32]) -> Transitivity {
+    let corners: u64 = triangles.iter().sum();
+    let triples: u128 = degree
+        .iter()
+        .map(|&d| u128::from(d) * u128::from(d.saturating_sub(1)) / 2)
+        .sum();
+    Transitivity {
+        transitivity: match corners {
+            0 => 0.0,
+            c => c as f64 / triples as f64,
+        },
+        triangles: (corners / 3) as i64,
+    }
+}
+
+/// Degree assortativity: the Pearson correlation of the degrees at the two
+/// ends of an edge (Newman 2002), `nx.degree_assortativity_coefficient`.
+/// Positive when hubs join hubs; negative when hubs join small nodes, as on
+/// most route and technological networks. `None` when it is undefined: no
+/// edge, or every edge end of the same degree (a regular graph), where
+/// NetworkX gives NaN.
+///
+/// `Both` reads the graph as undirected, the simple view (one edge per
+/// distinct pair, self-loops dropped): each edge counts once each way, with
+/// the degrees of that view, `nx.degree_assortativity_coefficient(U)`.
+/// `Out` correlates each kept row's source out-degree with its target
+/// in-degree (NetworkX's default for a directed graph, `x='out', y='in'`),
+/// degrees counting rows as [`crate::algo::degree`] does. (The reversed
+/// graph's pairs are these swapped, and a correlation is symmetric, so `In`
+/// is `Out`; the spec takes only `'out'` and `'both'`.)
+pub fn assortativity(topo: &Topology, mask: Option<&EdgeMask>, dir: Direction) -> Option<f64> {
+    let n = topo.n_nodes();
+    // Calls `f(x, y)` with the degrees at the ends of each edge, in node
+    // order: twice, for the means and then the centred sums, so nothing is
+    // stored per edge.
+    let pairs: Box<dyn Fn(&mut dyn FnMut(f64, f64)) + '_> = match dir {
+        Direction::Both => {
+            let view = crate::algo::undirected_view(topo, mask);
+            Box::new(move |f: &mut dyn FnMut(f64, f64)| {
+                let adj = view.get();
+                for u in 0..n as u32 {
+                    let du = adj.degree(u) as f64;
+                    for &v in adj.neighbors(u) {
+                        f(du, adj.degree(v) as f64);
+                    }
+                }
+            })
+        }
+        Direction::Out | Direction::In => {
+            let out = crate::algo::degree(topo, mask, Direction::Out);
+            let inc = crate::algo::degree(topo, mask, Direction::In);
+            Box::new(move |f: &mut dyn FnMut(f64, f64)| {
+                for u in 0..n as u32 {
+                    let du = f64::from(out[u as usize]);
+                    topo.for_each_neighbor(u, Direction::Out, mask, |v| {
+                        f(du, f64::from(inc[v as usize]));
+                    });
+                }
+            })
+        }
+    };
+    // Two passes, means first, for accuracy; each sums in order.
+    let (mut k, mut sx, mut sy) = (0u64, 0.0, 0.0);
+    pairs(&mut |x, y| {
+        k += 1;
+        sx += x;
+        sy += y;
+    });
+    if k == 0 {
+        return None;
+    }
+    let (mx, my) = (sx / k as f64, sy / k as f64);
+    let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+    pairs(&mut |x, y| {
+        let (dx, dy) = (x - mx, y - my);
+        sxy += dx * dy;
+        sxx += dx * dx;
+        syy += dy * dy;
+    });
+    if sxx == 0.0 || syy == 0.0 {
+        return None;
+    }
+    Some(sxy / (sxx * syy).sqrt())
+}

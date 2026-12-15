@@ -245,6 +245,33 @@ pub enum Call {
         /// Describe only the nodes at an end of a kept edge (`nodes='touched'`).
         touched: bool,
     },
+    Strength {
+        direction: Direction,
+    },
+    Eigenvector {
+        max_iter: u32,
+        tol: f64,
+        /// `Out` sums each node's in-neighbours (NetworkX's directed
+        /// convention), `In` its out-neighbours, `Both` the undirected view.
+        direction: Direction,
+    },
+    Katz {
+        alpha: f64,
+        max_iter: u32,
+        tol: f64,
+        /// As [`Call::Eigenvector`]'s.
+        direction: Direction,
+    },
+    Robustness {
+        /// `'degree'`, `'adaptive'` or `'random'` (node values, when given,
+        /// set the order instead).
+        order: &'static str,
+        seed: Option<u64>,
+    },
+    Transitivity,
+    Assortativity {
+        direction: Direction,
+    },
 }
 
 fn opt_u64(v: Option<u64>) -> Value {
@@ -295,6 +322,12 @@ impl Call {
             Call::AvgPathLength { .. } => "avg_path_length",
             Call::Diameter { .. } => "diameter",
             Call::Describe { .. } => "describe",
+            Call::Strength { .. } => "strength",
+            Call::Eigenvector { .. } => "eigenvector",
+            Call::Katz { .. } => "katz",
+            Call::Robustness { .. } => "robustness",
+            Call::Transitivity => "transitivity",
+            Call::Assortativity { .. } => "assortativity",
         }
     }
 
@@ -318,15 +351,23 @@ impl Call {
                 | Call::Density { direction }
                 | Call::AvgPathLength { direction, .. }
                 | Call::Diameter { direction, .. }
-                | Call::Describe { direction, .. },
+                | Call::Describe { direction, .. }
+                | Call::Strength { direction }
+                | Call::Eigenvector { direction, .. }
+                | Call::Katz { direction, .. }
+                | Call::Assortativity { direction },
                 "direction",
             ) => dir(*direction),
             (Call::PageRank { damping, .. }, "damping") => Value::Float(*damping),
             (Call::PageRank { max_iter, .. }, "max_iter")
-            | (Call::LabelPropagation { max_iter, .. }, "max_iter") => {
-                Value::UInt(u64::from(*max_iter))
-            }
-            (Call::PageRank { tol, .. }, "tol") => Value::Float(*tol),
+            | (Call::LabelPropagation { max_iter, .. }, "max_iter")
+            | (Call::Eigenvector { max_iter, .. }, "max_iter")
+            | (Call::Katz { max_iter, .. }, "max_iter") => Value::UInt(u64::from(*max_iter)),
+            (Call::PageRank { tol, .. }, "tol")
+            | (Call::Eigenvector { tol, .. }, "tol")
+            | (Call::Katz { tol, .. }, "tol") => Value::Float(*tol),
+            (Call::Katz { alpha, .. }, "alpha") => Value::Float(*alpha),
+            (Call::Robustness { order, .. }, "order") => Value::Str(order),
             (Call::ConnectedComponents { strong }, "mode") => {
                 Value::Str(if *strong { "strong" } else { "weak" })
             }
@@ -339,7 +380,8 @@ impl Call {
                 | Call::LabelPropagation { seed, .. }
                 | Call::Louvain { seed, .. }
                 | Call::LayoutFa2 { seed, .. }
-                | Call::LayoutFr { seed, .. },
+                | Call::LayoutFr { seed, .. }
+                | Call::Robustness { seed, .. },
                 "seed",
             ) => opt_u64(*seed),
             (Call::Louvain { resolution, .. }, "resolution") => Value::Float(*resolution),

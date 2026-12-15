@@ -501,8 +501,9 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                 "tol",
                 ParamType::Float,
                 Value::Float(1e-6),
-                "Converged once an iteration changes the scores by less than node count × tol \
-                 in total (L1), as NetworkX.",
+                "Converged once an iteration changes the scores by less than tol in total (L1). \
+                 NetworkX's stop is node count × tol, looser as the graph grows: its scores are \
+                 tol => n * tol here.",
             )
             .within(Range::at_least(0.0)),
             WEIGHT,
@@ -782,6 +783,145 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         build: |_| Call::CoreNumber,
     },
     FunctionSpec {
+        name: "strength",
+        family: Family::Algorithm,
+        summary: "Per-node strength, the weighted degree: the total weight of the node's edge \
+                  rows in the direction (both: out and in, a self-loop twice, as degree counts \
+                  it). Without a weight every row weighs 1, so it is degree as a number. On a \
+                  route network with passengers as the weight, it is each airport's passengers.",
+        networkx: Some(
+            "G.out_degree(weight=w) (in: G.in_degree(weight=w); both: G.degree(weight=w)) with \
+             no repeated row",
+        ),
+        params: &[WEIGHT, DTYPE, DIRECTION_ALL],
+        outputs: &[out("strength", ColumnType::Float64)],
+        shape: Shape::PerNode,
+        build: |v| Call::Strength {
+            direction: v.direction("direction"),
+        },
+    },
+    FunctionSpec {
+        name: "eigenvector",
+        family: Family::Algorithm,
+        summary: "Eigenvector centrality: a node is central when central nodes link to it. Each \
+                  round a node sums its in-neighbours' scores (times the edge weight), plus its \
+                  own, and the scores are scaled to unit length (L2), from the uniform vector: \
+                  NetworkX's power iteration. On a directed graph that is not strongly connected \
+                  most scores tend to 0; use direction => 'both' for the undirected view. Stops \
+                  as pagerank does: once a round changes the scores by less than tol in total \
+                  (L1), with a notice if max_iter comes first.",
+        networkx: Some(
+            "nx.eigenvector_centrality(G, max_iter=max_iter, tol=tol / n, weight=w) (in: on \
+             G.reverse(); both: on U)",
+        ),
+        params: &[
+            param(
+                "max_iter",
+                ParamType::Count,
+                Value::UInt(1000),
+                "Round cap; a run that reaches it before converging says so in a notice.",
+            )
+            .within(Range::at_least(1.0)),
+            param(
+                "tol",
+                ParamType::Float,
+                Value::Float(1e-6),
+                "Converged once a round changes the scores by less than tol in total (L1). \
+                 NetworkX's stop is node count × tol.",
+            )
+            .within(Range::at_least(0.0)),
+            WEIGHT,
+            DTYPE,
+            DIRECTION_ALL,
+        ],
+        outputs: &[out("eigenvector", ColumnType::Float64)],
+        shape: Shape::PerNode,
+        build: |v| Call::Eigenvector {
+            max_iter: v.count("max_iter"),
+            tol: v.float("tol"),
+            direction: v.direction("direction"),
+        },
+    },
+    FunctionSpec {
+        name: "katz",
+        family: Family::Algorithm,
+        summary: "Katz centrality: every walk into a node counts, a walk of k edges weighted \
+                  alpha^k, plus 1 for the node itself; scaled to unit length (L2). Unlike \
+                  eigenvector it gives every node a score on any graph. Converges only when alpha \
+                  is below 1 / the largest eigenvalue of the adjacency (a notice says when it did \
+                  not). Directions and the stop as eigenvector's.",
+        networkx: Some(
+            "nx.katz_centrality(G, alpha=alpha, beta=1, max_iter=max_iter, tol=tol / n, \
+             weight=w) (in: on G.reverse(); both: on U)",
+        ),
+        params: &[
+            param(
+                "alpha",
+                ParamType::Float,
+                Value::Float(0.1),
+                "Attenuation per step of a walk; below 1 / the largest eigenvalue.",
+            )
+            .within(Range::above(0.0)),
+            param(
+                "max_iter",
+                ParamType::Count,
+                Value::UInt(1000),
+                "Round cap; a run that reaches it before converging says so in a notice.",
+            )
+            .within(Range::at_least(1.0)),
+            param(
+                "tol",
+                ParamType::Float,
+                Value::Float(1e-6),
+                "Converged once a round changes the (unscaled) scores by less than tol in total \
+                 (L1). NetworkX's stop is node count × tol.",
+            )
+            .within(Range::at_least(0.0)),
+            WEIGHT,
+            DTYPE,
+            DIRECTION_ALL,
+        ],
+        outputs: &[out("katz", ColumnType::Float64)],
+        shape: Shape::PerNode,
+        build: |v| Call::Katz {
+            alpha: v.float("alpha"),
+            max_iter: v.count("max_iter"),
+            tol: v.float("tol"),
+            direction: v.direction("direction"),
+        },
+    },
+    FunctionSpec {
+        name: "robustness",
+        family: Family::Algorithm,
+        summary: "The attack curve: nodes are removed one at a time, and after each removal the \
+                  largest connected piece left is measured, reading edges as undirected. removed \
+                  is the node's place in the order (from 1), largest_component the size of the \
+                  largest piece once it and every node before it are gone. Orders: 'degree' \
+                  (most neighbours first, counted once), 'adaptive' (counted again after each \
+                  removal) and 'random' (failures, by seed); ties go to the node first in the \
+                  graph. avg(largest_component) / count(*) is the robustness index R.",
+        networkx: None,
+        params: &[
+            param(
+                "order",
+                ParamType::Choice(&["degree", "adaptive", "random"]),
+                Value::Str("degree"),
+                "'degree' (highest first, degrees of the whole graph), 'adaptive' (degrees \
+                 counted again on what is left after each removal) or 'random'.",
+            ),
+            SEED,
+        ],
+        outputs: &[
+            out("removed", ColumnType::UInt32),
+            out("largest_component", ColumnType::UInt32),
+        ],
+        shape: Shape::PerNode,
+        build: |v| Call::Robustness {
+            order: v.str("order"),
+            seed: v.seed("seed"),
+        },
+    },
+    FunctionSpec {
         name: "layout_fa2",
         family: Family::Layout,
         summary: "ForceAtlas2 force-directed layout, coarse to fine by default: a coarsened graph \
@@ -989,6 +1129,51 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         shape: Shape::OneRow,
         build: |v| Call::Diameter {
             approximate: v.opt_bool("approximate"),
+            direction: v.direction("direction"),
+        },
+    },
+    FunctionSpec {
+        name: "transitivity",
+        family: Family::Statistic,
+        summary: "The global clustering coefficient and the triangle count, reading edges as \
+                  undirected: transitivity is three times the triangles over the connected \
+                  triples (paths of two edges), 0 with no triangle; triangles counts each \
+                  triangle once.",
+        networkx: Some("nx.transitivity(U) and sum(nx.triangles(U).values()) // 3"),
+        params: &[],
+        outputs: &[
+            out("transitivity", ColumnType::Float64),
+            out("triangles", ColumnType::Int64),
+        ],
+        shape: Shape::OneRow,
+        build: |_| Call::Transitivity,
+    },
+    FunctionSpec {
+        name: "assortativity",
+        family: Family::Statistic,
+        summary: "Degree assortativity: the correlation of the degrees at the two ends of an \
+                  edge, from -1 to 1. Positive when hubs link to hubs (social networks), \
+                  negative when hubs link to small nodes (route and technological networks). \
+                  'out' pairs each row's source out-degree with its target in-degree; 'both' \
+                  reads the graph as undirected. NULL when undefined: no edge, or every end of \
+                  the same degree.",
+        networkx: Some(
+            "nx.degree_assortativity_coefficient(G) with no repeated row (both: \
+             nx.degree_assortativity_coefficient(U))",
+        ),
+        params: &[param(
+            "direction",
+            ParamType::Direction(&["out", "both"]),
+            Value::Str("out"),
+            "'out': source out-degree against target in-degree; 'both': the undirected view.",
+        )],
+        outputs: &[OutputSpec {
+            name: "assortativity",
+            ty: ColumnType::Float64,
+            nullable: true,
+        }],
+        shape: Shape::OneRow,
+        build: |v| Call::Assortativity {
             direction: v.direction("direction"),
         },
     },

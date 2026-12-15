@@ -21,6 +21,7 @@ use crate::algo::{
     undirected_edge_rows, undirected_view, Fa2Multilevel, Fa2Params, LayoutParams, Lowpoint,
     MultilevelParams, PageRankParams,
 };
+use crate::algo::{attack, eigenvector, katz, strength, Attack, AttackOrder, PowerIteration};
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// The Arrow type a float-valued output column is emitted as. Kernels always
@@ -134,6 +135,11 @@ impl fmt::Display for Caveat {
             } => {
                 let (what, unit) = match *function {
                     "label_propagation" => ("its labels were still changing", "sweep"),
+                    "katz" => (
+                        "its scores are approximate, or diverging if alpha is at or above 1 / \
+                         the largest eigenvalue (then pass a smaller alpha)",
+                        "iteration",
+                    ),
                     _ => ("its scores are approximate", "iteration"),
                 };
                 let unit = match iterations {
@@ -265,6 +271,18 @@ impl<'a> Evaluator<'a> {
             return Ok(Arc::from(
                 [Arc::new(Float64Array::from(values)) as ArrayRef],
             ));
+        }
+        if let (Call::Robustness { .. }, Some(scores)) = (call, inputs.attribute) {
+            // Node scores set the removal order. Not stored: the key has no
+            // place for them, and the call is one pass.
+            if scores.len() != self.topo.n_nodes() {
+                return Err(DispatchError::AttributeCount {
+                    expected: self.topo.n_nodes(),
+                    got: scores.len(),
+                });
+            }
+            let curve = attack(self.topo, self.mask, AttackOrder::Scores(scores));
+            return Ok(Arc::from(robustness_columns(curve)));
         }
         if inputs.attribute.is_some() {
             return Err(DispatchError::UnexpectedAttribute {
@@ -642,8 +660,96 @@ impl<'a> Evaluator<'a> {
                     Arc::new(Int64Array::from(vec![d.n_components])),
                 ]
             }
+            Call::Strength { direction } => one(Arc::new(Float64Array::from(strength(
+                topo, weights, mask, direction,
+            )))),
+            Call::Eigenvector {
+                max_iter,
+                tol,
+                direction,
+            } => {
+                let run = self.spectral(direction, weights, |t, w, m| {
+                    eigenvector(t, w, m, max_iter, tol)
+                });
+                self.say_if_not_converged("eigenvector", &run);
+                one(Arc::new(Float64Array::from(run.scores)))
+            }
+            Call::Katz {
+                alpha,
+                max_iter,
+                tol,
+                direction,
+            } => {
+                let run = self.spectral(direction, weights, |t, w, m| {
+                    katz(t, w, m, alpha, max_iter, tol)
+                });
+                self.say_if_not_converged("katz", &run);
+                one(Arc::new(Float64Array::from(run.scores)))
+            }
+            Call::Robustness { order, seed } => {
+                let order = match order {
+                    "adaptive" => AttackOrder::Adaptive,
+                    "random" => AttackOrder::Random(seed),
+                    _ => AttackOrder::Degree,
+                };
+                robustness_columns(attack(topo, mask, order))
+            }
+            Call::Transitivity => {
+                let t = if topo.n_nodes() == 0 {
+                    stats::transitivity_from(&[], &[])
+                } else {
+                    let (counts, degree) = self.triangles();
+                    stats::transitivity_from(counts, degree)
+                };
+                vec![
+                    Arc::new(Float64Array::from(vec![t.transitivity])),
+                    Arc::new(Int64Array::from(vec![t.triangles])),
+                ]
+            }
+            Call::Assortativity { direction } => {
+                one(Arc::new(Float64Array::from(vec![stats::assortativity(
+                    topo, mask, direction,
+                )])))
+            }
         }
     }
+
+    /// A power iteration over the in-edges in `direction`: the stored graph
+    /// (`Out`), the reversed one (`In`) or the symmetric view (`Both`), as
+    /// PageRank's directions run.
+    fn spectral(
+        &mut self,
+        direction: Direction,
+        weights: Option<&[f64]>,
+        run: impl Fn(&Topology, Option<&[f64]>, Option<&EdgeMask>) -> PowerIteration,
+    ) -> PowerIteration {
+        let mask = self.mask;
+        match (direction, weights) {
+            (Direction::Both, Some(w)) => {
+                let (sym, sw) = self.symmetric_weighted(w);
+                run(sym, Some(sw), None)
+            }
+            (Direction::Both, None) => run(self.symmetric(), None, None),
+            (Direction::In, w) => run(self.transposed(), w, mask),
+            (Direction::Out, w) => run(self.topo, w, mask),
+        }
+    }
+
+    fn say_if_not_converged(&mut self, function: &'static str, run: &PowerIteration) {
+        if !run.converged {
+            self.caveats.push(Caveat::NotConverged {
+                function,
+                iterations: run.iterations,
+            });
+        }
+    }
+}
+
+fn robustness_columns(curve: Attack) -> Vec<ArrayRef> {
+    vec![
+        Arc::new(UInt32Array::from(curve.removed)),
+        Arc::new(UInt32Array::from(curve.largest)),
+    ]
 }
 
 fn layout_params(iterations: u32, k: f64, gravity: f64, seed: Option<u64>) -> LayoutParams {
