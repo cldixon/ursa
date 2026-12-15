@@ -174,9 +174,10 @@ fn finer(whole: &FileScanConfig, split: &FileScanConfig) -> bool {
 }
 
 /// The most bytes of decoded batches the partitions read ahead of the one
-/// being read may hold between them by default: about 64M `Int64` endpoint
-/// pairs.
-pub(crate) const MAX_READ_AHEAD: usize = 4 << 30;
+/// being read may hold between them by default: about 256M `Int64` endpoint
+/// pairs. 1 GiB where `usize` is 32 bits (the browser), which 4 GiB
+/// overflows.
+pub(crate) const MAX_READ_AHEAD: usize = if usize::BITS >= 64 { 4 << 30 } else { 1 << 30 };
 
 /// The default read-ahead per partition of the plan read.
 pub(crate) const READ_AHEAD_PER_PARTITION: usize = 256 << 20;
