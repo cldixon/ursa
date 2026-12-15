@@ -38,6 +38,7 @@ mod order_by_input;
 mod parser;
 mod paths;
 pub mod property_graph;
+mod row_in;
 mod settings;
 mod source_map;
 pub mod span;
@@ -215,6 +216,8 @@ pub(crate) async fn run(ctx: &SessionContext, statement: UrsaStatement) -> Resul
             }
             // DuckDB's `SET threads` and `CREATE TEMP TABLE` (#417).
             duckdb::accept(&mut statement)?;
+            // `(a, b) [NOT] IN (SELECT x, y …)` (URSA-165).
+            let row_in = row_in::rewrite(&mut statement)?;
             // Foreign keys, which DataFusion refuses, kept by Ursa (URSA-142).
             let foreign_keys = foreign_keys::take(ctx, &mut statement)?;
             let written = statement.as_ref().clone();
@@ -240,6 +243,15 @@ pub(crate) async fn run(ctx: &SessionContext, statement: UrsaStatement) -> Resul
             };
             if let (Ok(_), Some(pending)) = (&result, foreign_keys) {
                 pending.keep(ctx);
+            }
+            if row_in {
+                // The error of a correlated subquery comes from the optimizer,
+                // so optimize here to say what it means.
+                let frame = result.map_err(row_in::explain)?;
+                if let Err(e) = ctx.state().optimize(frame.logical_plan()) {
+                    return Err(row_in::explain(e));
+                }
+                return Ok(frame);
             }
             result
         }
