@@ -50,6 +50,8 @@ SELECT * EXCLUDE (dst) FROM 'karate_edges.csv' LIMIT 1;
 SELECT src, count(*) AS friends FROM 'karate_edges.csv' GROUP BY ALL ORDER BY friends DESC LIMIT 1;
 ```
 
+A row value before `IN` or `NOT IN` with a subquery, `WHERE (src, dst) NOT IN (SELECT src, dst FROM seen)`, works as a condition of `WHERE` or `HAVING`, with SQL's answer when there are NULLs. Its subquery cannot refer to the outer query yet (DuckDB's cannot either); elsewhere, as in the `SELECT` list, write it with `EXISTS`.
+
 A FROM-first query works wherever a query does: in a subquery, in `CREATE VIEW v AS FROM t`, in `COPY (FROM t) TO …`, and after `EXPLAIN` and `DESCRIBE` (`DESCRIBE FROM 'karate_edges.csv'` lists the file's columns). `ORDER BY ALL` orders by every column of the `SELECT` list, left to right, where the list names its columns; after `SELECT *`, name the columns or their positions (`ORDER BY 1, 2`).
 
 ```text
@@ -211,5 +213,5 @@ For some others, the error says what to write: `len` is `length` (`cardinality` 
 
 - `SUMMARIZE` of a table or query;
 - `USING SAMPLE` and `TABLESAMPLE`. Both are refused with an error; for a sample of n rows, use `ORDER BY random() LIMIT n`;
-- `PRAGMA`, `INSTALL` and `LOAD`. Ursa has no extensions: object storage, Parquet, CSV and JSON are built in. DuckPGQ's `INSTALL duckpgq`, `LOAD duckpgq` and `SET active_grammar_extensions = ['duckpgq']` are the exception: they run and do nothing, with a notice, since SQL/PGQ is built in;
+- `PRAGMA`, `INSTALL` and `LOAD`. Ursa has no extensions: object storage, Parquet, CSV and JSON are built in. DuckPGQ's `INSTALL duckpgq`, `LOAD duckpgq` and `SET active_grammar_extensions = ['duckpgq']` are the exception: they run and do nothing, with a notice, since SQL/PGQ is built in. So are DuckPGQ's `PRAGMA show_property_graphs` and `PRAGMA create_vertex_table`;
 - `ATTACH … AS`. A session has one database.

@@ -340,6 +340,11 @@ impl<'a> UrsaParser<'a> {
         if let Some(setup) = self.parse_duckpgq_setup()? {
             return Ok(UrsaStatement::DuckPgqSetup(setup));
         }
+        if self.word(0, "PRAGMA") {
+            if let Some(statement) = self.parse_duckpgq_pragma()? {
+                return Ok(statement);
+            }
+        }
         if let Some(message) = self.duckdb_statement() {
             return Err(DataFusionError::NotImplemented(message.to_string()));
         }
@@ -417,6 +422,65 @@ impl<'a> UrsaParser<'a> {
         Ok(UrsaStatement::DataFusion(Box::new(
             self.df.parse_statement()?,
         )))
+    }
+
+    /// DuckPGQ's pragmas (URSA-142): `PRAGMA show_property_graphs` is
+    /// `SHOW GRAPHS`, and `PRAGMA create_vertex_table(edges, source,
+    /// destination, vertices, id)` runs the `CREATE TABLE … AS` its docs
+    /// give, a table of the distinct endpoints. `None` for any other pragma,
+    /// which is refused.
+    fn parse_duckpgq_pragma(&mut self) -> Result<Option<UrsaStatement>> {
+        if self.word(1, "show_property_graphs")
+            && matches!(
+                self.df.parser.peek_nth_token_ref(2).token,
+                Token::EOF | Token::SemiColon
+            )
+        {
+            for _ in 0..2 {
+                self.df.parser.next_token();
+            }
+            return Ok(Some(UrsaStatement::ShowGraphs));
+        }
+        if !(self.word(1, "create_vertex_table")
+            && self.df.parser.peek_nth_token_ref(2).token == Token::LParen)
+        {
+            return Ok(None);
+        }
+        for _ in 0..3 {
+            self.df.parser.next_token();
+        }
+        let mut names = Vec::new();
+        loop {
+            names.push(self.df.parser.parse_literal_string()?);
+            if !self.df.parser.consume_token(&Token::Comma) {
+                break;
+            }
+        }
+        self.df.parser.expect_token(&Token::RParen)?;
+        let [edges, source, destination, vertices, id] = names.as_slice() else {
+            return Err(DataFusionError::Plan(format!(
+                "PRAGMA create_vertex_table takes 5 names (edge table, source column, \
+                 destination column, vertex table, id column), not {}",
+                names.len()
+            )));
+        };
+        // A name folds to lower case, as DuckPGQ's quoted names do (URSA-139).
+        let quote = |name: &str| format!("\"{}\"", name.to_lowercase().replace('"', "\"\""));
+        let sql = format!(
+            "CREATE TABLE {vertices} AS SELECT DISTINCT {id} FROM (\
+             SELECT {source} AS {id} FROM {edges} \
+             UNION ALL SELECT {destination} AS {id} FROM {edges})",
+            vertices = quote(vertices),
+            id = quote(id),
+            source = quote(source),
+            destination = quote(destination),
+            edges = quote(edges),
+        );
+        let statement = DFParserBuilder::new(sql.as_str())
+            .with_dialect(self.dialect)
+            .build()?
+            .parse_statement()?;
+        Ok(Some(UrsaStatement::DataFusion(Box::new(statement))))
     }
 
     /// The refusal for a DuckDB statement Ursa does not have, if the next
@@ -609,7 +673,8 @@ const DUCKDB_STATEMENTS: &[(&str, &str)] = &[
     ),
     (
         "PRAGMA",
-        "PRAGMA is not supported; use SHOW ALL, SHOW name or SET name = value for settings, \
+        "PRAGMA is not supported, apart from DuckPGQ's show_property_graphs and \
+         create_vertex_table; use SHOW ALL, SHOW name or SET name = value for settings, \
          SHOW GRAPHS for the property graphs, and SELECT * FROM ursa_functions() for the graph \
          functions",
     ),
@@ -772,8 +837,8 @@ mod tests {
         else {
             panic!("not a CREATE PROPERTY GRAPH")
         };
-        assert_eq!(g.edges[0].source.key.value, "from");
-        assert_eq!(g.edges[0].destination.key.value, "to");
+        assert_eq!(g.edges[0].source.key.as_ref().unwrap().value, "from");
+        assert_eq!(g.edges[0].destination.key.as_ref().unwrap().value, "to");
     }
 
     /// #328: syntax errors name a place in the user's text, not in the text
@@ -842,6 +907,19 @@ mod tests {
         );
         assert_eq!(one("DESC GRAPH karate").kind(), "DESCRIBE GRAPH");
         assert_eq!(one("SHOW GRAPHS"), UrsaStatement::ShowGraphs);
+        assert_eq!(
+            one("PRAGMA show_property_graphs"),
+            UrsaStatement::ShowGraphs
+        );
+        assert_eq!(
+            one("PRAGMA create_vertex_table('Edges', 'src', 'dst', 'vertices', 'id')").to_string(),
+            "CREATE TABLE \"vertices\" AS SELECT DISTINCT \"id\" FROM (SELECT \"src\" AS \"id\" \
+             FROM \"edges\" UNION ALL SELECT \"dst\" AS \"id\" FROM \"edges\")"
+        );
+        assert!(parse_sql("PRAGMA create_vertex_table('e', 's')")
+            .unwrap_err()
+            .to_string()
+            .contains("takes 5 names"));
         assert_eq!(
             one("ATTACH 'club.ursa' AS club"),
             UrsaStatement::Attach(Attach {
@@ -976,7 +1054,7 @@ mod tests {
                 "LOAD httpfs",
                 "LOAD is not supported: Ursa has no extensions",
             ),
-            ("PRAGMA version", "PRAGMA is not supported; use SHOW ALL"),
+            ("PRAGMA version", "PRAGMA is not supported, apart from"),
             (
                 "SELECT * FROM t USING SAMPLE 10",
                 "USING SAMPLE is not supported;",

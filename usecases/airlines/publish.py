@@ -10,10 +10,10 @@ What it publishes, from the fetch cache (``--cache``, as ``fetch.py``):
   file per month with named columns, written by ``ursa`` (``t100_segment.sql``).
   Hive-style directories: ``year`` and ``month`` come from the path.
 - ``mid/``: the prepared T-100 graph over every published month,
-  ``nodes.parquet`` and ``edges.parquet`` (``prep_mid.sql``), for
+  ``nodes.parquet``, ``edges.parquet`` and ``freight.parquet`` (``prep_mid.sql``), for
   ``run.py --size mid --data https://data.ursagraph.dev/usecases/airlines/v1/mid``.
 - ``sample/``: the prepared OpenFlights graph, ``nodes.parquet`` and
-  ``edges.parquet``, from this directory's ``sample/``.
+  ``edges.parquet`` (and the empty ``freight.parquet``), from this directory's ``sample/``.
 - ``manifest.json``: every file's path, size, SHA-256 and source, and each
   source's licence and origin.
 
@@ -261,7 +261,7 @@ def main() -> int:
             ursa,
         )
         first, last = (f"{p.parts[-3][5:]}-{p.parts[-2][6:]}" for p in (months[0], months[-1]))
-        for name in ("nodes.parquet", "edges.parquet"):
+        for name in ("nodes.parquet", "edges.parquet", "freight.parquet"):
             add(
                 stage / "mid" / name,
                 f"mid/{name}",
@@ -269,7 +269,7 @@ def main() -> int:
                 "prepared",
             )
 
-    for name in ("nodes.parquet", "edges.parquet"):
+    for name in ("nodes.parquet", "edges.parquet", "freight.parquet"):
         add(
             HERE / "sample" / name,
             f"sample/{name}",
