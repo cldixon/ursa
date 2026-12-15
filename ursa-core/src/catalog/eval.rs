@@ -120,6 +120,13 @@ pub enum Caveat {
         /// The iterations (sweeps) run: the cap.
         iterations: u32,
     },
+    /// `katz` stopped early because its scores were growing without bound:
+    /// `alpha` is at or above 1 / the largest eigenvalue.
+    Diverged {
+        function: &'static str,
+        /// The rounds run before it stopped.
+        iterations: u32,
+    },
     /// `diameter`, with `approximate` not given, returned a lower bound from
     /// `sources` of `candidates` BFS sources: the graph was too large for
     /// the exact value by default.
@@ -135,11 +142,6 @@ impl fmt::Display for Caveat {
             } => {
                 let (what, unit) = match *function {
                     "label_propagation" => ("its labels were still changing", "sweep"),
-                    "katz" => (
-                        "its scores are approximate, or diverging if alpha is at or above 1 / \
-                         the largest eigenvalue (then pass a smaller alpha)",
-                        "iteration",
-                    ),
                     _ => ("its scores are approximate", "iteration"),
                 };
                 let unit = match iterations {
@@ -153,6 +155,16 @@ impl fmt::Display for Caveat {
                     iterations.saturating_mul(10)
                 )
             }
+            Caveat::Diverged {
+                function,
+                iterations,
+            } => write!(
+                f,
+                "{function}() diverged: its scores grew every round for the last \
+                 {RISING} of {iterations}, so alpha is at or above 1 / the largest eigenvalue of \
+                 the adjacency and the scores mean nothing; pass a smaller alpha",
+                RISING = crate::algo::KATZ_RISING_ROUNDS
+            ),
             Caveat::DiameterLowerBound {
                 sources,
                 candidates,
@@ -736,7 +748,12 @@ impl<'a> Evaluator<'a> {
     }
 
     fn say_if_not_converged(&mut self, function: &'static str, run: &PowerIteration) {
-        if !run.converged {
+        if run.diverged {
+            self.caveats.push(Caveat::Diverged {
+                function,
+                iterations: run.iterations,
+            });
+        } else if !run.converged {
             self.caveats.push(Caveat::NotConverged {
                 function,
                 iterations: run.iterations,

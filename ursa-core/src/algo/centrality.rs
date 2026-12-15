@@ -42,9 +42,19 @@ pub struct PowerIteration {
     /// Rounds run.
     pub iterations: u32,
     /// Whether the last round's L1 change was under `tol`: `false` when the
-    /// run stopped at `max_iter`.
+    /// run stopped at `max_iter`, or diverged.
     pub converged: bool,
+    /// Whether the run stopped early because the scores were growing
+    /// without bound (`katz` with `alpha` at or above `1 / lambda_max`).
+    pub diverged: bool,
 }
+
+/// [`katz`] stops as diverging once the change has grown this many rounds
+/// in a row. From zero, a Katz round's change is `alpha^k` times the walks
+/// of `k` steps, whose ratio tends to `alpha * lambda_max`: below 1 it
+/// shrinks, above 1 it grows for good. Growth over this many rounds is not
+/// a start-up wobble.
+pub const RISING_ROUNDS: u32 = 20;
 
 /// Per-node strength: the total weight of the node's kept edge rows in `dir`
 /// (`Both`: out and in, a self-loop twice, as [`super::degree`] counts it).
@@ -121,6 +131,7 @@ pub fn eigenvector(
             scores: Vec::new(),
             iterations: 0,
             converged: true,
+            diverged: false,
         };
     }
     topo.incoming().edge_ids.get();
@@ -138,6 +149,7 @@ pub fn eigenvector(
                 scores: x,
                 iterations: it,
                 converged: true,
+                diverged: false,
             };
         }
     }
@@ -145,6 +157,7 @@ pub fn eigenvector(
         scores: x,
         iterations: max_iter,
         converged: false,
+        diverged: false,
     }
 }
 
@@ -164,6 +177,7 @@ pub fn katz(
             scores: Vec::new(),
             iterations: 0,
             converged: true,
+            diverged: false,
         };
     }
     topo.incoming().edge_ids.get();
@@ -173,7 +187,9 @@ pub fn katz(
         scores: Vec::new(),
         iterations: max_iter,
         converged: false,
+        diverged: false,
     };
+    let (mut last, mut rising) = (f64::INFINITY, 0u32);
     for it in 1..=max_iter {
         next.par_iter_mut().enumerate().for_each(|(v, s)| {
             *s = alpha * pull(topo, weights, mask, &x, v as u32) + 1.0;
@@ -183,6 +199,13 @@ pub fn katz(
         if change < tol {
             run.iterations = it;
             run.converged = true;
+            break;
+        }
+        rising = if change > last { rising + 1 } else { 0 };
+        last = change;
+        if rising >= RISING_ROUNDS || !change.is_finite() {
+            run.iterations = it;
+            run.diverged = true;
             break;
         }
     }
@@ -282,9 +305,15 @@ mod tests {
         let run = eigenvector(&kite(), None, None, 2, 0.0);
         assert!(!run.converged);
         assert_eq!(run.iterations, 2);
-        // A divergent Katz (alpha above 1 / lambda_max) never converges.
-        let run = katz(&kite(), None, None, 5.0, 50, 1e-6);
+        assert!(!run.diverged);
+        // A divergent Katz (alpha above 1 / lambda_max) stops early.
+        let run = katz(&kite(), None, None, 5.0, 1000, 1e-6);
         assert!(!run.converged);
+        assert!(run.diverged);
+        assert!(run.iterations <= RISING_ROUNDS + 1, "{}", run.iterations);
+        // Just below 1 / lambda_max (about 0.39 on the kite) it converges.
+        let run = katz(&kite(), None, None, 0.35, 100_000, 1e-9);
+        assert!(run.converged && !run.diverged);
     }
 
     #[test]

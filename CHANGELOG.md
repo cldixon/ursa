@@ -29,8 +29,9 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
     ...)`: NetworkX's `eigenvector_centrality` and `katz_centrality` (beta 1,
     normalized), summing over in-edges, with the directions `pagerank` has.
     They stop as `pagerank` does, on an L1 change under `tol`, and give a
-    notice when `max_iter` (1000) comes first; `katz`'s names a too-large
-    `alpha`.
+    notice when `max_iter` (1000) comes first; a `katz` whose
+    `alpha` is too large stops as soon as its scores keep growing, with a
+    notice that says so.
   - `strength(g, weight, direction)`: the weighted degree,
     `G.degree(weight=)`.
   - `transitivity(g)`: `nx.transitivity` and the triangle count as an

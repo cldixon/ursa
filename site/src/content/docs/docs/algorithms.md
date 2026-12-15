@@ -194,7 +194,7 @@ LIMIT 4;
 └───────┴─────────────┴─────────┴──────────┘
 ```
 
-Both stop as `pagerank` does (see below). `katz` converges only when `alpha` (0.1 by default) is below 1 over the largest eigenvalue of the adjacency; with a larger one, the notice says so.
+Both stop as `pagerank` does (see below). `katz` converges only when `alpha` (0.1 by default) is below 1 over the largest eigenvalue of the adjacency; with a larger one the scores grow without bound, and the call stops after a few rounds with a notice that says so.
 
 ## Converged and exact answers
 

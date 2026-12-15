@@ -323,10 +323,7 @@ async fn a_divergent_katz_says_so() {
     )
     .await;
     let said = notices.lock().unwrap().join("\n");
-    assert!(
-        said.contains("katz() did not converge in 1000 iterations"),
-        "{said}"
-    );
+    assert!(said.contains("katz() diverged"), "{said}");
     assert!(said.contains("smaller alpha"), "{said}");
 }
 

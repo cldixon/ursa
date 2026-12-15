@@ -66,7 +66,9 @@ pub use biconnected::{
     articulation_points, articulation_points_from, bridges, bridges_from, lowpoint, lowpoint_over,
     stranded_weight, ArticulationPoints, Bridges, Lowpoint,
 };
-pub use centrality::{eigenvector, katz, strength, PowerIteration};
+pub use centrality::{
+    eigenvector, katz, strength, PowerIteration, RISING_ROUNDS as KATZ_RISING_ROUNDS,
+};
 pub use closeness::{
     closeness, closeness_directed, closeness_weighted, closeness_weighted_directed, harmonic,
     harmonic_weighted,

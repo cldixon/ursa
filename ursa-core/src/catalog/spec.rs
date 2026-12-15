@@ -848,8 +848,9 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         summary: "Katz centrality: every walk into a node counts, a walk of k edges weighted \
                   alpha^k, plus 1 for the node itself; scaled to unit length (L2). Unlike \
                   eigenvector it gives every node a score on any graph. Converges only when alpha \
-                  is below 1 / the largest eigenvalue of the adjacency (a notice says when it did \
-                  not). Directions and the stop as eigenvector's.",
+                  is below 1 / the largest eigenvalue of the adjacency; above it the scores grow \
+                  every round, and the call stops early with a notice. Directions and the stop as \
+                  eigenvector's.",
         networkx: Some(
             "nx.katz_centrality(G, alpha=alpha, beta=1, max_iter=max_iter, tol=tol / n, \
              weight=w) (in: on G.reverse(); both: on U)",
