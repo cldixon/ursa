@@ -1,0 +1,185 @@
+code,state,community,annual_subsidy_usd,carrier,hubs
+ABR,SD,Aberdeen,5352718,SkyWest,MSP
+ALS,CO,Alamosa,4992596,Key Lime Air,DEN
+AIA,NE,Alliance,4472569,Key Lime Air,DEN
+APN,MI,Alpena,7728343,SkyWest,DTW
+AOO,PA,Altoona,7158522,AEAS/Contour,CLT
+AUG,ME,Augusta,3806416,Cape Air,BOS
+BHB,ME,Bar Harbor,4528593,Cape Air,BOS
+BKW,WV,Beckley,6272800,Contour,CLT
+BJI,MN,Bemidji,4438611,SkyWest,MSP
+BFD,PA,Bradford,4160961,Southern,IAD PIT
+BRD,MN,Brainerd,5055895,SkyWest,MSP
+BRL,IA,Burlington,6969569,Contour,ORD
+BTM,MT,Butte,6799459,SkyWest,DEN SLC
+CGI,MO,Cape Girardeau,6223871,Contour,ORD DFW
+CNM,NM,Carlsbad,5814921,Contour,ABQ DFW
+CDC,UT,Cedar City,6876615,SkyWest,SLC
+CDR,NE,Chadron,4478775,Key Lime Air,DEN
+CKB,WV,Clarksburg,4590084,SkyWest,ORD IAD
+CVN,NM,Clovis,4960369,Key Lime Air,DFW DEN
+COD,WY,Cody,3962920,SkyWest,DEN
+CEZ,CO,Cortez,7872783,Key Lime Air,DEN PHX
+CEC,CA,Crescent City,5035157,AEAS/Advanced Air,OAK HHR
+DEC,IL,Decatur,6426999,SkyWest,ORD
+DVL,ND,Devils Lake,8871889,SkyWest,DEN
+DIK,ND,Dickinson,6241890,SkyWest,DEN
+DDC,KS,Dodge City,7877055,SkyWest,DEN
+DUJ,PA,DuBois,6510121,Southern,IAD PIT
+EAU,WI,Eau Claire,6319461,SkyWest,ORD
+IPL,CA,El Centro,5355138,Advanced Air,HHR PHX
+ELD,AR,El Dorado,6829277,AEAS/Contour,DFW
+ESC,MI,Escanaba,5361460,SkyWest,DTW MSP
+FOD,IA,Fort Dodge,7409142,SkyWest,ORD DEN
+TBN,MO,Fort Leonard Wood,6014291,Contour,BNA DFW
+GCK,KS,Garden City,4795324,American,DFW
+GGW,MT,Glasgow,2998773,Cape Air,BIL
+GDV,MT,Glendive,3168853,Cape Air,BIL
+GRI,NE,Grand Island,5247478,SkyWest,DFW
+LWB,WV,Greenbrier/Lewisburg,6224032,SkyWest,ORD CLT
+GLH,MS,Greenville,6718014,Key Lime Air,ATL
+HNM,HI,Hana,1034866,Southern,OGG
+CMX,MI,Hancock/Houghton,6969646,SkyWest,ORD
+HRO,AR,Harrison,4081000,Southern,DFW MEM
+PIB,MS,Hattiesburg/Laurel,6854806,SkyWest,IAH
+HVR,MT,Havre,3141042,Cape Air,BIL
+HYS,KS,Hays,6895691,SkyWest,DEN
+HIB,MN,Hibbing,8005808,SkyWest,MSP
+HOT,AR,Hot Springs,3161866,Southern,DFW MEM
+INL,MN,International Falls,5652073,SkyWest,MSP
+IMT,MI,Iron Mountain,5015812,SkyWest,DTW MSP
+IWD,MI,Ironwood,7709208,Key Lime Air,MSP ORD
+MKL,TN,Jackson,8510905,Key Lime Air,ATL
+JMS,ND,Jamestown (ND),8522369,SkyWest,DEN
+JST,PA,Johnstown,5843480,SkyWest,IAD ORD
+JBR,AR,Jonesboro,4530408,Southern,BNA STL
+JLN,MO,Joplin,6250434,SkyWest,DEN ORD
+LUP,HI,Kalaupapa,2439528,Southern,HNL MKK
+MUE,HI,Kamuela,1032161,Southern,OGG
+EAR,NE,Kearney,6748306,SkyWest,DEN
+IRK,MO,Kirksville,5971060,Contour,ORD DFW
+LNY,HI,Lanai,4682056,Southern,HNL OGG
+LNS,PA,Lancaster,5173875,SkyWest,ORD
+LAR,WY,Laramie,5784882,SkyWest,DEN
+LEB,NH,Lebanon,6584164,Cape Air,BOS HPN
+LBL,KS,Liberal,7469415,SkyWest,DEN
+MCN,GA,Macon,5426922,AEAS/Contour,BWI
+MBL,MI,Manistee,7551309,AEAS/Contour,ORD
+MWA,IL,Marion,4957031,American,ORD
+MCW,IA,Mason City,7485266,SkyWest,ORD
+MSS,NY,Massena,6044477,Boutique Air,BOS
+MAZ,PR,Mayaguez,2142458,Cape Air,SJU
+MCK,NE,McCook,4083955,Key Lime Air,DEN
+MCE,CA,Merced,5908551,Contour,LAX LAS
+MEI,MS,Meridian,6039733,SkyWest,IAH
+CNY,UT,Moab,5424337,SkyWest,SLC DEN
+MGW,WV,Morgantown,6860428,SkyWest,IAD ORD
+MSL,AL,Muscle Shoals,7263138,AEAS/Contour,CLT
+MKG,MI,Muskegon,7791603,Key Lime Air,ORD
+LBF,NE,North Platte,5861276,SkyWest,DEN
+OGS,NY,Ogdensburg,4996757,Breeze,RDU
+OWB,KY,Owensboro,5521400,Contour,ORD IAD
+PAH,KY,Paducah,4549562,SkyWest,ORD
+PGA,AZ,Page,5492029,AEAS/Contour,LAS PHX
+PKB,WV,Parkersburg,5784370,Contour,CLT
+PLN,MI,Pellston,4430840,SkyWest,DTW
+PDT,OR,Pendleton,4794536,Boutique Air,PDX
+PIR,SD,Pierre,5646188,SkyWest,DEN
+PBG,NY,Plattsburgh,7547573,AEAS/Contour,PHL
+PRC,AZ,Prescott,6731657,SkyWest,DEN LAX
+PQI,ME,Presque Isle,8700000,JetBlue,BOS
+PUB,CO,Pueblo,6836498,Key Lime Air,DEN
+UIN,IL,Quincy,6816475,Contour,ORD BNA
+RHI,WI,Rhinelander,4755240,SkyWest,MSP
+RKD,ME,Rockland,4161429,Cape Air,BOS
+RUT,VT,Rutland,3056208,Cape Air,BOS
+SLN,KS,Salina,6821745,SkyWest,DEN ORD
+SLK,NY,Saranac Lake,4496758,Cape Air,BOS JFK
+CIU,MI,Sault Ste. Marie,4984855,SkyWest,DTW MSP
+BFF,NE,Scottsbluff,5417929,SkyWest,DEN
+SOW,AZ,Show Low,6218938,AEAS/Contour,PHX
+SDY,MT,Sidney,6617558,Cape Air,BIL
+SVC,NM,Silver City,7485752,Advanced Air,ABQ PHX
+SUX,IA,Sioux City,6135381,SkyWest,DEN ORD
+SHD,VA,Staunton,6201352,SkyWest,ORD CLT
+TVF,MN,Thief River Falls,6529702,Key Lime Air,MSP
+TUP,MS,Tupelo,7634057,AEAS/Contour,BNA DFW
+VEL,UT,Vernal,5447040,Contour,PHX DEN
+VCT,TX,Victoria,6819058,SkyWest,IAH
+ALO,IA,Waterloo,5999431,SkyWest,ORD
+ART,NY,Watertown (NY),4370897,American,PHL
+ATY,SD,Watertown (SD),6490711,SkyWest,DEN MSP
+WYS,MT,West Yellowstone,3551023,SkyWest,DEN SLC
+OLF,MT,Wolf Point,3200505,Cape Air,BIL
+C05,AK,Chenega,389905,Alaska Air Transit,MRI
+UNK,AK,Unalakleet,3088439,Sterling,ANC
+ADK,AK,Adak,3290418,Alaska Airlines,ANC
+AKK,AK,Akhiok,568641,Island Air,ADQ
+7AK,AK,Akutan (fixed-wing),1828640,Grant Aviation,DUT
+KQA,AK,Akutan (helicopter),1613950,Maritime Helicopters,7AK
+AOS,AK,Amook Bay,21526,Island Air,ADQ
+AGN,AK,Angoon,440619,Alaska Seaplanes,JNU
+AKB,AK,Atka,2458764,Grant Aviation,DUT
+CEM,AK,Central,256801,Warbelow's,FAI
+KCG,AK,Chignik,832409,Grant Aviation,AKN
+KCQ,AK,Chignik Lake,832409,Grant Aviation,AKN
+CZN,AK,Chisana,229880,40-Mile Air,TKJ
+IRC,AK,Circle,256801,Warbelow's,FAI
+CLP,AK,Clark's Point,263120,Grant Aviation,DLG
+CDV,AK,Cordova,5718676,Alaska Airlines,ANC JNU
+DM2,AK,Diomede,1081600,Pathfinder,OME
+EGX,AK,Egegik,206947,Grant Aviation,AKN
+KEK,AK,Ekwok,276193,Grant Aviation,DLG
+ELV,AK,Elfin Cove,548306,Alaska Seaplanes,JNU
+EXI,AK,Excursion Inlet,54308,Ward Air,JNU
+KFP,AK,False Pass,724140,Grant Aviation,CDB
+GKN,AK,Gulkana,450261,Reeve,ANC
+GST,AK,Gustavus,506894,Alaska Airlines,JNU
+HKB,AK,Healy Lake,240860,Wright Air,FAI
+HYG,AK,Hydaburg,341029,Taquan,WFB
+IGG,AK,Igiugig,374609,Grant Aviation,AKN
+KAE,AK,Kake,958621,Alaska Seaplanes,JNU
+KYK,AK,Karluk,553246,Island Air,ADQ
+KVC,AK,King Cove,1634887,Grant Aviation,CDB
+KKB,AK,Kitoi Bay,21526,Island Air,ADQ
+KGK,AK,Koliganek,1001164,Grant Aviation,DLG
+LMA,AK,Lake Minchumina,234900,Wright Air,FAI
+KLN,AK,Larsen Bay,239680,Island Air,ADQ
+ALZ,AK,Lazy Bay/Alitak,172210,Island Air,ADQ
+KLL,AK,Levelock,313368,Grant Aviation,AKN
+MLY,AK,Manley Hot Springs,124300,Wright Air,FAI
+KMO,AK,Manokotak,526506,Grant Aviation,DLG
+MYK,AK,May Creek,271438,Copper Valley,GKN
+MXY,AK,McCarthy,271438,Copper Valley,GKN
+MCG,AK,McGrath,585786,Alaska Air Transit,MRI
+MTM,AK,Metlakatla,1666538,Taquan,WFB
+MNT,AK,Minto,124300,Wright Air,FAI
+KMY,AK,Moser Bay,86105,Island Air,ADQ
+KNW,AK,New Stuyahok,622081,Grant Aviation,DLG
+IKO,AK,Nikolski,554697,Grant Aviation,DUT
+KOY,AK,Olga Bay,86105,Island Air,ADQ
+PEC,AK,Pelican,1040497,Alaska Seaplanes,JNU
+KPV,AK,Perryville,1865024,Grant Aviation,AKN
+PSG,AK,Petersburg,2395607,Alaska Airlines,JNU KTN
+PIP,AK,Pilot Point,288593,Grant Aviation,AKN
+PTD,AK,Port Alexander,151700,Baranautica,SIT
+KPY,AK,Port Bailey,43053,Island Air,ADQ
+PTH,AK,Port Heiden,383097,Grant Aviation,AKN
+KPR,AK,Port Williams,43053,Island Air,ADQ
+SYB,AK,Seal Bay,86105,Island Air,ADQ
+SWD,AK,Seward,778647,Arctic Legacy Aviation,ANC
+SKW,AK,Skwentna,46815,Spernak,MRI
+WSN,AK,South Naknek,299582,Grant Aviation,AKN
+STG,AK,St. George,2202255,Grant Aviation,DUT
+KSM,AK,St. Mary's,3413321,Sterling,ANC
+SNP,AK,St. Paul Island,8422715,Sterling,ANC
+TEK,AK,Tatitlek,289510,Alaska Air Transit,MRI
+TKE,AK,Tenakee,316645,Alaska Seaplanes,JNU
+TWA,AK,Twin Hills,430107,Grant Aviation,DLG
+UGI,AK,Uganik,86105,Island Air,ADQ
+UGS,AK,Ugashik,288593,Grant Aviation,AKN
+VDZ,AK,Valdez,5632067,Reeve,ANC FAI
+KWP,AK,West Point,107632,Island Air,ADQ
+WRG,AK,Wrangell,2709315,Alaska Airlines,JNU KTN
+YAK,AK,Yakutat,5815877,Alaska Airlines,ANC JNU
+KZB,AK,Zachar Bay,107632,Island Air,ADQ

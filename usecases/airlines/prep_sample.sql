@@ -93,6 +93,14 @@ COPY (SELECT CAST(src AS BIGINT) AS src, CAST(dst AS BIGINT) AS dst,
       FROM pairs WHERE false)
   TO '{out}/freight.parquet';
 
+-- Nor months: OpenFlights is one snapshot. An empty monthly network, as
+-- freight.parquet.
+COPY (SELECT CAST(src AS BIGINT) AS src, CAST(dst AS BIGINT) AS dst,
+             CAST(NULL AS INT) AS year, CAST(NULL AS INT) AS month,
+             CAST(NULL AS BIGINT) AS passengers, CAST(NULL AS BIGINT) AS seats
+      FROM pairs WHERE false)
+  TO '{out}/monthly.parquet';
+
 -- What was left out, for PROVENANCE.md.
 SELECT (SELECT count(*) FROM raw_routes) AS routes_read,
        (SELECT count(*) FROM resolved WHERE stops <> '0') AS with_stops,

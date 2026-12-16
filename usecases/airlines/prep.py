@@ -95,6 +95,7 @@ def sample(raw: Path, out: Path, ursa: str) -> None:
     )
     # The last statement is a one-row SELECT of the counts: the output's last two lines.
     last = run_sql(ursa, sql).strip().splitlines()[-2:]
+    shutil.copyfile(HERE / "eas.csv", out / "eas.csv")
     c = {k: int(v) for k, v in next(csv.DictReader(last)).items()}
     lines = [
         "# Provenance of this sample",
@@ -120,7 +121,7 @@ def sample(raw: Path, out: Path, ursa: str) -> None:
         "",
     ]
     (out / "PROVENANCE.md").write_text("\n".join(lines))
-    for k in ("nodes", "edges", "freight"):
+    for k in ("nodes", "edges", "freight", "monthly"):
         p = out / f"{k}.parquet"
         print(f"wrote {p} ({p.stat().st_size:,} bytes)")
     print(f"{c['airports']:,} airports, {c['pairs']:,} routes")
@@ -168,10 +169,12 @@ def build_mid(files: list[str], airports: str, out: Path, ursa: str) -> None:
         .read_text()
         .replace("{t100}", "[" + ", ".join(f"'{f}'" for f in files) + "]")
         .replace("{airports}", airports)
+        .replace("{code_changes}", (HERE / "code_changes.csv").as_posix())
         .replace("{out}", out.resolve().as_posix())
     )
     run_sql(ursa, sql)
-    for k in ("nodes", "edges", "freight"):
+    shutil.copyfile(HERE / "eas.csv", out / "eas.csv")
+    for k in ("nodes", "edges", "freight", "monthly"):
         p = out / f"{k}.parquet"
         print(f"wrote {p} ({p.stat().st_size:,} bytes)")
 
