@@ -84,6 +84,7 @@ fn the_catalog_lists_every_function() {
         got,
         [
             "articulation_points",
+            "assortativity",
             "avg_path_length",
             "betweenness",
             "bridges",
@@ -96,13 +97,18 @@ fn the_catalog_lists_every_function() {
             "describe",
             "diameter",
             "edge_betweenness",
+            "eigenvector",
             "harmonic",
+            "katz",
             "label_propagation",
             "layout_fa2",
             "layout_fr",
             "louvain",
             "neighbors_agg",
             "pagerank",
+            "robustness",
+            "strength",
+            "transitivity",
             "triangle_count",
         ]
     );
@@ -225,9 +231,12 @@ fn weights_directions_and_dtypes_are_where_listed() {
             "betweenness",
             "closeness",
             "edge_betweenness",
+            "eigenvector",
             "harmonic",
+            "katz",
             "louvain",
-            "pagerank"
+            "pagerank",
+            "strength"
         ]
     );
     assert_eq!(
@@ -236,8 +245,11 @@ fn weights_directions_and_dtypes_are_where_listed() {
             "betweenness",
             "closeness",
             "clustering_coefficient",
+            "eigenvector",
+            "katz",
             "neighbors_agg",
-            "pagerank"
+            "pagerank",
+            "strength"
         ]
     );
     assert_eq!(with(|s| s.reads_attribute()), ["neighbors_agg"]);
@@ -251,6 +263,9 @@ fn weights_directions_and_dtypes_are_where_listed() {
         "neighbors_agg",
         "density",
         "describe",
+        "strength",
+        "eigenvector",
+        "katz",
     ] {
         assert_eq!(lookup(name).unwrap().directions(), ALL_DIRECTIONS, "{name}");
     }
@@ -259,6 +274,8 @@ fn weights_directions_and_dtypes_are_where_listed() {
         "louvain",
         "layout_fr",
         "connected_components",
+        "robustness",
+        "transitivity",
     ] {
         assert!(lookup(name).unwrap().directions().is_empty(), "{name}");
     }
@@ -294,12 +311,19 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             // Its value column, after the keys, is a metric.
             ("edge_betweenness", Some(Metric)),
             ("core_number", Some(Metric)),
+            ("strength", Some(Metric)),
+            ("eigenvector", Some(Metric)),
+            ("katz", Some(Metric)),
+            // Its removal order and the size left are both quantities.
+            ("robustness", Some(Metric)),
             ("layout_fa2", None),
             ("layout_fr", None),
             ("neighbors_agg", Some(Metric)),
             ("density", None),
             ("avg_path_length", None),
             ("diameter", None),
+            ("transitivity", None),
+            ("assortativity", None),
             ("describe", None),
         ]
     );
@@ -1502,5 +1526,31 @@ fn a_run_that_stops_at_max_iter_is_a_caveat() {
             }],
             "{name} {args:?}"
         );
+    }
+}
+
+/// The function reference is generated from these docs, so a parameter's
+/// text is the one place that says what it does (URSA-150): every iterative
+/// function's `tol` states Ursa's own stop, the unscaled L1 change, and
+/// names NetworkX's node count × tol only as NetworkX's.
+#[test]
+fn every_tol_states_the_unscaled_stop() {
+    for spec in FUNCTIONS {
+        for p in spec.params.iter().filter(|p| p.name == "tol") {
+            assert!(
+                p.doc.contains("less than tol in total (L1)"),
+                "{}: {}",
+                spec.name,
+                p.doc
+            );
+            if let Some(at) = p.doc.find("node count") {
+                assert!(
+                    p.doc[..at].contains("NetworkX"),
+                    "{}: node count × tol is NetworkX's stop, not Ursa's: {}",
+                    spec.name,
+                    p.doc
+                );
+            }
+        }
     }
 }

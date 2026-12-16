@@ -37,11 +37,11 @@ Parameters are named, and every one has a default: `pagerank(karate, damping => 
 
 What there is:
 
-- **Centrality:** `pagerank`, `degree`, `betweenness`, `closeness`, `harmonic`, and `edge_betweenness` for edges (below).
+- **Centrality:** `pagerank`, `degree`, `strength` (weighted degree), `betweenness`, `closeness`, `harmonic`, `eigenvector`, `katz`, and `edge_betweenness` for edges (below).
 - **Communities and components:** `louvain`, `label_propagation`, `connected_components`.
 - **Structure:** `triangle_count` and `clustering_coefficient`.
-- **Weak points:** `articulation_points`, `bridges` and `core_number` (below).
-- **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter` and `describe`.
+- **Weak points:** `articulation_points`, `bridges`, `core_number` and `robustness`, the network's attack curve (below).
+- **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter`, `transitivity`, `assortativity` and `describe`.
 - **Neighbour aggregation:** `neighbors_agg`, a value of each node aggregated over its neighbours.
 - **Layouts:** `layout_fa2` and `layout_fr`, a position (`x`, `y`) for each node.
 - **Traversals:** `hop`, `random_walk`, `shortest_path`, `distances` and `induced_edges` (below).
@@ -59,7 +59,7 @@ Every edge is stored from `src` to `dst`. Algorithms that walk edges take a `dir
 | `'in'`                | edges into a node         |
 | `'both'`              | edges in either direction |
 
-The karate edges are stored once per friendship, so `direction => 'both'` gives the undirected answer. Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `louvain`, `label_propagation`, `articulation_points`, `bridges` and `core_number` read the graph as undirected.
+The karate edges are stored once per friendship, so `direction => 'both'` gives the undirected answer. Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `label_propagation`, `articulation_points`, `bridges`, `core_number` and `robustness` read the graph as undirected.
 
 ## Weights
 
@@ -149,6 +149,53 @@ LIMIT 3;
 
 Unscaled, every member that reaches only its own contacts (all at distance 1) scores 1, whether it reaches three members or one; scaled, each scores by how much of the club it reaches.
 
+## Strength, eigenvector and Katz
+
+`strength` is the weighted degree: the total weight of a node's edges, in the direction asked (NetworkX's `G.degree(weight=...)`). On a route network weighted by passengers it is the passengers through each airport; without a weight it is `degree`, as a number. The characters of Les Misérables who share the most scenes:
+
+```sql
+SELECT id, strength
+FROM strength(lesmis, weight => weight, direction => 'both')
+ORDER BY strength DESC
+LIMIT 3;
+```
+
+```text
+┌──────────┬──────────┐
+│    id    │ strength │
+│   Utf8   │ Float64  │
+├──────────┼──────────┤
+│ Valjean  │    158.0 │
+│ Marius   │    104.0 │
+│ Enjolras │     91.0 │
+└──────────┴──────────┘
+```
+
+`eigenvector` scores a node by the scores of the nodes that link to it: central when central nodes point to it. `katz` counts every walk into a node, a walk of `k` edges weighted `alpha^k`, plus 1 for the node itself, so every node scores, where `eigenvector` gives most nodes of a directed graph that is not strongly connected a score near 0. Both follow NetworkX (`eigenvector_centrality` and `katz_centrality` with `beta = 1`): a node sums over its in-edges, times the weight, and the scores are scaled to unit length. `direction => 'in'` sums over the out-edges instead, and `'both'` reads the graph as undirected, which is what most questions about a network of ties want:
+
+```sql
+SELECT id, round(eigenvector, 4) AS eigenvector, round(katz, 4) AS katz,
+       round(pagerank, 4) AS pagerank
+FROM algorithms(karate, eigenvector(direction => 'both'), katz(direction => 'both'),
+                pagerank(direction => 'both'))
+ORDER BY eigenvector DESC
+LIMIT 4;
+```
+
+```text
+┌───────┬─────────────┬─────────┬──────────┐
+│  id   │ eigenvector │  katz   │ pagerank │
+│ Int64 │   Float64   │ Float64 │ Float64  │
+├───────┼─────────────┼─────────┼──────────┤
+│    33 │      0.3734 │  0.3314 │   0.1009 │
+│     0 │      0.3555 │  0.3213 │    0.097 │
+│     2 │      0.3172 │  0.2658 │   0.0571 │
+│    32 │      0.3086 │  0.2751 │   0.0717 │
+└───────┴─────────────┴─────────┴──────────┘
+```
+
+Both stop as `pagerank` does (see below). `katz` converges only when `alpha` (0.1 by default) is below 1 over the largest eigenvalue of the adjacency; with a larger one the scores grow without bound, and the call stops after a few rounds with a notice that says so.
+
 ## Converged and exact answers
 
 A function whose default gives an answer that is not final says so in a notice: a line on stderr starting `ursa: `, beside the result, whether the function runs alone or in `algorithms(...)`. `SET ursa.notices = 'off'` silences them.
@@ -159,6 +206,7 @@ A function whose default gives an answer that is not final says so in a notice: 
   ursa: pagerank() did not converge in 100 iterations (max_iter => 100), so its scores are approximate; pass a larger max_iter, such as max_iter => 1000
   ```
 
+- **`eigenvector`** and **`katz`** stop as `pagerank` does, once a round changes the scores by less than `tol` (1e-6) in total, or at `max_iter => 1000` rounds, with the same notice. NetworkX's stop is again node count × `tol`.
 - **`label_propagation`** sweeps until a sweep changes no label, or `max_iter => 100` sweeps, with the same notice if labels are still changing.
 - **`diameter`** is exact by default when a breadth-first search from every node takes at most 2^30 node and edge visits (every graph of up to 4,096 nodes and 258,000 edges, more nodes on sparser graphs). On a larger graph it is a lower bound from 128 sources, with a notice that says so; `approximate => false` gives the exact diameter on any graph, and `approximate => true` always gives the bound, without a notice.
 
@@ -265,6 +313,52 @@ ORDER BY core_number DESC;
 
 `articulation_points` and `core_number` run inside `algorithms` like any per-node function; `bridges`, whose rows are edges, runs on its own.
 
+### Robustness: closing nodes one by one
+
+`robustness` removes the nodes one at a time and measures, after each removal, the largest connected part left, reading edges as undirected: the attack curve of network science. Each node's row has `removed`, its place in the order (from 1), and `largest_component`, the size of the largest part once it and every node before it are gone. `order` is `'degree'` (the most neighbours first, counted once on the whole graph), `'adaptive'` (counted again on what is left after each removal, a harder attack) or `'random'` (failures, not an attack, by `seed`). Ties go to the node first in the graph. Removing the club's best-connected members:
+
+```sql
+SELECT id, removed, largest_component
+FROM robustness(karate)
+WHERE removed <= 4
+ORDER BY removed;
+```
+
+```text
+┌───────┬─────────┬───────────────────┐
+│  id   │ removed │ largest_component │
+│ Int64 │ UInt32  │      UInt32       │
+├───────┼─────────┼───────────────────┤
+│    33 │       1 │                33 │
+│     0 │       2 │                26 │
+│    32 │       3 │                20 │
+│     2 │       4 │                10 │
+└───────┴─────────┴───────────────────┘
+```
+
+To remove nodes by any score, highest first, give the scores as `values => (SELECT id, value FROM ...)` or `attribute => <expr>`, as `articulation_points` takes its weights: passengers, PageRank, betweenness. A node with no score goes last. The mean of the curve over the node count is the robustness index `R` (Schneider et al. 2011): near 0.5 for a network that holds together until the end, small for one that falls apart early. Comparing three orders on the club:
+
+```sql
+SELECT 'degree' AS removal, round(avg(largest_component) / count(*), 3) AS r FROM robustness(karate)
+UNION ALL
+SELECT 'adaptive', round(avg(largest_component) / count(*), 3) FROM robustness(karate, order => 'adaptive')
+UNION ALL
+SELECT 'betweenness', round(avg(largest_component) / count(*), 3)
+FROM robustness(karate, values => (SELECT id, betweenness FROM betweenness(karate, direction => 'both')))
+ORDER BY r;
+```
+
+```text
+┌─────────────┬─────────┐
+│   removal   │    r    │
+│    Utf8     │ Float64 │
+├─────────────┼─────────┤
+│ adaptive    │   0.136 │
+│ degree      │   0.142 │
+│ betweenness │   0.145 │
+└─────────────┴─────────┘
+```
+
 ### Edge betweenness
 
 `edge_betweenness` scores edges instead of nodes: for each edge, how many pairs of nodes have their shortest paths along it, a pair with several shortest paths split evenly over them (NetworkX's `edge_betweenness_centrality`, unnormalized). The busiest edges are the ones a network leans on, often bridges between groups. It returns one row per edge, `src`, `dst` and `edge` as `bridges` does, then the score, in edge-table order. It takes `weight`, `sample`, `seed` and `direction` as `betweenness` does. With `direction => 'both'` an edge stored both ways is one edge, named by its first row; otherwise every row is its own edge, so two rows the same way share their pairs. In the karate club, the busiest ties run from the instructor, node 0:
@@ -288,6 +382,27 @@ LIMIT 3;
 ```
 
 Like `bridges`, it runs on its own, not inside `algorithms`.
+
+## The whole network: transitivity and assortativity
+
+Two statistics describe how a network is wired, one row each. `transitivity` is the share of connected triples (two edges at a node) that close into a triangle, `nx.transitivity`, and `triangles` the number of triangles, each counted once, reading edges as undirected. `assortativity` is the correlation of the degrees at the two ends of an edge (Newman's degree assortativity, `nx.degree_assortativity_coefficient`): positive when hubs link to hubs, as in most social networks, and negative when hubs link to small nodes, as in route and technological networks. `direction => 'both'` reads the graph as undirected; the default, `'out'`, pairs each edge's source out-degree with its target in-degree. It is NULL when undefined, as on a graph whose nodes all have the same degree.
+
+```sql
+SELECT round(t.transitivity, 4) AS transitivity, t.triangles,
+       round(a.assortativity, 4) AS assortativity
+FROM transitivity(karate) t, assortativity(karate, direction => 'both') a;
+```
+
+```text
+┌──────────────┬───────────┬───────────────┐
+│ transitivity │ triangles │ assortativity │
+│   Float64    │   Int64   │    Float64    │
+├──────────────┼───────────┼───────────────┤
+│       0.2557 │        45 │       -0.4756 │
+└──────────────┴───────────┴───────────────┘
+```
+
+The club's instructor and president each lead a group of members with few ties of their own, so its hubs link to small nodes: a negative assortativity.
 
 ## What if a node or an edge closed?
 

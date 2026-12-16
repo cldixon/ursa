@@ -465,8 +465,9 @@ async fn planning_errors() {
             "there is no graph function 'bellman_ford'. The graph functions are: degree, \
              pagerank, connected_components, triangle_count, clustering_coefficient, \
              betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, \
-             edge_betweenness, core_number, layout_fa2, layout_fr, neighbors_agg, density, \
-             avg_path_length, diameter, describe, hop, shortest_path, distances, random_walk, \
+             edge_betweenness, core_number, strength, eigenvector, katz, robustness, layout_fa2, \
+             layout_fr, neighbors_agg, density, avg_path_length, diameter, transitivity, \
+             assortativity, describe, hop, shortest_path, distances, random_walk, \
              induced_edges, max_flow, max_flow_edges, min_cut, algorithms",
         ),
         (

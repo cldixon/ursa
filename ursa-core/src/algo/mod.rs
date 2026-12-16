@@ -19,6 +19,7 @@
 mod betweenness;
 mod bfs;
 mod biconnected;
+mod centrality;
 mod closeness;
 mod clustering;
 mod components;
@@ -45,6 +46,7 @@ mod propagation;
 pub mod quadtree;
 mod random_walk;
 mod rng;
+mod robustness;
 mod slot_weights;
 mod subgraph;
 mod subrounds;
@@ -63,6 +65,9 @@ pub use bfs::{
 pub use biconnected::{
     articulation_points, articulation_points_from, bridges, bridges_from, lowpoint, lowpoint_over,
     stranded_weight, ArticulationPoints, Bridges, Lowpoint,
+};
+pub use centrality::{
+    eigenvector, katz, strength, PowerIteration, RISING_ROUNDS as KATZ_RISING_ROUNDS,
 };
 pub use closeness::{
     closeness, closeness_directed, closeness_weighted, closeness_weighted_directed, harmonic,
@@ -99,6 +104,7 @@ pub use pagerank::{pagerank, pagerank_weighted, PageRank, PageRankParams};
 #[doc(hidden)]
 pub use pagerank::{pagerank_pull, pagerank_with_budget};
 pub use random_walk::{random_walk, random_walk_masked, Walks};
+pub use robustness::{attack, Attack, AttackOrder};
 pub use subgraph::{without_nodes, Subgraph};
 pub use triangle::{
     per_node_triangles, triangle_count, triangles_and_degrees, triangles_only, undirected_view,

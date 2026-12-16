@@ -532,7 +532,11 @@ fn values_node(
         || weighs && kernels::is_ordered(value)
     {
         return Err(plan(format!(
-            "{f}({param} =>): the node weights must be numbers; got a column of type {value}"
+            "{f}({param} =>): the node {} must be numbers; got a column of type {value}",
+            match functions::orders_by_node_values(spec) {
+                true => "scores",
+                false => "weights",
+            }
         )));
     }
     if kernels::is_ordered(value) {

@@ -14,6 +14,32 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **Algorithms round 5: robustness, eigenvector and Katz centrality,
+  strength, transitivity and assortativity.** Six graph functions, each
+  checked against NetworkX 3.7 (`ursa-engine/tests/round5.rs`):
+  - `robustness(g, order => 'degree' | 'adaptive' | 'random', seed =>)`,
+    the attack curve: nodes are removed one at a time, and each node's row
+    says its place in the order (`removed`) and the largest weak component
+    left once it and every node before it are gone (`largest_component`).
+    `values => (SELECT id, score ...)` or `attribute =>` removes by any score
+    instead (passengers, PageRank), highest first. `avg(largest_component) /
+    count(*)` is the robustness index R. One union-find pass, backwards,
+    O((n + m) α(n)).
+  - `eigenvector(g, weight, direction, max_iter, tol)` and `katz(g, alpha,
+    ...)`: NetworkX's `eigenvector_centrality` and `katz_centrality` (beta 1,
+    normalized), summing over in-edges, with the directions `pagerank` has.
+    They stop as `pagerank` does, on an L1 change under `tol`, and give a
+    notice when `max_iter` (1000) comes first; a `katz` whose
+    `alpha` is too large stops as soon as its scores keep growing, with a
+    notice that says so.
+  - `strength(g, weight, direction)`: the weighted degree,
+    `G.degree(weight=)`.
+  - `transitivity(g)`: `nx.transitivity` and the triangle count as an
+    integer, one row (URSA-151): no more `sum(triangle_count) / 3`, which
+    returned `45.0000`.
+  - `assortativity(g, direction => 'out' | 'both')`: degree assortativity,
+    `nx.degree_assortativity_coefficient`, NULL where NetworkX gives NaN.
+
 - **DuckPGQ's `SUMMARIZE PROPERTY GRAPH`** (URSA-142 follow-up). It returns
   DuckPGQ's summary: a row per vertex and edge table, with 22 columns
   (counts, distinct keys, isolated sources and destinations, in- and
@@ -479,6 +505,13 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   file: it builds the index again.
 
 ### Fixed
+
+- **The function reference no longer contradicts the algorithms page on
+  PageRank's `tol`** (URSA-150). It said the stop was node count × `tol`,
+  as NetworkX's; the engine stops on an L1 change under `tol`, unscaled,
+  since URSA-132. The parameter's text, from which the reference is
+  generated, now says so, its NetworkX call is `tol=tol / n`, and a test
+  holds every `tol` to it.
 
 - **A weighted algorithm over a filtered view of a large file no longer
   aborts on a 16 GB machine.** Its weight column reserved the row count the

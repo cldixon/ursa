@@ -117,12 +117,10 @@ pub fn batch(
             };
             let inputs = Inputs {
                 weights,
-                attribute: o
-                    .call
-                    .spec()
-                    .reads_attribute()
-                    .then_some(node_values)
-                    .flatten(),
+                attribute: (o.call.spec().reads_attribute()
+                    || super::functions::orders_by_node_values(o.call.spec()))
+                .then_some(node_values)
+                .flatten(),
             };
             let column = eval
                 .column(&o.call, inputs, o.field, OutputDtype::F64)
