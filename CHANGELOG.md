@@ -40,6 +40,23 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   - `assortativity(g, direction => 'out' | 'both')`: degree assortativity,
     `nx.degree_assortativity_coefficient`, NULL where NetworkX gives NaN.
 
+- **DuckPGQ's `SUMMARIZE PROPERTY GRAPH`** (URSA-142 follow-up). It returns
+  DuckPGQ's summary: a row per vertex and edge table, with 22 columns
+  (counts, distinct keys, isolated sources and destinations, in- and
+  out-degree average, least, greatest and quartiles). It runs as a
+  statement, as a subquery (`FROM (SUMMARIZE PROPERTY GRAPH g)`), and as
+  `summarize_property_graph('g')`, and tables are named as the graph's
+  definition wrote them. It used to return `describe(g)`'s row, and only
+  for a graph of one edge table; `describe(g, vertex, edge)` is unchanged.
+
+- **An edge between two vertex tables may mix key types** (URSA-142
+  follow-up). `ticket_flights SOURCE KEY (ticket_no) REFERENCES tickets
+  DESTINATION KEY (flight_id) REFERENCES flights`, from a text key to an
+  integer one, is accepted, and `GRAPH_TABLE` matches through it. Such an
+  edge never needed one id type: algorithms and repeated edges already run
+  only over edges within one vertex table. DuckPGQ's docs examples: 53 of
+  58 run as written, up from 51.
+
 - **A row value before `IN (subquery)`** (URSA-165). `WHERE (src, dst)
   NOT IN (SELECT src, dst FROM q)` runs, as in DuckDB and Postgres, as a
   condition of `WHERE` or `HAVING`; it used to fail with "Too many columns!".

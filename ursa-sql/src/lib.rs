@@ -42,6 +42,7 @@ mod row_in;
 mod settings;
 mod source_map;
 pub mod span;
+mod summarize;
 
 pub use database::{open_database, open_session};
 pub use parser::{
@@ -218,6 +219,8 @@ pub(crate) async fn run(ctx: &SessionContext, statement: UrsaStatement) -> Resul
             duckdb::accept(&mut statement)?;
             // `(a, b) [NOT] IN (SELECT x, y …)` (URSA-165).
             let row_in = row_in::rewrite(&mut statement)?;
+            // DuckPGQ's `summarize_property_graph('g')` (see `summarize`).
+            summarize::expand(ctx, &mut statement).await?;
             // Foreign keys, which DataFusion refuses, kept by Ursa (URSA-142).
             let foreign_keys = foreign_keys::take(ctx, &mut statement)?;
             let written = statement.as_ref().clone();

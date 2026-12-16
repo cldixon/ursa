@@ -112,11 +112,6 @@ id     = "docs/home/3"
 kind   = "deliberate"
 reason = "element_id(p) lists the nodes' keys in Ursa, DuckPGQ their rowids (see docs/sql_pgq/9)."
 
-[[difference]]
-id     = "docs/home/7"
-kind   = "unsupported"
-reason = "An edge table whose two key columns have different types: ticket_flights goes from a text ticket_no to an integer flight_id."
-error  = "must both be integers or both be strings"
 
 [[difference]]
 id     = "docs/home/8"
@@ -129,11 +124,6 @@ id     = "docs/home/12"
 kind   = "deliberate"
 reason = "A GRAPH_TABLE without COLUMNS returns every named node's and edge's properties in Ursa, as COLUMNS (*) does (#413). DuckPGQ on DuckDB 2.0 returns only the nodes'. Whether to follow is open; see the PR for URSA-142."
 
-[[difference]]
-id     = "docs/property_graph/3"
-kind   = "unsupported"
-reason = "SUMMARIZE PROPERTY GRAPH is a statement, not a subquery, in Ursa, and returns describe(g)'s one row for a graph of one edge table. DuckPGQ returns a row per vertex and edge table, with counts and degree quartiles (URSA-145)."
-error  = "Expected: \\), found: GRAPH"
 
 [[difference]]
 id     = "docs/property_graph/4"

@@ -194,8 +194,12 @@ impl<'a> UrsaParser<'a> {
         // SQL/PGQ's GRAPH_TABLE ( … ), which sqlparser cannot parse, becomes
         // the table function graph_table('…') first (see `graph_table`).
         let mut map = SourceMap::new(sql);
+        // DuckPGQ's `(SUMMARIZE PROPERTY GRAPH g)` as a subquery becomes a
+        // call of `summarize_property_graph('g')` (see `summarize`).
+        map.push(crate::summarize::rewrite_mapped(sql, dialect));
         map.push(crate::graph_table::rewrite_graph_tables_mapped(
-            sql, dialect,
+            map.text(),
+            dialect,
         ));
         // DuckDB's `FROM t [WHERE …]` becomes `SELECT * FROM t [WHERE …]`.
         map.push(crate::from_first::rewrite_from_first_mapped(
