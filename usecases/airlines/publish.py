@@ -54,6 +54,8 @@ REPO = HERE.parent.parent
 BUCKET = "ursa-datasets"
 PREFIX = "usecases/airlines/v1"
 BASE_URL = f"https://data.ursagraph.dev/{PREFIX}"
+# The prepared files of each size, under mid/ and sample/.
+PREPARED = ("nodes.parquet", "edges.parquet", "freight.parquet", "monthly.parquet", "eas.csv")
 API = "https://api.cloudflare.com/client/v4"
 # Cloudflare turns away Python's default User-Agent.
 USER_AGENT = "ursa-usecases (+https://ursagraph.dev)"
@@ -64,6 +66,7 @@ CONTENT_TYPES = {
     ".dat": "text/plain; charset=utf-8",
     ".asc": "text/plain; charset=utf-8",
     ".md": "text/markdown; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
 }
 
 T100_SOURCE = {
@@ -261,7 +264,7 @@ def main() -> int:
             ursa,
         )
         first, last = (f"{p.parts[-3][5:]}-{p.parts[-2][6:]}" for p in (months[0], months[-1]))
-        for name in ("nodes.parquet", "edges.parquet", "freight.parquet"):
+        for name in PREPARED:
             add(
                 stage / "mid" / name,
                 f"mid/{name}",
@@ -269,7 +272,7 @@ def main() -> int:
                 "prepared",
             )
 
-    for name in ("nodes.parquet", "edges.parquet", "freight.parquet"):
+    for name in PREPARED:
         add(
             HERE / "sample" / name,
             f"sample/{name}",

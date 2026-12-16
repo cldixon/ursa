@@ -23,6 +23,8 @@ storm, a strike, a runway closure).
 | `nodes.parquet` | `id` (BIGINT, the source's airport id), `code` (IATA, else ICAO), `name`, `city`, `country`, `lat`, `lon`; on T-100, airports with freight routes only too |
 | `edges.parquet` | `src`, `dst`, `airlines`, `carriers`, `operators`, `operated_by`, `distance_km`, `passengers`, `seats` (the last two NULL in the sample; T-100 only) |
 | `freight.parquet` | `src`, `dst`, `freight` (pounds, every service class), `belly_freight` (the part on scheduled passenger flights); T-100 only, empty in the sample |
+| `monthly.parquet` | `src`, `dst`, `year`, `month`, `passengers`, `seats`: the passenger routes month by month; T-100 only, empty in the sample |
+| `eas.csv` | `code`, `state`, `community`, `annual_subsidy_usd`, `carrier`, `hubs`: DOT's Essential Air Service communities (see "Data and licence"); the same file in both sizes |
 
 **The edges are an aggregation.** `routes.dat` has one row per airline per
 route, so a graph of airports needs a `GROUP BY` first: one edge per airport
@@ -70,8 +72,15 @@ and a real network, not today's schedule.
 | `17-freight-only.sql` | How much of the freight network has no passenger service, and how much freight rides in passenger planes (T-100 only) |
 | `18-stranded-passengers.sql` | Which airport's closure strands the most passengers (`articulation_points` with `values =>`) |
 | `19-stranded-towns.sql` | For the five worst of those, which towns are cut off (`connected_components` once per hub, in a `LATERAL` join) |
+| `20-monthly-network.sql` | Month by month: airports, routes, passengers and the top five by PageRank on that month's graph (T-100 only) |
+| `21-seasonal-swings.sql` | Which airports rise and fall with the seasons (best and worst monthly rank; T-100 only) |
+| `22-seasonal-routes.sql` | The busiest routes flown in fewer than 12 of the months (T-100 only) |
+| `23-year-over-year.sql` | The same months a year apart: routes that appeared and disappeared, and passengers (T-100 only) |
+| `24-new-and-gone-routes.sql` | The busiest of those routes each way (T-100 only) |
+| `25-freight-regions.sql` | Louvain on the freight network: its regions and what anchors them (T-100 only) |
+| `26-eas-stranded.sql` | Which single closures cut off Essential Air Service towns, and the subsidy those routes carry |
 
-`setup.sql` defines four graphs, each a view and a `CREATE PROPERTY GRAPH`:
+`setup.sql` defines five graphs, each a view and a `CREATE PROPERTY GRAPH`:
 
 - `flights`: airports and routes (the passenger network). `airports` is the
   airports with a route; `all_airports` adds the freight-only ones.
@@ -85,6 +94,13 @@ and a real network, not today's schedule.
   routes joined to their airports' countries.
 - `freight`: airports and an edge per airport pair with freight flown,
   weighted by pounds (`freight.parquet`; empty in the sample).
+- `monthly`: airports and an edge per airport pair and month
+  (`monthly.parquet`; empty in the sample). A query takes one month's graph
+  in a `LATERAL` call per month: the other months' edges weighted 0, and the
+  airports with no route that month left out with `exclude =>`. On February
+  2026 this gives exactly the PageRank of a graph built from that month alone.
+
+and the view `eas`, the Essential Air Service communities.
 
 ### What the sample says
 
@@ -180,8 +196,14 @@ passengers carried, sums passengers and seats per airport pair over the
 months, and joins the airports to OpenFlights' US airports by code for their
 ids, names and coordinates. The airports OpenFlights doesn't have (small
 Alaskan strips and seaplane bases, mostly) get ids from 100,000,000 up and no
-coordinates. On all 15 published months (2025-07 to 2026-09): 735 airports,
-15,382 routes, 1.06 billion passengers.
+coordinates. An airport whose code changed inside the window is one airport
+under its newest code: [`code_changes.csv`](code_changes.csv) lists them, so
+far only Palm Beach International, PBI until July 2026 and DJT from August.
+(Looking for others, a code that ends and another that starts in the same
+city a month later, finds only small fields with a month or two of charter
+flights.) On all 15 published months (2025-07 to 2026-09): 734 airports,
+15,300 routes, 1.06 billion passengers. `prep_mid.sql` also writes
+`monthly.parquet`, the same passenger rows by month, and copies `eas.csv`.
 
 `prep.py --size mid --from-r2` reads the months straight from R2 instead of
 the cache, and `run.py --size mid --data https://data.ursagraph.dev/usecases/airlines/v1/mid`
@@ -198,21 +220,49 @@ Reports: [local](reports/2026-12-14-cloud-4cpu-16gb-mid-0.16.0-dev.md),
 It is a US domestic graph, so queries 03 and 04 (Ushuaia to Svalbard) return
 no rows; the Denver and Anchorage questions are the interesting ones there.
 
-What the mid size says, on all 15 months (queries 16 to 19, the start of the
-second airlines study, URSA-159):
+What the mid size says, on all 15 months (queries 16 to 26, the second
+airlines study, URSA-159):
 
 - **Freight has its own hubs.** By PageRank on pounds of freight, Memphis
   (FedEx) and Louisville (UPS) lead; they rank 91st and 96th for passengers.
   Anchorage is third for freight and sixth for passengers, the only airport
   near the top of both. Then Cincinnati (Amazon, DHL) and Indianapolis.
-- **Most freight never meets a passenger.** Of 10,974 freight routes, 3,134
-  have no passenger service, and they carry 37.2% of the freight; 186
+- **Most freight never meets a passenger.** Of 10,928 freight routes, 3,129
+  have no passenger service, and they carry 37.1% of the freight; 186
   airports have freight routes only. Passenger planes' holds carry 5.2% of it.
 - **Closures, in passengers.** Closing Denver strands 13 towns where 215,835
   passengers boarded over the 15 months (Alliance, North Platte, Dodge City,
   Gillette and nine more); Anchorage 15 towns and 156,256; Guam 3 (Saipan,
   Tinian, Rota) and 125,749; Seattle only 2, Wenatchee and Walla Walla, but
   100,418; O'Hare 8 and 97,003.
+- **Freight regions are carriers, not places.** Louvain on the freight
+  network finds UPS's network (Anchorage, Louisville, Miami: 34% of the
+  freight), FedEx's (Memphis, Indianapolis, Newark: 29%), Amazon's and DHL's
+  (Cincinnati, Rockford, Houston: 26%) and the West Coast (Ontario, Los
+  Angeles, Oakland: 11%), where the passenger network's regions are
+  geographic (07-regions).
+- **Subsidised towns that hang on one hub.** 182 of DOT's 184 Essential Air
+  Service communities are in the network, and 53 of them are cut off by a
+  single closure; their routes carry $200 million of the $713 million a year
+  in contracts. Denver strands the most: 9 EAS towns, $55 million a year
+  (Alliance, Alamosa, Chadron, Dodge City, Devils Lake, Hays, North Platte,
+  Liberal, McCook). Then Anchorage 7, Boston 6 ($30 million), Billings 5,
+  O'Hare and Minneapolis 4 each.
+- **The core holds all year; the edge moves.** Denver has the highest
+  PageRank in every one of the 15 months, and the same five airports fill
+  the top five every month. Routes fall from 9,304 in July 2025 to 8,000 in
+  February 2026 and come back to 9,323 in July 2026. Florida rises in winter
+  (Fort Myers 66th in August, 35th in February; Palm Beach 73rd to 46th;
+  Miami 28th to 15th), as do San Juan, Maui and Honolulu.
+- **Seasonal routes.** The busiest routes flown in fewer than 12 months are
+  winter runs to Palm Springs from O'Hare and Minneapolis and summer runs to
+  Bangor from O'Hare and Charlotte.
+- **A year on.** Comparing July to September 2025 with July to September
+  2026: 2,164 routes appeared and 1,894 disappeared, of about 10,500, and
+  passengers fell 1.6% (221.9 million to 218.3 million). Wichita to Midway
+  and Little Rock to Nashville are the busiest new pairs; Dallas Love Field
+  to O'Hare the busiest gone. Without `code_changes.csv`, Palm Beach's
+  renamed routes would top the "appeared" list.
 
 ### Data on data.ursagraph.dev
 
@@ -226,7 +276,7 @@ listing each file's size, SHA-256, source and licence:
 | `openflights/{airports,airlines,routes}.dat` | OpenFlights at 2e38b7b, as downloaded |
 | `t100/raw/db28seg.dd.wac.YYYYMM.YYYYMM.asc` | T-100 Domestic Segment exports, as downloaded from BTS |
 | `t100/segment/year=YYYY/month=MM/data.parquet` | the same rows, one file per month, named columns ([`t100_segment.sql`](t100_segment.sql)) |
-| `mid/{nodes,edges,freight}.parquet` | the prepared T-100 graph over every published month (`freight.parquet` from the next `publish.py` run) |
+| `mid/{nodes,edges,freight,monthly}.parquet`, `mid/eas.csv` | the prepared T-100 graph over every published month |
 | `sample/{nodes,edges}.parquet` | the prepared OpenFlights graph, as in `sample/` |
 
 Ursa reads them where they are, with nothing downloaded:
@@ -365,3 +415,10 @@ in `jpatokal/openflights`). The committed sample is a derived database of them
 and is under the ODbL 1.0 too, with attribution in `sample/PROVENANCE.md`. The
 code here is under the repository's licences. Airports and airlines are not
 personal data. BTS T-100 is a US government work in the public domain.
+`eas.csv` is from the US Department of Transportation's
+[Essential Air Service status reports](https://www.transportation.gov/office-policy/aviation-policy/essential-air-service-reports),
+November 2026 (the 48 states, Hawaii and Puerto Rico, and Alaska), also a US
+government work: one row per community and airport code, the passenger
+contract's annual subsidy as of 1 November 2026. The separate freighter
+contracts for five Alaskan towns are left out. transportation.gov turns away
+cloud downloads, so it was read in a desktop browser and committed here.

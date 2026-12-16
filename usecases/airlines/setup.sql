@@ -51,3 +51,18 @@ CREATE PROPERTY GRAPH freight
   VERTEX TABLES (freight_airports)
   EDGE TABLES (freight_routes SOURCE KEY (src) REFERENCES freight_airports (id)
                               DESTINATION KEY (dst) REFERENCES freight_airports (id));
+
+-- The passenger network month by month (T-100 only; empty in the sample):
+-- one edge per airport pair and month. A query takes one month's graph by
+-- weighting the other months' edges 0 and leaving out the airports with no
+-- route that month (exclude =>), in a LATERAL call per month: the same
+-- PageRank as a graph built from that month's rows alone.
+CREATE VIEW monthly_routes AS FROM '{data}/monthly.parquet';
+CREATE PROPERTY GRAPH monthly
+  VERTEX TABLES (airports)
+  EDGE TABLES (monthly_routes SOURCE KEY (src) REFERENCES airports (id)
+                              DESTINATION KEY (dst) REFERENCES airports (id));
+
+-- The Essential Air Service communities: DOT's subsidised routes to small
+-- towns, from its November 2026 status reports (eas.csv; see the README).
+CREATE VIEW eas AS FROM read_csv('{data}/eas.csv', header => true);
