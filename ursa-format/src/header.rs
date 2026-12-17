@@ -86,7 +86,10 @@ pub const TAG_DEAD: Tag = *b"DEAD";
 ///     16     8  length in bytes
 ///     24     8  element count (pages, records, values)
 ///     32     4  element width in bytes (0: variable)
-///     36     4  CRC-32 of the section's bytes
+///     36     4  CRC-32 of the section's bytes; of a `PAGE` section, the
+///               CRC-32 of its pages' CRC fields in page order (the CRC of
+///               blocks that each end in their own CRC depends only on
+///               their lengths, so it would not tell two files apart)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Section {

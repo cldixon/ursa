@@ -14,6 +14,16 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **A draft open format for the graph index (Labs; not used by any query
+  yet).** `design/graph-index-format.md` specifies a graph index file that a
+  reader answers lookups and neighbourhood queries from with a few HTTP
+  range requests, and a snapshot table of such files with deltas, time
+  travel and a conditional-put commit. The new crate `ursa-format` is its
+  prototype reader and writer (two dependencies, builds for `wasm32`, not
+  published). On a synthetic 6M-node, 151M-edge graph a cold key lookup is
+  2 round trips and a 1-hop with the neighbours' keys and a score is 3;
+  `ursa-format/results/` holds the measurements. It supersedes the v0 draft
+  `design/range-format.md`. Nothing in the `ursa` binary changes.
 - **Algorithms round 5: robustness, eigenvector and Katz centrality,
   strength, transitivity and assortativity.** Six graph functions, each
   checked against NetworkX 3.7 (`ursa-engine/tests/round5.rs`):

@@ -118,6 +118,7 @@ Ursa is written in Rust and built on [Apache DataFusion](https://datafusion.apac
 | `ursa-core` | The CSR graph index and the kernels. Parallel with `rayon`; compiles for `wasm32` without it. |
 | `ursa-io` | Edge columns to a graph index, the node-id rules, and the Parquet footer check. |
 | `ursa-shell`, `ursa-server`, `ursa-viz` | The shell session shared by the CLI and the browser, `ursa serve`'s server, and the graph view. |
+| `ursa-format` | A Labs prototype, not used by the engine yet: a range-readable graph index file and its snapshot table. The spec is [`design/graph-index-format.md`](design/graph-index-format.md). |
 | `ursa-wasm`, `web/` | The engine compiled to WebAssembly, and Ursa Shell. |
 | `datasets/` | The small sample graphs (karate, Les Misérables, …) the docs, tests and shell use. |
 
