@@ -106,6 +106,7 @@ fn random_graphs_round_trip_under_every_layout() {
         ] {
             let opts = WriteOptions {
                 page_size,
+                key_page_size: page_size,
                 dir_chunk,
                 bucket_records: bucket,
                 prelude_budget: budget,

@@ -21,6 +21,7 @@ use ursa_format::Error;
 fn small_pages() -> WriteOptions {
     WriteOptions {
         page_size: 256,
+        key_page_size: 256,
         dir_chunk: 8,
         bucket_records: 16,
         ..WriteOptions::default()

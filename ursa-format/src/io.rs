@@ -497,9 +497,9 @@ impl Session {
         self.files.iter().map(|f| lock(&f.cache).bytes).sum()
     }
 
-    /// Drop every cached range but each file's first extent (its prelude)
-    /// and the pinned ones, so the next operation reads cold but for the
-    /// open.
+    /// Drop every cached range but each file's first extent and the pinned
+    /// ones (an open segment's prelude is pinned), so the next operation
+    /// reads cold but for the open.
     pub fn drop_cache(&self) {
         for f in &self.files {
             let mut c = lock(&f.cache);
@@ -773,6 +773,17 @@ impl<'a> Ctx<'a> {
         }
         drop(cache);
         lock(&self.wanted).hints.push((file, range));
+        Ok(())
+    }
+
+    /// Pin the cached extents that start inside `range` of `file`:
+    /// [`Session::drop_cache`] keeps them. A segment pins its prelude when
+    /// it opens, however many reads it arrived in.
+    pub fn pin(&self, file: FileId, range: Range<u64>) -> Result<()> {
+        let state = self.session.file(file)?;
+        let mut cache = lock(&state.cache);
+        let starts: Vec<u64> = cache.extents.range(range).map(|(&s, _)| s).collect();
+        cache.pinned.extend(starts);
         Ok(())
     }
 

@@ -68,6 +68,9 @@ pub struct PagedBytes {
     pub pages: Vec<u8>,
     pub dir: Vec<u8>,
     pub root: Vec<u8>,
+    /// The CRC-32 of the pages' own CRC fields, in page order: the pages
+    /// section's checksum in the section directory (see [`pages_crc`]).
+    pub pages_crc: u32,
     pub n_pages: u64,
     /// Items (edges) pushed in all.
     pub n_items: u64,
@@ -89,6 +92,8 @@ pub struct PagedWriter {
     first_slot: u64,
     next_slot: u64,
     last: Option<u32>,
+    /// Over every finished page's CRC field.
+    crcs: crc32fast::Hasher,
 }
 
 impl PagedWriter {
@@ -107,6 +112,7 @@ impl PagedWriter {
             first_slot: 0,
             next_slot: 0,
             last: None,
+            crcs: crc32fast::Hasher::new(),
         }
     }
 
@@ -185,6 +191,7 @@ impl PagedWriter {
         p.resize(start + padded - 4, 0);
         let crc = crc32(&p[start..]);
         p.extend_from_slice(&crc.to_le_bytes());
+        self.crcs.update(&crc.to_le_bytes());
         self.dir.push((self.ids[0], start as u64));
         self.ids.clear();
         self.ends.clear();
@@ -218,6 +225,7 @@ impl PagedWriter {
         root.extend_from_slice(&0u32.to_le_bytes());
         root.extend_from_slice(&(self.pages.len() as u64).to_le_bytes());
         Ok(PagedBytes {
+            pages_crc: self.crcs.finalize(),
             n_pages: self.dir.len() as u64,
             n_items: self.next_slot,
             pages: self.pages,
@@ -295,6 +303,33 @@ impl<'a> Page<'a> {
             return Err(corrupt!("a sparse page whose first node is not its first"));
         }
         Ok(page)
+    }
+
+    /// The length of the page whose first [`PAGE_HEADER_LEN`] bytes are
+    /// `header`: a page says how long it is, so a pages section can be
+    /// walked front to back without its directory.
+    pub fn len_from_header(header: &[u8]) -> Result<u64> {
+        if header.len() < PAGE_HEADER_LEN {
+            return Err(corrupt!("a page cut short in its header"));
+        }
+        let count = u64::from(u32_at(header, 4));
+        let flags = header[16];
+        if flags & !(FLAG_WIDE | FLAG_SPARSE) != 0 || count == 0 {
+            return Err(corrupt!("a page with unknown flags or no nodes"));
+        }
+        let ids = if flags & FLAG_SPARSE != 0 {
+            4 * count
+        } else {
+            0
+        };
+        let offs = if flags & FLAG_WIDE != 0 { 4 } else { 2 } * (count + 1);
+        let body = u64::from(u32_at(header, 20));
+        Ok(align_up(PAGE_HEADER_LEN as u64 + ids + offs + body + 4, 8))
+    }
+
+    /// The page's stored CRC-32: its last four bytes.
+    pub fn stored_crc(&self) -> u32 {
+        u32_at(self.bytes, self.bytes.len() - 4)
     }
 
     /// Check the page's CRC-32.
@@ -377,6 +412,65 @@ impl<'a> Page<'a> {
     pub fn whole_body(&self) -> &'a [u8] {
         &self.bytes[self.body_at..self.body_at + self.body_len]
     }
+}
+
+/// Walk the pages section at `offset..offset + len` of `file` front to back
+/// without its directory, checking every page's CRC, and return the section's
+/// checksum: the CRC-32 of the pages' CRC fields in order.
+///
+/// That, and not the CRC-32 of the section's bytes, is what the section
+/// directory holds for a pages section. A block that ends in its own CRC-32
+/// always sums to the same constant, so the CRC of a run of such pages
+/// depends on their lengths and not on what is in them.
+pub fn pages_crc(session: &Session, file: FileId, offset: u64, len: u64) -> Result<u32> {
+    const WINDOW: u64 = 8 << 20;
+    let read = |start: u64, end: u64| -> Result<Buf> {
+        let got = session.read_direct(file, std::slice::from_ref(&(start..end)))?;
+        got.into_iter()
+            .next()
+            .filter(|b| b.len() as u64 == end - start)
+            .ok_or_else(|| corrupt!("the file ends inside its pages"))
+    };
+    let end = offset
+        .checked_add(len)
+        .ok_or_else(|| corrupt!("a pages section whose range overflows"))?;
+    let mut crcs = crc32fast::Hasher::new();
+    let mut at = offset;
+    while at < end {
+        let mut window = read(at, end.min(at + WINDOW))?;
+        let mut inside = 0usize;
+        loop {
+            let rest = &window[inside..];
+            if rest.is_empty() {
+                break;
+            }
+            let page_len = Page::len_from_header(rest)?;
+            if page_len > end - (at + inside as u64) {
+                return Err(corrupt!("a page that runs past its section"));
+            }
+            if page_len > rest.len() as u64 {
+                if inside > 0 {
+                    // The next window starts at this page.
+                    break;
+                }
+                if page_len > session.limits.max_page {
+                    return Err(Error::Limit(format!(
+                        "a page of {page_len} bytes (the limit is {})",
+                        session.limits.max_page
+                    )));
+                }
+                // A page longer than a window: read it alone.
+                window = read(at, at + page_len)?;
+                continue;
+            }
+            let page = Page::parse(&rest[..page_len as usize])?;
+            page.check_crc()?;
+            crcs.update(&page.stored_crc().to_le_bytes());
+            inside += page_len as usize;
+        }
+        at += inside as u64;
+    }
+    Ok(crcs.finalize())
 }
 
 /// A root entry: a directory chunk's first node, the CRC of its entries and

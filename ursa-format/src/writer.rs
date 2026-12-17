@@ -45,6 +45,9 @@ use crate::meta::{
 use crate::paged::{PagedBytes, PagedWriter, DEFAULT_DIR_CHUNK, DEFAULT_PAGE_SIZE, DIR_ENTRY_LEN};
 use crate::varint::encode_segment;
 
+/// The page size a writer aims for in a string key column, by default:
+/// 8 KiB.
+pub const DEFAULT_KEY_PAGE_SIZE: u32 = 8 << 10;
 /// The entries a top-k list holds, by default.
 pub const DEFAULT_TOPK: u32 = 1000;
 /// The length of a top-k entry: a node (`u32`) and its value (`f64`).
@@ -55,6 +58,11 @@ pub const TOPK_ENTRY_LEN: u64 = 12;
 pub struct WriteOptions {
     /// The page size to aim for.
     pub page_size: u32,
+    /// The page size to aim for in a string key column. Smaller than an
+    /// adjacency page, because a key column is read a key at a time: a
+    /// 1-hop that names its neighbours reads one key from each of many
+    /// pages, and moves a whole page for each.
+    pub key_page_size: u32,
     /// Pages a directory chunk covers.
     pub dir_chunk: u32,
     /// Records a key index bucket holds on average.
@@ -76,6 +84,7 @@ impl Default for WriteOptions {
     fn default() -> Self {
         WriteOptions {
             page_size: DEFAULT_PAGE_SIZE,
+            key_page_size: DEFAULT_KEY_PAGE_SIZE,
             dir_chunk: DEFAULT_DIR_CHUNK,
             bucket_records: DEFAULT_BUCKET_RECORDS,
             prelude_budget: 512 << 10,
@@ -221,6 +230,9 @@ enum Place {
 
 struct Pending {
     tag: Tag,
+    /// The section's checksum, if it is not the CRC-32 of its bytes (a
+    /// pages section's is the CRC-32 of its pages' CRC fields).
+    crc: Option<u32>,
     bytes: Vec<u8>,
     count: u64,
     width: u32,
@@ -237,6 +249,7 @@ impl Assembler {
     fn add(&mut self, tag: Tag, bytes: Vec<u8>, count: u64, width: u32, place: Place) -> u32 {
         self.sections.push(Pending {
             tag,
+            crc: None,
             bytes,
             count,
             width,
@@ -248,6 +261,7 @@ impl Assembler {
     /// Add a paged section's three parts; its metadata.
     fn add_paged(&mut self, p: PagedBytes, dir_chunk: u32) -> PagedMeta {
         let pages = self.add(TAG_PAGE, p.pages, p.n_pages, 0, Place::Data);
+        self.sections[pages as usize].crc = Some(p.pages_crc);
         let dir = self.add(
             TAG_PDIR,
             p.dir,
@@ -323,7 +337,7 @@ impl Assembler {
                 len: s.bytes.len() as u64,
                 count: s.count,
                 width: s.width,
-                crc: crc32(&s.bytes),
+                crc: s.crc.unwrap_or_else(|| crc32(&s.bytes)),
             })
             .collect();
         let dir_bytes = encode_directory(&entries);
@@ -405,7 +419,7 @@ fn write_groups(
                 Place::Data,
             )),
             Keys::Bytes { .. } => {
-                let mut w = PagedWriter::new(opts.page_size, false, opts.dir_chunk);
+                let mut w = PagedWriter::new(opts.key_page_size, false, opts.dir_chunk);
                 for i in 0..g.keys.len() {
                     let KeyRef::Bytes(b) = g.keys.get(i) else {
                         unreachable!("a bytes column")

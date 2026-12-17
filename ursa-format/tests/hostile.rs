@@ -8,6 +8,7 @@ use common::{Model, Rng};
 use ursa_format::header::{crc32, MAGIC};
 use ursa_format::io::{MemSource, Session};
 use ursa_format::keys::Key;
+use ursa_format::paged::Page;
 use ursa_format::segment::{AdjKind, OpenOptions, Segment};
 use ursa_format::table::Changes;
 use ursa_format::view::{Direction, View};
@@ -17,6 +18,7 @@ use ursa_format::{Error, Result};
 fn opts() -> WriteOptions {
     WriteOptions {
         page_size: 256,
+        key_page_size: 256,
         dir_chunk: 4,
         bucket_records: 8,
         // Some directories in the prelude, some after it.
@@ -173,7 +175,28 @@ fn reseal(bytes: &mut [u8]) {
             .checked_add(len)
             .filter(|&end| end <= bytes.len() as u64)
         {
-            let crc = crc32(&bytes[offset as usize..end as usize]);
+            let (offset, end) = (offset as usize, end as usize);
+            let crc = if &bytes[e..e + 4] == b"PAGE" {
+                // Each page's own CRC, then the CRC of those CRCs.
+                let mut crcs = Vec::new();
+                let mut at = offset;
+                while at + 24 <= end {
+                    let Ok(len) = Page::len_from_header(&bytes[at..end]) else {
+                        break;
+                    };
+                    let len = len as usize;
+                    if len < 32 || len > end - at {
+                        break;
+                    }
+                    let crc = crc32(&bytes[at..at + len - 4]);
+                    bytes[at + len - 4..at + len].copy_from_slice(&crc.to_le_bytes());
+                    crcs.extend_from_slice(&crc.to_le_bytes());
+                    at += len;
+                }
+                crc32(&crcs)
+            } else {
+                crc32(&bytes[offset..end])
+            };
             bytes[e + 36..e + 40].copy_from_slice(&crc.to_le_bytes());
         }
     }

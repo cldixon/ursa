@@ -253,8 +253,9 @@ fn build(
     page_size: u32,
     prelude_budget: u32,
     strings: bool,
-    with_in: bool,
+    key_page: u32,
 ) -> Built {
+    let with_in = true;
     let n = given.n();
     let perm = order.permutation(given, given_in);
     let out = given.permuted(&perm);
@@ -273,6 +274,7 @@ fn build(
     let degree: Vec<u32> = (0..n).map(|v| out.degree(v) as u32).collect();
     let opts = WriteOptions {
         page_size,
+        key_page_size: key_page,
         prelude_budget,
         order: order.name().into(),
         hot_nodes: order.hot(n),
@@ -530,14 +532,22 @@ impl Flat {
         loop {
             let take = 16.min(self.slots - s);
             let window = ready!(self.slot(ctx, self.table + 4 * s, 4 * take)?);
+            // Every candidate of the window goes out in one round, as a
+            // careful remote reader of this layout would do it.
+            let mut pending = false;
             for v in Self::u32s(&window) {
                 if v == u32::MAX {
-                    panic!("the key is in the table");
+                    assert!(pending, "the key is in the table");
+                    break;
                 }
-                let id = ready!(self.slot(ctx, self.ids + 8 * u64::from(v), 8)?);
-                if Self::u64_of(&id) as i64 == key {
-                    return Ok(Step::Ready(v));
+                match self.slot(ctx, self.ids + 8 * u64::from(v), 8)? {
+                    Some(id) if Self::u64_of(&id) as i64 == key => return Ok(Step::Ready(v)),
+                    Some(_) => {}
+                    None => pending = true,
                 }
+            }
+            if pending {
+                return Ok(Step::Pending);
             }
             s = (s + take) % self.slots;
         }
@@ -1024,30 +1034,59 @@ fn main() {
     }
     let mut configs: Vec<Value> = Vec::new();
     let mut main: Option<Built> = None;
-    let mut plan: Vec<(&str, Order, u32, u32, bool, bool)> = vec![
-        // label, order, page KiB, prelude budget, full open, string keys
-        ("given", Order::Given, 32, 512 << 10, true, false),
-        ("in-degree", Order::InDegree, 32, 512 << 10, true, false),
-        ("bfs", Order::Bfs, 32, 512 << 10, true, false),
-        ("hot-community", community, 32, 512 << 10, true, false),
-        ("hot-community", community, 16, 512 << 10, true, false),
-        ("hot-community", community, 64, 512 << 10, true, false),
-        ("hot-community", community, 256, 512 << 10, true, false),
+    let b512 = 512 << 10;
+    let mut plan: Vec<(&str, Order, u32, u32, bool, bool, u32)> = vec![
+        // label, order, page KiB, prelude budget, full open, string keys,
+        // key page size
+        ("given", Order::Given, 32, b512, true, false, 0),
+        ("in-degree", Order::InDegree, 32, b512, true, false, 0),
+        ("bfs", Order::Bfs, 32, b512, true, false, 0),
+        ("hot-community", community, 32, b512, true, false, 0),
+        ("hot-community", community, 16, b512, true, false, 0),
+        ("hot-community", community, 64, b512, true, false, 0),
+        ("hot-community", community, 256, b512, true, false, 0),
         (
-            "hot-community, string keys",
+            "hot-community, string keys in 32 KiB pages",
             community,
             32,
-            512 << 10,
+            b512,
             true,
             true,
+            32 << 10,
         ),
-        ("hot-community, small open", community, 32, 0, false, false),
+        (
+            "hot-community, string keys in 8 KiB pages",
+            community,
+            32,
+            b512,
+            true,
+            true,
+            8 << 10,
+        ),
+        (
+            "hot-community, string keys in 4 KiB pages",
+            community,
+            32,
+            b512,
+            true,
+            true,
+            4 << 10,
+        ),
+        (
+            "hot-community, small open",
+            community,
+            32,
+            0,
+            false,
+            false,
+            0,
+        ),
     ];
     if quick {
         plan.truncate(4);
     }
     let mut perms: HashMap<&'static str, ()> = HashMap::new();
-    for (label, order, page_kib, budget, full, strings) in plan {
+    for (label, order, page_kib, budget, full, strings, key_page) in plan {
         let t0 = Instant::now();
         let b = build(
             &given,
@@ -1056,7 +1095,7 @@ fn main() {
             page_kib << 10,
             budget,
             strings,
-            true,
+            if key_page == 0 { 8 << 10 } else { key_page },
         );
         let built = t0.elapsed().as_secs_f64();
         let t0 = Instant::now();

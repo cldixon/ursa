@@ -171,7 +171,11 @@ impl Segment {
             ready!(ctx.get(file, head.len() as u64..need)?);
             ready!(ctx.get(file, 0..need)?)
         };
-        Self::from_prelude(file, header, &prelude).map(Step::Ready)
+        let segment = Self::from_prelude(file, header, &prelude)?;
+        // What the open read stays for the session, in however many
+        // extents it arrived.
+        ctx.pin(file, 0..need)?;
+        Ok(Step::Ready(segment))
     }
 
     /// Build the segment from its header and the first bytes of its file,
@@ -710,9 +714,15 @@ impl Segment {
             session.read_direct(self.file, std::slice::from_ref(&(len - FOOTER_LEN..len)))?;
         crate::header::check_footer(foot.first().map_or(&[][..], |b| &b[..]), &self.header)?;
         for s in &self.sections {
-            let got = session.read_direct(self.file, std::slice::from_ref(&s.range()))?;
-            let bytes = got.first().map_or(&[][..], |b| &b[..]);
-            if bytes.len() as u64 != s.len || crc32(bytes) != s.crc {
+            let matches = if s.tag == TAG_PAGE {
+                // Every page's own CRC, and the CRC of those CRCs.
+                crate::paged::pages_crc(session, self.file, s.offset, s.len)? == s.crc
+            } else {
+                let got = session.read_direct(self.file, std::slice::from_ref(&s.range()))?;
+                let bytes = got.first().map_or(&[][..], |b| &b[..]);
+                bytes.len() as u64 == s.len && crc32(bytes) == s.crc
+            };
+            if !matches {
                 return Err(corrupt!(
                     "the checksum of section {:?} at {} does not match",
                     String::from_utf8_lossy(&s.tag),

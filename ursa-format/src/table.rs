@@ -49,7 +49,7 @@ pub const MANIFEST_FORMAT: &str = "ursa-graph-table";
 /// The manifest format version this crate reads and writes.
 pub const MANIFEST_VERSION: u64 = 1;
 /// The largest manifest a reader parses: 16 MiB. A manifest of a thousand
-/// snapshots of ten files each is under 3 MiB.
+/// snapshots of ten files each is about 4 MiB.
 pub const MAX_MANIFEST_LEN: usize = 16 << 20;
 /// The name of the hint: a copy of the newest manifest.
 pub const LATEST: &str = "latest.json";
@@ -216,7 +216,11 @@ impl Manifest {
                     .as_object()
                     .ok_or_else(|| corrupt!("a file entry is not an object"))?;
                 let path = text(f, "path")?;
-                if path.starts_with('/') || path.split('/').any(|p| p.is_empty() || p == "..") {
+                if path.starts_with('/')
+                    || path
+                        .split('/')
+                        .any(|p| p.is_empty() || p == "." || p == "..")
+                {
                     return Err(corrupt!("a file path {path:?} that leaves the table"));
                 }
                 files.push(FileEntry {
