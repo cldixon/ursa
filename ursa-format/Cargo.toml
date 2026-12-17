@@ -1,0 +1,40 @@
+[package]
+name = "ursa-format"
+description = "The Ursa graph index format: a range-readable graph index file and its snapshot table (design/graph-index-format.md). A Labs prototype."
+version = "0.16.0-dev"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage = "https://ursagraph.dev"
+documentation = "https://ursagraph.dev/docs/"
+keywords = ["graph", "index", "file-format", "object-storage", "csr"]
+categories = ["encoding", "data-structures"]
+# A Labs prototype (URSA-136): not released until the format is frozen.
+publish = false
+
+# The core has two small dependencies, both already in the workspace's tree
+# and both building for wasm32-unknown-unknown: a CRC-32 and a JSON parser.
+# It has no I/O of its own beyond `std::fs` (the reader is driven by byte
+# ranges something else fetches, see `src/io.rs`), no async runtime, no
+# Arrow and no DataFusion, so another engine can depend on it.
+[dependencies]
+crc32fast = "1.5"
+serde_json = "1"
+# The bridge from the engine's own index types (`src/bridge.rs`), off by
+# default so the core stays as light as the lines above say.
+ursa-core = { path = "../ursa-core", version = "0.16.0-dev", default-features = false, optional = true }
+arrow = { workspace = true, optional = true }
+
+[features]
+default = []
+# `Topology` and `IdMap` to a segment file, and back.
+ursa-core = ["dep:ursa-core", "dep:arrow"]
+
+[dev-dependencies]
+# The measurement harness's zstd-per-page experiment (already in the tree
+# via parquet). Dev-only: the format itself has no general compression.
+zstd = "0.13"
+
+[[example]]
+name = "measure"

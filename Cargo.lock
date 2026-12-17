@@ -4772,6 +4772,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ursa-format"
+version = "0.16.0-dev"
+dependencies = [
+ "arrow",
+ "crc32fast",
+ "serde_json",
+ "ursa-core",
+ "zstd",
+]
+
+[[package]]
 name = "ursa-io"
 version = "0.16.0-dev"
 dependencies = [
