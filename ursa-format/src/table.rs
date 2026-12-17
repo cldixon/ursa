@@ -48,6 +48,9 @@ use crate::writer::{
 pub const MANIFEST_FORMAT: &str = "ursa-graph-table";
 /// The manifest format version this crate reads and writes.
 pub const MANIFEST_VERSION: u64 = 1;
+/// The largest manifest a reader parses: 16 MiB. A manifest of a thousand
+/// snapshots of ten files each is under 3 MiB.
+pub const MAX_MANIFEST_LEN: usize = 16 << 20;
 /// The name of the hint: a copy of the newest manifest.
 pub const LATEST: &str = "latest.json";
 
@@ -165,6 +168,12 @@ impl Manifest {
     /// Parse a manifest. Members this reader does not know are ignored; a
     /// required feature it does not know is [`Error::Unsupported`].
     pub fn decode(bytes: &[u8]) -> Result<Manifest> {
+        if bytes.len() > MAX_MANIFEST_LEN {
+            return Err(Error::Limit(format!(
+                "a manifest of {} bytes (the limit is {MAX_MANIFEST_LEN})",
+                bytes.len()
+            )));
+        }
         let v: Value =
             serde_json::from_slice(bytes).map_err(|e| corrupt!("the manifest is not JSON: {e}"))?;
         let m = v

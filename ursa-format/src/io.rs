@@ -241,6 +241,8 @@ pub struct Limits {
     pub max_page: u64,
     /// The most rounds one operation may take.
     pub max_rounds: u32,
+    /// The most bytes one round may ask for, after coalescing.
+    pub max_round_bytes: u64,
 }
 
 impl Default for Limits {
@@ -249,6 +251,7 @@ impl Default for Limits {
             max_prelude: 256 << 20,
             max_page: 1 << 30,
             max_rounds: 100_000,
+            max_round_bytes: 4 << 30,
         }
     }
 }
@@ -353,6 +356,8 @@ struct CacheInner {
     verified: HashSet<u64>,
     /// Starts of the extents [`Session::drop_cache`] keeps.
     pinned: HashSet<u64>,
+    /// The file is held whole ([`Session::add_whole`]): nothing is fetched.
+    whole: bool,
 }
 
 impl CacheInner {
@@ -471,6 +476,7 @@ impl Session {
         let buf = Buf::new(data);
         let mut cache = CacheInner {
             file_len: Some(buf.len() as u64),
+            whole: true,
             ..CacheInner::default()
         };
         cache.insert(0, buf);
@@ -553,13 +559,50 @@ impl Session {
         }
     }
 
-    /// Fetch `ranges` of `file` in one round, past the cache: for a scan,
-    /// which reads everything once and keeps nothing.
-    pub fn read_direct(&self, file: FileId, ranges: &[Range<u64>]) -> Result<Vec<Vec<u8>>> {
-        let out = self.file(file)?.source.read_ranges(ranges)?;
+    /// Read `ranges` of `file` for a scan, which reads everything once and
+    /// keeps nothing. If every range is in hand already (a file held whole,
+    /// such as a memory map), they are views of it: nothing is fetched,
+    /// copied or counted. Otherwise all are fetched in one round, past the
+    /// cache. A range that passes the end of the file comes back short.
+    pub fn read_direct(&self, file: FileId, ranges: &[Range<u64>]) -> Result<Vec<Buf>> {
+        let state = self.file(file)?;
+        {
+            let cache = lock(&state.cache);
+            let held: Option<Vec<Buf>> = ranges
+                .iter()
+                .map(|r| {
+                    if r.start >= r.end {
+                        Some(Buf::from_vec(Vec::new()))
+                    } else {
+                        cache.get(r)
+                    }
+                })
+                .collect();
+            if let Some(held) = held {
+                return Ok(held);
+            }
+            if let Some(len) = cache.file_len.filter(|_| cache.whole) {
+                // Held whole: a range past its end is a short read.
+                return Ok(ranges
+                    .iter()
+                    .map(|r| {
+                        let start = r.start.min(len);
+                        let end = r.end.min(len).max(start);
+                        cache
+                            .get(&(start..end))
+                            .filter(|_| start < end)
+                            .unwrap_or_else(|| Buf::from_vec(Vec::new()))
+                    })
+                    .collect());
+            }
+        }
+        let out = state.source.read_ranges(ranges)?;
+        if out.len() != ranges.len() {
+            return Err(corrupt!("a source returned the wrong number of ranges"));
+        }
         let bytes: u64 = out.iter().map(|b| b.len() as u64).sum();
         self.count(1, ranges.len() as u64, bytes);
-        Ok(out)
+        Ok(out.into_iter().map(Buf::from_vec).collect())
     }
 
     fn count(&self, rounds: u64, requests: u64, bytes: u64) {
@@ -578,10 +621,23 @@ impl Session {
         for (f, r) in wanted.misses.into_iter().chain(wanted.hints) {
             by_file.entry(f).or_default().push(r);
         }
+        let merged: Vec<(FileId, Vec<Range<u64>>)> = by_file
+            .into_iter()
+            .map(|(f, ranges)| (f, coalesce(ranges, self.policy.coalesce_gap)))
+            .collect();
+        let asked: u64 = merged
+            .iter()
+            .flat_map(|(_, r)| r.iter().map(|r| r.end - r.start))
+            .fold(0u64, u64::saturating_add);
+        if asked > self.limits.max_round_bytes {
+            return Err(Error::Limit(format!(
+                "a round of {asked} bytes (the limit is {})",
+                self.limits.max_round_bytes
+            )));
+        }
         let (mut requests, mut bytes) = (0u64, 0u64);
-        for (f, ranges) in by_file {
+        for (f, merged) in merged {
             let state = self.file(f)?;
-            let merged = coalesce(ranges, self.policy.coalesce_gap);
             let got = state.source.read_ranges(&merged)?;
             if got.len() != merged.len() {
                 return Err(corrupt!("a source returned the wrong number of ranges"));
@@ -785,6 +841,23 @@ mod tests {
         assert_eq!(got.len(), 100);
         let err = s.run(|ctx| Ok(Step::Ready(ready!(ctx.get(f, 90..200)?))));
         assert!(matches!(err, Err(Error::Corrupt(_))));
+    }
+
+    #[test]
+    fn a_round_over_the_byte_limit_is_refused() {
+        let mut s = Session::new();
+        s.limits.max_round_bytes = 1000;
+        s.policy.coalesce_gap = 0;
+        let f = s.add_file(MemSource::new(vec![7u8; 100_000]));
+        let ok = s.run(|ctx| Ok(Step::Ready(ready!(ctx.get(f, 0..900)?))));
+        assert!(ok.is_ok());
+        let err = s.run(|ctx| {
+            let a = ctx.get(f, 10_000..10_600)?;
+            let b = ctx.get(f, 50_000..50_600)?;
+            let (a, _b) = (ready!(a), ready!(b));
+            Ok(Step::Ready(a))
+        });
+        assert!(matches!(err, Err(Error::Limit(_))));
     }
 
     #[test]

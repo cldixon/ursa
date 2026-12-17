@@ -124,9 +124,13 @@ pub struct Segment {
 
 /// The bytes of section `s` out of the prelude, checked against its CRC.
 fn prelude_section<'a>(prelude: &'a [u8], s: &Section, what: &str) -> Result<&'a [u8]> {
-    let bytes = prelude
-        .get(s.offset as usize..(s.offset + s.len) as usize)
-        .ok_or_else(|| corrupt!("{what} is not in the prelude"))?;
+    // Compared as `u64`: on a 32-bit target (wasm32) a cast to `usize`
+    // first would wrap a large offset back into the prelude.
+    let end = s.offset.saturating_add(s.len);
+    if end > prelude.len() as u64 {
+        return Err(corrupt!("{what} is not in the prelude"));
+    }
+    let bytes = &prelude[s.offset as usize..end as usize];
     if crc32(bytes) != s.crc {
         return Err(corrupt!("the checksum of {what} does not match"));
     }
@@ -140,7 +144,12 @@ impl Segment {
             Some((prelude, open)) => u64::from(if opts.full { open } else { prelude }),
             None => opts.first_read,
         };
-        let head = ready!(ctx.prefix(file, want.max(u64::from(crate::header::HEADER_LEN)))?);
+        // The lengths may come from an untrusted manifest: never ask for
+        // more than the prelude limit before the header has been checked.
+        let want = want
+            .min(ctx.limits().max_prelude)
+            .max(u64::from(crate::header::HEADER_LEN));
+        let head = ready!(ctx.prefix(file, want)?);
         let header = Header::decode(&head)?;
         if u64::from(header.open_len) > ctx.limits().max_prelude {
             return Err(Error::Limit(format!(
@@ -699,10 +708,10 @@ impl Segment {
         let len = self.header.file_len;
         let foot =
             session.read_direct(self.file, std::slice::from_ref(&(len - FOOTER_LEN..len)))?;
-        crate::header::check_footer(foot.first().map_or(&[][..], Vec::as_slice), &self.header)?;
+        crate::header::check_footer(foot.first().map_or(&[][..], |b| &b[..]), &self.header)?;
         for s in &self.sections {
             let got = session.read_direct(self.file, std::slice::from_ref(&s.range()))?;
-            let bytes = got.first().map_or(&[][..], Vec::as_slice);
+            let bytes = got.first().map_or(&[][..], |b| &b[..]);
             if bytes.len() as u64 != s.len || crc32(bytes) != s.crc {
                 return Err(corrupt!(
                     "the checksum of section {:?} at {} does not match",

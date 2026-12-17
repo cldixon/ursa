@@ -22,12 +22,23 @@
 //! segments, what zstd and other codecs would save, and local decode speed.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use serde_json::{json, Value};
 use ursa_format::graph::{permute_keys, Csr, Order};
 use ursa_format::header::{TAG_PAGE, TAG_PDIR};
+use ursa_format::io::{Ctx, FileId, MemSource, Session, Stats, Step};
+use ursa_format::keys::{mix64, Key, Keys};
+use ursa_format::segment::{AdjKind, OpenOptions, Segment};
+use ursa_format::varint::{decode_segment, encode_segment, segment_len, varint_len};
+use ursa_format::view::{Direction, OneHopQuery, View};
+use ursa_format::writer::{
+    write_base, write_delta, BaseInput, Column, ColumnValues, DeltaEdges, DeltaInput, EdgeTable,
+    NodeGroup, WriteOptions,
+};
+use ursa_format::Result;
+
 macro_rules! ready {
     ($e:expr) => {
         match $e {
@@ -36,17 +47,6 @@ macro_rules! ready {
         }
     };
 }
-
-use ursa_format::io::{Ctx, FileId, MemSource, Session, Stats, Step};
-use ursa_format::keys::{mix64, Key, Keys};
-use ursa_format::segment::{AdjKind, OpenOptions, Segment};
-use ursa_format::varint::{segment_len, varint_len};
-use ursa_format::view::{Direction, OneHopQuery, View};
-use ursa_format::writer::{
-    write_base, write_delta, BaseInput, Column, ColumnValues, DeltaEdges, DeltaInput, EdgeTable,
-    NodeGroup, WriteOptions,
-};
-use ursa_format::Result;
 
 const KIB: f64 = 1024.0;
 /// The link the simulated times assume: 50 ms a round trip, 100 Mbit/s.
@@ -152,6 +152,36 @@ fn gen_graph(n: u32, mean_deg: f64, mu: f64, rng: &mut Rng) -> (Vec<u32>, Vec<u3
     (src, dst)
 }
 
+/// A real graph from a file of `source,destination` lines (a header line
+/// is skipped if its first field is `src` or `source`). Nodes are numbered
+/// in order of first appearance and keep their names as string keys.
+fn read_edges(path: &str) -> (Vec<u32>, Vec<u32>) {
+    let text = std::fs::read_to_string(path).expect("the edge file is readable");
+    let mut ids: HashMap<String, u32> = HashMap::new();
+    let mut names: Vec<String> = Vec::new();
+    let (mut src, mut dst) = (Vec::new(), Vec::new());
+    for (i, line) in text.lines().enumerate() {
+        let mut parts = line.split([',', '\t', ' ']).filter(|p| !p.is_empty());
+        let (Some(a), Some(b)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if i == 0 && matches!(a.to_ascii_lowercase().as_str(), "src" | "source" | "from") {
+            continue;
+        }
+        let mut id = |name: &str| -> u32 {
+            *ids.entry(name.to_string()).or_insert_with(|| {
+                names.push(name.to_string());
+                names.len() as u32 - 1
+            })
+        };
+        let (a, b) = (id(a), id(b));
+        src.push(a);
+        dst.push(b);
+    }
+    NAMES.set(names).expect("one graph a run");
+    (src, dst)
+}
+
 fn pct(v: &mut [f64], q: f64) -> f64 {
     if v.is_empty() {
         return 0.0;
@@ -160,10 +190,17 @@ fn pct(v: &mut [f64], q: f64) -> f64 {
     v[((v.len() - 1) as f64 * q / 100.0).round() as usize]
 }
 
-/// The key of original node `i`: an integer, or a string shaped like a
-/// Bluesky DID (32 bytes).
+/// The real keys of a graph read with `--edges`, by original id.
+static NAMES: OnceLock<Vec<String>> = OnceLock::new();
+
+/// The key of original node `i`: an integer, or a string: the node's real
+/// name for a graph read from a file, else one shaped like a Bluesky DID
+/// (32 bytes).
 fn key_of(i: u32, strings: bool) -> Key {
     if strings {
+        if let Some(names) = NAMES.get() {
+            return Key::Bytes(names[i as usize].clone().into_bytes());
+        }
         let h = mix64(u64::from(i) ^ 0xabcd);
         let mut s = String::from("did:plc:");
         for j in 0..24 {
@@ -316,17 +353,31 @@ fn run_config(
     let degree = seg.column("degree").unwrap();
     let key = |orig: u32| key_of(orig, strings);
 
+    // A lookup reads two columns of the node. With a string key the index
+    // gives candidates; their columns are read in the same round as the
+    // check of their key, so it stays two rounds.
     let lookup = measure(&session, seeds, |s| {
         let k = key(s);
         session.run(|ctx| {
-            let v = ready!(match view.lookup(ctx, "account", k.as_ref())? {
-                Step::Ready(v) => Some(v),
+            let cands = ready!(match view.candidates(ctx, "account", k.as_ref())? {
+                Step::Ready(c) => Some(c),
                 Step::Pending => None,
-            })
-            .expect("the key is there");
-            let a = seg.value(ctx, score, v)?;
-            let d = seg.value(ctx, degree, v)?;
-            Ok(if a == Step::Pending || d == Step::Pending {
+            });
+            let mut pending = false;
+            let mut found = false;
+            for c in cands {
+                let is = if strings {
+                    view.key_is(ctx, c, k.as_ref())?
+                } else {
+                    Step::Ready(true)
+                };
+                let a = seg.value(ctx, score, c)?;
+                let d = seg.value(ctx, degree, c)?;
+                pending |= is == Step::Pending || a == Step::Pending || d == Step::Pending;
+                found |= is == Step::Ready(true);
+            }
+            assert!(pending || found, "the key is there");
+            Ok(if pending {
                 Step::Pending
             } else {
                 Step::Ready(())
@@ -371,7 +422,8 @@ fn run_config(
         })
     });
     let before = session.stats();
-    let _ = seg.topk(score).unwrap()[..100].len();
+    let top = seg.topk(score).unwrap();
+    let _ = top[..top.len().min(100)].len();
     let topk_requests = session.stats().since(&before).requests;
 
     let (page_bytes, n_pages) = pages(TAG_PAGE);
@@ -789,7 +841,74 @@ fn local_speed(b: &Built, rng: &mut Rng) -> Value {
     };
     let (scan_checked, scan_requests, scan_mib) = scan(true);
     let (scan_unchecked, _, _) = scan(false);
+
+    // The same scan over the file held whole, as a memory map is: pages are
+    // views of the file, nothing is copied.
+    let scan_whole = |verify: bool| {
+        let mut s = Session::new();
+        s.policy.verify = verify;
+        let f = s.add_whole(Arc::clone(&b.bytes) as Arc<dyn AsRef<[u8]> + Send + Sync>);
+        let seg = s
+            .run(|ctx| Segment::open(ctx, f, &OpenOptions::default()))
+            .unwrap();
+        let t0 = Instant::now();
+        let (mut edges, mut sum) = (0u64, 0u64);
+        seg.scan(&s, t, AdjKind::Out, 8 << 20, |_, ns| {
+            edges += ns.len() as u64;
+            sum += ns.iter().map(|&u| u64::from(u)).sum::<u64>();
+            Ok(())
+        })
+        .unwrap();
+        std::hint::black_box(sum);
+        edges as f64 / t0.elapsed().as_secs_f64() / 1e6
+    };
+    let whole_checked = scan_whole(true);
+    let whole_unchecked = scan_whole(false);
+
+    // Baselines for a full scan, the read a whole-graph algorithm does.
+    // (a) The engine's plain layout: `u64` offsets and `u32` targets, read
+    // as slices (index version 7's main sections).
+    let t0 = Instant::now();
+    let (mut scanned, mut sum) = (0u64, 0u64);
+    for v in 0..n {
+        let ns = g.of(v);
+        scanned += ns.len() as u64;
+        sum += ns.iter().map(|&u| u64::from(u)).sum::<u64>();
+    }
+    std::hint::black_box(sum);
+    let csr_scan = scanned as f64 / t0.elapsed().as_secs_f64() / 1e6;
+    // (b) The engine's compressed layout (#173): one buffer of varint-gap
+    // segments and `u64` byte offsets, decoded a node at a time with this
+    // crate's checking decoder. No pages, no checksums.
+    let mut packed: Vec<u8> = Vec::new();
+    let mut byte_offsets: Vec<u64> = Vec::with_capacity(n as usize + 1);
+    byte_offsets.push(0);
+    for v in 0..n {
+        encode_segment(g.of(v), &mut packed);
+        byte_offsets.push(packed.len() as u64);
+    }
+    let t0 = Instant::now();
+    let (mut scanned, mut sum) = (0u64, 0u64);
+    let mut buf = Vec::new();
+    for v in 0..n as usize {
+        buf.clear();
+        decode_segment(
+            &packed[byte_offsets[v] as usize..byte_offsets[v + 1] as usize],
+            u64::from(n),
+            &mut buf,
+        )
+        .unwrap();
+        scanned += buf.len() as u64;
+        sum += buf.iter().map(|&u| u64::from(u)).sum::<u64>();
+    }
+    std::hint::black_box(sum);
+    let packed_scan = scanned as f64 / t0.elapsed().as_secs_f64() / 1e6;
     json!({
+        "scan_whole_medges_per_s_checked": whole_checked,
+        "scan_whole_medges_per_s_unchecked": whole_unchecked,
+        "csr_u32_scan_medges_per_s": csr_scan,
+        "flat_varint_scan_medges_per_s": packed_scan,
+        "flat_varint_bytes_per_edge": (packed.len() as f64 + 8.0 * f64::from(n)) / g.n_edges() as f64,
         "open_ms": open_ms,
         "random_neighbors_per_s_first": nodes.len() as f64 / first,
         "random_neighbors_per_s": nodes.len() as f64 / again,
@@ -845,21 +964,33 @@ fn main() {
     let quick = args.iter().any(|a| a == "--quick");
     let out_path = arg("--out", "");
 
+    let edges_path = arg("--edges", "");
     let mut rng = Rng(seed);
     let t0 = Instant::now();
-    let (src, dst) = gen_graph(n, degree, mu, &mut rng);
+    let (src, dst) = if edges_path.is_empty() {
+        gen_graph(n, degree, mu, &mut rng)
+    } else {
+        read_edges(&edges_path)
+    };
     let n = src
         .iter()
         .chain(&dst)
         .max()
         .map_or(0, |m| m + 1)
         .max(n.min(1));
+    let n = NAMES.get().map_or(n, |names| names.len() as u32);
+    let real = NAMES.get().is_some();
     let given = Csr::from_pairs(n, &src, &dst).unwrap();
     drop((src, dst));
     let given_in = given.transpose();
     let m = given.n_edges();
     eprintln!(
-        "graph: {n} nodes, {m} edges, mu = {mu} ({:.1}s)",
+        "graph: {n} nodes, {m} edges, {} ({:.1}s)",
+        if real {
+            format!("from {edges_path}")
+        } else {
+            format!("mu = {mu}")
+        },
         t0.elapsed().as_secs_f64()
     );
     // Seeds: original ids with out-edges (1-hop out, 2-hop) and with
@@ -878,6 +1009,19 @@ fn main() {
     let seeds_in = pick(&mut rng, &given_in);
 
     let community = Order::HotCommunity { hot, sweeps };
+    {
+        let label = ursa_format::graph::label_propagation(&given, &given_in, sweeps);
+        let mut size: HashMap<u32, u32> = HashMap::new();
+        for &l in &label {
+            *size.entry(l).or_default() += 1;
+        }
+        let largest = size.values().copied().max().unwrap_or(0);
+        eprintln!(
+            "label propagation: {} communities, the largest {:.1}% of the nodes",
+            size.len(),
+            100.0 * f64::from(largest) / f64::from(n.max(1))
+        );
+    }
     let mut configs: Vec<Value> = Vec::new();
     let mut main: Option<Built> = None;
     let mut plan: Vec<(&str, Order, u32, u32, bool, bool)> = vec![
@@ -943,7 +1087,11 @@ fn main() {
     }
     println!("{}", row(&flat));
     let all = json!({
-        "graph": {"nodes": n, "edges": m, "mu": mu, "degree": degree, "seed": seed},
+        "graph": if real {
+            json!({"nodes": n, "edges": m, "source": edges_path, "seed": seed})
+        } else {
+            json!({"nodes": n, "edges": m, "mu": mu, "degree": degree, "seed": seed})
+        },
         "link": {"rtt_ms": RTT_MS, "mbps": MBPS},
         "configs": configs, "flat": flat, "deltas": deltas, "codecs": codecs, "local": local,
     });

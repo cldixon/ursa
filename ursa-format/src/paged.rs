@@ -481,6 +481,15 @@ impl Paged {
     /// Directory chunk `c`'s entries, checked.
     fn chunk(&self, ctx: &Ctx<'_>, c: usize) -> Result<Option<Buf>> {
         let range = self.chunk_range(c);
+        // `dir_chunk` comes from the file: a chunk is held to the page limit,
+        // so a hostile file cannot ask for an unbounded read.
+        if range.end - range.start > ctx.limits().max_page {
+            return Err(Error::Limit(format!(
+                "a page directory chunk of {} bytes (the limit is {})",
+                range.end - range.start,
+                ctx.limits().max_page
+            )));
+        }
         let Some(buf) = ctx.get(self.file, range.clone())? else {
             return Ok(None);
         };
@@ -770,6 +779,49 @@ mod tests {
             .run(|ctx| paged.with_node(ctx, 7, |hit| Ok(hit.is_some())))
             .unwrap();
         assert!(!got);
+    }
+
+    #[test]
+    fn a_directory_chunk_over_the_page_limit_is_refused() {
+        let mut w = PagedWriter::new(64, false, 4096);
+        for v in 0..2000u32 {
+            w.push(v, &bytes_of(v), 1).unwrap();
+        }
+        let p = w.finish().unwrap();
+        let (file, layout) = file_of(&p, 4096);
+        let mut s = Session::new();
+        // One chunk holds every page's entry: far more than 64 bytes.
+        s.limits.max_page = 64;
+        let f = s.add_file(MemSource::new(file));
+        let paged = Paged::new(f, layout, &p.root).unwrap();
+        let got = s.run(|ctx| paged.with_node(ctx, 5, |hit| Ok(hit.is_some())));
+        assert!(matches!(got, Err(Error::Limit(_))), "{got:?}");
+    }
+
+    #[test]
+    fn a_file_held_whole_scans_without_a_source() {
+        let mut w = PagedWriter::new(256, false, 4);
+        for v in 0..500u32 {
+            w.push(v, &bytes_of(v), 1).unwrap();
+        }
+        let p = w.finish().unwrap();
+        let (file, layout) = file_of(&p, 4);
+        let mut s = Session::new();
+        let f = s.add_whole(std::sync::Arc::new(file));
+        let paged = Paged::new(f, layout, &p.root).unwrap();
+        let mut seen = 0u32;
+        paged
+            .scan(&s, 1000, |page| {
+                for i in 0..page.count() {
+                    assert_eq!(page.body(i).unwrap(), bytes_of(seen));
+                    seen += 1;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(seen, 500);
+        // Nothing was fetched.
+        assert_eq!(s.stats().requests, 0);
     }
 
     #[test]

@@ -278,7 +278,12 @@ fn bfs_sequence(out: &Csr, inc: &Csr) -> Vec<u32> {
 /// order buys.
 pub fn label_propagation(out: &Csr, inc: &Csr, sweeps: u32) -> Vec<u32> {
     let n = out.n();
+    // No community may pass this size. Without a cap the labels of the few
+    // very popular nodes flood a heavy-tailed graph and everything ends in
+    // one community, which orders nothing.
+    let cap = (n / 256).max(1024);
     let mut label: Vec<u32> = (0..n).collect();
+    let mut size: Vec<u32> = vec![1; n as usize];
     let mut scratch: Vec<u32> = Vec::new();
     for sweep in 0..sweeps {
         let mut changed = 0u64;
@@ -294,7 +299,8 @@ pub fn label_propagation(out: &Csr, inc: &Csr, sweeps: u32) -> Vec<u32> {
                 continue;
             }
             scratch.sort_unstable();
-            let mut best = (0usize, u64::MAX, label[v as usize]);
+            let own = label[v as usize];
+            let mut best = (0usize, u64::MAX, own);
             let mut i = 0;
             while i < scratch.len() {
                 let l = scratch[i];
@@ -303,12 +309,15 @@ pub fn label_propagation(out: &Csr, inc: &Csr, sweeps: u32) -> Vec<u32> {
                     j += 1;
                 }
                 let tie = mix64(u64::from(l) ^ (u64::from(sweep) << 32));
-                if j - i > best.0 || (j - i == best.0 && tie < best.1) {
+                let open = l == own || size[l as usize] < cap;
+                if open && (j - i > best.0 || (j - i == best.0 && tie < best.1)) {
                     best = (j - i, tie, l);
                 }
                 i = j;
             }
-            if best.2 != label[v as usize] {
+            if best.2 != own {
+                size[own as usize] -= 1;
+                size[best.2 as usize] += 1;
                 label[v as usize] = best.2;
                 changed += 1;
             }
