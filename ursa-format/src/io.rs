@@ -351,6 +351,8 @@ struct CacheInner {
     file_len: Option<u64>,
     /// Offsets of the pages and directory chunks whose checksum was checked.
     verified: HashSet<u64>,
+    /// Starts of the extents [`Session::drop_cache`] keeps.
+    pinned: HashSet<u64>,
 }
 
 impl CacheInner {
@@ -489,18 +491,29 @@ impl Session {
         self.files.iter().map(|f| lock(&f.cache).bytes).sum()
     }
 
-    /// Drop every cached range but each file's first extent (its prelude),
-    /// so the next operation reads cold but for the open.
+    /// Drop every cached range but each file's first extent (its prelude)
+    /// and the pinned ones, so the next operation reads cold but for the
+    /// open.
     pub fn drop_cache(&self) {
         for f in &self.files {
             let mut c = lock(&f.cache);
-            let first = c.extents.remove(&0);
-            c.extents.clear();
+            let c = &mut *c;
+            let pinned = &c.pinned;
+            c.extents
+                .retain(|start, _| *start == 0 || pinned.contains(start));
             c.verified.clear();
-            c.bytes = 0;
-            if let Some(b) = first {
-                c.insert(0, b);
-            }
+            c.bytes = c.extents.values().map(|b| b.len() as u64).sum();
+        }
+    }
+
+    /// Pin everything cached now: [`Session::drop_cache`] keeps it. For
+    /// what a reader fetches once and holds for the session (the hot prefix
+    /// of a column, say).
+    pub fn pin_cached(&self) {
+        for f in &self.files {
+            let mut c = lock(&f.cache);
+            let starts: Vec<u64> = c.extents.keys().copied().collect();
+            c.pinned.extend(starts);
         }
     }
 

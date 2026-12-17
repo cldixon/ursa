@@ -548,6 +548,11 @@ impl Segment {
         };
         match &g.keys {
             GroupKeys::Fixed(s) => {
+                if g.first == 0 {
+                    // The hot nodes' keys, with the first read that misses.
+                    let hot = u64::from(self.meta.hot_nodes.min(g.count)) * 8;
+                    ctx.hint(self.file, s.offset..s.offset + hot)?;
+                }
                 let b = ready!(self.slot(ctx, s, u64::from(node - g.first), 8)?);
                 Ok(Step::Ready(f(Some(KeyRef::Int(u64_at(&b, 0) as i64)))))
             }
@@ -585,6 +590,44 @@ impl Segment {
             return Ok(Step::Pending);
         }
         Ok(Step::Ready(found))
+    }
+
+    /// The byte ranges a reader does well to fetch once and keep: the hot
+    /// nodes' prefix of every node column and of the first group's key
+    /// column, when the keys are fixed width.
+    pub fn hot_ranges(&self) -> Vec<Range<u64>> {
+        let hot = u64::from(self.meta.hot_nodes);
+        let mut out = Vec::new();
+        if hot == 0 {
+            return out;
+        }
+        if let Some(Group {
+            first: 0,
+            count,
+            keys: GroupKeys::Fixed(s),
+            ..
+        }) = self.groups.first()
+        {
+            out.push(s.offset..s.offset + hot.min(u64::from(*count)) * 8);
+        }
+        for c in &self.columns {
+            let width = u64::from(c.meta.ty.width());
+            out.push(c.section.offset..c.section.offset + hot.min(c.section.count) * width);
+        }
+        out
+    }
+
+    /// Fetch the [`Segment::hot_ranges`], in one round.
+    pub fn prefetch_hot(&self, ctx: &Ctx<'_>) -> Result<Step<()>> {
+        let mut pending = false;
+        for r in self.hot_ranges() {
+            pending |= ctx.get(self.file, r)?.is_none();
+        }
+        Ok(if pending {
+            Step::Pending
+        } else {
+            Step::Ready(())
+        })
     }
 
     /// The index of the node column `name`.
