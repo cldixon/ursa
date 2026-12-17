@@ -1,5 +1,11 @@
 # The range-readable `.ursa` file (v0 draft)
 
+> **Superseded.** This draft is kept for its history. The current spec is
+> [`design/graph-index-format.md`](graph-index-format.md), which has a
+> working reader and writer (`ursa-format`) and measurements on real bytes.
+> Where the two disagree, that document is right. Its section 12.4 compares
+> this draft's simulated numbers with what the prototype measured.
+
 > **Status:** Draft for review, 2026-12-14. **Area:** Labs, graduating to Core.
 > Linear: [Range-readable .ursa format](https://linear.app/subverse-labs/project/range-readable-ursa-format-ba464ce7656f),
 > spec [URSA-135](https://linear.app/subverse-labs/issue/URSA-135), prototype [URSA-136](https://linear.app/subverse-labs/issue/URSA-136).

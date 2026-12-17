@@ -2,7 +2,11 @@
 
 **Area:** Labs. Stage 1 of [Range-readable .ursa format](https://linear.app/subverse-labs/project/range-readable-ursa-format-ba464ce7656f)
 ([URSA-135](https://linear.app/subverse-labs/issue/URSA-135), [URSA-136](https://linear.app/subverse-labs/issue/URSA-136)).
-The spec is [`design/range-format.md`](../../design/range-format.md).
+The spec this simulated is [`design/range-format.md`](../../design/range-format.md),
+the v0 draft. It is superseded by
+[`design/graph-index-format.md`](../../design/graph-index-format.md), whose
+prototype (`ursa-format`) writes the real bytes; section 12.4 there lays this
+simulation's predictions beside the measured numbers.
 
 `sim.py` is a paper prototype. It lays a graph out the way the spec describes
 (locality order, hot nodes, adjacency pages, node columns, key index) without
