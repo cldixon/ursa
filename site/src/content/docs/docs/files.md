@@ -214,7 +214,9 @@ ursa club.ursa -c "SHOW GRAPHS"         # one command
 
 The file is created if it does not exist, and its name must end in `.ursa`. Without a file, `ursa` runs in memory and keeps nothing. In an in-memory session that has not defined anything yet, `ATTACH 'club.ursa'` (or the shell's `.open`) opens one.
 
-The file stores statements, not rows. Opening the database runs them again, so a view over a file always reads the file's current contents. `DROP` removes an object's statement, and `CREATE OR REPLACE` replaces it. Statements that create tables with data, or change them, are refused in a database session.
+Next to the file, Ursa keeps a folder named after it, `club.ursa.d/`, with the stored graph indexes and the lock that keeps a second writer out. Leave it beside the file: move or copy the two together. Deleting the folder loses nothing but the indexes, which the next query builds again.
+
+The file stores statements, not rows. Opening the database runs them again, so a view over a file always reads the file's current contents. A relative path in a view is stored relative to the database's directory, not the directory you ran `ursa` in, so the database opens the same files from anywhere. `DROP` removes an object's statement, and `CREATE OR REPLACE` replaces it. Statements that create tables with data, or change them, are refused in a database session.
 
 ### Stored graph indexes
 

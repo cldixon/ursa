@@ -757,7 +757,8 @@ async fn a_filtered_build_says_the_rows_it_reads() {
     )
     .await;
     let said = notices(&ctx, "all").await;
-    ok(&ctx, "SELECT count(*) FROM degree(f)").await;
+    // A direction given: the build's notices only, none about the default.
+    ok(&ctx, "SELECT count(*) FROM degree(f, direction => 'out')").await;
     let lines = taken(&said);
     assert_eq!(
         lines[0], "reading about 20.0K rows to build the index for f…",

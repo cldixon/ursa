@@ -1109,6 +1109,22 @@ impl ExecutionPlan for GraphAlgorithmExec {
             // The kernels are CPU-bound and parallel (rayon): keep them off
             // the async workers (inline in the browser, which has none).
             let batch = crate::run_blocking(move || {
+                // A call left to follow out-edges, on edges that look stored
+                // once per undirected tie (URSA-149).
+                let mut assumed: Vec<&str> = Vec::new();
+                for o in shape.outputs.iter().filter(|o| o.assumed_direction) {
+                    if !assumed.contains(&o.call.name()) {
+                        assumed.push(o.call.name());
+                    }
+                }
+                if !assumed.is_empty()
+                    && notifier.level() >= NoticeLevel::On
+                    && index.looks_one_way()
+                {
+                    notifier.say(NoticeLevel::On, || {
+                        super::functions::one_way_notice(&shape.edges.graph, &assumed)
+                    });
+                }
                 let weights = weights.as_deref().map_or(&[][..], Vec::as_slice);
                 // Said by the kernels: a run that did not converge, an
                 // answer that is a bound (URSA-132).

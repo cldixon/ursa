@@ -14,6 +14,29 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **A notice when the default direction may be the wrong one (URSA-149).**
+  A graph function that takes a `direction` and is given none follows
+  out-edges. On an undirected edge list stored once per tie, that quietly
+  answers the directed question: on the karate club, `diameter` is 3, not 5.
+  When such a call runs on a graph where no edge is stored both ways, Ursa
+  now says so on stderr: `ursa: diameter() followed out-edges, the default
+  direction, and no edge of karate is stored both ways; if its edges are
+  undirected, pass direction => 'both'`. Giving any direction, `'out'`
+  included, silences it, as does `--quiet`. The check
+  looks at up to 2^20 edges, once per index. Found by the agent usability
+  test, where all four models named direction as the main trap.
+- **Docs for agents (URSA-153, URSA-152).** `ursa --skill` is near the top
+  of the README and the docs home. The docs and the skill say which
+  functions read a weight as a distance (`betweenness`,
+  `edge_betweenness`, `closeness`, `harmonic`, `shortest_path`,
+  `distances`) and show `weight => 1.0 / weight` for tie strengths, with a
+  warning that `1 / weight` is integer division; the `weight` parameter of
+  those four algorithms says so in `ursa_functions()` too. Also documented:
+  the `club.ursa.d/` folder beside a database, view paths stored relative to
+  the database, `describe`'s NULL `n_components` without `full => true`,
+  `COPY`'s row count in the skill, a narrow `ursa_functions()` query, and
+  the route of a `shortest_path` as one row (`stops`, `total_cost`).
+
 - **Algorithms round 5: robustness, eigenvector and Katz centrality,
   strength, transitivity and assortativity.** Six graph functions, each
   checked against NetworkX 3.7 (`ursa-engine/tests/round5.rs`):
