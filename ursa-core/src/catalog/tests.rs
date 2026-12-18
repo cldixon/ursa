@@ -85,6 +85,7 @@ fn the_catalog_lists_every_function() {
         [
             "articulation_points",
             "assortativity",
+            "avg_neighbor_degree",
             "avg_path_length",
             "betweenness",
             "bridges",
@@ -97,8 +98,10 @@ fn the_catalog_lists_every_function() {
             "describe",
             "diameter",
             "edge_betweenness",
+            "efficiency",
             "eigenvector",
             "harmonic",
+            "hits",
             "katz",
             "label_propagation",
             "layout_fa2",
@@ -228,11 +231,14 @@ fn weights_directions_and_dtypes_are_where_listed() {
     assert_eq!(
         with(|s| s.weighted()),
         [
+            "avg_neighbor_degree",
             "betweenness",
             "closeness",
+            "clustering_coefficient",
             "edge_betweenness",
             "eigenvector",
             "harmonic",
+            "hits",
             "katz",
             "louvain",
             "pagerank",
@@ -242,6 +248,7 @@ fn weights_directions_and_dtypes_are_where_listed() {
     assert_eq!(
         with(|s| s.narrows()),
         [
+            "avg_neighbor_degree",
             "betweenness",
             "closeness",
             "clustering_coefficient",
@@ -266,6 +273,8 @@ fn weights_directions_and_dtypes_are_where_listed() {
         "strength",
         "eigenvector",
         "katz",
+        "avg_neighbor_degree",
+        "efficiency",
     ] {
         assert_eq!(lookup(name).unwrap().directions(), ALL_DIRECTIONS, "{name}");
     }
@@ -276,6 +285,7 @@ fn weights_directions_and_dtypes_are_where_listed() {
         "connected_components",
         "robustness",
         "transitivity",
+        "hits",
     ] {
         assert!(lookup(name).unwrap().directions().is_empty(), "{name}");
     }
@@ -316,6 +326,8 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             ("katz", Some(Metric)),
             // Its removal order and the size left are both quantities.
             ("robustness", Some(Metric)),
+            ("hits", Some(Metric)),
+            ("avg_neighbor_degree", Some(Metric)),
             ("layout_fa2", None),
             ("layout_fr", None),
             ("neighbors_agg", Some(Metric)),
@@ -324,6 +336,7 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             ("diameter", None),
             ("transitivity", None),
             ("assortativity", None),
+            ("efficiency", None),
             ("describe", None),
         ]
     );
@@ -1316,6 +1329,44 @@ fn path_statistics() {
     assert_eq!(
         stats::diameter(&t, None, Some(false), Direction::Out).value,
         1
+    );
+}
+
+#[test]
+fn global_efficiency() {
+    let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-12, "{a} vs {b}");
+    // nx.global_efficiency(nx.Graph([(0, 1), (0, 2), (0, 3), (1, 2), (1, 3)])) == 0.9166666666666666
+    let t = topo(4, &[0, 0, 0, 1, 1], &[1, 2, 3, 2, 3]);
+    close(
+        stats::efficiency(&t, None, None, Direction::Both),
+        0.9166666666666666,
+    );
+    // Two disjoint edges: 4 of the 12 ordered pairs at distance 1.
+    let t = topo(4, &[0, 2], &[1, 3]);
+    close(
+        stats::efficiency(&t, None, None, Direction::Both),
+        4.0 / 12.0,
+    );
+    // Directed: 0->1->2 reaches (0,1), (1,2) at 1 and (0,2) at 2, of 6 pairs.
+    let t = topo(3, &[0, 1], &[1, 2]);
+    close(
+        stats::efficiency(&t, None, None, Direction::Out),
+        (1.0 + 1.0 + 0.5) / 6.0,
+    );
+    // Every source in the sample: the exact value.
+    close(
+        stats::efficiency(&t, None, Some(1.0), Direction::Out),
+        (1.0 + 1.0 + 0.5) / 6.0,
+    );
+    // A node on no edge counts toward the pairs; one node is 0.
+    let t = topo(3, &[0], &[1]);
+    close(
+        stats::efficiency(&t, None, None, Direction::Both),
+        2.0 / 6.0,
+    );
+    close(
+        stats::efficiency(&topo(1, &[], &[]), None, None, Direction::Both),
+        0.0,
     );
 }
 

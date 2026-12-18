@@ -22,6 +22,7 @@ use crate::algo::{
     Lowpoint, MultilevelParams, PageRankParams,
 };
 use crate::algo::{attack, eigenvector, katz, strength, Attack, AttackOrder, PowerIteration};
+use crate::algo::{avg_neighbor_degree, hits, weighted_clustering};
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// The Arrow type a float-valued output column is emitted as. Kernels always
@@ -506,6 +507,10 @@ impl<'a> Evaluator<'a> {
                 if topo.n_nodes() == 0 {
                     return one(Arc::new(Float64Array::from(Vec::<f64>::new())));
                 }
+                if let Some(w) = weights {
+                    let (sym, sw) = self.symmetric_weighted(w);
+                    return one(Arc::new(Float64Array::from(weighted_clustering(sym, sw))));
+                }
                 let (counts, degree) = self.triangles();
                 one(Arc::new(Float64Array::from(clustering_from_degrees(
                     degree, counts,
@@ -734,6 +739,37 @@ impl<'a> Evaluator<'a> {
             Call::Assortativity { direction } => {
                 one(Arc::new(Float64Array::from(vec![stats::assortativity(
                     topo, mask, direction,
+                )])))
+            }
+            Call::Hits { max_iter, tol } => {
+                let run = hits(topo, weights, mask, max_iter, tol);
+                if !run.converged {
+                    self.caveats.push(Caveat::NotConverged {
+                        function: "hits",
+                        iterations: run.iterations,
+                    });
+                }
+                vec![
+                    Arc::new(Float64Array::from(run.hubs)),
+                    Arc::new(Float64Array::from(run.authorities)),
+                ]
+            }
+            Call::AvgNeighborDegree { direction } => {
+                let scores = match (direction, weights) {
+                    (Direction::Both, Some(w)) => {
+                        let (sym, sw) = self.symmetric_weighted(w);
+                        avg_neighbor_degree(sym, Some(sw), None, Direction::Out)
+                    }
+                    (Direction::Both, None) => {
+                        avg_neighbor_degree(self.symmetric(), None, None, Direction::Out)
+                    }
+                    (dir, w) => avg_neighbor_degree(topo, w, mask, dir),
+                };
+                one(Arc::new(Float64Array::from(scores)))
+            }
+            Call::Efficiency { sample, direction } => {
+                one(Arc::new(Float64Array::from(vec![stats::efficiency(
+                    topo, mask, sample, direction,
                 )])))
             }
         }

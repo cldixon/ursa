@@ -314,6 +314,56 @@ pub fn avg_path_length(
     }
 }
 
+/// Global efficiency (Latora and Marchiori): the mean of `1 / d(u, v)` over
+/// every ordered pair of distinct nodes, following edges in `dir` (`Both`
+/// ignores direction), an unreachable pair adding 0. Unlike the average path
+/// length it is defined on a graph in pieces, so it measures what a closure
+/// costs: 1 on a complete graph, 0 with no edge, and every node counts
+/// toward the pairs, isolated ones too. `sample=None` is exact (BFS from
+/// every node at an end of a kept edge; the others reach nothing);
+/// `Some(frac)` estimates the sum from a deterministic strided subsample of
+/// those sources. Fewer than two nodes gives `0.0`.
+pub fn efficiency(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    sample: Option<f64>,
+    dir: Direction,
+) -> f64 {
+    let n = topo.n_nodes();
+    if n < 2 {
+        return 0.0;
+    }
+    let candidates = candidate_sources(topo, mask);
+    let sources = pick_sources(topo, candidates.as_deref(), sample);
+    if sources.is_empty() {
+        return 0.0;
+    }
+    if dir != Direction::Out {
+        topo.incoming();
+    }
+    let pool = FrontierPool::new(n);
+    let partials: Vec<f64> = sources
+        .par_iter()
+        .map(|&s| {
+            pool.with(|search| {
+                let (mut level, mut sum) = (1u32, 0.0f64);
+                search.start(topo, dir, &[s]);
+                while search.advance(topo, dir, mask) {
+                    sum += search.level().len() as f64 / f64::from(level);
+                    level += 1;
+                }
+                search.reset();
+                sum
+            })
+        })
+        .collect();
+    // Folded in source order, whatever the thread count.
+    let sum: f64 = partials.iter().sum();
+    let n_candidates = candidates.as_ref().map_or(n, Vec::len);
+    let total = sum * n_candidates as f64 / sources.len() as f64;
+    total / (n as f64 * (n as f64 - 1.0))
+}
+
 /// How many BFS sources the diameter's lower bound searches from: a
 /// deterministic stride over the candidates ([`sample_sources`]).
 pub const DIAMETER_SAMPLE: usize = 128;

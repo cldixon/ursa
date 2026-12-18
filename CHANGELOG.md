@@ -14,6 +14,33 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **One graph per month in one call: `partition =>`** (URSA-169). Every
+  algorithm, statistic and `algorithms()` takes `partition => <expression
+  over the edge table>`: the call runs once per distinct non-NULL value,
+  over only that value's edges and the nodes at their ends, and each row
+  starts with the value, in a column named after the edge column
+  (`partition` for any other expression), in value order. `SELECT ym, id,
+  pagerank FROM pagerank(routes, weight => passengers, partition => ym)`
+  replaces the airlines study's 15 views and 15 property graphs; on the
+  real T-100 months it returns the same scores, bit for bit, in 0.8 s
+  (debug build). Other arguments (`weight`, `exclude`, node values) apply
+  to each run. Each value's graph is indexed on its own and cached as any
+  graph's is. Traversals and `LATERAL` calls do not take it yet.
+
+- **Algorithms round 6: HITS, average neighbour degree, weighted
+  clustering and global efficiency.** Checked against NetworkX 3.7
+  (`ursa-engine/tests/round6.rs`):
+  - `hits(g, weight, max_iter => 100, tol => 1e-8)`: hubs and authorities,
+    `nx.hits` step for step (its power iteration and its own, unscaled
+    stop), with a notice when `max_iter` comes first.
+  - `avg_neighbor_degree(g, weight, direction)`:
+    `nx.average_neighbor_degree`, weighted as Barrat's.
+  - `clustering_coefficient(g, weight =>)`: the weighted (Onnela)
+    coefficient, `nx.clustering(U, weight=)`.
+  - `efficiency(g, direction, sample)`: global efficiency,
+    `nx.global_efficiency`, one row. Defined on a graph in pieces, so it
+    measures what a closure costs with `exclude =>`.
+
 - **Algorithms round 5: robustness, eigenvector and Katz centrality,
   strength, transitivity and assortativity.** Six graph functions, each
   checked against NetworkX 3.7 (`ursa-engine/tests/round5.rs`):

@@ -272,6 +272,17 @@ pub enum Call {
     Assortativity {
         direction: Direction,
     },
+    Hits {
+        max_iter: u32,
+        tol: f64,
+    },
+    AvgNeighborDegree {
+        direction: Direction,
+    },
+    Efficiency {
+        sample: Option<f64>,
+        direction: Direction,
+    },
 }
 
 fn opt_u64(v: Option<u64>) -> Value {
@@ -328,6 +339,9 @@ impl Call {
             Call::Robustness { .. } => "robustness",
             Call::Transitivity => "transitivity",
             Call::Assortativity { .. } => "assortativity",
+            Call::Hits { .. } => "hits",
+            Call::AvgNeighborDegree { .. } => "avg_neighbor_degree",
+            Call::Efficiency { .. } => "efficiency",
         }
     }
 
@@ -355,17 +369,21 @@ impl Call {
                 | Call::Strength { direction }
                 | Call::Eigenvector { direction, .. }
                 | Call::Katz { direction, .. }
-                | Call::Assortativity { direction },
+                | Call::Assortativity { direction }
+                | Call::AvgNeighborDegree { direction }
+                | Call::Efficiency { direction, .. },
                 "direction",
             ) => dir(*direction),
             (Call::PageRank { damping, .. }, "damping") => Value::Float(*damping),
             (Call::PageRank { max_iter, .. }, "max_iter")
             | (Call::LabelPropagation { max_iter, .. }, "max_iter")
             | (Call::Eigenvector { max_iter, .. }, "max_iter")
-            | (Call::Katz { max_iter, .. }, "max_iter") => Value::UInt(u64::from(*max_iter)),
+            | (Call::Katz { max_iter, .. }, "max_iter")
+            | (Call::Hits { max_iter, .. }, "max_iter") => Value::UInt(u64::from(*max_iter)),
             (Call::PageRank { tol, .. }, "tol")
             | (Call::Eigenvector { tol, .. }, "tol")
-            | (Call::Katz { tol, .. }, "tol") => Value::Float(*tol),
+            | (Call::Katz { tol, .. }, "tol")
+            | (Call::Hits { tol, .. }, "tol") => Value::Float(*tol),
             (Call::Katz { alpha, .. }, "alpha") => Value::Float(*alpha),
             (Call::Robustness { order, .. }, "order") => Value::Str(order),
             (Call::ConnectedComponents { strong }, "mode") => {
@@ -373,7 +391,8 @@ impl Call {
             }
             (Call::Betweenness { sample, .. }, "sample")
             | (Call::EdgeBetweenness { sample, .. }, "sample")
-            | (Call::AvgPathLength { sample, .. }, "sample") => opt_f64(*sample),
+            | (Call::AvgPathLength { sample, .. }, "sample")
+            | (Call::Efficiency { sample, .. }, "sample") => opt_f64(*sample),
             (
                 Call::Betweenness { seed, .. }
                 | Call::EdgeBetweenness { seed, .. }

@@ -212,7 +212,8 @@ async fn algorithms_errors() {
             "algorithms(): there is no graph function 'upper'. The graph functions are: degree, \
              pagerank, connected_components, triangle_count, clustering_coefficient, \
              betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, \
-             core_number, strength, eigenvector, katz, robustness, layout_fa2, layout_fr",
+             core_number, strength, eigenvector, katz, robustness, hits, avg_neighbor_degree, \
+             layout_fa2, layout_fr",
         ),
         (
             "SELECT * FROM algorithms(karate, pagerank(0.9))",
@@ -589,6 +590,8 @@ strength,algorithm
 eigenvector,algorithm
 katz,algorithm
 robustness,algorithm
+hits,algorithm
+avg_neighbor_degree,algorithm
 layout_fa2,layout
 layout_fr,layout
 neighbors_agg,aggregation
@@ -597,6 +600,7 @@ avg_path_length,statistic
 diameter,statistic
 transitivity,statistic
 assortativity,statistic
+efficiency,statistic
 describe,statistic
 hop,traversal
 shortest_path,traversal
@@ -657,10 +661,10 @@ exclude_edges,query,NULL
         "\
 family,functions
 aggregation,1
-algorithm,21
+algorithm,23
 combinator,1
 layout,2
-statistic,6
+statistic,7
 traversal,8
 "
     );
@@ -670,9 +674,10 @@ traversal,8
             "SELECT name FROM ursa_functions() WHERE array_has(directions, 'in') ORDER BY name"
         )
         .await,
-        "name\navg_path_length\nbetweenness\ncloseness\ndegree\ndensity\ndescribe\ndiameter\n\
-         distances\nedge_betweenness\neigenvector\nharmonic\nhop\nkatz\nmax_flow\nmax_flow_edges\n\
-         min_cut\nneighbors_agg\npagerank\nshortest_path\nstrength\n"
+        "name\navg_neighbor_degree\navg_path_length\nbetweenness\ncloseness\ndegree\ndensity\n\
+         describe\ndiameter\ndistances\nedge_betweenness\nefficiency\neigenvector\nharmonic\nhop\n\
+         katz\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\npagerank\nshortest_path\n\
+         strength\n"
     );
     // A traversal's node ids are required; its outputs have the graph's id
     // type.
@@ -860,12 +865,12 @@ async fn trivial_layouts_are_hidden() {
     let per_node = "degree, pagerank, connected_components, triangle_count, \
                     clustering_coefficient, betweenness, closeness, harmonic, label_propagation, louvain, \
                     articulation_points, core_number, strength, eigenvector, katz, robustness, \
-                    layout_fa2, layout_fr";
+                    hits, avg_neighbor_degree, layout_fa2, layout_fr";
     let all = "degree, pagerank, connected_components, triangle_count, clustering_coefficient, \
                betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, \
-               edge_betweenness, core_number, strength, eigenvector, katz, robustness, layout_fa2, \
-               layout_fr, neighbors_agg, density, avg_path_length, diameter, transitivity, \
-               assortativity, describe, hop, shortest_path, distances, random_walk, \
+               edge_betweenness, core_number, strength, eigenvector, katz, robustness, hits, \
+               avg_neighbor_degree, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
+               diameter, transitivity, assortativity, efficiency, describe, hop, shortest_path, distances, random_walk, \
                induced_edges, max_flow, max_flow_edges, min_cut, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
