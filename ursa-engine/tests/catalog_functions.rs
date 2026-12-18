@@ -646,6 +646,7 @@ weight,expression,NULL
 direction,string,'out'
 exclude,node ids,NULL
 exclude_edges,query,NULL
+partition,expression,NULL
 "
     );
     // Every catalog function, algorithms() and every traversal take the
