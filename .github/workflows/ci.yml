@@ -88,6 +88,17 @@ jobs:
       - name: test core + io
         run: cargo test -p ursa-core -p ursa-io --locked
 
+      # The graph index format prototype (URSA-136, design/graph-index-format.md):
+      # on its own, with the bridge to ursa-core's types, and for wasm32 (its
+      # core must stay free of anything a browser reader cannot build).
+      - name: test ursa-format
+        run: |
+          cargo test -p ursa-format --locked
+          cargo test -p ursa-format --features ursa-core --locked
+
+      - name: check ursa-format on wasm32
+        run: cargo check -p ursa-format --target wasm32-unknown-unknown --locked
+
       # The SQL engine (#232): the engine session, the parser, the shell, and
       # the `ursa` binary's integration tests (which read the bundled
       # datasets in datasets/).

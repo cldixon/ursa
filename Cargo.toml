@@ -10,7 +10,7 @@
 resolver = "2"
 members = [
     "ursa-core", "ursa-io", "ursa-engine", "ursa-sql", "ursa-shell", "ursa-cli", "ursa-wasm",
-    "ursa-viz", "ursa-server",
+    "ursa-viz", "ursa-server", "ursa-format",
 ]
 
 [workspace.package]

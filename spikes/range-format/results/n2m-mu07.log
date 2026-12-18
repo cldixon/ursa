@@ -1,0 +1,10 @@
+graph: 2,000,000 nodes, 54,541,175 edges, mu=0.7 (84.3s)
+  label propagation: 31835 communities in 239.6s
+       given page= 64KiB hot= 16384: file   172.0 MiB, 2.27 B/edge, hot index  299.5 KiB | lookup rounds 2 | hop1 rounds 3 req p50/p90 16/62 KiB p50/p90 96/119 | hop2 req p50/p90 12/48 KiB p50/p90 800/3451 (25s)
+   in_degree page= 64KiB hot= 16384: file   166.8 MiB, 2.17 B/edge, hot index  298.6 KiB | lookup rounds 2 | hop1 rounds 3 req p50/p90 14/55 KiB p50/p90 96/165 | hop2 req p50/p90 12/44 KiB p50/p90 801/3328 (25s)
+   community page= 64KiB hot= 16384: file   167.1 MiB, 2.18 B/edge, hot index  298.6 KiB | lookup rounds 2 | hop1 rounds 3 req p50/p90 14/55 KiB p50/p90 96/162 | hop2 req p50/p90 12/43 KiB p50/p90 801/3301 (26s)
+   community page= 64KiB hot=     0: file   167.5 MiB, 2.19 B/edge, hot index   42.7 KiB | lookup rounds 2 | hop1 rounds 3 req p50/p90 19/60 KiB p50/p90 124/259 | hop2 req p50/p90 12/43 KiB p50/p90 800/3265 (28s)
+   community page= 16KiB hot= 16384: file   167.2 MiB, 2.18 B/edge, hot index  362.4 KiB | lookup rounds 2 | hop1 rounds 3 req p50/p90 14/55 KiB p50/p90 48/114 | hop2 req p50/p90 12/50 KiB p50/p90 240/1043 (22s)
+   community page= 32KiB hot= 16384: file   167.1 MiB, 2.18 B/edge, hot index  319.9 KiB | lookup rounds 2 | hop1 rounds 3 req p50/p90 14/55 KiB p50/p90 64/130 | hop2 req p50/p90 12/48 KiB p50/p90 432/1839 (25s)
+   community page=256KiB hot= 16384: file   167.1 MiB, 2.18 B/edge, hot index  282.7 KiB | lookup rounds 2 | hop1 rounds 3 req p50/p90 14/55 KiB p50/p90 288/354 | hop2 req p50/p90 10/34 KiB p50/p90 2848/10846 (23s)
+  v6 baseline hop1 (keys only, in-degree order): rounds 5, req p50/p90 13/35, KiB p50/p90 12/84
