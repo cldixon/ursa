@@ -432,6 +432,15 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Performance
 
+- **`label_propagation` no longer doubles a stored index (URSA-158).** It
+  read in-neighbours from a reverse adjacency kept on the graph, which a
+  session that stores its indexes then wrote into the `.ursa` file: on the
+  full Bluesky graph the index went from 19.0 GiB to 37.3 GiB the first time
+  label propagation ran. It now transposes for the call and drops the
+  transpose after, unless the graph already has one. Labels are unchanged.
+  The first run costs what it did; a repeated run transposes again (on a
+  32M-edge R-MAT graph on 4 cores, 4.3 s against 3.6–4.0 s serial, 3.3 s
+  against 2.1 s parallel).
 - **An index build reads on every core of a large machine, and interns
   its edges in half the time.** The build's read-ahead (`ursa.build_read_ahead`,
   `auto`) was capped at 1 GiB; it now scales to 4 GiB (256 MiB per partition

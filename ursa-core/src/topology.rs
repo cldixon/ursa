@@ -2814,6 +2814,21 @@ impl Topology {
         })
     }
 
+    /// The in-adjacency for one call, not kept on the topology: the cached
+    /// (or stored) one when [`Self::incoming_is_cheap`], or else a transpose
+    /// that the caller owns and drops. For a kernel that reads in-neighbours
+    /// once per call (label propagation, URSA-158): a session that stores its
+    /// indexes writes any in-adjacency built on the topology into the index
+    /// file, which doubles it on disk, while a transpose dropped after the
+    /// call leaves the file as it was. A later call transposes again.
+    pub fn incoming_for_call(&self) -> std::borrow::Cow<'_, Adjacency> {
+        if self.incoming_is_cheap() {
+            std::borrow::Cow::Borrowed(self.incoming())
+        } else {
+            std::borrow::Cow::Owned(Adjacency::transpose(&self.out, self.n_nodes))
+        }
+    }
+
     /// The reversed graph: every row `u -> v` read as `v -> u`, so a directed
     /// kernel run over it follows in-edges (`direction='in'` for `pagerank` and
     /// `betweenness`, #415). Its out-adjacency is this topology's in-adjacency
