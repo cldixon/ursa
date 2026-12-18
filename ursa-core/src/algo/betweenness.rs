@@ -269,15 +269,15 @@ fn reverse_accumulate(
     order: &[u32],
     sigma: &[f64],
     delta: &mut [f64],
-    preds: &[Vec<u32>],
+    preds: &Preds,
     at: &impl NodeSlots,
     mut bc: Option<&mut [f64]>,
 ) {
     for &w in order.iter().rev() {
         let coeff = (1.0 + delta[w as usize]) / sigma[w as usize];
-        for &v in &preds[w as usize] {
+        preds.each(w, |v| {
             delta[v as usize] += sigma[v as usize] * coeff;
-        }
+        });
         if w != s {
             if let Some(bc) = bc.as_deref_mut() {
                 bc[at.slot(w) as usize] += delta[w as usize];
@@ -337,12 +337,69 @@ impl BrandesState for BrandesScratch {
     }
 }
 
+/// Each node's shortest-path predecessors in one weighted Brandes pass,
+/// in flat arrays (URSA-106): a list per node, linked through one buffer for
+/// the pass, rather than a `Vec` per node with an allocation of its own. A
+/// node's list is read newest first; within one node the order does not
+/// change the result, since each predecessor receives the same value.
+struct Preds {
+    /// The newest entry of each node's list, or [`Preds::NONE`].
+    head: Vec<u32>,
+    /// Each entry: a predecessor, and the entry after it in its list.
+    entries: Vec<(u32, u32)>,
+}
+
+impl Preds {
+    const NONE: u32 = u32::MAX;
+
+    fn new(n: usize) -> Self {
+        Preds {
+            head: vec![Self::NONE; n],
+            entries: Vec::new(),
+        }
+    }
+
+    /// Add `v` to `w`'s predecessors.
+    #[inline(always)]
+    fn push(&mut self, w: u32, v: u32) {
+        let at = u32::try_from(self.entries.len()).expect("predecessor entries fit a u32");
+        self.entries.push((v, self.head[w as usize]));
+        self.head[w as usize] = at;
+    }
+
+    /// Forget `w`'s predecessors (a strictly shorter path was found). Their
+    /// entries stay in the buffer, unread, until the pass's reset.
+    #[inline(always)]
+    fn clear(&mut self, w: u32) {
+        self.head[w as usize] = Self::NONE;
+    }
+
+    /// `f(v)` for each predecessor `v` of `w`.
+    #[inline(always)]
+    fn each(&self, w: u32, mut f: impl FnMut(u32)) {
+        let mut at = self.head[w as usize];
+        while at != Self::NONE {
+            let (v, next) = self.entries[at as usize];
+            f(v);
+            at = next;
+        }
+    }
+
+    /// Clean for the next pass, which reached only the nodes of `order`.
+    fn reset(&mut self, order: &[u32]) {
+        for &w in order {
+            self.head[w as usize] = Self::NONE;
+        }
+        self.entries.clear();
+    }
+}
+
 /// Reusable per-source scratch for weighted (Dijkstra) Brandes.
 struct BrandesWeightedScratch {
     dist: Vec<f64>,
     sigma: Vec<f64>,
     delta: Vec<f64>,
-    preds: Vec<Vec<u32>>,
+    preds: Preds,
     order: Vec<u32>,
     settled: Vec<bool>,
     heap: BinaryHeap<Reverse<(TotalF64, u32)>>,
@@ -354,7 +411,7 @@ impl BrandesWeightedScratch {
             dist: vec![f64::INFINITY; n],
             sigma: vec![0.0f64; n],
             delta: vec![0.0f64; n],
-            preds: vec![Vec::new(); n],
+            preds: Preds::new(n),
             order: Vec::new(),
             settled: vec![false; n],
             heap: BinaryHeap::new(),
@@ -377,8 +434,8 @@ impl BrandesState for BrandesWeightedScratch {
             self.sigma[wi] = 0.0;
             self.delta[wi] = 0.0;
             self.settled[wi] = false;
-            self.preds[wi].clear();
         }
+        self.preds.reset(&self.order);
         self.order.clear();
     }
 }
@@ -658,13 +715,13 @@ fn brandes_from_weighted(
                 // Strictly shorter: reset counts and predecessors.
                 dist[w_node as usize] = nd;
                 sigma[w_node as usize] = sigma[u as usize];
-                preds[w_node as usize].clear();
-                preds[w_node as usize].push(u);
+                preds.clear(w_node);
+                preds.push(w_node, u);
                 heap.push(Reverse((TotalF64(nd), w_node)));
             } else if nd == dist[w_node as usize] {
                 // Equal-cost alternate path: accumulate.
                 sigma[w_node as usize] += sigma[u as usize];
-                preds[w_node as usize].push(u);
+                preds.push(w_node, u);
             }
         }
     }

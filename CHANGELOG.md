@@ -432,6 +432,11 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Performance
 
+- **Weighted betweenness keeps its shortest-path predecessors in flat
+  arrays (URSA-106),** not a list with an allocation of its own for every
+  node on every thread. On a 16M-edge R-MAT graph from 16 sources, 4 cores:
+  4.0 s to 3.4 s, and 95 MiB less peak memory (740 to 645 MiB). Results are
+  the same to the bit.
 - **Closeness and betweenness on a filtered graph are 1.5 to 2.9 times
   faster (URSA-101).** They tested the filter on every edge of every
   search, once per source. They now copy the kept edges once per call
