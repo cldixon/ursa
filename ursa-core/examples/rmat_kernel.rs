@@ -42,6 +42,9 @@
 //! `--kernel closeness` is exact unweighted closeness from every node, along
 //! `--direction` (`out`, the default, `in` or `both`).
 //!
+//! `--keep P` runs `closeness`, `betweenness` and their weighted forms on a
+//! filtered graph: a mask that keeps P% of the edge rows, seeded (URSA-101).
+//!
 //! `--kernel bfs` is `bfs_distances` from `--sources K` sources (default 3: the
 //! hub with the most out-edges, then nodes with an edge, evenly strided).
 //! `--kernel hop --hops N` is `k_hop_distances_masked` to depth `N` from the
@@ -88,7 +91,7 @@ use ursa_core::algo::{
     shortest_path_weighted, triangle_count,
 };
 use ursa_core::catalog::stats::avg_path_length;
-use ursa_core::{Direction, Topology};
+use ursa_core::{Direction, EdgeMask, Topology};
 
 /// splitmix64.
 fn next(state: &mut u64) -> u64 {
@@ -294,6 +297,16 @@ fn main() {
     } else {
         Vec::new()
     };
+    // `--keep P`: a filtered graph, P% of the edge rows kept (seeded), for
+    // the centrality kernels (URSA-101).
+    let mask = number("--keep").map(|percent| {
+        let mut st = 43u64;
+        let keep: Vec<bool> = (0..src.len())
+            .map(|_| next(&mut st) % 100 < percent as u64)
+            .collect();
+        EdgeMask::from_bools(&keep)
+    });
+    let mask = mask.as_ref();
     // `--cold` builds the graph again below, after the sources are picked.
     let again = cold.then(|| (src.clone(), dst.clone()));
     let mut t = Topology::build(vertices, src, dst);
@@ -349,7 +362,7 @@ fn main() {
             "betweenness" => {
                 // A fraction that samples exactly `sources` nodes.
                 let frac = (sources as f64 - 0.5) / vertices as f64;
-                let bc = betweenness(&t, None, Some(frac), Some(42));
+                let bc = betweenness(&t, mask, Some(frac), Some(42));
                 let hash = fnv(bc.iter().map(|x| x.to_bits()));
                 format!("{sources} sources, result hash {hash:016x}")
             }
@@ -469,18 +482,18 @@ fn main() {
                 )
             }
             "closeness-weighted" => {
-                let c = closeness_weighted_directed(&t, &w, None, dir, true);
+                let c = closeness_weighted_directed(&t, &w, mask, dir, true);
                 let hash = fnv(c.iter().map(|x| x.to_bits()));
                 format!("{dir:?}, result hash {hash:016x}")
             }
             "betweenness-weighted" => {
                 let frac = (sources as f64 - 0.5) / vertices as f64;
-                let bc = betweenness_weighted(&t, &w, None, Some(frac), Some(42));
+                let bc = betweenness_weighted(&t, &w, mask, Some(frac), Some(42));
                 let hash = fnv(bc.iter().map(|x| x.to_bits()));
                 format!("{sources} sources, result hash {hash:016x}")
             }
             "closeness" => {
-                let c = closeness_directed(&t, None, dir, true);
+                let c = closeness_directed(&t, mask, dir, true);
                 let hash = fnv(c.iter().map(|x| x.to_bits()));
                 format!("{dir:?}, result hash {hash:016x}")
             }

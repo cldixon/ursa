@@ -383,6 +383,13 @@ impl BrandesState for BrandesWeightedScratch {
     }
 }
 
+/// The fewest sources a filtered graph's Brandes passes are run for over a
+/// copy of its kept edges ([`Topology::kept_edges`], URSA-101) rather than
+/// testing the mask on every edge of every pass. The copy is one pass over
+/// the edges, so it pays from a few sources; below this, a sampled run's
+/// passes are few enough to test the mask in.
+pub(super) const KEPT_MIN_SOURCES: usize = 4;
+
 /// Betweenness centrality per node (directed, following out-edges). See the
 /// module docs for the exact-vs-`sample` behaviour and scaling.
 pub fn betweenness(
@@ -413,6 +420,11 @@ fn betweenness_over(
     let k = sources.len();
     if k == 0 {
         return vec![0.0; n];
+    }
+    if let Some(m) = mask.filter(|_| k >= KEPT_MIN_SOURCES) {
+        // The same sources over the kept edges alone (URSA-101).
+        let kept = topo.kept_edges(m);
+        return betweenness_over(&kept.topology, None, sample, seed, compact);
     }
     // The reverse pass reads predecessors off the in-adjacency; build the cached
     // transpose here, not inside the parallel loop.
@@ -559,6 +571,12 @@ fn betweenness_weighted_over(
     let k = sources.len();
     if k == 0 {
         return vec![0.0; n];
+    }
+    if let Some(m) = mask.filter(|_| k >= KEPT_MIN_SOURCES) {
+        // The same sources over the kept edges alone (URSA-101).
+        let kept = topo.kept_edges(m);
+        let weights = kept.gather(weights);
+        return betweenness_weighted_over(&kept.topology, &weights, None, sample, seed, compact);
     }
 
     let linked = Linked::of(topo, mask);

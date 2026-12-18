@@ -210,6 +210,24 @@ pub struct Adjacency {
     pub packed: Option<Packed>,
 }
 
+/// The edges a mask keeps, as a topology of their own: see
+/// [`Topology::kept_edges`].
+pub struct KeptEdges {
+    /// The kept edges over the same nodes, their rows `0..kept`.
+    pub topology: Topology,
+    /// `rows[k]` is the row, in the topology they were kept from, of row `k`.
+    pub rows: Vec<u32>,
+}
+
+impl KeptEdges {
+    /// `column` (one value per row of the topology the edges were kept
+    /// from) by the kept rows.
+    pub fn gather<T: Copy + Send + Sync>(&self, column: &[T]) -> Vec<T> {
+        use crate::parallel::*;
+        self.rows.par_iter().map(|&e| column[e as usize]).collect()
+    }
+}
+
 /// [`Topology::for_each_neighbor`]'s visit of a compressed adjacency, out
 /// of line.
 #[inline(never)]
@@ -2814,6 +2832,86 @@ impl Topology {
         })
     }
 
+    /// The edges `mask` keeps, as a topology of their own over the same
+    /// nodes, numbered as this one's (URSA-101). Each node's kept neighbours
+    /// are in the order they have here, its edge rows are `0..kept` in that
+    /// order (the identity), and [`KeptEdges::rows`] maps each back to its
+    /// row here, to gather a weight column by. The in-adjacency is built on
+    /// demand, by transposing the kept edges.
+    ///
+    /// For a kernel that walks a filtered graph from many sources (closeness,
+    /// betweenness): it tests the mask once per edge here, rather than once
+    /// per edge on every walk. The copy is plain (a compressed adjacency is
+    /// decoded): 4 bytes of target and 4 of row per kept edge, and 8 bytes
+    /// of offset per node, for the call.
+    pub fn kept_edges(&self, mask: &EdgeMask) -> KeptEdges {
+        use crate::parallel::*;
+        let (out, n) = (&self.out, self.n_nodes);
+        let count = |u: usize| {
+            let mut c = 0u64;
+            out.for_each_neighbor_row(u as u32, |_, e| c += u64::from(mask.keep(e)));
+            c
+        };
+        let serial = out.n_slots() < (1 << 16) || current_num_threads() <= 1 || in_worker();
+        let degrees: Vec<u64> = if serial {
+            (0..n).map(count).collect()
+        } else {
+            (0..n).into_par_iter().map(count).collect()
+        };
+        let mut offsets = Vec::with_capacity(n + 1);
+        let mut total = 0u64;
+        offsets.push(0u64);
+        for d in degrees {
+            total += d;
+            offsets.push(total);
+        }
+        let m = total as usize;
+        let mut targets = vec![0u32; m];
+        let mut rows = vec![0u32; m];
+        let (t_addr, r_addr) = (targets.as_mut_ptr() as usize, rows.as_mut_ptr() as usize);
+        each_node(
+            &offsets,
+            || (),
+            |_, u| {
+                let mut k = offsets[u] as usize;
+                out.for_each_neighbor_row(u as u32, |v, e| {
+                    if mask.keep(e) {
+                        // Each node writes only its own range of slots,
+                        // `offsets[u]..offsets[u + 1]`, which the counts above
+                        // sized.
+                        unsafe {
+                            *(t_addr as *mut u32).add(k) = v;
+                            *(r_addr as *mut u32).add(k) = e;
+                        }
+                        k += 1;
+                    }
+                });
+            },
+        );
+        let adjacency = Adjacency {
+            offsets: ScalarBuffer::from(offsets),
+            targets: ScalarBuffer::from(targets),
+            edge_ids: EdgeIds::identity(m),
+            packed: None,
+        };
+        // Well formed by construction (targets and offsets from a checked
+        // topology, identity rows), so not checked again: that would build
+        // the identity's ids.
+        let topology = Topology {
+            n_nodes: n,
+            n_edges: m,
+            out: adjacency,
+            inc: OnceLock::new(),
+            inc_loader: LazyIncoming::default(),
+            undirected: OnceLock::new(),
+            symmetric: OnceLock::new(),
+            self_transpose: false,
+            relabel: None,
+        }
+        .numbered_as(self);
+        KeptEdges { topology, rows }
+    }
+
     /// The in-adjacency for one call, not kept on the topology: the cached
     /// (or stored) one when [`Self::incoming_is_cheap`], or else a transpose
     /// that the caller owns and drops. For a kernel that reads in-neighbours
@@ -3846,6 +3944,63 @@ pub(crate) mod tests {
         assert!(bad(3, &[0, 2, 3, 4], &[1, 1, 0, 1]).contains("ascending"));
         // 0 names 2, and 2 does not name 0.
         assert!(bad(3, &[0, 2, 3, 4], &[1, 2, 0, 1]).contains("does not have"));
+    }
+
+    /// A topology of the kept edges has each node's kept neighbours in
+    /// order, in either direction, its rows mapped back, and the nodes
+    /// numbered as before, compressed or not (URSA-101).
+    #[test]
+    fn kept_edges_are_the_masked_neighbours_in_order() {
+        for (t, mask) in undirected_cases() {
+            let ordered = || {
+                Topology::build_ordered(
+                    t.n_nodes(),
+                    (0..t.n_nodes() as u32)
+                        .flat_map(|u| std::iter::repeat_n(u, t.out().degree(u) as usize))
+                        .collect(),
+                    t.out().targets.to_vec(),
+                    NodeOrder::InDegree,
+                )
+            };
+            let (relabelled, packed) = (ordered(), ordered().compressed(None));
+            for t in [t, relabelled, packed] {
+                let mask = EdgeMask::from_bools(
+                    &(0..t.n_edges())
+                        .map(|e| mask.keep(e as u32))
+                        .collect::<Vec<_>>(),
+                );
+                let kept = t.kept_edges(&mask);
+                let k = &kept.topology;
+                assert_eq!(k.n_edges(), mask.n_kept());
+                assert_eq!(k.original_ids(), t.original_ids());
+                for dir in [Direction::Out, Direction::In, Direction::Both] {
+                    for u in 0..t.n_nodes() as u32 {
+                        let (mut want, mut got) = (Vec::new(), Vec::new());
+                        t.for_each_neighbor(u, dir, Some(&mask), |v| want.push(v));
+                        k.for_each_neighbor(u, dir, None, |v| got.push(v));
+                        if dir == Direction::Out {
+                            assert_eq!(got, want);
+                        } else {
+                            want.sort_unstable();
+                            got.sort_unstable();
+                            assert_eq!(got, want);
+                        }
+                    }
+                }
+                let rows: Vec<u32> = (0..t.n_nodes() as u32)
+                    .flat_map(|u| {
+                        let mut r = Vec::new();
+                        t.out().for_each_neighbor_row(u, |_, e| {
+                            if mask.keep(e) {
+                                r.push(e);
+                            }
+                        });
+                        r
+                    })
+                    .collect();
+                assert_eq!(kept.rows, rows);
+            }
+        }
     }
 
     #[test]

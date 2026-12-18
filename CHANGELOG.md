@@ -432,6 +432,16 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Performance
 
+- **Closeness and betweenness on a filtered graph are 1.5 to 2.9 times
+  faster (URSA-101).** They tested the filter on every edge of every
+  search, once per source. They now copy the kept edges once per call
+  (`Topology::kept_edges`) and search the copy, with the same results to the
+  bit. On R-MAT graphs with half the edges kept, 4 cores: closeness 5.7 s to
+  2.0 s (1M edges; 10.3 s to 3.5 s with `direction => 'both'`), betweenness
+  from 64 sources 3.6 s to 1.5 s (8M edges), weighted closeness 7.2 s to
+  4.7 s (200K edges), weighted betweenness from 32 sources 1.5 s to 1.0 s
+  (4M edges). A sampled betweenness from fewer than 4 sources tests the
+  filter as before.
 - **`label_propagation` no longer doubles a stored index (URSA-158).** It
   read in-neighbours from a reverse adjacency kept on the graph, which a
   session that stores its indexes then wrote into the `.ursa` file: on the
