@@ -1875,7 +1875,9 @@ be frozen before both.
 1. **The name and extension.** The draft uses `.ugi` ("Ursa graph index")
    and the crate `ursa-format`. The Linear project says ".ursa", which is
    also the database file's extension. Which name should the public format
-   carry?
+   carry? *CL, 2026-12-17: `.ugi` stays as a placeholder for now. The
+   candidates are plain `.ursa` or `.gr`; decided later, nothing is renamed
+   until then.*
 2. **In-adjacency by default.** A base stores both directions, which is why
    the file is the size of the current one-direction index. A writer can
    leave it out. Is "both, always" the right default for published graphs?
