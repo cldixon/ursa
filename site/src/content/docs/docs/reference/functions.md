@@ -17,9 +17,11 @@ A `node ids` or `node id` parameter takes integers or strings: a list, a query o
 
 Every function also takes `exclude` and `exclude_edges`, to run on the graph with some nodes or edges left out, without defining a second graph: `connected_components(flights, exclude => (SELECT id FROM airports WHERE code = 'DEN'))`. An excluded node leaves the graph with every edge at it, as NetworkX's `remove_nodes_from` removes it: it has no row in the result and counts toward nothing, and a traversal neither reaches it nor starts from it. An excluded edge is a stored row from its source to its destination, as `remove_edges_from` removes it; every node stays. The call lines below leave the two out. To run a function once per row of a table, as closing each hub in turn, call it in a `LATERAL` join: `FROM hubs h, LATERAL connected_components(flights, exclude => h.id) c`.
 
+Every algorithm and statistic, and `algorithms`, also takes `partition`, an expression over the edge table such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value, in a column named after the edge column (`partition` for any other expression): `pagerank(flights, weight => passengers, partition => ym)`. The call lines below leave it out too.
+
 ## Algorithms
 
-[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`edge_betweenness`](#edge_betweenness) · [`core_number`](#core_number) · [`strength`](#strength) · [`eigenvector`](#eigenvector) · [`katz`](#katz) · [`robustness`](#robustness) · [`weakly_connected_component`](#weakly_connected_component) · [`strongly_connected_component`](#strongly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
+[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`edge_betweenness`](#edge_betweenness) · [`core_number`](#core_number) · [`strength`](#strength) · [`eigenvector`](#eigenvector) · [`katz`](#katz) · [`robustness`](#robustness) · [`hits`](#hits) · [`avg_neighbor_degree`](#avg_neighbor_degree) · [`weakly_connected_component`](#weakly_connected_component) · [`strongly_connected_component`](#strongly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
 
 ### degree
 
@@ -34,6 +36,7 @@ degree(graph, direction => 'out')
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -58,6 +61,7 @@ pagerank(graph, damping => 0.85, max_iter => 100, tol => 1e-6, weight => NULL, d
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -80,6 +84,7 @@ connected_components(graph, mode => 'weak')
 | `mode` | string | `'weak'` | `'weak'`, `'strong'` | 'weak' ignores edge direction; 'strong' needs a path each way. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Returns:** One row per node: `id` (the node), `connected_components` (UInt32)
 
@@ -97,6 +102,7 @@ triangle_count(graph)
 |---|---|---|---|---|
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Returns:** One row per node: `id` (the node), `triangle_count` (UInt64)
 
@@ -104,20 +110,22 @@ triangle_count(graph)
 
 ### clustering_coefficient
 
-Local clustering coefficient, derived from the triangle counts.
+Local clustering coefficient, derived from the triangle counts. With a weight, the weighted form (Onnela et al.): each triangle counts by the cube root of the product of its three edge weights, each over the largest weight, so a node whose neighbours trade heavily with each other scores higher. A pair joined by several rows (or one each way) weighs its smallest.
 
 ```text
-clustering_coefficient(graph)
+clustering_coefficient(graph, weight => NULL)
 ```
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Returns:** One row per node: `id` (the node), `clustering_coefficient` (Float64)
 
-**NetworkX:** `nx.clustering(U)`
+**NetworkX:** `nx.clustering(U) (weighted: nx.clustering(U, weight=w))`
 
 ### betweenness
 
@@ -135,6 +143,7 @@ betweenness(graph, sample => NULL, weight => NULL, seed => NULL, direction => 'o
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -157,6 +166,7 @@ closeness(graph, weight => NULL, direction => 'out', wf_improved => true)
 | `wf_improved` | boolean | `true` | – | Scale by the share of the other nodes reached; false gives reachable / sum of distances, under which a node that reaches one neighbour scores 1. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -178,6 +188,7 @@ harmonic(graph, weight => NULL, direction => 'out')
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -200,6 +211,7 @@ label_propagation(graph, max_iter => 100, seed => NULL, parallel => false)
 | `parallel` | boolean | `false` | – | Vote in parallel sub-rounds: faster on many cores, and the same labels on any thread count, but different labels from the serial default, with no NetworkX equivalent. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Returns:** One row per node: `id` (the node), `label_propagation` (UInt32)
 
@@ -221,6 +233,7 @@ louvain(graph, weight => NULL, resolution => 1.0, seed => NULL, parallel => NULL
 | `parallel` | boolean or NULL | `NULL` | – | Move nodes in parallel sub-rounds: faster on many cores, and the same labels on any thread count, but different communities from the serial run, with no NetworkX equivalent. NULL, the default, is true for a graph of 10 million edges or more and false for a smaller one. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Returns:** One row per node: `id` (the node), `louvain` (UInt32)
 
@@ -240,6 +253,7 @@ articulation_points(graph, values => NULL, attribute => NULL)
 | `attribute` | expression | `NULL` | – | An expression over the graph's node table, each node's weight; as values. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Returns:** One row per node: `id` (the node), `articulation_point` (Boolean), `pieces` (UInt32), `stranded` (UInt32), `stranded_weight` (Float64)
 
@@ -257,6 +271,7 @@ bridges(graph)
 |---|---|---|---|---|
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Returns:** One row per edge it finds: `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64)
 
@@ -278,6 +293,7 @@ edge_betweenness(graph, sample => NULL, weight => NULL, seed => NULL, direction 
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -297,6 +313,7 @@ core_number(graph)
 |---|---|---|---|---|
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Returns:** One row per node: `id` (the node), `core_number` (UInt32)
 
@@ -316,6 +333,7 @@ strength(graph, weight => NULL, direction => 'out')
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -339,6 +357,7 @@ eigenvector(graph, max_iter => 1000, tol => 1e-6, weight => NULL, direction => '
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -363,6 +382,7 @@ katz(graph, alpha => 0.1, max_iter => 1000, tol => 1e-6, weight => NULL, directi
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -386,8 +406,52 @@ robustness(graph, order => 'degree', seed => NULL, values => NULL, attribute => 
 | `attribute` | expression | `NULL` | – | An expression over the graph's node table, each node's score; as values. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Returns:** One row per node: `id` (the node), `removed` (UInt32), `largest_component` (UInt32)
+
+### hits
+
+HITS hubs and authorities: a good authority is linked to by good hubs, and a good hub links to good authorities. Each round a node's authority sums the hub scores of the nodes linking to it, and its hub score the authorities it links to (each times the edge weight); hub scores are scaled to a maximum of 1. Edges are read as stored: on a route network a hub sends traffic out, an authority takes it in. Both columns sum to 1 (all 0 with no edge). Stops once a round changes the hub scores by less than tol in total (L1), with a notice if max_iter comes first.
+
+```text
+hits(graph, max_iter => 100, tol => 1e-8, weight => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `max_iter` | integer | `100` | – | Round cap; a run that reaches it before converging says so in a notice. Must be at least 1. |
+| `tol` | number | `1e-8` | – | Converged once a round changes the hub scores by less than tol in total (L1), as NetworkX's hits stops. Must be at least 0. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
+
+**Returns:** One row per node: `id` (the node), `hub` (Float64), `authority` (Float64)
+
+**NetworkX:** `nx.hits(G, max_iter=max_iter, tol=tol) with weight attribute w`
+
+### avg_neighbor_degree
+
+The mean degree of a node's neighbours, in the direction: 'out' averages the out-degrees of the nodes it links to, 'in' the in-degrees of the nodes linking to it, 'both' the degrees in the undirected view. A neighbour counts once per edge row. With a weight, each neighbour's degree counts by the row's weight, over the node's strength (Barrat's weighted average nearest-neighbour degree): whether a small airport's passengers fly to hubs. 0 for a node with no neighbour.
+
+```text
+avg_neighbor_degree(graph, weight => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** One row per node: `id` (the node), `avg_neighbor_degree` (Float64)
+
+**NetworkX:** `nx.average_neighbor_degree(G, source='out', target='out', weight=w) (in: source='in', target='in'; both: on U)`
 
 ### weakly_connected_component
 
@@ -401,6 +465,7 @@ weakly_connected_component(graph)
 |---|---|---|---|---|
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Returns:** One row per node: `id` (the node), `componentid` (UInt32)
 
@@ -420,6 +485,7 @@ strongly_connected_component(graph)
 |---|---|---|---|---|
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Returns:** One row per node: `id` (the node), `componentid` (UInt32)
 
@@ -429,26 +495,28 @@ strongly_connected_component(graph)
 
 ### local_clustering_coefficient
 
-DuckPGQ's name for clustering_coefficient(<graph>), with DuckPGQ's column name, local_clustering_coefficient. Values are Ursa's: Local clustering coefficient, derived from the triangle counts.
+DuckPGQ's name for clustering_coefficient(<graph>), with DuckPGQ's column name, local_clustering_coefficient. Values are Ursa's: Local clustering coefficient, derived from the triangle counts. With a weight, the weighted form (Onnela et al.): each triangle counts by the cube root of the product of its three edge weights, each over the largest weight, so a node whose neighbours trade heavily with each other scores higher. A pair joined by several rows (or one each way) weighs its smallest.
 
 ```text
-local_clustering_coefficient(graph)
+local_clustering_coefficient(graph, weight => NULL)
 ```
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Returns:** One row per node: `id` (the node), `local_clustering_coefficient` (Float64)
 
-**NetworkX:** `nx.clustering(U)`
+**NetworkX:** `nx.clustering(U) (weighted: nx.clustering(U, weight=w))`
 
 **DuckPGQ:** `local_clustering_coefficient(graph, vertex_table, edge_table)` is DuckPGQ's call; it runs [`clustering_coefficient`](#clustering_coefficient) with DuckPGQ's column name.
 
 ## Statistics
 
-[`density`](#density) · [`avg_path_length`](#avg_path_length) · [`diameter`](#diameter) · [`transitivity`](#transitivity) · [`assortativity`](#assortativity) · [`describe`](#describe)
+[`density`](#density) · [`avg_path_length`](#avg_path_length) · [`diameter`](#diameter) · [`transitivity`](#transitivity) · [`assortativity`](#assortativity) · [`efficiency`](#efficiency) · [`describe`](#describe)
 
 ### density
 
@@ -463,6 +531,7 @@ density(graph, direction => 'out')
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -484,6 +553,7 @@ avg_path_length(graph, sample => NULL, direction => 'out')
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -505,6 +575,7 @@ diameter(graph, approximate => NULL, direction => 'out')
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -524,6 +595,7 @@ transitivity(graph)
 |---|---|---|---|---|
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Returns:** One row: `transitivity` (Float64), `triangles` (Int64)
 
@@ -542,12 +614,35 @@ assortativity(graph, direction => 'out')
 | `direction` | string | `'out'` | `'out'`, `'both'` | 'out': source out-degree against target in-degree; 'both': the undirected view. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Directions:** `'out'`, `'both'`
 
 **Returns:** One row: `assortativity` (Float64, may be NULL)
 
 **NetworkX:** `nx.degree_assortativity_coefficient(G) with no repeated row (both: nx.degree_assortativity_coefficient(U))`
+
+### efficiency
+
+Global efficiency: the mean of 1 / (shortest-path length) over every ordered pair of distinct nodes, an unreachable pair counting 0. 1 on a complete graph, 0 with no edge. Unlike avg_path_length it is defined on a graph in pieces, so it measures what a closure costs: compare it with exclude => and without.
+
+```text
+efficiency(graph, sample => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `sample` | number or NULL | `NULL` | – | Estimate from this fraction of the sources; null is exact. Must be above 0 and at most 1. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** One row: `efficiency` (Float64)
+
+**NetworkX:** `nx.global_efficiency(U) (both)`
 
 ### describe
 
@@ -564,6 +659,7 @@ describe(graph, full => false, direction => 'out', nodes => 'all')
 | `nodes` | string | `'all'` | `'all'`, `'touched'` | Describe every node, or only those at an end of a kept edge. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -591,6 +687,7 @@ neighbors_agg(graph, values => NULL, direction => 'out', attribute => NULL, agg 
 | `agg` | string | `'mean'` | `'mean'`, `'sum'`, `'min'`, `'max'`, `'count'`, `'n_unique'` | The aggregation; mean and sum need numbers, and min and max take numbers, strings, dates or times. count and n_unique return integers. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
@@ -621,6 +718,7 @@ layout_fa2(graph, multilevel => true, iterations => NULL, k => 1.0, gravity => 1
 | `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Returns:** One row per node: `id` (the node), `x` (Float32), `y` (Float32)
 
@@ -640,6 +738,7 @@ layout_fr(graph, iterations => 300, k => 1.0, gravity => 0.02, seed => NULL)
 | `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Returns:** One row per node: `id` (the node), `x` (Float32), `y` (Float32)
 
@@ -836,3 +935,4 @@ Several per-node functions over one index, one row per node: algorithms(g, degre
 |---|---|---|---|---|
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |

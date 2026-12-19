@@ -558,9 +558,13 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
     FunctionSpec {
         name: "clustering_coefficient",
         family: Family::Algorithm,
-        summary: "Local clustering coefficient, derived from the triangle counts.",
-        networkx: Some("nx.clustering(U)"),
-        params: &[DTYPE],
+        summary: "Local clustering coefficient, derived from the triangle counts. With a \
+                  weight, the weighted form (Onnela et al.): each triangle counts by the cube \
+                  root of the product of its three edge weights, each over the largest weight, \
+                  so a node whose neighbours trade heavily with each other scores higher. A pair \
+                  joined by several rows (or one each way) weighs its smallest.",
+        networkx: Some("nx.clustering(U) (weighted: nx.clustering(U, weight=w))"),
+        params: &[WEIGHT, DTYPE],
         outputs: &[out("clustering_coefficient", ColumnType::Float64)],
         shape: Shape::PerNode,
         build: |_| Call::ClusteringCoefficient,
@@ -932,6 +936,67 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         },
     },
     FunctionSpec {
+        name: "hits",
+        family: Family::Algorithm,
+        summary: "HITS hubs and authorities: a good authority is linked to by good hubs, and a \
+                  good hub links to good authorities. Each round a node's authority sums the hub \
+                  scores of the nodes linking to it, and its hub score the authorities it links \
+                  to (each times the edge weight); hub scores are scaled to a maximum of 1. \
+                  Edges are read as stored: on a route network a hub sends traffic out, an \
+                  authority takes it in. Both columns sum to 1 (all 0 with no edge). Stops once \
+                  a round changes the hub scores by less than tol in total (L1), with a notice \
+                  if max_iter comes first.",
+        networkx: Some("nx.hits(G, max_iter=max_iter, tol=tol) with weight attribute w"),
+        params: &[
+            param(
+                "max_iter",
+                ParamType::Count,
+                Value::UInt(100),
+                "Round cap; a run that reaches it before converging says so in a notice.",
+            )
+            .within(Range::at_least(1.0)),
+            param(
+                "tol",
+                ParamType::Float,
+                Value::Float(1e-8),
+                "Converged once a round changes the hub scores by less than tol in total (L1), \
+                 as NetworkX's hits stops.",
+            )
+            .within(Range::at_least(0.0)),
+            WEIGHT,
+        ],
+        outputs: &[
+            out("hub", ColumnType::Float64),
+            out("authority", ColumnType::Float64),
+        ],
+        shape: Shape::PerNode,
+        build: |v| Call::Hits {
+            max_iter: v.count("max_iter"),
+            tol: v.float("tol"),
+        },
+    },
+    FunctionSpec {
+        name: "avg_neighbor_degree",
+        family: Family::Algorithm,
+        summary: "The mean degree of a node's neighbours, in the direction: 'out' averages the \
+                  out-degrees of the nodes it links to, 'in' the in-degrees of the nodes linking \
+                  to it, 'both' the degrees in the undirected view. A neighbour counts once per \
+                  edge row. With a weight, each neighbour's degree counts by the row's weight, \
+                  over the node's strength (Barrat's weighted average nearest-neighbour degree): \
+                  whether a small airport's passengers fly to hubs. 0 for a node with no \
+                  neighbour.",
+        networkx: Some(
+            "nx.average_neighbor_degree(G, source='out', target='out', weight=w) (in: \
+             source='in', target='in'; both: on U)",
+        ),
+        params: &[WEIGHT, DTYPE, DIRECTION_ALL],
+        outputs: &[out("avg_neighbor_degree", ColumnType::Float64)],
+        shape: Shape::PerNode,
+        build: |v| Call::AvgNeighborDegree {
+            direction: v.direction("direction"),
+        },
+    },
+    FunctionSpec {
         name: "layout_fa2",
         family: Family::Layout,
         summary: "ForceAtlas2 force-directed layout, coarse to fine by default: a coarsened graph \
@@ -1184,6 +1249,31 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         }],
         shape: Shape::OneRow,
         build: |v| Call::Assortativity {
+            direction: v.direction("direction"),
+        },
+    },
+    FunctionSpec {
+        name: "efficiency",
+        family: Family::Statistic,
+        summary: "Global efficiency: the mean of 1 / (shortest-path length) over every ordered \
+                  pair of distinct nodes, an unreachable pair counting 0. 1 on a complete graph, \
+                  0 with no edge. Unlike avg_path_length it is defined on a graph in pieces, so \
+                  it measures what a closure costs: compare it with exclude => and without.",
+        networkx: Some("nx.global_efficiency(U) (both)"),
+        params: &[
+            param(
+                "sample",
+                ParamType::OptionalFloat,
+                Value::Null,
+                "Estimate from this fraction of the sources; null is exact.",
+            )
+            .within(Range::above_up_to(0.0, 1.0)),
+            DIRECTION_ALL,
+        ],
+        outputs: &[out("efficiency", ColumnType::Float64)],
+        shape: Shape::OneRow,
+        build: |v| Call::Efficiency {
+            sample: v.optional_float("sample"),
             direction: v.direction("direction"),
         },
     },

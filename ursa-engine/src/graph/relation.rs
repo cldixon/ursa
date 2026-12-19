@@ -89,6 +89,7 @@ use super::node::{
     endpoint_id_type, weight_column, Excluded, GraphAlgorithmNode, GraphTraversalNode, Output,
     WEIGHTED_DESTINATION, WEIGHTED_SOURCE,
 };
+use super::partition::{self, Partition};
 use super::path_search::{PathColumns, PathSearchNode, Search};
 use super::provenance;
 use super::schema_metadata::SchemaMetadataNode;
@@ -285,8 +286,29 @@ impl RelationPlanner for GraphFunctions {
         let (graph, rest) = self.graph_argument(target, args, context)?;
         // `exclude =>` and `exclude_edges =>` (URSA-131), on every function.
         let (exclusions, rest) = Exclusions::take(target, rest, context)?;
+        // `partition =>` (URSA-169), on every function but the traversals.
+        let (partition, rest) = partition::take(target.name(), rest, context)?;
+        if let (Some(_), Target::Traversal(spec)) = (&partition, target) {
+            return Err(plan(format!(
+                "{}() takes no 'partition': partition => runs the algorithms and statistics \
+                 once per value; filter the edge table in a view for a traversal",
+                spec.name
+            )));
+        }
         let edges = self.edge_table(&graph, context)?;
-        let vertices = self.vertex_keys(&graph, context)?;
+        let partition = partition
+            .map(|p| Partition::new(target.name(), p, &edges, context))
+            .transpose()?;
+        // Each value's run reads that value's edges, and its nodes are the
+        // ones at their ends, not the vertex table's.
+        let (edges, vertices) = match &partition {
+            Some(p) => (p.edges()?, None),
+            None => (edges, self.vertex_keys(&graph, context)?),
+        };
+        let partitioned = |plan: LogicalPlan| match &partition {
+            Some(p) => p.plan(target.name(), plan),
+            None => Ok(plan),
+        };
         let mut weights = WeightSet::new(edges.schema().as_ref().clone());
         let (outputs, per_node) = match target {
             // A neighbour aggregation's node values, or articulation_points'
@@ -303,7 +325,7 @@ impl RelationPlanner for GraphFunctions {
                 let plan = LogicalPlan::Extension(Extension {
                     node: Arc::new(node),
                 });
-                return planned(plan, target, alias);
+                return planned(partitioned(plan)?, target, alias);
             }
             Target::Function(spec) => {
                 // Node values given as NULL are none.
@@ -371,7 +393,7 @@ impl RelationPlanner for GraphFunctions {
         let plan = LogicalPlan::Extension(Extension {
             node: Arc::new(node),
         });
-        planned(plan, target, alias)
+        planned(partitioned(plan)?, target, alias)
     }
 }
 

@@ -30,7 +30,10 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use datafusion::arrow::array::{new_null_array, Array, ArrayRef, BooleanArray, UInt32Array};
-use datafusion::arrow::compute::{cast, concat_batches, filter_record_batch, take};
+use datafusion::arrow::compute::{
+    cast, concat_batches, filter_record_batch, lexsort_to_indices, take, take_record_batch,
+    SortColumn, SortOptions,
+};
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::config::ConfigOptions;
@@ -70,6 +73,10 @@ pub struct GraphApplyNode {
     pub filter: Option<Expr>,
     /// The join's columns: the left side's, then the lateral side's.
     pub schema: DFSchemaRef,
+    /// For a call's `partition =>` (URSA-169, see [`super::partition`]), the
+    /// partition as written: the left side is its distinct values, run in
+    /// their order. `None` for a `LATERAL` join, whose left rows keep theirs.
+    pub partition: Option<String>,
 }
 
 impl GraphApplyNode {
@@ -93,6 +100,14 @@ impl GraphApplyNode {
         let names: Vec<String> = self.outer.iter().map(|c| c.flat_name()).collect();
         names.join(", ")
     }
+
+    /// How `EXPLAIN` names the node and its runs.
+    fn heading(&self) -> String {
+        match &self.partition {
+            Some(p) => format!("once per value of partition => {p}, in order"),
+            None => format!("{} join, for each ({})", self.join_type, self.outer_text()),
+        }
+    }
 }
 
 /// A user-defined node as `EXPLAIN` writes it.
@@ -111,6 +126,7 @@ impl PartialEq for GraphApplyNode {
             && self.outer == other.outer
             && self.join_type == other.join_type
             && self.filter == other.filter
+            && self.partition == other.partition
     }
 }
 
@@ -123,6 +139,7 @@ impl Hash for GraphApplyNode {
         self.outer.hash(state);
         self.join_type.hash(state);
         self.filter.hash(state);
+        self.partition.hash(state);
     }
 }
 
@@ -144,7 +161,11 @@ impl PartialOrd for GraphApplyNode {
             Ordering::Equal => {}
             unequal => return Some(unequal),
         }
-        self.filter.partial_cmp(&other.filter)
+        match self.filter.partial_cmp(&other.filter)? {
+            Ordering::Equal => {}
+            unequal => return Some(unequal),
+        }
+        self.partition.partial_cmp(&other.partition)
     }
 }
 
@@ -166,13 +187,7 @@ impl UserDefinedLogicalNodeCore for GraphApplyNode {
     }
 
     fn fmt_for_explain(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(
-            f,
-            "GraphApply: {} join, for each ({}): {}",
-            self.join_type,
-            self.outer_text(),
-            self.call()
-        )?;
+        write!(f, "GraphApply: {}: {}", self.heading(), self.call())?;
         if let Some(filter) = &self.filter {
             write!(f, ", on {filter}")?;
         }
@@ -260,6 +275,7 @@ impl AnalyzerRule for GraphApplyRule {
                 join_type: join.join_type,
                 filter: join.filter.clone(),
                 schema: Arc::clone(&join.schema),
+                partition: None,
             };
             Ok(Transformed::yes(LogicalPlan::Extension(Extension {
                 node: Arc::new(apply),
@@ -315,6 +331,9 @@ pub struct GraphApplyExec {
     schema: SchemaRef,
     /// The session the calls are planned in.
     state: Arc<SessionState>,
+    /// Whether the left rows run in the order of their outer columns (a
+    /// `partition =>`), not as they come.
+    ordered: bool,
     display: String,
     properties: Arc<PlanProperties>,
 }
@@ -348,12 +367,7 @@ impl GraphApplyExec {
             EmissionType::Final,
             Boundedness::Bounded,
         ));
-        let mut display = format!(
-            "GraphApplyExec: {} join, for each ({}): {}",
-            node.join_type,
-            node.outer_text(),
-            node.call()
-        );
+        let mut display = format!("GraphApplyExec: {}: {}", node.heading(), node.call());
         if let Some(filter) = &node.filter {
             display.push_str(&format!(", on {filter}"));
         }
@@ -366,6 +380,7 @@ impl GraphApplyExec {
             join_schema: Arc::clone(&node.schema),
             schema,
             state: Arc::new(state.clone()),
+            ordered: node.partition.is_some(),
             display,
             properties,
         })
@@ -419,6 +434,7 @@ impl ExecutionPlan for GraphApplyExec {
             join_schema: Arc::clone(&self.join_schema),
             schema: Arc::clone(&self.schema),
             state: Arc::clone(&self.state),
+            ordered: self.ordered,
             display: self.display.clone(),
             properties: Arc::clone(&self.properties),
         }))
@@ -443,6 +459,7 @@ impl ExecutionPlan for GraphApplyExec {
             join_schema: Arc::clone(&self.join_schema),
             schema: Arc::clone(&self.schema),
             state: Arc::clone(&self.state),
+            ordered: self.ordered,
         };
         let schema = Arc::clone(&self.schema);
         let stream = futures::stream::once(async move { run.run(context).await })
@@ -462,6 +479,7 @@ struct Run {
     join_schema: DFSchemaRef,
     schema: SchemaRef,
     state: Arc<SessionState>,
+    ordered: bool,
 }
 
 impl Run {
@@ -469,6 +487,25 @@ impl Run {
         let left = collect(Arc::clone(&self.input), Arc::clone(&context)).await?;
         let left_schema = self.input.schema();
         let left = concat_batches(&left_schema, &left)?;
+        // A partition's values run in order, NULLs (none, as planned) last.
+        let left = match self.ordered {
+            true => {
+                let keys: Vec<SortColumn> = self
+                    .outer
+                    .iter()
+                    .map(|(_, i)| SortColumn {
+                        values: Arc::clone(left.column(*i)),
+                        options: Some(SortOptions {
+                            descending: false,
+                            nulls_first: false,
+                        }),
+                    })
+                    .collect();
+                let order = lexsort_to_indices(&keys, None)?;
+                take_record_batch(&left, &order)?
+            }
+            false => left,
+        };
         let n_left = left.num_columns();
         let right_fields = &self.schema.fields()[n_left..];
         // The template's rows per distinct tuple, run once each, in the

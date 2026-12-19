@@ -70,6 +70,7 @@ mod index;
 mod kernels;
 mod late_ids;
 mod node;
+mod partition;
 pub mod path_search;
 pub mod pattern;
 mod predicates;

@@ -37,17 +37,17 @@ Parameters are named, and every one has a default: `pagerank(karate, damping => 
 
 What there is:
 
-- **Centrality:** `pagerank`, `degree`, `strength` (weighted degree), `betweenness`, `closeness`, `harmonic`, `eigenvector`, `katz`, and `edge_betweenness` for edges (below).
+- **Centrality:** `pagerank`, `degree`, `strength` (weighted degree), `betweenness`, `closeness`, `harmonic`, `eigenvector`, `katz`, `hits` (hubs and authorities), and `edge_betweenness` for edges (below).
 - **Communities and components:** `louvain`, `label_propagation`, `connected_components`.
-- **Structure:** `triangle_count` and `clustering_coefficient`.
+- **Structure:** `triangle_count`, `clustering_coefficient` (weighted too) and `avg_neighbor_degree`.
 - **Weak points:** `articulation_points`, `bridges`, `core_number` and `robustness`, the network's attack curve (below).
-- **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter`, `transitivity`, `assortativity` and `describe`. `describe` counts the components only with `full => true`; otherwise its `n_components` is NULL.
+- **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter`, `efficiency`, `transitivity`, `assortativity` and `describe`. `describe` counts the components only with `full => true`; otherwise its `n_components` is NULL.
 - **Neighbour aggregation:** `neighbors_agg`, a value of each node aggregated over its neighbours.
 - **Layouts:** `layout_fa2` and `layout_fr`, a position (`x`, `y`) for each node.
 - **Traversals:** `hop`, `random_walk`, `shortest_path`, `distances` and `induced_edges` (below).
 - **Flow:** `max_flow`, `max_flow_edges` and `min_cut`, how much can get from one node to another, which edges carry it, and which limit it (below).
 
-Every algorithm and statistic can leave nodes or edges out of the graph for one call, `exclude => …` and `exclude_edges => …` ([below](#what-if-a-node-or-an-edge-closed)).
+Every algorithm and statistic can leave nodes or edges out of the graph for one call, `exclude => …` and `exclude_edges => …` ([below](#what-if-a-node-or-an-edge-closed)), and run once per value of an edge column, such as a month, with `partition => …` ([below](#one-run-per-month-partition)).
 
 ## Direction
 
@@ -226,6 +226,49 @@ LIMIT 4;
 
 Both stop as `pagerank` does (see below). `katz` converges only when `alpha` (0.1 by default) is below 1 over the largest eigenvalue of the adjacency; with a larger one the scores grow without bound, and the call stops after a few rounds with a notice that says so.
 
+## Hubs and authorities
+
+`hits` gives every node two scores (Kleinberg's HITS, NetworkX's `hits`). A good *authority* is linked to by good hubs, and a good *hub* links to good authorities. Each round, a node's authority is the sum of the hub scores of the nodes linking to it, and its hub score the sum of the authorities it links to, each times the edge weight. Edges are read as stored, so on a network of flows a hub is where traffic goes out to the places that matter, and an authority where it comes in from them. Both columns sum to 1.
+
+A few routes by month, with made-up passenger counts, serve here and in the [partition](#one-run-per-month-partition) section below:
+
+```sql
+CREATE VIEW routes AS SELECT * FROM (VALUES
+  (202601, 'DEN', 'ORD', 900), (202601, 'ORD', 'DEN', 850), (202601, 'DEN', 'SFO', 700),
+  (202601, 'SFO', 'DEN', 650), (202601, 'ORD', 'JFK', 800), (202601, 'JFK', 'ORD', 820),
+  (202601, 'GUC', 'DEN', 120), (202601, 'DEN', 'GUC', 110), (202601, 'JFK', 'PBI', 600),
+  (202601, 'PBI', 'JFK', 580), (202601, 'ORD', 'PBI', 300),
+  (202607, 'DEN', 'ORD', 950), (202607, 'ORD', 'DEN', 940), (202607, 'DEN', 'SFO', 800),
+  (202607, 'SFO', 'DEN', 790), (202607, 'ORD', 'JFK', 850), (202607, 'JFK', 'ORD', 860),
+  (202607, 'GUC', 'DEN', 40), (202607, 'DEN', 'GUC', 30), (202607, 'JFK', 'PBI', 150),
+  (202607, 'PBI', 'JFK', 160), (202607, 'SFO', 'ANC', 400), (202607, 'ANC', 'SFO', 380)
+) AS t(ym, src, dst, passengers);
+CREATE PROPERTY GRAPH flights EDGE TABLES (routes SOURCE KEY (src) DESTINATION KEY (dst));
+```
+
+```sql
+SELECT id, round(hub, 3) AS hub, round(authority, 3) AS authority
+FROM hits(flights, weight => passengers)
+ORDER BY hub DESC;
+```
+
+```text
+┌──────┬─────────┬───────────┐
+│  id  │   hub   │ authority │
+│ Utf8 │ Float64 │  Float64  │
+├──────┼─────────┼───────────┤
+│ DEN  │   0.435 │     0.115 │
+│ JFK  │   0.305 │     0.083 │
+│ ORD  │   0.137 │     0.452 │
+│ SFO  │   0.062 │     0.228 │
+│ ANC  │   0.032 │     0.009 │
+│ PBI  │   0.023 │     0.093 │
+│ GUC  │   0.007 │     0.021 │
+└──────┴─────────┴───────────┘
+```
+
+Denver is the strongest hub: it sends the most passengers to the airports that take in the most. Chicago O'Hare is the strongest authority. `max_iter` (100) and `tol` (1e-8) are NetworkX's, and so is the stop: once a round changes the hub scores by less than `tol` in total. A run that reaches `max_iter` first says so in a notice.
+
 ## Converged and exact answers
 
 A function whose default gives an answer that is not final says so in a notice: a line on stderr starting `ursa: `, beside the result, whether the function runs alone or in `algorithms(...)`. `SET ursa.notices = 'off'` silences them.
@@ -236,6 +279,7 @@ A function whose default gives an answer that is not final says so in a notice: 
   ursa: pagerank() did not converge in 100 iterations (max_iter => 100), so its scores are approximate; pass a larger max_iter, such as max_iter => 1000
   ```
 
+- **`hits`** stops once a round changes the hub scores by less than `tol` (1e-8) in total, NetworkX's own stop, or at `max_iter => 100` rounds, with the same notice.
 - **`eigenvector`** and **`katz`** stop as `pagerank` does, once a round changes the scores by less than `tol` (1e-6) in total, or at `max_iter => 1000` rounds, with the same notice. NetworkX's stop is again node count × `tol`.
 - **`label_propagation`** sweeps until a sweep changes no label, or `max_iter => 100` sweeps, with the same notice if labels are still changing.
 - **`diameter`** is exact by default when a breadth-first search from every node takes at most 2^30 node and edge visits (every graph of up to 4,096 nodes and 258,000 edges, more nodes on sparser graphs). On a larger graph it is a lower bound from 128 sources, with a notice that says so; `approximate => false` gives the exact diameter on any graph, and `approximate => true` always gives the bound, without a notice.
@@ -413,6 +457,54 @@ LIMIT 3;
 
 Like `bridges`, it runs on its own, not inside `algorithms`.
 
+## Who links to whom: neighbour degree and weighted clustering
+
+`avg_neighbor_degree` is the mean degree of a node's neighbours (NetworkX's `average_neighbor_degree`): `'out'` averages the out-degrees of the nodes it links to, `'in'` the in-degrees of the nodes linking to it, and `'both'` the degrees in the undirected view. Plotted against a node's own degree it shows how a network is wired, as assortativity (below) sums up in one number. With a weight, each neighbour counts by the weight of the edge (Barrat's weighted average nearest-neighbour degree), so it says whether a node's traffic goes to hubs. In the club, the members with the fewest friends have the best-connected ones:
+
+```sql
+SELECT d.degree, round(avg(n.avg_neighbor_degree), 2) AS neighbours_degree, count(*) AS members
+FROM degree(karate, direction => 'both') d
+JOIN avg_neighbor_degree(karate, direction => 'both') n USING (id)
+GROUP BY d.degree
+ORDER BY d.degree
+LIMIT 4;
+```
+
+```text
+┌────────┬───────────────────┬─────────┐
+│ degree │ neighbours_degree │ members │
+│ UInt32 │      Float64      │  Int64  │
+├────────┼───────────────────┼─────────┤
+│      1 │              16.0 │       1 │
+│      2 │             12.41 │      11 │
+│      3 │              8.22 │       6 │
+│      4 │              8.54 │       6 │
+└────────┴───────────────────┴─────────┘
+```
+
+`clustering_coefficient` takes a weight too: each triangle at a node then counts by the cube root of the product of its three edge weights, each over the largest weight in the graph (Onnela et al., NetworkX's `clustering(G, weight=...)`). A node whose neighbours share many scenes with each other scores higher than one whose neighbours barely meet:
+
+```sql
+SELECT c.id, round(c.clustering_coefficient, 3) AS clustering,
+       round(w.clustering_coefficient, 3) AS weighted
+FROM clustering_coefficient(lesmis) c
+JOIN clustering_coefficient(lesmis, weight => weight) w USING (id)
+WHERE c.id IN ('Valjean', 'Marius', 'Enjolras', 'Myriel')
+ORDER BY weighted DESC;
+```
+
+```text
+┌──────────┬────────────┬──────────┐
+│    id    │ clustering │ weighted │
+│   Utf8   │  Float64   │ Float64  │
+├──────────┼────────────┼──────────┤
+│ Enjolras │       0.61 │    0.095 │
+│ Marius   │      0.333 │    0.047 │
+│ Valjean  │      0.121 │    0.015 │
+│ Myriel   │      0.067 │    0.013 │
+└──────────┴────────────┴──────────┘
+```
+
 ## The whole network: transitivity and assortativity
 
 Two statistics describe how a network is wired, one row each. `transitivity` is the share of connected triples (two edges at a node) that close into a triangle, `nx.transitivity`, and `triangles` the number of triangles, each counted once, reading edges as undirected. `assortativity` is the correlation of the degrees at the two ends of an edge (Newman's degree assortativity, `nx.degree_assortativity_coefficient`): positive when hubs link to hubs, as in most social networks, and negative when hubs link to small nodes, as in route and technological networks. `direction => 'both'` reads the graph as undirected; the default, `'out'`, pairs each edge's source out-degree with its target in-degree. It is NULL when undefined, as on a graph whose nodes all have the same degree.
@@ -433,6 +525,25 @@ FROM transitivity(karate) t, assortativity(karate, direction => 'both') a;
 ```
 
 The club's instructor and president each lead a group of members with few ties of their own, so its hubs link to small nodes: a negative assortativity.
+
+`efficiency` is the mean of 1 / (shortest-path length) over every pair of nodes, an unreachable pair counting 0 (Latora and Marchiori's global efficiency, NetworkX's `global_efficiency`). It is 1 on a complete graph and 0 with no edge. Unlike `avg_path_length`, it is defined on a graph in pieces, so with `exclude` it measures what a closure costs. Without the instructor the club falls apart, and loses over a quarter of its efficiency:
+
+```sql
+SELECT round(a.efficiency, 4) AS whole, round(b.efficiency, 4) AS without_0
+FROM efficiency(karate, direction => 'both') a,
+     efficiency(karate, direction => 'both', exclude => 0) b;
+```
+
+```text
+┌─────────┬───────────┐
+│  whole  │ without_0 │
+│ Float64 │  Float64  │
+├─────────┼───────────┤
+│   0.492 │    0.3585 │
+└─────────┴───────────┘
+```
+
+Like `avg_path_length`, it searches from every node; `sample => 0.1` estimates it from a tenth of them.
 
 ## What if a node or an edge closed?
 
@@ -519,6 +630,48 @@ ORDER BY parts DESC, m.id;
 ```
 
 Each call runs on the graph's cached index, so only the function's own work is repeated, once per distinct value. A function of any family works this way, traversals too, and so does a `LATERAL` subquery around one. `LEFT JOIN LATERAL ... ON TRUE` keeps a row whose call returns nothing, with NULLs, and an `ON` condition filters each row's results. `LATERAL GRAPH_TABLE` is not supported yet.
+
+## One run per month: partition
+
+`partition => <edge column>` runs a function once per distinct value of a column of the edge table, over only that value's edges, and puts the value first in each row. It answers "PageRank each month" without a view and a graph per month. Each month's run is the call over a graph of that month's rows: its nodes are the ones at their ends, so an airport with no flight that month has no row, and a vertex table's other nodes are not counted. The runs come in the values' order, and an edge whose value is NULL is in none:
+
+```sql
+SELECT ym, id, round(pagerank, 3) AS pagerank
+FROM pagerank(flights, weight => passengers, partition => ym)
+WHERE id IN ('PBI', 'ANC', 'GUC')
+ORDER BY id, ym;
+```
+
+```text
+┌────────┬──────┬──────────┐
+│   ym   │  id  │ pagerank │
+│ Int64  │ Utf8 │ Float64  │
+├────────┼──────┼──────────┤
+│ 202607 │ ANC  │    0.074 │
+│ 202601 │ GUC  │    0.038 │
+│ 202607 │ GUC  │    0.025 │
+│ 202601 │ PBI  │    0.139 │
+│ 202607 │ PBI  │    0.042 │
+└────────┴──────┴──────────┘
+```
+
+Palm Beach ranks three times higher in January, Anchorage has routes only in July, and Gunnison, a ski town, ranks lower in summer. The column is named after the edge column, or `partition` for any other expression, such as `partition => ym % 100` for the month of the year. Every algorithm and statistic takes it, `algorithms(...)` too, and the other arguments apply to each run, `exclude` included. A statistic gives one row per value:
+
+```sql
+SELECT * FROM describe(flights, partition => ym);
+```
+
+```text
+┌────────┬─────────┬─────────┬─────────────────────┬────────────────────┬──────────────┬─────────────────┐
+│   ym   │ n_nodes │ n_edges │       density       │     avg_degree     │ n_components │ n_dropped_edges │
+│ Int64  │  Int64  │  Int64  │       Float64       │      Float64       │    Int64     │      Int64      │
+├────────┼─────────┼─────────┼─────────────────────┼────────────────────┼──────────────┼─────────────────┤
+│ 202601 │       6 │      11 │ 0.36666666666666664 │ 1.8333333333333333 │         NULL │               0 │
+│ 202607 │       7 │      12 │  0.2857142857142857 │ 1.7142857142857142 │         NULL │               0 │
+└────────┴─────────┴─────────┴─────────────────────┴────────────────────┴──────────────┴─────────────────┘
+```
+
+Each value's graph is indexed on its own, the first time, and the index is cached as any graph's is. A per-edge function's `edge` column numbers the rows of that value's edges, in the edge table's order. Traversals and a `LATERAL` call do not take `partition` yet.
 
 ## Traversals
 
