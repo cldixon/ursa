@@ -130,7 +130,7 @@ betweenness(graph, sample => NULL, weight => NULL, seed => NULL, direction => 'o
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
 | `sample` | number or NULL | `NULL` | – | Estimate from this fraction of the sources; null is exact. Must be above 0 and at most 1. |
-| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, read as a distance: a heavier edge is longer. For a tie strength (more is closer), pass 1.0 / w; null is unweighted. |
 | `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
@@ -152,7 +152,7 @@ closeness(graph, weight => NULL, direction => 'out', wf_improved => true)
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
-| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, read as a distance: a heavier edge is longer. For a tie strength (more is closer), pass 1.0 / w; null is unweighted. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `wf_improved` | boolean | `true` | – | Scale by the share of the other nodes reached; false gives reachable / sum of distances, under which a node that reaches one neighbour scores 1. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
@@ -174,7 +174,7 @@ harmonic(graph, weight => NULL, direction => 'out')
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
-| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, read as a distance: a heavier edge is longer. For a tie strength (more is closer), pass 1.0 / w; null is unweighted. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
@@ -273,7 +273,7 @@ edge_betweenness(graph, sample => NULL, weight => NULL, seed => NULL, direction 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
 | `sample` | number or NULL | `NULL` | – | Estimate from this fraction of the sources; null is exact. Must be above 0 and at most 1. |
-| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, read as a distance: a heavier edge is longer. For a tie strength (more is closer), pass 1.0 / w; null is unweighted. |
 | `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |

@@ -74,6 +74,10 @@ pub struct Output {
     /// The weight expression the call reads, as an index into the node's
     /// weights; `None` is unweighted.
     pub weight: Option<usize>,
+    /// The call takes a `direction` and was given none, so it follows
+    /// out-edges by default: said in a notice when the graph looks undirected
+    /// (URSA-149).
+    pub assumed_direction: bool,
 }
 
 /// Run graph functions over the edges its input produces.

@@ -587,6 +587,34 @@ impl Literal {
     }
 }
 
+/// Whether a call to `spec` with the arguments named `given` follows edges
+/// out by default: it takes a `direction`, whose default is `'out'`, and was
+/// given none. On an edge list that stores each undirected tie once, such a
+/// call quietly answers the directed question (URSA-149).
+pub fn assumes_out<'a>(spec: &FunctionSpec, mut given: impl Iterator<Item = &'a str>) -> bool {
+    spec.param("direction")
+        .is_some_and(|p| matches!(p.default, catalog::Value::Str("out")))
+        && !given.any(|name| name == "direction")
+}
+
+/// The notice for calls that followed out-edges by default on `graph`, whose
+/// edges look stored once per undirected tie ([`assumes_out`]):
+/// `density() followed out-edges, the default direction, and no edge of club
+/// is stored both ways; if its edges are undirected, pass direction =>
+/// 'both'`.
+pub fn one_way_notice(graph: &str, functions: &[&str]) -> String {
+    let calls: Vec<String> = functions.iter().map(|f| format!("{f}()")).collect();
+    let calls = match calls.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    format!(
+        "{calls} followed out-edges, the default direction, and no edge of {graph} is stored \
+         both ways; if its edges are undirected, pass direction => 'both'"
+    )
+}
+
 /// Resolve the literal arguments of a call to `spec` (names already
 /// normalized; `weight` already taken out by the caller) to a [`Call`].
 pub fn resolve(spec: &'static FunctionSpec, args: &[(String, Literal)]) -> Result<Call> {

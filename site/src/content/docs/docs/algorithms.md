@@ -3,7 +3,7 @@ title: Algorithms
 description: Run graph algorithms and traversals as SQL table functions, with direction, weights and several algorithms in one call.
 ---
 
-The algorithms, statistics and traversals are table functions. They go in `FROM`, take the graph as the first argument, and take named parameters with `=>`. An algorithm returns one row per node: the node's `id`, and a column named after the algorithm. `SELECT * FROM ursa_functions()` lists every function, and the [function reference](/docs/reference/functions/) describes each one.
+The algorithms, statistics and traversals are table functions. They go in `FROM`, take the graph as the first argument, and take named parameters with `=>`. An algorithm returns one row per node: the node's `id`, and a column named after the algorithm. `SELECT name, summary FROM ursa_functions()` lists every function (with `SELECT *`, each row carries every parameter, which is a lot to read), and the [function reference](/docs/reference/functions/) describes each one.
 
 The examples on this page share one session. They use the karate club graph from [Get started](/docs/get-started/#a-first-query):
 
@@ -41,7 +41,7 @@ What there is:
 - **Communities and components:** `louvain`, `label_propagation`, `connected_components`.
 - **Structure:** `triangle_count` and `clustering_coefficient`.
 - **Weak points:** `articulation_points`, `bridges`, `core_number` and `robustness`, the network's attack curve (below).
-- **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter`, `transitivity`, `assortativity` and `describe`.
+- **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter`, `transitivity`, `assortativity` and `describe`. `describe` counts the components only with `full => true`; otherwise its `n_components` is NULL.
 - **Neighbour aggregation:** `neighbors_agg`, a value of each node aggregated over its neighbours.
 - **Layouts:** `layout_fa2` and `layout_fr`, a position (`x`, `y`) for each node.
 - **Traversals:** `hop`, `random_walk`, `shortest_path`, `distances` and `induced_edges` (below).
@@ -59,7 +59,15 @@ Every edge is stored from `src` to `dst`. Algorithms that walk edges take a `dir
 | `'in'`                | edges into a node         |
 | `'both'`              | edges in either direction |
 
-The karate edges are stored once per friendship, so `direction => 'both'` gives the undirected answer. Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `label_propagation`, `articulation_points`, `bridges`, `core_number` and `robustness` read the graph as undirected.
+The karate edges are stored once per friendship, so `direction => 'both'` gives the undirected answer. Leave the direction out and you get the directed one: the default is `'out'` for every function that takes a direction, the statistics `density`, `avg_path_length`, `diameter`, `assortativity` and `describe` included. On the karate club, `diameter(karate)` is 3 and `diameter(karate, direction => 'both')` is 5. When a call leaves its direction out and no edge of the graph is stored both ways, as here, Ursa says so on stderr:
+
+```text
+ursa: diameter() followed out-edges, the default direction, and no edge of karate is stored both ways; if its edges are undirected, pass direction => 'both'
+```
+
+Pass `direction => 'out'` to keep the directed answer without the notice.
+
+Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `label_propagation`, `articulation_points`, `bridges`, `core_number` and `robustness` read the graph as undirected.
 
 ## Weights
 
@@ -88,6 +96,28 @@ LIMIT 3;
 ```
 
 The weight can be any expression over the edge columns, such as `weight => log10(1 + weight)`. Weights must be non-negative and not null. The graph index does not depend on the weight, so trying several weightings reuses one index.
+
+What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz` and `louvain` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `closeness`, `harmonic`, `shortest_path` and `distances`. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
+
+```sql
+SELECT id, round(betweenness, 1) AS betweenness
+FROM betweenness(lesmis, weight => 1.0 / weight, direction => 'both')
+ORDER BY betweenness DESC
+LIMIT 3;
+```
+
+```text
+┌─────────┬─────────────┐
+│   id    │ betweenness │
+│  Utf8   │   Float64   │
+├─────────┼─────────────┤
+│ Valjean │      2264.8 │
+│ Marius  │      1422.0 │
+│ Myriel  │       638.0 │
+└─────────┴─────────────┘
+```
+
+Write `1.0 / weight`, not `1 / weight`: on an integer column, `1 / weight` is integer division, and every weight above 1 becomes 0.
 
 ## Several algorithms at once
 
@@ -536,6 +566,23 @@ SELECT * FROM shortest_path(karate, source => 0, target => 33, direction => 'bot
 │     0 │     8 │     0 │     1.0 │
 │     8 │    33 │     1 │     2.0 │
 └───────┴───────┴───────┴─────────┘
+```
+
+For the route as one row, the stops in order and the total cost, aggregate the edge rows. The first stop is the first row's `src`, the rest are each row's `dst` in order, and the last row's `cost` is the total:
+
+```sql
+SELECT array_prepend(arg_min(src, step), array_agg(dst ORDER BY step)) AS stops,
+       max(cost) AS total_cost
+FROM shortest_path(karate, source => 16, target => 33, direction => 'both');
+```
+
+```text
+┌───────────────────┬────────────┐
+│       stops       │ total_cost │
+│    List(Int64)    │  Float64   │
+├───────────────────┼────────────┤
+│ [16, 5, 0, 8, 33] │        4.0 │
+└───────────────────┴────────────┘
 ```
 
 `shortest_path` needs a `target`. For the distance from one node to every other, use `distances`.

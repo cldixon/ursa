@@ -15,6 +15,12 @@ import TopicGrid from "../../../components/TopicGrid.astro";
 
 Ursa is a SQL engine for graph analytics: point the `ursa` command-line tool at Parquet, CSV or JSON files and run graph algorithms on them in SQL.
 
+```bash
+curl -fsSL https://ursagraph.dev/install.sh | sh
+```
+
+**Using a coding agent?** Run `ursa --skill` and give your agent what it prints: a guide to writing Ursa SQL that matches the version you installed. For example, `ursa --skill > ~/.claude/skills/ursa-sql/SKILL.md`.
+
 <TopicGrid>
 	<TopicCard title="Get started" href="/docs/get-started/" icon={Rocket}>
 		Install `ursa`, or try it in your browser, and run a first query.

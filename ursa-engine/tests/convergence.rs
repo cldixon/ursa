@@ -57,8 +57,14 @@ async fn session() -> (SessionContext, Arc<Mutex<Vec<String>>>) {
 }
 
 /// The notices said since the last call.
+/// The notices said since the last call, but for the default-direction
+/// notice (URSA-149, tested in `ursa-cli/tests/cli.rs`): these tests call
+/// with the default direction on purpose, on graphs stored one way.
 fn taken(said: &Mutex<Vec<String>>) -> Vec<String> {
     std::mem::take(&mut *said.lock().unwrap())
+        .into_iter()
+        .filter(|n| !n.contains("followed out-edges, the default direction"))
+        .collect()
 }
 
 /// The `(id, score)` rows of `sql`, ids as text.
