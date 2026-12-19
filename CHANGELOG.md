@@ -12,6 +12,8 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ## [Unreleased]
 
+## [0.16.0] — 2026-12-19
+
 ### Added
 
 - **One graph per month in one call: `partition =>`** (URSA-169). Every
