@@ -333,7 +333,8 @@ impl RelationPlanner for GraphFunctions {
                     true => without_values(rest, context),
                     false => rest,
                 };
-                let (call, weight) = resolve_call(spec, rest, context, &mut weights, "")?;
+                let (call, weight, assumed_direction) =
+                    resolve_call(spec, rest, context, &mut weights, "")?;
                 let outputs = functions::outputs(spec)
                     .iter()
                     .enumerate()
@@ -344,6 +345,7 @@ impl RelationPlanner for GraphFunctions {
                         call,
                         field,
                         weight,
+                        assumed_direction,
                     })
                     .collect();
                 (outputs, is_per_node(spec))
@@ -351,8 +353,10 @@ impl RelationPlanner for GraphFunctions {
             Target::DuckPgq(d) => {
                 let spec = d.spec();
                 let rest = duckpgq_args(d, rest, context)?;
-                let (call, weight) =
-                    resolve_call(spec, rest, context, &mut weights, "").map_err(|e| match e {
+                // DuckPGQ's edges are directed: its calls take 'out' as
+                // written, with no notice.
+                let (call, weight, _) = resolve_call(spec, rest, context, &mut weights, "")
+                    .map_err(|e| match e {
                         DataFusionError::Plan(m) => plan(format!(
                             "{}() is DuckPGQ's name for {}: {m}",
                             d.name,
@@ -365,6 +369,7 @@ impl RelationPlanner for GraphFunctions {
                     call,
                     field: 0,
                     weight,
+                    assumed_direction: false,
                 }];
                 (outputs, is_per_node(spec))
             }
@@ -457,7 +462,7 @@ fn values_node(
         literals.push(arg);
     }
     let mut weights = WeightSet::new(edges.schema().as_ref().clone());
-    let (call, _) = resolve_call(spec, literals, context, &mut weights, "")?;
+    let (call, _, assumed_direction) = resolve_call(spec, literals, context, &mut weights, "")?;
     // Node weights, as articulation_points takes them: numbers only.
     let weighs = !spec.reads_attribute();
     // Strings, dates and times are compared, not added.
@@ -593,6 +598,7 @@ fn values_node(
             call,
             field,
             weight: None,
+            assumed_direction,
         })
         .collect();
     GraphAlgorithmNode::try_new(
@@ -1253,14 +1259,16 @@ fn is_numeric(t: &DataType) -> bool {
 }
 
 /// The call to `spec` with the named arguments `args`: literals, and a weight
-/// expression. `prefix` comes before every message (for a nested call).
+/// expression. `prefix` comes before every message (for a nested call). The
+/// last value is whether the call takes a `direction`, was given none, and so
+/// runs with the default `'out'` (URSA-149).
 fn resolve_call(
     spec: &'static FunctionSpec,
     args: Vec<FunctionArg>,
     context: &mut dyn RelationPlannerContext,
     weights: &mut WeightSet,
     prefix: &str,
-) -> Result<(Call, Option<usize>)> {
+) -> Result<(Call, Option<usize>, bool)> {
     let in_context = |e: DataFusionError| match e {
         DataFusionError::Plan(m) => plan(format!("{prefix}{m}")),
         other => other,
@@ -1324,8 +1332,9 @@ fn resolve_call(
             }
         }
     }
+    let assumed_direction = functions::assumes_out(spec, literals.iter().map(|(n, _)| n.as_str()));
     let call = functions::resolve(spec, &literals).map_err(in_context)?;
-    Ok((call, weight.flatten()))
+    Ok((call, weight.flatten(), assumed_direction))
 }
 
 /// The outputs of `algorithms(g, ...)`: each argument a nested call to a
@@ -1449,7 +1458,10 @@ fn algorithms(
                 .map_err(|e| plan(format!("{prefix}{}", crate::user_message(&e))))?,
             None => nested_args,
         };
-        let (call, weight) = resolve_call(spec, nested_args, context, weights, &prefix)?;
+        let (call, weight, assumed_direction) =
+            resolve_call(spec, nested_args, context, weights, &prefix)?;
+        // DuckPGQ's names take 'out' as written, with no notice.
+        let assumed_direction = assumed_direction && compat.is_none();
         let several = spec.outputs.len() > 1;
         for (field, o) in spec.outputs.iter().enumerate() {
             let column = match (&key, several, compat) {
@@ -1463,6 +1475,7 @@ fn algorithms(
                 call,
                 field,
                 weight,
+                assumed_direction,
             });
         }
     }

@@ -47,7 +47,7 @@
 //! the database (`crate::database::index_store`), so a weighted query over a
 //! stored index in a later process reads no edge rows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -106,7 +106,13 @@ pub struct GraphIndex {
     /// The checksums of a memory-mapped stored index not checked yet
     /// (`crate::database::mapped`).
     unverified: Option<Arc<Unverified>>,
+    /// Whether no edge was found stored both ways ([`Self::looks_one_way`]),
+    /// once asked.
+    one_way: OnceLock<bool>,
 }
+
+/// How many edges [`GraphIndex::looks_one_way`] looks at, at most.
+pub const ONE_WAY_SAMPLE: usize = 1 << 20;
 
 /// Reads the weight columns stored under a key, one `f64` per edge row each
 /// (blocking: it reads a file). `None` if they cannot be read.
@@ -135,7 +141,42 @@ impl GraphIndex {
             weights: WeightCache::default(),
             stored: None,
             unverified: None,
+            one_way: OnceLock::new(),
         }
+    }
+
+    /// Whether the graph looks like an undirected edge list stored once per
+    /// tie: it has an edge between two nodes, and no edge `u -> v` (`u != v`)
+    /// also has a row `v -> u`. Such a graph
+    /// gives the directed answer, not the undirected one, to a call that
+    /// follows out-edges by default (URSA-149).
+    ///
+    /// The first [`ONE_WAY_SAMPLE`] edges, in node order, are looked at: all of
+    /// a graph of that size or less, and on a larger one enough to find a tie
+    /// stored both ways if ties usually are. Asked once per index.
+    pub fn looks_one_way(&self) -> bool {
+        *self.one_way.get_or_init(|| {
+            let topology = &self.topology;
+            let out = topology.out();
+            let mut seen: HashSet<(u32, u32)> = HashSet::new();
+            'nodes: for u in 0..topology.n_nodes() as u32 {
+                let mut full = false;
+                out.for_each_neighbor(u, |v| {
+                    if seen.len() < ONE_WAY_SAMPLE {
+                        seen.insert((u, v));
+                    } else {
+                        full = true;
+                    }
+                });
+                if full {
+                    break 'nodes;
+                }
+            }
+            // A graph of self-loops only, or of none, has no direction to
+            // get wrong.
+            seen.iter().any(|&(u, v)| u != v)
+                && !seen.iter().any(|&(u, v)| u != v && seen.contains(&(v, u)))
+        })
     }
 
     /// The id of every node, in original (first-seen) order: the `id` column

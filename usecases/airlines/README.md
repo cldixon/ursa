@@ -220,7 +220,7 @@ Reports: [local](reports/2026-12-14-cloud-4cpu-16gb-mid-0.16.0-dev.md),
 It is a US domestic graph, so queries 03 and 04 (Ushuaia to Svalbard) return
 no rows; the Denver and Anchorage questions are the interesting ones there.
 
-What the mid size says, on all 15 months (queries 16 to 26, the second
+What the mid size says, on all 15 months (queries 16 to 28, the second
 airlines study, URSA-159):
 
 - **Freight has its own hubs.** By PageRank on pounds of freight, Memphis
@@ -263,6 +263,16 @@ airlines study, URSA-159):
   and Little Rock to Nashville are the busiest new pairs; Dallas Love Field
   to O'Hare the busiest gone. Without `code_changes.csv`, Palm Beach's
   renamed routes would top the "appeared" list.
+- **New York to the Bay Area, in seats.** Max flow from JFK, LaGuardia and
+  Newark to San Francisco, Oakland and San Jose, each route's capacity its
+  seats a month (27-nyc-bay-seats): 172,592 nonstop, 1,770,799 with at most
+  one stop (`max_steps => 2`) and 2,902,278 with any number, which is about
+  every seat into the Bay Area. The one-stop seats connect mostly in Los
+  Angeles, Denver, O'Hare and Las Vegas (28-nyc-bay-connections). T-100 has
+  no itineraries, so these are seats that fly, an upper bound.
+
+The blog draft for this study is [`post-t100.md`](post-t100.md); `post.md` is
+the OpenFlights one.
 
 ### Data on data.ursagraph.dev
 

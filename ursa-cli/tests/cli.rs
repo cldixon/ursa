@@ -246,6 +246,43 @@ fn max_paths_bad_values_and_the_floor_notice() {
     assert!(quiet.stderr.is_empty());
 }
 
+/// A call that follows out-edges by default, on edges stored once per
+/// undirected tie, says so on stderr (URSA-149); with a direction given, on a
+/// graph stored both ways, or for a function with no direction, it says nothing.
+#[test]
+fn the_default_direction_on_a_one_way_graph_is_a_notice() {
+    let define = format!(
+        "CREATE VIEW ties AS FROM '{0}';
+         CREATE PROPERTY GRAPH g EDGE TABLES (ties SOURCE KEY (src) DESTINATION KEY (dst));
+         CREATE VIEW both_ways AS SELECT src, dst FROM '{0}' UNION ALL SELECT dst, src FROM '{0}';
+         CREATE PROPERTY GRAPH g2 EDGE TABLES (both_ways SOURCE KEY (src) DESTINATION KEY (dst));",
+        karate_edges()
+    );
+    let run = |query: &str| {
+        let out = ursa(&["--format", "csv", "-c", &format!("{define} {query}")]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert_eq!(
+        run("SELECT * FROM density(g)"),
+        "ursa: density() followed out-edges, the default direction, and no edge of g is stored \
+         both ways; if its edges are undirected, pass direction => 'both'\n"
+    );
+    assert_eq!(
+        run("SELECT count(*) FROM algorithms(g, degree(), pagerank(), louvain(), d2 => degree())"),
+        "ursa: degree() and pagerank() followed out-edges, the default direction, and no edge \
+         of g is stored both ways; if its edges are undirected, pass direction => 'both'\n"
+    );
+    assert_eq!(run("SELECT * FROM density(g, direction => 'both')"), "");
+    assert_eq!(run("SELECT * FROM density(g, direction => 'out')"), "");
+    assert_eq!(run("SELECT * FROM diameter(g2)"), "");
+    assert_eq!(run("SELECT count(*) FROM louvain(g)"), "");
+}
+
 #[test]
 fn several_statements_print_each_result() {
     let sql = format!(

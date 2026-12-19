@@ -622,7 +622,7 @@ fn notices_go_to_stderr_and_leave_stdout_alone() {
     let dir = karate_dir();
     let cwd = dir.path();
     assert_eq!(ok(ursa_in(cwd, &["club.ursa", "-c", DEFINE])), "");
-    let query = "SELECT count(*) AS n FROM degree(karate)";
+    let query = "SELECT count(*) AS n FROM degree(karate, direction => 'out')";
     let csv = "--format=csv";
     let run = |args: &[&str]| {
         let out = ursa_in(cwd, args);

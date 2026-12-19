@@ -41,6 +41,29 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
     `nx.global_efficiency`, one row. Defined on a graph in pieces, so it
     measures what a closure costs with `exclude =>`.
 
+- **A notice when the default direction may be the wrong one (URSA-149).**
+  A graph function that takes a `direction` and is given none follows
+  out-edges. On an undirected edge list stored once per tie, that quietly
+  answers the directed question: on the karate club, `diameter` is 3, not 5.
+  When such a call runs on a graph where no edge is stored both ways, Ursa
+  now says so on stderr: `ursa: diameter() followed out-edges, the default
+  direction, and no edge of karate is stored both ways; if its edges are
+  undirected, pass direction => 'both'`. Giving any direction, `'out'`
+  included, silences it, as does `--quiet`. The check
+  looks at up to 2^20 edges, once per index. Found by the agent usability
+  test, where all four models named direction as the main trap.
+- **Docs for agents (URSA-153, URSA-152).** `ursa --skill` is near the top
+  of the README and the docs home. The docs and the skill say which
+  functions read a weight as a distance (`betweenness`,
+  `edge_betweenness`, `closeness`, `harmonic`, `shortest_path`,
+  `distances`) and show `weight => 1.0 / weight` for tie strengths, with a
+  warning that `1 / weight` is integer division; the `weight` parameter of
+  those four algorithms says so in `ursa_functions()` too. Also documented:
+  the `club.ursa.d/` folder beside a database, view paths stored relative to
+  the database, `describe`'s NULL `n_components` without `full => true`,
+  `COPY`'s row count in the skill, a narrow `ursa_functions()` query, and
+  the route of a `shortest_path` as one row (`stops`, `total_cost`).
+
 - **Algorithms round 5: robustness, eigenvector and Katz centrality,
   strength, transitivity and assortativity.** Six graph functions, each
   checked against NetworkX 3.7 (`ursa-engine/tests/round5.rs`):
@@ -459,6 +482,30 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Performance
 
+- **Weighted betweenness keeps its shortest-path predecessors in flat
+  arrays (URSA-106),** not a list with an allocation of its own for every
+  node on every thread. On a 16M-edge R-MAT graph from 16 sources, 4 cores:
+  4.0 s to 3.4 s, and 95 MiB less peak memory (740 to 645 MiB). Results are
+  the same to the bit.
+- **Closeness and betweenness on a filtered graph are 1.5 to 2.9 times
+  faster (URSA-101).** They tested the filter on every edge of every
+  search, once per source. They now copy the kept edges once per call
+  (`Topology::kept_edges`) and search the copy, with the same results to the
+  bit. On R-MAT graphs with half the edges kept, 4 cores: closeness 5.7 s to
+  2.0 s (1M edges; 10.3 s to 3.5 s with `direction => 'both'`), betweenness
+  from 64 sources 3.6 s to 1.5 s (8M edges), weighted closeness 7.2 s to
+  4.7 s (200K edges), weighted betweenness from 32 sources 1.5 s to 1.0 s
+  (4M edges). A sampled betweenness from fewer than 4 sources tests the
+  filter as before.
+- **`label_propagation` no longer doubles a stored index (URSA-158).** It
+  read in-neighbours from a reverse adjacency kept on the graph, which a
+  session that stores its indexes then wrote into the `.ursa` file: on the
+  full Bluesky graph the index went from 19.0 GiB to 37.3 GiB the first time
+  label propagation ran. It now transposes for the call and drops the
+  transpose after, unless the graph already has one. Labels are unchanged.
+  The first run costs what it did; a repeated run transposes again (on a
+  32M-edge R-MAT graph on 4 cores, 4.3 s against 3.6–4.0 s serial, 3.3 s
+  against 2.1 s parallel).
 - **An index build reads on every core of a large machine, and interns
   its edges in half the time.** The build's read-ahead (`ursa.build_read_ahead`,
   `auto`) was capped at 1 GiB; it now scales to 4 GiB (256 MiB per partition

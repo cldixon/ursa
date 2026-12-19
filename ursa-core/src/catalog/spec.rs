@@ -436,6 +436,15 @@ const WEIGHT: ParamSpec = param(
     Value::Null,
     "A non-negative weight per edge; null is unweighted.",
 );
+/// The weight of a function that adds weights up along paths: a length, so a
+/// heavier edge is a longer one (URSA-153).
+const WEIGHT_AS_DISTANCE: ParamSpec = param(
+    "weight",
+    ParamType::Weight,
+    Value::Null,
+    "A non-negative weight per edge, read as a distance: a heavier edge is longer. For a tie \
+     strength (more is closer), pass 1.0 / w; null is unweighted.",
+);
 const DTYPE: ParamSpec = param(
     "dtype",
     ParamType::Dtype,
@@ -577,7 +586,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                 "Estimate from this fraction of the sources; null is exact.",
             )
             .within(Range::above_up_to(0.0, 1.0)),
-            WEIGHT,
+            WEIGHT_AS_DISTANCE,
             SEED,
             DTYPE,
             DIRECTION_ALL,
@@ -600,7 +609,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                   more keys give lower scores.",
         networkx: Some("nx.closeness_centrality(G.reverse()) (in: on G; both: on U)"),
         params: &[
-            WEIGHT,
+            WEIGHT_AS_DISTANCE,
             DTYPE,
             DIRECTION_ALL,
             param(
@@ -625,7 +634,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                   normalised. An unreached node adds nothing, so it needs no correction on a \
                   disconnected graph; a node that reaches nothing scores 0.",
         networkx: Some("nx.harmonic_centrality(G.reverse()) (in: on G; both: on U)"),
-        params: &[WEIGHT, DIRECTION_ALL],
+        params: &[WEIGHT_AS_DISTANCE, DIRECTION_ALL],
         outputs: &[out("harmonic", ColumnType::Float64)],
         shape: Shape::PerNode,
         build: |v| Call::Harmonic {
@@ -756,7 +765,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                 "Estimate from this fraction of the sources; null is exact.",
             )
             .within(Range::above_up_to(0.0, 1.0)),
-            WEIGHT,
+            WEIGHT_AS_DISTANCE,
             SEED,
             DIRECTION_ALL,
         ],

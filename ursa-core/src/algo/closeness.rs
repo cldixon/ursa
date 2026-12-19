@@ -343,6 +343,12 @@ fn closeness_unweighted(
     fold: Fold,
     compact: Option<bool>,
 ) -> Vec<f64> {
+    if let Some(m) = mask {
+        // Every linked node is a source: test the mask once per edge, not on
+        // every pass (URSA-101).
+        let kept = topo.kept_edges(m);
+        return closeness_unweighted(&kept.topology, None, dir, fold, compact);
+    }
     if dir != Direction::Out {
         // Build the lazily cached transpose here, not inside the parallel loop.
         topo.incoming();
@@ -602,14 +608,21 @@ fn closeness_weighted_checked(
     dir: Direction,
     fold: Fold,
 ) -> Vec<f64> {
-    if dir != Direction::Out {
-        topo.incoming();
-    }
     assert_eq!(
         weights.len(),
         topo.n_edges(),
         "weights length must equal the edge count"
     );
+    if let Some(m) = mask {
+        // Every linked node is a source: test the mask once per edge, not on
+        // every search (URSA-101).
+        let kept = topo.kept_edges(m);
+        let weights = kept.gather(weights);
+        return closeness_weighted_checked(&kept.topology, &weights, None, dir, fold);
+    }
+    if dir != Direction::Out {
+        topo.incoming();
+    }
     closeness_weighted_linked(topo, weights, mask, dir, fold, None)
 }
 

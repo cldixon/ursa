@@ -1,10 +1,16 @@
 name: Bench
 
 # Criterion micro-benchmarks for the ursa-core kernels (ursa-core/benches/, #178).
-# Not a PR gate: shared runners are too noisy to fail a build on a timing delta,
-# and a full run takes minutes. It runs weekly and on demand so there is always a
-# recent baseline on a known runner type; download the `criterion` artifact to
-# compare against a local run (see benchmarks/README.md).
+# Not a PR gate: shared runners are too noisy to fail a build on a small timing
+# delta, and a full run takes minutes. It runs weekly and on demand so there is
+# always a recent baseline on a known runner type; download the `criterion`
+# artifact to compare against a local run (see benchmarks/README.md).
+#
+# Each run is compared with the last one (benchmarks/bench_regress.py, URSA-47):
+# a kernel whose median is more than 15% slower, outside both runs' confidence
+# intervals, fails the job, and the job summary lists it with its earlier
+# medians. The medians of past runs are carried forward in the `bench-history`
+# artifact.
 on:
   workflow_dispatch:
   # Mondays 08:00 UTC, an hour after the audit.yml run.
@@ -17,6 +23,8 @@ concurrency:
 
 permissions:
   contents: read
+  # To download the last run's results and history.
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -47,4 +55,42 @@ jobs:
         with:
           name: criterion-${{ github.sha }}
           path: target/criterion
+          retention-days: 90
+
+      - name: Fetch the last run's results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The latest earlier completed run on the default branch that kept
+          # its results (a run that failed on a regression counts too).
+          runs=$(gh api "repos/${{ github.repository }}/actions/workflows/bench.yml/runs?branch=${{ github.event.repository.default_branch }}&status=completed&per_page=10" \
+            --jq '.workflow_runs[] | "\(.id) \(.head_sha)"')
+          echo "$runs" | while read -r id sha; do
+            [ -z "$id" ] || [ "$id" = "${{ github.run_id }}" ] && continue
+            if gh run download "$id" --name "criterion-$sha" --dir prev/criterion; then
+              gh run download "$id" --name bench-history --dir prev || true
+              echo "comparing with run $id ($sha)"
+              break
+            fi
+            rm -rf prev/criterion
+          done
+
+      - name: Compare with the last run
+        run: |
+          baseline=()
+          [ -d prev/criterion ] && baseline=(--baseline prev/criterion)
+          python3 benchmarks/bench_regress.py \
+            --current target/criterion \
+            "${baseline[@]}" \
+            --history prev/history.jsonl \
+            --history-out history.jsonl \
+            --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the history
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-history
+          path: history.jsonl
+          if-no-files-found: ignore
           retention-days: 90
