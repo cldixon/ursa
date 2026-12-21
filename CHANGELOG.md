@@ -12,6 +12,26 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ## [Unreleased]
 
+### Added
+
+- **The open graph as tables: `explorer.nodes` and `explorer.edges`**
+  (URSA-29). In the console (`ursa serve`), SQL can read what each graph
+  tab shows: `explorer.nodes` has each shown node's `graph` (the tab),
+  `id` (its key), `label` (its vertex table) and `selected` (by any
+  client); `explorer.edges` has each shown edge's `graph`, `src`, `dst` and
+  `edge` table. They follow every step, undo and selection, so
+  `SELECT count(*) FROM explorer.nodes WHERE graph = 'g1'` is the tab's
+  node count, and an agent in paired mode can query what a person is
+  looking at. They exist only while a graph tab is open, beside
+  `explorer.selection`, and are never stored in a database.
+- **`.path FROM TO [in|out|both]`** (URSA-29). Adds one shortest path
+  between two nodes to the graph drawn and highlights it, keeping the rest
+  of the drawing: hidden nodes on the path come back, new ones arrive with
+  the graph's edges among every node (as `.expand` adds them), and `.undo`
+  takes it away. `.path 16 26` on karate highlights six nodes. The graph
+  inspector's "path between" and "path from here" buttons now run it
+  instead of replacing the drawing with a new one.
+
 ## [0.16.0] — 2026-12-19
 
 ### Added
