@@ -76,14 +76,24 @@ pub fn label_propagation(
             converged: true,
         };
     }
-    topo.incoming();
-    let linked = Linked::of(topo, mask);
+    // Read for this call only, so a stored index is not grown by an
+    // in-adjacency (URSA-158).
+    let inc = topo.incoming_for_call();
+    let linked = match mask {
+        // Unmasked, the two adjacencies' offsets say which nodes have edges.
+        None => {
+            let out = topo.out();
+            Linked::from_fn(topo.n_nodes(), |u| out.degree(u) > 0 || inc.degree(u) > 0)
+        }
+        Some(_) => Linked::of(topo, mask),
+    };
     let linked = linked.worth_it().then_some(&linked);
     let mut run = if parallel {
-        label_propagation_parallel(topo, mask, max_iter, seed, linked)
+        label_propagation_parallel(topo, &inc, mask, max_iter, seed, linked)
     } else {
-        label_propagation_over(topo, mask, max_iter, seed, linked)
+        label_propagation_over(topo, &inc, mask, max_iter, seed, linked)
     };
+    drop(inc);
     // A label names a node: name it by its original id (#172).
     if topo.original_ids().is_some() {
         for l in run.labels.iter_mut() {
@@ -101,6 +111,7 @@ pub fn label_propagation(
 /// those of voting every node every sweep.
 fn label_propagation_over(
     topo: &Topology,
+    inc: &Adjacency,
     mask: Option<&EdgeMask>,
     max_iter: u32,
     seed: Option<u64>,
@@ -113,7 +124,6 @@ fn label_propagation_over(
     let at = |v: u32| linked.map_or(v, |l| l.compact(v));
     let mut label: Vec<u32> = (0..width as u32).collect();
     let out = topo.out();
-    let inc = topo.incoming();
     let order = shuffled_order(n, seed.unwrap_or(DEFAULT_SEED));
     let order = match linked {
         None => order,
@@ -267,6 +277,7 @@ type Voted = (Vec<(u32, u32)>, Vec<u32>);
 /// the labels are the serial run's.
 fn label_propagation_parallel(
     topo: &Topology,
+    inc: &Adjacency,
     mask: Option<&EdgeMask>,
     max_iter: u32,
     seed: Option<u64>,
@@ -276,7 +287,7 @@ fn label_propagation_parallel(
     let width = linked.map_or(n, Linked::len);
     let node = |u: u32| linked.map_or(u, |l| l.nodes()[u as usize]);
     let at = |v: u32| linked.map_or(v, |l| l.compact(v));
-    let (out, inc) = (topo.out(), topo.incoming());
+    let out = topo.out();
 
     let (order, bounds) = sub_rounds(n, seed.unwrap_or(DEFAULT_SEED), linked, RUNS);
     let place = places(&order);
@@ -544,6 +555,30 @@ mod tests {
         Topology::build(8, src, dst)
     }
 
+    /// A run reads the in-adjacency for itself and keeps none on the
+    /// topology, so a stored index does not grow by one (URSA-158); its
+    /// labels are those of a run over a topology that keeps one.
+    #[test]
+    fn a_run_keeps_no_transpose() {
+        use crate::algo::linked::testing::{sparse, CASES};
+        for &(seed, n, m) in CASES {
+            let (fresh, mask) = sparse(seed, n, m);
+            let (kept, _) = sparse(seed, n, m);
+            kept.incoming();
+            for mask in [None, Some(&mask)] {
+                for parallel in [false, true] {
+                    assert_eq!(
+                        label_propagation(&fresh, mask, 30, Some(3), parallel),
+                        label_propagation(&kept, mask, 30, Some(3), parallel),
+                        "graph {seed}, masked {}, parallel {parallel}",
+                        mask.is_some()
+                    );
+                    assert!(fresh.incoming_if_built().is_none());
+                }
+            }
+        }
+    }
+
     #[test]
     fn recovers_two_communities() {
         let t = two_cliques();
@@ -576,14 +611,21 @@ mod tests {
                 for s in [None, Some(5)] {
                     for iters in [1, 3, 30] {
                         assert_eq!(
-                            label_propagation_over(&t, mask, iters, s, Some(&linked)),
-                            label_propagation_over(&t, mask, iters, s, None),
+                            label_propagation_over(&t, t.incoming(), mask, iters, s, Some(&linked)),
+                            label_propagation_over(&t, t.incoming(), mask, iters, s, None),
                             "graph {seed}, masked {}, seed {s:?}, {iters} iterations",
                             mask.is_some()
                         );
                         assert_eq!(
-                            label_propagation_parallel(&t, mask, iters, s, Some(&linked)),
-                            label_propagation_parallel(&t, mask, iters, s, None),
+                            label_propagation_parallel(
+                                &t,
+                                t.incoming(),
+                                mask,
+                                iters,
+                                s,
+                                Some(&linked)
+                            ),
+                            label_propagation_parallel(&t, t.incoming(), mask, iters, s, None),
                             "parallel: graph {seed}, masked {}, seed {s:?}, {iters} iterations",
                             mask.is_some()
                         );
@@ -683,13 +725,20 @@ mod tests {
                 for s in [1u64, 5] {
                     for iters in [1, 3, 30] {
                         assert_eq!(
-                            label_propagation_over(&t, mask, iters, Some(s), None),
+                            label_propagation_over(&t, t.incoming(), mask, iters, Some(s), None),
                             every_node_votes(&t, mask, iters, s, None),
                             "serial: graph {seed}, masked {}, seed {s}, {iters} iterations",
                             mask.is_some()
                         );
                         assert_eq!(
-                            label_propagation_parallel(&t, mask, iters, Some(s), None),
+                            label_propagation_parallel(
+                                &t,
+                                t.incoming(),
+                                mask,
+                                iters,
+                                Some(s),
+                                None
+                            ),
                             every_node_votes(&t, mask, iters, s, Some(RUNS)),
                             "parallel: graph {seed}, masked {}, seed {s}, {iters} iterations",
                             mask.is_some()

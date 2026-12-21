@@ -63,6 +63,67 @@ pub fn clustering_coefficient(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<f
     clustering_from_degrees(&degree, &triangles)
 }
 
+/// Weighted local clustering over the symmetric view `sym` (one row each way
+/// per pair, no self-loop, neighbours in order, as
+/// [`super::symmetric_view_weighted`] builds it) and its row weights `w`:
+/// NetworkX's `clustering(U, weight=...)`, the geometric mean of Onnela et
+/// al. Each triangle `i, j, k` through `i` adds the cube root of the product
+/// of its three weights, each over the largest weight of the view; the sum,
+/// twice, is over `k(i) (k(i) - 1)`. A node of degree under 2 scores 0, and
+/// every node scores 0 when no weight is above 0.
+///
+/// Each node's sum runs over its neighbour pairs in order and is its own, so
+/// the coefficients are the same bits on any thread count.
+pub fn weighted_clustering(sym: &Topology, w: &[f64]) -> Vec<f64> {
+    /// A node's neighbours and their scaled weights, in order.
+    type Rows = Vec<(u32, f64)>;
+    let n = sym.n_nodes();
+    let max = w.iter().copied().fold(0.0f64, f64::max);
+    if max <= 0.0 {
+        return vec![0.0; n];
+    }
+    let adj = sym.out();
+    adj.edge_ids.get();
+    let rows = |u: u32, into: &mut Vec<(u32, f64)>| {
+        into.clear();
+        adj.for_each_neighbor_row(u, |v, e| into.push((v, w[e as usize] / max)));
+    };
+    (0..n)
+        .into_par_iter()
+        .map_init(
+            || (Vec::new(), Vec::new()),
+            |(mine, theirs): &mut (Rows, Rows), i| {
+                rows(i as u32, mine);
+                let k = mine.len();
+                if k < 2 {
+                    return 0.0;
+                }
+                let mut sum = 0.0f64;
+                for (at, &(j, wij)) in mine.iter().enumerate() {
+                    rows(j, theirs);
+                    // The k after j among i's neighbours that are j's too.
+                    let (mut a, mut b) = (at + 1, 0);
+                    while a < k && b < theirs.len() {
+                        let (x, wik) = mine[a];
+                        let (y, wjk) = theirs[b];
+                        match x.cmp(&y) {
+                            std::cmp::Ordering::Less => a += 1,
+                            std::cmp::Ordering::Greater => b += 1,
+                            std::cmp::Ordering::Equal => {
+                                sum += (wij * wjk * wik).cbrt();
+                                a += 1;
+                                b += 1;
+                            }
+                        }
+                    }
+                }
+                let k = k as f64;
+                2.0 * sum / (k * (k - 1.0))
+            },
+        )
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,5 +157,23 @@ mod tests {
         let t = Topology::build(4, vec![0, 0, 0, 1], vec![1, 2, 3, 2]);
         let cc = clustering_coefficient(&t, None);
         assert!((cc[0] - 1.0 / 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn weighted_clustering_matches_networkx() {
+        // U = nx.Graph(); U.add_weighted_edges_from([(0,1,2),(0,2,4),(1,2,1),(0,3,3),(2,3,2)])
+        // nx.clustering(U, weight='weight')
+        let t = Topology::build(4, vec![0, 0, 1, 0, 2], vec![1, 2, 2, 3, 3]);
+        let (sym, sw) = super::super::symmetric_view_weighted(&t, &[2.0, 4.0, 1.0, 3.0, 2.0], None);
+        let cc = weighted_clustering(&sym, &sw);
+        let want = [
+            0.4070415950512347,
+            0.5,
+            0.4070415950512347,
+            0.7211247851537042,
+        ];
+        for (g, w) in cc.iter().zip(want) {
+            assert!((g - w).abs() < 1e-12, "{cc:?}");
+        }
     }
 }

@@ -498,6 +498,7 @@ async fn listed_by_ursa_functions() {
 | aggregation | agg           | string     | 'mean'  |
 | aggregation | exclude       | node ids   | NULL    |
 | aggregation | exclude_edges | query      | NULL    |
+| aggregation | partition     | expression | NULL    |
 +-------------+---------------+------------+---------+"
     );
 }

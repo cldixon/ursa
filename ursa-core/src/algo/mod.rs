@@ -28,6 +28,7 @@ mod distances;
 mod edge_betweenness;
 mod flow;
 pub(crate) mod frontier;
+mod hits;
 mod hop;
 mod induced;
 mod kcore;
@@ -73,7 +74,9 @@ pub use closeness::{
     closeness, closeness_directed, closeness_weighted, closeness_weighted_directed, harmonic,
     harmonic_weighted,
 };
-pub use clustering::{clustering_coefficient, clustering_from_degrees, clustering_from_triangles};
+pub use clustering::{
+    clustering_coefficient, clustering_from_degrees, clustering_from_triangles, weighted_clustering,
+};
 pub use components::{connected_components_strong, connected_components_weak};
 pub use degree::degree;
 pub use distances::{distances, distances_masked, Distances};
@@ -84,6 +87,7 @@ pub use flow::{
     max_flow, max_flow_between, max_flow_edges, max_flow_edges_between, EdgeFlows, FlowError,
     MaxFlow, MAX_HOPS_SUPPORTED,
 };
+pub use hits::{avg_neighbor_degree, hits, Hits};
 pub use hop::{
     k_hop, k_hop_distances_masked, k_hop_masked, k_hop_reached_masked, k_hop_reached_set,
 };

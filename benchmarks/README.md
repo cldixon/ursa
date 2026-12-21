@@ -43,6 +43,20 @@ Baselines live under `target/criterion/`. The `Bench` workflow
 that directory as an artifact, saved as the `ci` baseline. Shared runners are
 noisy, so treat a small delta there as a hint and confirm it locally.
 
+Each weekly run is compared with the last one by
+[`bench_regress.py`](bench_regress.py) (URSA-47). A benchmark whose median is
+more than 15% slower, with the two runs' 95% intervals apart, fails the job; the
+job summary lists it beside its medians of earlier weeks, which the
+`bench-history` artifact carries from run to run. The same script compares two
+local baselines:
+
+```sh
+python3 benchmarks/bench_regress.py --current target/criterion --current-name new \
+    --baseline target/criterion --baseline-name main
+```
+
+Its tests: `python3 -m unittest benchmarks/test_bench_regress.py`.
+
 ## SQL scale test (`sql_scale/`)
 
 A scale test of the `ursa` SQL binary at millions of edges. No comparison

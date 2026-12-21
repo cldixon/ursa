@@ -475,7 +475,13 @@ fn reference(rows: &[serde_json::Value]) -> String {
          stored row from its source to its destination, as `remove_edges_from` removes it; \
          every node stays. The call lines below leave the two out. To run a function once per \
          row of a table, as closing each hub in turn, call it in a `LATERAL` join: \
-         `FROM hubs h, LATERAL connected_components(flights, exclude => h.id) c`.\n\n",
+         `FROM hubs h, LATERAL connected_components(flights, exclude => h.id) c`.\n\n\
+         Every algorithm and statistic, and `algorithms`, also takes `partition`, an \
+         expression over the edge table such as a month column: the call runs once per \
+         distinct non-NULL value, over only that value's edges and the nodes at their ends, \
+         and each row starts with the value, in a column named after the edge column \
+         (`partition` for any other expression): `pagerank(flights, weight => passengers, \
+         partition => ym)`. The call lines below leave it out too.\n\n",
     );
     for (family, heading) in FAMILIES {
         let members: Vec<&serde_json::Value> = rows
@@ -521,7 +527,9 @@ fn function_section(row: &serde_json::Value) -> String {
     // The call, with every parameter at its default.
     let mut call = vec!["graph".to_string()];
     // Every function's exclusions are said once, above.
-    let shown = |p: &&serde_json::Value| !matches!(text(p, "name"), "exclude" | "exclude_edges");
+    let shown = |p: &&serde_json::Value| {
+        !matches!(text(p, "name"), "exclude" | "exclude_edges" | "partition")
+    };
     for p in params.iter().filter(shown) {
         let default = text(p, "default");
         call.push(format!(

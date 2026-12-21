@@ -179,7 +179,7 @@ async fn duckpgq_names_refuse_what_they_fix() {
         )
         .await,
         "local_clustering_coefficient() is DuckPGQ's name for clustering_coefficient(<graph>): \
-         clustering_coefficient() takes no parameters besides the graph; got 'damping'"
+         clustering_coefficient() has no parameter 'damping'. Its parameters are: weight"
     );
     // The pair's errors are the same as for Ursa's names.
     let message = err(
@@ -268,15 +268,15 @@ async fn ursa_functions_lists_duckpgqs_names() {
 +------------------------------+-----------+------------------------+---------+";
     assert_eq!(table, expected);
     // Its parameters are the function's, less the ones its name fixes (so
-    // only the exclusions every function takes); its output is DuckPGQ's
-    // column.
+    // only the exclusions and the partition every function takes); its
+    // output is DuckPGQ's column.
     let wcc = ok(
         &ctx,
         "SELECT array_length(parameters) AS n, outputs[1]['name'] AS column \
          FROM ursa_functions() WHERE name = 'weakly_connected_component'",
     )
     .await;
-    assert!(wcc.contains("| 2 | componentid |"), "{wcc}");
+    assert!(wcc.contains("| 3 | componentid |"), "{wcc}");
 }
 
 #[tokio::test]

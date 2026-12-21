@@ -66,6 +66,7 @@ use ursa_core::catalog::{ColumnType, Family};
 
 use super::exclude::{EXCLUDE, EXCLUDE_EDGES};
 use super::functions::{self, plan, sql_value, ALGORITHMS, URSA_FUNCTIONS};
+use super::partition::PARTITION;
 use super::traversal::{OutputType, TraversalParam, TraversalParamType, TRAVERSALS};
 
 /// The `ursa_functions()` table function.
@@ -215,8 +216,9 @@ pub fn functions_batch() -> Result<RecordBatch> {
                 .append_value(functions::sql_doc(p));
             params.append(true);
         }
-        // Every catalog function can leave nodes or edges out (URSA-131).
-        for p in [&EXCLUDE, &EXCLUDE_EDGES] {
+        // Every catalog function can leave nodes or edges out (URSA-131),
+        // and run once per value of an edge column (URSA-169).
+        for p in [&EXCLUDE, &EXCLUDE_EDGES, &PARTITION] {
             append_param(params, p);
         }
         parameters.append(true);
@@ -291,7 +293,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
     duckpgq.append_value(false);
     summary.append_value(ALGORITHMS_SUMMARY);
     networkx.append_null();
-    for p in [&EXCLUDE, &EXCLUDE_EDGES] {
+    for p in [&EXCLUDE, &EXCLUDE_EDGES, &PARTITION] {
         append_param(parameters.values(), p);
     }
     parameters.append(true);

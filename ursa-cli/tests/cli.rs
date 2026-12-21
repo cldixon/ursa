@@ -246,6 +246,43 @@ fn max_paths_bad_values_and_the_floor_notice() {
     assert!(quiet.stderr.is_empty());
 }
 
+/// A call that follows out-edges by default, on edges stored once per
+/// undirected tie, says so on stderr (URSA-149); with a direction given, on a
+/// graph stored both ways, or for a function with no direction, it says nothing.
+#[test]
+fn the_default_direction_on_a_one_way_graph_is_a_notice() {
+    let define = format!(
+        "CREATE VIEW ties AS FROM '{0}';
+         CREATE PROPERTY GRAPH g EDGE TABLES (ties SOURCE KEY (src) DESTINATION KEY (dst));
+         CREATE VIEW both_ways AS SELECT src, dst FROM '{0}' UNION ALL SELECT dst, src FROM '{0}';
+         CREATE PROPERTY GRAPH g2 EDGE TABLES (both_ways SOURCE KEY (src) DESTINATION KEY (dst));",
+        karate_edges()
+    );
+    let run = |query: &str| {
+        let out = ursa(&["--format", "csv", "-c", &format!("{define} {query}")]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert_eq!(
+        run("SELECT * FROM density(g)"),
+        "ursa: density() followed out-edges, the default direction, and no edge of g is stored \
+         both ways; if its edges are undirected, pass direction => 'both'\n"
+    );
+    assert_eq!(
+        run("SELECT count(*) FROM algorithms(g, degree(), pagerank(), louvain(), d2 => degree())"),
+        "ursa: degree() and pagerank() followed out-edges, the default direction, and no edge \
+         of g is stored both ways; if its edges are undirected, pass direction => 'both'\n"
+    );
+    assert_eq!(run("SELECT * FROM density(g, direction => 'both')"), "");
+    assert_eq!(run("SELECT * FROM density(g, direction => 'out')"), "");
+    assert_eq!(run("SELECT * FROM diameter(g2)"), "");
+    assert_eq!(run("SELECT count(*) FROM louvain(g)"), "");
+}
+
 #[test]
 fn several_statements_print_each_result() {
     let sql = format!(
@@ -1273,7 +1310,9 @@ fn ursa_functions_lists_the_catalog() {
 {\"name\":\"exclude\",\"type\":\"node ids\",\"default\":\"NULL\",\"choices\":[],\
 \"range\":null,\"doc\":\"Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out.\"},\
 {\"name\":\"exclude_edges\",\"type\":\"query\",\"default\":\"NULL\",\"choices\":[],\
-\"range\":null,\"doc\":\"Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out.\"}],\
+\"range\":null,\"doc\":\"Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out.\"},\
+{\"name\":\"partition\",\"type\":\"expression\",\"default\":\"NULL\",\"choices\":[],\
+\"range\":null,\"doc\":\"An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph.\"}],\
 \"directions\":[\"out\",\"in\",\"both\"],\
 \"outputs\":[{\"name\":\"pagerank\",\"type\":\"Float64\",\"nullable\":false}],\
 \"same_as\":null,\"duckpgq\":true}]\n"
@@ -1289,33 +1328,36 @@ fn ursa_functions_lists_the_catalog() {
         out,
         "\
 name,family,parameters,directions
-degree,algorithm,3,out in both
-pagerank,algorithm,7,out in both
-connected_components,algorithm,3,\"\"
-triangle_count,algorithm,2,\"\"
-clustering_coefficient,algorithm,2,\"\"
-betweenness,algorithm,6,out in both
-closeness,algorithm,5,out in both
-harmonic,algorithm,4,out in both
-label_propagation,algorithm,5,\"\"
-louvain,algorithm,6,\"\"
-articulation_points,algorithm,4,\"\"
-bridges,algorithm,2,\"\"
-edge_betweenness,algorithm,6,out in both
-core_number,algorithm,2,\"\"
-strength,algorithm,4,out in both
-eigenvector,algorithm,6,out in both
-katz,algorithm,7,out in both
-robustness,algorithm,6,\"\"
-layout_fa2,layout,11,\"\"
-layout_fr,layout,6,\"\"
-neighbors_agg,aggregation,6,out in both
-density,statistic,3,out in both
-avg_path_length,statistic,4,out in both
-diameter,statistic,4,out in both
-transitivity,statistic,2,\"\"
-assortativity,statistic,3,out both
-describe,statistic,5,out in both
+degree,algorithm,4,out in both
+pagerank,algorithm,8,out in both
+connected_components,algorithm,4,\"\"
+triangle_count,algorithm,3,\"\"
+clustering_coefficient,algorithm,4,\"\"
+betweenness,algorithm,7,out in both
+closeness,algorithm,6,out in both
+harmonic,algorithm,5,out in both
+label_propagation,algorithm,6,\"\"
+louvain,algorithm,7,\"\"
+articulation_points,algorithm,5,\"\"
+bridges,algorithm,3,\"\"
+edge_betweenness,algorithm,7,out in both
+core_number,algorithm,3,\"\"
+strength,algorithm,5,out in both
+eigenvector,algorithm,7,out in both
+katz,algorithm,8,out in both
+robustness,algorithm,7,\"\"
+hits,algorithm,6,\"\"
+avg_neighbor_degree,algorithm,5,out in both
+layout_fa2,layout,12,\"\"
+layout_fr,layout,7,\"\"
+neighbors_agg,aggregation,7,out in both
+density,statistic,4,out in both
+avg_path_length,statistic,5,out in both
+diameter,statistic,5,out in both
+transitivity,statistic,3,\"\"
+assortativity,statistic,4,out both
+efficiency,statistic,5,out in both
+describe,statistic,6,out in both
 hop,traversal,5,out in both
 shortest_path,traversal,6,out in both
 distances,traversal,6,out in both
@@ -1324,10 +1366,10 @@ induced_edges,traversal,3,\"\"
 max_flow,traversal,7,out in both
 max_flow_edges,traversal,7,out in both
 min_cut,traversal,7,out in both
-algorithms,combinator,2,\"\"
-weakly_connected_component,algorithm,2,\"\"
-strongly_connected_component,algorithm,2,\"\"
-local_clustering_coefficient,algorithm,2,\"\"
+algorithms,combinator,3,\"\"
+weakly_connected_component,algorithm,3,\"\"
+strongly_connected_component,algorithm,3,\"\"
+local_clustering_coefficient,algorithm,4,\"\"
 "
     );
     assert_eq!(

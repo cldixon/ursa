@@ -437,6 +437,17 @@ fn bench_scale(c: &mut Criterion) {
         let packed = build(e.n).compressed(None);
         packed.incoming();
         let name = "rmat-compressed/32M";
+        // Every segment decoded once, front to back (URSA-83).
+        g.bench_function(BenchmarkId::new("decode", name), |b| {
+            b.iter(|| {
+                let out = packed.out();
+                let mut sum = 0u64;
+                for u in 0..packed.n_nodes() as u32 {
+                    out.for_each_neighbor(u, |v| sum += u64::from(v));
+                }
+                sum
+            })
+        });
         g.bench_function(BenchmarkId::new("pagerank", name), |b| {
             b.iter(|| pagerank(&packed, None, pr).scores)
         });

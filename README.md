@@ -22,6 +22,8 @@ irm https://ursagraph.dev/install.ps1 | iex
 
 Or build it with Cargo (`cargo install ursa-cli`), or download a binary from the [releases page](https://github.com/cldixon/ursa/releases). The installers verify each download's SHA-256 checksum. They can also pin a version (`URSA_VERSION`), choose the install directory (`URSA_INSTALL_DIR`), or install the nightly build of `main`. See [Installation](https://ursagraph.dev/docs/get-started/#install) for details.
 
+**Using a coding agent?** Run `ursa --skill` and give your agent what it prints: a guide to writing Ursa SQL, built into the binary so it matches the version you installed. For example, `ursa --skill > ~/.claude/skills/ursa-sql/SKILL.md`.
+
 ## A first query
 
 This example uses Zachary's karate club: 34 members and the 78 friendships between them. Download the edge list and start the shell with a database file:
@@ -88,12 +90,12 @@ SELECT * FROM GRAPH_TABLE (club
 
 - **Files are tables.** Ursa reads Parquet, CSV, JSON/NDJSON and Arrow where they are: on disk, behind globs, or at `s3://`, `gs://`, `az://` and `https://` URLs. It also has DuckDB's `read_parquet`, `read_csv` and `read_json`. `COPY … TO` writes results back out.
 - **A graph is an edge table.** SQL/PGQ's `CREATE PROPERTY GRAPH` names an edge table and its endpoints. Vertex tables, labels and several tables per graph are optional.
-- **The standard algorithms.** PageRank, degree, connected components, triangles and clustering, closeness, harmonic centrality, betweenness and edge betweenness, Louvain and label propagation, articulation points, bridges and k-cores, neighbour aggregation, hops, random walks, shortest paths, maximum flow and minimum cut, and force-directed layouts. Each is a table function with named parameters that you can join to anything on `id`. `SELECT * FROM ursa_functions()` lists them all.
-- **Pattern matching.** `GRAPH_TABLE` matches nodes, edges and paths of any length, with `ANY SHORTEST`, `SHORTEST k` and the path modes. [DuckPGQ](https://ursagraph.dev/docs/sql/#coming-from-sqlpgq-or-duckpgq) graph definitions and queries run as written.
+- **The standard algorithms.** PageRank, degree, connected components, triangles and clustering, closeness, harmonic centrality, betweenness and edge betweenness, Louvain and label propagation, articulation points, bridges and k-cores, neighbour aggregation, hops, random walks, shortest paths, maximum flow and minimum cut, and force-directed layouts. Each is a table function with named parameters that you can join to anything on `id`. `SELECT name, summary FROM ursa_functions()` lists them all.
+- **Pattern matching.** `GRAPH_TABLE` matches nodes, edges and paths of any length, with `ANY SHORTEST`, `SHORTEST k` and the path modes. [DuckPGQ](https://ursagraph.dev/docs/sql/#coming-from-sqlpgq-or-duckpgq) graph definitions and queries run as written, and its `INSTALL duckpgq` and `LOAD duckpgq` lines run and do nothing.
 - **Feels like DuckDB.** One binary, a shell with dot-commands, and `ursa -c` and `ursa -f` for scripts. `--format json` produces output for programs. A `.ursa` database file keeps your views, graphs and the indexes Ursa builds.
 - **In a browser.** [Ursa Shell](https://shell.ursagraph.dev) runs the same engine, compiled to WebAssembly, in a web page. `ursa serve` opens the shell in a browser tab on your own machine, with the graph view beside it.
 - **Results you can check.** The kernels are parallel and deterministic on any thread count. Each one is pinned to the NetworkX function it matches.
-- **For coding agents.** `ursa --skill` prints a guide to writing Ursa SQL, built into the binary.
+- **For coding agents.** `ursa --skill` prints a guide to writing Ursa SQL, built into the binary (see [Install](#install)).
 
 ## Documentation
 
@@ -104,7 +106,7 @@ SELECT * FROM GRAPH_TABLE (club
 
 ## Status
 
-Ursa is pre-1.0. The newest release is `ursa-cli` 0.15.3. The SQL surface may still change between minor versions. The [changelog](CHANGELOG.md) records every change.
+Ursa is pre-1.0. The newest release is `ursa-cli` 0.16.0. The SQL surface may still change between minor versions. The [changelog](CHANGELOG.md) records every change.
 
 ## How it is built
 
