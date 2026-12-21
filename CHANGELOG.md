@@ -24,6 +24,15 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   2 round trips and a 1-hop with the neighbours' keys and a score is 3;
   `ursa-format/results/` holds the measurements. It supersedes the v0 draft
   `design/range-format.md`. Nothing in the `ursa` binary changes.
+- **The graph index format, measured on a real graph over S3 (Labs).**
+  `ursa-format` gains `RemoteSource` (feature `remote`): S3 and HTTP(S)
+  range reads, every request of a round in flight together, and the files
+  of a round (a base and its deltas) read at once. Bluesky's 2023 follow
+  graph (2.5M accounts, 95.7M follows) is a 355 MiB file; read from S3
+  about 40 ms away, a cold key lookup takes 79 ms and a 1-hop with keys and
+  a score 133 ms at the median, with the same round, request and byte
+  counts as in memory. Section 12.9 of the spec has the numbers. Still
+  nothing in the `ursa` binary changes.
 
 ## [0.16.0] — 2026-12-19
 

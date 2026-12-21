@@ -43,6 +43,12 @@ node order or page size. The engine's current layout, modelled as it would
 be read in place, takes 3 and 5. The file is about the size of the current plain layout with **both**
 directions stored (707 MiB against 726 MiB with one direction).
 
+On a real network (12.9): Bluesky's 2023 follow graph (2.5M accounts, 96M
+follows) as a 355 MiB file in S3, read from about 40 ms away, answers a
+cold key lookup in **79 ms** and a 1-hop with keys and a score in **133
+ms** at the median, with exactly the rounds, requests and bytes counted in
+memory.
+
 ### Terms
 
 | Term | Meaning |
@@ -1513,8 +1519,9 @@ Everything here was produced by `ursa-format/examples/measure.rs`. It writes
 real files and reads them back through the real reader. **Only the network is
 simulated**: the file is in memory and the session counts the rounds,
 requests and bytes that would cross a wire. Times in milliseconds come from a
-link model (50 ms a round trip, 100 Mbit/s), not from a clock. Nothing here
-touched S3.
+link model (50 ms a round trip, 100 Mbit/s), not from a clock. Section
+12.9 is the exception: the same reads, timed against S3 with
+`ursa-format/examples/remote.rs`.
 
 ### 12.1 Method
 
@@ -1536,7 +1543,12 @@ $M --edges routes.csv --hot 64        --out ursa-format/results/airlines-t100.js
 - **A real graph.** The engine's airline example (US DOT T-100 routes):
   1,378 airports and 32,000 routes, with the airport codes as string keys,
   exported with `ursa-format/results/airlines-export.sql`. It is real and it
-  is tiny. No large real graph could be fetched here (section 14).
+  is tiny.
+- **A large real graph** (12.9): Bluesky's follows before 2024-01-01, the
+  benchmark's `bsky23`: 2,476,178 accounts and 95,744,886 follows, with the
+  de-identified account ids as integer keys. Fetched from the benchmark
+  bucket with `ursa-format/results/fetch-bsky23.py` and measured with
+  `--edges-bin … --main-only`.
 - **Queries.** 400 seeds for each read, drawn from nodes with at least one
   out-edge, each run **cold**: the cache is dropped to the prelude (and the
   hot prefix, where the configuration has one) before every query. Medians
@@ -1724,8 +1736,102 @@ edges; its current index is 37.3 GiB. Scaling the 6M measurements:
 | Sequential decode to arrays | about 10 s on one core |
 
 These are arithmetic, not results. Real social graphs have stronger
-communities than mu 0.4 in places and none in others; the order's benefit
-on Bluesky is unknown until it is run.
+communities than mu 0.4 in places and none in others. Section 12.9 runs the
+2023 part of the same graph (4% of its edges); the whole graph still needs
+the EC2 run of stage 1.
+
+### 12.9 Bluesky 2023 over S3 (measured)
+
+The first numbers from a real network. The graph is `bsky23` (12.1): 2.48M
+accounts and 95.7M follows. The files sit in the benchmark bucket in
+us-east-1, and the reader runs in a cloud container **outside AWS**, about
+40 ms from the bucket. The reader is the same code as everywhere else in
+this section; only its source changes, to `RemoteSource` (feature `remote`
+of the crate): single-range GETs through `object_store`, every request of a
+round in flight together, the files of a round (a base and its deltas) read
+at once. 400 cold queries a read (100 for the 2-hop), the cache dropped to
+the open and the hot prefix before each, the connection kept open between
+queries as a server would.
+
+```bash
+python3 ursa-format/results/fetch-bsky23.py BUCKET /tmp/bsky23.bin
+$M --edges-bin /tmp/bsky23.bin --main-only --write-dir /tmp/ugi --out ursa-format/results/bsky23.json
+# upload /tmp/ugi/*.ugi to s3://BUCKET/results/labs-graph-index/bsky23/
+cargo run --release -p ursa-format --features remote --example remote -- \
+    --url s3://BUCKET/results/labs-graph-index/bsky23 --seeds /tmp/ugi/seeds.json \
+    --queries 400 --out ursa-format/results/bsky23-s3.json
+```
+
+**The file.** Hot nodes, then communities, 32 KiB pages:
+
+| | As given | Hot, then communities |
+|---|---|---|
+| File (both directions, keys, 2 columns) | 391 MiB | **355 MiB** |
+| Out-adjacency, B/edge | 1.75 | **1.57** |
+| 1-hop out requests, p50 / p90 | 13 / 62 | **6 / 25** |
+| 1-hop out KiB, p50 / p90 | 125 / 704 | **88 / 272** |
+| 1-hop in requests, p50 / p90 | 12 / 91 | **7 / 29** |
+| 2-hop requests, p50 / p90 | 8 / 53 | 6 / 53 |
+
+Bluesky's ids are already close to sign-up order, so the given order does
+far better here than the shuffled synthetic graphs (1.75 B/edge against
+2.89). The default order still halves the requests of a 1-hop and cuts its
+90th-percentile bytes by more than half. Label propagation found 352,141
+communities, the largest 0.4% of the accounts. Writing the file took 17 s
+and 2.5 GiB of memory, in the harness.
+
+**Over S3.** The link: a 32 KiB read takes 42 ms at the median (98 ms at
+p90), and 1 MiB takes 48 ms, so a round costs its round trip and almost
+nothing for its bytes. The model column is that link put into the formula
+of 12.1: rounds x 42 ms plus bytes at 1.3 Gbit/s.
+
+| Read (cold) | Rounds | Requests p50 / p90 | KiB p50 / p90 | Model ms | **Measured ms p50 / p90 / p99** |
+|---|---|---|---|---|---|
+| Open: prelude, then open region | 2 | 2 | 91 | 84 | 121 (once) |
+| Hot prefix (16,384 nodes, pinned) | 1 | | 256 | 44 | 110 (once) |
+| Key lookup, with two columns | 2 | 3 / 3 | 32 / 33 | 83 | **79 / 98 / 130** |
+| 1-hop out, ids only | 2 | 2 / 2 | 56 / 57 | 84 | **75 / 87 / 146** |
+| 1-hop out, keys and a score | 3 | 6 / 25 | 88 / 272 | 125 | **133 / 208 / 371** |
+| 1-hop in, keys and a score | 3 | 7 / 29 | 95 / 415 | 126 | **143 / 266 / 473** |
+| 2-hop, ids | 3 | 6 / 53 | 237 / 1,776 | 127 | **142 / 219 / 342** |
+| One neighbour list, base only | 1 | 1 | 32 | 42 | **38 / 44 / 87** |
+| ... with 1 delta | 1 | 3 | 96 | 42 | **42 / 51 / 101** |
+| ... with 2 deltas | 1 | 5 | 160 | 43 | **45 / 64 / 107** |
+| ... with 4 deltas | 1 | 9 | 288 | 44 | **46 / 69 / 102** |
+| ... with 8 deltas | 1 | 17 | 544 | 45 | **52 / 92 / 166** |
+
+What this shows:
+
+- **Rounds, requests and bytes over S3 are exactly the in-memory counts.**
+  The harness runs the same seeds from memory and from S3; every count
+  matched. So the counts of 12.2 to 12.6 are what a network sees.
+- **The median is the round count times the round trip.** The model is
+  within 15% of the measured median for every query (the two reads done
+  once, the open and the hot prefix, ran slower than modelled, on fresh
+  connections). The spec's budgets in rounds (section 3) are the right
+  unit.
+- **The tail is S3's, and grows with requests.** A round waits for its
+  slowest request. A 1-hop at p90 sends 25 requests, and its p90 is 75 ms
+  above its median; a lookup sends 3 and is 19 ms above. Fewer requests a
+  round (the node order, and a coalescing gap tuned to the store) is worth
+  more for the tail than fewer bytes. Hedged requests (a second GET for a
+  request slower than the store's p90) are the usual remedy and are not
+  built.
+- **Deltas cost bytes, not time.** Eight deltas add 6 ms at the median and
+  16 requests, because every segment is read in the same round.
+- **The stage 1 target is met for this graph from outside AWS**: a cold
+  1-hop with keys and a score at 133 ms p50 against 250 ms. From Lambda in
+  the bucket's region the round trip is shorter, so this is an upper bound
+  for the median; the full graph's pages and open region are larger, so it
+  is not a result for the full graph.
+- **The engine's layout, read in place** (modelled on this graph, 12.4's
+  method): 5 rounds and 18 / 35 requests for the same 1-hop, so about 210
+  ms at this link's round trip. Still a model; a real `.idx` over S3 was
+  not run.
+
+The open's two rounds took 121 ms and the first `HEAD` (to learn the
+file's length) 92 ms; a reader opening through a manifest knows the length
+and skips it.
 
 ## 13. Related work: what transfers and what does not
 
@@ -1808,12 +1914,11 @@ No order was verified against the original papers for this draft.
 
 **Not measured**
 
-- **Any large real graph.** No Bluesky, Twitter, LiveJournal or web graph.
-  SNAP and similar hosts were not reachable from where this was written. The
-  only real graph is 1,378 nodes.
-- **A real network.** No S3, R2, CDN or HTTP server. Round counts are exact;
-  milliseconds are a model. Request overheads, throttling, tail latency and
-  HTTP/2 multiplexing limits are not in it.
+- **The whole Bluesky graph.** 12.9 measures its 2023 part (2.5M nodes, 96M
+  edges). The full 2.42B edges need the EC2 run of stage 1.
+- **A network other than S3 from outside AWS.** 12.9 measured S3 over HTTP/1.1
+  from a container about 40 ms away. No Lambda in the region, no CDN, no R2,
+  no browser, no HTTP/2 multiplexing, no throttling under load.
 - **A real `.idx` file read in place.** The engine baseline is a model of
   its layout (12.4).
 - **A browser.** The core compiles to `wasm32-unknown-unknown`. No WASM
@@ -1841,7 +1946,10 @@ No order was verified against the original papers for this draft.
   carried through compaction (5.5).
 - A grace period in garbage collection (5.8).
 - Interpreting `sources`; incremental builds from Parquet or Iceberg (6).
-- An `object_store` or HTTP source, an async driver, a JavaScript reader.
+- An async driver and a JavaScript reader. (`RemoteSource`, an
+  `object_store` source for S3 and HTTP(S), is built; it drives the
+  blocking loop of 8.1 from a small runtime of its own.)
+- Hedged requests against a store's tail latency (12.9).
 - A streaming writer.
 - `COPY GRAPH … TO`, `ATTACH … (TYPE graph_index)`, and any use from the
   query path (10).
@@ -1860,7 +1968,7 @@ No order was verified against the original papers for this draft.
 | Stage | Outcome | Exit test |
 |---|---|---|
 | **0. This draft** (URSA-135, URSA-136) | Spec, crate, measurements on synthetic graphs. | Done with this document. |
-| **1. Prove it on real data** | Bluesky's follow graph written as `.ugi` on one EC2 run; an `object_store` source; the same queries over S3 from Lambda. A real `.idx` read in place as the baseline. | Rounds as specified; cold 1-hop p50 under 250 ms from Lambda; numbers replace 12.8. |
+| **1. Prove it on real data** | Bluesky's follow graph written as `.ugi` on one EC2 run; an `object_store` source; the same queries over S3 from Lambda. A real `.idx` read in place as the baseline. | Rounds as specified; cold 1-hop p50 under 250 ms from Lambda; numbers replace 12.8. *Part done (12.9): the source, and the 2023 graph over S3 from outside AWS at 133 ms. Left: the full graph, Lambda, a real `.idx`.* |
 | **2. A second reader** | A JavaScript or WASM reader of a base, written from this document alone; a demo page on `data.ursagraph.dev`. | It passes the worked example and a published test vector set. Every ambiguity found is fixed in the spec. |
 | **3. Edge columns and scores** (URSA-137) | `ECOL`, edge ids and weights; score columns carried or recomputed across snapshots; block checksums. | A weighted traversal and a PageRank top-k from a remote file. |
 | **4. Export and attach** | `COPY GRAPH … TO`, `ATTACH … (TYPE graph_index)`, hydrate into `.idx`. | A query over an attached remote graph, end to end, in the engine. |
@@ -1882,7 +1990,9 @@ be frozen before both.
    the file is the size of the current one-direction index. A writer can
    leave it out. Is "both, always" the right default for published graphs?
 3. **Stage 1 needs one EC2 run** on Bluesky (the 64 GiB class used for the
-   existing benchmark) and a few S3 requests. Go ahead?
+   existing benchmark) and a few S3 requests. Go ahead? *Narrowed since: the
+   2023 graph ran without EC2 (12.9). EC2 is now needed only for the full
+   2.42B edges; Lambda is a further, smaller step.*
 4. **The fate of `.idx`.** This draft keeps it as a derived local cache
    (section 3). The alternative is to retire it and run kernels on mapped
    pages at about a fifth of the scan speed. Agree with keeping it until
