@@ -193,6 +193,36 @@ fn pct(v: &mut [f64], q: f64) -> f64 {
 /// The real keys of a graph read with `--edges`, by original id.
 static NAMES: OnceLock<Vec<String>> = OnceLock::new();
 
+/// The real integer keys of a graph read with `--edges-bin`, by original id.
+static INT_KEYS: OnceLock<Vec<i64>> = OnceLock::new();
+
+/// A real graph from a file of little-endian `(i64 source, i64
+/// destination)` pairs, as `remote.rs`'s notes fetch the Bluesky follows.
+/// Nodes are numbered in order of first appearance and keep their ids as
+/// integer keys.
+fn read_edges_bin(path: &str) -> (Vec<u32>, Vec<u32>) {
+    let bytes = std::fs::read(path).expect("the edge file is readable");
+    let m = bytes.len() / 16;
+    let mut ids: HashMap<i64, u32> = HashMap::with_capacity(m / 8);
+    let mut keys: Vec<i64> = Vec::new();
+    let (mut src, mut dst) = (Vec::with_capacity(m), Vec::with_capacity(m));
+    for pair in bytes.chunks_exact(16) {
+        let a = i64::from_le_bytes(pair[..8].try_into().unwrap());
+        let b = i64::from_le_bytes(pair[8..].try_into().unwrap());
+        let mut id = |k: i64| -> u32 {
+            *ids.entry(k).or_insert_with(|| {
+                keys.push(k);
+                keys.len() as u32 - 1
+            })
+        };
+        let (a, b) = (id(a), id(b));
+        src.push(a);
+        dst.push(b);
+    }
+    INT_KEYS.set(keys).expect("one graph a run");
+    (src, dst)
+}
+
 /// The key of original node `i`: an integer, or a string: the node's real
 /// name for a graph read from a file, else one shaped like a Bluesky DID
 /// (32 bytes).
@@ -212,6 +242,8 @@ fn key_of(i: u32, strings: bool) -> Key {
             });
         }
         Key::Bytes(s.into_bytes())
+    } else if let Some(keys) = INT_KEYS.get() {
+        Key::Int(keys[i as usize])
     } else {
         Key::Int(i64::from(i) * 7 + 1_000_000)
     }
@@ -643,8 +675,9 @@ fn run_flat(b: &Built, seeds: &[u32]) -> Value {
     })
 }
 
-/// A base with `d` deltas on top: what merge-on-read costs a 1-hop.
-fn run_deltas(b: &Built, seeds: &[u32], rng: &mut Rng) -> Value {
+/// Eight delta segments over `b`, each adding 0.2% of its edges at random
+/// and deleting a quarter as many.
+fn make_deltas(b: &Built, rng: &mut Rng) -> Vec<Arc<Vec<u8>>> {
     let n = b.out.n();
     let m = b.out.n_edges();
     let per_delta = (m / 500).max(1); // 0.2% of the edges added a delta
@@ -684,6 +717,12 @@ fn run_deltas(b: &Built, seeds: &[u32], rng: &mut Rng) -> Value {
         .unwrap();
         deltas.push(Arc::new(bytes));
     }
+    deltas
+}
+
+/// A base with `d` deltas on top: what merge-on-read costs a 1-hop.
+fn run_deltas(b: &Built, deltas: &[Arc<Vec<u8>>], seeds: &[u32]) -> Value {
+    let n = b.out.n();
     let mut rows = Vec::new();
     for d in [0usize, 1, 2, 4, 8] {
         let mut session = Session::new();
@@ -956,6 +995,32 @@ fn row(c: &Value) -> String {
     )
 }
 
+/// Write the default configuration's base and deltas, and the seeds: the
+/// keys `remote.rs` looks up and the nodes it reads the deltas' 1-hop of.
+fn write_files(dir: &str, b: &Built, deltas: &[Arc<Vec<u8>>], seeds: &[u32], seeds_in: &[u32]) {
+    let dir = std::path::Path::new(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("base.ugi"), b.bytes.as_slice()).unwrap();
+    for (i, d) in deltas.iter().enumerate() {
+        std::fs::write(dir.join(format!("delta-{}.ugi", i + 1)), d.as_slice()).unwrap();
+    }
+    let key = |s: &u32| match key_of(*s, false) {
+        Key::Int(k) => k,
+        Key::Bytes(_) => unreachable!("integer keys"),
+    };
+    let seeds_json = json!({
+        "keys": seeds.iter().map(key).collect::<Vec<_>>(),
+        "keys_in": seeds_in.iter().map(key).collect::<Vec<_>>(),
+        "nodes": seeds.iter().map(|&s| b.perm[s as usize]).collect::<Vec<_>>(),
+    });
+    std::fs::write(dir.join("seeds.json"), seeds_json.to_string()).unwrap();
+    eprintln!(
+        "wrote the base, {} deltas and the seeds to {}",
+        deltas.len(),
+        dir.display()
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str, default: &str| -> String {
@@ -972,15 +1037,28 @@ fn main() {
     let hot: u32 = arg("--hot", "16384").parse().unwrap();
     let sweeps: u32 = arg("--sweeps", "5").parse().unwrap();
     let quick = args.iter().any(|a| a == "--quick");
+    // Only the given order and the default one: for a large real graph.
+    let main_only = args.iter().any(|a| a == "--main-only");
     let out_path = arg("--out", "");
+    // Write the default configuration's base, its deltas and the seeds'
+    // keys here, for `remote.rs` to read over a network.
+    let write_dir = arg("--write-dir", "");
 
     let edges_path = arg("--edges", "");
+    let edges_bin = arg("--edges-bin", "");
     let mut rng = Rng(seed);
     let t0 = Instant::now();
-    let (src, dst) = if edges_path.is_empty() {
+    let (src, dst) = if !edges_bin.is_empty() {
+        read_edges_bin(&edges_bin)
+    } else if edges_path.is_empty() {
         gen_graph(n, degree, mu, &mut rng)
     } else {
         read_edges(&edges_path)
+    };
+    let edges_path = if edges_bin.is_empty() {
+        edges_path
+    } else {
+        edges_bin
     };
     let n = src
         .iter()
@@ -989,7 +1067,8 @@ fn main() {
         .map_or(0, |m| m + 1)
         .max(n.min(1));
     let n = NAMES.get().map_or(n, |names| names.len() as u32);
-    let real = NAMES.get().is_some();
+    let n = INT_KEYS.get().map_or(n, |keys| keys.len() as u32);
+    let real = NAMES.get().is_some() || INT_KEYS.get().is_some();
     let given = Csr::from_pairs(n, &src, &dst).unwrap();
     drop((src, dst));
     let given_in = given.transpose();
@@ -1085,6 +1164,9 @@ fn main() {
     if quick {
         plan.truncate(4);
     }
+    if main_only {
+        plan.retain(|p| p.0 == "given" || (p.0 == "hot-community" && p.2 == 32));
+    }
     let mut perms: HashMap<&'static str, ()> = HashMap::new();
     for (label, order, page_kib, budget, full, strings, key_page) in plan {
         let t0 = Instant::now();
@@ -1115,7 +1197,11 @@ fn main() {
     let main = main.expect("the main configuration ran");
     let flat = run_flat(&main, &seeds);
     eprintln!("{}", row(&flat));
-    let deltas = run_deltas(&main, &seeds, &mut rng);
+    let delta_files = make_deltas(&main, &mut rng);
+    let deltas = run_deltas(&main, &delta_files, &seeds);
+    if !write_dir.is_empty() {
+        write_files(&write_dir, &main, &delta_files, &seeds, &seeds_in);
+    }
     let codecs = codecs(&main);
     let local = local_speed(&main, &mut rng);
 

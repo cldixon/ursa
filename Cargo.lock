@@ -4773,11 +4773,15 @@ dependencies = [
 
 [[package]]
 name = "ursa-format"
-version = "0.16.0-dev"
+version = "0.17.0-dev"
 dependencies = [
  "arrow",
  "crc32fast",
+ "futures",
+ "object_store",
  "serde_json",
+ "tokio",
+ "url",
  "ursa-core",
  "zstd",
 ]

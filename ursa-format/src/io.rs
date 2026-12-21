@@ -636,9 +636,9 @@ impl Session {
             )));
         }
         let (mut requests, mut bytes) = (0u64, 0u64);
-        for (f, merged) in merged {
+        let fetched = self.read_files(&merged)?;
+        for ((f, merged), got) in merged.into_iter().zip(fetched) {
             let state = self.file(f)?;
-            let got = state.source.read_ranges(&merged)?;
             if got.len() != merged.len() {
                 return Err(corrupt!("a source returned the wrong number of ranges"));
             }
@@ -660,6 +660,34 @@ impl Session {
         }
         self.count(1, requests, bytes);
         Ok(())
+    }
+}
+
+impl Session {
+    /// Read each file's ranges. With several files (a base and its deltas)
+    /// the files are read at once, one thread each, so a round over a
+    /// network costs one round trip and not one per file.
+    fn read_files(&self, merged: &[(FileId, Vec<Range<u64>>)]) -> Result<Vec<Vec<Vec<u8>>>> {
+        let read = |(f, ranges): &(FileId, Vec<Range<u64>>)| -> Result<Vec<Vec<u8>>> {
+            self.file(*f)?.source.read_ranges(ranges)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if merged.len() > 1 {
+            return std::thread::scope(|scope| {
+                let handles: Vec<_> = merged
+                    .iter()
+                    .map(|m| scope.spawn(move || read(m)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join()
+                            .unwrap_or_else(|_| Err(corrupt!("a range source panicked")))
+                    })
+                    .collect()
+            });
+        }
+        merged.iter().map(read).collect()
     }
 }
 

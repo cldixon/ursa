@@ -78,6 +78,10 @@ pub struct WriteOptions {
     pub epoch: u32,
     /// Free-form metadata: the source binding, the graph's definition.
     pub properties: Value,
+    /// The metadata's `writer`. `None` names this crate and its version;
+    /// the spec's worked example names a fixed one, so that its bytes do
+    /// not change with every version of the crate.
+    pub writer: Option<String>,
 }
 
 impl Default for WriteOptions {
@@ -92,6 +96,7 @@ impl Default for WriteOptions {
             hot_nodes: 0,
             epoch: 0,
             properties: Value::Null,
+            writer: None,
         }
     }
 }
@@ -704,7 +709,7 @@ pub fn write_base(input: &BaseInput<'_>, opts: &WriteOptions) -> Result<Vec<u8>>
         edge_tables,
         columns,
         dead,
-        writer: writer_name(),
+        writer: opts.writer.clone().unwrap_or_else(writer_name),
         properties: opts.properties.clone(),
     };
     asm.sections[meta_at as usize].bytes = meta.encode();
@@ -771,7 +776,7 @@ pub fn write_delta(input: &DeltaInput, opts: &WriteOptions) -> Result<Vec<u8>> {
         edge_tables,
         columns: Vec::new(),
         dead,
-        writer: writer_name(),
+        writer: opts.writer.clone().unwrap_or_else(writer_name),
         properties: opts.properties.clone(),
     };
     asm.sections[meta_at as usize].bytes = meta.encode();

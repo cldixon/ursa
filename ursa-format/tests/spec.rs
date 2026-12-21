@@ -34,7 +34,11 @@ fn example(edges: &[(u32, u32)]) -> Vec<u8> {
             }],
             columns: vec![],
         },
-        &WriteOptions::default(),
+        &WriteOptions {
+            // The worked example's bytes name a fixed writer (section 4.15).
+            writer: Some("ursa-format 0.16.0-dev".into()),
+            ..WriteOptions::default()
+        },
     )
     .unwrap()
 }

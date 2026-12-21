@@ -96,4 +96,7 @@ pub mod writer;
 #[cfg(feature = "ursa-core")]
 pub mod bridge;
 
+#[cfg(feature = "remote")]
+pub mod remote;
+
 pub use error::{Error, Result};
