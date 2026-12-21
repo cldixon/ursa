@@ -12,6 +12,22 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ## [Unreleased]
 
+### Changed
+
+- **Counting a `GRAPH_TABLE` match no longer lists it** (URSA-146). A
+  `count(*)` over a match, grouped by nothing or by columns, is counted
+  per node: the edges are counted per key and the counts multiplied at each
+  join of edge to edge, as DuckPGQ's factorized joins do. Counting the
+  7.07 billion two-edge paths of a 5M-edge R-MAT graph went from 186 s to
+  0.87 s; three edges (9.15 trillion paths) take 1.3 s, and the same count
+  grouped by the first node 98 s to 1.0 s. The rows, their types and their
+  provenance are unchanged. A one-edge count, and plain SQL joins, are
+  planned as before.
+- **Mutuals through a hub** (URSA-80). A one-edge step of a `MATCH` toward
+  nodes it knows (`(a)-[]->(x)<-[]-(b)`, `a` and `b` bound) reads the
+  targets' edges when they are fewer than the starts', rather than every
+  start's. The rows and their order are unchanged.
+
 ## [0.16.0] — 2026-12-19
 
 ### Added
