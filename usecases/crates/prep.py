@@ -7,7 +7,9 @@ crates, by PageRank on ``mid``, and the edges among them), with a
 What it writes:
 
 - ``nodes.parquet``: one row per crate (``id``, ``name``, ``version``, the
-  latest release, ``versions``, ``published``, ``first_published``).
+  latest release, ``versions``, ``published``, ``first_published``, and from
+  the database dump, if ``fetch.py --dump`` got it, ``downloads``, ``owners``
+  and ``team_owners``; NULL without it).
 - ``edges.parquet``: one row per dependent and dependency (``src`` depends on
   ``dst``), from the dependent's latest release: ``req`` (the requirement as
   written), ``resolved`` (the newest release of ``dst`` that meets it),
@@ -37,6 +39,7 @@ Standard library only (Python 3.11 or later), plus the ``ursa`` binary.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -177,12 +180,46 @@ def affected(adv: dict, key: tuple) -> bool:
     return not any(r is not None and matches(r, key) for r in adv["_ranges"])
 
 
+# --- the database dump (optional) -------------------------------------------
+
+
+def read_dump(root: Path) -> dict[str, dict] | None:
+    """Downloads and owner counts per crate name from the crates.io database
+    dump, if ``fetch.py --dump`` put it under ``root``; else None. Only counts
+    are kept: who the owners are never leaves this function."""
+    dirs = sorted(d for d in root.glob("*/data") if (d / "crates.csv").exists())
+    if not dirs:
+        return None
+    data = dirs[-1]
+    csv.field_size_limit(1 << 30)
+    names: dict[str, str] = {}
+    with open(data / "crates.csv", newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            names[row["id"]] = row["name"]
+    out = {n: {"downloads": 0, "owners": 0, "team_owners": 0} for n in names.values()}
+    with open(data / "crate_downloads.csv", newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            if row["crate_id"] in names:
+                out[names[row["crate_id"]]]["downloads"] = int(row["downloads"])
+    with open(data / "crate_owners.csv", newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            if row["crate_id"] in names:
+                o = out[names[row["crate_id"]]]
+                o["owners"] += 1
+                o["team_owners"] += row["owner_kind"] == "1"
+    print(f"read the database dump in {data.parent.name}: {len(out):,} crates", flush=True)
+    return out
+
+
+NO_DUMP = {"downloads": None, "owners": None, "team_owners": None}
+
 # --- mid ---------------------------------------------------------------------
 
 
 def build_mid(raw: Path, out: Path, ursa: str) -> None:
     t0 = time.time()
     crates = read_index(raw / "crates.io-index")
+    dump = read_dump(raw / "db-dump")
     print(f"read {len(crates):,} crates in {time.time() - t0:.0f}s", flush=True)
     names = sorted(crates)
     ids = {n: i for i, n in enumerate(names)}
@@ -212,6 +249,7 @@ def build_mid(raw: Path, out: Path, ursa: str) -> None:
                         "versions": sum(not r[2] for r in c["releases"]),
                         "published": last["pubtime"] if last else None,
                         "first_published": c["first_published"],
+                        **((dump or {}).get(name) or NO_DUMP),
                     }
                 )
                 + "\n"
@@ -310,7 +348,9 @@ MID_SQL = """
 COPY (SELECT CAST(id AS BIGINT) AS id, CAST(name AS VARCHAR) AS name,
              CAST(version AS VARCHAR) AS version, CAST(versions AS BIGINT) AS versions,
              CAST(published AS TIMESTAMP) AS published,
-             CAST(first_published AS TIMESTAMP) AS first_published
+             CAST(first_published AS TIMESTAMP) AS first_published,
+             CAST(downloads AS BIGINT) AS downloads, CAST(owners AS BIGINT) AS owners,
+             CAST(team_owners AS BIGINT) AS team_owners
       FROM read_json('{tmp}/nodes.jsonl') ORDER BY id)
   TO '{out}/nodes.parquet';
 COPY (SELECT CAST(src AS BIGINT) AS src, CAST(dst AS BIGINT) AS dst,
@@ -391,7 +431,8 @@ PROVENANCE = """# Provenance
 - Licences: the RustSec advisory database is CC0 1.0. The crates.io index
   states no licence; it is the public metadata `cargo` downloads to resolve
   dependencies (crate names, versions and requirements). The sample holds
-  names, versions, requirements and publish times only: no people.
+  names, versions, requirements, publish times, downloads and owner counts
+  only: no people (owner names and ids are never read past the count).
 """
 
 
@@ -415,8 +456,12 @@ def build_sample(mid: Path, out: Path, ursa: str, top: int) -> None:
     with open(HERE / "usecase.toml", "rb") as f:
         spec = tomllib.load(f)
     sources = "\n".join(
-        f"  - {s['name']}: {s['git']} at `{s['commit']}` ({s['snapshot']})" for s in spec["sources"]
+        f"  - {s['name']}: {s['git']} at `{s['commit']}` ({s['snapshot']})"
+        if "git" in s
+        else f"  - {s['name']}: {s['url']} ({s['snapshot']}; download and owner counts only)"
+        for s in spec["sources"]
     )
+
     (out / "PROVENANCE.md").write_text(
         PROVENANCE.format(
             sources=sources,

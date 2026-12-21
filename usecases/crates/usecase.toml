@@ -6,9 +6,10 @@ slug = "crates"
 name = "Supply-chain blast radius on crates.io"
 story = "A crate has a vulnerability: which crates depend on it, how far does it reach, and which crates hold the Rust ecosystem up."
 
-# Both sources are git repositories pinned to a commit; the commit is the
-# checksum (fetch.py checks it). static.crates.io's database dump has
-# downloads and owners too, but cloud sessions can't reach it yet.
+# The index and the advisories are git repositories pinned to a commit; the
+# commit is the checksum (fetch.py checks it). The database dump (fetch.py
+# --dump) adds downloads and owner counts; it is rebuilt daily and can't be
+# pinned, so its snapshot and SHA-256 below are the ones the report used.
 [[sources]]
 name = "crates.io package index"
 git = "https://github.com/rust-lang/crates.io-index.git"
@@ -24,6 +25,15 @@ commit = "6fe4086e32f60eab01f048dee05c271c9b681994"
 licence = "CC0 1.0; https://github.com/rustsec/advisory-db/blob/main/LICENSE.txt"
 snapshot = "2026-12-20 22:22 UTC"
 file = "advisory-db"
+
+[[sources]]
+name = "crates.io database dump (downloads and owner counts only)"
+url = "https://static.crates.io/db-dump.tar.gz"
+licence = "crates.io data access policy; https://crates.io/data-access. Only per-crate counts are used: no owner names or ids"
+snapshot = "2026-12-21T02:00:18Z (crates.io commit b17b930)"
+sha256 = "48c9e6928e6b1147adb076e6a51e24dd909504041270c90027fbd30737a1e7f6"
+file = "db-dump"
+dump = true
 
 [sizes.sample]
 what = "The 3,000 most depended-on crates (by PageRank on all of crates.io) and the dependencies among them"

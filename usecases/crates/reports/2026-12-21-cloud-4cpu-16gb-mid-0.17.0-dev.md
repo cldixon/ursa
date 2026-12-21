@@ -1,22 +1,23 @@
 ## Supply-chain blast radius on crates.io: mid, ursa 0.17.0-dev (0e4726f12)
 
-- Data: `<cache>/mid` (crates.io index at 2129856, advisory-db at 6fe4086)
+- Data: `<cache>/mid` (crates.io index at 2129856, advisory-db at 6fe4086, db dump of 2026-12-21T02:00:18Z)
 - Host: cloud-4cpu-16gb, 4 CPUs, 16.87 GB
-- Started 2026-12-21T04:29:18Z; total 7.7 s
+- Started 2026-12-21T12:19:00Z; total 8.4 s
 
 | Step | Status | Wall s | User s | Memory GB* | Peak RSS GB* | Result | Check |
 |---|---|---:|---:|---:|---:|---|---|
-| define | ok | 0.04 | 0.02 | 0.01 | 0.05 |  |  |
-| 01-ecosystem | ok | 0.29 | 0.39 | 0.18 | 0.25 | 418236 409212 2886665 2552048 64681 2... |  |
-| 02-load-bearing | ok | 1.00 | 2.25 | 0.27 | 0.40 | proc-macro2 1.0.107 0.053623512765028... |  |
-| 03-blast-radius | ok | 0.35 | 0.61 | 0.05 | 0.19 | 1 123689 117207 811 779 |  |
-| 04-widest-advisories | ok | 0.25 | 0.48 | 0.07 | 0.15 | RUSTSEC-2026-0620 curve25519-dalek 20... |  |
-| 05-held-back | ok | 0.14 | 0.15 | 0.04 | 0.10 | older release line (^) 55729 15412 463 |  |
-| 06-path-to-advisory | ok | 0.45 | 0.66 | 0.05 | 0.21 | 1 reifydb-core 0.10.6 reifydb-value ^... |  |
-| 07-unmaintained | ok | 0.75 | 1.86 | 0.07 | 0.20 | chrono 0.4.46 RUSTSEC-2026-0543 2026-... |  |
-| 08-stale-load-bearing | ok | 0.45 | 0.92 | 0.07 | 0.18 | hex 0.4.3 2021-03-03 14750 0.00095806... |  |
-| 09-communities | ok | 2.43 | 4.24 | 0.19 | 0.29 | 73438 serde_json, thiserror, tokio |  |
-| 10-chokepoints | ok | 1.48 | 4.40 | 0.09 | 0.26 | reqwest 0.13.5 1521742.0 33521 |  |
+| define | ok | 0.04 | 0.01 | 0.01 | 0.05 |  |  |
+| 01-ecosystem | ok | 0.29 | 0.40 | 0.19 | 0.26 | 418236 409212 2886665 2552048 64681 2... |  |
+| 02-load-bearing | ok | 1.06 | 2.54 | 0.30 | 0.43 | proc-macro2 1.0.107 0.053623512765028... |  |
+| 03-blast-radius | ok | 0.27 | 0.48 | 0.05 | 0.19 | 1 123689 117207 811 779 |  |
+| 04-widest-advisories | ok | 0.23 | 0.42 | 0.07 | 0.16 | RUSTSEC-2026-0620 curve25519-dalek 20... |  |
+| 05-held-back | ok | 0.12 | 0.12 | 0.04 | 0.10 | older release line (^) 55729 15412 463 |  |
+| 06-path-to-advisory | ok | 0.35 | 0.54 | 0.06 | 0.21 | 1 reifydb-core 0.10.6 reifydb-value ^... |  |
+| 07-unmaintained | ok | 0.78 | 1.97 | 0.06 | 0.19 | chrono 0.4.46 RUSTSEC-2026-0543 2026-... |  |
+| 08-stale-load-bearing | ok | 0.45 | 1.07 | 0.07 | 0.18 | hex 0.4.3 2021-03-03 14750 0.00095806... |  |
+| 09-communities | ok | 2.08 | 3.81 | 0.12 | 0.22 | 73438 serde_json, thiserror, tokio |  |
+| 10-chokepoints | ok | 1.82 | 5.57 | 0.09 | 0.25 | reqwest 0.13.5 1521742.0 33521 |  |
+| 11-abandonment-risk | ok | 0.90 | 2.10 | 0.18 | 0.33 | proc-macro2 1.0.107 2026-07-19 224701... |  |
 
 \* Each step's own `ursa` process. **Memory** is the process's own memory, without the pages of the memory-mapped stored index (clean file pages the kernel can drop and read again): the peak of `RssAnon + RssShmem`, sampled from `/proc/<pid>/status` every 20 ms. **Peak RSS** is `ru_maxrss` from `wait4`; it also counts file pages (the binary, and the mapped index pages a step read), so it overstates what an index-reading step uses. Empty when not measured.
 
@@ -170,4 +171,24 @@ Every row of every query's answer, from `answers.py`.
 | serde | 1.0.230 | 308988.0 | 152136 |
 | sha2 | 0.11.3 | 308214.0 | 29173 |
 | thiserror-impl | 2.0.21 | 284316.0 | 4 |
+
+### 11-abandonment-risk
+
+| name | version | last_release | downloads | pagerank | dependents | transitive |
+|---|---|---|---|---|---|---|
+| proc-macro2 | 1.0.107 | 2026-07-19 | 2247011942 | 0.05362351276502875 | 17735 | 279648 |
+| unicode-ident | 1.0.27 | 2026-10-12 | 1998185290 | 0.052531795709641935 | 310 | 279902 |
+| quote | 1.0.47 | 2026-07-19 | 2260222752 | 0.029311387505765552 | 19483 | 279081 |
+| syn | 3.0.10 | 2026-11-09 | 3611001147 | 0.022829682958687463 | 20164 | 278243 |
+| rustc-std-workspace-core | 1.0.1 | 2024-11-04 | 3260668 | 0.014885387759090322 | 93 | 0 |
+| thiserror | 2.0.21 | 2026-09-23 | 2179552352 | 0.01030322287148314 | 88102 | 175288 |
+| libc | 0.2.192 | 2026-12-20 | 2273115491 | 0.008860796392123801 | 20819 | 187728 |
+| thiserror-impl | 2.0.21 | 2026-09-23 | 2179678628 | 0.008758661875285446 | 4 | 175289 |
+| log | 0.4.35 | 2026-10-30 | 1776212813 | 0.007915392935290894 | 33305 | 129216 |
+| portable-atomic | 1.15.0 | 2026-08-09 | 706558301 | 0.004483857877280931 | 601 | 40375 |
+| memchr | 2.8.4 | 2026-12-06 | 2026400099 | 0.00441880479934326 | 3116 | 183975 |
+| anyhow | 1.0.105 | 2026-11-23 | 1348758782 | 0.004224263927605729 | 52714 | 74017 |
+| cfg-if | 1.0.5 | 2026-09-16 | 2044855908 | 0.004159915330855098 | 2725 | 176226 |
+| windows-link | 0.101.0 | 2026-11-30 | 694640014 | 0.004033040388173412 | 64 | 137616 |
+| sval | 2.22.0 | 2026-08-31 | 49764460 | 0.0037685357414096567 | 22 | 15 |
 

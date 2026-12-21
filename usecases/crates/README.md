@@ -28,7 +28,7 @@ by version.
 
 | File | Columns |
 |---|---|
-| `nodes.parquet` | `id` (BIGINT), `name`, `version` (latest release, NULL if all yanked), `versions` (live releases), `published` (latest release's publish time), `first_published` |
+| `nodes.parquet` | `id` (BIGINT), `name`, `version` (latest release, NULL if all yanked), `versions` (live releases), `published` (latest release's publish time), `first_published`; from the database dump, `downloads` (all-time), `owners` and `team_owners` (counts only; NULL on a size built without the dump) |
 | `edges.parquet` | `src`, `dst`, `req` (the requirement as written), `resolved` (see below), `kind` (`normal` or `build`), `optional`, `target` (a `cfg(...)` or target triple, else NULL) |
 | `advisories.parquet` | `advisory` (RUSTSEC id), `crate` (node id), `package`, `date`, `kind`, `title`, `cvss`, `aliases`, `withdrawn`, `patched`, `latest_affected` (whether the crate's own latest release is affected) |
 | `exposures.parquet` | `advisory`, `src`, `dst`, `resolved`, `fix_exists` (some live release of `dst` is not affected) |
@@ -80,6 +80,7 @@ That simplifies four things:
 | `08-stale-load-bearing.sql` | Which of the 500 most load-bearing crates have had no release in three years? |
 | `09-communities.sql` | Louvain communities of the ecosystem and the crates that anchor each |
 | `10-chokepoints.sql` | Directed betweenness (sampled): crates that sit on many dependency chains but that few crates name directly |
+| `11-abandonment-risk.sql` | Which crates the ecosystem leans on most can one person alone publish (one owner, no team)? Needs the database dump |
 
 ## What it finds (mid)
 
@@ -104,6 +105,11 @@ which has every row of every answer:
 - **chrono is the most load-bearing unmaintained crate**: flagged on
   2026-09-14, 38,584 direct dependents, 60,044 crates require it at any
   depth.
+- **The foundations have one owner each.** proc-macro2, unicode-ident,
+  quote and syn, each required at some depth by nearly 280,000 crates, can
+  each be published by one person and no team. So can thiserror, libc, log,
+  memchr and anyhow (query 11). That is a statement about keys, not about
+  care: if one account is lost or taken over, nobody else can ship a fix.
 - **The chokepoints are the URL stack.** By directed betweenness, `url`,
   `idna` and `idna_adapter` sit on more dependency chains than anything but
   `reqwest`, with 19,645, 307 and 60 direct dependents. Few crates chose
@@ -114,7 +120,7 @@ which has every row of every answer:
 ```bash
 cargo build --release -p ursa-cli
 python3 usecases/crates/run.py --size sample            # the committed sample, checked
-python3 usecases/crates/fetch.py                        # mid: clone both sources once (~1 GB)
+python3 usecases/crates/fetch.py --dump                 # mid: clone both sources (~1 GB), the dump (2.5 GB)
 python3 usecases/crates/prep.py --size mid              # ~4 minutes, ~3 GB of memory
 python3 usecases/crates/run.py --size mid --report
 python3 usecases/crates/answers.py --size mid >> usecases/crates/reports/<that report>.md
@@ -173,10 +179,14 @@ most of the time.
   pinned commit is gone from the main repository, fetch it from there.
 - **RustSec advisory database**, `rustsec/advisory-db` at commit `6fe4086`
   (2026-12-20 22:22 UTC). CC0 1.0.
-- **Not yet used: the crates.io database dump** (`static.crates.io`), which
-  adds downloads and owners. The issue's "abandonment risk" question (one
-  owner, high PageRank) needs owners; `07-unmaintained.sql` and
-  `08-stale-load-bearing.sql` answer what the index can. Cloud sessions
-  can't reach `static.crates.io` yet (URSA-126); with it, `prep.py` can
-  join downloads and owner counts onto `nodes.parquet`, and a `full` size
-  can be built from every release.
+- **crates.io database dump** (`static.crates.io/db-dump.tar.gz`, the dump
+  of 2026-12-21T02:00:18Z, SHA-256 in `usecase.toml`), for downloads and
+  owner counts only. `prep.py` reads three of its files and keeps a count
+  of owners per crate; owner names and ids never leave `read_dump`, and
+  nothing about a person is in `nodes.parquet`, the sample or the report.
+  The dump is rebuilt daily and old ones are not kept, so a rerun gets
+  newer counts; the graph and every query but `11-abandonment-risk.sql` do
+  not use it. Without `--dump`, those columns are NULL.
+- **Not yet: a `full` size**, a graph of every release (about 2 million
+  nodes) from the dump's `versions` and `dependencies` tables, which would
+  remove the "one version per crate" simplification.

@@ -18,7 +18,8 @@ properly, version by version. It takes a few seconds on a laptop.
 
 ## The data
 
-Two public git repositories hold everything needed.
+Two public git repositories hold the graph, and crates.io's daily database
+dump adds two numbers per crate.
 
 - **The crates.io index** (`rust-lang/crates.io-index`) is what `cargo`
   downloads to resolve dependencies: one JSON line per release of every
@@ -26,6 +27,8 @@ Two public git repositories hold everything needed.
   21 December 2026.
 - **The RustSec advisory database** (`rustsec/advisory-db`, CC0) lists each
   advisory with the versions it affects and the versions that fix it.
+- **The crates.io database dump**, for each crate's downloads and how many
+  owners it has. Only the counts are used.
 
 A short Python script reads the index and resolves each requirement the way
 `cargo` does with no lockfile: the newest release that the requirement
@@ -120,7 +123,7 @@ the fixes shipped only in zip 9.
 
 ## What the ecosystem leans on
 
-Two more questions point at where the next advisory will hurt.
+Three more questions point at where the next advisory will hurt.
 
 **Unmaintained crates.** RustSec marks crates unmaintained as well as
 vulnerable. Ranked by PageRank, the one the ecosystem leans on most is
@@ -133,6 +136,14 @@ crate. Beside each crate's direct dependents it shows the crates people get
 without choosing them. `url`, `idna` and `idna_adapter` sit on more chains
 than anything but `reqwest`, yet only 307 crates name `idna` and 60 name
 `idna_adapter`.
+
+**One owner.** The crates.io database dump says who can publish each crate.
+Counting owners only, the crates at the very bottom of the stack can each be
+published by one person and no team: proc-macro2, unicode-ident, quote and
+syn, each required by nearly 280,000 crates at some depth, and thiserror,
+libc, log, memchr and anyhow after them. That says nothing about how well they are
+maintained. It is about keys: if one account is lost or taken over, nobody
+else can ship the fix.
 
 ## Against DuckDB and NetworkX
 
@@ -177,10 +188,10 @@ repository:
 python3 usecases/crates/run.py --size sample
 ```
 
-All of crates.io takes two downloads and about four minutes of preparation:
+All of crates.io takes three downloads and about five minutes of preparation:
 
 ```bash
-python3 usecases/crates/fetch.py
+python3 usecases/crates/fetch.py --dump
 python3 usecases/crates/prep.py --size mid
 python3 usecases/crates/run.py --size mid
 ```
