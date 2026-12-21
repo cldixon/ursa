@@ -997,6 +997,27 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         },
     },
     FunctionSpec {
+        name: "eccentricity",
+        family: Family::Algorithm,
+        summary: "The most edges on a shortest path from a node to any node it reaches, in the \
+                  direction ('both' ignores it): how far the node is from the farthest part \
+                  of the network it can get to. A node that reaches nothing has 0. The largest \
+                  is the diameter; the smallest, over nodes that reach something, the radius, \
+                  and the nodes that have it are the centre. Unweighted, one breadth-first \
+                  search per node.",
+        networkx: Some(
+            "nx.eccentricity(G) on a strongly connected graph (both: nx.eccentricity(U) on a \
+             connected one); elsewhere NetworkX raises, and this is igraph's \
+             g.eccentricity(mode=...)",
+        ),
+        params: &[DIRECTION_ALL],
+        outputs: &[out("eccentricity", ColumnType::UInt32)],
+        shape: Shape::PerNode,
+        build: |v| Call::Eccentricity {
+            direction: v.direction("direction"),
+        },
+    },
+    FunctionSpec {
         name: "layout_fa2",
         family: Family::Layout,
         summary: "ForceAtlas2 force-directed layout, coarse to fine by default: a coarsened graph \
