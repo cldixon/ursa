@@ -69,9 +69,9 @@
 import { setup as setupSearch } from "./graph-search.js";
 
 /** The commands exec() runs, by their first word. */
-export const PANE_COMMANDS = [".graph", ".find", ".expand", ".collapse", ".hide", ".show", ".undo", ".redo"];
+export const PANE_COMMANDS = [".graph", ".find", ".expand", ".path", ".collapse", ".hide", ".show", ".undo", ".redo"];
 
-const EXPLORE = new Set([".expand", ".collapse", ".hide", ".show", ".undo", ".redo"]);
+const EXPLORE = new Set([".expand", ".path", ".collapse", ".hide", ".show", ".undo", ".redo"]);
 
 const svg = (inner) => `<svg viewBox="0 0 24 24" aria-hidden="true">${inner}</svg>`;
 const FIND_ICON = svg('<circle cx="10.5" cy="10.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M14.7 14.7 19 19" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>');

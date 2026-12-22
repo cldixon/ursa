@@ -328,6 +328,8 @@ C4's additions (URSA-88; the design is the Linear document *Console design: huma
 - `selections {graph?}` gives every client's selection in a graph: `{graph, selections: [{client, nodes}]}`.
 - An agent's `graph.find` selects what it found in the agent's own selection, and sends `selection`. A human's selection is set by the page, as the user clicks.
 - `explorer.selection` is a table of every selection in the session: `client`, `client_name`, `graph` and `id` (the node's key, as text). It changes as selections do, and is never stored in a database.
+- `explorer.nodes` and `explorer.edges` (URSA-29) are what each graph tab shows, as tables: a node's `graph`, `id` (its key, as text), `label` (its vertex table) and `selected` (by any client); an edge's `graph`, `src`, `dst` (its ends' keys) and `edge` (its edge table). A hidden node or edge is not in them, so `SELECT count(*) FROM explorer.nodes WHERE graph = 'g1'` is tab g1's node count. The three views are built again after each step or selection, are there only while a graph tab is open, and are never stored in a database. Pins and positions are the page's (its layout places the nodes), so `pinned`, `x` and `y` wait until the page reports them.
+- `.path FROM TO [in|out|both]` adds one shortest path between two nodes to a tab and highlights it, keeping the drawing: the path's hidden nodes are shown, the ones not drawn are added with the graph's edges among every node (as `.expand` adds them), and `.undo` takes it back. Either end may be a key that is not drawn. The Inspector's "path between" and "path from here" buttons run it.
 
 **Notes and findings** (capability `record`). They are entries in the Record: the `history` op gives them, and `activity` sends them, with `op` `note` or `finding`.
 

@@ -18,6 +18,7 @@
 //! |---|---|---|
 //! | `.expand ID [in\|out\|both] [LIMIT n]` | adds the node's neighbours that are not shown, and the graph's edges among every node | `hop`, then `induced_edges` |
 //! | `.expand group:N` | in a drawing grouped by `GROUP BY`: opens group N, adding its members and the graph's edges among the members of the open groups | `induced_edges` |
+//! | `.path A B [in\|out\|both]` | adds one shortest path between two drawn nodes, the graph's edges among every node, and highlights the path | `shortest_path`, then `induced_edges` |
 //! | `.collapse group:N` | closes group N: its members are hidden | none |
 //! | `.hide ID…` | hides nodes | none |
 //! | `.show ID…` or `.show all` | shows hidden nodes again | none |
@@ -86,8 +87,8 @@ use datafusion::arrow::datatypes::{DataType, Int64Type, UInt64Type};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::prelude::SessionContext;
 use ursa_viz::model::{
-    BatchValues, EdgeBatch, GraphDelta, GraphResult, Key, KeyType, NodeBatch, Op, Provenance,
-    Strings, Values, NO_ROW,
+    BatchValues, EdgeBatch, GraphDelta, GraphResult, Highlights, Key, KeyType, NodeBatch, Op, Path,
+    Provenance, Strings, Values, NO_ROW,
 };
 
 use super::groups::{self, Grouping};
@@ -125,6 +126,12 @@ pub enum Command {
         id: String,
         direction: Direction,
         limit: usize,
+    },
+    /// `.path A B`: one shortest path between two drawn nodes.
+    Path {
+        from: String,
+        to: String,
+        direction: Direction,
     },
     /// `.collapse group:N`: the group to close.
     Collapse(String),
@@ -189,8 +196,15 @@ fn words(text: &str) -> Result<Vec<String>> {
 impl Command {
     /// The names of the explore commands, as typed: `.graph` is one only as
     /// `.graph history`.
-    pub const NAMES: [&'static str; 6] =
-        [".expand", ".collapse", ".hide", ".show", ".undo", ".redo"];
+    pub const NAMES: [&'static str; 7] = [
+        ".expand",
+        ".path",
+        ".collapse",
+        ".hide",
+        ".show",
+        ".undo",
+        ".redo",
+    ];
 
     /// Read `line`. `Ok(None)` when it is not an explore command (`.graph
     /// karate`, `.tables`); an error when it is one that cannot be read.
@@ -253,6 +267,30 @@ impl Command {
                     id,
                     direction: direction.unwrap_or(Direction::Both),
                     limit: limit.unwrap_or(EXPAND_LIMIT),
+                }
+            }
+            ".path" => {
+                const USAGE: &str = "usage: .path FROM TO [in|out|both]";
+                let direction = match args.len() {
+                    2 => Direction::Both,
+                    3 => match args.pop().unwrap_or_default().to_ascii_lowercase().as_str() {
+                        "in" => Direction::In,
+                        "out" => Direction::Out,
+                        "both" => Direction::Both,
+                        word => {
+                            return plan_err(format!(
+                                "'{word}' is not a direction: in, out or both; {USAGE}"
+                            ))
+                        }
+                    },
+                    _ => return plan_err(USAGE),
+                };
+                let to = args.pop().unwrap_or_default();
+                let from = args.pop().unwrap_or_default();
+                Command::Path {
+                    from,
+                    to,
+                    direction,
                 }
             }
             ".collapse" => {
@@ -758,6 +796,14 @@ impl Session {
                 self.expand(ctx, sql, &text, &id, direction, limit, sql_only)
                     .await
             }
+            Command::Path {
+                from,
+                to,
+                direction,
+            } => {
+                self.path(ctx, sql, &text, &from, &to, direction, sql_only)
+                    .await
+            }
             _ if sql_only => {
                 let name = text.split_whitespace().next().unwrap_or_default();
                 Ok(Outcome::said(format!(
@@ -1047,6 +1093,216 @@ impl Session {
                 are.replace("{id}", id)
             ));
         }
+        Ok(outcome)
+    }
+
+    /// `.path A B`: one shortest path between two drawn nodes, added to the
+    /// drawing and highlighted (URSA-29). Its nodes that are hidden are shown
+    /// again and those not drawn are added, with the graph's edges among
+    /// every node, as `.expand` adds them; the path replaces the drawing's
+    /// highlighted paths. A drawing grouped by `GROUP BY` has no path.
+    #[allow(clippy::too_many_arguments)]
+    async fn path(
+        &mut self,
+        ctx: &SessionContext,
+        sql: &dyn RunSql,
+        command: &str,
+        from: &str,
+        to: &str,
+        direction: Direction,
+        sql_only: bool,
+    ) -> Result<Outcome> {
+        if self.groups.is_some() {
+            return plan_err(
+                "this drawing is grouped by GROUP BY, so its nodes are groups and have no path; \
+                 draw the graph's nodes first: .graph NAME",
+            );
+        }
+        let Some(graph) = self.result.graph() else {
+            return plan_err(
+                "this drawing is not of a property graph, so there is no path to look for; \
+                 draw a graph's nodes first: .graph NAME, or .graph after a query on one",
+            );
+        };
+        let graph = format!("\"{}\"", graph.replace('"', "\"\""));
+        // Each end is a drawn node, or a key of the graph's: of the other
+        // end's vertex table, or the drawing's first.
+        let (a, b) = (self.find(from), self.find(to));
+        if a.is_some() && a == b || a.is_none() && b.is_none() && from == to {
+            return plan_err(format!(
+                ".path needs two different nodes, and {from} and {to} are the same one"
+            ));
+        }
+        let r = &self.result;
+        let Some(fallback) = a
+            .or(b)
+            .map(|n| r.node_label()[n as usize])
+            .or_else(|| (!r.node_labels().is_empty()).then_some(0))
+        else {
+            return plan_err("the drawing has no nodes, so there is no path to look for");
+        };
+        let end = |id: &str, node: Option<u32>| -> Result<String> {
+            let mut out = String::new();
+            match node {
+                Some(n) => literal(
+                    &mut out,
+                    r.node_keys().get(n as usize),
+                    self.key_type(n as usize),
+                ),
+                None => {
+                    let ty = r.node_labels()[fallback as usize].key;
+                    if Key::parse(ty, id).is_err() {
+                        return plan_err(format!(
+                            "no node '{id}' in the graph that is drawn, and it is not a key of \
+                             its vertex table either"
+                        ));
+                    }
+                    literal(&mut out, id, ty);
+                }
+            }
+            Ok(out)
+        };
+        let (source, target) = (end(from, a)?, end(to, b)?);
+        let query = format!(
+            "SELECT src, dst FROM shortest_path({graph}, source => {source}, target => {target}, \
+             direction => '{}') ORDER BY step",
+            direction.name()
+        );
+        if sql_only {
+            return Ok(Outcome::said(format!(
+                "{query};\n-- then, if the path has nodes that are not drawn: \
+                 SELECT src, dst, edge FROM induced_edges({graph}, nodes => [every node])"
+            )));
+        }
+        let (schema, batches) = sql.run(ctx, &query).await?;
+        let named = schema.field(1).metadata().get(meta::LABEL);
+        let label = named
+            .and_then(|name| r.node_labels().iter().position(|l| &l.name == name))
+            .map_or(fallback, |l| l as u16);
+        let key_type = r.node_labels()[label as usize].key;
+
+        // The path's nodes in order: the first step's start, then each
+        // step's end. Each is drawn already (maybe hidden), or new.
+        let mut nodes: Vec<u32> = Vec::new();
+        let mut restored: Vec<u32> = Vec::new();
+        let mut added = NodeBatch::new();
+        let mut new: HashMap<Key, u32> = HashMap::new();
+        for batch in &batches {
+            let (starts, ends) = (Ids::of(batch.column(0))?, Ids::of(batch.column(1))?);
+            // Each row's end, and before the first its start.
+            let rows = (0..batch.num_rows()).flat_map(|i| {
+                let first = i == 0 && nodes.is_empty();
+                first
+                    .then_some((i, &starts))
+                    .into_iter()
+                    .chain([(i, &ends)])
+            });
+            let rows: Vec<(usize, &Ids)> = rows.collect();
+            for (i, ids) in rows {
+                let found = r.node_labels().iter().zip(0u16..).find_map(|(l, at)| {
+                    let key = ids.key(i, l.key)?;
+                    r.node(at, &key)
+                });
+                let at = match found {
+                    Some(at) => {
+                        if r.node_is_removed(at as usize) {
+                            restored.push(at);
+                        }
+                        at
+                    }
+                    None => {
+                        let Some(key) = ids.key(i, key_type) else {
+                            return plan_err(format!(
+                                "the path from {from} to {to} has a node this drawing cannot hold"
+                            ));
+                        };
+                        *new.entry(key.clone()).or_insert_with(|| {
+                            added.push(label, &key);
+                            (r.n_nodes() + added.len() - 1) as u32
+                        })
+                    }
+                };
+                nodes.push(at);
+            }
+        }
+        if nodes.len() < 2 {
+            let way = match direction {
+                Direction::Both => String::new(),
+                d => format!(" following edges {}", d.name()),
+            };
+            return Ok(Outcome::said(format!(
+                "Nothing changed: there is no path from {from} to {to}{way}"
+            )));
+        }
+        restored.sort_unstable();
+        restored.dedup();
+
+        // The graph's edges among every node and the new ones, as .expand
+        // adds them, when there are new ones.
+        let mut statements = vec![query];
+        let mut ops = Vec::new();
+        if !restored.is_empty() {
+            ops.push(Op::RestoreNodes(restored));
+        }
+        if !added.is_empty() {
+            let mut all = self.keys(true);
+            for key in added.keys.iter() {
+                if !all.is_empty() {
+                    all.push_str(", ");
+                }
+                literal(&mut all, key, key_type);
+            }
+            let among =
+                format!("SELECT src, dst, edge FROM induced_edges({graph}, nodes => [{all}])");
+            drop(all);
+            let (schema, batches) = sql.run(ctx, &among).await?;
+            statements.push(among);
+            let r = &self.result;
+            let edges = self.edges.get_or_insert_with(|| EdgeIndex::of(r));
+            let node_of = |ids: &Ids, i: usize| -> Option<u32> {
+                let found = r.node_labels().iter().zip(0u16..).find_map(|(l, at)| {
+                    let key = ids.key(i, l.key)?;
+                    r.node(at, &key)
+                });
+                found.or_else(|| new.get(&ids.key(i, key_type)?).copied())
+            };
+            let (batch, new_label) = new_edges(edges, r, &schema, &batches, node_of, |_, _| {})?;
+            ops.push(Op::AddNodes(added));
+            if !batch.is_empty() {
+                if let Some(name) = new_label {
+                    ops.push(Op::AddEdgeLabel(name));
+                }
+                ops.push(Op::AddEdges(batch));
+            }
+        }
+        let old = self.result.highlights().clone();
+        let path = Path {
+            nodes,
+            edges: Vec::new(),
+        };
+        let hops = path.nodes.len() - 1;
+        if ops.is_empty() && old.paths == [path.clone()] {
+            return Ok(Outcome::said(format!(
+                "Nothing changed: the path from {from} to {to} is drawn and highlighted already"
+            )));
+        }
+        let new_highlights = Highlights {
+            paths: vec![path],
+            ..old.clone()
+        };
+        ops.push(Op::SetHighlights {
+            old,
+            new: new_highlights,
+        });
+        let delta = GraphDelta::new(ops).with_provenance(Provenance {
+            sql: Some(statements.join(";\n")),
+            ..Provenance::default()
+        });
+        let mut outcome = self.step(command, statements, delta)?;
+        let s = if hops == 1 { "" } else { "s" };
+        outcome.text.push_str(&format!(
+            " (a path of {hops} edge{s} from {from} to {to}, highlighted)"
+        ));
         Ok(outcome)
     }
 
