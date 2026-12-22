@@ -73,9 +73,15 @@ export function whereOf(keys) {
   return `WHERE id IN (${keys.map((k) => literal(k.key, k.type)).join(", ")})`;
 }
 
-/** The shortest path's `.graph` command, between two keys of the graph `graph`. */
-export function pathCommand(graph, from, to) {
-  return `.graph SELECT * FROM shortest_path(${identifier(graph)}, source => ${literal(from.key, from.type)}, target => ${literal(to.key, to.type)}, direction => 'both')`;
+/** A node's id as an explore command's word: quoted when it is not one word. */
+const word = (id) => (/^[\w.:@-]+$/.test(id) && id !== "--sql" ? id : `'${String(id).replace(/'/g, "''")}'`);
+
+/**
+ * The `.path` command between two drawn nodes (each {key}): it adds one
+ * shortest path to the drawing and highlights it, keeping the rest.
+ */
+export function pathCommand(from, to) {
+  return `.path ${word(from.key)} ${word(to.key)}`;
 }
 
 /**
@@ -285,9 +291,9 @@ export function createInspector(host) {
       if (pathFrom && pathFrom.graph === subject.graph && pathFrom.key !== key) {
         const from = pathFrom;
         actions.append(
-          button(`path from ${from.key} to here`, `Draw the shortest path from ${from.key} to ${key}`, () => {
+          button(`path from ${from.key} to here`, `Add the shortest path from ${from.key} to ${key}, highlighted (.path)`, () => {
             pathFrom = null;
-            host.run(pathCommand(subject.graph, from, here));
+            host.run(pathCommand(from, here));
           }),
         );
       }
@@ -345,7 +351,7 @@ export function createInspector(host) {
     actions.append(button("hide", "Take these nodes out of the view", () => host.run(`.hide ${keys}`)));
     if (nodes.length === 2 && subject.graph !== null) {
       const [a, b] = nodes.map((n) => ({ key: n.key, type: n.keyType }));
-      actions.append(button("path between", `Draw the shortest path from ${a.key} to ${b.key}`, () => host.run(pathCommand(subject.graph, a, b))));
+      actions.append(button("path between", `Add the shortest path from ${a.key} to ${b.key}, highlighted (.path)`, () => host.run(pathCommand(a, b))));
     }
     top.append(actions);
 
