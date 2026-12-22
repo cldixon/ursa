@@ -40,6 +40,7 @@ mod louvain;
 mod multilevel;
 mod neighbor_agg;
 mod pagerank;
+mod personalized;
 mod propagation;
 /// Public because it is independently useful — a deterministic spatial index over
 /// 2-D positions — and because `examples/layout_scaling.rs` times the build
@@ -107,6 +108,7 @@ pub use neighbor_agg::{neighbor_aggregate, AggKind};
 pub use pagerank::{pagerank, pagerank_weighted, PageRank, PageRankParams};
 #[doc(hidden)]
 pub use pagerank::{pagerank_pull, pagerank_with_budget};
+pub use personalized::personalized_pagerank;
 pub use random_walk::{random_walk, random_walk_masked, Walks};
 pub use robustness::{attack, Attack, AttackOrder};
 pub use subgraph::{without_nodes, Subgraph};

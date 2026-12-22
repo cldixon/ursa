@@ -395,8 +395,9 @@ today. Each has an issue:
 
 - **Single-airline routing** ("where can I go from Denver on United alone?"):
   a condition on a quantified edge isn't supported yet (URSA-34).
-- **Capacity beyond one stop**: `max_flow` takes `max_steps => 1` or `2`
-  (nonstop and one-stop capacity, URSA-164), but not three hops or more yet.
+- **Capacity beyond two stops**: `max_flow` takes `max_steps => 1`, `2` or
+  `3` (nonstop, one-stop and two-stop capacity, URSA-164), but not four
+  hops or more yet.
 - **Edge betweenness**: which routes carry the most shortest trips (the rest of
   URSA-129).
 - **Reading the raw files**: `read_csv` has no `nullstr` (URSA-35), names

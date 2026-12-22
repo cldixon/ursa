@@ -14,6 +14,30 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **Two-stop capacity: `max_steps => 3` on `max_flow`, `max_flow_edges`
+  and `min_cut`.** The airlines study's open gap: within three edges, an
+  edge from a source can only be a path's first, one into a target only
+  its last and one between two other nodes only the middle, so the flow is
+  an exact maximum flow over a layered copy of the graph, and the cut that
+  flow's cut nearest the target. Checked against the path linear program
+  (scipy's HiGHS over every simple path of at most three edges) on 120
+  random graphs and on karate, where 0 to 33 carries 4 with one stop and 6
+  with two. `max_steps => 4` and above are still refused: there an edge
+  can sit at two places on different paths.
+
+- **Algorithms round 7: personalized PageRank and eccentricity.** Checked
+  against NetworkX 3.7 (`ursa-engine/tests/round7.rs`):
+  - `personalized_pagerank(g, seeds => ..., damping, max_iter, tol, weight,
+    direction)`: PageRank whose jumps land only on the seeds (an id, a list
+    or a query), one `(id, personalized_pagerank)` row per node, as
+    `nx.pagerank(G, personalization=...)`, with `pagerank`'s stop and a
+    notice when `max_iter` comes first. Which nodes are nearest a set of
+    others, counting every route.
+  - `eccentricity(g, direction)`: per node, the most edges on a shortest
+    path to a node it reaches. `nx.eccentricity` on a connected graph, and
+    igraph's on any other (a node that reaches nothing has 0); its maximum
+    is the diameter, its minimum the radius.
+
 - **The open graph as tables: `explorer.nodes` and `explorer.edges`**
   (URSA-29). In the console (`ursa serve`), SQL can read what each graph
   tab shows: `explorer.nodes` has each shown node's `graph` (the tab),

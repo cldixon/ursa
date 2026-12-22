@@ -1,5 +1,6 @@
 //! The traversals in SQL: `hop`, `shortest_path`, `distances`, `random_walk`,
-//! `induced_edges`, `max_flow`, `max_flow_edges` and `min_cut`.
+//! `induced_edges`, `max_flow`, `max_flow_edges`, `min_cut` and
+//! `personalized_pagerank`.
 //!
 //! A traversal returns rows of its own (reached pairs, path edges, walk
 //! steps), not one row per node, and some of its parameters are sets of node
@@ -43,11 +44,11 @@ use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::{
     distances_masked, induced_edges, k_hop_distances_masked, max_flow_between,
-    max_flow_edges_between, random_walk_masked, shortest_path_masked,
-    shortest_path_weighted_with_cost_masked, FlowError, MAX_HOPS_SUPPORTED,
+    max_flow_edges_between, personalized_pagerank, random_walk_masked, shortest_path_masked,
+    shortest_path_weighted_with_cost_masked, FlowError, PageRankParams, MAX_HOPS_SUPPORTED,
 };
 use ursa_core::catalog::{
-    direction_name, parse_direction, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
+    direction_name, parse_direction, Caveat, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
 };
 use ursa_core::{Direction, IdMap, Topology};
 
@@ -486,7 +487,7 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                   capacity either way. No row if source or target is not in the graph. \
                   Several sources or targets act as one: the flow may leave any source and \
                   reach any target. With max_steps, only paths of at most that many edges carry \
-                  flow (1: direct edges; 2: also through one other node).",
+                  flow (1: direct edges; 2: also through one other node; 3: through two).",
         networkx: Some(
             "nx.maximum_flow_value(G, source, target, capacity=...) (both: on U, a row each \
              way between two nodes adding up)",
@@ -535,9 +536,10 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                   max_flow. Of the minimum cuts, the one nearest the target, as NetworkX picks \
                   it: its edges enter the nodes that still reach the target once the maximum \
                   flow is sent. Edges of capacity 0 that cross it are rows too. Takes several \
-                  sources or targets and max_steps as max_flow does; within max_steps, the cut \
-                  is the direct edges and, for each node in between, the edges on its lighter \
-                  side (the side nearer the target on a tie).",
+                  sources or targets and max_steps as max_flow does; within max_steps => 2, the \
+                  cut is the direct edges and, for each node in between, the edges on its \
+                  lighter side (the side nearer the target on a tie); within 3, the cut nearest \
+                  the target of the flow over paths of at most three edges.",
         networkx: Some(
             "nx.minimum_cut(G, source, target, capacity=...): the edges from its first set to \
              its second",
@@ -548,6 +550,71 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
             out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
             out("edge", OutputType::Int64, Some(provenance::ROLE_EDGE)),
             out("capacity", OutputType::Float64, None),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "personalized_pagerank",
+        summary: "PageRank whose random jumps land only on the seeds: one (id, \
+                  personalized_pagerank) row per node, in the graph's node order, the scores \
+                  summing to 1. A node's score is how much of a random walk from the seeds ends \
+                  up there, so it ranks the nodes by how close they are to the seeds in the \
+                  network: the airports most in reach of Denver, the accounts nearest a set of \
+                  known ones. Each seed weighs the same; a dangling node's score goes back to \
+                  the seeds. With a weight, an edge carries its share of its source's \
+                  out-strength. 'both' reads the graph as undirected (a pair joined by several \
+                  rows weighs the least of them). Stops once an iteration changes the scores by \
+                  less than tol in total, or at max_iter with a notice. Seeds not in the graph \
+                  give every node 0.",
+        networkx: Some(
+            "nx.pagerank(G, alpha=damping, personalization={s: 1 for s in seeds}, \
+             max_iter=max_iter, tol=tol / n, weight=...) (in: on G.reverse(); both: on U)",
+        ),
+        params: &[
+            param(
+                "seeds",
+                TraversalParamType::Nodes,
+                None,
+                "The nodes the walk restarts from: a list, a query of one column, or one id.",
+            ),
+            param(
+                "damping",
+                TraversalParamType::Param(ParamType::Float),
+                Some(Value::Float(0.85)),
+                "Probability of following an edge rather than jumping back to a seed.",
+            )
+            .within(Range::between(0.0, 1.0)),
+            param(
+                "max_iter",
+                TraversalParamType::Param(ParamType::Count),
+                Some(Value::UInt(100)),
+                "Iteration cap; a run that reaches it before converging says so in a notice.",
+            )
+            .within(Range::at_least(1.0)),
+            param(
+                "tol",
+                TraversalParamType::Param(ParamType::Float),
+                Some(Value::Float(1e-6)),
+                "Converged once an iteration changes the scores by less than tol in total (L1), \
+                 as pagerank's tol.",
+            )
+            .within(Range::at_least(0.0)),
+            param(
+                "weight",
+                TraversalParamType::Param(ParamType::Weight),
+                Some(Value::Null),
+                "A non-negative weight per edge: an edge's share of its source's score is its \
+                 share of the source's out-strength; null counts each edge once.",
+            ),
+            DIRECTION,
+        ],
+        outputs: &[
+            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+            out(
+                "personalized_pagerank",
+                OutputType::Float64,
+                Some(provenance::ROLE_METRIC),
+            ),
         ],
         strict_ids: true,
     },
@@ -581,8 +648,8 @@ const FLOW_PARAMS: &[TraversalParam] = &[
         TraversalParamType::Param(ParamType::OptionalCount),
         Some(Value::Null),
         "Only paths of at most this many edges carry flow: 1 is the direct edges, 2 adds the \
-         paths through one other node (nonstop and one-stop). Null, the default, allows any \
-         length.",
+         paths through one other node (nonstop and one-stop), 3 those through two (two-stop). \
+         Null, the default, allows any length.",
     )
     .within(Range::at_least(1.0)),
 ];
@@ -624,6 +691,14 @@ pub enum Traversal {
     MinCut {
         direction: Direction,
         max_hops: Option<u32>,
+    },
+    /// `damping` and `tol` are kept as their bits, so a [`Traversal`] is
+    /// `Eq`, `Ord` and `Hash`.
+    PersonalizedPageRank {
+        damping: u64,
+        max_iter: u32,
+        tol: u64,
+        direction: Direction,
     },
 }
 
@@ -670,6 +745,7 @@ impl Traversal {
             Traversal::MaxFlow { .. } => "max_flow",
             Traversal::MaxFlowEdges { .. } => "max_flow_edges",
             Traversal::MinCut { .. } => "min_cut",
+            Traversal::PersonalizedPageRank { .. } => "personalized_pagerank",
         };
         lookup(name).expect("every traversal has a spec")
     }
@@ -689,7 +765,8 @@ impl Traversal {
             | (Traversal::Distances { direction, .. }, "direction")
             | (Traversal::MaxFlow { direction, .. }, "direction")
             | (Traversal::MaxFlowEdges { direction, .. }, "direction")
-            | (Traversal::MinCut { direction, .. }, "direction") => {
+            | (Traversal::MinCut { direction, .. }, "direction")
+            | (Traversal::PersonalizedPageRank { direction, .. }, "direction") => {
                 Value::Str(direction_name(*direction))
             }
             (Traversal::MaxFlow { max_hops, .. }, "max_steps")
@@ -704,6 +781,15 @@ impl Traversal {
                 Value::UInt(u64::from(*walks_per_node))
             }
             (Traversal::RandomWalk { random_seed, .. }, "random_seed") => seed(*random_seed),
+            (Traversal::PersonalizedPageRank { damping, .. }, "damping") => {
+                Value::Float(f64::from_bits(*damping))
+            }
+            (Traversal::PersonalizedPageRank { tol, .. }, "tol") => {
+                Value::Float(f64::from_bits(*tol))
+            }
+            (Traversal::PersonalizedPageRank { max_iter, .. }, "max_iter") => {
+                Value::UInt(u64::from(*max_iter))
+            }
             _ => return None,
         })
     }
@@ -865,10 +951,31 @@ fn check(spec: &TraversalSpec, param: &TraversalParam, literal: &Literal) -> Res
         Literal::Number(n) => n.parse::<i128>().ok(),
         _ => None,
     };
+    let out_of_range = || {
+        plan(format!(
+            "{}({name} =>) must be {}; got {literal}",
+            spec.name,
+            range_text(&param.range).unwrap_or_else(|| "a number".into())
+        ))
+    };
     match ty {
         ParamType::Count => match int() {
-            Some(i) if (0..=i128::from(u32::MAX)).contains(&i) => Ok(Value::UInt(i as u64)),
+            Some(i) if (0..=i128::from(u32::MAX)).contains(&i) => {
+                if !param.range.contains(i as f64) {
+                    return Err(out_of_range());
+                }
+                Ok(Value::UInt(i as u64))
+            }
             _ => Err(expected(Expected::Count)),
+        },
+        ParamType::Float => match literal {
+            Literal::Number(n) => match n.parse::<f64>() {
+                Ok(x) if !x.is_finite() => Err(expected(Expected::FiniteNumber)),
+                Ok(x) if !param.range.contains(x) => Err(out_of_range()),
+                Ok(x) => Ok(Value::Float(x)),
+                Err(_) => Err(expected(Expected::FiniteNumber)),
+            },
+            _ => Err(expected(Expected::FiniteNumber)),
         },
         ParamType::OptionalCount => match (literal, int()) {
             (Literal::Null, _) => Ok(Value::Null),
@@ -969,12 +1076,18 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
         Value::UInt(u) => Some(u),
         _ => None,
     };
+    let float = |name: &str| match get(name) {
+        Value::Float(x) => x,
+        Value::UInt(u) => u as f64,
+        other => unreachable!("a number is checked: {other:?}"),
+    };
     // A hop limit the flows support (URSA-164).
     let max_hops = || -> Result<Option<u32>> {
         match get("max_steps") {
             Value::UInt(k) if k > u64::from(MAX_HOPS_SUPPORTED) => Err(plan(format!(
-                "{}(max_steps => {k}) is not supported yet: 1 (direct edges) and 2 (paths \
-                 through one other node) are, and NULL allows paths of any length",
+                "{}(max_steps => {k}) is not supported yet: 1 (direct edges), 2 (paths \
+                 through one other node) and 3 (through two) are, and NULL allows paths of \
+                 any length",
                 spec.name
             ))),
             Value::UInt(k) => Ok(Some(k as u32)),
@@ -1018,6 +1131,12 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             direction: direction("direction"),
             max_hops: max_hops()?,
         },
+        "personalized_pagerank" => Traversal::PersonalizedPageRank {
+            damping: float("damping").to_bits(),
+            max_iter: count("max_iter"),
+            tol: float("tol").to_bits(),
+            direction: direction("direction"),
+        },
         other => unreachable!("no traversal {other}"),
     })
 }
@@ -1041,6 +1160,7 @@ pub fn batch(
     batch_masked(
         topology, ids, traversal, nodes, weights, edge_row, &columns, None,
     )
+    .map(|(batch, _)| batch)
 }
 
 /// [`batch`], of the columns `columns` gives: the traversal is the same, and
@@ -1048,7 +1168,9 @@ pub fn batch(
 /// URSA-76). It runs over the graph without what `left_out` leaves out
 /// (`exclude =>`, `exclude_edges =>`, URSA-131): the traversal follows only
 /// the edges its mask keeps, and an excluded node is as an id not in the
-/// graph, so a seed, source or target that is one gives no rows.
+/// graph, so a seed, source or target that is one gives no rows. Beside the
+/// batch, what a front end should say about it: a run that stopped at its
+/// `max_iter` (`personalized_pagerank`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn batch_masked(
     topology: &Topology,
@@ -1059,7 +1181,8 @@ pub(crate) fn batch_masked(
     edge_row: &dyn Fn(u32) -> u64,
     columns: &Columns,
     left_out: Option<&Masked>,
-) -> Result<RecordBatch> {
+) -> Result<(RecordBatch, Vec<Caveat>)> {
+    let mut caveats = Vec::new();
     // A column, built when it is asked for.
     type Build<'a> = Box<dyn FnOnce() -> ArrayRef + 'a>;
     let node = |dense: Vec<u32>| -> Build { Box::new(move || ids.gather_user(&dense)) };
@@ -1207,6 +1330,40 @@ pub(crate) fn batch_masked(
                 vec![node(edges.src), node(edges.dst), int(rows)],
             )
         }
+        Traversal::PersonalizedPageRank {
+            damping,
+            max_iter,
+            tol,
+            direction,
+        } => {
+            let params = PageRankParams {
+                damping: f64::from_bits(damping),
+                max_iter,
+                tol: f64::from_bits(tol),
+            };
+            let run = personalized_pagerank(topology, mask, weights, &known(0), params, direction);
+            if !run.converged {
+                caveats.push(Caveat::NotConverged {
+                    function: "personalized_pagerank",
+                    iterations: run.iterations,
+                });
+            }
+            // An excluded node is not in the graph: no row.
+            let (nodes, scores): (Vec<u32>, Vec<f64>) = run
+                .scores
+                .into_iter()
+                .enumerate()
+                .map(|(v, x)| (v as u32, x))
+                .filter(|&(v, _)| left_out.is_none_or(|l| l.keeps(v)))
+                .unzip();
+            (
+                nodes.len(),
+                vec![
+                    node(nodes),
+                    Box::new(move || Arc::new(Float64Array::from(scores))),
+                ],
+            )
+        }
         Traversal::MaxFlowEdges {
             direction,
             max_hops,
@@ -1281,12 +1438,13 @@ pub(crate) fn batch_masked(
         }
     };
     let mut builds: Vec<Option<Build>> = builds.into_iter().map(Some).collect();
-    columns.batch(rows, |i| {
+    let batch = columns.batch(rows, |i| {
         let build = builds.get_mut(i).and_then(Option::take).ok_or_else(|| {
             DataFusionError::Internal(format!("a traversal has no column {i} to give"))
         })?;
         Ok(build())
-    })
+    })?;
+    Ok((batch, caveats))
 }
 
 /// A maximum flow's error as SQL says it: "max_flow(): the source and the

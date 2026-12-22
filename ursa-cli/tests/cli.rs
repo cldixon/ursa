@@ -1348,6 +1348,7 @@ katz,algorithm,8,out in both
 robustness,algorithm,7,\"\"
 hits,algorithm,6,\"\"
 avg_neighbor_degree,algorithm,5,out in both
+eccentricity,algorithm,4,out in both
 layout_fa2,layout,12,\"\"
 layout_fr,layout,7,\"\"
 neighbors_agg,aggregation,7,out in both
@@ -1366,6 +1367,7 @@ induced_edges,traversal,3,\"\"
 max_flow,traversal,7,out in both
 max_flow_edges,traversal,7,out in both
 min_cut,traversal,7,out in both
+personalized_pagerank,traversal,8,out in both
 algorithms,combinator,3,\"\"
 weakly_connected_component,algorithm,3,\"\"
 strongly_connected_component,algorithm,3,\"\"

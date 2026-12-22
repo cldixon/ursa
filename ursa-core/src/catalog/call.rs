@@ -283,6 +283,9 @@ pub enum Call {
         sample: Option<f64>,
         direction: Direction,
     },
+    Eccentricity {
+        direction: Direction,
+    },
 }
 
 fn opt_u64(v: Option<u64>) -> Value {
@@ -342,6 +345,7 @@ impl Call {
             Call::Hits { .. } => "hits",
             Call::AvgNeighborDegree { .. } => "avg_neighbor_degree",
             Call::Efficiency { .. } => "efficiency",
+            Call::Eccentricity { .. } => "eccentricity",
         }
     }
 
@@ -371,7 +375,8 @@ impl Call {
                 | Call::Katz { direction, .. }
                 | Call::Assortativity { direction }
                 | Call::AvgNeighborDegree { direction }
-                | Call::Efficiency { direction, .. },
+                | Call::Efficiency { direction, .. }
+                | Call::Eccentricity { direction },
                 "direction",
             ) => dir(*direction),
             (Call::PageRank { damping, .. }, "damping") => Value::Float(*damping),

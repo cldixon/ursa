@@ -299,11 +299,11 @@ async fn errors_say_what_is_wrong() {
     assert_eq!(
         error(
             &ctx,
-            "SELECT * FROM max_flow(air, source => 'JFK', target => 'CDG', max_steps => 3)"
+            "SELECT * FROM max_flow(air, source => 'JFK', target => 'CDG', max_steps => 4)"
         )
         .await,
-        "max_flow(max_steps => 3) is not supported yet: 1 (direct edges) and 2 (paths through \
-         one other node) are, and NULL allows paths of any length"
+        "max_flow(max_steps => 4) is not supported yet: 1 (direct edges), 2 (paths through \
+         one other node) and 3 (through two) are, and NULL allows paths of any length"
     );
     assert_eq!(
         error(

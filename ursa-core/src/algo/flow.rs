@@ -54,10 +54,10 @@ pub enum FlowError {
     TooManyHops { max_hops: u32 },
 }
 
-/// The largest hop limit [`max_flow_between`] takes: 1, nonstop, and 2, one
-/// stop. Paths of three edges or more share edges in ways that need a linear
-/// program, not a closed form.
-pub const MAX_HOPS_SUPPORTED: u32 = 2;
+/// The largest hop limit [`max_flow_between`] takes: 1, nonstop, 2, one stop,
+/// and 3, two stops. Paths of four edges or more can use one edge at two
+/// different positions, which takes a linear program, not a maximum flow.
+pub const MAX_HOPS_SUPPORTED: u32 = 3;
 
 impl fmt::Display for FlowError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -72,8 +72,8 @@ impl fmt::Display for FlowError {
             FlowError::SharedNode => write!(f, "a node is both a source and a target"),
             FlowError::TooManyHops { max_hops } => write!(
                 f,
-                "max_steps => {max_hops} is not supported yet: 1 (direct edges) and 2 (one \
-                 intermediate node) are; NULL allows paths of any length"
+                "max_steps => {max_hops} is not supported yet: 1 (direct edges), 2 (one \
+                 intermediate node) and 3 (two) are; NULL allows paths of any length"
             ),
         }
     }
@@ -289,7 +289,19 @@ pub fn max_flow(
 /// of the capacity into `v` from the sources and out of `v` to the targets.
 /// The minimum cut is the direct edges and, for each such `v`, the edges on
 /// its lighter side, the side nearer the targets on a tie; its capacities sum
-/// to the flow. Above [`MAX_HOPS_SUPPORTED`], an error.
+/// to the flow.
+///
+/// For 3 hops the paths also include `s -> v -> w -> t`, whose middle edge
+/// joins two nodes that are neither a source nor a target. Such an edge can
+/// only be the middle of a path, an edge from a source only its first and one
+/// into a target only its last, so every edge has one position. The flow is
+/// then an ordinary maximum flow over a layered copy of the graph: the edges
+/// from the sources lead into a first copy of each other node, the middle
+/// edges from the first copy to the second, the edges into the targets leave
+/// the second copy, and each node's first copy has an unlimited edge to its
+/// second (a path of two edges). The minimum cut is that flow's, read as
+/// [`max_flow`] reads it (nearest the targets), and a node is on the source
+/// side when its first copy is. Above [`MAX_HOPS_SUPPORTED`], an error.
 pub fn max_flow_between(
     topo: &Topology,
     mask: Option<&EdgeMask>,
@@ -610,6 +622,9 @@ fn hop_limited(
     if max_hops > MAX_HOPS_SUPPORTED {
         return Err(FlowError::TooManyHops { max_hops });
     }
+    if max_hops == 3 {
+        return three_hops(topo, mask, capacity, sources, targets, direction);
+    }
     if let Some(c) = capacity {
         assert_eq!(
             c.len(),
@@ -725,6 +740,216 @@ fn hop_limited(
         }
     }
     cut_rows.sort_unstable();
+    let mut cut = MaxFlow {
+        source_side,
+        ..MaxFlow::default()
+    };
+    for e in cut_rows {
+        let (u, v) = ends[e as usize];
+        let c = cap_of(e);
+        cut.src.push(u);
+        cut.dst.push(v);
+        cut.edge.push(e);
+        cut.capacity.push(c);
+        cut.value += c;
+    }
+    carried.sort_unstable_by_key(|r| r.0);
+    let mut flows = EdgeFlows {
+        value: cut.value,
+        ..EdgeFlows::default()
+    };
+    for (e, from, to, f) in carried {
+        flows.src.push(from);
+        flows.dst.push(to);
+        flows.edge.push(e);
+        flows.capacity.push(cap_of(e));
+        flows.flow.push(f);
+    }
+    Ok(HopLimited { cut, flows })
+}
+
+/// [`hop_limited`] for paths of at most three edges: a maximum flow over a
+/// layered copy of the graph (see [`max_flow_between`]).
+fn three_hops(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    capacity: Option<&[f64]>,
+    sources: &[u32],
+    targets: &[u32],
+    direction: Direction,
+) -> Result<HopLimited, FlowError> {
+    if let Some(c) = capacity {
+        assert_eq!(
+            c.len(),
+            topo.n_edges(),
+            "capacities length must equal the edge count"
+        );
+    }
+    let (sources, targets) = endpoints(sources, targets)?;
+    let n = topo.n_nodes();
+    let cap_of = |e: u32| capacity.map_or(1.0, |c| c[e as usize]);
+    // 0: neither, 1: a source, 2: a target.
+    let mut role = vec![0u8; n];
+    for &s in &sources {
+        role[s as usize] = 1;
+    }
+    for &t in &targets {
+        role[t as usize] = 2;
+    }
+    const NONE: u32 = u32::MAX;
+    let mut ends = vec![(NONE, NONE); topo.n_edges()];
+    let out = topo.out();
+    for u in 0..n as u32 {
+        out.for_each_neighbor_row(u, |v, e| {
+            if mask.is_none_or(|m| m.keep(e)) {
+                ends[e as usize] = (u, v);
+            }
+        });
+    }
+    if sources.is_empty() || targets.is_empty() {
+        for (e, &(u, _)) in ends.iter().enumerate() {
+            if u != NONE && cap_of(e as u32).is_nan() {
+                return Err(FlowError::NotANumber { edge: e as u32 });
+            }
+        }
+        return Ok(HopLimited {
+            cut: no_flow(n, &targets),
+            flows: EdgeFlows::default(),
+        });
+    }
+    // The layered graph: node `v`'s first copy is `v`, its second `n + v`,
+    // the super source `2n` and the super sink `2n + 1`. Each arc is (tail,
+    // head, capacity, 0); `arc_row[i]` is arc `i`'s edge row and the nodes
+    // it runs from and to in the graph, with the row NONE for a copy's
+    // unlimited arc. Direct rows from a source to a target are not in
+    // it: each is a path of its own.
+    let (s_star, t_star) = (2 * n as u32, 2 * n as u32 + 1);
+    let mut arcs: Vec<(u32, u32, f64, f64)> = Vec::new();
+    let mut arc_row: Vec<(u32, u32, u32)> = Vec::new();
+    let mut direct: Vec<(u32, u32, u32)> = Vec::new();
+    for (e, &(u, v)) in ends.iter().enumerate() {
+        if u == NONE {
+            continue;
+        }
+        let e = e as u32;
+        let c = cap_of(e);
+        if c.is_nan() {
+            return Err(FlowError::NotANumber { edge: e });
+        }
+        if u == v {
+            continue;
+        }
+        let c = c.max(0.0);
+        let ways: &[(u32, u32)] = match direction {
+            Direction::Out => &[(u, v)],
+            Direction::In => &[(v, u)],
+            Direction::Both => &[(u, v), (v, u)],
+        };
+        for &(a, b) in ways {
+            let arc = match (role[a as usize], role[b as usize]) {
+                (1, 2) => {
+                    direct.push((e, a, b));
+                    continue;
+                }
+                (1, 0) => (s_star, b, c),
+                (0, 0) => (a, n as u32 + b, c),
+                (0, 2) => (n as u32 + a, t_star, c),
+                _ => continue,
+            };
+            arcs.push((arc.0, arc.1, arc.2, 0.0));
+            arc_row.push((e, a, b));
+        }
+    }
+    for v in 0..n as u32 {
+        if role[v as usize] == 0 {
+            arcs.push((v, n as u32 + v, f64::INFINITY, 0.0));
+            arc_row.push((NONE, v, v));
+        }
+    }
+    let mut cut_rows: Vec<u32> = Vec::new();
+    // Per row carrying flow: (edge, from, to, flow).
+    let mut carried: Vec<(u32, u32, u32, f64)> = Vec::new();
+    for &(e, a, b) in &direct {
+        let c = cap_of(e);
+        if c == f64::INFINITY {
+            return Err(FlowError::Unbounded);
+        }
+        cut_rows.push(e);
+        if c > 0.0 {
+            carried.push((e, a, b, c));
+        }
+    }
+    let mut residual = Residual::new(2 * n + 2, &arcs, false);
+    // A path whose every arc is unlimited: its rows all have infinite
+    // capacity (a copy's own arc is always unlimited).
+    if residual.levels(s_star, |c| c == f64::INFINITY)[t_star as usize] >= 0 {
+        return Err(FlowError::Unbounded);
+    }
+    loop {
+        let mut level = residual.levels(s_star, |c| c > 0.0);
+        if level[t_star as usize] < 0 {
+            break;
+        }
+        residual.blocking_flow(s_star, t_star, &mut level);
+    }
+    let reaches = residual.reaching(t_star);
+    for (i, &(a, b, _, _)) in arcs.iter().enumerate() {
+        let e = arc_row[i].0;
+        if e != NONE && !reaches[a as usize] && reaches[b as usize] {
+            cut_rows.push(e);
+        }
+    }
+    cut_rows.sort_unstable();
+    cut_rows.dedup();
+    let source_side: Vec<bool> = (0..n)
+        .map(|v| match role[v] {
+            1 => true,
+            2 => false,
+            _ => !reaches[v],
+        })
+        .collect();
+    // Each row's flow, from the arcs back to the graph: the reverse arc
+    // starts empty and holds what was sent. A row both ways ('both', a
+    // middle row) keeps its net flow.
+    let mut net: Vec<(u32, u32, u32, f64)> = Vec::new();
+    for (i, &(_, _, c, _)) in arcs.iter().enumerate() {
+        let (e, from, to) = arc_row[i];
+        let f = residual.cap[2 * i + 1].min(c);
+        if e != NONE && f > 0.0 {
+            net.push((e, from, to, f));
+        }
+    }
+    drop(residual);
+    net.sort_by_key(|r| r.0);
+    let (mut tail, mut head, mut flow, mut row) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut i = 0;
+    while i < net.len() {
+        let (e, from, to, mut f) = net[i];
+        let mut j = i + 1;
+        while j < net.len() && net[j].0 == e {
+            // The same row the other way.
+            f -= net[j].3;
+            j += 1;
+        }
+        let (from, to, f) = if f >= 0.0 {
+            (from, to, f)
+        } else {
+            (to, from, -f)
+        };
+        if f > 0.0 {
+            tail.push(from);
+            head.push(to);
+            flow.push(f);
+            row.push(e);
+        }
+        i = j;
+    }
+    cancel_cycles(n, &tail, &head, &mut flow);
+    for k in 0..row.len() {
+        if flow[k] > 0.0 {
+            carried.push((row[k], tail[k], head[k], flow[k]));
+        }
+    }
     let mut cut = MaxFlow {
         source_side,
         ..MaxFlow::default()
@@ -1379,6 +1604,134 @@ mod tests {
         }
     }
 
+    /// Within three hops, against a linear program over every path of at
+    /// most three edges from a source to a target (scipy's HiGHS on the same
+    /// rows; the values are literals), and the cut against every
+    /// such path.
+    #[test]
+    fn three_hops_is_the_path_linear_program() {
+        // scipy.optimize.linprog over the paths, for 'out', 'in' and 'both'.
+        const LP: [[f64; 3]; 40] = [
+            [0.0, 0.0, 11.0],
+            [3.0, 2.0, 10.0],
+            [7.0, 8.0, 21.0],
+            [5.0, 5.0, 11.0],
+            [4.0, 2.0, 10.0],
+            [4.0, 9.0, 14.0],
+            [9.0, 2.0, 12.0],
+            [5.0, 3.0, 9.0],
+            [6.0, 3.0, 13.0],
+            [3.0, 3.0, 8.0],
+            [8.0, 0.0, 9.0],
+            [9.0, 3.0, 17.0],
+            [6.0, 4.0, 18.0],
+            [5.0, 0.0, 5.0],
+            [7.0, 8.0, 15.0],
+            [0.0, 2.0, 4.0],
+            [6.0, 8.0, 17.0],
+            [3.0, 11.0, 17.0],
+            [4.0, 5.0, 9.0],
+            [7.0, 4.0, 13.0],
+            [4.0, 8.0, 15.0],
+            [10.0, 4.0, 14.0],
+            [9.0, 7.0, 17.0],
+            [10.0, 5.0, 17.0],
+            [10.0, 6.0, 19.0],
+            [6.0, 4.0, 11.0],
+            [8.0, 0.0, 11.0],
+            [1.0, 12.0, 13.0],
+            [9.0, 7.0, 19.0],
+            [2.0, 2.0, 7.0],
+            [2.0, 5.0, 7.0],
+            [2.0, 2.0, 9.0],
+            [4.0, 8.0, 15.0],
+            [1.0, 4.0, 8.0],
+            [4.0, 3.0, 11.0],
+            [2.0, 9.0, 12.0],
+            [5.0, 4.0, 11.0],
+            [5.0, 3.0, 10.0],
+            [1.0, 2.0, 11.0],
+            [0.0, 2.0, 8.0],
+        ];
+        let mut next = xorshift(777);
+        for (round, want) in LP.iter().enumerate() {
+            let n = 9usize;
+            let m = 24;
+            let (mut src, mut dst, mut cap) = (vec![], vec![], vec![]);
+            for _ in 0..m {
+                src.push((next() % n as u64) as u32);
+                dst.push((next() % n as u64) as u32);
+                cap.push((next() % 5) as f64);
+            }
+            let t = Topology::build(n, src.clone(), dst.clone());
+            let (sources, targets) = (vec![0u32, 1], vec![7u32, 8]);
+            let is_end = |v: u32| matches!(v, 0 | 1 | 7 | 8);
+            for (d, dir) in [Direction::Out, Direction::In, Direction::Both]
+                .into_iter()
+                .enumerate()
+            {
+                let got = max_flow_between(&t, None, Some(&cap), &sources, &targets, dir, Some(3))
+                    .unwrap();
+                assert_eq!(got.value, want[d], "round {round} {dir:?}");
+                let two = max_flow_between(&t, None, Some(&cap), &sources, &targets, dir, Some(2))
+                    .unwrap();
+                let any =
+                    max_flow_between(&t, None, Some(&cap), &sources, &targets, dir, None).unwrap();
+                assert!(two.value <= got.value && got.value <= any.value);
+                // No path of three edges or fewer survives the cut.
+                let mut cut = vec![false; m];
+                for &e in &got.edge {
+                    cut[e as usize] = true;
+                }
+                let steps = |a: u32| -> Vec<u32> {
+                    (0..m)
+                        .filter(|&e| !cut[e] && cap[e] > 0.0 && src[e] != dst[e])
+                        .filter_map(|e| match dir {
+                            Direction::Out => (src[e] == a).then_some(dst[e]),
+                            Direction::In => (dst[e] == a).then_some(src[e]),
+                            Direction::Both => (src[e] == a)
+                                .then_some(dst[e])
+                                .or((dst[e] == a).then_some(src[e])),
+                        })
+                        .collect()
+                };
+                for &s in &sources {
+                    for a in steps(s) {
+                        assert!(!targets.contains(&a), "round {round}: one hop survives");
+                        if is_end(a) {
+                            continue;
+                        }
+                        for b in steps(a) {
+                            assert!(!targets.contains(&b), "round {round}: two hops survive");
+                            if is_end(b) {
+                                continue;
+                            }
+                            for c in steps(b) {
+                                assert!(!targets.contains(&c), "round {round}: three survive");
+                            }
+                        }
+                    }
+                }
+                let flows =
+                    max_flow_edges_between(&t, None, Some(&cap), &sources, &targets, dir, Some(3))
+                        .unwrap();
+                assert_eq!(flows.value, got.value);
+                let mut balance = vec![0.0f64; n];
+                let mut seen = std::collections::HashSet::new();
+                for i in 0..flows.edge.len() {
+                    assert!(flows.flow[i] > 0.0 && flows.flow[i] <= flows.capacity[i]);
+                    assert!(seen.insert(flows.edge[i]), "a row listed twice");
+                    balance[flows.src[i] as usize] -= flows.flow[i];
+                    balance[flows.dst[i] as usize] += flows.flow[i];
+                }
+                for (v, b) in balance.iter().enumerate().take(7).skip(2) {
+                    assert_eq!(*b, 0.0, "round {round} {dir:?} node {v}");
+                }
+                assert_eq!(balance[7] + balance[8], got.value, "round {round} {dir:?}");
+            }
+        }
+    }
+
     #[test]
     fn hop_limits() {
         // 0 -> 1 -> 2 -> 3 and 0 -> 3 and 0 -> 4 -> 3, capacities 5, 5, 5, 2,
@@ -1392,7 +1745,10 @@ mod tests {
         let two = f(Some(2)).unwrap();
         assert_eq!(two.value, 3.0);
         assert_eq!(two.edge, vec![3, 5]);
-        assert_eq!(f(Some(3)), Err(FlowError::TooManyHops { max_hops: 3 }));
+        // Two stops: 0 -> 1 -> 2 -> 3 too.
+        let three = f(Some(3)).unwrap();
+        assert_eq!(three.value, 8.0);
+        assert_eq!(f(Some(4)), Err(FlowError::TooManyHops { max_hops: 4 }));
         assert_eq!(f(Some(0)).unwrap().value, 0.0);
         let edges =
             max_flow_edges_between(&t, None, Some(&cap), &[0], &[3], Direction::Out, Some(2))
