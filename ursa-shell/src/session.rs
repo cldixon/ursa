@@ -280,8 +280,8 @@ pub const OPS: &[Op] = &[
         name: "graph.explore",
         args: "`command`, `graph?`",
         result: "`{out, err, nodes, edges, delta: null, graph, version}`; `delta?` (`ugr`)",
-        about: "Runs `.expand`, `.hide`, `.show`, `.undo`, `.redo` or `.graph \
-                history` on a graph tab (the client's focused one without `graph`); `delta` \
+        about: "Runs `.expand`, `.path`, `.collapse`, `.hide`, `.show`, `.undo`, `.redo` \
+                or `.graph history` on a graph tab (the client's focused one without `graph`); `delta` \
                 only when the graph changed. An agent may change only its own tabs: on another's \
                 it fails with `forbidden`",
     },
@@ -349,7 +349,8 @@ pub const OPS: &[Op] = &[
         args: "`nodes`, `graph?`",
         result: "`{graph}`",
         about: "Sets the client's selection in a graph tab, as node slots, and sends a \
-                `selection` event. `explorer.selection` lists every client's",
+                `selection` event. `explorer.selection` lists every client's; `explorer.nodes` \
+                and `explorer.edges` list what each tab shows",
     },
     Op {
         name: "selections",
@@ -384,8 +385,8 @@ pub const OPS: &[Op] = &[
         name: "proposal.post",
         args: "`summary`, `command`, `graph`, `version?`",
         result: "`{id, entry, state}`",
-        about: "An agent proposes a graph step on a graph tab: `.expand`, `.collapse`, \
-                `.hide`, `.show`, or a `.graph` that opens a tab. It is stale at once if \
+        about: "An agent proposes a graph step on a graph tab: `.expand`, `.path`, \
+                `.collapse`, `.hide`, `.show`, or a `.graph` that opens a tab. It is stale at once if \
                 `version` is not the tab's. A human posting one fails with `forbidden`",
     },
     Op {

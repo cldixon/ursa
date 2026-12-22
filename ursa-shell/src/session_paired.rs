@@ -15,7 +15,7 @@
 
 use std::sync::Arc;
 
-use arrow::array::{RecordBatch, StringArray};
+use arrow::array::{BooleanArray, RecordBatch, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use datafusion::catalog::MemorySchemaProvider;
 use datafusion::datasource::MemTable;
@@ -23,6 +23,9 @@ use serde_json::{json, Map, Value};
 use ursa_engine::graph::view;
 
 use super::{Args, Error, Event, Part, PartKind, Reply, Session};
+
+/// The views of the open graph tabs ([`Session::refresh_views`]).
+const VIEWS: [&str; 3] = ["explorer.nodes", "explorer.edges", "explorer.selection"];
 
 /// How many graph tabs a session keeps open.
 pub const GRAPH_LIMIT: usize = 8;
@@ -104,6 +107,9 @@ pub(super) struct Paired {
     membership_dirty: bool,
     graphs_dirty: bool,
     selections_dirty: bool,
+    /// What the `explorer` views were last built from
+    /// ([`Session::refresh_views`]); `None` before they are built.
+    views: Option<Vec<(String, u64, usize, usize)>>,
 }
 
 impl Paired {
@@ -123,6 +129,8 @@ impl Paired {
         }
         self.graphs_dirty |= had;
         self.selections_dirty |= had;
+        // The new session's context has no views yet.
+        self.views = None;
         self
     }
 
@@ -325,10 +333,7 @@ impl Session {
             });
         }
         events.append(&mut self.paired.events);
-        if std::mem::take(&mut self.paired.selections_dirty) {
-            // The table follows; a failure to register it is no client's.
-            let _ = self.register_selections();
-        }
+        self.refresh_views();
         events.extend(self.take_presence());
         events
     }
@@ -784,22 +789,110 @@ impl Session {
             .map_or_else(|| json!({"id": id}), |c| c.client.clone())
     }
 
-    /// `explorer.selection`: every selection in the session, by node key.
-    fn register_selections(&self) -> datafusion::error::Result<()> {
+    /// What the `explorer` views are built from: each graph tab's id and
+    /// version, and its explore session's applied and kept steps.
+    fn views_key(&self) -> Vec<(String, u64, usize, usize)> {
+        self.paired
+            .graphs
+            .iter()
+            .map(|s| {
+                let (applied, steps) = self
+                    .explorer_of(&s.id)
+                    .map_or((0, 0), |e| (e.applied(), e.steps().len()));
+                (s.id.clone(), s.version, applied, steps)
+            })
+            .collect()
+    }
+
+    /// Build the `explorer` views again if a drawing or a selection changed
+    /// since they were last built (URSA-29). They are there only while a
+    /// graph tab is open, so a session that draws nothing has no tables of
+    /// its own (an `ATTACH` comes first). A failure to register them is no
+    /// client's: the views stay as they were.
+    fn refresh_views(&mut self) {
+        let key = self.views_key();
+        let selections = std::mem::take(&mut self.paired.selections_dirty);
+        if !selections && self.paired.views.as_ref() == Some(&key) {
+            return;
+        }
+        let built = if key.is_empty() {
+            self.drop_views()
+        } else {
+            self.register_views()
+        };
+        if built.is_ok() {
+            self.paired.views = Some(key);
+        }
+    }
+
+    /// Take the `explorer` views away: no graph tab is open.
+    fn drop_views(&self) -> datafusion::error::Result<()> {
+        let ctx = self.shell.context();
+        for table in VIEWS {
+            ctx.deregister_table(table)?;
+        }
+        Ok(())
+    }
+
+    /// The `explorer` views of what the graph tabs show. They are built from
+    /// the session's state, in memory, and never stored in a database:
+    ///
+    /// * `explorer.nodes`: each shown node, by tab: its key (`id`), its
+    ///   vertex table (`label`) and whether any client selected it
+    ///   (`selected`). Where a node is drawn, and its pin, are the page's.
+    /// * `explorer.edges`: each shown edge, by tab: its ends' keys and its
+    ///   edge table (`edge`).
+    /// * `explorer.selection`: every selection in the session, by node key.
+    fn register_views(&self) -> datafusion::error::Result<()> {
+        let mut nodes = NodeRows::default();
+        let mut edges = EdgeRows::default();
         let (mut client, mut name, mut graph, mut id) = (vec![], vec![], vec![], vec![]);
         for slot in &self.paired.graphs {
             let Some(explorer) = self.explorer_of(&slot.id) else {
                 continue;
             };
-            let keys = explorer.result().node_keys();
-            for (c, nodes) in &slot.selections {
+            let r = explorer.result();
+            let keys = r.node_keys();
+            let mut selected = vec![false; r.n_nodes()];
+            for (c, picked) in &slot.selections {
                 let named = self.client_named(c);
-                for &n in nodes {
+                for &n in picked {
+                    if let Some(s) = selected.get_mut(n as usize) {
+                        *s = true;
+                    }
                     client.push(c.clone());
                     name.push(named["name"].as_str().unwrap_or("").to_string());
                     graph.push(slot.id.clone());
                     id.push(keys.get(n as usize).to_string());
                 }
+            }
+            let labels = r.node_labels();
+            for (i, &picked) in selected.iter().enumerate() {
+                if r.node_flags()[i] != 0 {
+                    continue;
+                }
+                nodes.graph.push(slot.id.clone());
+                nodes.id.push(keys.get(i).to_string());
+                let label = labels
+                    .get(r.node_label()[i] as usize)
+                    .map(|l| l.name.clone())
+                    .filter(|l| !l.is_empty());
+                nodes.label.push(label);
+                nodes.selected.push(picked);
+            }
+            let (src, dst) = (r.src(), r.dst());
+            for e in 0..r.n_edges() {
+                if !r.edge_is_shown(e) {
+                    continue;
+                }
+                edges.graph.push(slot.id.clone());
+                edges.src.push(keys.get(src[e] as usize).to_string());
+                edges.dst.push(keys.get(dst[e] as usize).to_string());
+                let label = r
+                    .edge_labels()
+                    .get(r.edge_label().get(e) as usize)
+                    .filter(|l| !l.is_empty());
+                edges.edge.push(label.cloned());
             }
         }
         let schema = Arc::new(Schema::new(vec![
@@ -808,8 +901,8 @@ impl Session {
             Field::new("graph", DataType::Utf8, false),
             Field::new("id", DataType::Utf8, false),
         ]));
-        let batch = RecordBatch::try_new(
-            Arc::clone(&schema),
+        let selection = RecordBatch::try_new(
+            schema,
             vec![
                 Arc::new(StringArray::from(client)),
                 Arc::new(StringArray::from(name)),
@@ -830,9 +923,14 @@ impl Session {
                 catalog.register_schema("explorer", Arc::new(MemorySchemaProvider::new()))?;
             }
         }
-        let table = MemTable::try_new(schema, vec![vec![batch]])?;
-        ctx.deregister_table("explorer.selection")?;
-        ctx.register_table("explorer.selection", Arc::new(table))?;
+        for (table, batch) in VIEWS
+            .into_iter()
+            .zip([nodes.batch()?, edges.batch()?, selection])
+        {
+            let provider = MemTable::try_new(batch.schema(), vec![vec![batch]])?;
+            ctx.deregister_table(table)?;
+            ctx.register_table(table, Arc::new(provider))?;
+        }
         Ok(())
     }
 
@@ -992,8 +1090,8 @@ impl Session {
         if !is_graph_command(&command) {
             view::Command::parse(&command)?.ok_or_else(|| {
                 Error::protocol(format!(
-                    "'{command}' is not a graph step: a proposal is .expand, .collapse, .hide, \
-                     .show or .graph"
+                    "'{command}' is not a graph step: a proposal is .expand, .path, .collapse, \
+                     .hide, .show or .graph"
                 ))
             })?;
         }
@@ -1231,5 +1329,63 @@ fn steps(steps: Option<&Value>) -> Result<Value, Error> {
         Some(other) => Err(Error::protocol(format!(
             "steps is an array of the history's entry ids, not {other}"
         ))),
+    }
+}
+
+/// `explorer.nodes`' columns, as they are gathered.
+#[derive(Default)]
+struct NodeRows {
+    graph: Vec<String>,
+    id: Vec<String>,
+    label: Vec<Option<String>>,
+    selected: Vec<bool>,
+}
+
+impl NodeRows {
+    fn batch(self) -> datafusion::error::Result<RecordBatch> {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("graph", DataType::Utf8, false),
+            Field::new("id", DataType::Utf8, false),
+            Field::new("label", DataType::Utf8, true),
+            Field::new("selected", DataType::Boolean, false),
+        ]));
+        Ok(RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(self.graph)),
+                Arc::new(StringArray::from(self.id)),
+                Arc::new(StringArray::from(self.label)),
+                Arc::new(BooleanArray::from(self.selected)),
+            ],
+        )?)
+    }
+}
+
+/// `explorer.edges`' columns, as they are gathered.
+#[derive(Default)]
+struct EdgeRows {
+    graph: Vec<String>,
+    src: Vec<String>,
+    dst: Vec<String>,
+    edge: Vec<Option<String>>,
+}
+
+impl EdgeRows {
+    fn batch(self) -> datafusion::error::Result<RecordBatch> {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("graph", DataType::Utf8, false),
+            Field::new("src", DataType::Utf8, false),
+            Field::new("dst", DataType::Utf8, false),
+            Field::new("edge", DataType::Utf8, true),
+        ]));
+        Ok(RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(self.graph)),
+                Arc::new(StringArray::from(self.src)),
+                Arc::new(StringArray::from(self.dst)),
+                Arc::new(StringArray::from(self.edge)),
+            ],
+        )?)
     }
 }
