@@ -226,6 +226,26 @@ LIMIT 4;
 
 Both stop as `pagerank` does (see below). `katz` converges only when `alpha` (0.1 by default) is below 1 over the largest eigenvalue of the adjacency; with a larger one the scores grow without bound, and the call stops after a few rounds with a notice that says so.
 
+## Eccentricity, radius and centre
+
+`eccentricity` gives each node the most edges on a shortest path from it to any node it reaches: how far it is from the farthest part of the network. The largest is the diameter, the smallest the radius, and the nodes at the radius are the centre, the places from which everywhere is quickest to reach:
+
+```sql
+SELECT min(eccentricity) AS radius, max(eccentricity) AS diameter, count(*) FILTER (WHERE eccentricity = 3) AS central
+FROM eccentricity(karate, direction => 'both');
+```
+
+```text
+┌────────┬──────────┬─────────┐
+│ radius │ diameter │ central │
+│ UInt32 │  UInt32  │  Int64  │
+├────────┼──────────┼─────────┤
+│      3 │        5 │       8 │
+└────────┴──────────┴─────────┘
+```
+
+NetworkX's `eccentricity` refuses a graph that is not (strongly) connected. Here, as in igraph, a node counts only the nodes it reaches, so with `direction => 'out'` a node with no way out has 0. It is one breadth-first search per node, in parallel, without weights.
+
 ## Hubs and authorities
 
 `hits` gives every node two scores (Kleinberg's HITS, NetworkX's `hits`). A good *authority* is linked to by good hubs, and a good *hub* links to good authorities. Each round, a node's authority is the sum of the hub scores of the nodes linking to it, and its hub score the sum of the authorities it links to, each times the edge weight. Edges are read as stored, so on a network of flows a hub is where traffic goes out to the places that matter, and an authority where it comes in from them. Both columns sum to 1.
@@ -279,6 +299,7 @@ A function whose default gives an answer that is not final says so in a notice: 
   ursa: pagerank() did not converge in 100 iterations (max_iter => 100), so its scores are approximate; pass a larger max_iter, such as max_iter => 1000
   ```
 
+- **`personalized_pagerank`** stops as `pagerank` does, with the same notice.
 - **`hits`** stops once a round changes the hub scores by less than `tol` (1e-8) in total, NetworkX's own stop, or at `max_iter => 100` rounds, with the same notice.
 - **`eigenvector`** and **`katz`** stop as `pagerank` does, once a round changes the scores by less than `tol` (1e-6) in total, or at `max_iter => 1000` rounds, with the same notice. NetworkX's stop is again node count × `tol`.
 - **`label_propagation`** sweeps until a sweep changes no label, or `max_iter => 100` sweeps, with the same notice if labels are still changing.
@@ -786,6 +807,33 @@ ORDER BY distance;
 
 When a node has several shortest paths, `distances` takes the one of fewest edges, and among those the one whose predecessor comes first in the graph's node order (the vertex table's order, or else the order the ids first appear in the edge table). So a query returns the same rows every time, on any number of threads. Weights must be non-negative.
 
+### personalized_pagerank
+
+`personalized_pagerank` is PageRank whose random jumps all land on a set of seed nodes, instead of anywhere in the graph. A node's score is then how much of a walk that keeps restarting from the seeds ends up at it: a ranking of the whole network by how close each node is to the seeds, counting every route and not just the shortest. It answers "which airports are most within reach of Gunnison", or "which accounts sit nearest these known ones". It takes `seeds` as `hop` does (an id, a list or a query) and returns one `(id, personalized_pagerank)` row per node, the scores summing to 1; each seed weighs the same. On the routes above, from Gunnison:
+
+```sql
+SELECT id, round(personalized_pagerank, 3) AS score
+FROM personalized_pagerank(flights, seeds => 'GUC', weight => passengers)
+ORDER BY score DESC;
+```
+
+```text
+┌──────┬─────────┐
+│  id  │  score  │
+│ Utf8 │ Float64 │
+├──────┼─────────┤
+│ DEN  │   0.311 │
+│ ORD  │   0.208 │
+│ GUC  │   0.161 │
+│ SFO  │   0.135 │
+│ JFK  │   0.116 │
+│ PBI  │   0.045 │
+│ ANC  │   0.025 │
+└──────┴─────────┘
+```
+
+Denver comes first: Gunnison's only route goes there, so every walk from Gunnison passes through it, and Denver's traffic is the heaviest. O'Hare, Denver's busiest link, is next, ahead of Gunnison itself, which keeps what the jumps bring back to it. The rest follow by how much traffic reaches them from Denver. Plain `pagerank` would rank the network as a whole; this ranks it as seen from Gunnison. `damping` (0.85), `max_iter` (100), `tol` (1e-6) and `weight` are `pagerank`'s, and so is the stop, with a notice if `max_iter` comes first. A dangling node's score goes back to the seeds, as NetworkX's `pagerank(G, personalization=...)` sends it. With `direction => 'both'` the graph is read as undirected.
+
 ### max_flow, max_flow_edges and min_cut
 
 `max_flow` returns how much can get from `source` to `target` when every edge carries at most its `capacity`, an expression over the edge table's columns: seats on a route, bandwidth on a link. Without a capacity every edge carries 1, and the flow is the number of paths from source to target that share no edge. Parallel edges add up their capacities. Flow follows the edges' direction; with `direction => 'both'` an edge carries up to its capacity either way. It returns one row:
@@ -858,21 +906,24 @@ A graph usually has many maximum flows that split the flow among edges different
 
 `source` and `target` each take one node or several, as a list or a query: the flow may then leave any source and reach any target, as if a super source fed every source and a super sink drained every target. No node may be both.
 
-`max_steps` counts only paths of at most that many edges. On a route network, the capacity of any number of stops is rarely the question; nonstop (`max_steps => 1`) and one-stop (`max_steps => 2`) capacity are. Within two hops, every path is a direct edge from a source to a target, or two edges through one other node, and no two such paths share an edge, so each carries all it can: an edge's capacity, or the less of what reaches the node in between from the sources and what leaves it for the targets. `min_cut` is then the direct edges and, for each node in between, the edges on its lighter side (the side nearer the target on a tie), and `max_flow_edges` fills each path's edges in edge-table order. More than two hops is not supported yet. Members 0 and 33 share no tie, but four members know both:
+`max_steps` counts only paths of at most that many edges. On a route network, the capacity of any number of stops is rarely the question; nonstop (`max_steps => 1`) and one-stop (`max_steps => 2`) capacity are, and two-stop (`max_steps => 3`) for the longer trips. Within two hops, every path is a direct edge from a source to a target, or two edges through one other node, and no two such paths share an edge, so each carries all it can: an edge's capacity, or the less of what reaches the node in between from the sources and what leaves it for the targets. `min_cut` is then the direct edges and, for each node in between, the edges on its lighter side (the side nearer the target on a tie), and `max_flow_edges` fills each path's edges in edge-table order.
+
+Within three hops, paths can share edges, but each edge has only one place on them: an edge from a source can only be a path's first, an edge into a target only its last, and an edge between two other nodes only the middle of a two-stop path. So the flow is still an ordinary maximum flow, over a layered copy of the graph, and `min_cut` is that flow's cut nearest the target. Checked against the path linear program (every simple path of at most three edges, each edge within its capacity), it is the same number. Four hops or more is not supported yet: there an edge can sit at two places on different paths, which takes a linear program. Members 0 and 33 share no tie, but four members know both, and two more paths reach 33 through two others:
 
 ```sql
 SELECT (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, direction => 'both', max_steps => 1)) AS direct,
        (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, direction => 'both', max_steps => 2)) AS one_between,
+       (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, direction => 'both', max_steps => 3)) AS two_between,
        (SELECT max_flow FROM max_flow(karate, source => [0, 1], target => [32, 33], direction => 'both', max_steps => 2)) AS leaders;
 ```
 
 ```text
-┌─────────┬─────────────┬─────────┐
-│ direct  │ one_between │ leaders │
-│ Float64 │   Float64   │ Float64 │
-├─────────┼─────────────┼─────────┤
-│     0.0 │         4.0 │     6.0 │
-└─────────┴─────────────┴─────────┘
+┌─────────┬─────────────┬─────────────┬─────────┐
+│ direct  │ one_between │ two_between │ leaders │
+│ Float64 │   Float64   │   Float64   │ Float64 │
+├─────────┼─────────────┼─────────────┼─────────┤
+│     0.0 │         4.0 │         6.0 │     6.0 │
+└─────────┴─────────────┴─────────────┴─────────┘
 ```
 
 A source that is the target is an error. An id from a query that is not a node gives no row, as for `shortest_path`.

@@ -364,6 +364,36 @@ pub fn efficiency(
     total / (n as f64 * (n as f64 - 1.0))
 }
 
+/// Each node's eccentricity: the most edges on a shortest path from it to a
+/// node it reaches, following edges in `dir` (`Both` ignores direction).
+/// NetworkX's `eccentricity` needs a (strongly) connected graph and raises
+/// otherwise; here, as igraph's `eccentricity` does, a node counts only the
+/// nodes it reaches, so one that reaches none (a sink, an isolated node) has
+/// 0. The largest is the [`diameter`] and the smallest over the nodes that
+/// reach something the radius. One breadth-first search per node, in
+/// parallel.
+pub fn eccentricity(topo: &Topology, mask: Option<&EdgeMask>, dir: Direction) -> Vec<u32> {
+    let n = topo.n_nodes();
+    if dir != Direction::Out {
+        topo.incoming();
+    }
+    let pool = FrontierPool::new(n);
+    (0..n as u32)
+        .into_par_iter()
+        .map(|s| {
+            pool.with(|search| {
+                let mut levels = 0u32;
+                search.start(topo, dir, &[s]);
+                while search.advance(topo, dir, mask) {
+                    levels += 1;
+                }
+                search.reset();
+                levels
+            })
+        })
+        .collect()
+}
+
 /// How many BFS sources the diameter's lower bound searches from: a
 /// deterministic stride over the candidates ([`sample_sources`]).
 pub const DIAMETER_SAMPLE: usize = 128;
