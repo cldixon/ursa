@@ -134,6 +134,15 @@ pub(crate) fn unique_keys(
     })
 }
 
+/// The key of `provider` if it is a vertex table read as [`unique_keys`]
+/// makes it, whose key identifies one row whenever it is read.
+pub(crate) fn unique_key_of(provider: &dyn TableProvider) -> Option<&str> {
+    let provider: &dyn std::any::Any = provider;
+    provider
+        .downcast_ref::<UniqueKeys>()
+        .map(|u| u.key.as_str())
+}
+
 #[derive(Debug)]
 struct UniqueKeys {
     graph: String,
