@@ -387,6 +387,48 @@ impl Ord for TotalF64 {
     }
 }
 
+/// A tentative distance per node, infinite until it is set. Each is kept as
+/// its bits XORed with infinity's, so the clean state is all zero bits: the
+/// array comes zeroed from the allocator, and a search writes only the pages
+/// it reaches rather than filling a slot for every node of the graph first
+/// (URSA-100). Every `f64` reads back bit for bit.
+pub(super) struct TentativeDistances(Vec<u64>);
+
+impl TentativeDistances {
+    const CLEAN: u64 = f64::INFINITY.to_bits();
+
+    pub(super) fn new(n: usize) -> Self {
+        TentativeDistances(vec![0; n])
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[inline(always)]
+    pub(super) fn get(&self, v: u32) -> f64 {
+        f64::from_bits(self.0[v as usize] ^ Self::CLEAN)
+    }
+
+    /// Every node's distance, in node order.
+    pub(super) fn iter(&self) -> impl Iterator<Item = f64> + '_ {
+        self.0
+            .iter()
+            .map(|&bits| f64::from_bits(bits ^ Self::CLEAN))
+    }
+
+    #[inline(always)]
+    pub(super) fn set(&mut self, v: u32, d: f64) {
+        self.0[v as usize] = d.to_bits() ^ Self::CLEAN;
+    }
+
+    /// Back to infinite.
+    #[inline(always)]
+    pub(super) fn clear(&mut self, v: u32) {
+        self.0[v as usize] = 0;
+    }
+}
+
 /// Weighted single-source distances (Dijkstra): `dist[v]` is the minimum total
 /// edge weight from `source` to `v`, `+INFINITY` if unreachable, `0.0` for the
 /// source. The weighted analogue of [`bfs_distances`], reused by weighted
@@ -1060,6 +1102,19 @@ mod tests {
                     .len()
             ),
         );
+    }
+
+    #[test]
+    fn tentative_distances_are_infinite_until_set() {
+        let mut dist = TentativeDistances::new(3);
+        assert_eq!(dist.len(), 3);
+        assert_eq!(dist.get(1), f64::INFINITY);
+        for d in [0.0, -0.0, 1.5, f64::MIN_POSITIVE / 2.0, f64::MAX] {
+            dist.set(1, d);
+            assert_eq!(dist.get(1).to_bits(), d.to_bits());
+        }
+        dist.clear(1);
+        assert_eq!(dist.get(1), f64::INFINITY);
     }
 
     #[test]

@@ -25,7 +25,7 @@ use std::sync::Mutex;
 
 use crate::parallel::*;
 
-use super::bfs::TotalF64;
+use super::bfs::{TentativeDistances, TotalF64};
 use super::linked::Linked;
 use super::slot_weights::{SlotWeighted, WeightedNeighbors};
 use crate::topology::{Direction, EdgeMask, Topology};
@@ -224,9 +224,11 @@ impl ClosenessBatchScratch {
     }
 }
 
-/// Reusable per-source scratch for the weighted (Dijkstra) distances.
+/// Reusable per-source scratch for the weighted (Dijkstra) distances. Clean is
+/// all zero bits, so a graph whose nodes are mostly isolated costs only the
+/// pages its searches reach ([`TentativeDistances`], URSA-100).
 struct ClosenessWeightedScratch {
-    dist: Vec<f64>,
+    dist: TentativeDistances,
     settled: Vec<bool>,
     heap: BinaryHeap<Reverse<(TotalF64, u32)>>,
     touched: Vec<u32>,
@@ -235,7 +237,7 @@ struct ClosenessWeightedScratch {
 impl ClosenessWeightedScratch {
     fn new(n: usize) -> Self {
         ClosenessWeightedScratch {
-            dist: vec![f64::INFINITY; n],
+            dist: TentativeDistances::new(n),
             settled: vec![false; n],
             heap: BinaryHeap::new(),
             touched: Vec::new(),
@@ -708,7 +710,7 @@ fn closeness_weighted_one<S: NodeSlots>(
         touched,
     } = sc;
 
-    dist[u as usize] = 0.0;
+    dist.set(u, 0.0);
     heap.push(Reverse((TotalF64(0.0), u)));
     while let Some(Reverse((TotalF64(du), v))) = heap.pop() {
         if settled[v as usize] {
@@ -720,8 +722,8 @@ fn closeness_weighted_one<S: NodeSlots>(
             let w = slots.slot(w);
             if !settled[w as usize] {
                 let nd = du + wt;
-                if nd < dist[w as usize] {
-                    dist[w as usize] = nd;
+                if nd < dist.get(w) {
+                    dist.set(w, nd);
                     heap.push(Reverse((TotalF64(nd), w)));
                 }
             }
@@ -761,7 +763,7 @@ fn closeness_weighted_one<S: NodeSlots>(
 
     // Reset only the settled (touched) nodes; the heap is drained by the loop.
     for &w in touched.iter() {
-        dist[w as usize] = f64::INFINITY;
+        dist.clear(w);
         settled[w as usize] = false;
     }
     touched.clear();
@@ -775,16 +777,21 @@ fn closeness_weighted_one<S: NodeSlots>(
 /// eventually settled), so sorting it visits the same nodes in the same order.
 /// When most nodes were reached, the plain scan is cheaper than the sort; which
 /// of the two runs changes no bit, so the slot count may decide it.
-fn for_each_reached(dist: &[f64], touched: &mut [u32], u: u32, mut f: impl FnMut(f64)) {
+fn for_each_reached(
+    dist: &TentativeDistances,
+    touched: &mut [u32],
+    u: u32,
+    mut f: impl FnMut(f64),
+) {
     if touched.len() < dist.len() / 32 {
         touched.sort_unstable();
         for &v in touched.iter() {
             if v != u {
-                f(dist[v as usize]);
+                f(dist.get(v));
             }
         }
     } else {
-        for (v, &d) in dist.iter().enumerate() {
+        for (v, d) in dist.iter().enumerate() {
             if v != u as usize && d.is_finite() {
                 f(d);
             }
