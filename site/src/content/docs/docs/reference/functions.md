@@ -765,7 +765,7 @@ layout_fr(graph, iterations => 300, k => 1.0, gravity => 0.02, seed => NULL)
 
 ## Traversals
 
-[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut) · [`personalized_pagerank`](#personalized_pagerank)
+[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut) · [`personalized_pagerank`](#personalized_pagerank) · [`node_similarity`](#node_similarity)
 
 ### hop
 
@@ -968,6 +968,33 @@ personalized_pagerank(graph, seeds => …, damping => 0.85, max_iter => 100, tol
 **Returns:** `id` (Int64 or Utf8), `personalized_pagerank` (Float64)
 
 **NetworkX:** `nx.pagerank(G, alpha=damping, personalization={s: 1 for s in seeds}, max_iter=max_iter, tol=tol / n, weight=...) (in: on G.reverse(); both: on U)`
+
+### node_similarity
+
+How alike two nodes are by the neighbours they share: one (id, other, similarity, shared) row per pair, shared the number of neighbours in common. For each node (or each of seeds) the others it shares a neighbour with, the most similar first, ties in the graph's node order; or with pairs, one row per pair given, whatever it scores. metric is the score: 'jaccard' (shared over the neighbours of either), 'overlap' (over the fewer neighbours of the two), 'cosine' (over the square root of the product of the two numbers of neighbours), 'common_neighbors' (shared itself), 'adamic_adar' and 'resource_allocation' (the sum over the shared neighbours of 1 / ln(degree) and of 1 / degree, the degree being the number of nodes that have it as a neighbour), or 'preferential_attachment' (the product of the two numbers of neighbours). Two nodes without neighbours score 0. A neighbour counts once however many rows join it, and a self-loop is none. Every pair can be a row, so a call needs top_k, a min_similarity above 0, seeds or pairs. A pair is a row from each of its ends.
+
+```text
+node_similarity(graph, seeds => NULL, pairs => NULL, metric => 'jaccard', top_k => NULL, min_similarity => NULL, degree_cutoff => NULL, weight => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `seeds` | node ids | `NULL` | – | The nodes to find similar nodes for: a list, a query of one column, or one id; null is every node. |
+| `pairs` | query | `NULL` | – | The pairs to score: a query of two columns of node ids. Not with seeds, top_k, min_similarity or degree_cutoff. |
+| `metric` | string | `'jaccard'` | `'jaccard'`, `'overlap'`, `'cosine'`, `'common_neighbors'`, `'adamic_adar'`, `'resource_allocation'`, `'preferential_attachment'` | The score. |
+| `top_k` | integer or NULL | `NULL` | – | At most this many others per node, the most similar first; null is no limit. Must be at least 1. |
+| `min_similarity` | number or NULL | `NULL` | – | Only pairs that score at least this; null is every pair that scores above 0. Must be at least 0. |
+| `degree_cutoff` | integer or NULL | `NULL` | – | Leave out the pairs that share only hubs, neighbours that more than this many nodes have, and save the time spent on them. The other pairs keep their full score. Null cuts none. Must be at least 1. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, for 'jaccard' (the lesser weights over the greater), 'overlap' and 'cosine'; null counts each neighbour once. Parallel rows add up; for 'both' the least of a pair's rows counts. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Compare the nodes by the nodes they point to, by the nodes that point to them, or by both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `id` (Int64 or Utf8), `other` (Int64 or Utf8), `similarity` (Float64), `shared` (Int64)
+
+**NetworkX:** `nx.jaccard_coefficient(U, pairs), nx.adamic_adar_index, nx.resource_allocation_index, nx.preferential_attachment and len(nx.common_neighbors(U, a, b)) (both; NetworkX has no directed form)`
 
 ## Combining functions
 

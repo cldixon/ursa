@@ -486,6 +486,10 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
         "max_distance",
         &["cutoff", "max_dist", "max_cost", "radius"],
     ),
+    ("top_k", &["topk", "top_n"]),
+    ("min_similarity", &["similarity_cutoff", "min_score"]),
+    ("pairs", &["ebunch", "node_pairs"]),
+    ("metric", &["similarity_metric", "measure"]),
 ];
 
 /// The name to suggest for the unknown parameter `name` of a function whose
@@ -1154,6 +1158,7 @@ mod tests {
                 let k = match p.ty {
                     TraversalParamType::Nodes => "node ids",
                     TraversalParamType::Node => "node id",
+                    TraversalParamType::Pairs => "query",
                     TraversalParamType::Param(ty) => kind(p.name, ty),
                 };
                 params.push((spec.name, p.name, k));

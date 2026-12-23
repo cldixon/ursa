@@ -1368,6 +1368,7 @@ max_flow,traversal,7,out in both
 max_flow_edges,traversal,7,out in both
 min_cut,traversal,7,out in both
 personalized_pagerank,traversal,8,out in both
+node_similarity,traversal,10,out in both
 algorithms,combinator,3,\"\"
 weakly_connected_component,algorithm,3,\"\"
 strongly_connected_component,algorithm,3,\"\"

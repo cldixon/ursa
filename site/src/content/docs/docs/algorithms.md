@@ -45,6 +45,7 @@ What there is:
 - **Neighbour aggregation:** `neighbors_agg`, a value of each node aggregated over its neighbours.
 - **Layouts:** `layout_fa2` and `layout_fr`, a position (`x`, `y`) for each node.
 - **Traversals:** `hop`, `random_walk`, `shortest_path`, `distances` and `induced_edges` (below).
+- **Similarity:** `node_similarity`, the nodes that share the most neighbours, and the score of any pair (below).
 - **Flow:** `max_flow`, `max_flow_edges` and `min_cut`, how much can get from one node to another, which edges carry it, and which limit it (below).
 
 Every algorithm and statistic can leave nodes or edges out of the graph for one call, `exclude => …` and `exclude_edges => …` ([below](#what-if-a-node-or-an-edge-closed)), and run once per value of an edge column, such as a month, with `partition => …` ([below](#one-run-per-month-partition)).
@@ -833,6 +834,70 @@ ORDER BY score DESC;
 ```
 
 Denver comes first: Gunnison's only route goes there, so every walk from Gunnison passes through it, and Denver's traffic is the heaviest. O'Hare, Denver's busiest link, is next, ahead of Gunnison itself, which keeps what the jumps bring back to it. The rest follow by how much traffic reaches them from Denver. Plain `pagerank` would rank the network as a whole; this ranks it as seen from Gunnison. `damping` (0.85), `max_iter` (100), `tol` (1e-6) and `weight` are `pagerank`'s, and so is the stop, with a notice if `max_iter` comes first. A dangling node's score goes back to the seeds, as NetworkX's `pagerank(G, personalization=...)` sends it. With `direction => 'both'` the graph is read as undirected.
+
+### node_similarity
+
+`node_similarity` compares nodes by the neighbours they share: which packages have nearly the same dependencies, which accounts follow the same people. For each node it returns the others most like it, one `(id, other, similarity, shared)` row per pair, `shared` being how many neighbours the two have in common:
+
+```sql
+SELECT *
+FROM node_similarity(karate, seeds => 0, top_k => 3, direction => 'both');
+```
+
+```text
+┌───────┬───────┬─────────────────────┬────────┐
+│  id   │ other │     similarity      │ shared │
+│ Int64 │ Int64 │       Float64       │ Int64  │
+├───────┼───────┼─────────────────────┼────────┤
+│     0 │     1 │  0.3888888888888889 │      7 │
+│     0 │     3 │ 0.29411764705882354 │      5 │
+│     0 │     2 │ 0.23809523809523808 │      5 │
+└───────┴───────┴─────────────────────┴────────┘
+```
+
+`direction` says which neighbours count: `'out'` (the default) compares nodes by what they point to, `'in'` by what points to them, and `'both'` by either. `metric` is the score:
+
+| `metric`                    | Score of two nodes                                                             |
+| --------------------------- | ------------------------------------------------------------------------------ |
+| `'jaccard'` (the default)   | shared neighbours over the neighbours of either                                |
+| `'overlap'`                 | shared neighbours over the neighbours of the one that has fewer                |
+| `'cosine'`                  | shared neighbours over the square root of the product of their two counts      |
+| `'common_neighbors'`        | shared neighbours                                                              |
+| `'adamic_adar'`             | the sum over the shared neighbours of 1 / ln(degree): a rare one counts more   |
+| `'resource_allocation'`     | the sum over the shared neighbours of 1 / degree: a rare one counts more still |
+| `'preferential_attachment'` | the product of their two counts of neighbours                                  |
+
+They are NetworkX's `jaccard_coefficient`, `common_neighbors`, `adamic_adar_index`, `resource_allocation_index` and `preferential_attachment`, which NetworkX has for undirected graphs only (`direction => 'both'` here). The degree of a shared neighbour is the number of nodes that have it as a neighbour, so with `'out'` it is how many nodes point to it. `'jaccard'`, `'overlap'` and `'cosine'` also take a `weight`: the lesser weight of each shared neighbour over the greater, and the cosine of the two nodes' weights. A neighbour counts once, however many rows join it, and a self-loop is not a neighbour.
+
+Every pair of nodes could be a row, so a call needs a limit: `top_k`, a `min_similarity` above 0, or `seeds`, the nodes to find similar ones for. Only nodes that share a neighbour are compared, and only scores above 0 returned, the most similar first and ties in the graph's node order. A pair comes from each of its ends; `WHERE id < other` keeps it once.
+
+The time goes to the hubs: a neighbour that 10,000 nodes have makes 100 million pairs. `degree_cutoff => 1000` leaves out the pairs that share only neighbours more than 1,000 nodes have, which say little about them. The pairs left keep their full score. (GDS's `degreeCutoff` is another thing: it leaves out nodes with few neighbours of their own.)
+
+To score pairs you already have, give them as a query, `pairs => (SELECT a, b FROM …)`: one row for each, whatever it scores. This is link prediction. Of the members who share no tie, these are the likeliest to form one:
+
+```sql
+SELECT p.id, p.other, round(p.similarity, 3) AS adamic_adar, p.shared
+FROM node_similarity(karate, metric => 'adamic_adar', direction => 'both', pairs => (
+  SELECT a.id, b.id
+  FROM degree(karate) a JOIN degree(karate) b ON a.id < b.id
+  WHERE NOT EXISTS (SELECT 1 FROM ties e WHERE e.src = a.id AND e.dst = b.id)
+)) p
+ORDER BY adamic_adar DESC, p.id
+LIMIT 3;
+```
+
+```text
+┌───────┬───────┬─────────────┬────────┐
+│  id   │ other │ adamic_adar │ shared │
+│ Int64 │ Int64 │   Float64   │ Int64  │
+├───────┼───────┼─────────────┼────────┤
+│     2 │    33 │       4.719 │      6 │
+│     0 │    33 │       2.711 │      4 │
+│     1 │    33 │       2.253 │      3 │
+└───────┴───────┴─────────────┴────────┘
+```
+
+A pair with an id that is not a node is skipped, with a notice. Two nodes with no neighbours at all score 0, as in NetworkX. A node paired with itself shares every neighbour it has; one that no other node has would divide Adamic-Adar by ln(1) = 0, and adds 0 instead, where NetworkX fails.
 
 ### max_flow, max_flow_edges and min_cut
 

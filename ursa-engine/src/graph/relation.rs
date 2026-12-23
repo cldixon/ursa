@@ -93,7 +93,7 @@ use super::partition::{self, Partition};
 use super::path_search::{PathColumns, PathSearchNode, Search};
 use super::provenance;
 use super::schema_metadata::SchemaMetadataNode;
-use super::traversal::{self, TraversalParam, TraversalParamType, TraversalSpec};
+use super::traversal::{self, TraversalParam, TraversalParamType, TraversalSpec, PAIRS_QUERY};
 use super::{GraphDef, GraphRegistry, PropertyGraph, VertexTable};
 
 /// Plans graph function calls in `FROM`.
@@ -674,12 +674,20 @@ fn traversal_node(
             literals.push((name, value));
         }
     }
+    // An optional one not given, or NULL, stays `None`.
     let nodes = node_params
         .iter()
         .zip(nodes)
-        .map(|(p, n)| n.ok_or_else(|| traversal::missing_param(spec, p)))
+        .map(|(p, n)| match (n, p.default) {
+            (Some(n), Some(_)) if is_null(&n) => Ok(None),
+            (None, None) => Err(traversal::missing_param(spec, p)),
+            (n, _) => Ok(n),
+        })
         .collect::<Result<Vec<_>>>()?;
     let edges = edge_inputs(graph, edges, vertices, weights)?;
+    let given_nodes: Vec<bool> = nodes.iter().map(Option::is_some).collect();
+    let traversal =
+        traversal::resolve(spec, &literals)?.given(&given_nodes, !edges.weights.is_empty())?;
     // The node ids are checked against the graph's id type as they are
     // planned, so the id type comes first.
     let id_type = endpoint_id_type(&graph.name, &edges.input, &edges.source, &edges.destination)?;
@@ -692,13 +700,18 @@ fn traversal_node(
     let mut written = Vec::with_capacity(nodes.len());
     let mut from_query = Vec::with_capacity(nodes.len());
     for (p, expr) in node_params.iter().zip(nodes) {
+        let Some(expr) = expr else {
+            written.push("NULL".to_string());
+            from_query.push(false);
+            inputs.push(Arc::new(no_ids(p.columns())?));
+            continue;
+        };
         written.push(expr.to_string());
         // Ids from a subquery are the data's: one that is not a node is
         // skipped, where a literal one is an error (#416).
         from_query.push(matches!(expr, ast::Expr::Subquery(_)));
         inputs.push(Arc::new(ids.input(p, expr, context)?));
     }
-    let traversal = traversal::resolve(spec, &literals)?;
     GraphTraversalNode::try_new(
         graph.name.clone(),
         traversal,
@@ -714,6 +727,23 @@ fn traversal_node(
         vertex_label(graph),
         graph.edges.name.clone(),
     )
+}
+
+/// Whether `expr` is the literal NULL.
+fn is_null(expr: &ast::Expr) -> bool {
+    matches!(expr, ast::Expr::Value(v) if v.value == Value::Null)
+}
+
+/// A plan of no node ids, in `columns` columns.
+fn no_ids(columns: usize) -> Result<LogicalPlan> {
+    let fields: Vec<Field> = ["id", "other"][..columns]
+        .iter()
+        .map(|name| Field::new(*name, DataType::Null, true))
+        .collect();
+    Ok(LogicalPlan::EmptyRelation(EmptyRelation {
+        produce_one_row: false,
+        schema: Arc::new(DFSchema::try_from(Schema::new(fields))?),
+    }))
 }
 
 /// A call's `exclude =>` and `exclude_edges =>` arguments, as written
@@ -760,16 +790,8 @@ impl Exclusions {
             rest.push(arg);
         }
         // NULL leaves nothing out.
-        let is_null = |e: &Option<ast::Expr>| match e {
-            Some(ast::Expr::Value(v)) => v.value == Value::Null,
-            _ => false,
-        };
-        if is_null(&exclusions.nodes) {
-            exclusions.nodes = None;
-        }
-        if is_null(&exclusions.edges) {
-            exclusions.edges = None;
-        }
+        exclusions.nodes = exclusions.nodes.filter(|e| !is_null(e));
+        exclusions.edges = exclusions.edges.filter(|e| !is_null(e));
         Ok((exclusions, rest))
     }
 
@@ -826,7 +848,7 @@ impl Exclusions {
         let edges = match self.edges {
             Some(ast::Expr::Subquery(query)) => {
                 excluded.edges = Some(ast::Expr::Subquery(query.clone()).to_string());
-                Some(Arc::new(ids.edges(query, context)?))
+                Some(Arc::new(ids.pairs(&EXCLUDE_EDGES, query, context)?))
             }
             Some(other) => {
                 return Err(plan(format!(
@@ -861,6 +883,13 @@ impl NodeIds<'_> {
     ) -> Result<LogicalPlan> {
         let (f, p) = (self.function, param.name);
         match expr {
+            ast::Expr::Subquery(query) if param.ty == TraversalParamType::Pairs => {
+                self.pairs(param, query, context)
+            }
+            other if param.ty == TraversalParamType::Pairs => Err(plan(format!(
+                "{f}({p} =>) must be a query of two columns of node ids, as {p} => \
+                 {PAIRS_QUERY}; got {other}"
+            ))),
             ast::Expr::Subquery(query) => {
                 let subquery = context
                     .plan(TableFactor::Derived {
@@ -914,11 +943,7 @@ impl NodeIds<'_> {
     ) -> Result<LogicalPlan> {
         let (f, p) = (self.function, param.name);
         if elems.is_empty() {
-            let schema = Schema::new(vec![Field::new("id", DataType::Null, true)]);
-            return Ok(LogicalPlan::EmptyRelation(EmptyRelation {
-                produce_one_row: false,
-                schema: Arc::new(DFSchema::try_from(schema)?),
-            }));
+            return no_ids(1);
         }
         if let Some(ids) = self.literal_ids(&elems) {
             return ids;
@@ -1070,15 +1095,21 @@ impl NodeIds<'_> {
         Some(plan)
     }
 
-    /// The plan of `exclude_edges =>`'s query: two columns, the source and
-    /// destination ids of each edge.
-    fn edges(
+    /// The plan of the query given to `param`, of two columns of node ids:
+    /// `exclude_edges =>`'s source and destination ids of each edge, or
+    /// `pairs =>`'s two nodes of each pair.
+    fn pairs(
         &self,
+        param: &TraversalParam,
         query: Box<ast::Query>,
         context: &mut dyn RelationPlannerContext,
     ) -> Result<LogicalPlan> {
-        let f = self.function;
-        let edges = context
+        let (f, p) = (self.function, param.name);
+        let (columns_of, example) = match param.ty {
+            TraversalParamType::Pairs => (" of node ids", PAIRS_QUERY),
+            _ => (", the source and destination ids of each edge", EDGES_QUERY),
+        };
+        let pairs = context
             .plan(TableFactor::Derived {
                 lateral: false,
                 subquery: query,
@@ -1087,25 +1118,24 @@ impl NodeIds<'_> {
             })
             .map_err(|e| {
                 plan(format!(
-                    "{f}(exclude_edges =>): {}",
+                    "{f}({p} =>): {}",
                     crate::user_message(&e).replace('\n', " ")
                 ))
             })?;
-        let columns = edges.schema().fields().len();
+        let columns = pairs.schema().fields().len();
         if columns != 2 {
             return Err(plan(format!(
-                "{f}(exclude_edges =>) must be a query of two columns, the source and \
-                 destination ids of each edge, as exclude_edges => {EDGES_QUERY}; it returns \
-                 {columns} columns"
+                "{f}({p} =>) must be a query of two columns{columns_of}, as {p} => {example}; it \
+                 returns {columns} columns"
             )));
         }
-        for field in edges.schema().fields() {
+        for field in pairs.schema().fields() {
             let ty = field.data_type();
             if !traversal::is_node_id_type(ty, self.id_type) {
-                return Err(self.not_ids(&EXCLUDE_EDGES, &format!("a column of type {ty}")));
+                return Err(self.not_ids(param, &format!("a column of type {ty}")));
             }
         }
-        Ok(edges)
+        Ok(pairs)
     }
 
     /// The node ids given to `param` are not of the graph's id type: `got`
