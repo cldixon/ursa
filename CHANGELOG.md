@@ -71,6 +71,25 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   nodes it knows (`(a)-[]->(x)<-[]-(b)`, `a` and `b` bound) reads the
   targets' edges when they are fewer than the starts', rather than every
   start's. The rows and their order are unchanged.
+- **A draft open format for the graph index (Labs; not used by any query
+  yet).** `design/graph-index-format.md` specifies a graph index file that a
+  reader answers lookups and neighbourhood queries from with a few HTTP
+  range requests, and a snapshot table of such files with deltas, time
+  travel and a conditional-put commit. The new crate `ursa-format` is its
+  prototype reader and writer (two dependencies, builds for `wasm32`, not
+  published). On a synthetic 6M-node, 151M-edge graph a cold key lookup is
+  2 round trips and a 1-hop with the neighbours' keys and a score is 3;
+  `ursa-format/results/` holds the measurements. It supersedes the v0 draft
+  `design/range-format.md`. Nothing in the `ursa` binary changes.
+- **The graph index format, measured on a real graph over S3 (Labs).**
+  `ursa-format` gains `RemoteSource` (feature `remote`): S3 and HTTP(S)
+  range reads, every request of a round in flight together, and the files
+  of a round (a base and its deltas) read at once. Bluesky's 2023 follow
+  graph (2.5M accounts, 95.7M follows) is a 355 MiB file; read from S3
+  about 40 ms away, a cold key lookup takes 79 ms and a 1-hop with keys and
+  a score 133 ms at the median, with the same round, request and byte
+  counts as in memory. Section 12.9 of the spec has the numbers. Still
+  nothing in the `ursa` binary changes.
 
 ## [0.16.0] — 2026-12-19
 
