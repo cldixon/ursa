@@ -75,6 +75,9 @@ pub const TAG_NCOL: Tag = *b"NCOL";
 pub const TAG_TOPK: Tag = *b"TOPK";
 /// The dead nodes: ascending `u32` ids.
 pub const TAG_DEAD: Tag = *b"DEAD";
+/// An edge column: one fixed-width value an edge of an edge table, in its
+/// out-adjacency's slot order (section 4.10).
+pub const TAG_ECOL: Tag = *b"ECOL";
 
 /// One entry of the section directory.
 ///

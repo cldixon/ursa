@@ -46,6 +46,7 @@
 //!             destination: "person".into(),
 //!             out: &out,
 //!             in_: Some(&inc),
+//!             columns: vec![],
 //!         }],
 //!         columns: vec![],
 //!     },
@@ -71,6 +72,7 @@
 //!                 dir: Direction::Out,
 //!                 with_keys: true,
 //!                 column: None,
+//!                 edge_column: None,
 //!             },
 //!         )
 //!     })

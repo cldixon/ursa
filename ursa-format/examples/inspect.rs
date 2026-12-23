@@ -30,6 +30,7 @@ fn example() -> Vec<u8> {
                 destination: "person".into(),
                 out: &out,
                 in_: Some(&inc),
+                columns: vec![],
             }],
             columns: vec![],
         },

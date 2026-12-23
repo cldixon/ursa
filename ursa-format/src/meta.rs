@@ -113,6 +113,9 @@ pub struct EdgeTableMeta {
     pub in_: Option<AdjMeta>,
     pub del_out: Option<AdjMeta>,
     pub del_in: Option<AdjMeta>,
+    /// Edge columns: one value an edge, in the out-adjacency's slot order
+    /// (a base only). `topk` is always `None`.
+    pub columns: Vec<ColumnMeta>,
 }
 
 /// The type of a node column's values.
@@ -197,6 +200,35 @@ pub struct Meta {
     pub properties: Value,
 }
 
+fn column_json(c: &ColumnMeta) -> Value {
+    let mut m = Map::new();
+    m.insert("name".into(), json!(c.name));
+    m.insert("type".into(), json!(c.ty.name()));
+    m.insert("section".into(), json!(c.section));
+    if let Some(t) = c.topk {
+        m.insert("topk".into(), json!(t));
+    }
+    Value::Object(m)
+}
+
+/// The `columns` member of `m`: node columns of a segment, or edge columns
+/// of an edge table.
+fn columns_of(m: &Map<String, Value>) -> Result<Vec<ColumnMeta>> {
+    let mut columns = Vec::new();
+    for c in arr_of(m, "columns")? {
+        let c = obj(c, "a column")?;
+        let ty = str_of(c, "type")?;
+        columns.push(ColumnMeta {
+            name: str_of(c, "name")?.to_string(),
+            ty: ColType::parse(ty)
+                .ok_or_else(|| Error::Unsupported(format!("column type {ty:?}")))?,
+            section: u32_of(c, "section")?,
+            topk: opt_u32(c, "topk")?,
+        });
+    }
+    Ok(columns)
+}
+
 fn paged_json(p: &PagedMeta, into: &mut Map<String, Value>) {
     into.insert("pages".into(), json!(p.pages));
     into.insert("dir".into(), json!(p.dir));
@@ -261,23 +293,16 @@ impl Meta {
                         m.insert(name.into(), adj_json(a));
                     }
                 }
-                Value::Object(m)
-            })
-            .collect();
-        let columns: Vec<Value> = self
-            .columns
-            .iter()
-            .map(|c| {
-                let mut m = Map::new();
-                m.insert("name".into(), json!(c.name));
-                m.insert("type".into(), json!(c.ty.name()));
-                m.insert("section".into(), json!(c.section));
-                if let Some(t) = c.topk {
-                    m.insert("topk".into(), json!(t));
+                if !e.columns.is_empty() {
+                    m.insert(
+                        "columns".into(),
+                        Value::Array(e.columns.iter().map(column_json).collect()),
+                    );
                 }
                 Value::Object(m)
             })
             .collect();
+        let columns: Vec<Value> = self.columns.iter().map(column_json).collect();
         let mut m = Map::new();
         m.insert("format".into(), json!(FORMAT));
         m.insert(
@@ -369,20 +394,10 @@ impl Meta {
                 in_: adj_of(e, "in")?,
                 del_out: adj_of(e, "del_out")?,
                 del_in: adj_of(e, "del_in")?,
+                columns: columns_of(e)?,
             });
         }
-        let mut columns = Vec::new();
-        for c in arr_of(m, "columns")? {
-            let c = obj(c, "a column")?;
-            let ty = str_of(c, "type")?;
-            columns.push(ColumnMeta {
-                name: str_of(c, "name")?.to_string(),
-                ty: ColType::parse(ty)
-                    .ok_or_else(|| Error::Unsupported(format!("column type {ty:?}")))?,
-                section: u32_of(c, "section")?,
-                topk: opt_u32(c, "topk")?,
-            });
-        }
+        let columns = columns_of(m)?;
         Ok(Meta {
             kind,
             epoch: u32_of(m, "epoch")?,
@@ -532,6 +547,12 @@ mod tests {
                     paged: paged(10),
                     edges: 2,
                 }),
+                columns: vec![ColumnMeta {
+                    name: "weight".into(),
+                    ty: ColType::F32,
+                    section: 16,
+                    topk: None,
+                }],
             }],
             columns: vec![ColumnMeta {
                 name: "pagerank".into(),

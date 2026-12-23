@@ -14,8 +14,8 @@ use std::ops::Range;
 
 use crate::error::{corrupt, invalid, Error, Result};
 use crate::header::{
-    crc32, u32_at, u64_at, Header, Section, Tag, FOOTER_LEN, TAG_DEAD, TAG_KBKT, TAG_KCOL,
-    TAG_KREC, TAG_META, TAG_NCOL, TAG_PAGE, TAG_PDIR, TAG_PROOT, TAG_TOPK,
+    crc32, u32_at, u64_at, Header, Section, Tag, FOOTER_LEN, TAG_DEAD, TAG_ECOL, TAG_KBKT,
+    TAG_KCOL, TAG_KREC, TAG_META, TAG_NCOL, TAG_PAGE, TAG_PDIR, TAG_PROOT, TAG_TOPK,
 };
 use crate::io::{ready, Buf, Ctx, FileId, Session, Step};
 use crate::keys::{bucket_entry_range, bucket_records_range, candidates, Key, KeyRef, KeyType};
@@ -99,6 +99,8 @@ struct EdgeTableRt {
     in_: Option<Adj>,
     del_out: Option<Adj>,
     del_in: Option<Adj>,
+    /// Edge columns, in out-adjacency slot order.
+    columns: Vec<ColumnRt>,
 }
 
 #[derive(Debug, Clone)]
@@ -287,12 +289,31 @@ impl Segment {
         };
         let mut edge_tables = Vec::with_capacity(meta.edge_tables.len());
         for e in &meta.edge_tables {
+            let out = adj(&e.out, "an out-adjacency")?;
+            let mut columns = Vec::with_capacity(e.columns.len());
+            for c in &e.columns {
+                let s = section(c.section, TAG_ECOL, c.ty.width(), "an edge column")?;
+                let edges = out.as_ref().map_or(0, |a| a.edges);
+                if s.count != edges || c.topk.is_some() {
+                    return Err(corrupt!(
+                        "edge column {:?} of {:?} does not fit its edges",
+                        c.name,
+                        e.name
+                    ));
+                }
+                columns.push(ColumnRt {
+                    meta: c.clone(),
+                    section: s,
+                    topk: Vec::new(),
+                });
+            }
             edge_tables.push(EdgeTableRt {
                 name: e.name.clone(),
-                out: adj(&e.out, "an out-adjacency")?,
+                out,
                 in_: adj(&e.in_, "an in-adjacency")?,
                 del_out: adj(&e.del_out, "a deleted out-adjacency")?,
                 del_in: adj(&e.del_in, "a deleted in-adjacency")?,
+                columns,
             });
         }
 
@@ -490,15 +511,28 @@ impl Segment {
     /// One slot of a fixed-width section: `width` bytes at element `index`.
     /// Fetches the aligned block around it.
     fn slot(&self, ctx: &Ctx<'_>, s: &Section, index: u64, width: u64) -> Result<Option<Buf>> {
-        let at = s.offset + index * width;
-        if let Some(b) = ctx.peek(self.file, at..at + width)? {
+        self.slots(ctx, s, index..index + 1, width)
+    }
+
+    /// The bytes of slots `slots` of a fixed-width section, fetched in the
+    /// whole column blocks around them.
+    fn slots(
+        &self,
+        ctx: &Ctx<'_>,
+        s: &Section,
+        slots: Range<u64>,
+        width: u64,
+    ) -> Result<Option<Buf>> {
+        let at = s.offset + slots.start * width;
+        let to = s.offset + slots.end * width;
+        if let Some(b) = ctx.peek(self.file, at..to)? {
             return Ok(Some(b));
         }
         let start = (at / COLUMN_BLOCK * COLUMN_BLOCK).max(s.offset);
-        let end = ((at + width).div_ceil(COLUMN_BLOCK) * COLUMN_BLOCK).min(s.offset + s.len);
+        let end = (to.div_ceil(COLUMN_BLOCK) * COLUMN_BLOCK).min(s.offset + s.len);
         Ok(ctx
             .get(self.file, start..end)?
-            .map(|b| b.slice((at - start) as usize..(at - start + width) as usize)))
+            .map(|b| b.slice((at - start) as usize..(to - start) as usize)))
     }
 
     /// The nodes `key` of vertex table `table` may be: for an integer key
@@ -643,6 +677,90 @@ impl Segment {
         })
     }
 
+    /// The index of edge column `name` of edge table `table`.
+    pub fn edge_column(&self, table: usize, name: &str) -> Option<usize> {
+        self.edge_tables
+            .get(table)?
+            .columns
+            .iter()
+            .position(|c| c.meta.name == name)
+    }
+
+    /// The edge columns of edge table `table`.
+    pub fn edge_columns(&self, table: usize) -> impl Iterator<Item = &ColumnMeta> {
+        self.edge_tables
+            .get(table)
+            .into_iter()
+            .flat_map(|t| t.columns.iter().map(|c| &c.meta))
+    }
+
+    /// Append the values of edge column `column` of edge table `table` at
+    /// out-adjacency slots `slots` (see [`Segment::edge_slots`]) to `out`, as
+    /// `f64`s: one request for the blocks that hold them. Nothing is
+    /// appended until all of them are in hand.
+    pub fn edge_values(
+        &self,
+        ctx: &Ctx<'_>,
+        table: usize,
+        column: usize,
+        slots: Range<u64>,
+        out: &mut Vec<f64>,
+    ) -> Result<Step<()>> {
+        let c = self
+            .edge_tables
+            .get(table)
+            .and_then(|t| t.columns.get(column))
+            .ok_or_else(|| invalid!("no edge column {column} in edge table {table}"))?;
+        if slots.start > slots.end || slots.end > c.section.count {
+            return Err(invalid!(
+                "slots {slots:?} are not in edge column {:?}",
+                c.meta.name
+            ));
+        }
+        if slots.is_empty() {
+            return Ok(Step::Ready(()));
+        }
+        let width = u64::from(c.meta.ty.width());
+        let b = ready!(self.slots(ctx, &c.section, slots.clone(), width)?);
+        out.extend(
+            b.chunks_exact(width as usize)
+                .map(|v| decode_value(c.meta.ty, v)),
+        );
+        Ok(Step::Ready(()))
+    }
+
+    /// Append the values of node column `column` for nodes `nodes` to `out`,
+    /// as `f64`s: one request for the blocks that hold them.
+    pub fn values(
+        &self,
+        ctx: &Ctx<'_>,
+        column: usize,
+        nodes: Range<u32>,
+        out: &mut Vec<f64>,
+    ) -> Result<Step<()>> {
+        let c = self
+            .columns
+            .get(column)
+            .ok_or_else(|| invalid!("no column {column}"))?;
+        let slots = u64::from(nodes.start)..u64::from(nodes.end);
+        if slots.start > slots.end || slots.end > c.section.count {
+            return Err(invalid!(
+                "nodes {nodes:?} are not in column {:?}",
+                c.meta.name
+            ));
+        }
+        if slots.is_empty() {
+            return Ok(Step::Ready(()));
+        }
+        let width = u64::from(c.meta.ty.width());
+        let b = ready!(self.slots(ctx, &c.section, slots, width)?);
+        out.extend(
+            b.chunks_exact(width as usize)
+                .map(|v| decode_value(c.meta.ty, v)),
+        );
+        Ok(Step::Ready(()))
+    }
+
     /// The index of the node column `name`.
     pub fn column(&self, name: &str) -> Option<usize> {
         self.columns.iter().position(|c| c.meta.name == name)
@@ -677,13 +795,7 @@ impl Segment {
         let hot = u64::from(self.meta.hot_nodes).min(c.section.count) * width;
         ctx.hint(self.file, c.section.offset..c.section.offset + hot)?;
         let b = ready!(self.slot(ctx, &c.section, u64::from(node), width)?);
-        Ok(Step::Ready(match c.meta.ty {
-            ColType::U32 => f64::from(u32_at(&b, 0)),
-            ColType::U64 => u64_at(&b, 0) as f64,
-            ColType::I64 => u64_at(&b, 0) as i64 as f64,
-            ColType::F32 => f64::from(f32::from_bits(u32_at(&b, 0))),
-            ColType::F64 => f64::from_bits(u64_at(&b, 0)),
-        }))
+        Ok(Step::Ready(decode_value(c.meta.ty, &b)))
     }
 
     /// Append the keys of `nodes` to `out`: one batch, one round.
@@ -777,5 +889,16 @@ impl Segment {
             }
         }
         Ok(())
+    }
+}
+
+/// A fixed-width value of a column of type `ty`, as an `f64`.
+fn decode_value(ty: ColType, b: &[u8]) -> f64 {
+    match ty {
+        ColType::U32 => f64::from(u32_at(b, 0)),
+        ColType::U64 => u64_at(b, 0) as f64,
+        ColType::I64 => u64_at(b, 0) as i64 as f64,
+        ColType::F32 => f64::from(f32::from_bits(u32_at(b, 0))),
+        ColType::F64 => f64::from_bits(u64_at(b, 0)),
     }
 }

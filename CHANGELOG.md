@@ -90,6 +90,15 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   a score 133 ms at the median, with the same round, request and byte
   counts as in memory. Section 12.9 of the spec has the numbers. Still
   nothing in the `ursa` binary changes.
+- **The graph index format carries a whole engine index (Labs).** Edge
+  columns (`ECOL`): one fixed-width value per edge in out-adjacency slot
+  order, read by slot range, so a weighted 1-hop is still 3 round trips.
+  The bridge's `write_index` and `read_index` carry everything the
+  engine's index holds through a file: each edge's row in the edge table
+  (and so the rows that were dropped), the original ids of a relabelled
+  index, and weights when asked. Properties stay in Parquet and are read
+  through the row, as today. Section 4.10 of the spec. Still nothing in
+  the `ursa` binary changes.
 
 ## [0.16.0] — 2026-12-19
 

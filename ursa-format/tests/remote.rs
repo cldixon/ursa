@@ -120,6 +120,7 @@ fn small_graph() -> Vec<u8> {
                 destination: "person".into(),
                 out: &out,
                 in_: Some(&inc),
+                columns: vec![],
             }],
             columns: vec![],
         },
@@ -167,6 +168,7 @@ fn a_one_hop_over_http_takes_the_rounds_it_takes_in_memory() {
                         dir: Direction::Out,
                         with_keys: true,
                         column: None,
+                        edge_column: None,
                     },
                 )
             })

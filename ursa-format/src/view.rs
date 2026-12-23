@@ -23,7 +23,7 @@
 
 use std::collections::HashSet;
 
-use crate::error::{corrupt, invalid, Result};
+use crate::error::{corrupt, invalid, Error, Result};
 use crate::io::{Ctx, Step};
 use crate::keys::{Key, KeyRef};
 use crate::meta::SegmentKind;
@@ -65,6 +65,9 @@ pub struct OneHop {
     pub keys: Vec<Key>,
     /// The neighbours' values in the column asked for, if any.
     pub values: Vec<f64>,
+    /// The edges' values in the edge column asked for, if any: one an
+    /// edge, beside `neighbors`.
+    pub edge_values: Vec<f64>,
 }
 
 /// What [`View::one_hop`] reads.
@@ -80,6 +83,10 @@ pub struct OneHopQuery<'a> {
     pub with_keys: bool,
     /// A column of the base to read the neighbours' values in.
     pub column: Option<usize>,
+    /// An edge column of the edge table ([`View::edge_column`]) to read the
+    /// edges' values in: a weight, say. Out direction and a base without
+    /// deltas only, in this version.
+    pub edge_column: Option<usize>,
 }
 
 /// `(cur ∖ del) ⊎ add` on sorted multisets, into `out`.
@@ -245,6 +252,12 @@ impl View {
         self.segment_of(node)?
             .table_of(node)
             .ok_or_else(|| corrupt!("node {node} is in no node group"))
+    }
+
+    /// The index of edge column `name` of edge table `table` in the base.
+    pub fn edge_column(&self, table: usize, name: &str) -> Option<usize> {
+        let ti = self.tables.get(table)?.in_segment[0]?;
+        self.segments[0].edge_column(ti, name)
     }
 
     /// Append `v`'s neighbours over edge table `table` in direction `dir`
@@ -430,7 +443,24 @@ impl View {
             dir,
             with_keys,
             column,
+            edge_column,
         } = *q;
+        let edge_table_in_base = match edge_column {
+            None => None,
+            Some(_) => {
+                if dir != Direction::Out || self.segments.len() > 1 {
+                    return Err(Error::Unsupported(
+                        "edge columns are read out-bound from a base without deltas".into(),
+                    ));
+                }
+                Some(
+                    self.tables
+                        .get(edge_table)
+                        .and_then(|t| t.in_segment[0])
+                        .ok_or_else(|| invalid!("no edge table {edge_table} in the base"))?,
+                )
+            }
+        };
         let cands = match self.candidates(ctx, vertex_table, key)? {
             Step::Ready(c) => c,
             Step::Pending => return Ok(Step::Pending),
@@ -463,7 +493,21 @@ impl View {
         };
         let mut keys = Vec::new();
         let mut values = Vec::new();
+        let mut edge_values = Vec::new();
         let mut pending = false;
+        if let (Some(c), Some(ti)) = (edge_column, edge_table_in_base) {
+            // The node's pages are in hand: its slots cost nothing more, and
+            // its edge values go out with the neighbours' keys.
+            let base = &self.segments[0];
+            match base.edge_slots(ctx, ti, AdjKind::Out, node)? {
+                Step::Ready(Some(slots)) => {
+                    pending |=
+                        base.edge_values(ctx, ti, c, slots, &mut edge_values)? == Step::Pending;
+                }
+                Step::Ready(None) => {}
+                Step::Pending => pending = true,
+            }
+        }
         if with_keys {
             pending |= self.keys_of(ctx, &neighbors, &mut keys)? == Step::Pending;
         }
@@ -478,6 +522,7 @@ impl View {
             neighbors,
             keys,
             values,
+            edge_values,
         })))
     }
 

@@ -828,6 +828,7 @@ impl Materialized {
                     destination: t.destination.clone(),
                     out: &t.out,
                     in_: inc.as_ref().map(|c| c as &dyn crate::graph::Neighbors),
+                    columns: vec![],
                 })
                 .collect(),
             columns: Vec::new(),
