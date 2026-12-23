@@ -12,9 +12,9 @@
 //! ([`betweenness_weighted`]) counts equal-cost alternate paths as ties only when
 //! their total costs are *exactly* float-equal.
 //!
-//! Exact is `O(n · m)`. `sample = Some(frac)` runs Brandes from a `seed`-shuffled
-//! subset of `⌈frac · n⌉` sources and scales the result by `n / k` (the
-//! Brandes–Pich estimator); a shuffled subset (not a layout-correlated stride) is
+//! Exact is `O(n · m)`. `sample = Some(frac)` runs Brandes from a `seed`-derived
+//! random subset of `⌈frac · n⌉` sources and scales the result by `n / k` (the
+//! Brandes–Pich estimator); a random subset (not a layout-correlated stride) is
 //! unbiased, and the seed makes it reproducible. Sources run in parallel over
 //! fixed-size chunks whose partial vectors are combined in a fixed order, so the
 //! total is identical run to run at any thread count.
@@ -34,7 +34,7 @@ use crate::parallel::*;
 use super::bfs::{TentativeDistances, TotalF64};
 use super::closeness::{EveryNode, NodeSlots};
 use super::linked::Linked;
-use super::rng::{shuffled_order, DEFAULT_SEED};
+use super::rng::{sampled_order, DEFAULT_SEED};
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// Brandes chunk size: each chunk of this many sources is summed into its own
@@ -732,11 +732,12 @@ fn brandes_from_weighted(
 /// `None` → every node; `Some(frac)` → a deterministic, seed-derived random subset
 /// of `⌈frac · n⌉` sources, at least one when `n > 0`.
 ///
-/// A `seed`-shuffled subset (not an evenly-strided one): dense index order is
+/// A `seed`-derived random subset (not an evenly-strided one): dense index order is
 /// first-seen input order, which correlates with data layout (files sorted by
 /// community / crawl order), so a stride would be a *biased* sample for the
-/// Brandes–Pich `n/k` estimator. `shuffled_order(n, seed)[..k]` is unbiased and
-/// still fully reproducible given the seed. The subset is drawn over the
+/// Brandes–Pich `n/k` estimator. [`sampled_order`] is unbiased, still fully
+/// reproducible given the seed, and costs `O(k)`, not a shuffle of every node
+/// (URSA-100). The subset is drawn over the
 /// original node ids ([`Topology::original_ids`]), so a locality relabel
 /// (#172) samples the same nodes.
 pub(super) fn sample_sources(topo: &Topology, frac: Option<f64>, seed: Option<u64>) -> Vec<u32> {
@@ -749,10 +750,9 @@ pub(super) fn sample_sources(topo: &Topology, frac: Option<f64>, seed: Option<u6
             if k == 0 {
                 return Vec::new();
             }
-            let order = shuffled_order(n, seed.unwrap_or(DEFAULT_SEED));
-            order[..k]
-                .iter()
-                .map(|&o| topo.node_of_original(o))
+            sampled_order(n, k, seed.unwrap_or(DEFAULT_SEED))
+                .into_iter()
+                .map(|o| topo.node_of_original(o))
                 .collect()
         }
     }
@@ -1038,7 +1038,7 @@ mod tests {
             betweenness(&t, None, Some(0.5), Some(7)),
             "same seed must give the same sampled estimate"
         );
-        // sample_sources picks a seed-shuffled subset, so different seeds generally
+        // sample_sources picks a seed-derived subset, so different seeds generally
         // pick different sources (and here different estimates).
         let a = sample_sources(&Topology::build(7, vec![], vec![]), Some(0.5), Some(1));
         let b = sample_sources(&Topology::build(7, vec![], vec![]), Some(0.5), Some(2));

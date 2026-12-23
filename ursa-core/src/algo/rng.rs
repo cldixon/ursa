@@ -4,6 +4,8 @@
 //! `ursa-core`. (The frame-valued `random_walk` verb, which needs a
 //! general-purpose stream, uses the `rand` crate instead.)
 
+use rustc_hash::FxHashMap;
+
 use crate::prefetch::prefetch;
 
 /// Default seed for the `seed=None` case, so an unseeded run is still fully
@@ -99,9 +101,93 @@ pub(crate) fn shuffled_order(n: usize, seed: u64) -> Vec<u32> {
     order
 }
 
+/// A sample of at least one node in this many is drawn over an array of every
+/// node: past that, the map [`sampled_order`] keeps otherwise is the larger and
+/// slower of the two.
+const SAMPLE_DENSE_SHARE: usize = 16;
+
+/// `k` distinct nodes of `0..n` in random order, derived from `seed`: the
+/// start of a Fisher–Yates shuffle run from the first place up, which settles
+/// place `i` with its `i`-th draw and so can stop after `k` of them.
+///
+/// Only the places a swap has written differ from the identity, so for a small
+/// sample they are kept in a map, and the cost is `O(k)` however many nodes
+/// there are (URSA-100; shuffling 40M nodes to take four took 0.6 s). A large
+/// sample swaps in an array. The nodes and their order are the same either way.
+/// It is not the start of [`shuffled_order`], which settles its places from
+/// the last one down.
+pub(crate) fn sampled_order(n: usize, k: usize, seed: u64) -> Vec<u32> {
+    sampled_order_in(n, k, seed, k >= n / SAMPLE_DENSE_SHARE)
+}
+
+fn sampled_order_in(n: usize, k: usize, seed: u64, dense: bool) -> Vec<u32> {
+    let k = k.min(n);
+    // A fold constant of its own, so no stream is shared with the others here.
+    let mut rng = SplitMix64::new(seed ^ 0x9FB2_1C65_1E98_DF25);
+    if dense {
+        let mut order: Vec<u32> = (0..n as u32).collect();
+        for i in 0..k {
+            order.swap(i, i + rng.below(n - i));
+        }
+        order.truncate(k);
+        return order;
+    }
+    let mut moved: FxHashMap<usize, u32> = FxHashMap::default();
+    (0..k)
+        .map(|i| {
+            let j = i + rng.below(n - i);
+            // Place `i` is never read again, so only place `j` is written.
+            let at_i = moved.remove(&i).unwrap_or(i as u32);
+            if j == i {
+                at_i
+            } else {
+                moved.insert(j, at_i).unwrap_or(j as u32)
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sampled_order_is_the_same_from_the_map_and_the_array() {
+        for n in [0, 1, 2, 5, 100, 10_007] {
+            for k in [0, 1, 2, n / 20, n / 2, n, n + 3] {
+                for seed in [0, 1, DEFAULT_SEED] {
+                    let sparse = sampled_order_in(n, k, seed, false);
+                    assert_eq!(sparse, sampled_order_in(n, k, seed, true), "{n} {k} {seed}");
+                    assert_eq!(sparse, sampled_order(n, k, seed));
+                    // Distinct nodes of `0..n`, `k` of them.
+                    let mut nodes = sparse;
+                    nodes.sort_unstable();
+                    nodes.dedup();
+                    assert_eq!(nodes.len(), k.min(n));
+                    assert!(nodes.iter().all(|&v| (v as usize) < n));
+                }
+            }
+        }
+        // Pinned: which sources a seed picks is part of a sampled result.
+        assert_eq!(
+            sampled_order(1_000_000, 4, 1),
+            [953_091, 101_038, 315_412, 802_492]
+        );
+    }
+
+    #[test]
+    fn a_sampled_order_favours_no_node() {
+        // 10 nodes, 3 taken, 20,000 seeds: each node is expected 6000 times
+        // overall and 2000 times first, within five standard deviations.
+        let (mut taken, mut first) = ([0i64; 10], [0i64; 10]);
+        for seed in 0..20_000 {
+            let order = sampled_order_in(10, 3, seed, false);
+            first[order[0] as usize] += 1;
+            order.iter().for_each(|&v| taken[v as usize] += 1);
+        }
+        assert!(taken.iter().all(|&c| (c - 6000).abs() < 325), "{taken:?}");
+        assert!(first.iter().all(|&c| (c - 2000).abs() < 213), "{first:?}");
+    }
 
     /// The shuffle as it was before it drew its places ahead: one draw, one
     /// swap, from the last place down.
