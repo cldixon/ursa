@@ -52,6 +52,9 @@ pub enum UrsaStatement {
     ShowGraphs,
     /// `ATTACH [DATABASE] 'file.ursa' [AS name]`.
     Attach(Attach),
+    /// `COPY [PROPERTY] GRAPH name TO 'file.ugi'` and `… FROM 'file.ugi'`:
+    /// a graph's index to a graph file, and back (Labs).
+    CopyGraph(CopyGraph),
     /// DuckPGQ's setup, which Ursa needs no part of: `INSTALL duckpgq [FROM
     /// community]`, `LOAD duckpgq` and `SET active_grammar_extensions =
     /// ['duckpgq']` (URSA-140). Each runs as a no-op with a notice that
@@ -111,6 +114,15 @@ pub struct DescribeGraph {
     pub name: ObjectName,
 }
 
+/// [`UrsaStatement::CopyGraph`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyGraph {
+    pub name: ObjectName,
+    pub path: String,
+    /// `TO` (write the file) or `FROM` (read it).
+    pub to: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attach {
     pub path: String,
@@ -128,6 +140,7 @@ impl UrsaStatement {
             UrsaStatement::SummarizeGraph(_) => "SUMMARIZE PROPERTY GRAPH",
             UrsaStatement::ShowGraphs => "SHOW GRAPHS",
             UrsaStatement::Attach(_) => "ATTACH",
+            UrsaStatement::CopyGraph(_) => "COPY GRAPH",
             UrsaStatement::DuckPgqSetup(DuckPgqSetup::Install) => "INSTALL",
             UrsaStatement::DuckPgqSetup(DuckPgqSetup::Load) => "LOAD",
             UrsaStatement::DuckPgqSetup(DuckPgqSetup::SetGrammarExtensions) => "SET",
@@ -168,6 +181,13 @@ impl fmt::Display for UrsaStatement {
                 }
                 Ok(())
             }
+            UrsaStatement::CopyGraph(s) => write!(
+                f,
+                "COPY GRAPH {} {} '{}'",
+                s.name,
+                if s.to { "TO" } else { "FROM" },
+                s.path.replace('\'', "''")
+            ),
             UrsaStatement::DuckPgqSetup(s) => write!(f, "{}", s.text()),
         }
     }
@@ -416,6 +436,10 @@ impl<'a> UrsaParser<'a> {
                 .build()?
                 .parse_statement()?;
             return Ok(UrsaStatement::DataFusion(Box::new(statement)));
+        } else if self.word(0, "COPY")
+            && (self.word(1, "GRAPH") || (self.word(1, "PROPERTY") && self.word(2, "GRAPH")))
+        {
+            return Ok(self.parse_copy_graph()?);
         } else if self.word(0, "COPY") && !self.word(1, "INTO") {
             if let Some(statement) = crate::copy_options::parse_copy(&mut self.df)? {
                 return Ok(UrsaStatement::DataFusion(Box::new(statement)));
@@ -631,6 +655,25 @@ impl<'a> UrsaParser<'a> {
                  is accepted, and does nothing"
             ))),
         }
+    }
+
+    fn parse_copy_graph(&mut self) -> Result<UrsaStatement, ParserError> {
+        self.consume_word("COPY");
+        self.consume_word("PROPERTY");
+        self.consume_word("GRAPH");
+        let name = self.df.parser.parse_object_name(false)?;
+        let to = if self.consume_word("TO") {
+            true
+        } else if self.consume_word("FROM") {
+            false
+        } else {
+            return self.df.parser.expected(
+                "TO or FROM after COPY GRAPH name",
+                self.df.parser.peek_token(),
+            );
+        };
+        let path = self.df.parser.parse_literal_string()?;
+        Ok(UrsaStatement::CopyGraph(CopyGraph { name, path, to }))
     }
 
     fn parse_attach(&mut self) -> Result<UrsaStatement, ParserError> {

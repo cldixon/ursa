@@ -743,6 +743,28 @@ impl IndexCache {
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
     }
 
+    /// Hold `index` as the index for `key`, as if this cache had built it:
+    /// how an index read from a graph file (`super::graph_file`) is used by
+    /// every query over its graph after it. It replaces what the cache held
+    /// for the key's fingerprint.
+    pub fn insert(&self, key: (String, Vec<FileIdentity>), index: Arc<GraphIndex>) {
+        let (fingerprint, files) = key;
+        let cell = Arc::new(tokio::sync::OnceCell::new_with(Some(index)));
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        let used = self.clock.fetch_add(1, Ordering::Relaxed);
+        if !slots.contains_key(&fingerprint) && slots.len() >= CAPACITY {
+            if let Some(oldest) = slots
+                .iter()
+                .min_by_key(|(_, s)| s.used)
+                .map(|(k, _)| k.clone())
+            {
+                slots.remove(&oldest);
+            }
+        }
+        slots.insert(fingerprint, Slot { files, cell, used });
+        self.loads.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// The index for `key`, if it is built and cached; nothing is built.
     pub fn get(&self, key: &(String, Vec<FileIdentity>)) -> Option<Arc<GraphIndex>> {
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());

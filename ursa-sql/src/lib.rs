@@ -267,6 +267,7 @@ pub(crate) async fn run(ctx: &SessionContext, statement: UrsaStatement) -> Resul
         UrsaStatement::ShowGraphs => graph_ddl::show(ctx),
         UrsaStatement::DescribeGraph(statement) => graph_ddl::describe(ctx, statement).await,
         UrsaStatement::SummarizeGraph(statement) => graph_ddl::summarize(ctx, statement).await,
+        UrsaStatement::CopyGraph(statement) => graph_ddl::copy_graph(ctx, statement).await,
         UrsaStatement::DuckPgqSetup(setup) => {
             ursa_engine::notices::Notifier::of(ctx.state().config())
                 .say(ursa_engine::notices::NoticeLevel::On, || setup.notice());
