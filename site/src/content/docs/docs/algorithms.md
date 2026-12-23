@@ -724,6 +724,21 @@ SELECT * FROM hop(karate,
 
 The rows come back in no particular order; add `ORDER BY` when the order matters.
 
+To ask what a set of nodes reaches as a whole, set `per_seed => false`. The seeds then act as one source: one row per node reached, `distance` the fewest steps from any of them and `seed` the nearest one (of several as near, the first in the graph's node order). It is one search however many seeds there are, where the default runs one per seed and leaves you to take the least distance per node. Who is within two friendships of member 16 or member 26, and which of them is nearer:
+
+```sql
+SELECT seed, distance, count(*) AS members
+FROM hop(karate, seeds => [16, 26], steps => 2, direction => 'both', per_seed => false)
+GROUP BY seed, distance
+ORDER BY seed, distance;
+```
+
+```text
+SEEDTABLE
+```
+
+As the source of the search, the seeds are not rows, not even one that another seed reaches; the per-seed rows do hold such a pair. A node none of the seeds reaches has no row either.
+
 ### shortest_path
 
 `shortest_path` returns the path between two nodes, one edge per row, with its step number and the cost so far:
@@ -806,6 +821,19 @@ ORDER BY distance;
 ```
 
 When a node has several shortest paths, `distances` takes the one of fewest edges, and among those the one whose predecessor comes first in the graph's node order (the vertex table's order, or else the order the ids first appear in the edge table). So a query returns the same rows every time, on any number of threads. Weights must be non-negative.
+
+`source` also takes several nodes, a list or a query, and reads them as one source, as NetworkX's `multi_source_dijkstra` does: each is a row at distance 0 with no predecessor, and every other node is measured from the nearest of them. Following `predecessor` from a node leads back to that one. How far everyone in the club is from its two leaders:
+
+```sql
+SELECT distance, count(*) AS members
+FROM distances(karate, source => [0, 33], direction => 'both')
+GROUP BY distance
+ORDER BY distance;
+```
+
+```text
+SOURCETABLE
+```
 
 ### personalized_pagerank
 

@@ -80,7 +80,7 @@ pub use clustering::{
 };
 pub use components::{connected_components_strong, connected_components_weak};
 pub use degree::degree;
-pub use distances::{distances, distances_masked, Distances};
+pub use distances::{distances, distances_from_set_masked, distances_masked, Distances};
 pub use edge_betweenness::{
     edge_betweenness, edge_betweenness_weighted, edge_rows, undirected_edge_rows, EdgeScores,
 };
@@ -90,7 +90,8 @@ pub use flow::{
 };
 pub use hits::{avg_neighbor_degree, hits, Hits};
 pub use hop::{
-    k_hop, k_hop_distances_masked, k_hop_masked, k_hop_reached_masked, k_hop_reached_set,
+    k_hop, k_hop_distances_masked, k_hop_from_set_masked, k_hop_masked, k_hop_reached_masked,
+    k_hop_reached_set, nearest_seeds_masked,
 };
 pub use induced::{induced_edges, InducedEdges};
 pub use kcore::{core_number, core_number_over};

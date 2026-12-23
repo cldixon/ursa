@@ -14,6 +14,20 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **The reach of a set: `hop` and `distances` from many nodes as one
+  source** (URSA-180). From the crates.io study, where "what does this
+  advisory reach" ran one search per exposed crate and grouped millions of
+  rows. Checked against NetworkX 3.7 (`ursa-engine/tests/round8_reach.rs`):
+  - `hop(g, seeds => ..., per_seed => false)` runs one search from all the
+    seeds and returns one `(seed, id, distance)` row per node reached:
+    `distance` the fewest steps from any seed, `seed` the nearest one (a
+    tie: the first in node order). No seed is a row, not even one another
+    seed reaches. `per_seed => true`, the default, is `hop` as it was.
+  - `distances(g, source => ...)` takes several nodes, a list or a query,
+    as `nx.multi_source_dijkstra`: each is a row at distance 0, and every
+    other node is measured from the nearest, which its predecessors lead
+    back to. A list, or a query of several rows, was an error before.
+
 - **Two-stop capacity: `max_steps => 3` on `max_flow`, `max_flow_edges`
   and `min_cut`.** The airlines study's open gap: within three edges, an
   edge from a source can only be a path's first, one into a target only

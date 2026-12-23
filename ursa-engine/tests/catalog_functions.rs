@@ -697,6 +697,7 @@ name,param,type,default
 hop,seeds,node ids,required
 hop,steps,integer,1
 hop,direction,string,'out'
+hop,per_seed,boolean,true
 hop,exclude,node ids,NULL
 hop,exclude_edges,query,NULL
 shortest_path,source,node id,required
@@ -705,7 +706,7 @@ shortest_path,weight,expression,NULL
 shortest_path,direction,string,'out'
 shortest_path,exclude,node ids,NULL
 shortest_path,exclude_edges,query,NULL
-distances,source,node id,required
+distances,source,node ids,required
 distances,weight,expression,NULL
 distances,direction,string,'out'
 distances,max_distance,number or NULL,NULL
