@@ -325,6 +325,7 @@ fn build(
                 destination: "account".into(),
                 out: &out,
                 in_: with_in.then_some(&inc as &dyn ursa_format::graph::Neighbors),
+                columns: vec![],
             }],
             columns: vec![
                 Column {
@@ -428,6 +429,7 @@ fn run_config(
                 dir,
                 with_keys,
                 column: with_keys.then_some(score),
+                edge_column: None,
             };
             session.run(|ctx| view.one_hop(ctx, &q)).map(|_| ())
         })

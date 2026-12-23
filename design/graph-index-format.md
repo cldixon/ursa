@@ -204,6 +204,7 @@ question "which one is on the CDN" for every file.
 │ PAGE          adjacency, out       │  read by range
 │ PAGE          adjacency, in        │
 │ NCOL          node columns         │
+│ ECOL          edge columns         │
 ├────────────────────────────────────┤
 │ footer (16 bytes)                  │
 └────────────────────────────────────┘ file length
@@ -295,6 +296,7 @@ that `count x width = length`.
 | `KREC` | Key index records (4.9) | 12 | data |
 | `KBKT` | Key index bucket starts: `u32` a bucket, plus one | 4 | prelude if it fits, else open |
 | `NCOL` | A node column, fixed width (4.10) | 4 or 8 | data |
+| `ECOL` | An edge column, fixed width, in out-adjacency slot order (4.10) | 4 or 8 | data |
 | `TOPK` | A top-k list of a node column | 12 | prelude |
 | `DEAD` | Dead node ids, ascending `u32` | 4 | prelude |
 
@@ -362,7 +364,7 @@ are). The metadata is logical (what they mean).
 | `hot_nodes` | no (0) | Nodes `0 .. hot_nodes` are the most read (4.8) |
 | `groups` | no (none) | Runs of node ids of one vertex table, with their key column |
 | `key_indexes` | no | One per vertex table |
-| `edge_tables` | no | Each with `out`, `in`, and in a delta `del_out`, `del_in` |
+| `edge_tables` | no | Each with `out`, `in`, and in a delta `del_out`, `del_in`; in a base, optional `columns` (edge columns, as node columns but without `topk`) |
 | `columns` | no | Node columns |
 | `dead` | no | The index of the `DEAD` section |
 | `writer` | no | Who wrote the file |
@@ -663,14 +665,32 @@ costs:* a 1-hop that returns a neighbour's `name` needs a second system
 (Parquet by key). The measured mitigation is that keys and scores, the two
 columns almost every neighbourhood query wants, are in the file.
 
-**Edge ids and edge columns: specified in outline, not built.** The engine's
-index stores an edge's row number so that weights can be joined in. The plan:
-a fixed-width **edge column** section (`ECOL`, reserved) in out-adjacency slot
-order, read by the slot range of section 4.7; an edge id column is one of
-those, left out when it is the identity as today (#155). In-adjacency edge ids
-are derived, as in index version 7 (URSA-73). Until it exists, a `.ugi` file
-serves unweighted traversal only. This is the largest gap between the
-prototype and what the engine's index holds.
+**Edge columns.** An **edge column** (`ECOL`) is a flat array with one
+fixed-width value per out-edge of an edge table, in out-adjacency slot order:
+slot *s* is the *s*-th edge in the order the out pages list them (each node's
+targets ascending, ties by the edge's row). It is listed in its edge table's
+`columns` member, never has a top-k list, and is read like a node column: the
+4 KiB block around a slot range. A base only: a delta has none, and a reader
+asked for edge values over a table with deltas says *unsupported*. A 1-hop
+with an edge column (a weighted neighbourhood) costs the same three rounds as
+one with a node column: open, the node's pages, then the value blocks of its
+slot range.
+
+The bridge's whole-index export (`write_index`) writes these edge columns,
+which together carry everything the engine's index holds:
+
+| Column | Where | Meaning |
+|---|---|---|
+| `ursa.row` | edge column, `u32` or `u64` | the edge's row in the edge plan; the rows not listed are the rows the engine dropped (an endpoint with no vertex) |
+| any `f64` column | edge column | a weight, when the caller asks for one |
+| `ursa.original_id` | node column, `u32` | the node's id before a relabel, when the engine relabelled |
+| `properties.ursa.rows` | metadata | how many rows the edge plan had, kept or dropped |
+
+`read_index` rebuilds the engine's index from them: the edge ids are each
+row's rank among the kept rows, and the kept-rows bitmap is rebuilt when any
+row was dropped. In-adjacency edge ids are derived, as in index version 7
+(URSA-73). Properties stay in Parquet (above): an edge's properties are read
+from its source table through `ursa.row`, as the engine does today.
 
 ### 4.11 Dead nodes and statistics
 
@@ -1475,8 +1495,9 @@ one vertex table and one edge table:
 | In-adjacency chunk | in-adjacency pages |
 | Ids (`i64`, or string offsets + bytes) | key column |
 | Lookup table (kind 12) | key index |
-| Original ids (kind 13) | not carried: the file's order is the order |
-| Edge ids, weights chunks, kept-rows bitmap | **not carried yet** (4.10) |
+| Original ids (kind 13) | the `ursa.original_id` node column (4.10) |
+| Edge ids, kept-rows bitmap | the `ursa.row` edge column and `properties.ursa.rows` (4.10) |
+| Weights chunks | optional `f64` edge columns; the engine recomputes weights from Parquet today |
 | Index key (fingerprint, files) | `sources` of the snapshot |
 
 Path:

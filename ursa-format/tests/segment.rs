@@ -173,6 +173,7 @@ fn social(n: u32, order: Order) -> (Vec<String>, Csr, Vec<u8>, WriteOptions) {
                 destination: "person".into(),
                 out: &g,
                 in_: Some(&inc),
+                columns: vec![],
             }],
             columns: vec![Column {
                 name: "in_degree".into(),
@@ -243,6 +244,7 @@ fn reads_take_the_rounds_the_spec_says() {
                     dir: Direction::Out,
                     with_keys: true,
                     column: Some(col),
+                    edge_column: None,
                 },
             )
         })
@@ -313,6 +315,7 @@ fn directories_outside_the_prelude_cost_one_round_once() {
                 destination: "person".into(),
                 out: &g,
                 in_: Some(&inc),
+                columns: vec![],
             }],
             columns: vec![],
         },
@@ -346,6 +349,7 @@ fn directories_outside_the_prelude_cost_one_round_once() {
                             dir: Direction::Out,
                             with_keys: false,
                             column: None,
+                            edge_column: None,
                         },
                     )
                 })

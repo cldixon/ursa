@@ -237,6 +237,7 @@ impl Model {
                     destination: self.tables[*d].0.clone(),
                     out: &out[i],
                     in_: Some(&inc[i]),
+                    columns: vec![],
                 })
                 .collect(),
             columns: Vec::new(),

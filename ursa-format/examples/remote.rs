@@ -206,6 +206,7 @@ fn main() {
                 dir,
                 with_keys,
                 column: with_keys.then_some(score),
+                edge_column: None,
             };
             session.run(|ctx| view.one_hop(ctx, &q)).unwrap().unwrap();
         })

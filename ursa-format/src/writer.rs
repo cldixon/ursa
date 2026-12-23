@@ -34,8 +34,8 @@ use crate::error::{invalid, Result};
 use crate::graph::Neighbors;
 use crate::header::{
     self, align_up, crc32, encode_directory, encode_footer, Header, Section, Tag, FOOTER_LEN,
-    HEADER_LEN, MAJOR, MINOR, SECTION_ALIGN, SECTION_ENTRY_LEN, TAG_DEAD, TAG_KBKT, TAG_KCOL,
-    TAG_KREC, TAG_META, TAG_NCOL, TAG_PAGE, TAG_PDIR, TAG_PROOT, TAG_TOPK,
+    HEADER_LEN, MAJOR, MINOR, SECTION_ALIGN, SECTION_ENTRY_LEN, TAG_DEAD, TAG_ECOL, TAG_KBKT,
+    TAG_KCOL, TAG_KREC, TAG_META, TAG_NCOL, TAG_PAGE, TAG_PDIR, TAG_PROOT, TAG_TOPK,
 };
 use crate::keys::{build_key_index, KeyRef, KeyType, Keys, DEFAULT_BUCKET_RECORDS, RECORD_LEN};
 use crate::meta::{
@@ -118,6 +118,10 @@ pub struct EdgeTable<'a> {
     pub destination: String,
     pub out: &'a dyn Neighbors,
     pub in_: Option<&'a dyn Neighbors>,
+    /// Edge columns: one value an edge, in the out-adjacency's slot order
+    /// (each node's edges by ascending neighbour, as `out` gives them). An
+    /// edge's source row is one (section 4.10). No top-k: `topk` must be 0.
+    pub columns: Vec<Column>,
 }
 
 /// A node column's values, one a node id.
@@ -637,6 +641,38 @@ pub fn write_base(input: &BaseInput<'_>, opts: &WriteOptions) -> Result<Vec<u8>>
             }
             None => None,
         };
+        let mut columns: Vec<ColumnMeta> = Vec::new();
+        for c in &e.columns {
+            if c.values.len() as u64 != out.edges {
+                return Err(invalid!(
+                    "edge column {:?} of {:?} has {} values for {} edges",
+                    c.name,
+                    e.name,
+                    c.values.len(),
+                    out.edges
+                ));
+            }
+            if c.topk != 0 {
+                return Err(invalid!("edge column {:?} asks for a top-k list", c.name));
+            }
+            if columns.iter().any(|o| o.name == c.name) {
+                return Err(invalid!("edge column {:?} is given twice", c.name));
+            }
+            let ty = c.values.col_type();
+            let section = asm.add(
+                TAG_ECOL,
+                c.values.encode(),
+                out.edges,
+                ty.width(),
+                Place::Data,
+            );
+            columns.push(ColumnMeta {
+                name: c.name.clone(),
+                ty,
+                section,
+                topk: None,
+            });
+        }
         edge_tables.push(EdgeTableMeta {
             name: e.name.clone(),
             source: e.source.clone(),
@@ -645,6 +681,7 @@ pub fn write_base(input: &BaseInput<'_>, opts: &WriteOptions) -> Result<Vec<u8>>
             in_,
             del_out: None,
             del_in: None,
+            columns,
         });
     }
 
@@ -760,6 +797,7 @@ pub fn write_delta(input: &DeltaInput, opts: &WriteOptions) -> Result<Vec<u8>> {
             in_: Some(write_sparse_adjacency(&mut asm, flip(&e.add), opts)?),
             del_out: Some(write_sparse_adjacency(&mut asm, e.del.clone(), opts)?),
             del_in: Some(write_sparse_adjacency(&mut asm, flip(&e.del), opts)?),
+            columns: Vec::new(),
         });
     }
 

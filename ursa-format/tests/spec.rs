@@ -31,6 +31,7 @@ fn example(edges: &[(u32, u32)]) -> Vec<u8> {
                 destination: "person".into(),
                 out: &out,
                 in_: Some(&inc),
+                columns: vec![],
             }],
             columns: vec![],
         },
