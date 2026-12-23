@@ -4767,6 +4767,7 @@ dependencies = [
  "tokio",
  "url",
  "ursa-core",
+ "ursa-format",
  "ursa-io",
  "ursa-viz",
 ]

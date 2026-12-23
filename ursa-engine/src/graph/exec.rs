@@ -1907,6 +1907,31 @@ pub(crate) async fn index_under(
     }
 }
 
+/// The cache key of the index of the graph the first algorithm in `plan`
+/// runs over (its edge plan's fingerprint and the identities of the files it
+/// reads), without building anything. `Ok(None)` if `plan` runs no
+/// algorithm; `Some(None)` if the graph's index has no stable key (it reads
+/// something with no identity, such as a volatile function).
+pub(crate) async fn index_key_under(
+    plan: &Arc<dyn ExecutionPlan>,
+    context: &Arc<TaskContext>,
+) -> Result<Option<Option<(String, Vec<FileIdentity>)>>> {
+    let mut found = None;
+    plan.apply(|node| {
+        Ok(match node.downcast_ref::<GraphAlgorithmExec>() {
+            Some(exec) => {
+                found = Some((exec.shape.edges.clone(), Arc::clone(&exec.input)));
+                TreeNodeRecursion::Stop
+            }
+            None => TreeNodeRecursion::Continue,
+        })
+    })?;
+    match found {
+        Some((edges, input)) => Ok(Some(index_key(&edges, &input, context).await?)),
+        None => Ok(None),
+    }
+}
+
 /// The index, cached or built from the endpoint-only input.
 async fn unweighted_index(
     shape: &Edges,

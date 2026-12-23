@@ -45,6 +45,21 @@ pub(crate) async fn describe(ctx: &SessionContext, statement: DescribeGraph) -> 
     ctx.read_batch(graph::describe_graph(&ctx.state(), &name).await?)
 }
 
+/// `COPY GRAPH g TO 'file.ugi'` and `COPY GRAPH g FROM 'file.ugi'` (Labs,
+/// `ursa_engine::graph::graph_file`): a row saying what was moved.
+pub(crate) async fn copy_graph(
+    ctx: &SessionContext,
+    statement: crate::parser::CopyGraph,
+) -> Result<DataFrame> {
+    let name = graph_name(statement.name, normalizes(ctx))?;
+    let batch = if statement.to {
+        graph::graph_file::copy_to(ctx, &name, &statement.path).await?
+    } else {
+        graph::graph_file::copy_from(ctx, &name, &statement.path).await?
+    };
+    ctx.read_batch(batch)
+}
+
 /// DuckPGQ's `SUMMARIZE PROPERTY GRAPH g`: a row per vertex and edge table
 /// (see [`crate::summarize`]).
 pub(crate) async fn summarize(ctx: &SessionContext, statement: DescribeGraph) -> Result<DataFrame> {

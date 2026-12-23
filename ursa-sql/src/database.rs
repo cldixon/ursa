@@ -851,6 +851,7 @@ fn effect(ctx: &SessionContext, statement: &UrsaStatement) -> Result<Effect> {
         | UrsaStatement::SummarizeGraph(_)
         | UrsaStatement::ShowGraphs
         | UrsaStatement::Attach(_)
+        | UrsaStatement::CopyGraph(_)
         | UrsaStatement::DuckPgqSetup(_) => Effect::None,
         UrsaStatement::DataFusion(statement) => match statement.as_ref() {
             DFStatement::CreateExternalTable(t) if t.temporary => Effect::Session,
