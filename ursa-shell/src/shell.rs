@@ -193,6 +193,12 @@ pub const EXPLORE_COMMANDS: &[(&str, &str, &str)] = &[
         "List the steps of the exploration: each command and what it changed",
     ),
     (".hide", "ID…", "Hide nodes of the graph drawn"),
+    (
+        ".path",
+        "FROM TO ?in|out|both?",
+        "Add one shortest path between two nodes of the graph drawn, and highlight it: its \
+         nodes that are not shown and the edges among every node are added, as .expand adds them",
+    ),
     (".redo", "", "Redo the step .undo took back"),
     (".show", "ID…|all", "Show hidden nodes again"),
     (

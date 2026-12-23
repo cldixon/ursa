@@ -772,6 +772,9 @@ impl<'a> Evaluator<'a> {
                     topo, mask, sample, direction,
                 )])))
             }
+            Call::Eccentricity { direction } => one(Arc::new(UInt32Array::from(
+                stats::eccentricity(topo, mask, direction),
+            ))),
         }
     }
 

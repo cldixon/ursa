@@ -69,6 +69,12 @@ impl Pair {
             .collect()
     }
 
+    /// How many rows the human's query `sql` gives.
+    async fn rows(&mut self, sql: &str) -> u64 {
+        let r = self.you("query", json!({"sql": sql})).await.unwrap();
+        r["rows"].as_u64().unwrap()
+    }
+
     async fn shown(&mut self, graph: &str) -> (u64, u64) {
         let graphs = self.you("graphs", json!({})).await.unwrap();
         let g = graphs["graphs"]
@@ -750,4 +756,96 @@ async fn an_agent_without_focus_does_not_borrow_a_humans_tab() {
         "{step:?}"
     );
     assert_eq!(pair.shown("g1").await, before);
+}
+
+/// `explorer.nodes` and `explorer.edges` (URSA-29): what each tab shows, as
+/// tables, kept up with its steps and selections.
+#[tokio::test]
+async fn the_open_graphs_are_tables() {
+    let mut pair = Pair::new().await;
+    // Not there before any graph is open: the session defines nothing.
+    pair.events().await;
+    assert!(pair
+        .you("query", json!({"sql": "SELECT * FROM explorer.nodes"}))
+        .await
+        .is_err());
+
+    pair.you("graph.open", json!({"text": "club", "new": true}))
+        .await
+        .unwrap();
+    pair.events().await;
+    const NODES: &str = "SELECT * FROM explorer.nodes WHERE graph = 'g1'";
+    const EDGES: &str = "SELECT * FROM explorer.edges WHERE graph = 'g1'";
+    assert_eq!(pair.shown("g1").await, (6, 6));
+    assert_eq!(pair.rows(NODES).await, 6);
+    assert_eq!(pair.rows(EDGES).await, 6);
+
+    // A hide shows in both, as the tab counts it; and so does its undo.
+    pair.you(
+        "graph.explore",
+        json!({"graph": "g1", "command": ".hide 3"}),
+    )
+    .await
+    .unwrap();
+    pair.events().await;
+    assert_eq!(pair.shown("g1").await, (5, 3));
+    assert_eq!(pair.rows(NODES).await, 5);
+    assert_eq!(pair.rows(EDGES).await, 3);
+    assert_eq!(
+        pair.rows("SELECT * FROM explorer.nodes WHERE id = '3'")
+            .await,
+        0
+    );
+    pair.you("graph.explore", json!({"graph": "g1", "command": ".undo"}))
+        .await
+        .unwrap();
+    pair.events().await;
+    assert_eq!(pair.rows(NODES).await, 6);
+
+    // Selected nodes, and a join with the graph's own table by key.
+    pair.you("selection.set", json!({"nodes": [0, 1]}))
+        .await
+        .unwrap();
+    pair.events().await;
+    assert_eq!(
+        pair.rows("SELECT * FROM explorer.nodes WHERE selected AND id IN ('1', '2')")
+            .await,
+        2
+    );
+    assert_eq!(
+        pair.rows("SELECT * FROM explorer.nodes WHERE selected")
+            .await,
+        2
+    );
+    assert_eq!(
+        pair.rows("SELECT t.src FROM ties t JOIN explorer.selection s ON t.src = s.id")
+            .await,
+        2
+    );
+
+    // Edges name their ends by key.
+    assert_eq!(
+        pair.rows("SELECT * FROM explorer.edges WHERE src = '5' AND dst = '6'")
+            .await,
+        1
+    );
+
+    // A closed tab leaves them; with none open they go.
+    pair.you("graph.open", json!({"text": "club", "new": true}))
+        .await
+        .unwrap();
+    pair.you("graph.close", json!({"graph": "g1"}))
+        .await
+        .unwrap();
+    pair.events().await;
+    assert_eq!(pair.rows(NODES).await, 0);
+    assert_eq!(pair.rows("SELECT * FROM explorer.nodes").await, 6);
+    pair.you("graph.close", json!({"graph": "g2"}))
+        .await
+        .unwrap();
+    pair.events().await;
+    assert!(pair
+        .you("query", json!({"sql": "SELECT * FROM explorer.edges"}))
+        .await
+        .is_err());
 }

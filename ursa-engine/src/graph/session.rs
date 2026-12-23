@@ -42,6 +42,13 @@ pub(crate) fn late_ids_rule() -> Arc<dyn PhysicalOptimizerRule + Send + Sync> {
     Arc::new(super::late_ids::LateIds)
 }
 
+/// The logical optimizer rule that counts a match's paths per key instead
+/// of listing them (URSA-146).
+pub(crate) fn factorized_count_rule() -> Arc<dyn datafusion::optimizer::OptimizerRule + Send + Sync>
+{
+    Arc::new(super::factorized::FactorizedCount)
+}
+
 /// The physical optimizer rule, run last, that stops drawing the inputs a
 /// path search over a held index does not read.
 pub(crate) fn collapse_held_rule() -> Arc<dyn PhysicalOptimizerRule + Send + Sync> {

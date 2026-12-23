@@ -97,6 +97,7 @@ fn the_catalog_lists_every_function() {
             "density",
             "describe",
             "diameter",
+            "eccentricity",
             "edge_betweenness",
             "efficiency",
             "eigenvector",
@@ -275,6 +276,7 @@ fn weights_directions_and_dtypes_are_where_listed() {
         "katz",
         "avg_neighbor_degree",
         "efficiency",
+        "eccentricity",
     ] {
         assert_eq!(lookup(name).unwrap().directions(), ALL_DIRECTIONS, "{name}");
     }
@@ -328,6 +330,7 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             ("robustness", Some(Metric)),
             ("hits", Some(Metric)),
             ("avg_neighbor_degree", Some(Metric)),
+            ("eccentricity", Some(Metric)),
             ("layout_fa2", None),
             ("layout_fr", None),
             ("neighbors_agg", Some(Metric)),

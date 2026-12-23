@@ -973,6 +973,80 @@ impl Goals {
     }
 }
 
+/// A one-edge search's steps that end at a target, per start node, found
+/// from the targets' side (URSA-80). Mutuals, `(a)->(x)<-(b)` with `a` and
+/// `b` bound, search one edge from each of `a`'s neighbours `x` toward `b`:
+/// read from each `x`, that is the sum of their degrees, through a hub
+/// millions of edges; read from `b`, it is `b`'s degree once.
+///
+/// Each start's steps are the ones its own adjacency would give that reach
+/// a target, in the same order (edge-row order, an undirected self-loop
+/// once), so the search pushes the same prefixes to targets in the same
+/// order, and its rows are the same. It no longer pushes the prefixes to
+/// other nodes, which no path of one edge could keep.
+struct ToTargets {
+    /// Per start node, its steps `(target, edge)` in edge order.
+    steps: FxHashMap<u32, Vec<(u32, u32)>>,
+}
+
+impl ToTargets {
+    /// Whether reading from the targets is cheaper: their edges on the far
+    /// side are fewer than half the starts' (each start once per row, as it
+    /// is searched), and reading them builds no reverse adjacency that the
+    /// search would not build anyway.
+    fn cheaper(topology: &Topology, search: &Search, dense: &[Option<u32>], goals: &Goals) -> bool {
+        let reverse_built = topology.incoming_is_cheap();
+        let (near, far): (Degree, Degree) = match search.direction {
+            Direction::Right if !reverse_built => return false,
+            Direction::Right => (out_degree, in_degree),
+            Direction::Left => (in_degree, out_degree),
+            Direction::Any => (both_degree, both_degree),
+        };
+        let near: u64 = dense.iter().flatten().map(|&u| near(topology, u)).sum();
+        let far: u64 = goals.slots.keys().map(|&t| far(topology, t)).sum();
+        2 * far < near
+    }
+
+    fn new(topology: &Topology, direction: Direction, goals: &Goals) -> Self {
+        let mut steps: FxHashMap<u32, Vec<(u32, u32)>> = FxHashMap::default();
+        for &t in goals.slots.keys() {
+            // An edge `u -> t` is a step out of `u`; `t -> u` a step into it.
+            if direction != Direction::Left {
+                topology
+                    .incoming()
+                    .for_each_neighbor_row(t, |u, e| steps.entry(u).or_default().push((t, e)));
+            }
+            if direction != Direction::Right {
+                topology.out().for_each_neighbor_row(t, |u, e| {
+                    // Undirected, a self-loop is a step once, out of `t`.
+                    if !(direction == Direction::Any && u == t) {
+                        steps.entry(u).or_default().push((t, e));
+                    }
+                });
+            }
+        }
+        for list in steps.values_mut() {
+            list.sort_unstable_by_key(|&(_, e)| e);
+        }
+        ToTargets { steps }
+    }
+}
+
+/// A node's degree on one side of a topology.
+type Degree = fn(&Topology, u32) -> u64;
+
+fn out_degree(topology: &Topology, u: u32) -> u64 {
+    u64::from(topology.out().degree(u))
+}
+
+fn in_degree(topology: &Topology, u: u32) -> u64 {
+    u64::from(topology.incoming().degree(u))
+}
+
+fn both_degree(topology: &Topology, u: u32) -> u64 {
+    out_degree(topology, u) + in_degree(topology, u)
+}
+
 /// What every walker of one search shares.
 struct Plan<'a> {
     topology: &'a Topology,
@@ -982,6 +1056,9 @@ struct Plan<'a> {
     /// The starts' dense nodes.
     dense: &'a [Option<u32>],
     goals: Option<&'a Goals>,
+    /// A one-edge search's steps to its targets, read from the targets' side
+    /// ([`ToTargets`]), when that is the cheaper side.
+    to_targets: Option<&'a ToTargets>,
     known_only: bool,
     columns: PathColumns,
     restricted: bool,
@@ -1128,6 +1205,10 @@ impl<'a, T: States> Walker<'a, T> {
         let topology = self.plan.topology;
         let u = self.entries[at as usize].node;
         self.found.expanded += 1;
+        if let Some(to) = self.plan.to_targets {
+            let steps = to.steps.get(&u).map_or(&[][..], Vec::as_slice);
+            return self.extend_with(at, start, steps.iter().copied());
+        }
         if topology.out().is_packed() {
             return self.extend_packed(at, start, u);
         }
@@ -1595,6 +1676,27 @@ pub(crate) fn run_given(
     given: &Columns,
     max_paths: Option<usize>,
 ) -> Result<(Vec<RecordBatch>, usize)> {
+    run_sided(
+        topology, ids, edge_row, search, starts, targets, known_only, given, max_paths, None,
+    )
+}
+
+/// [`run_given`], reading a one-edge search's steps from its targets' side
+/// when `from_targets` says so, or when that side is cheaper if it is `None`
+/// ([`ToTargets::cheaper`]). The rows are the same either way.
+#[allow(clippy::too_many_arguments)]
+fn run_sided(
+    topology: &Topology,
+    ids: &IdMap,
+    edge_row: &(dyn Fn(u32) -> u64 + Sync),
+    search: &Search,
+    starts: &ArrayRef,
+    targets: Option<&ArrayRef>,
+    known_only: bool,
+    given: &Columns,
+    max_paths: Option<usize>,
+    from_targets: Option<bool>,
+) -> Result<(Vec<RecordBatch>, usize)> {
     let dense = ids
         .dense_from_array(starts.as_ref())
         .map_err(|e| DataFusionError::Execution(format!("in GRAPH_TABLE: {e}")))?;
@@ -1617,6 +1719,12 @@ pub(crate) fn run_given(
         // Built here, outside the walkers, if it is not yet.
         topology.incoming();
     }
+    let to_targets = goals.as_ref().and_then(|g| {
+        let one_edge = search.quantifier.min == 1 && search.quantifier.max == Some(1);
+        let take = one_edge
+            && from_targets.unwrap_or_else(|| ToTargets::cheaper(topology, search, &dense, g));
+        take.then(|| ToTargets::new(topology, search.direction, g))
+    });
     let n_nodes = topology.n_nodes();
     let width = min as usize + 1;
     let plan = Plan {
@@ -1626,6 +1734,7 @@ pub(crate) fn run_given(
         starts,
         dense: &dense,
         goals: goals.as_ref(),
+        to_targets: to_targets.as_ref(),
         known_only,
         columns,
         restricted,
@@ -1839,6 +1948,111 @@ mod tests {
             selector,
             mode,
         }
+    }
+
+    /// A one-edge search toward its targets gives the same rows, in the same
+    /// order, whether its steps are read from the starts or from the targets
+    /// (URSA-80): every direction, mode and selector, parallel edges,
+    /// self-loops, starts twice over or no node, targets twice over or no
+    /// node, plain and compressed.
+    #[test]
+    fn one_edge_from_the_targets_side_gives_the_same_rows() {
+        use datafusion::arrow::compute::concat_batches;
+
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n) as i64
+        };
+        // A hub (0) that most edges touch, parallel edges and self-loops.
+        let mut edges: Vec<(i64, i64)> = (0..400)
+            .map(|i| match i % 4 {
+                0 => (0, next(60)),
+                1 => (next(60), 0),
+                _ => (next(60), next(60)),
+            })
+            .collect();
+        edges.extend([(5, 5), (5, 5), (0, 0), (7, 9), (7, 9)]);
+        let lists = PathColumns {
+            vertices: true,
+            edges: true,
+            elements: true,
+        };
+        let all = Columns::all(Arc::new(schema(&DataType::Int64, lists)));
+        let starts: ArrayRef = Arc::new(Int64Array::from(vec![
+            Some(0),
+            Some(5),
+            None,
+            Some(7),
+            Some(999),
+            Some(0),
+            Some(3),
+            Some(9),
+        ]));
+        let targets: ArrayRef = Arc::new(Int64Array::from(vec![9, 5, 0, 0, 12, 4242]));
+        let (plain, ids) = index(&edges);
+        let (packed, _) = index(&edges);
+        let packed = packed.compressed(None);
+        for topology in [&plain, &packed] {
+            for direction in [Direction::Right, Direction::Left, Direction::Any] {
+                for mode in [Mode::Walk, Mode::Trail, Mode::Simple, Mode::Acyclic] {
+                    for selector in [Selector::All, Selector::Shortest(1), Selector::AllShortest] {
+                        let s = search(direction, 1, Some(1), selector, mode);
+                        let run = |from_targets| {
+                            let (batches, expanded) = run_sided(
+                                topology,
+                                &ids,
+                                &|e| u64::from(e) + 3,
+                                &s,
+                                &starts,
+                                Some(&targets),
+                                false,
+                                &all,
+                                Some(MAX_PATHS),
+                                Some(from_targets),
+                            )
+                            .unwrap();
+                            (concat_batches(all.schema(), &batches).unwrap(), expanded)
+                        };
+                        let (near, near_expanded) = run(false);
+                        let (far, far_expanded) = run(true);
+                        assert!(near.num_rows() > 0, "{s}");
+                        assert_eq!(near, far, "{s}");
+                        assert_eq!(near_expanded, far_expanded, "{s}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Mutuals through a hub read the hub's edges once, not each neighbour's.
+    #[test]
+    fn the_targets_side_is_taken_when_it_is_cheaper() {
+        // 0 and 1 both follow 2..50, and each of those is followed by 100 others.
+        let mut edges = Vec::new();
+        for x in 2..50 {
+            edges.push((0, x));
+            edges.push((1, x));
+            for f in 0..100 {
+                edges.push((1000 + x * 100 + f, x));
+            }
+        }
+        let (topology, ids) = index(&edges);
+        topology.incoming();
+        let starts: ArrayRef = Arc::new(Int64Array::from((2..50).collect::<Vec<i64>>()));
+        let dense = ids.dense_from_array(starts.as_ref()).unwrap();
+        let goals = Goals::new(&ids, &(Arc::new(Int64Array::from(vec![1])) as ArrayRef)).unwrap();
+        let left = search(Direction::Left, 1, Some(1), Selector::All, Mode::Walk);
+        assert!(ToTargets::cheaper(&topology, &left, &dense, &goals));
+        // From 0 to its 48 followees: 0's edges are far fewer than theirs.
+        let starts: ArrayRef = Arc::new(Int64Array::from(vec![0]));
+        let dense = ids.dense_from_array(starts.as_ref()).unwrap();
+        let followees: ArrayRef = Arc::new(Int64Array::from((2..50).collect::<Vec<i64>>()));
+        let goals = Goals::new(&ids, &followees).unwrap();
+        let right = search(Direction::Right, 1, Some(1), Selector::All, Mode::Walk);
+        assert!(!ToTargets::cheaper(&topology, &right, &dense, &goals));
     }
 
     /// A search that gives some of its columns (URSA-76) gives them as the
@@ -2357,6 +2571,7 @@ mod tests {
             starts,
             dense,
             goals: None,
+            to_targets: None,
             known_only: false,
             columns,
             restricted: s.mode != Mode::Walk,
