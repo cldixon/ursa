@@ -24,6 +24,7 @@ mod closeness;
 mod clustering;
 mod components;
 mod degree;
+pub(crate) mod delta_stepping;
 mod distances;
 mod edge_betweenness;
 mod flow;
