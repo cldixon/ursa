@@ -1,0 +1,13 @@
+name,version,betweenness,dependents
+typify-impl,0.11.0,2100.0,2
+ark-ec,0.6.0,1950.0,4
+url,2.5.9,1950.0,110
+reqwest,0.13.5,1742.0,39
+idna,1.1.0,1700.0,8
+ahash,0.8.17,1500.0,34
+idna_adapter,1.2.2,1400.0,1
+ed25519-dalek,3.0.0,1150.0,18
+sha2,0.11.3,1100.0,96
+stacker,0.1.25,1000.0,11
+digest,0.11.3,900.0,32
+icu_properties,2.4.0,900.0,5

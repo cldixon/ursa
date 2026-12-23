@@ -1,0 +1,11 @@
+crates,anchors
+442,"rustc-std-workspace-core, libc, log"
+374,"serde_json, bytes, futures-core"
+318,"serde, serde_core, autocfg"
+282,"num-traits, libm, bytemuck"
+267,"arbitrary, rustversion, getrandom"
+255,"proc-macro2, unicode-ident, quote"
+211,"unicode-width, valuable, lazy_static"
+156,"cc, regex, pkg-config"
+155,"memchr, sval, smallvec"
+120,"thiserror, wasm-bindgen, js-sys"

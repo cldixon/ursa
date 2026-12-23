@@ -1,0 +1,59 @@
+# Software supply chain on crates.io: when a crate has a vulnerability, what
+# depends on it, and which crates hold the ecosystem up. Every field is
+# described in usecases/_template/usecase.toml.
+
+slug = "crates"
+name = "Supply-chain blast radius on crates.io"
+story = "A crate has a vulnerability: which crates depend on it, how far does it reach, and which crates hold the Rust ecosystem up."
+
+# The index and the advisories are git repositories pinned to a commit; the
+# commit is the checksum (fetch.py checks it). The database dump (fetch.py
+# --dump) adds downloads and owner counts; it is rebuilt daily and can't be
+# pinned, so its snapshot and SHA-256 below are the ones the report used.
+[[sources]]
+name = "crates.io package index"
+git = "https://github.com/rust-lang/crates.io-index.git"
+commit = "2129856d9780dff9bd5a4c6031ac60a3f614134f"
+licence = "No licence stated; the public metadata cargo reads to resolve dependencies (https://github.com/rust-lang/crates.io-index)"
+snapshot = "2026-12-21 03:50 UTC"
+file = "crates.io-index"
+
+[[sources]]
+name = "RustSec advisory database"
+git = "https://github.com/rustsec/advisory-db.git"
+commit = "6fe4086e32f60eab01f048dee05c271c9b681994"
+licence = "CC0 1.0; https://github.com/rustsec/advisory-db/blob/main/LICENSE.txt"
+snapshot = "2026-12-20 22:22 UTC"
+file = "advisory-db"
+
+[[sources]]
+name = "crates.io database dump (downloads and owner counts only)"
+url = "https://static.crates.io/db-dump.tar.gz"
+licence = "crates.io data access policy; https://crates.io/data-access. Only per-crate counts are used: no owner names or ids"
+snapshot = "2026-12-21T02:00:18Z (crates.io commit b17b930)"
+sha256 = "48c9e6928e6b1147adb076e6a51e24dd909504041270c90027fbd30737a1e7f6"
+file = "db-dump"
+dump = true
+
+[sizes.sample]
+what = "The 3,000 most depended-on crates (by PageRank on all of crates.io) and the dependencies among them"
+data = "sample"
+machine = "any laptop, seconds; CI"
+
+[sizes.mid]
+what = "All of crates.io: every crate's latest release and its normal and build dependencies"
+data = "<cache>/mid"
+machine = "a 16 GB laptop, minutes (prep reads 9 GB of index files)"
+
+[sizes.full]
+what = "None yet: a version-level graph (every release, ~2M nodes) once the db dump is reachable"
+data = "<cache>/full"
+machine = "a 32 GB laptop"
+
+[engines]
+ursa = "0.17.0-dev"
+duckdb = "2.0.1"
+networkx = "3.7"
+
+[check]
+rel_tol = 1e-6

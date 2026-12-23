@@ -1,0 +1,13 @@
+advisory,package,date,fixed,direct,reach,title
+RUSTSEC-2021-0078,hyper,2021-07-07,true,3,3,Lenient `hyper` header parsing of `Content-Length` could allow request smuggling
+RUSTSEC-2021-0079,hyper,2021-07-07,true,3,3,Integer overflow in `hyper`'s parsing of the `Transfer-Encoding` header leads to data loss
+RUSTSEC-2026-0367,zip,2026-10-09,true,3,3,Insecure Preservation of SUID/SGID Bits during ZIP Extraction Leading to Potential Privilege Escalation
+RUSTSEC-2026-0368,zip,2026-10-09,true,3,3,zip: `ZipArchive::extract` creates symbolic links whose attacker-controlled targets are outside the destination directory
+RUSTSEC-2026-0369,zip,2026-10-10,true,3,3,ZipStreamReader::extract() and ZipArchive::extract() apply Unix permissions through symlinks without confining the target
+RUSTSEC-2026-0429,zip,2026-10-22,true,3,3,zip: `ZipArchive::extract` aborts the process on a symlink entry with a large declared size
+RUSTSEC-2026-0545,zip,2026-10-22,true,3,3,AES entries returned without checking their authentication code when the data ends early or is empty
+RUSTSEC-2026-0548,zip,2026-10-17,true,3,3,`ZipStreamReader` extracts entries under local-header names that can differ from the central directory
+RUSTSEC-2026-0620,curve25519-dalek,2026-11-29,true,2,3,Scalar Multiplication Arithmetic Bug in AVX-512 Backend
+RUSTSEC-2021-0124,tokio,2021-11-16,true,2,2,Data race when sending and receiving after closing a `oneshot` channel
+RUSTSEC-2024-0344,curve25519-dalek,2024-06-18,true,1,2,Timing variability in `curve25519-dalek`'s `Scalar29::sub`/`Scalar52::sub`
+RUSTSEC-2018-0003,smallvec,2018-07-19,true,1,1,Possible double free during unwinding in SmallVec::insert_many

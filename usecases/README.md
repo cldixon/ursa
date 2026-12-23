@@ -8,6 +8,7 @@ contract and agent playbook**; this page is the practical part.
 | Directory | What it is |
 |---|---|
 | [`airlines/`](airlines/) | The world's airline routes (OpenFlights): hubs, bridges, shortest trips, and what breaks when Denver closes |
+| [`crates/`](crates/) | Every crate on crates.io and the RustSec advisories: how far a vulnerability really reaches once version requirements are resolved, and which crates the ecosystem leans on |
 | [`karate/`](karate/) | Zachary's karate club: the worked example, the template filled in with the 34-member club that ships in `datasets/` |
 | [`_runner/`](_runner/) | The shared runner: one `ursa` process per step, timed and measured, answers checked |
 | [`_template/`](_template/) | Every file in the contract, to copy for a new use case |
