@@ -457,6 +457,12 @@ fn bench_scale(c: &mut Criterion) {
         g.bench_function(BenchmarkId::new("bfs_both", name), |b| {
             b.iter(|| bfs_distances(&packed, hub, Direction::Both))
         });
+        // Ten walks of twenty steps from each of 1000 nodes: most steps are
+        // at a hub, whose segment is decoded to pick one neighbour.
+        let starts: Vec<u32> = (0..1000).map(|i| i * 97).collect();
+        g.bench_function(BenchmarkId::new("random_walk", name), |b| {
+            b.iter(|| random_walk(&packed, &starts, 20, 10, Some(42)))
+        });
     }
 
     // Fifteen nodes in sixteen with no edge, as a vertex table of every user

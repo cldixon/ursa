@@ -245,7 +245,7 @@ fn visit_packed(adj: &Adjacency, u: u32, mask: Option<&EdgeMask>, f: &mut impl F
 /// [`Adjacency::for_each_neighbor`] on compressed segments, out of line.
 #[inline(never)]
 fn packed_for_each(p: &Packed, u: u32, f: impl FnMut(u32)) {
-    crate::packed::for_each(p.segment(u), f)
+    p.for_each(u, f)
 }
 
 /// [`Adjacency::any_neighbor`] on compressed segments, out of line.
@@ -258,7 +258,7 @@ fn packed_any(p: &Packed, u: u32, f: impl FnMut(u32) -> bool) -> bool {
 #[inline(never)]
 fn packed_into<'a>(p: &Packed, u: u32, buf: &'a mut Vec<u32>) -> &'a [u32] {
     buf.clear();
-    crate::packed::decode_into(p.segment(u), buf);
+    p.decode_into(u, buf);
     buf
 }
 
@@ -651,6 +651,16 @@ impl Adjacency {
                 &self.targets[s..e]
             }
             Some(p) => packed_into(p, u, buf),
+        }
+    }
+
+    /// The `k`-th neighbour of dense node `u`, in slot order, or `None` if it
+    /// has no more than `k`. A compressed segment is decoded up to it only.
+    #[inline]
+    pub fn nth_neighbor(&self, u: u32, k: usize) -> Option<u32> {
+        match &self.packed {
+            None => self.plain_neighbors(u).get(k).copied(),
+            Some(p) => p.nth(u, k),
         }
     }
 
@@ -1278,7 +1288,7 @@ impl Adjacency {
                 let out =
                     unsafe { std::slice::from_raw_parts_mut((addr as *mut u32).add(s), e - s) };
                 let mut k = 0;
-                crate::packed::for_each(p.segment(u as u32), |v| {
+                p.for_each(u as u32, |v| {
                     out[k] = v;
                     k += 1;
                 });
@@ -1359,7 +1369,7 @@ pub(crate) fn transpose_packed_parts(
     let hist = |&(lo, hi): &(usize, usize)| {
         let mut h = vec![0u32; n];
         for u in lo..hi {
-            crate::packed::for_each(p.segment(u as u32), |v| h[v as usize] += 1);
+            p.for_each(u as u32, |v| h[v as usize] += 1);
         }
         h
     };
@@ -1382,7 +1392,7 @@ pub(crate) fn transpose_packed_parts(
         let (lo, hi) = ranges[c];
         for u in lo..hi {
             let mut k = out.offsets[u] as usize;
-            crate::packed::for_each(p.segment(u as u32), |v| {
+            p.for_each(u as u32, |v| {
                 let pos = base[v as usize] as usize;
                 base[v as usize] += 1;
                 // SAFETY: `pos < m`, claimed by exactly one (chunk, slot).

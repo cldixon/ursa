@@ -13,6 +13,11 @@
 //! its slot offsets beside them, so a node's degree and its range of edge
 //! ids are read without decoding (see [`Adjacency`]).
 //!
+//! On x86-64 [`Packed::for_each`] and [`Packed::decode_into`] decode a block
+//! of values at a time, four in a step, with SSSE3 when the CPU has it
+//! (URSA-83, see `simd`); elsewhere, and for a segment at the very end of the
+//! bytes, a byte at a time. The values are the same.
+//!
 //! Decoding streams: a kernel that reads a segment front to back
 //! ([`Adjacency::for_each_neighbor`]) decodes it as it goes, and one that
 //! needs a slice decodes it into a scratch buffer of its own
@@ -21,6 +26,9 @@
 //! [`Adjacency`]: crate::topology::Adjacency
 //! [`Adjacency::for_each_neighbor`]: crate::topology::Adjacency::for_each_neighbor
 //! [`Adjacency::neighbors_in`]: crate::topology::Adjacency::neighbors_in
+
+#[cfg(target_arch = "x86_64")]
+use std::mem::MaybeUninit;
 
 use arrow::buffer::ScalarBuffer;
 
@@ -43,9 +51,276 @@ impl Packed {
         &self.bytes[s..e]
     }
 
+    /// Call `f` with each of node `u`'s neighbours, in order.
+    #[inline]
+    pub fn for_each(&self, u: u32, f: impl FnMut(u32)) {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(mut blocks) = simd::Blocks::new(self, u) {
+            let mut f = f;
+            let mut buf = [const { MaybeUninit::uninit() }; simd::BLOCK];
+            while !blocks.is_done() {
+                for &v in blocks.next_into(&mut buf) {
+                    f(v);
+                }
+            }
+            return;
+        }
+        for_each(self.segment(u), f)
+    }
+
+    /// Node `u`'s `k`-th neighbour, or `None` if it has no more than `k`: the
+    /// segment is decoded up to it only.
+    pub fn nth(&self, u: u32, mut k: usize) -> Option<u32> {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(mut blocks) = simd::Blocks::new(self, u) {
+            let mut buf = [const { MaybeUninit::uninit() }; simd::BLOCK];
+            while !blocks.is_done() {
+                let block = blocks.next_into(&mut buf);
+                if let Some(&v) = block.get(k) {
+                    return Some(v);
+                }
+                k -= block.len();
+            }
+            return None;
+        }
+        let mut found = None;
+        any(self.segment(u), |v| {
+            found = (k == 0).then_some(v);
+            k = k.wrapping_sub(1);
+            found.is_some()
+        });
+        found
+    }
+
+    /// Append node `u`'s neighbours to `out`.
+    #[inline]
+    pub fn decode_into(&self, u: u32, out: &mut Vec<u32>) {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(mut blocks) = simd::Blocks::new(self, u) {
+            // At most one value a byte, and room for the last block.
+            out.reserve(self.segment(u).len() + simd::BLOCK);
+            while !blocks.is_done() {
+                let n = blocks.next_into(out.spare_capacity_mut()).len();
+                // SAFETY: the block's values were just written there.
+                unsafe { out.set_len(out.len() + n) };
+            }
+            return;
+        }
+        decode_into(self.segment(u), out)
+    }
+
     /// The bytes held, offsets included.
     pub fn heap_bytes(&self) -> usize {
         self.bytes.len() + 8 * self.byte_offsets.len()
+    }
+}
+
+/// The segments decoded four values at a time (URSA-83): Masked VByte
+/// (Plaisance, Kurz and Lemire, 2015) over the same bytes. The continuation
+/// bits of the next twelve bytes index a table of shuffles, each laying out
+/// up to four varints, one a 32-bit lane; two multiply-adds squeeze out the
+/// continuation bits and two shifted adds sum the gaps.
+#[cfg(target_arch = "x86_64")]
+mod simd {
+    use std::arch::x86_64::*;
+    use std::mem::MaybeUninit;
+
+    use super::Packed;
+
+    /// The room a block of values takes.
+    pub const BLOCK: usize = 64;
+
+    /// The bytes whose continuation bits are read at once, the most read past
+    /// the position of a step.
+    const AHEAD: usize = 64;
+
+    /// Reads one segment, a block of values at a time.
+    ///
+    /// `at < end` implies `at + AHEAD <= bytes.len()`, and one is only made on
+    /// a CPU with SSSE3 and POPCNT.
+    pub struct Blocks<'a> {
+        bytes: &'a [u8],
+        at: usize,
+        end: usize,
+        prev: u32,
+    }
+
+    impl<'a> Blocks<'a> {
+        /// Node `u`'s segment, unless the CPU lacks the instructions or the
+        /// segment is so near the end of the bytes that a step at its last
+        /// byte would read past them.
+        #[inline]
+        pub fn new(p: &'a Packed, u: u32) -> Option<Blocks<'a>> {
+            let bytes = &p.bytes[..];
+            let at = p.byte_offsets[u as usize] as usize;
+            let end = p.byte_offsets[u as usize + 1] as usize;
+            (end.checked_add(AHEAD - 1)? <= bytes.len()
+                && is_x86_feature_detected!("ssse3")
+                && is_x86_feature_detected!("popcnt"))
+            .then_some(Blocks {
+                bytes,
+                at,
+                end,
+                prev: 0,
+            })
+        }
+
+        #[inline]
+        pub fn is_done(&self) -> bool {
+            self.at >= self.end
+        }
+
+        /// The next values, written to the front of `out`, which has room
+        /// for [`BLOCK`].
+        #[inline]
+        pub fn next_into<'b>(&mut self, out: &'b mut [MaybeUninit<u32>]) -> &'b [u32] {
+            assert!(out.len() >= BLOCK);
+            // SAFETY: the CPU has the instructions (`new`), `out` has room,
+            // and the first `n` values are written.
+            unsafe {
+                let n = self.fill(out.as_mut_ptr().cast());
+                std::slice::from_raw_parts(out.as_ptr().cast(), n)
+            }
+        }
+
+        /// Write the next values to `out`; how many.
+        ///
+        /// # Safety
+        ///
+        /// The CPU has the features, and `out` has room for [`BLOCK`] values.
+        #[target_feature(enable = "ssse3,popcnt")]
+        unsafe fn fill(&mut self, out: *mut u32) -> usize {
+            let (index, shuffles) = &TABLE;
+            let (mut at, end) = (self.at, self.end);
+            let mut prev = _mm_set1_epi32(self.prev as i32);
+            let mut n = 0;
+            // The continuation bits of the `known` bytes from `at` on. Read
+            // well ahead, so that a step waits on the table for where it
+            // starts, not on the bytes too.
+            let (mut bits, mut known) = (0u64, 0);
+            while at < end && n <= BLOCK - 4 {
+                // Every read below is in bounds: `at < end` (see `Blocks`).
+                if known < 12 {
+                    bits = continuations(self.bytes.as_ptr().add(at));
+                    known = AHEAD;
+                }
+                let raw = _mm_loadu_si128(self.bytes.as_ptr().add(at).cast());
+                let entry = usize::from(index[(bits & 0xfff) as usize]);
+                let mut count = entry >> 9 & 7;
+                if count == 0 {
+                    // A gap of five bytes.
+                    let (v, next) = super::next(self.bytes, at, _mm_cvtsi128_si32(prev) as u32);
+                    out.add(n).write(v);
+                    prev = _mm_set1_epi32(v as i32);
+                    at = next;
+                    known = 0;
+                    n += 1;
+                    continue;
+                }
+                // Seven bits a byte to 14 a pair, then 28 a lane.
+                let shuffle = shuffles.get_unchecked(entry & 0x1ff);
+                let x = _mm_shuffle_epi8(raw, _mm_loadu_si128(shuffle.as_ptr().cast()));
+                let x = _mm_and_si128(x, _mm_set1_epi8(0x7f));
+                let x = _mm_maddubs_epi16(_mm_set1_epi16(0x8001_u16 as i16), x);
+                let x = _mm_madd_epi16(x, _mm_set1_epi32(0x4000_0001));
+                // The running sums, on from `prev`.
+                let x = _mm_add_epi32(x, _mm_slli_si128::<4>(x));
+                let x = _mm_add_epi32(x, _mm_slli_si128::<8>(x));
+                let x = _mm_add_epi32(x, prev);
+                // Room for four: `n <= BLOCK - 4`.
+                _mm_storeu_si128(out.add(n).cast(), x);
+                prev = _mm_shuffle_epi32::<0xff>(x);
+                let len = entry >> 12;
+                let next = at + len;
+                if next > end {
+                    // The varints past the end are the next segment's.
+                    let ends = !bits & ((1 << (end - at)) - 1);
+                    count = count.min(ends.count_ones() as usize);
+                }
+                n += count;
+                at = next;
+                bits >>= len;
+                known -= len;
+            }
+            self.at = at;
+            self.prev = _mm_cvtsi128_si32(prev) as u32;
+            n
+        }
+    }
+
+    /// The top bits of the [`AHEAD`] bytes at `p`, the first byte's lowest.
+    ///
+    /// # Safety
+    ///
+    /// The bytes can be read.
+    #[inline]
+    #[target_feature(enable = "ssse3")]
+    unsafe fn continuations(p: *const u8) -> u64 {
+        let top = |k: usize| {
+            // SAFETY: the caller's bytes `16 * k..16 * k + 16`.
+            let x = unsafe { _mm_loadu_si128(p.add(16 * k).cast()) };
+            u64::from(_mm_movemask_epi8(x) as u32) << (16 * k)
+        };
+        top(0) | top(1) | top(2) | top(3)
+    }
+
+    /// The shuffles, and by the continuation bits of twelve bytes, which one
+    /// they take: its number in the low 9 bits, then the varints it lays out
+    /// (3 bits, 0 when the first is over four bytes long), then their bytes
+    /// (4 bits).
+    static TABLE: ([u16; 4096], [[u8; 16]; SHUFFLES]) = table();
+
+    /// The distinct shuffles.
+    const SHUFFLES: usize = 306;
+
+    const fn table() -> ([u16; 4096], [[u8; 16]; SHUFFLES]) {
+        let mut index = [0u16; 4096];
+        let mut shuffles = [[0xff; 16]; SHUFFLES];
+        // Shuffle 0 takes nothing.
+        let mut n = 1;
+        let mut bits = 0;
+        while bits < 4096 {
+            let mut shuffle = [0xff; 16];
+            let (mut at, mut count) = (0, 0);
+            while count < 4 {
+                let mut len = 1;
+                while at + len <= 12 && bits >> (at + len - 1) & 1 == 1 {
+                    len += 1;
+                }
+                if at + len > 12 || len > 4 {
+                    break;
+                }
+                let mut b = 0;
+                while b < len {
+                    shuffle[4 * count + b] = (at + b) as u8;
+                    b += 1;
+                }
+                at += len;
+                count += 1;
+            }
+            let mut k = 0;
+            while k < n && !same(&shuffles[k], &shuffle) {
+                k += 1;
+            }
+            if k == n {
+                shuffles[n] = shuffle;
+                n += 1;
+            }
+            index[bits] = (k | count << 9 | at << 12) as u16;
+            bits += 1;
+        }
+        (index, shuffles)
+    }
+
+    const fn same(a: &[u8; 16], b: &[u8; 16]) -> bool {
+        let mut k = 0;
+        while k < 16 {
+            if a[k] != b[k] {
+                return false;
+            }
+            k += 1;
+        }
+        true
     }
 }
 
@@ -236,6 +511,92 @@ mod tests {
         assert_eq!(varint_len(127), 1);
         assert_eq!(varint_len(128), 2);
         assert_eq!(varint_len(u32::MAX), 5);
+    }
+
+    /// A graph's segments decoded by [`Packed`] (in blocks where the CPU can)
+    /// are the values encoded, whatever the gaps' lengths, the segments'
+    /// degrees and where they end.
+    #[test]
+    fn packed_segments_decode_to_their_values() {
+        // xorshift64.
+        let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 16) % n
+        };
+        // The most bits a gap has: one-byte gaps only up to all five lengths.
+        for bits in [1, 7, 8, 14, 15, 21, 22, 28, 32] {
+            for last_degree in 0..20 {
+                let mut segments: Vec<Vec<u32>> = Vec::new();
+                for k in 0..150u64 {
+                    let degree = if k == 149 { last_degree } else { below(k + 1) };
+                    let mut v = 0u32;
+                    let mut seg = Vec::new();
+                    for _ in 0..degree {
+                        let bits = 1 + below(bits);
+                        let gap = below(1 << bits);
+                        let Some(next) = v.checked_add(gap as u32) else {
+                            break;
+                        };
+                        v = next;
+                        seg.push(v);
+                    }
+                    segments.push(seg);
+                }
+                let (mut byte_offsets, mut bytes) = (vec![0u64], Vec::new());
+                for seg in &segments {
+                    let at = bytes.len();
+                    bytes.resize(at + segment_len(seg), 0);
+                    encode_segment(seg, &mut bytes[at..]);
+                    byte_offsets.push(bytes.len() as u64);
+                }
+                let packed = Packed {
+                    byte_offsets: byte_offsets.into(),
+                    bytes: bytes.into(),
+                };
+                for (u, seg) in segments.iter().enumerate() {
+                    let mut one = Vec::new();
+                    packed.for_each(u as u32, |v| one.push(v));
+                    assert_eq!(&one, seg);
+                    for k in [0, 1, seg.len() / 2, seg.len().saturating_sub(1), seg.len()] {
+                        assert_eq!(packed.nth(u as u32, k), seg.get(k).copied());
+                    }
+                    // Appended after what the buffer holds.
+                    let mut all = vec![7];
+                    packed.decode_into(u as u32, &mut all);
+                    assert_eq!((all[0], &all[1..]), (7, &seg[..]));
+                }
+            }
+        }
+    }
+
+    /// Bytes that are no valid segments (a damaged file's) decode to
+    /// something, or panic, but never read out of bounds or loop for ever.
+    #[test]
+    fn damaged_bytes_end() {
+        let mut x = 1u64;
+        let bytes: Vec<u8> = (0..4000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 24) as u8 | if x & 3 == 0 { 0 } else { 0x80 }
+            })
+            .collect();
+        let packed = Packed {
+            byte_offsets: (0..=400).map(|u| u * 10).collect::<Vec<u64>>().into(),
+            bytes: bytes.into(),
+        };
+        for u in 0..400 {
+            let decoded = std::panic::catch_unwind(|| {
+                let mut n = 0;
+                packed.for_each(u, |_| n += 1);
+                n
+            });
+            assert!(decoded.unwrap_or(0) <= 10);
+        }
     }
 
     #[test]

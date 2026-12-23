@@ -75,8 +75,10 @@ pub fn random_walk_masked(
         let mut cur = starts[id / per_start];
         nodes.push(cur);
         for _ in 0..steps {
-            let nbrs = match mask {
-                None => out.neighbors_in(cur, kept),
+            // The neighbours to pick from are counted first: unmasked, that
+            // takes no decode of a compressed segment, only the pick does.
+            let n_nbrs = match mask {
+                None => out.degree(cur) as usize,
                 Some(m) => {
                     kept.clear();
                     out.for_each_neighbor_row(cur, |v, e| {
@@ -84,16 +86,20 @@ pub fn random_walk_masked(
                             kept.push(v);
                         }
                     });
-                    &kept[..]
+                    kept.len()
                 }
             };
-            if nbrs.is_empty() {
+            if n_nbrs == 0 {
                 break; // dead end — the walk stops here
             }
             // Sampled as a u64, not a usize: `gen_range` over usize draws
             // 64 bits on 64-bit targets and 32 on wasm32, so the same seed
             // would walk differently in the browser.
-            cur = nbrs[rng.gen_range(0..nbrs.len() as u64) as usize];
+            let k = rng.gen_range(0..n_nbrs as u64) as usize;
+            cur = match mask {
+                None => out.nth_neighbor(cur, k).expect("a slot of the segment"),
+                Some(_) => kept[k],
+            };
             nodes.push(cur);
         }
     };
