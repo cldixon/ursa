@@ -23,6 +23,7 @@ mod centrality;
 mod closeness;
 mod clustering;
 mod components;
+mod dag;
 mod degree;
 mod distances;
 mod edge_betweenness;
@@ -79,6 +80,9 @@ pub use clustering::{
     clustering_coefficient, clustering_from_degrees, clustering_from_triangles, weighted_clustering,
 };
 pub use components::{connected_components_strong, connected_components_weak};
+pub use dag::{
+    find_cycle, longest_path, topological_sort, Cycle, Cyclic, LongestPath, TopologicalOrder,
+};
 pub use degree::degree;
 pub use distances::{distances, distances_masked, Distances};
 pub use edge_betweenness::{

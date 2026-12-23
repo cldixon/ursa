@@ -1,6 +1,7 @@
 //! The traversals in SQL: `hop`, `shortest_path`, `distances`, `random_walk`,
-//! `induced_edges`, `max_flow`, `max_flow_edges`, `min_cut` and
-//! `personalized_pagerank`.
+//! `induced_edges`, `max_flow`, `max_flow_edges`, `min_cut`,
+//! `personalized_pagerank`, `topological_sort`, `find_cycle` and
+//! `longest_path`.
 //!
 //! A traversal returns rows of its own (reached pairs, path edges, walk
 //! steps), not one row per node, and some of its parameters are sets of node
@@ -32,7 +33,9 @@
 //! for, and `distances` (URSA-128), the distance from one source to every
 //! node it reaches, to NetworkX's values; `max_flow` and `min_cut`
 //! (URSA-130) are the maximum flow between two nodes and the edges that
-//! bound it, and `max_flow_edges` the flow on each edge.
+//! bound it, and `max_flow_edges` the flow on each edge. `topological_sort`,
+//! `find_cycle` and `longest_path` (URSA-183) are for dependency graphs: the
+//! first and last need a graph without cycles, and are an error on any other.
 
 use std::sync::Arc;
 
@@ -43,9 +46,10 @@ use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::{
-    distances_masked, induced_edges, k_hop_distances_masked, max_flow_between,
-    max_flow_edges_between, personalized_pagerank, random_walk_masked, shortest_path_masked,
-    shortest_path_weighted_with_cost_masked, FlowError, PageRankParams, MAX_HOPS_SUPPORTED,
+    distances_masked, find_cycle, induced_edges, k_hop_distances_masked, longest_path,
+    max_flow_between, max_flow_edges_between, personalized_pagerank, random_walk_masked,
+    shortest_path_masked, shortest_path_weighted_with_cost_masked, topological_sort, Cyclic,
+    FlowError, PageRankParams, MAX_HOPS_SUPPORTED,
 };
 use ursa_core::catalog::{
     direction_name, parse_direction, Caveat, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
@@ -53,6 +57,7 @@ use ursa_core::catalog::{
 use ursa_core::{Direction, IdMap, Topology};
 
 use super::exclude::Masked;
+use super::exec::sql_text;
 use super::functions::{
     direction_arg, expected_text, plan, range_text, sql_value, takes, unknown_param_text, Given,
     Literal,
@@ -286,6 +291,16 @@ const DIRECTION: TraversalParam = param(
     TraversalParamType::Param(ParamType::Direction(ALL_DIRECTIONS)),
     Some(Value::Str("out")),
     "Follow out-edges, in-edges, or both (the undirected view).",
+);
+
+/// The direction of a function over a directed acyclic graph, where an edge
+/// read both ways would be a cycle.
+const DAG_DIRECTION: TraversalParam = param(
+    "direction",
+    TraversalParamType::Param(ParamType::Direction(&["out", "in"])),
+    Some(Value::Str("out")),
+    "'out': an edge's source comes before its destination (source is needed by destination). \
+     'in': its destination comes first (source depends on destination).",
 );
 
 /// Every traversal.
@@ -618,6 +633,89 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
         ],
         strict_ids: true,
     },
+    TraversalSpec {
+        name: "topological_sort",
+        summary: "The nodes of a directed acyclic graph in dependency order: one (id, position, \
+                  layer) row per node, ordered by position (from 0), every edge running from an \
+                  earlier node to a later one. layer is 0 for a node no edge enters, else one \
+                  more than the largest layer among the nodes with an edge into it, so the nodes \
+                  of a layer do not depend on each other. Nodes go by layer, then by the graph's \
+                  node order. With direction 'in' edges are read as 'depends on': an edge's \
+                  destination comes before its source. A graph with a cycle, a self-loop \
+                  included, has no such order and is an error; find_cycle gives a cycle.",
+        networkx: Some(
+            "nx.topological_generations(G): layer; nx.topological_sort(G) is a valid order too, \
+             ties aside (in: on G.reverse())",
+        ),
+        params: &[DAG_DIRECTION],
+        outputs: &[
+            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+            out("position", OutputType::Int64, None),
+            out("layer", OutputType::Int64, Some(provenance::ROLE_METRIC)),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "find_cycle",
+        summary: "One cycle of directed edges: one (src, dst, edge, step) row per edge, in order, \
+                  each edge starting where the one before ends and the last ending where the \
+                  first starts; edge is its row in the edge table and step its 0-based position. \
+                  No rows if the graph has none, that is, if it is a directed acyclic graph. A \
+                  self-loop is a cycle of one edge, and a -> b with b -> a one of two. A graph \
+                  can have many cycles; this is one, the same every run, and no shorter one \
+                  passes through the node it starts at. With a source, only a cycle source \
+                  reaches: through source itself if there is one.",
+        networkx: Some(
+            "nx.find_cycle(G, source) (a cycle, not always the same one; NetworkX raises \
+             NetworkXNoCycle where this has no rows); no rows: \
+             nx.is_directed_acyclic_graph(G)",
+        ),
+        params: &[param(
+            "source",
+            TraversalParamType::Node,
+            Some(Value::Null),
+            "Look only for a cycle that can be reached from this node: an id, or a query of one \
+             value. Null looks in the whole graph.",
+        )],
+        outputs: &[
+            out("src", OutputType::Id, Some(provenance::ROLE_SRC)),
+            out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
+            out("edge", OutputType::Int64, Some(provenance::ROLE_EDGE)),
+            out("step", OutputType::Int64, Some(provenance::ROLE_STEP)),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "longest_path",
+        summary: "The longest path of a directed acyclic graph (its critical path): one row per \
+                  edge, in order, with its 0-based position (step) and the cost from the path's \
+                  start to its end, as shortest_path's. The longest is the one of greatest total \
+                  weight, or without a weight of the most edges. Of several, one of the most \
+                  edges, then the one whose end, and each predecessor back from it, comes first \
+                  in the graph's node order. Of parallel edges the heaviest counts. No rows if \
+                  the graph has no edges. With direction 'in' the path runs against the edges. A \
+                  graph with a cycle is an error; find_cycle gives a cycle.",
+        networkx: Some(
+            "nx.dag_longest_path(G, weight=...) (unweighted: weight=None); the last cost is \
+             nx.dag_longest_path_length",
+        ),
+        params: &[
+            param(
+                "weight",
+                TraversalParamType::Param(ParamType::Weight),
+                Some(Value::Null),
+                "A non-negative weight per edge, summed along a path; null counts the edges.",
+            ),
+            DAG_DIRECTION,
+        ],
+        outputs: &[
+            out("src", OutputType::Id, Some(provenance::ROLE_SRC)),
+            out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
+            out("step", OutputType::Int64, Some(provenance::ROLE_STEP)),
+            out("cost", OutputType::Float64, None),
+        ],
+        strict_ids: true,
+    },
 ];
 
 /// `max_flow`'s, `max_flow_edges`' and `min_cut`'s parameters.
@@ -700,6 +798,17 @@ pub enum Traversal {
         tol: u64,
         direction: Direction,
     },
+    TopologicalSort {
+        direction: Direction,
+    },
+    /// `from_source` is whether a source was given: one that is not a node
+    /// reaches no cycle, where none looks in the whole graph.
+    FindCycle {
+        from_source: bool,
+    },
+    LongestPath {
+        direction: Direction,
+    },
 }
 
 /// `distances`' `max_distance`: a finite number, at least 0. Compared and
@@ -746,6 +855,9 @@ impl Traversal {
             Traversal::MaxFlowEdges { .. } => "max_flow_edges",
             Traversal::MinCut { .. } => "min_cut",
             Traversal::PersonalizedPageRank { .. } => "personalized_pagerank",
+            Traversal::TopologicalSort { .. } => "topological_sort",
+            Traversal::FindCycle { .. } => "find_cycle",
+            Traversal::LongestPath { .. } => "longest_path",
         };
         lookup(name).expect("every traversal has a spec")
     }
@@ -766,7 +878,9 @@ impl Traversal {
             | (Traversal::MaxFlow { direction, .. }, "direction")
             | (Traversal::MaxFlowEdges { direction, .. }, "direction")
             | (Traversal::MinCut { direction, .. }, "direction")
-            | (Traversal::PersonalizedPageRank { direction, .. }, "direction") => {
+            | (Traversal::PersonalizedPageRank { direction, .. }, "direction")
+            | (Traversal::TopologicalSort { direction }, "direction")
+            | (Traversal::LongestPath { direction }, "direction") => {
                 Value::Str(direction_name(*direction))
             }
             (Traversal::MaxFlow { max_hops, .. }, "max_steps")
@@ -1012,8 +1126,12 @@ fn check(spec: &TraversalSpec, param: &TraversalParam, literal: &Literal) -> Res
         },
         ParamType::Direction(choices) => match literal {
             Literal::String(s) => {
-                // In any case (#415).
-                let s = direction_arg(spec.name, name, s)?;
+                // In any case (#415). 'undirected' points to 'both' only
+                // where there is one.
+                let s = match choices.contains(&"both") {
+                    true => direction_arg(spec.name, name, s)?,
+                    false => s.to_lowercase(),
+                };
                 match choices.iter().find(|c| **c == s.as_str()) {
                     Some(c) => Ok(Value::Str(c)),
                     None => {
@@ -1135,6 +1253,14 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             damping: float("damping").to_bits(),
             max_iter: count("max_iter"),
             tol: float("tol").to_bits(),
+            direction: direction("direction"),
+        },
+        "topological_sort" => Traversal::TopologicalSort {
+            direction: direction("direction"),
+        },
+        // Without a source, the relation planner says so.
+        "find_cycle" => Traversal::FindCycle { from_source: true },
+        "longest_path" => Traversal::LongestPath {
             direction: direction("direction"),
         },
         other => unreachable!("no traversal {other}"),
@@ -1364,6 +1490,49 @@ pub(crate) fn batch_masked(
                 ],
             )
         }
+        Traversal::TopologicalSort { direction } => {
+            let order = topological_sort(topology, mask, direction)
+                .map_err(|e| cyclic_error(traversal.name(), "topological order", ids, e))?;
+            // An excluded node is not in the graph: no row, and no position.
+            let (nodes, layers): (Vec<u32>, Vec<i64>) = order
+                .node
+                .into_iter()
+                .zip(order.layer.into_iter().map(i64::from))
+                .filter(|&(v, _)| left_out.is_none_or(|l| l.keeps(v)))
+                .unzip();
+            let position = (0..nodes.len() as i64).collect();
+            (nodes.len(), vec![node(nodes), int(position), int(layers)])
+        }
+        Traversal::FindCycle { from_source } => {
+            let cycle = match (from_source, nodes[0].first().copied().flatten()) {
+                (true, None) => Default::default(),
+                (true, source) => find_cycle(topology, mask, source),
+                (false, _) => find_cycle(topology, mask, None),
+            };
+            let rows: Vec<i64> = cycle.edge.iter().map(|&e| edge_row(e) as i64).collect();
+            let step = (0..rows.len() as i64).collect();
+            (
+                rows.len(),
+                vec![node(cycle.src), node(cycle.dst), int(rows), int(step)],
+            )
+        }
+        Traversal::LongestPath { direction } => {
+            let path = longest_path(topology, mask, weights, direction)
+                .map_err(|e| cyclic_error(traversal.name(), "longest path", ids, e))?;
+            let src: Vec<u32> = path.node.iter().rev().skip(1).rev().copied().collect();
+            let dst: Vec<u32> = path.node.iter().skip(1).copied().collect();
+            let cost: Vec<f64> = path.cost.iter().skip(1).copied().collect();
+            let step = (0..cost.len() as i64).collect();
+            (
+                cost.len(),
+                vec![
+                    node(src),
+                    node(dst),
+                    int(step),
+                    Box::new(move || Arc::new(Float64Array::from(cost))),
+                ],
+            )
+        }
         Traversal::MaxFlowEdges {
             direction,
             max_hops,
@@ -1445,6 +1614,19 @@ pub(crate) fn batch_masked(
         Ok(build())
     })?;
     Ok((batch, caveats))
+}
+
+/// The error of a function that needs a graph without cycles, on one that
+/// has one: "topological_sort(): the graph has a cycle through 'a', so it has
+/// no topological order; find_cycle() returns the edges of one".
+fn cyclic_error(function: &str, what: &str, ids: &IdMap, e: Cyclic) -> DataFusionError {
+    let through = sql_text(&ids.gather_user(&[e.node]), 0)
+        .map(|id| format!(" through {id}"))
+        .unwrap_or_default();
+    DataFusionError::Execution(format!(
+        "{function}(): the graph has a cycle{through}, so it has no {what}; find_cycle() returns \
+         the edges of one"
+    ))
 }
 
 /// A maximum flow's error as SQL says it: "max_flow(): the source and the
@@ -1662,7 +1844,36 @@ mod tests {
     }
 
     #[test]
+    fn dag_functions_have_no_undirected_view() {
+        for d in ["both", "undirected"] {
+            assert_eq!(
+                message(call(
+                    "longest_path",
+                    &[("direction", Literal::String(d.into()))]
+                )),
+                format!(
+                    "longest_path(direction => '{d}') is not supported; use one of 'out', 'in'"
+                )
+            );
+        }
+        assert_eq!(
+            call(
+                "topological_sort",
+                &[("direction", Literal::String("IN".into()))]
+            )
+            .unwrap(),
+            Traversal::TopologicalSort {
+                direction: Direction::In
+            }
+        );
+    }
+
+    #[test]
     fn signatures_show_defaults() {
+        assert_eq!(
+            lookup("find_cycle").unwrap().signature(),
+            "find_cycle(<graph>, source => NULL)"
+        );
         assert_eq!(
             lookup("hop").unwrap().signature(),
             "hop(<graph>, seeds => [<id>, ...], steps => 1, direction => 'out')"

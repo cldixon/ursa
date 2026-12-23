@@ -38,6 +38,19 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
     igraph's on any other (a node that reaches nothing has 0); its maximum
     is the diameter, its minimum the radius.
 
+- **Dependency graphs: `topological_sort`, `find_cycle` and
+  `longest_path`** (URSA-183), for packages, build steps, pipelines and
+  lineage. Checked against NetworkX 3.7 (`ursa-engine/tests/round8_dag.rs`):
+  - `topological_sort(g, direction)`: one `(id, position, layer)` row per
+    node in dependency order, `layer` as `nx.topological_generations`.
+    `direction => 'in'` reads an edge as "depends on", for build order.
+  - `find_cycle(g, source => ...)`: one cycle as `(src, dst, edge, step)`
+    rows, and no rows when the graph is acyclic. `source` is optional.
+  - `longest_path(g, weight, direction)`: the critical path, as
+    `shortest_path`'s rows, of `nx.dag_longest_path_length`.
+  - On a graph with a cycle, `topological_sort` and `longest_path` are an
+    error that names a node on one and points to `find_cycle`.
+
 - **The open graph as tables: `explorer.nodes` and `explorer.edges`**
   (URSA-29). In the console (`ursa serve`), SQL can read what each graph
   tab shows: `explorer.nodes` has each shown node's `graph` (the tab),

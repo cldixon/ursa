@@ -765,7 +765,7 @@ layout_fr(graph, iterations => 300, k => 1.0, gravity => 0.02, seed => NULL)
 
 ## Traversals
 
-[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut) · [`personalized_pagerank`](#personalized_pagerank)
+[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut) · [`personalized_pagerank`](#personalized_pagerank) · [`topological_sort`](#topological_sort) · [`find_cycle`](#find_cycle) · [`longest_path`](#longest_path)
 
 ### hop
 
@@ -968,6 +968,65 @@ personalized_pagerank(graph, seeds => …, damping => 0.85, max_iter => 100, tol
 **Returns:** `id` (Int64 or Utf8), `personalized_pagerank` (Float64)
 
 **NetworkX:** `nx.pagerank(G, alpha=damping, personalization={s: 1 for s in seeds}, max_iter=max_iter, tol=tol / n, weight=...) (in: on G.reverse(); both: on U)`
+
+### topological_sort
+
+The nodes of a directed acyclic graph in dependency order: one (id, position, layer) row per node, ordered by position (from 0), every edge running from an earlier node to a later one. layer is 0 for a node no edge enters, else one more than the largest layer among the nodes with an edge into it, so the nodes of a layer do not depend on each other. Nodes go by layer, then by the graph's node order. With direction 'in' edges are read as 'depends on': an edge's destination comes before its source. A graph with a cycle, a self-loop included, has no such order and is an error; find_cycle gives a cycle.
+
+```text
+topological_sort(graph, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `direction` | string | `'out'` | `'out'`, `'in'` | 'out': an edge's source comes before its destination (source is needed by destination). 'in': its destination comes first (source depends on destination). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`
+
+**Returns:** `id` (Int64 or Utf8), `position` (Int64), `layer` (Int64)
+
+**NetworkX:** `nx.topological_generations(G): layer; nx.topological_sort(G) is a valid order too, ties aside (in: on G.reverse())`
+
+### find_cycle
+
+One cycle of directed edges: one (src, dst, edge, step) row per edge, in order, each edge starting where the one before ends and the last ending where the first starts; edge is its row in the edge table and step its 0-based position. No rows if the graph has none, that is, if it is a directed acyclic graph. A self-loop is a cycle of one edge, and a -> b with b -> a one of two. A graph can have many cycles; this is one, the same every run, and no shorter one passes through the node it starts at. With a source, only a cycle source reaches: through source itself if there is one.
+
+```text
+find_cycle(graph, source => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `source` | node id | `NULL` | – | Look only for a cycle that can be reached from this node: an id, or a query of one value. Null looks in the whole graph. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64), `step` (Int64)
+
+**NetworkX:** `nx.find_cycle(G, source) (a cycle, not always the same one; NetworkX raises NetworkXNoCycle where this has no rows); no rows: nx.is_directed_acyclic_graph(G)`
+
+### longest_path
+
+The longest path of a directed acyclic graph (its critical path): one row per edge, in order, with its 0-based position (step) and the cost from the path's start to its end, as shortest_path's. The longest is the one of greatest total weight, or without a weight of the most edges. Of several, one of the most edges, then the one whose end, and each predecessor back from it, comes first in the graph's node order. Of parallel edges the heaviest counts. No rows if the graph has no edges. With direction 'in' the path runs against the edges. A graph with a cycle is an error; find_cycle gives a cycle.
+
+```text
+longest_path(graph, weight => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, summed along a path; null counts the edges. |
+| `direction` | string | `'out'` | `'out'`, `'in'` | 'out': an edge's source comes before its destination (source is needed by destination). 'in': its destination comes first (source depends on destination). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`
+
+**Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `step` (Int64), `cost` (Float64)
+
+**NetworkX:** `nx.dag_longest_path(G, weight=...) (unweighted: weight=None); the last cost is nx.dag_longest_path_length`
 
 ## Combining functions
 
