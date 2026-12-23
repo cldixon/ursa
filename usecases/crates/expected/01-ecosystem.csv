@@ -1,0 +1,2 @@
+crates,live_crates,edges,required_edges,depend_on_nothing,nothing_depends_on,largest_component,largest_component_pct
+3000,2999,16725,10385,416,815,2839,98.3

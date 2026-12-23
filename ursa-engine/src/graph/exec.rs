@@ -1446,6 +1446,12 @@ impl ExecutionPlan for GraphTraversalExec {
             })
             .await
             .map_err(|e| DataFusionError::Execution(format!("a graph kernel failed: {e}")))??;
+            // A run that stopped at its max_iter (URSA-132).
+            let (batch, caveats) = batch;
+            let notifier = Notifier::of(context.session_config());
+            for caveat in caveats {
+                notifier.say(NoticeLevel::On, || caveat.to_string());
+            }
             Ok::<_, DataFusionError>(sliced(batch, batch_size))
         };
         Ok(Box::pin(RecordBatchStreamAdapter::new(

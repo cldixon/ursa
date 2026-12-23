@@ -723,3 +723,91 @@ async fn a_grouped_graph_opens_a_group_and_closes_it() {
     let (_, err) = host.run(".collapse group:0").await;
     assert!(err.contains("this one is not grouped"), "{err}");
 }
+
+/// The keys of the nodes of the drawing's highlighted paths, in order.
+fn highlighted(result: &GraphResult) -> Vec<Vec<String>> {
+    result
+        .highlights()
+        .paths
+        .iter()
+        .map(|p| {
+            p.nodes
+                .iter()
+                .map(|&n| result.node_keys().get(n as usize).to_string())
+                .collect()
+        })
+        .collect()
+}
+
+/// `.path A B` (URSA-29): one shortest path added to the drawing, and
+/// highlighted, with the rest of the drawing kept.
+#[tokio::test]
+async fn path_adds_a_shortest_path_and_highlights_it() {
+    let mut host = Host::karate().await;
+    // On the whole of karate: nothing to add, six nodes highlighted.
+    host.says(".graph karate").await;
+    let said = host.says(".path 16 26").await;
+    assert!(said.starts_with("+0 nodes, +0 edges"), "{said}");
+    assert!(said.contains("a path of 5 edges from 16 to 26"), "{said}");
+    let paths = highlighted(host.session().result());
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0].len(), 6);
+    assert_eq!(paths[0].first().map(String::as_str), Some("16"));
+    assert_eq!(paths[0].last().map(String::as_str), Some("26"));
+    // The view drew the same highlight.
+    assert_eq!(highlighted(host.view.as_ref().unwrap()), paths);
+    // Each step of the path is an edge of the graph.
+    for w in paths[0].windows(2) {
+        let (a, b): (i64, i64) = (w[0].parse().unwrap(), w[1].parse().unwrap());
+        assert_eq!(
+            host.ties_among(&[a.min(b), a.max(b)]).await.len(),
+            1,
+            "{a}-{b}"
+        );
+    }
+    assert_eq!(
+        host.says(".path 16 26").await,
+        "Nothing changed: the path from 16 to 26 is drawn and highlighted already"
+    );
+
+    // On a small drawing: the path's nodes are added with the edges among
+    // every node, as .expand adds them, and .undo takes them away.
+    host.says(".graph SELECT * FROM hop(karate, seeds => [16], steps => 1, direction => 'both')")
+        .await;
+    let before = host.nodes();
+    assert!(!before.contains(&26));
+    host.says(".hide 5").await;
+    let said = host.says(".path 16 26").await;
+    assert!(said.contains("highlighted"), "{said}");
+    let path: Vec<i64> = highlighted(host.session().result())[0]
+        .iter()
+        .map(|k| k.parse().unwrap())
+        .collect();
+    let mut now = before.clone();
+    now.extend(path.iter().copied());
+    now.sort_unstable();
+    now.dedup();
+    host.shows(&now).await;
+    host.says(".undo").await;
+    let mut hidden = before.clone();
+    hidden.retain(|&n| n != 5);
+    host.shows(&hidden).await;
+    assert!(highlighted(host.session().result()).is_empty());
+
+    // Its errors, and its SQL.
+    for (line, says) in [
+        (".path 16", "usage: .path FROM TO"),
+        (".path 16 16", "two different nodes"),
+        (".path 16 999", "999 is not a node of graph"),
+        (".path 16 abc", "not a key of its vertex table"),
+        (".path 16 26 sideways", "'sideways' is not a direction"),
+    ] {
+        let (_, err) = host.run(line).await;
+        assert!(err.contains(says), "{line}: {err}");
+    }
+    let sql = host.says(".path 16 0 --sql").await;
+    assert!(
+        sql.starts_with("SELECT src, dst FROM shortest_path(\"karate\", source => 16, target => 0"),
+        "{sql}"
+    );
+}

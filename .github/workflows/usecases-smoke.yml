@@ -70,7 +70,7 @@ jobs:
       - name: Python for the comparisons
         run: |
           uv venv /tmp/cmpvenv -p 3.12
-          uv pip install -p /tmp/cmpvenv/bin/python "networkx==3.7" "igraph==1.0.0" \
+          uv pip install -p /tmp/cmpvenv/bin/python "networkx==3.7" "igraph==1.0.0" "duckdb==2.0.1" \
             pyarrow numpy scipy
 
       - name: Every use case's sample, checked

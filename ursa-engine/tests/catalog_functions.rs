@@ -213,7 +213,7 @@ async fn algorithms_errors() {
              pagerank, connected_components, triangle_count, clustering_coefficient, \
              betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, \
              core_number, strength, eigenvector, katz, robustness, hits, avg_neighbor_degree, \
-             layout_fa2, layout_fr",
+             eccentricity, layout_fa2, layout_fr",
         ),
         (
             "SELECT * FROM algorithms(karate, pagerank(0.9))",
@@ -592,6 +592,7 @@ katz,algorithm
 robustness,algorithm
 hits,algorithm
 avg_neighbor_degree,algorithm
+eccentricity,algorithm
 layout_fa2,layout
 layout_fr,layout
 neighbors_agg,aggregation
@@ -610,6 +611,7 @@ induced_edges,traversal
 max_flow,traversal
 max_flow_edges,traversal
 min_cut,traversal
+personalized_pagerank,traversal
 algorithms,combinator
 weakly_connected_component,algorithm
 strongly_connected_component,algorithm
@@ -662,11 +664,11 @@ partition,expression,NULL
         "\
 family,functions
 aggregation,1
-algorithm,23
+algorithm,24
 combinator,1
 layout,2
 statistic,7
-traversal,8
+traversal,9
 "
     );
     assert_eq!(
@@ -676,9 +678,9 @@ traversal,8
         )
         .await,
         "name\navg_neighbor_degree\navg_path_length\nbetweenness\ncloseness\ndegree\ndensity\n\
-         describe\ndiameter\ndistances\nedge_betweenness\nefficiency\neigenvector\nharmonic\nhop\n\
-         katz\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\npagerank\nshortest_path\n\
-         strength\n"
+         describe\ndiameter\ndistances\neccentricity\nedge_betweenness\nefficiency\neigenvector\n\
+         harmonic\nhop\nkatz\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\npagerank\n\
+         personalized_pagerank\nshortest_path\nstrength\n"
     );
     // A traversal's node ids are required; its outputs have the graph's id
     // type.
@@ -739,6 +741,14 @@ min_cut,direction,string,'out'
 min_cut,max_steps,integer or NULL,NULL
 min_cut,exclude,node ids,NULL
 min_cut,exclude_edges,query,NULL
+personalized_pagerank,seeds,node ids,required
+personalized_pagerank,damping,number,0.85
+personalized_pagerank,max_iter,integer,100
+personalized_pagerank,tol,number,1e-6
+personalized_pagerank,weight,expression,NULL
+personalized_pagerank,direction,string,'out'
+personalized_pagerank,exclude,node ids,NULL
+personalized_pagerank,exclude_edges,query,NULL
 "
     );
     assert_eq!(
@@ -778,6 +788,8 @@ min_cut,src,Int64 or Utf8
 min_cut,dst,Int64 or Utf8
 min_cut,edge,Int64
 min_cut,capacity,Float64
+personalized_pagerank,id,Int64 or Utf8
+personalized_pagerank,personalized_pagerank,Float64
 "
     );
     assert_eq!(
@@ -866,13 +878,13 @@ async fn trivial_layouts_are_hidden() {
     let per_node = "degree, pagerank, connected_components, triangle_count, \
                     clustering_coefficient, betweenness, closeness, harmonic, label_propagation, louvain, \
                     articulation_points, core_number, strength, eigenvector, katz, robustness, \
-                    hits, avg_neighbor_degree, layout_fa2, layout_fr";
+                    hits, avg_neighbor_degree, eccentricity, layout_fa2, layout_fr";
     let all = "degree, pagerank, connected_components, triangle_count, clustering_coefficient, \
                betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, \
                edge_betweenness, core_number, strength, eigenvector, katz, robustness, hits, \
-               avg_neighbor_degree, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
+               avg_neighbor_degree, eccentricity, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
                diameter, transitivity, assortativity, efficiency, describe, hop, shortest_path, distances, random_walk, \
-               induced_edges, max_flow, max_flow_edges, min_cut, algorithms";
+               induced_edges, max_flow, max_flow_edges, min_cut, personalized_pagerank, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
     let unknown_nested = |name: &str| {

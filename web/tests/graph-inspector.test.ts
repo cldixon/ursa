@@ -43,7 +43,7 @@ test("several nodes are a WHERE clause on their keys", () => {
   expect(whereOf([{ key: "a'b", type: "text" }])).toBe("WHERE id IN ('a''b')");
 });
 
-test("a path between two nodes is a .graph of shortest_path", () => {
-  expect(pathCommand("karate", { key: "16", type: "int" }, { key: "26", type: "int" })).toBe(".graph SELECT * FROM shortest_path(karate, source => 16, target => 26, direction => 'both')");
-  expect(pathCommand("My Graph", { key: "a", type: "text" }, { key: "b", type: "text" })).toBe(`.graph SELECT * FROM shortest_path("My Graph", source => 'a', target => 'b', direction => 'both')`);
+test("a path between two nodes is .path, which keeps the drawing", () => {
+  expect(pathCommand({ key: "16", type: "int" }, { key: "26", type: "int" })).toBe(".path 16 26");
+  expect(pathCommand({ key: "ann lee", type: "text" }, { key: "o'neil", type: "text" })).toBe(".path 'ann lee' 'o''neil'");
 });
