@@ -447,6 +447,13 @@ const WEIGHT_AS_DISTANCE: ParamSpec = param(
     "A non-negative weight per edge, read as a distance: a heavier edge is longer. For a tie \
      strength (more is closer), pass 1.0 / w; null is unweighted.",
 );
+const NORMALIZED: ParamSpec = param(
+    "normalized",
+    ParamType::Bool,
+    Value::Bool(false),
+    "Divide by the largest value possible in a graph of this many nodes, so that scores of \
+     graphs of different sizes compare.",
+);
 const DTYPE: ParamSpec = param(
     "dtype",
     ParamType::Dtype,
@@ -476,13 +483,28 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         summary: "Per-node degree. Every edge counts, so parallel edges each count once. For \
                   the number of distinct neighbours, count them: count(DISTINCT dst) over the \
                   edge table grouped by src, or count(*) over hop(g, seeds => [id]), which \
-                  reaches each neighbour once.",
-        networkx: Some("G.out_degree() (in: G.in_degree(); both: U.degree() on a simple graph)"),
-        params: &[DIRECTION_ALL],
+                  reaches each neighbour once. With normalized => true, degree centrality: the \
+                  degree over the number of other nodes, a DOUBLE, which parallel edges and \
+                  self-loops can take past 1.",
+        networkx: Some(
+            "G.out_degree() (in: G.in_degree(); both: U.degree() on a simple graph; normalized: \
+             nx.out_degree_centrality(G), nx.in_degree_centrality(G), nx.degree_centrality(U))",
+        ),
+        params: &[
+            DIRECTION_ALL,
+            param(
+                "normalized",
+                ParamType::Bool,
+                Value::Bool(false),
+                "Divide by the number of other nodes (degree centrality); the column is then a \
+                 DOUBLE.",
+            ),
+        ],
         outputs: &[out("degree", ColumnType::UInt32)],
         shape: Shape::PerNode,
         build: |v| Call::Degree {
             direction: v.direction("direction"),
+            normalized: v.bool("normalized"),
         },
     },
     FunctionSpec {
@@ -574,11 +596,15 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
     FunctionSpec {
         name: "betweenness",
         family: Family::Algorithm,
-        summary: "Betweenness centrality (Brandes), unnormalized.",
+        summary: "Betweenness centrality (Brandes): the pairs of other nodes whose shortest \
+                  paths run through the node, a pair split evenly over its shortest paths. \
+                  Unnormalized by default. For the paths between two sets of nodes only, use \
+                  betweenness_subset().",
         networkx: Some(
             "nx.betweenness_centrality(G, normalized=False, endpoints=False) \
              (in: on G.reverse(), the same exact values; both: \
-             nx.betweenness_centrality(U, normalized=False))",
+             nx.betweenness_centrality(U, normalized=False)); normalized and endpoints as \
+             NetworkX's",
         ),
         params: &[
             param(
@@ -592,6 +618,14 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             SEED,
             DTYPE,
             DIRECTION_ALL,
+            NORMALIZED,
+            param(
+                "endpoints",
+                ParamType::Bool,
+                Value::Bool(false),
+                "Count the two ends of a path as on it, so a node also scores the pairs it is \
+                 one of.",
+            ),
         ],
         outputs: &[out("betweenness", ColumnType::Float64)],
         shape: Shape::PerNode,
@@ -599,6 +633,8 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             sample: v.optional_float("sample"),
             seed: v.seed("seed"),
             direction: v.direction("direction"),
+            normalized: v.bool("normalized"),
+            endpoints: v.bool("endpoints"),
         },
     },
     FunctionSpec {
@@ -788,16 +824,17 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
     FunctionSpec {
         name: "edge_betweenness",
         family: Family::Algorithm,
-        summary: "Edge betweenness centrality (Brandes), unnormalized: for each edge, the pairs of \
+        summary: "Edge betweenness centrality (Brandes): for each edge, the pairs of \
                   nodes whose shortest paths run along it, a pair split evenly over its shortest \
-                  paths. One (src, dst, edge, edge_betweenness) row per edge, ordered by edge. \
+                  paths. Unnormalized by default; for the paths between two sets of nodes only, \
+                  use edge_betweenness_subset(). One (src, dst, edge, edge_betweenness) row per edge, ordered by edge. \
                   Every row is its own edge, so parallel rows share a pair; a self-loop scores \
                   0. With direction 'both', one row per pair of nodes joined either way, edge \
                   the first row joining them, as bridges names it.",
         networkx: Some(
             "nx.edge_betweenness_centrality(G, normalized=False) with no repeated row (in: on \
              G.reverse(), the same exact values; both: \
-             nx.edge_betweenness_centrality(U, normalized=False))",
+             nx.edge_betweenness_centrality(U, normalized=False)); normalized as NetworkX's",
         ),
         params: &[
             param(
@@ -810,6 +847,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             WEIGHT_AS_DISTANCE,
             SEED,
             DIRECTION_ALL,
+            NORMALIZED,
         ],
         outputs: &[
             EDGE_KEYS[0],
@@ -822,6 +860,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             sample: v.optional_float("sample"),
             seed: v.seed("seed"),
             direction: v.direction("direction"),
+            normalized: v.bool("normalized"),
         },
     },
     FunctionSpec {

@@ -1402,8 +1402,10 @@ impl ExecutionPlan for GraphTraversalExec {
             let spec = shape.traversal.spec();
             let mut nodes = Vec::with_capacity(node_plans.len());
             let mut labels = None;
+            let mut node_weights = None;
             for (i, (param, plan)) in spec.node_params().zip(&node_plans).enumerate() {
-                let columns: Vec<usize> = (0..param.columns()).collect();
+                let given = param.columns_given(plan.schema().fields().len());
+                let columns: Vec<usize> = (0..given).collect();
                 let batches = drain(plan, &columns, &context).await?;
                 let from_query = shape.from_query.get(i).copied().unwrap_or(true);
                 let notifier = Notifier::of(context.session_config());
@@ -1415,6 +1417,15 @@ impl ExecutionPlan for GraphTraversalExec {
                     labels = Some(given.map_err(|e| {
                         e.explained(&format!("{}({} =>)", spec.name, param.name), &index.ids)
                     })?);
+                    continue;
+                }
+                if param.ty == TraversalParamType::WeightedNodes && given == 2 {
+                    let column = |c: usize| batches.iter().map(|b| Arc::clone(&b[c])).collect();
+                    let ids = node_ids(&shape, param, &index, column(0), from_query, &notifier)?;
+                    let argument = format!("{}({} =>)", spec.name, param.name);
+                    let weights: Vec<ArrayRef> = column(1);
+                    node_weights = Some(traversal::weights_of_nodes(&argument, &weights)?);
+                    nodes.push(ids);
                     continue;
                 }
                 // One list of ids per column: two for pairs.
@@ -1453,6 +1464,7 @@ impl ExecutionPlan for GraphTraversalExec {
                     &shape.traversal,
                     &nodes,
                     labels.as_ref(),
+                    node_weights.as_deref(),
                     weights,
                     &|e| index.edge_row(e),
                     &shape.columns,
@@ -1684,8 +1696,11 @@ impl PhysicalOptimizerRule for KeepEdgeOrder {
                     let mut keys = vec![endpoint_keys(exec.shape.edges.endpoints)];
                     keys.extend(exec.weighted.as_ref().map(weighted_keys));
                     keys.extend(exec.shape.edges.vertices.as_ref().map(|_| vec![0]));
-                    let params = exec.shape.traversal.spec().node_params();
-                    keys.extend(params.map(|p| (0..p.columns()).collect()));
+                    let params = exec.shape.traversal.spec().node_params().zip(&exec.nodes);
+                    keys.extend(params.map(|(p, n)| {
+                        let columns = n.schema().fields().len();
+                        (0..p.columns_given(columns)).collect()
+                    }));
                     keys.extend(exec.exclude.plans().map(|_| vec![]));
                     keys
                 } else if let Some(exec) = node.downcast_ref::<PathSearchExec>() {

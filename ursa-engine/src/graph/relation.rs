@@ -918,7 +918,22 @@ impl NodeIds<'_> {
                         ))
                     })?;
                 let columns = subquery.schema().fields().len();
-                if columns != 1 {
+                let weighted = param.ty == TraversalParamType::WeightedNodes;
+                if weighted && columns == 2 {
+                    let ty = subquery.schema().field(1).data_type();
+                    if !ty.is_numeric() && ty != &DataType::Null {
+                        return Err(plan(format!(
+                            "{f}({p} =>): the second column, the weight of each node, must be a \
+                             number; got a column of type {ty}"
+                        )));
+                    }
+                } else if weighted && columns != 1 {
+                    return Err(plan(format!(
+                        "{f}({p} =>) must be a query of one column of node ids, or of two, node \
+                         ids then weights, as {p} => {}; it returns {columns} columns",
+                        traversal::WEIGHTED_NODES_QUERY
+                    )));
+                } else if columns != 1 {
                     return Err(plan(format!(
                         "{f}({p} =>) must be a query of one column of node ids; it returns \
                          {columns} columns"

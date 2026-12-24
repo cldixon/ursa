@@ -1328,12 +1328,12 @@ fn ursa_functions_lists_the_catalog() {
         out,
         "\
 name,family,parameters,directions
-degree,algorithm,4,out in both
+degree,algorithm,5,out in both
 pagerank,algorithm,8,out in both
 connected_components,algorithm,4,\"\"
 triangle_count,algorithm,3,\"\"
 clustering_coefficient,algorithm,4,\"\"
-betweenness,algorithm,7,out in both
+betweenness,algorithm,9,out in both
 closeness,algorithm,6,out in both
 harmonic,algorithm,5,out in both
 label_propagation,algorithm,6,\"\"
@@ -1341,7 +1341,7 @@ louvain,algorithm,7,\"\"
 leiden,algorithm,7,\"\"
 articulation_points,algorithm,5,\"\"
 bridges,algorithm,3,\"\"
-edge_betweenness,algorithm,7,out in both
+edge_betweenness,algorithm,8,out in both
 spanning_tree,algorithm,5,\"\"
 core_number,algorithm,3,\"\"
 strength,algorithm,5,out in both
@@ -1381,6 +1381,9 @@ bipartite_sets,traversal,2,\"\"
 max_matching,traversal,2,\"\"
 modularity,traversal,5,\"\"
 community_stats,traversal,4,\"\"
+betweenness_subset,traversal,6,out in both
+edge_betweenness_subset,traversal,6,out in both
+group_betweenness,traversal,6,out in both
 algorithms,combinator,3,\"\"
 weakly_connected_component,algorithm,3,\"\"
 strongly_connected_component,algorithm,3,\"\"

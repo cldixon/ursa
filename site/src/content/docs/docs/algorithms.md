@@ -37,7 +37,7 @@ Parameters are named, and every one has a default: `pagerank(karate, damping => 
 
 What there is:
 
-- **Centrality:** `pagerank`, `degree`, `strength` (weighted degree), `betweenness`, `closeness`, `harmonic`, `eigenvector`, `katz`, `hits` (hubs and authorities), and `edge_betweenness` for edges (below).
+- **Centrality:** `pagerank`, `degree`, `strength` (weighted degree), `betweenness`, `closeness`, `harmonic`, `eigenvector`, `katz`, `hits` (hubs and authorities), and `edge_betweenness` for edges (below). `betweenness_subset` and `edge_betweenness_subset` count only the paths between two sets of nodes, and `group_betweenness` scores a set as one ([below](#betweenness-between-two-sets)). [Normalized scores](#normalized-scores) compare across graphs.
 - **Communities and components:** `leiden`, `louvain`, `label_propagation` and `connected_components`, and two that score communities from anywhere, `modularity` and `community_stats` ([below](#communities)).
 - **Structure:** `triangle_count`, `clustering_coefficient` (weighted too) and `avg_neighbor_degree`.
 - **Backbone:** `spanning_tree`, the lightest or heaviest edges that keep the graph connected (below).
@@ -100,7 +100,7 @@ LIMIT 3;
 
 The weight can be any expression over the edge columns, such as `weight => log10(1 + weight)`. Weights must be non-negative and not null. The graph index does not depend on the weight, so trying several weightings reuses one index.
 
-What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz`, `louvain`, `leiden`, `modularity` and `community_stats` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `closeness`, `harmonic`, `shortest_path`, `k_shortest_paths`, `all_shortest_paths` and `distances`. `spanning_tree` adds its edges' weights up: a cost to keep low, or with `objective => 'max'` a strength to keep high. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
+What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz`, `louvain`, `leiden`, `modularity` and `community_stats` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `betweenness_subset`, `edge_betweenness_subset`, `group_betweenness`, `closeness`, `harmonic`, `shortest_path`, `k_shortest_paths`, `all_shortest_paths` and `distances`. `spanning_tree` adds its edges' weights up: a cost to keep low, or with `objective => 'max'` a strength to keep high. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
 
 ```sql
 SELECT id, round(betweenness, 1) AS betweenness
@@ -284,6 +284,40 @@ LIMIT 4;
 ```
 
 Both stop as `pagerank` does (see below). `katz` converges only when `alpha` (0.1 by default) is below 1 over the largest eigenvalue of the adjacency; with a larger one the scores grow without bound, and the call stops after a few rounds with a notice that says so.
+
+## Normalized scores
+
+A raw betweenness or degree grows with the graph, so scores of two graphs do not compare. `normalized => true` divides by the most the score could be among as many nodes, with NetworkX's factors, for a graph of `n` nodes:
+
+| Function | Divided by | With `direction => 'both'` |
+| --- | --- | --- |
+| `degree` | `n - 1` | `n - 1` |
+| `betweenness` | `(n - 1)(n - 2)` | `(n - 1)(n - 2) / 2` |
+| `betweenness`, `endpoints => true` | `n(n - 1)` | `n(n - 1) / 2` |
+| `edge_betweenness` | `n(n - 1)` | `n(n - 1) / 2` |
+
+Every node of the graph counts in `n`, isolated ones and other components too; a node left out with `exclude` does not. `degree(g, normalized => true)` is degree centrality, a `DOUBLE` rather than an integer. Parallel edges and self-loops each count in a degree, so they can take it past 1. The default is `normalized => false`.
+
+`endpoints => true` counts the two ends of each shortest path as on it, so a node of `betweenness` also scores the pairs it is one of: one for each node it reaches and each node that reaches it (half that with `'both'`, where the two are the same pairs). An isolated node still scores 0.
+
+```sql
+SELECT id, degree, round(betweenness, 3) AS betweenness
+FROM degree(karate, direction => 'both', normalized => true)
+JOIN betweenness(karate, direction => 'both', normalized => true) USING (id)
+ORDER BY betweenness DESC
+LIMIT 3;
+```
+
+```text
+┌───────┬─────────────────────┬─────────────┐
+│  id   │       degree        │ betweenness │
+│ Int64 │       Float64       │   Float64   │
+├───────┼─────────────────────┼─────────────┤
+│     0 │ 0.48484848484848486 │       0.438 │
+│    33 │  0.5151515151515151 │       0.304 │
+│    32 │ 0.36363636363636365 │       0.145 │
+└───────┴─────────────────────┴─────────────┘
+```
 
 ## Eccentricity, radius and centre
 
@@ -536,6 +570,52 @@ LIMIT 3;
 ```
 
 Like `bridges`, it runs on its own, not inside `algorithms`.
+
+### Betweenness between two sets
+
+`betweenness` counts the paths between every pair of nodes. `betweenness_subset` counts only those that start in one set, `source`, and end in another, `target`: which airports sit between Europe and South America, which services lie between the public ones and a database. Each set is a list, a query of one column or one id, a repeated id counts once, and a node may be in both. It searches once per source, so a few sources on a large graph cost a small part of what `betweenness` does. Between four members near the instructor and four near the president of the karate club:
+
+```sql
+SELECT id, round(betweenness_subset, 2) AS betweenness_subset
+FROM betweenness_subset(karate, source => [4, 5, 6, 16], target => [23, 24, 25, 27],
+                        direction => 'both')
+ORDER BY betweenness_subset DESC, id
+LIMIT 4;
+```
+
+```text
+┌───────┬────────────────────┐
+│  id   │ betweenness_subset │
+│ Int64 │      Float64       │
+├───────┼────────────────────┤
+│     0 │                8.0 │
+│    31 │               4.67 │
+│     2 │               2.44 │
+│     5 │                1.0 │
+└───────┴────────────────────┘
+```
+
+A row comes back for every node, 0 for one on no such path. A path's own ends do not count, but a source or a target on another pair's path does. A pair with no path between them, in different components, adds nothing, and self-loops are on no shortest path. Parallel edges are distinct paths, as in `betweenness`. The scores are NetworkX's `betweenness_centrality_subset(G, sources, targets)`, and with `direction => 'both'` they are halved as NetworkX halves them, so that every node in both sets gives `betweenness`. When the two sets share no node, double the score for the number of pairs. There is no `sample`: give fewer sources.
+
+`edge_betweenness_subset` is the same for edges, in `edge_betweenness`'s rows. A pair is split evenly over its shortest paths. NetworkX's `edge_betweenness_centrality_subset` gives the same values except past a node whose incoming edges carry different numbers of shortest paths: there it splits what goes on evenly over the edges.
+
+`group_betweenness` takes a set of `nodes` as one and returns one row: the pairs of other nodes whose shortest paths run through any node of the set, a pair counting the share of its paths that do. A path through two of the set counts once, so the score is not the sum of their betweenness. `normalized => true` gives it as a share of all the pairs of nodes outside the set, connected or not. The club's two leaders:
+
+```sql
+SELECT round(group_betweenness, 3) AS share
+FROM group_betweenness(karate, nodes => [0, 33], direction => 'both', normalized => true);
+```
+
+```text
+┌─────────┐
+│  share  │
+│ Float64 │
+├─────────┤
+│   0.685 │
+└─────────┘
+```
+
+It is NetworkX's `group_betweenness_centrality`, and searches once from every node outside the set. All three take `weight`, read as a distance, and `direction`.
 
 ## Spanning trees
 
@@ -1018,7 +1098,7 @@ ORDER BY distance;
 
 ### personalized_pagerank
 
-`personalized_pagerank` is PageRank whose random jumps all land on a set of seed nodes, instead of anywhere in the graph. A node's score is then how much of a walk that keeps restarting from the seeds ends up at it: a ranking of the whole network by how close each node is to the seeds, counting every route and not just the shortest. It answers "which airports are most within reach of Gunnison", or "which accounts sit nearest these known ones". It takes `seeds` as `hop` does (an id, a list or a query) and returns one `(id, personalized_pagerank)` row per node, the scores summing to 1; each seed weighs the same. On the routes above, from Gunnison:
+`personalized_pagerank` is PageRank whose random jumps all land on a set of seed nodes, instead of anywhere in the graph. A node's score is then how much of a walk that keeps restarting from the seeds ends up at it: a ranking of the whole network by how close each node is to the seeds, counting every route and not just the shortest. It answers "which airports are most within reach of Gunnison", or "which accounts sit nearest these known ones". It takes `seeds` as `hop` does (an id, a list or a query) and returns one `(id, personalized_pagerank)` row per node, the scores summing to 1. Each seed weighs the same, however often it is listed, unless `seeds` is a query of two columns, ids then weights. On the routes above, from Gunnison:
 
 ```sql
 SELECT id, round(personalized_pagerank, 3) AS score
@@ -1042,6 +1122,27 @@ ORDER BY score DESC;
 ```
 
 Denver comes first: Gunnison's only route goes there, so every walk from Gunnison passes through it, and Denver's traffic is the heaviest. O'Hare, Denver's busiest link, is next, ahead of Gunnison itself, which keeps what the jumps bring back to it. The rest follow by how much traffic reaches them from Denver. Plain `pagerank` would rank the network as a whole; this ranks it as seen from Gunnison. `damping` (0.85), `max_iter` (100), `tol` (1e-6) and `weight` are `pagerank`'s, and so is the stop, with a notice if `max_iter` comes first. A dangling node's score goes back to the seeds, as NetworkX's `pagerank(G, personalization=...)` sends it. With `direction => 'both'` the graph is read as undirected.
+
+A walk that should start at some seeds more often than at others takes their weights as a second column: `seeds => (SELECT id, weight FROM ...)`. The jumps, and the score of a dangling node, land on each seed in proportion to its weight, as NetworkX's `personalization={id: weight}`. Weights are any non-negative numbers, not only shares. A repeated seed's weights add up, a seed of weight 0 is none, and the weight of an id that is not in the graph is left out of the total, with a notice. A negative or NULL weight is an error, and so are weights that are all 0. From Gunnison three times as often as from Palm Beach:
+
+```sql
+SELECT id, round(personalized_pagerank, 3) AS score
+FROM personalized_pagerank(flights, weight => passengers,
+                           seeds => (SELECT * FROM (VALUES ('GUC', 3), ('PBI', 1)) AS s(id, weight)))
+ORDER BY score DESC
+LIMIT 3;
+```
+
+```text
+┌──────┬─────────┐
+│  id  │  score  │
+│ Utf8 │ Float64 │
+├──────┼─────────┤
+│ DEN  │   0.269 │
+│ ORD  │   0.216 │
+│ JFK  │   0.161 │
+└──────┴─────────┘
+```
 
 ### node_similarity
 

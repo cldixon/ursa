@@ -1,14 +1,14 @@
 //! Personalized PageRank: PageRank whose random jumps land only on a set of
 //! seed nodes, so a node's score is how much of a walk from the seeds ends
 //! up there (NetworkX's `pagerank(G, personalization=...)` with equal
-//! weight on each seed).
+//! weight on each seed, or with the weights given).
 //!
 //! Each iteration sets every node's score to
 //! `d * (sum of what flows in) + (d * dangling + (1 - d)) * p[v]`, where an
 //! edge carries its source's score split by the source's out-degree (or its
 //! weight's share of the source's out-strength), `dangling` is the score of
 //! the nodes with nothing to split it over, and `p` is `1 / |seeds|` on each
-//! seed and 0 elsewhere: a dangling node's score goes back to the seeds, as
+//! seed (or its weight's share of the seeds' total) and 0 elsewhere: a dangling node's score goes back to the seeds, as
 //! NetworkX sends it when `dangling` is not given. Scores start at `1 / n`,
 //! as NetworkX's do, and the run stops once an iteration changes them by less
 //! than `tol` in total (L1), as [`super::pagerank`] does, or at `max_iter`.
@@ -26,7 +26,10 @@ use super::undirected::{symmetric_view, symmetric_view_weighted};
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// Personalized PageRank from the dense nodes `seeds` (repeats are ignored;
-/// none gives every node 0). `weights[e]` is row `e`'s weight when given
+/// none gives every node 0). With `seed_weights`, one non-negative number per
+/// entry of `seeds`, a jump lands on a seed in proportion to its weight
+/// (URSA-192): a repeated seed's add up, one of 0 takes no jump, and if they
+/// are all 0 every node gets 0. `weights[e]` is row `e`'s weight when given
 /// (non-negative; a node whose weights sum to 0 is dangling); rows `mask`
 /// leaves out are not in the graph. See the module docs.
 pub fn personalized_pagerank(
@@ -34,6 +37,7 @@ pub fn personalized_pagerank(
     mask: Option<&EdgeMask>,
     weights: Option<&[f64]>,
     seeds: &[u32],
+    seed_weights: Option<&[f64]>,
     params: PageRankParams,
     direction: Direction,
 ) -> PageRank {
@@ -45,9 +49,7 @@ pub fn personalized_pagerank(
             "weights length must equal the edge count"
         );
     }
-    let mut seeds = seeds.to_vec();
-    seeds.sort_unstable();
-    seeds.dedup();
+    let seeds = jumps(seeds, seed_weights);
     if n == 0 || seeds.is_empty() {
         return PageRank {
             scores: vec![0.0; n],
@@ -96,7 +98,6 @@ pub fn personalized_pagerank(
     for &(u, _, w) in &arcs {
         strength[u as usize] += w;
     }
-    let p = 1.0 / seeds.len() as f64;
     let d = params.damping;
     let mut rank = vec![1.0 / n as f64; n];
     let mut next = vec![0.0f64; n];
@@ -116,9 +117,9 @@ pub fn personalized_pagerank(
         for x in next.iter_mut() {
             *x *= d;
         }
-        let jump = (d * dangling + (1.0 - d)) * p;
-        for &s in &seeds {
-            next[s as usize] += jump;
+        let jump = d * dangling + (1.0 - d);
+        for &(s, p) in &seeds {
+            next[s as usize] += jump * p;
         }
         delta = next.iter().zip(&rank).map(|(a, b)| (a - b).abs()).sum();
         std::mem::swap(&mut rank, &mut next);
@@ -132,6 +133,40 @@ pub fn personalized_pagerank(
         iterations,
         converged: delta < params.tol,
     }
+}
+
+/// The share of the jumps each seed takes, ascending by node: equal, or by
+/// `weights`. None when no seed takes any.
+fn jumps(seeds: &[u32], weights: Option<&[f64]>) -> Vec<(u32, f64)> {
+    let Some(weights) = weights else {
+        let mut seeds = seeds.to_vec();
+        seeds.sort_unstable();
+        seeds.dedup();
+        let p = 1.0 / seeds.len() as f64;
+        return seeds.into_iter().map(|s| (s, p)).collect();
+    };
+    assert_eq!(seeds.len(), weights.len(), "one weight per seed");
+    let mut given: Vec<(u32, f64)> = seeds.iter().copied().zip(weights.iter().copied()).collect();
+    // Added up in one order, whatever order the seeds were given in.
+    given.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    // Relative to the largest, so that no sum is infinite.
+    let largest = given.iter().map(|g| g.1).fold(0.0, f64::max);
+    if largest <= 0.0 {
+        return Vec::new();
+    }
+    let mut shares: Vec<(u32, f64)> = Vec::new();
+    for (s, w) in given {
+        let w = w / largest;
+        match shares.last_mut() {
+            Some(last) if last.0 == s => last.1 += w,
+            _ => shares.push((s, w)),
+        }
+    }
+    let total: f64 = shares.iter().map(|s| s.1).sum();
+    for share in &mut shares {
+        share.1 /= total;
+    }
+    shares
 }
 
 #[cfg(test)]
@@ -152,7 +187,7 @@ mod tests {
     fn one_seed_on_a_small_digraph() {
         // 0 -> 1, 1 -> 2, 2 -> 0, 2 -> 3; 3 is dangling, 4 is isolated.
         let t = Topology::build(5, vec![0, 1, 2, 2], vec![1, 2, 0, 3]);
-        let r = personalized_pagerank(&t, None, None, &[0], params(), Direction::Out);
+        let r = personalized_pagerank(&t, None, None, &[0], None, params(), Direction::Out);
         assert!(r.converged);
         let want = [
             0.3472749766674631,
@@ -170,14 +205,42 @@ mod tests {
     #[test]
     fn no_seed_is_all_zero_and_seeds_take_every_jump() {
         let t = Topology::build(3, vec![0, 1], vec![1, 2]);
-        let r = personalized_pagerank(&t, None, None, &[], params(), Direction::Out);
+        let r = personalized_pagerank(&t, None, None, &[], None, params(), Direction::Out);
         assert_eq!(r.scores, vec![0.0; 3]);
         // Nothing reaches 0 but its own jumps.
-        let r = personalized_pagerank(&t, None, None, &[1, 1], params(), Direction::Out);
+        let r = personalized_pagerank(&t, None, None, &[1, 1], None, params(), Direction::Out);
         assert_eq!(r.scores[0], 0.0);
         // In runs against the rows: from 1, back to 0.
-        let r = personalized_pagerank(&t, None, None, &[1], params(), Direction::In);
+        let r = personalized_pagerank(&t, None, None, &[1], None, params(), Direction::In);
         assert_eq!(r.scores[2], 0.0);
         assert!(r.scores[0] > 0.0);
+    }
+
+    #[test]
+    fn seed_weights_are_shares() {
+        let t = Topology::build(5, vec![0, 1, 2, 2], vec![1, 2, 0, 3]);
+        let run = |seeds: &[u32], w: Option<&[f64]>| {
+            personalized_pagerank(&t, None, None, seeds, w, params(), Direction::Out).scores
+        };
+        // Equal weights are none.
+        assert_eq!(run(&[3, 0], Some(&[2.0, 2.0])), run(&[0, 3], None));
+        // Repeats add up, and a seed of weight 0 is none.
+        let want = run(&[0, 3], Some(&[3.0, 1.0]));
+        assert_eq!(run(&[0, 3, 0, 1], Some(&[1.0, 1.0, 2.0, 0.0])), want);
+        // NetworkX 3.7, personalization={0: 3, 3: 1}.
+        let nx = [
+            0.32148741510722945,
+            0.2732643028411441,
+            0.23227465741497372,
+            0.17297362463665267,
+            0.0,
+        ];
+        for (got, want) in want.iter().zip(nx) {
+            assert!((got - want).abs() < 1e-12, "{got} vs {want}");
+        }
+        assert_eq!(run(&[0, 3], Some(&[0.0, 0.0])), vec![0.0; 5]);
+        // Weights whose sum is past the largest number.
+        let huge = [f64::MAX, f64::MAX];
+        assert_eq!(run(&[0, 3], Some(&huge)), run(&[0, 3], None));
     }
 }

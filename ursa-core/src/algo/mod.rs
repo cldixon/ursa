@@ -31,6 +31,7 @@ mod distances;
 mod edge_betweenness;
 mod flow;
 pub(crate) mod frontier;
+mod group_betweenness;
 mod hits;
 mod hop;
 mod induced;
@@ -65,7 +66,9 @@ mod triangle;
 mod undirected;
 mod warm;
 
-pub use betweenness::{betweenness, betweenness_weighted};
+pub use betweenness::{
+    betweenness, betweenness_subset, betweenness_weighted, betweenness_with_endpoints,
+};
 pub use bfs::{
     bfs_distances, dijkstra_distances, shortest_path, shortest_path_counted, shortest_path_masked,
     shortest_path_weighted, shortest_path_weighted_with_cost,
@@ -97,12 +100,14 @@ pub use dag::{
 pub use degree::degree;
 pub use distances::{distances, distances_from_set_masked, distances_masked, Distances};
 pub use edge_betweenness::{
-    edge_betweenness, edge_betweenness_weighted, edge_rows, undirected_edge_rows, EdgeScores,
+    edge_betweenness, edge_betweenness_subset, edge_betweenness_weighted, edge_rows,
+    undirected_edge_rows, EdgeScores,
 };
 pub use flow::{
     max_flow, max_flow_between, max_flow_edges, max_flow_edges_between, EdgeFlows, FlowError,
     MaxFlow, MAX_HOPS_SUPPORTED,
 };
+pub use group_betweenness::group_betweenness;
 pub use hits::{avg_neighbor_degree, hits, Hits};
 pub use hop::{
     k_hop, k_hop_distances_masked, k_hop_from_set_masked, k_hop_masked, k_hop_reached_masked,
