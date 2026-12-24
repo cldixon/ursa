@@ -14,6 +14,27 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **The Console: an agent joins for real, the log layout, and a readable
+  graph** (URSA-26, URSA-27, URSA-95, URSA-166).
+  - `ursa serve` has an MCP endpoint, `/mcp` (Streamable HTTP, the run's
+    token as a bearer header). It prints the command that connects Claude
+    Code, which then joins the Console's shared session as an agent: 15
+    tools to query, read the catalog, the Record and the person's
+    selection, draw in tabs of its own, and post notes, findings and
+    proposals. Selections and notes on a selection now give node keys.
+  - The log layout (board H2): a log beside a canvas, with a composer for
+    SQL, a dot-command or a note. `?layout=log` opens it; the workspace
+    stays the default.
+  - The graph view draws node names, chosen so that they never overlap,
+    arrowheads on directed graphs, and edge width and opacity by weight.
+    `.graph … LABEL BY col WEIGHT BY col` chooses the columns; the defaults
+    are a `label`, `name` or `code` column and an edge column `weight`.
+  - A demo, "What if this airport closed?", on the airlines data
+    (`usecases/airlines/console-demo`), with a scripted agent and a brief
+    for a real one.
+  - Fixed: a `.graph NAME` typed in the Console's editor reported success
+    and drew nothing; a finding's Copy as SQL left out the `.graph` its
+    steps need.
 - **Dense groups: `edge_support`, `truss_number` and `maximal_cliques`**
   (URSA-187). All read the graph as undirected, one edge for each pair of
   nodes, without self-loops. Checked against NetworkX 3.7
