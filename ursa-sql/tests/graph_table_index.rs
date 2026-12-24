@@ -82,7 +82,11 @@ async fn same_as_joins(ctx: &SessionContext, query: &str, joined: &str) -> Strin
     assert_eq!(a, b, "\n{query}\n{joined}");
     assert!(a.lines().count() > 4, "no rows: {query}\n{a}");
     let plan = physical(ctx, query).await;
-    assert_contains(&plan, "PathSearchExec");
+    // One search, or a chain of them as one operator (URSA-79).
+    assert!(
+        plan.contains("PathSearchExec") || plan.contains("PatternExpandExec"),
+        "{query} is not expanded:\n{plan}"
+    );
     assert!(!joins_edges(&plan), "{query} joins an edge table:\n{plan}");
     let plan = physical(ctx, joined).await;
     assert!(!plan.contains("{1,1}"), "{joined} is expanded:\n{plan}");

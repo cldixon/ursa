@@ -495,6 +495,11 @@ extensions_options! {
         /// Utf8)` over every id; per-node results only). The values are the
         /// same; only the column type changes. Default utf8.
         pub id_output: IdOutput, default = IdOutput::Utf8
+        /// Internal, for diagnosis: false runs a GRAPH_TABLE pattern's
+        /// chain of edges from a known node as a search per edge, hash-joined
+        /// on ids, instead of as one operator (URSA-79), to compare the two.
+        /// The rows are the same. Default true.
+        pub pattern_expand: bool, default = true
     }
 }
 
@@ -572,6 +577,15 @@ pub fn id_output(options: &datafusion::config::ConfigOptions) -> IdOutput {
         .extensions
         .get::<UrsaOptions>()
         .map_or(IdOutput::default(), |o| o.id_output)
+}
+
+/// The session's `ursa.pattern_expand`: whether a pattern's anchored chain
+/// of edges is one operator (URSA-79).
+pub(crate) fn pattern_expand(options: &datafusion::config::ConfigOptions) -> bool {
+    options
+        .extensions
+        .get::<UrsaOptions>()
+        .is_none_or(|o| o.pattern_expand)
 }
 
 /// The session's `ursa.build_read_ahead`, if it was `SET`; `None` when it

@@ -74,15 +74,19 @@ mod node;
 mod partition;
 pub mod path_search;
 pub mod pattern;
+mod pattern_expand;
+mod pattern_fuse;
 mod predicates;
 mod projection;
 pub mod provenance;
 mod relation;
 mod schema_metadata;
 mod session;
+mod shared_search;
 mod tie_order;
 pub mod traversal;
 mod vertex_keys;
+mod vertex_rows;
 pub mod view;
 
 pub use catalog_table::UrsaFunctions;
@@ -97,7 +101,8 @@ pub use index::{
 pub use node::{GraphAlgorithmNode, GraphTraversalNode, Output};
 pub(crate) use session::{
     apply_rule, collapse_held_rule, edge_order_rule, factorized_count_rule, id_output_rule,
-    late_ids_rule, query_planner, register_functions, tie_order_rule, with_algorithms,
+    late_ids_rule, pattern_fuse_rule, query_planner, register_functions, tie_order_rule,
+    with_algorithms,
 };
 pub use vertex_keys::vertex_key_counts;
 
