@@ -1369,6 +1369,9 @@ max_flow,traversal,7,out in both
 max_flow_edges,traversal,7,out in both
 min_cut,traversal,7,out in both
 personalized_pagerank,traversal,8,out in both
+topological_sort,traversal,3,out in
+find_cycle,traversal,3,\"\"
+longest_path,traversal,4,out in
 algorithms,combinator,3,\"\"
 weakly_connected_component,algorithm,3,\"\"
 strongly_connected_component,algorithm,3,\"\"

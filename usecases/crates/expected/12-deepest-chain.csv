@@ -1,0 +1,15 @@
+step,crate,version,then_builds
+1,unicode-ident,1.0.27,proc-macro2
+2,proc-macro2,1.0.107,quote
+3,quote,1.0.47,zerocopy-derive
+4,zerocopy-derive,0.8.66,zerocopy
+5,zerocopy,0.8.66,half
+6,half,2.7.1,arrow-buffer
+7,arrow-buffer,60.2.0,arrow-data
+8,arrow-data,60.2.0,arrow-array
+9,arrow-array,60.2.0,arrow-select
+10,arrow-select,60.2.0,arrow-ord
+11,arrow-ord,60.2.0,arrow-cast
+12,arrow-cast,60.2.0,arrow
+13,arrow,60.2.0,datafusion-common
+14,datafusion-common,56.0.0,datafusion

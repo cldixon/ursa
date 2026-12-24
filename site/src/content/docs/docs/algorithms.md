@@ -955,6 +955,97 @@ SELECT (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, directi
 
 A source that is the target is an error. An id from a query that is not a node gives no row, as for `shortest_path`.
 
+### topological_sort, find_cycle and longest_path
+
+These three are for dependency graphs: packages, build steps, pipelines, citations, lineage. A graph whose edges never lead back to where they started is a directed acyclic graph, and its nodes can be put in an order in which every dependency is met. Here each row says that one package needs another, and how many minutes the other takes to build:
+
+```sql
+CREATE VIEW needs AS SELECT * FROM (VALUES
+  ('app', 'web', 4.0), ('app', 'db', 9.0), ('web', 'http', 2.0), ('web', 'json', 1.0),
+  ('db', 'json', 1.0), ('http', 'tls', 3.0), ('tls', 'crypto', 2.0)
+) AS t(package, dependency, minutes);
+CREATE PROPERTY GRAPH packages
+  EDGE TABLES (needs SOURCE KEY (package) DESTINATION KEY (dependency));
+
+SELECT * FROM topological_sort(packages, direction => 'in');
+```
+
+```text
+┌────────┬──────────┬───────┐
+│   id   │ position │ layer │
+│  Utf8  │  Int64   │ Int64 │
+├────────┼──────────┼───────┤
+│ json   │        0 │     0 │
+│ crypto │        1 │     0 │
+│ db     │        2 │     1 │
+│ tls    │        3 │     1 │
+│ http   │        4 │     2 │
+│ web    │        5 │     3 │
+│ app    │        6 │     4 │
+└────────┴──────────┴───────┘
+```
+
+`position` is the node's place in the order, from 0, and `layer` how deep it sits: 0 for a node that waits for nothing, else one more than the largest layer among the nodes it waits for (NetworkX's `topological_generations`). Nodes of one layer do not depend on each other, so a layer is what can be built at once, and the largest layer is the depth of the longest chain. Within a layer, nodes go in the graph's node order.
+
+`direction` says what an edge means. With `'out'`, the default, an edge's source comes before its destination, as NetworkX has it: right when edges read "is needed by" or "then". With `'in'` its destination comes first: right when edges read "depends on", as here. An edge read both ways would be a circle, so there is no `'both'`.
+
+`longest_path` is the critical path: the chain that no amount of parallel work shortens. It returns the rows `shortest_path` does. Without a `weight` it is the path of most edges; with one, of the greatest total:
+
+```sql
+SELECT * FROM longest_path(packages, weight => minutes, direction => 'in');
+```
+
+```text
+┌────────┬──────┬───────┬─────────┐
+│  src   │ dst  │ step  │  cost   │
+│  Utf8  │ Utf8 │ Int64 │ Float64 │
+├────────┼──────┼───────┼─────────┤
+│ crypto │ tls  │     0 │     2.0 │
+│ tls    │ http │     1 │     5.0 │
+│ http   │ web  │     2 │     7.0 │
+│ web    │ app  │     3 │    11.0 │
+└────────┴──────┴───────┴─────────┘
+```
+
+The app can be ready to build after 11 minutes at the earliest. Of several longest paths it takes one of the most edges, then the first in node order. Weights must be non-negative. For the longest unweighted path to every node, use `layer`.
+
+A graph with a cycle has no such order, and both functions say so:
+
+```sql
+CREATE VIEW tangled AS SELECT * FROM (VALUES
+  ('app', 'http'), ('http', 'tls'), ('tls', 'crypto'), ('crypto', 'http')
+) AS t(package, dependency);
+CREATE PROPERTY GRAPH tangle
+  EDGE TABLES (tangled SOURCE KEY (package) DESTINATION KEY (dependency));
+```
+
+```sql
+SELECT * FROM topological_sort(tangle);
+```
+
+```text
+Error: topological_sort(): the graph has a cycle through 'http', so it has no topological order; find_cycle() returns the edges of one
+```
+
+`find_cycle` returns one cycle, an edge per row in order, with the edge's row in the edge table:
+
+```sql
+SELECT * FROM find_cycle(tangle) ORDER BY step;
+```
+
+```text
+┌────────┬────────┬───────┬───────┐
+│  src   │  dst   │ edge  │ step  │
+│  Utf8  │  Utf8  │ Int64 │ Int64 │
+├────────┼────────┼───────┼───────┤
+│ http   │ tls    │     1 │     0 │
+│ tls    │ crypto │     2 │     1 │
+│ crypto │ http   │     3 │     2 │
+└────────┴────────┴───────┴───────┘
+```
+
+On a graph without cycles it returns no rows, so `SELECT count(*) = 0 AS is_dag FROM find_cycle(packages)` answers whether a graph is acyclic. A self-loop is a cycle of one edge, and two nodes joined both ways are a cycle of two. A tangled graph can have a great many cycles; this is one, the same every run, and the shortest through the node it starts at. With `source => 'app'` it looks only at what `app` reaches, and takes a cycle through `app` if there is one. To order the rest of a graph that has cycles, leave the edges of the cycles out with [`exclude_edges`](#what-if-a-node-or-an-edge-closed).
+
 ### random_walk
 
 `random_walk` returns walks as rows: one per step, with the walk's number and position. Give it a `random_seed` for walks you can reproduce:

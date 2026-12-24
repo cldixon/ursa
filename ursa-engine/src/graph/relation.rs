@@ -93,7 +93,7 @@ use super::partition::{self, Partition};
 use super::path_search::{PathColumns, PathSearchNode, Search};
 use super::provenance;
 use super::schema_metadata::SchemaMetadataNode;
-use super::traversal::{self, TraversalParam, TraversalParamType, TraversalSpec};
+use super::traversal::{self, Traversal, TraversalParam, TraversalParamType, TraversalSpec};
 use super::{GraphDef, GraphRegistry, PropertyGraph, VertexTable};
 
 /// Plans graph function calls in `FROM`.
@@ -677,7 +677,12 @@ fn traversal_node(
     let nodes = node_params
         .iter()
         .zip(nodes)
-        .map(|(p, n)| n.ok_or_else(|| traversal::missing_param(spec, p)))
+        .map(|(p, n)| match (n, p.default) {
+            (Some(n), _) => Ok(n),
+            // An optional one (`find_cycle`'s source) is NULL.
+            (None, Some(_)) => Ok(ast::Expr::value(Value::Null)),
+            (None, None) => Err(traversal::missing_param(spec, p)),
+        })
         .collect::<Result<Vec<_>>>()?;
     let edges = edge_inputs(graph, edges, vertices, weights)?;
     // The node ids are checked against the graph's id type as they are
@@ -691,6 +696,7 @@ fn traversal_node(
     let mut inputs = Vec::with_capacity(nodes.len());
     let mut written = Vec::with_capacity(nodes.len());
     let mut from_query = Vec::with_capacity(nodes.len());
+    let no_source = matches!(nodes.as_slice(), [ast::Expr::Value(v)] if v.value == Value::Null);
     for (p, expr) in node_params.iter().zip(nodes) {
         written.push(expr.to_string());
         // Ids from a subquery are the data's: one that is not a node is
@@ -698,7 +704,10 @@ fn traversal_node(
         from_query.push(matches!(expr, ast::Expr::Subquery(_)));
         inputs.push(Arc::new(ids.input(p, expr, context)?));
     }
-    let traversal = traversal::resolve(spec, &literals)?;
+    let mut traversal = traversal::resolve(spec, &literals)?;
+    if let Traversal::FindCycle { from_source } = &mut traversal {
+        *from_source = !no_source;
+    }
     GraphTraversalNode::try_new(
         graph.name.clone(),
         traversal,

@@ -613,6 +613,9 @@ max_flow,traversal
 max_flow_edges,traversal
 min_cut,traversal
 personalized_pagerank,traversal
+topological_sort,traversal
+find_cycle,traversal
+longest_path,traversal
 algorithms,combinator
 weakly_connected_component,algorithm
 strongly_connected_component,algorithm
@@ -669,7 +672,7 @@ algorithm,25
 combinator,1
 layout,2
 statistic,7
-traversal,9
+traversal,12
 "
     );
     assert_eq!(
@@ -680,10 +683,11 @@ traversal,9
         .await,
         "name\navg_neighbor_degree\navg_path_length\nbetweenness\ncloseness\ndegree\ndensity\n\
          describe\ndiameter\ndistances\neccentricity\nedge_betweenness\nefficiency\neigenvector\n\
-         harmonic\nhop\nkatz\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\npagerank\n\
-         personalized_pagerank\nshortest_path\nstrength\n"
+         harmonic\nhop\nkatz\nlongest_path\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\npagerank\n\
+         personalized_pagerank\nshortest_path\nstrength\n\
+         topological_sort\n"
     );
-    // A traversal's node ids are required; its outputs have the graph's id
+    // A traversal's node ids are required, but for find_cycle's; its outputs have the graph's id
     // type.
     assert_eq!(
         csv(
@@ -750,6 +754,16 @@ personalized_pagerank,weight,expression,NULL
 personalized_pagerank,direction,string,'out'
 personalized_pagerank,exclude,node ids,NULL
 personalized_pagerank,exclude_edges,query,NULL
+topological_sort,direction,string,'out'
+topological_sort,exclude,node ids,NULL
+topological_sort,exclude_edges,query,NULL
+find_cycle,source,node id,NULL
+find_cycle,exclude,node ids,NULL
+find_cycle,exclude_edges,query,NULL
+longest_path,weight,expression,NULL
+longest_path,direction,string,'out'
+longest_path,exclude,node ids,NULL
+longest_path,exclude_edges,query,NULL
 "
     );
     assert_eq!(
@@ -791,6 +805,17 @@ min_cut,edge,Int64
 min_cut,capacity,Float64
 personalized_pagerank,id,Int64 or Utf8
 personalized_pagerank,personalized_pagerank,Float64
+topological_sort,id,Int64 or Utf8
+topological_sort,position,Int64
+topological_sort,layer,Int64
+find_cycle,src,Int64 or Utf8
+find_cycle,dst,Int64 or Utf8
+find_cycle,edge,Int64
+find_cycle,step,Int64
+longest_path,src,Int64 or Utf8
+longest_path,dst,Int64 or Utf8
+longest_path,step,Int64
+longest_path,cost,Float64
 "
     );
     assert_eq!(
@@ -885,7 +910,8 @@ async fn trivial_layouts_are_hidden() {
                edge_betweenness, spanning_tree, core_number, strength, eigenvector, katz, robustness, hits, \
                avg_neighbor_degree, eccentricity, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
                diameter, transitivity, assortativity, efficiency, describe, hop, shortest_path, distances, random_walk, \
-               induced_edges, max_flow, max_flow_edges, min_cut, personalized_pagerank, algorithms";
+               induced_edges, max_flow, max_flow_edges, min_cut, personalized_pagerank, \
+               topological_sort, find_cycle, longest_path, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
     let unknown_nested = |name: &str| {
