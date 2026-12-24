@@ -38,7 +38,7 @@ use std::collections::BinaryHeap;
 
 use crate::parallel::*;
 
-use super::betweenness::sample_sources;
+use super::betweenness::{node_set, sample_sources, EveryTarget, TargetSet, Targets};
 use super::bfs::TotalF64;
 use crate::topology::{EdgeMask, Topology};
 
@@ -172,20 +172,10 @@ pub fn edge_betweenness(
     sample: Option<f64>,
     seed: Option<u64>,
 ) -> Vec<f64> {
-    let n = topo.n_nodes();
     let sources = sample_sources(topo, sample, seed);
     let k = sources.len();
-    let linked = with_out_edges(topo, mask, sources);
-    if linked.is_empty() {
-        return vec![0.0; topo.n_edges()];
-    }
-    let scores = accumulate(
-        topo.n_edges(),
-        &linked,
-        || BfsScratch::new(n),
-        |s, sc, acc| edges_from(topo, mask, s, sc, acc),
-    );
-    scaled(scores, n, k, sample)
+    let scores = passes(topo, None, mask, sources, &EveryTarget);
+    scaled(scores, topo.n_nodes(), k, sample)
 }
 
 /// [`edge_betweenness`] with shortest paths of least total weight;
@@ -197,25 +187,69 @@ pub fn edge_betweenness_weighted(
     sample: Option<f64>,
     seed: Option<u64>,
 ) -> Vec<f64> {
-    assert_eq!(
-        weights.len(),
-        topo.n_edges(),
-        "weights length must equal the edge count"
-    );
-    let n = topo.n_nodes();
     let sources = sample_sources(topo, sample, seed);
     let k = sources.len();
+    let scores = passes(topo, Some(weights), mask, sources, &EveryTarget);
+    scaled(scores, topo.n_nodes(), k, sample)
+}
+
+/// Edge betweenness counting only the shortest paths from a node of `sources`
+/// to a node of `targets` (URSA-192), by ordered pair as
+/// [`edge_betweenness`]: one pass per source. The two are sets: a repeat
+/// counts once, and a node may be in both. `weights` is as in
+/// [`edge_betweenness_weighted`]; `None` counts edges.
+///
+/// A pair is split evenly over its shortest paths, wherever they branch.
+/// NetworkX 3.7's `edge_betweenness_centrality_subset` splits it evenly over
+/// the *edges into* a node that is not a target, however many shortest paths
+/// each carries, so its values differ where those numbers do; its
+/// `edge_betweenness_centrality` splits by paths, as this does.
+pub fn edge_betweenness_subset(
+    topo: &Topology,
+    weights: Option<&[f64]>,
+    mask: Option<&EdgeMask>,
+    sources: &[u32],
+    targets: &[u32],
+) -> Vec<f64> {
+    let to = TargetSet::new(topo.n_nodes(), targets);
+    let sources = match targets {
+        [] => Vec::new(),
+        _ => node_set(sources),
+    };
+    passes(topo, weights, mask, sources, &to)
+}
+
+/// The credits of a pass from each of `sources` over the paths `to` counts,
+/// per edge row, added up in the pinned order.
+fn passes(
+    topo: &Topology,
+    weights: Option<&[f64]>,
+    mask: Option<&EdgeMask>,
+    sources: Vec<u32>,
+    to: &impl Targets,
+) -> Vec<f64> {
+    let (n, m) = (topo.n_nodes(), topo.n_edges());
+    if let Some(w) = weights {
+        assert_eq!(w.len(), m, "weights length must equal the edge count");
+    }
     let linked = with_out_edges(topo, mask, sources);
     if linked.is_empty() {
-        return vec![0.0; topo.n_edges()];
+        return vec![0.0; m];
     }
-    let scores = accumulate(
-        topo.n_edges(),
-        &linked,
-        || DijkstraScratch::new(n),
-        |s, sc, acc| edges_from_weighted(topo, weights, mask, s, sc, acc),
-    );
-    scaled(scores, n, k, sample)
+    match weights {
+        None => accumulate(
+            m,
+            &linked,
+            || BfsScratch::new(n),
+            |s, sc, acc| edges_from(topo, mask, s, to, sc, acc),
+        ),
+        Some(w) => accumulate(
+            m,
+            &linked,
+            || DijkstraScratch::new(n),
+            |s, sc, acc| edges_from_weighted(topo, w, mask, s, to, sc, acc),
+        ),
+    }
 }
 
 /// The sources with at least one out-edge `mask` keeps, in order.
@@ -245,6 +279,7 @@ fn edges_from(
     topo: &Topology,
     mask: Option<&EdgeMask>,
     s: u32,
+    to: &impl Targets,
     sc: &mut BfsScratch,
     acc: &mut [f64],
 ) {
@@ -286,7 +321,7 @@ fn edges_from(
             }
             let x = x as usize;
             if dist[x] == dv + 1 {
-                let c = sv / sigma[x] * (1.0 + delta[x]);
+                let c = sv / sigma[x] * (to.counts(x as u32) + delta[x]);
                 acc[e as usize] += c;
                 dep += c;
             }
@@ -298,11 +333,13 @@ fn edges_from(
 /// One weighted pass from `s` (Dijkstra), adding its credits into `acc`.
 /// Predecessors are recorded with their edge rows as the paths are counted,
 /// so the reverse pass credits exactly the rows that were counted.
+#[allow(clippy::too_many_arguments)]
 fn edges_from_weighted(
     topo: &Topology,
     weights: &[f64],
     mask: Option<&EdgeMask>,
     s: u32,
+    to: &impl Targets,
     sc: &mut DijkstraScratch,
     acc: &mut [f64],
 ) {
@@ -345,7 +382,7 @@ fn edges_from_weighted(
         });
     }
     for &w in order.iter().rev() {
-        let coeff = (1.0 + delta[w as usize]) / sigma[w as usize];
+        let coeff = (to.counts(w) + delta[w as usize]) / sigma[w as usize];
         for &(v, e) in &preds[w as usize] {
             let c = sigma[v as usize] * coeff;
             acc[e as usize] += c;
@@ -477,6 +514,52 @@ mod tests {
         // Weighted, with the left route cheaper, it carries everything.
         let w = edge_betweenness_weighted(&t, &[1.0, 5.0, 1.0, 5.0], None, None, None);
         assert_eq!(w, vec![2.0, 1.0, 2.0, 1.0]);
+    }
+
+    #[test]
+    fn a_subset_splits_a_pair_by_its_paths() {
+        // 0 reaches 4 by three shortest paths: two through 3 (by 1 and by 2)
+        // and one through 5 (by 1); then 4->6. For the pair (0, 6), 3->4
+        // carries two thirds and 5->4 one third.
+        let rows = [
+            (0, 1),
+            (0, 2),
+            (1, 3),
+            (2, 3),
+            (1, 5),
+            (3, 4),
+            (5, 4),
+            (4, 6),
+        ];
+        let (src, dst) = rows.iter().copied().unzip();
+        let t = Topology::build(7, src, dst);
+        let third = 1.0 / 3.0;
+        let want = [
+            2.0 * third,
+            third,
+            third,
+            third,
+            third,
+            2.0 * third,
+            third,
+            1.0,
+        ];
+        for weights in [None, Some([1.0; 8].as_slice())] {
+            let got = edge_betweenness_subset(&t, weights, None, &[0, 0], &[6, 0]);
+            assert!(got.iter().zip(want).all(|(a, b)| close(*a, b)), "{got:?}");
+            let every: Vec<u32> = (0..7).collect();
+            assert_eq!(
+                edge_betweenness_subset(&t, weights, None, &every, &every),
+                match weights {
+                    None => edge_betweenness(&t, None, None, None),
+                    Some(w) => edge_betweenness_weighted(&t, w, None, None, None),
+                }
+            );
+            assert_eq!(
+                edge_betweenness_subset(&t, weights, None, &[0], &[]),
+                vec![0.0; 8]
+            );
+        }
     }
 
     #[test]

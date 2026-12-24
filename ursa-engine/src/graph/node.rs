@@ -174,7 +174,10 @@ impl GraphAlgorithmNode {
                 (Call::NeighborAgg { agg, .. }, Some(values)) => {
                     super::kernels::neighbors_agg_type(*agg, values.schema().field(1).data_type())
                 }
-                _ => super::functions::output_type(spec.ty, &id_type),
+                (call, _) => {
+                    let ty = call.output_type(o.field).unwrap_or(spec.ty);
+                    super::functions::output_type(ty, &id_type)
+                }
             };
             let field = Field::new(&o.name, ty, spec.nullable);
             // An edge's ends are node keys, labelled with the vertex table
@@ -702,7 +705,7 @@ impl GraphTraversalNode {
         }
         for (p, n) in spec.node_params().zip(&nodes) {
             let columns = n.schema().fields().len();
-            if columns != p.columns() {
+            if columns != p.columns_given(columns) {
                 let expected = match p.columns() {
                     1 => "one column",
                     _ => "two columns",
@@ -967,8 +970,11 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
         if self.vertices.is_some() {
             children.push(vec![0]);
         }
-        let params = self.traversal.spec().node_params();
-        children.extend(params.map(|p| (0..p.columns()).collect()));
+        let params = self.traversal.spec().node_params().zip(&self.nodes);
+        children.extend(params.map(|(p, n)| {
+            let columns = n.schema().fields().len();
+            (0..p.columns_given(columns)).collect()
+        }));
         if self.exclude.is_some() {
             children.push(vec![0]);
         }

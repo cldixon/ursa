@@ -471,7 +471,8 @@ async fn planning_errors() {
              induced_edges, max_flow, max_flow_edges, min_cut, personalized_pagerank, \
              topological_sort, find_cycle, longest_path, node_similarity, \
              k_shortest_paths, all_shortest_paths, bipartite_projection, bipartite_sets, \
-             max_matching, modularity, community_stats, mixing_matrix, rich_club, algorithms",
+             max_matching, modularity, community_stats, mixing_matrix, rich_club, \
+             betweenness_subset, edge_betweenness_subset, group_betweenness, algorithms",
         ),
         (
             "SELECT * FROM dijkstra(karate)",

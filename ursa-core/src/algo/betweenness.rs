@@ -28,6 +28,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::parallel::*;
 
@@ -42,6 +43,51 @@ use crate::topology::{Direction, EdgeMask, Topology};
 /// fixed two-level grouping *is* the summation order the results are pinned to,
 /// so it must not change with the thread count.
 const SRC_CHUNK: usize = 64;
+
+/// The nodes a pass counts shortest paths to (URSA-192).
+pub(super) trait Targets: Sync {
+    /// 1 if paths that end at `w` count, 0 if not.
+    fn counts(&self, w: u32) -> f64;
+}
+
+/// Paths to every node count: betweenness proper.
+pub(super) struct EveryTarget;
+
+impl Targets for EveryTarget {
+    #[inline(always)]
+    fn counts(&self, _: u32) -> f64 {
+        1.0
+    }
+}
+
+/// Only paths to these nodes count, one flag per node.
+pub(super) struct TargetSet(Vec<f64>);
+
+impl TargetSet {
+    pub(super) fn new(n: usize, targets: &[u32]) -> Self {
+        let mut counts = vec![0.0; n];
+        for &t in targets {
+            counts[t as usize] = 1.0;
+        }
+        TargetSet(counts)
+    }
+}
+
+impl Targets for TargetSet {
+    #[inline(always)]
+    fn counts(&self, w: u32) -> f64 {
+        self.0[w as usize]
+    }
+}
+
+/// A set of nodes as a sorted list without repeats: the order its passes are
+/// summed in, whatever order the set was given in.
+pub(super) fn node_set(nodes: &[u32]) -> Vec<u32> {
+    let mut nodes = nodes.to_vec();
+    nodes.sort_unstable();
+    nodes.dedup();
+    nodes
+}
 
 /// Per-source Brandes scratch, as [`accumulate_sources`] drives it. After a
 /// single-source pass, `order` lists the visited nodes and `delta` holds their
@@ -262,19 +308,24 @@ fn source_chunks<'a>(
 /// walk, so a caller passing `bc = None` and folding `delta` afterwards
 /// ([`fold_source`]) adds the same values.
 ///
+/// `to` says which nodes' own paths count: `1 + delta[w]` for a `w` that is a
+/// target, `delta[w]` for one that is not.
+///
 /// `order` is iterated without draining, so it still lists the visited nodes for the
 /// caller's per-source scratch reset. `bc` is by slot (`at`).
+#[allow(clippy::too_many_arguments)]
 fn reverse_accumulate(
     s: u32,
     order: &[u32],
     sigma: &[f64],
     delta: &mut [f64],
     preds: &Preds,
+    to: &impl Targets,
     at: &impl NodeSlots,
     mut bc: Option<&mut [f64]>,
 ) {
     for &w in order.iter().rev() {
-        let coeff = (1.0 + delta[w as usize]) / sigma[w as usize];
+        let coeff = (to.counts(w) + delta[w as usize]) / sigma[w as usize];
         preds.each(w, |v| {
             delta[v as usize] += sigma[v as usize] * coeff;
         });
@@ -458,6 +509,59 @@ pub fn betweenness(
     betweenness_over(topo, mask, sample, seed, None)
 }
 
+/// [`betweenness`], or [`betweenness_weighted`] with `weights`, counting the
+/// two ends of a path as on it (NetworkX's `endpoints=True`, URSA-192): each
+/// source's pass also adds, for every other node it reaches, 1 to that node
+/// and 1 to the source.
+pub fn betweenness_with_endpoints(
+    topo: &Topology,
+    weights: Option<&[f64]>,
+    mask: Option<&EdgeMask>,
+    sample: Option<f64>,
+    seed: Option<u64>,
+) -> Vec<f64> {
+    let n = topo.n_nodes();
+    let sources = sample_sources(topo, sample, seed);
+    // Whole numbers, so the total is the same in whatever order the passes
+    // add to it.
+    let ends: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
+    let between = passes(
+        topo,
+        weights,
+        mask,
+        &sources,
+        &EveryTarget,
+        Some(&ends),
+        None,
+    );
+    let total = between
+        .into_iter()
+        .zip(ends)
+        .map(|(b, e)| b + e.into_inner() as f64)
+        .collect();
+    scaled(total, sources.len(), sample)
+}
+
+/// Betweenness counting only the shortest paths from a node of `sources` to a
+/// node of `targets` (NetworkX's `betweenness_centrality_subset`, URSA-192),
+/// by ordered pair as [`betweenness`]: one pass per source, and none for the
+/// other nodes. The two are sets: a repeat counts once, and a node may be in
+/// both. `weights` is as in [`betweenness_weighted`]; `None` counts edges.
+pub fn betweenness_subset(
+    topo: &Topology,
+    weights: Option<&[f64]>,
+    mask: Option<&EdgeMask>,
+    sources: &[u32],
+    targets: &[u32],
+) -> Vec<f64> {
+    let to = TargetSet::new(topo.n_nodes(), targets);
+    let sources = match targets {
+        [] => Vec::new(),
+        _ => node_set(sources),
+    };
+    passes(topo, weights, mask, &sources, &to, None, None)
+}
+
 /// [`betweenness`]. `compact` says whether the totals and partials are kept
 /// for the linked nodes only (`None`: when most nodes are isolated,
 /// [`mostly_isolated`]); the results are the same either way, which the tests
@@ -469,49 +573,121 @@ fn betweenness_over(
     seed: Option<u64>,
     compact: Option<bool>,
 ) -> Vec<f64> {
-    let n = topo.n_nodes();
-    if n == 0 {
-        return Vec::new();
-    }
     let sources = sample_sources(topo, sample, seed);
-    let k = sources.len();
-    if k == 0 {
+    let bc = passes(topo, None, mask, &sources, &EveryTarget, None, compact);
+    scaled(bc, sources.len(), sample)
+}
+
+/// A sample's estimate from `k` sources, scaled by `n / k`.
+fn scaled(bc: Vec<f64>, k: usize, sample: Option<f64>) -> Vec<f64> {
+    if sample.is_none() || k == 0 {
+        return bc;
+    }
+    let scale = bc.len() as f64 / k as f64;
+    bc.into_iter().map(|x| x * scale).collect()
+}
+
+/// Count the ends of the paths of the pass from `s`, which visited `order`:
+/// one path to each other node, which has two.
+fn count_ends(ends: Option<&[AtomicU64]>, s: u32, order: &[u32]) {
+    let Some(ends) = ends else { return };
+    for &w in order {
+        let paths = match w == s {
+            true => order.len() as u64 - 1,
+            false => 1,
+        };
+        ends[w as usize].fetch_add(paths, Ordering::Relaxed);
+    }
+}
+
+/// The dependencies of a pass from each of `sources` on every node, added up
+/// in the pinned order (see [`accumulate_sources`]), over the paths `to`
+/// counts: unweighted, or by least total weight with `weights`. With `ends`,
+/// each path's two ends are counted there. `compact` is as in
+/// [`betweenness_over`].
+fn passes(
+    topo: &Topology,
+    weights: Option<&[f64]>,
+    mask: Option<&EdgeMask>,
+    sources: &[u32],
+    to: &impl Targets,
+    ends: Option<&[AtomicU64]>,
+    compact: Option<bool>,
+) -> Vec<f64> {
+    if let Some(w) = weights {
+        assert_eq!(
+            w.len(),
+            topo.n_edges(),
+            "weights length must equal the edge count"
+        );
+    }
+    let n = topo.n_nodes();
+    if sources.is_empty() {
         return vec![0.0; n];
     }
-    if let Some(m) = mask.filter(|_| k >= KEPT_MIN_SOURCES) {
-        // The same sources over the kept edges alone (URSA-101).
+    if let Some(m) = mask.filter(|_| sources.len() >= KEPT_MIN_SOURCES) {
+        // The same sources over the kept edges alone (URSA-101), which
+        // number the nodes as `topo` does.
         let kept = topo.kept_edges(m);
-        return betweenness_over(&kept.topology, None, sample, seed, compact);
-    }
-    // The reverse pass reads predecessors off the in-adjacency; build the cached
-    // transpose here, not inside the parallel loop.
-    topo.incoming();
-
-    let linked = Linked::of(topo, mask);
-    let mut kept = Vec::new();
-    let bc = if compact.unwrap_or_else(|| mostly_isolated(&linked)) {
-        let bc = accumulate_sources(
-            &linked,
-            &source_chunks(&sources, Some(&linked), &mut kept),
-            || BrandesScratch::new(n),
-            |s, acc, sc| brandes_from(topo, mask, &linked, s, acc, sc),
+        let weights = weights.map(|w| kept.gather(w));
+        return passes(
+            &kept.topology,
+            weights.as_deref(),
+            None,
+            sources,
+            to,
+            ends,
+            compact,
         );
+    }
+    let linked = Linked::of(topo, mask);
+    if compact.unwrap_or_else(|| mostly_isolated(&linked)) {
+        let mut kept = Vec::new();
+        let chunks = source_chunks(sources, Some(&linked), &mut kept);
+        let bc = run_chunks(topo, weights, mask, &chunks, to, &linked, ends);
         linked.expand(&bc, |_| 0.0)
     } else {
-        let every = EveryNode(n);
-        accumulate_sources(
-            &every,
-            &source_chunks(&sources, None, &mut kept),
-            || BrandesScratch::new(n),
-            |s, acc, sc| brandes_from(topo, mask, &every, s, acc, sc),
-        )
-    };
+        let mut kept = Vec::new();
+        let chunks = source_chunks(sources, None, &mut kept);
+        run_chunks(topo, weights, mask, &chunks, to, &EveryNode(n), ends)
+    }
+}
 
-    if sample.is_some() {
-        let scale = n as f64 / k as f64;
-        bc.into_iter().map(|x| x * scale).collect()
-    } else {
-        bc
+/// [`passes`] of the source chunks `chunks`, its totals by slot (`at`).
+fn run_chunks<A: NodeSlots>(
+    topo: &Topology,
+    weights: Option<&[f64]>,
+    mask: Option<&EdgeMask>,
+    chunks: &[&[u32]],
+    to: &impl Targets,
+    at: &A,
+    ends: Option<&[AtomicU64]>,
+) -> Vec<f64> {
+    let n = topo.n_nodes();
+    match weights {
+        None => {
+            // The reverse pass reads predecessors off the in-adjacency; build
+            // the cached transpose here, not inside the parallel loop.
+            topo.incoming();
+            accumulate_sources(
+                at,
+                chunks,
+                || BrandesScratch::new(n),
+                |s, acc, sc| {
+                    brandes_from(topo, mask, to, at, s, acc, sc);
+                    count_ends(ends, s, &sc.order);
+                },
+            )
+        }
+        Some(w) => accumulate_sources(
+            at,
+            chunks,
+            || BrandesWeightedScratch::new(n),
+            |s, acc, sc| {
+                brandes_from_weighted(topo, w, mask, to, at, s, acc, sc);
+                count_ends(ends, s, &sc.order);
+            },
+        ),
     }
 }
 
@@ -534,6 +710,7 @@ fn betweenness_over(
 fn brandes_from(
     topo: &Topology,
     mask: Option<&EdgeMask>,
+    to: &impl Targets,
     at: &impl NodeSlots,
     s: u32,
     mut bc: Option<&mut [f64]>,
@@ -579,7 +756,7 @@ fn brandes_from(
             delta: dw,
             dist: dpw,
         } = node[w as usize];
-        let coeff = (1.0 + dw) / sw;
+        let coeff = (to.counts(w) + dw) / sw;
         topo.for_each_neighbor(w, Direction::In, mask, |v| {
             let nv = &mut node[v as usize];
             if nv.dist == dpw - 1 {
@@ -615,53 +792,10 @@ fn betweenness_weighted_over(
     seed: Option<u64>,
     compact: Option<bool>,
 ) -> Vec<f64> {
-    assert_eq!(
-        weights.len(),
-        topo.n_edges(),
-        "weights length must equal the edge count"
-    );
-    let n = topo.n_nodes();
-    if n == 0 {
-        return Vec::new();
-    }
     let sources = sample_sources(topo, sample, seed);
-    let k = sources.len();
-    if k == 0 {
-        return vec![0.0; n];
-    }
-    if let Some(m) = mask.filter(|_| k >= KEPT_MIN_SOURCES) {
-        // The same sources over the kept edges alone (URSA-101).
-        let kept = topo.kept_edges(m);
-        let weights = kept.gather(weights);
-        return betweenness_weighted_over(&kept.topology, &weights, None, sample, seed, compact);
-    }
-
-    let linked = Linked::of(topo, mask);
-    let mut kept = Vec::new();
-    let bc = if compact.unwrap_or_else(|| mostly_isolated(&linked)) {
-        let bc = accumulate_sources(
-            &linked,
-            &source_chunks(&sources, Some(&linked), &mut kept),
-            || BrandesWeightedScratch::new(n),
-            |s, acc, sc| brandes_from_weighted(topo, weights, mask, &linked, s, acc, sc),
-        );
-        linked.expand(&bc, |_| 0.0)
-    } else {
-        let every = EveryNode(n);
-        accumulate_sources(
-            &every,
-            &source_chunks(&sources, None, &mut kept),
-            || BrandesWeightedScratch::new(n),
-            |s, acc, sc| brandes_from_weighted(topo, weights, mask, &every, s, acc, sc),
-        )
-    };
-
-    if sample.is_some() {
-        let scale = n as f64 / k as f64;
-        bc.into_iter().map(|x| x * scale).collect()
-    } else {
-        bc
-    }
+    let to = &EveryTarget;
+    let bc = passes(topo, Some(weights), mask, &sources, to, None, compact);
+    scaled(bc, sources.len(), sample)
 }
 
 /// One weighted Brandes single-source pass: Dijkstra settles nodes in
@@ -671,10 +805,12 @@ fn betweenness_weighted_over(
 /// is reusable scratch, clean on entry and reset by the caller — byte-identical to
 /// the allocate-per-source version. `bc` is by slot (`at`); the scratch is by
 /// node.
+#[allow(clippy::too_many_arguments)]
 fn brandes_from_weighted(
     topo: &Topology,
     weights: &[f64],
     mask: Option<&EdgeMask>,
+    to: &impl Targets,
     at: &impl NodeSlots,
     s: u32,
     bc: Option<&mut [f64]>,
@@ -727,7 +863,7 @@ fn brandes_from_weighted(
     }
 
     // Reverse accumulation over the settle order (shared with the unweighted pass).
-    reverse_accumulate(s, order, sigma, delta, preds, at, bc);
+    reverse_accumulate(s, order, sigma, delta, preds, to, at, bc);
 }
 
 /// `None` → every node; `Some(frac)` → a deterministic, seed-derived random subset
@@ -770,6 +906,65 @@ mod tests {
         let t = Topology::build(5, vec![0, 1, 2, 3], vec![1, 2, 3, 4]);
         let bc = betweenness(&t, None, None, None);
         assert_eq!(bc, vec![0.0, 3.0, 4.0, 3.0, 0.0]);
+    }
+
+    /// Small graphs with ties, parallel rows and a self-loop, with weights.
+    fn subset_case() -> (Topology, Vec<f64>) {
+        let src = vec![0, 0, 1, 2, 3, 3, 4, 5, 1, 6, 2, 2];
+        let dst = vec![1, 2, 3, 3, 4, 5, 5, 0, 4, 0, 3, 2];
+        let w = vec![1.0, 2.0, 2.0, 1.0, 1.0, 2.0, 1.0, 1.0, 3.0, 0.5, 1.0, 1.0];
+        (Topology::build(8, src, dst), w)
+    }
+
+    #[test]
+    fn a_subset_adds_up_its_pairs() {
+        let (t, w) = subset_case();
+        let mask = EdgeMask::from_bools(&[
+            true, true, true, true, true, false, true, true, true, true, true, true,
+        ]);
+        let every: Vec<u32> = (0..8).collect();
+        for weights in [None, Some(w.as_slice())] {
+            for m in [None, Some(&mask)] {
+                let subset = |s: &[u32], to: &[u32]| betweenness_subset(&t, weights, m, s, to);
+                let full = match weights {
+                    None => betweenness(&t, m, None, None),
+                    Some(w) => betweenness_weighted(&t, w, m, None, None),
+                };
+                assert_eq!(subset(&every, &every), full);
+                let (from, to) = ([6, 0, 1, 0, 5], [4, 5, 3, 5]);
+                let mut sum = [0.0; 8];
+                for s in [0, 1, 5, 6] {
+                    for x in [3, 4, 5] {
+                        for (a, b) in sum.iter_mut().zip(subset(&[s], &[x])) {
+                            *a += b;
+                        }
+                    }
+                }
+                for (a, b) in subset(&from, &to).iter().zip(sum) {
+                    assert!((a - b).abs() < 1e-12, "{a} vs {b}");
+                }
+                assert_eq!(subset(&from, &[]), vec![0.0; 8]);
+                assert_eq!(subset(&[], &to), vec![0.0; 8]);
+            }
+        }
+    }
+
+    #[test]
+    fn endpoints_count_the_pairs_a_node_ends() {
+        // 0->1->2 and an isolated 3: 0 ends two paths, 1 ends two and is
+        // inside one, 2 ends two.
+        let t = Topology::build(4, vec![0, 1], vec![1, 2]);
+        for weights in [None, Some([1.0, 1.0].as_slice())] {
+            assert_eq!(
+                betweenness_with_endpoints(&t, weights, None, None, None),
+                vec![2.0, 3.0, 2.0, 0.0]
+            );
+        }
+        // A sample of every source is the exact value.
+        assert_eq!(
+            betweenness_with_endpoints(&t, None, None, Some(1.0), Some(7)),
+            vec![2.0, 3.0, 2.0, 0.0]
+        );
     }
 
     #[test]

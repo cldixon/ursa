@@ -330,7 +330,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
 fn append_param(params: &mut StructBuilder, p: &TraversalParam) {
     let (ty, choices): (&str, &[&str]) = match &p.ty {
         TraversalParamType::Nodes if p.name == EXCLUDE_EDGES.name => ("query", &[]),
-        TraversalParamType::Nodes => ("node ids", &[]),
+        TraversalParamType::Nodes | TraversalParamType::WeightedNodes => ("node ids", &[]),
         TraversalParamType::Node => ("node id", &[]),
         TraversalParamType::Pairs | TraversalParamType::Labels => ("query", &[]),
         TraversalParamType::Param(ty) => (functions::sql_type(p.name, *ty), ty.choices()),

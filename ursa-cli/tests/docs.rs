@@ -457,6 +457,8 @@ fn reference(rows: &[serde_json::Value]) -> String {
          flow, the edges that carry it and the edges that limit it. `modularity` and \
          `community_stats`, listed with them, score communities given as a query, and \
          `mixing_matrix` and `rich_club` describe the whole graph in several rows. \
+         `betweenness_subset` and `edge_betweenness_subset` return a score per node and per \
+         edge, for the paths between two sets of nodes, and `group_betweenness` one row. \
          `algorithms` runs several per-node functions in one call.\n\n\
          A parameter's default is the SQL literal used when the parameter is left out. \
          `required` means the call must give it. A `string` parameter with choices takes one \

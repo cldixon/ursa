@@ -6,7 +6,8 @@ use std::hash::{Hash, Hasher};
 
 use super::eval::OutputDtype;
 use super::spec::{
-    lookup, parse_direction, FunctionSpec, ParamSpec, ParamType, Range, Value, FUNCTIONS,
+    lookup, parse_direction, ColumnType, FunctionSpec, ParamSpec, ParamType, Range, Value,
+    FUNCTIONS,
 };
 use crate::algo::AggKind;
 use crate::topology::Direction;
@@ -140,6 +141,8 @@ pub struct Resolved {
 pub enum Call {
     Degree {
         direction: Direction,
+        /// Over the other nodes, `n - 1` (degree centrality).
+        normalized: bool,
     },
     PageRank {
         damping: f64,
@@ -176,6 +179,10 @@ pub enum Call {
         /// `Out` (directed), `In` (the reversed graph) or `Both` (undirected
         /// view, halved).
         direction: Direction,
+        /// The share of the pairs of other nodes ([`Call::unnormalized`]).
+        normalized: bool,
+        /// Count a path's two ends as on it.
+        endpoints: bool,
     },
     EdgeBetweenness {
         sample: Option<f64>,
@@ -183,6 +190,8 @@ pub enum Call {
         /// As [`Call::Betweenness`]'s: `Both` gives one row per unordered
         /// pair, halved.
         direction: Direction,
+        /// The share of the pairs of nodes.
+        normalized: bool,
     },
     SpanningTree {
         /// The heaviest tree; the lightest otherwise.
@@ -370,12 +379,41 @@ impl Call {
         lookup(self.name()).expect("every call has a spec")
     }
 
+    /// The type of output `field`: its spec's, but for `degree`, a count,
+    /// whose normalized form is a share of the other nodes.
+    pub fn output_type(&self, field: usize) -> Option<ColumnType> {
+        let ty = self.spec().outputs.get(field)?.ty;
+        Some(match self {
+            Call::Degree {
+                normalized: true, ..
+            } => ColumnType::Float64,
+            _ => ty,
+        })
+    }
+
+    /// The call a normalized one is a scaled form of; `None` for a call that
+    /// is not normalized.
+    pub(super) fn unnormalized(&self) -> Option<Call> {
+        let mut call = *self;
+        match &mut call {
+            Call::Degree { normalized, .. }
+            | Call::Betweenness { normalized, .. }
+            | Call::EdgeBetweenness { normalized, .. }
+                if *normalized =>
+            {
+                *normalized = false;
+                Some(call)
+            }
+            _ => None,
+        }
+    }
+
     /// The value of the literal parameter `name` (`None` for a weight, an
     /// attribute, a dtype, or a name the function does not have).
     fn value(&self, name: &str) -> Option<Value> {
         Some(match (self, name) {
             (
-                Call::Degree { direction }
+                Call::Degree { direction, .. }
                 | Call::PageRank { direction, .. }
                 | Call::Closeness { direction, .. }
                 | Call::Harmonic { direction }
@@ -395,6 +433,13 @@ impl Call {
                 | Call::Eccentricity { direction },
                 "direction",
             ) => dir(*direction),
+            (
+                Call::Degree { normalized, .. }
+                | Call::Betweenness { normalized, .. }
+                | Call::EdgeBetweenness { normalized, .. },
+                "normalized",
+            ) => Value::Bool(*normalized),
+            (Call::Betweenness { endpoints, .. }, "endpoints") => Value::Bool(*endpoints),
             (Call::PageRank { damping, .. }, "damping") => Value::Float(*damping),
             (Call::PageRank { max_iter, .. }, "max_iter")
             | (Call::LabelPropagation { max_iter, .. }, "max_iter")

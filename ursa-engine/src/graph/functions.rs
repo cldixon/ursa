@@ -504,7 +504,7 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
     ),
     ("random_seed", &["seed", "rng_seed", "random_state"]),
     ("source", &["src", "start_node", "from"]),
-    ("target", &["dst", "end_node", "to"]),
+    ("target", &["targets", "dst", "end_node", "to"]),
     ("walks_per_node", &["walks", "num_walks", "n_walks"]),
     ("return_factor", &["p", "returnfactor", "return_param"]),
     ("in_out_factor", &["q", "inoutfactor", "in_out_param"]),
@@ -759,6 +759,22 @@ pub fn unknown_param(spec: &FunctionSpec, name: &str, given: Option<Given>) -> D
             spec.name
         ));
     }
+    // The paths between two sets are a function of their own (URSA-192).
+    let subset = match spec.name {
+        "betweenness" => Some("betweenness_subset"),
+        "edge_betweenness" => Some("edge_betweenness_subset"),
+        _ => None,
+    };
+    if let Some(subset) = subset {
+        if ["source", "sources", "target", "targets"].contains(&name) {
+            return plan(format!(
+                "{}() has no parameter '{name}': it counts the paths between every pair of \
+                 nodes; for those from one set of nodes to another, use {subset}(<graph>, \
+                 source => [<id>, ...], target => [<id>, ...])",
+                spec.name
+            ));
+        }
+    }
     // `connected_components` says which way edges count with `mode` (#415).
     if name == "direction" {
         if let Some(mode) = spec.param("mode") {
@@ -901,7 +917,8 @@ mod tests {
         assert_eq!(
             call("degree", &[]).unwrap(),
             Call::Degree {
-                direction: Direction::Out
+                direction: Direction::Out,
+                normalized: false
             }
         );
         assert_eq!(
@@ -1106,7 +1123,7 @@ mod tests {
         );
         assert_eq!(
             message(call("degree", &[("dtype", s("f32"))])),
-            "degree() has no parameter 'dtype'. Its parameters are: direction"
+            "degree() has no parameter 'dtype'. Its parameters are: direction, normalized"
         );
     }
 
@@ -1193,7 +1210,7 @@ mod tests {
         for spec in TRAVERSALS {
             for p in spec.params {
                 let k = match p.ty {
-                    TraversalParamType::Nodes => "node ids",
+                    TraversalParamType::Nodes | TraversalParamType::WeightedNodes => "node ids",
                     TraversalParamType::Node => "node id",
                     TraversalParamType::Pairs | TraversalParamType::Labels => "query",
                     TraversalParamType::Param(ty) => kind(p.name, ty),

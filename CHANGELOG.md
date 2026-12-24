@@ -24,6 +24,23 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
     under the names of GDS's `gds.randomWalk`.
   - `restart => ...`: the probability that a step jumps back to the walk's
     seed. The jump is a step, whose row's `id` is the seed.
+- **Centrality options** (URSA-192). Defaults and results are as they were.
+  Checked against NetworkX 3.7 (`ursa-engine/tests/round10_centrality.rs`):
+  - `betweenness_subset(g, source => ..., target => ..., weight, direction)`
+    and `edge_betweenness_subset(...)`: betweenness of the shortest paths
+    from one set of nodes to another only, with one search per source. Which
+    airports sit between Europe and South America. As
+    `nx.betweenness_centrality_subset`; the edge form splits a pair over its
+    paths, where NetworkX's can split it over the edges into a node.
+  - `group_betweenness(g, nodes => ..., weight, direction, normalized)`: the
+    pairs whose shortest paths pass through any node of a set, in one row,
+    as `nx.group_betweenness_centrality`.
+  - `normalized => true` on `betweenness`, `edge_betweenness` and `degree`
+    (degree centrality, a `DOUBLE` column), with NetworkX's factors, and
+    `endpoints => true` on `betweenness`.
+  - `personalized_pagerank`'s `seeds` takes a query of two columns, ids then
+    weights, and the jumps land on each seed in proportion to its weight. A
+    repeated seed's weights add up; weights that are all 0 are an error.
 
 - **More than one path: `k_shortest_paths` and `all_shortest_paths`**
   (URSA-184), in `shortest_path`'s rows with the path's 0-based rank in

@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, Float32Array, Float64Array, Int64Array, UInt64Array};
+use arrow::array::{
+    Array, ArrayRef, Float32Array, Float64Array, Int64Array, UInt32Array, UInt64Array,
+};
 use arrow::datatypes::DataType;
 
 use super::stats::{self, bfs_source_scan, touched_nodes};
@@ -150,6 +152,8 @@ fn pagerank_defaults_are_networkxs() {
             ("seed", Null),
             ("dtype", Str("f64")),
             ("direction", Str("out")),
+            ("normalized", Bool(false)),
+            ("endpoints", Bool(false)),
         ]
     );
     assert_eq!(
@@ -760,7 +764,7 @@ fn calls_compare_by_their_parameters() {
     );
     // Different functions with the same parameters differ.
     assert_ne!(
-        Call::Degree {
+        Call::Strength {
             direction: Direction::Out
         },
         Call::Harmonic {
@@ -827,6 +831,7 @@ fn differing_calls_do_not_share() {
     };
     let degree = Call::Degree {
         direction: Direction::Out,
+        normalized: false,
     };
     for c in [pagerank_call(), other, degree] {
         eval.evaluate(&c, Inputs::default()).unwrap();
@@ -973,6 +978,8 @@ fn both_directions_read_the_symmetric_view() {
                 sample: None,
                 seed: None,
                 direction: Direction::Both,
+                normalized: false,
+                endpoints: false,
             },
             Inputs::default(),
         )
@@ -1001,6 +1008,8 @@ fn in_reads_the_reversed_graph() {
         sample: None,
         seed: None,
         direction,
+        normalized: false,
+        endpoints: false,
     };
     for mask in [None, Some(&mask)] {
         for weights in [None, Some(weights.as_slice())] {
@@ -1135,6 +1144,7 @@ fn weights_key_the_memo_and_are_checked() {
 
     let degree = Call::Degree {
         direction: Direction::Out,
+        normalized: false,
     };
     assert_eq!(
         eval.evaluate(&degree, weighted(&w1)).unwrap_err(),
@@ -1186,12 +1196,57 @@ fn a_neighbour_aggregation_reads_its_attribute() {
     );
 }
 
+/// `normalized => true` scales the counts of the same call without it, which
+/// the evaluator computes once for both (URSA-192).
+#[test]
+fn normalized_scores_scale_the_counts() {
+    // A path 0-1-2-3 and an isolated 4.
+    let t = topo(5, &[0, 1, 2], &[1, 2, 3]);
+    let mut eval = Evaluator::new(&t, None);
+    let mut run = |name: &str, args: &[(&str, Arg)]| {
+        let call = lookup(name).unwrap().resolve(args.to_vec()).unwrap().call;
+        let out = eval.evaluate(&call, Inputs::default()).unwrap();
+        assert_eq!(
+            out.last().unwrap().data_type(),
+            &call.output_type(out.len() - 1).unwrap().data_type()
+        );
+        Arc::clone(out.last().unwrap())
+    };
+    let on = || ("normalized", Arg::Bool(true));
+    let both = || ("direction", Arg::Str("both".into()));
+    let got = run("degree", &[on(), both()]);
+    assert_eq!(f64s(&got), [0.25, 0.5, 0.5, 0.25, 0.0]);
+    let got = run("betweenness", &[on()]);
+    assert_eq!(f64s(&got), [0.0, 2.0 / 12.0, 2.0 / 12.0, 0.0, 0.0]);
+    let got = run("betweenness", &[on(), both()]);
+    assert_eq!(f64s(&got), [0.0, 2.0 / 6.0, 2.0 / 6.0, 0.0, 0.0]);
+    let ends = || ("endpoints", Arg::Bool(true));
+    let got = run("betweenness", &[ends()]);
+    assert_eq!(f64s(&got), [3.0, 5.0, 5.0, 3.0, 0.0]);
+    let got = run("betweenness", &[on(), ends(), both()]);
+    assert_eq!(f64s(&got), [0.3, 0.5, 0.5, 0.3, 0.0]);
+    let got = run("edge_betweenness", &[on(), both()]);
+    assert_eq!(f64s(&got), [0.3, 0.4, 0.3]);
+    assert!(run("degree", &[]).as_any().is::<UInt32Array>());
+    // The counts each was scaled from are stored beside it.
+    assert_eq!(eval.memo.len(), 12);
+
+    // One node: NetworkX gives it degree centrality 1.
+    let t = topo(1, &[], &[]);
+    let call = lookup("degree").unwrap().resolve([on()]).unwrap().call;
+    let out = Evaluator::new(&t, None)
+        .evaluate(&call, Inputs::default())
+        .unwrap();
+    assert_eq!(f64s(&out[0]), [1.0]);
+}
+
 #[test]
 fn only_a_float_output_narrows() {
     let t = diamond();
     let mut eval = Evaluator::new(&t, None);
     let degree = Call::Degree {
         direction: Direction::Out,
+        normalized: false,
     };
     assert_eq!(
         eval.column(&degree, Inputs::default(), 0, OutputDtype::F32)

@@ -3,7 +3,8 @@
 //! `personalized_pagerank`, `node_similarity`, `topological_sort`, `find_cycle`,
 //! `longest_path`, `k_shortest_paths`, `all_shortest_paths`,
 //! `bipartite_projection`, `bipartite_sets`, `max_matching`, `modularity`,
-//! `community_stats`, `mixing_matrix` and `rich_club`.
+//! `community_stats`, `mixing_matrix`, `rich_club`, `betweenness_subset`,
+//! `edge_betweenness_subset` and `group_betweenness`.
 //!
 //! A traversal returns rows of its own (reached pairs, path edges, walk
 //! steps), not one row per node, and some of its parameters are sets of node
@@ -60,6 +61,12 @@
 //! planner turns into that query. `assortativity`, one row of one number, stays
 //! in the catalog, whose functions can take node values already
 //! (`robustness`).
+//!
+//! `betweenness_subset`, `edge_betweenness_subset` and `group_betweenness`
+//! (URSA-192) are betweenness of the paths between two sets of nodes, and of
+//! a set taken as one. They are here, not options of the catalog's
+//! `betweenness`, because a catalog call is a few literals that key a memo
+//! and can be nested in `algorithms()`, and has no node sets.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -68,25 +75,26 @@ use std::sync::Arc;
 use datafusion::arrow::array::{new_empty_array, BooleanArray, UInt32Array};
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, Float64Array, Int64Array};
 use datafusion::arrow::compute::{cast, concat, nullif, take};
-use datafusion::arrow::datatypes::{DataType, Field, Schema};
+use datafusion::arrow::datatypes::{DataType, Field, Float64Type, Schema};
 use datafusion::arrow::error::ArrowError;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::arrow::row::{Row, RowConverter, SortField};
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::{
-    all_shortest_paths, bipartite_projection, bipartite_sets, community_totals,
-    distances_from_set_masked, find_cycle, induced_edges, k_hop_distances_masked,
-    k_hop_from_set_masked, k_shortest_paths, longest_path, max_flow_between,
-    max_flow_edges_between, max_matching, mixing_matrix, nearest_seeds_masked, node_similarity,
-    pair_similarity, personalized_pagerank, random_walk_with, rich_club, shortest_path_masked,
-    shortest_path_weighted_with_cost_masked, topological_sort, Cyclic, FlowError, NotBipartite,
-    PageRankParams, ProjectionMetric, SimilarityLimits, SimilarityMetric, WalkOptions,
-    MAX_HOPS_SUPPORTED,
+    all_shortest_paths, betweenness_subset, bipartite_projection, bipartite_sets, community_totals,
+    distances_from_set_masked, edge_betweenness_subset, edge_rows, find_cycle, group_betweenness,
+    induced_edges, k_hop_distances_masked, k_hop_from_set_masked, k_shortest_paths, longest_path,
+    max_flow_between, max_flow_edges_between, max_matching, mixing_matrix, nearest_seeds_masked,
+    node_similarity, pair_similarity, personalized_pagerank, random_walk_with, rich_club,
+    shortest_path_masked, shortest_path_weighted_with_cost_masked, symmetric_view,
+    symmetric_view_weighted, topological_sort, undirected_edge_rows, Cyclic, FlowError,
+    NotBipartite, PageRankParams, ProjectionMetric, SimilarityLimits, SimilarityMetric,
+    WalkOptions, MAX_HOPS_SUPPORTED,
 };
 use ursa_core::catalog::{
     direction_name, parse_direction, Caveat, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
 };
-use ursa_core::{Direction, IdMap, Topology};
+use ursa_core::{Direction, EdgeMask, IdMap, Topology};
 
 use super::exclude::Masked;
 use super::exec::sql_text;
@@ -105,6 +113,10 @@ pub enum TraversalParamType {
     Nodes,
     /// One node id: a literal or a scalar subquery returning at most one row.
     Node,
+    /// Node ids, as [`TraversalParamType::Nodes`], or a query of two columns,
+    /// the ids then a non-negative weight for each
+    /// ([`WEIGHTED_NODES_QUERY`]).
+    WeightedNodes,
     /// Pairs of node ids: a subquery returning two columns
     /// (`(SELECT a, b FROM ...)`).
     Pairs,
@@ -144,12 +156,25 @@ impl TraversalParam {
 
     /// How many columns the parameter's child plan has, of node ids (and
     /// their labels, for [`TraversalParamType::Labels`]): 0 for a parameter
-    /// that takes none.
+    /// that takes none. The fewest, where it may have a column more
+    /// ([`Self::columns_given`]).
     pub fn columns(&self) -> usize {
         match self.ty {
-            TraversalParamType::Nodes | TraversalParamType::Node => 1,
+            TraversalParamType::Nodes
+            | TraversalParamType::WeightedNodes
+            | TraversalParamType::Node => 1,
             TraversalParamType::Pairs | TraversalParamType::Labels => 2,
             TraversalParamType::Param(_) => 0,
+        }
+    }
+
+    /// How many columns are read of a child plan that has `given`:
+    /// [`Self::columns`], and the weights of
+    /// [`TraversalParamType::WeightedNodes`] if they are there.
+    pub fn columns_given(&self, given: usize) -> usize {
+        match (self.ty, given) {
+            (TraversalParamType::WeightedNodes, 2) => 2,
+            _ => self.columns(),
         }
     }
 
@@ -157,7 +182,9 @@ impl TraversalParam {
     /// are a list (for several), a query, an id or an expression.
     pub fn takes(&self, given: Given) -> bool {
         match self.ty {
-            TraversalParamType::Nodes => given != Given::Number && given != Given::Boolean,
+            TraversalParamType::Nodes | TraversalParamType::WeightedNodes => {
+                given != Given::Number && given != Given::Boolean
+            }
             TraversalParamType::Node => {
                 !matches!(given, Given::Number | Given::Boolean | Given::List)
             }
@@ -206,7 +233,9 @@ impl TraversalParam {
             (None, TraversalParamType::Nodes) if matches!(self.name, "source" | "target") => {
                 "<id>".to_string()
             }
-            (None, TraversalParamType::Nodes) => "[<id>, ...]".to_string(),
+            (None, TraversalParamType::Nodes | TraversalParamType::WeightedNodes) => {
+                "[<id>, ...]".to_string()
+            }
             (None, TraversalParamType::Node) => "<id>".to_string(),
             (None, TraversalParamType::Pairs) => PAIRS_QUERY.to_string(),
             (None, TraversalParamType::Param(_)) => "<integer>".to_string(),
@@ -404,6 +433,9 @@ pub const PAIRS_QUERY: &str = "(SELECT a, b FROM ...)";
 
 /// The form of a `communities =>` argument, for messages.
 pub const LABELS_QUERY: &str = "(SELECT id, label FROM ...)";
+
+/// The two-column form of a `seeds =>` that takes weights, for messages.
+pub const WEIGHTED_NODES_QUERY: &str = "(SELECT id, weight FROM ...)";
 
 /// Every traversal.
 pub static TRAVERSALS: &[TraversalSpec] = &[
@@ -737,22 +769,27 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                   summing to 1. A node's score is how much of a random walk from the seeds ends \
                   up there, so it ranks the nodes by how close they are to the seeds in the \
                   network: the airports most in reach of Denver, the accounts nearest a set of \
-                  known ones. Each seed weighs the same; a dangling node's score goes back to \
-                  the seeds. With a weight, an edge carries its share of its source's \
+                  known ones. Each seed weighs the same, a repeated one once, unless seeds is a \
+                  query of two columns, ids then weights: the jumps then land on each seed in \
+                  proportion to its weight. A dangling node's score goes back to the seeds, \
+                  shared the same way. With a weight, an edge carries its share of its source's \
                   out-strength. 'both' reads the graph as undirected (a pair joined by several \
                   rows weighs the least of them). Stops once an iteration changes the scores by \
                   less than tol in total, or at max_iter with a notice. Seeds not in the graph \
                   give every node 0.",
         networkx: Some(
             "nx.pagerank(G, alpha=damping, personalization={s: 1 for s in seeds}, \
-             max_iter=max_iter, tol=tol / n, weight=...) (in: on G.reverse(); both: on U)",
+             max_iter=max_iter, tol=tol / n, weight=...) (in: on G.reverse(); both: on U; \
+             weighted seeds: personalization={s: w for s, w in seeds})",
         ),
         params: &[
             param(
                 "seeds",
-                TraversalParamType::Nodes,
+                TraversalParamType::WeightedNodes,
                 None,
-                "The nodes the walk restarts from: a list, a query of one column, or one id.",
+                "The nodes the walk restarts from: a list, a query of one column, or one id; or \
+                 a query of two columns, node ids then a non-negative weight for each, such as \
+                 (SELECT id, weight FROM ...). A repeated seed's weights add up.",
             ),
             param(
                 "damping",
@@ -1262,7 +1299,116 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
         ],
         strict_ids: true,
     },
+    TraversalSpec {
+        name: "betweenness_subset",
+        summary: "Betweenness centrality of the shortest paths from one set of nodes to another: \
+                  one (id, betweenness_subset) row per node, in the graph's node order, the \
+                  number of (source, target) pairs whose shortest paths run through the node, a \
+                  pair split evenly over its shortest paths. It answers which nodes lie between \
+                  two groups, such as the airports between Europe and South America, with one \
+                  search per source, where betweenness makes one per node. A path's own ends do \
+                  not count, but a source or target inside another pair's path does. A repeated \
+                  id counts once, and a node may be in both sets. With direction 'both' a pair \
+                  counts one half, as NetworkX has it: with every node in both sets that is \
+                  betweenness, and with two sets that share no node, twice the score is the \
+                  number of pairs.",
+        networkx: Some(
+            "nx.betweenness_centrality_subset(G, sources, targets, normalized=False, \
+             weight=...) (in: on G.reverse(); both: on U)",
+        ),
+        params: &[SUBSET_SOURCE, SUBSET_TARGET, LENGTH, DIRECTION],
+        outputs: &[
+            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+            out(
+                "betweenness_subset",
+                OutputType::Float64,
+                Some(provenance::ROLE_METRIC),
+            ),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "edge_betweenness_subset",
+        summary: "Edge betweenness centrality of the shortest paths from one set of nodes to \
+                  another: one (src, dst, edge, edge_betweenness_subset) row per edge, ordered \
+                  by edge, the number of (source, target) pairs whose shortest paths run along \
+                  it, a pair split evenly over its shortest paths. One search per source. Rows \
+                  are as edge_betweenness gives them: parallel rows share a pair, a self-loop \
+                  scores 0, and with direction 'both' there is one row per pair of nodes joined \
+                  either way, and a pair counts one half, as in betweenness_subset.",
+        networkx: Some(
+            "nx.edge_betweenness_centrality_subset(G, sources, targets, normalized=False, \
+             weight=...) (in: on G.reverse(); both: on U) where the edges into a node carry \
+             equally many shortest paths; elsewhere NetworkX splits a path that goes on past \
+             the node evenly over those edges, not over the paths",
+        ),
+        params: &[SUBSET_SOURCE, SUBSET_TARGET, LENGTH, DIRECTION],
+        outputs: &[
+            out("src", OutputType::Id, Some(provenance::ROLE_SRC)),
+            out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
+            out("edge", OutputType::Int64, Some(provenance::ROLE_EDGE)),
+            out(
+                "edge_betweenness_subset",
+                OutputType::Float64,
+                Some(provenance::ROLE_METRIC),
+            ),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "group_betweenness",
+        summary: "Betweenness centrality of a set of nodes taken as one: one (group_betweenness) \
+                  row, the number of pairs of nodes outside the set whose shortest paths run \
+                  through any node of it, a pair counting the share of its shortest paths that \
+                  do. A path through two of the set counts once, so it is not the sum of their \
+                  betweenness. With normalized => true, the share of all pairs outside the set. \
+                  One search per node outside the set. 0 for an empty set.",
+        networkx: Some(
+            "nx.group_betweenness_centrality(G, nodes, normalized=False, weight=...) (in: on \
+             G.reverse(), the same values; both: on U)",
+        ),
+        params: &[
+            param(
+                "nodes",
+                TraversalParamType::Nodes,
+                None,
+                "The set: a list, a query of one column, or one id.",
+            ),
+            LENGTH,
+            DIRECTION,
+            param(
+                "normalized",
+                TraversalParamType::Param(ParamType::Bool),
+                Some(Value::Bool(false)),
+                "Divide by the number of pairs of nodes outside the set.",
+            ),
+        ],
+        outputs: &[out("group_betweenness", OutputType::Float64, None)],
+        strict_ids: true,
+    },
 ];
+
+/// The two sets of `betweenness_subset` and `edge_betweenness_subset`.
+const SUBSET_SOURCE: TraversalParam = param(
+    "source",
+    TraversalParamType::Nodes,
+    None,
+    "The nodes the paths start at: a list, a query of one column, or one id.",
+);
+const SUBSET_TARGET: TraversalParam = param(
+    "target",
+    TraversalParamType::Nodes,
+    None,
+    "The nodes the paths end at: a list, a query of one column, or one id.",
+);
+/// The weight of a function that counts shortest paths.
+const LENGTH: TraversalParam = param(
+    "weight",
+    TraversalParamType::Param(ParamType::Weight),
+    Some(Value::Null),
+    "A non-negative weight per edge, read as a distance: a heavier edge is longer. For a tie \
+     strength (more is closer), pass 1.0 / w; null counts the edges.",
+);
 
 /// `k_shortest_paths`' and `all_shortest_paths`' columns: `shortest_path`'s,
 /// after the path each row is of.
@@ -1443,6 +1589,16 @@ pub enum Traversal {
         direction: Direction,
     },
     RichClub,
+    BetweennessSubset {
+        direction: Direction,
+    },
+    EdgeBetweennessSubset {
+        direction: Direction,
+    },
+    GroupBetweenness {
+        direction: Direction,
+        normalized: bool,
+    },
 }
 
 /// Which pairs `node_similarity` scores, by the node parameters given.
@@ -1513,6 +1669,9 @@ impl Traversal {
             Traversal::CommunityStats => "community_stats",
             Traversal::MixingMatrix { .. } => "mixing_matrix",
             Traversal::RichClub => "rich_club",
+            Traversal::BetweennessSubset { .. } => "betweenness_subset",
+            Traversal::EdgeBetweennessSubset { .. } => "edge_betweenness_subset",
+            Traversal::GroupBetweenness { .. } => "group_betweenness",
         };
         lookup(name).expect("every traversal has a spec")
     }
@@ -1542,8 +1701,14 @@ impl Traversal {
             | (Traversal::AllShortestPaths { direction, .. }, "direction")
             | (Traversal::NodeSimilarity { direction, .. }, "direction")
             | (Traversal::BipartiteProjection { direction, .. }, "direction")
-            | (Traversal::MixingMatrix { direction }, "direction") => {
+            | (Traversal::MixingMatrix { direction }, "direction")
+            | (Traversal::BetweennessSubset { direction }, "direction")
+            | (Traversal::EdgeBetweennessSubset { direction }, "direction")
+            | (Traversal::GroupBetweenness { direction, .. }, "direction") => {
                 Value::Str(direction_name(*direction))
+            }
+            (Traversal::GroupBetweenness { normalized, .. }, "normalized") => {
+                Value::Bool(*normalized)
             }
             (Traversal::MaxFlow { max_hops, .. }, "max_steps")
             | (Traversal::MaxFlowEdges { max_hops, .. }, "max_steps")
@@ -1700,6 +1865,16 @@ impl Traversal {
 /// "hop() has no parameter 'n'; did you mean 'steps'? ...": `given` is the
 /// argument's shape, if known, so the suggestion can take it (#415).
 pub fn unknown_param(spec: &TraversalSpec, name: &str, given: Option<Given>) -> DataFusionError {
+    // The sample is of the sources, which these are given (URSA-192).
+    if name == "sample" && ["betweenness_subset", "edge_betweenness_subset"].contains(&spec.name) {
+        return plan(format!(
+            "{}() takes no 'sample': it searches from the nodes of source only, so give fewer of \
+             them for a cheaper run; {}(sample =>) estimates the paths between every pair of \
+             nodes",
+            spec.name,
+            spec.name.trim_end_matches("_subset")
+        ));
+    }
     let takers: Vec<Box<dyn Fn(Given) -> bool>> = spec
         .params
         .iter()
@@ -2104,6 +2279,16 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             direction: direction("direction"),
         },
         "rich_club" => Traversal::RichClub,
+        "betweenness_subset" => Traversal::BetweennessSubset {
+            direction: direction("direction"),
+        },
+        "edge_betweenness_subset" => Traversal::EdgeBetweennessSubset {
+            direction: direction("direction"),
+        },
+        "group_betweenness" => Traversal::GroupBetweenness {
+            direction: direction("direction"),
+            normalized: get("normalized") == Value::Bool(true),
+        },
         other => unreachable!("no traversal {other}"),
     })
 }
@@ -2127,7 +2312,7 @@ pub fn batch(
 ) -> Result<RecordBatch> {
     let columns = Columns::all(schema);
     batch_masked(
-        topology, ids, traversal, nodes, None, weights, edge_row, &columns, None,
+        topology, ids, traversal, nodes, None, None, weights, edge_row, &columns, None,
     )
     .map(|(batch, _)| batch)
 }
@@ -2141,7 +2326,8 @@ pub fn batch(
 /// batch, what a front end should say about it: a run that stopped at its
 /// `max_iter` (`personalized_pagerank`) or `max_paths`
 /// (`all_shortest_paths`). `labels` are those of a call that takes them
-/// ([`TraversalParamType::Labels`]).
+/// ([`TraversalParamType::Labels`]), and `node_weights` one weight per id of
+/// the nodes that were given them ([`TraversalParamType::WeightedNodes`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn batch_masked(
     topology: &Topology,
@@ -2149,6 +2335,7 @@ pub(crate) fn batch_masked(
     traversal: &Traversal,
     nodes: &[Vec<Option<u32>>],
     labels: Option<&NodeLabels>,
+    node_weights: Option<&[f64]>,
     weights: Option<&[f64]>,
     edge_row: &dyn Fn(u32) -> u64,
     columns: &Columns,
@@ -2353,7 +2540,30 @@ pub(crate) fn batch_masked(
                 max_iter,
                 tol: f64::from_bits(tol),
             };
-            let run = personalized_pagerank(topology, mask, weights, &known(0), params, direction);
+            let seeds = known(0);
+            // The weights of the ids that are nodes.
+            let seed_weights: Option<Vec<f64>> = node_weights.map(|w| {
+                let known = nodes[0].iter().zip(w).filter(|(id, _)| id.is_some());
+                known.map(|(_, w)| *w).collect()
+            });
+            if let Some(w) = &seed_weights {
+                if !seeds.is_empty() && w.iter().all(|&w| w == 0.0) {
+                    return Err(DataFusionError::Execution(
+                        "personalized_pagerank(seeds =>): every seed weighs 0, so the walk has \
+                         nowhere to restart; give at least one a weight above 0"
+                            .into(),
+                    ));
+                }
+            }
+            let run = personalized_pagerank(
+                topology,
+                mask,
+                weights,
+                &seeds,
+                seed_weights.as_deref(),
+                params,
+                direction,
+            );
             if !run.converged {
                 caveats.push(Caveat::NotConverged {
                     function: "personalized_pagerank",
@@ -2374,6 +2584,83 @@ pub(crate) fn batch_masked(
                     node(nodes),
                     Box::new(move || Arc::new(Float64Array::from(scores))),
                 ],
+            )
+        }
+        Traversal::BetweennessSubset { direction } => {
+            finite_weights(traversal.name(), weights)?;
+            let (from, to) = (known(0), known(1));
+            let scores = walked(topology, weights, mask, direction, |t, w, m| {
+                betweenness_subset(t, w, m, &from, &to)
+            });
+            // The undirected view counts a pair of nodes that are both in
+            // both sets from each end: halved, as betweenness is.
+            let scale = if direction == Direction::Both {
+                0.5
+            } else {
+                1.0
+            };
+            let (nodes, scores): (Vec<u32>, Vec<f64>) = scores
+                .into_iter()
+                .enumerate()
+                .map(|(v, x)| (v as u32, x * scale))
+                .filter(|&(v, _)| left_out.is_none_or(|l| l.keeps(v)))
+                .unzip();
+            (
+                nodes.len(),
+                vec![
+                    node(nodes),
+                    Box::new(move || Arc::new(Float64Array::from(scores))),
+                ],
+            )
+        }
+        Traversal::EdgeBetweennessSubset { direction } => {
+            finite_weights(traversal.name(), weights)?;
+            let (from, to) = (known(0), known(1));
+            let rows = walked(topology, weights, mask, direction, |t, w, m| {
+                let scores = edge_betweenness_subset(t, w, m, &from, &to);
+                match direction {
+                    // Each pair of nodes' two rows averaged: the halving.
+                    Direction::Both => undirected_edge_rows(topology, mask, t, &scores),
+                    _ => edge_rows(topology, mask, &scores),
+                }
+            });
+            let edges: Vec<i64> = rows.edge.iter().map(|&e| edge_row(e) as i64).collect();
+            let scores = rows.score;
+            (
+                edges.len(),
+                vec![
+                    node(rows.src),
+                    node(rows.dst),
+                    int(edges),
+                    Box::new(move || Arc::new(Float64Array::from(scores))),
+                ],
+            )
+        }
+        Traversal::GroupBetweenness {
+            direction,
+            normalized,
+        } => {
+            finite_weights(traversal.name(), weights)?;
+            let mut group = known(0);
+            group.sort_unstable();
+            group.dedup();
+            let pairs = walked(topology, weights, mask, direction, |t, w, m| {
+                group_betweenness(t, w, m, &group)
+            });
+            let outside = (0..topology.n_nodes() as u32)
+                .filter(|&v| left_out.is_none_or(|l| l.keeps(v)))
+                .count()
+                - group.len();
+            // Ordered pairs; an undirected pair is one, not normalized.
+            let most = outside as f64 * (outside as f64 - 1.0);
+            let score = match (normalized, direction) {
+                (true, _) if most > 0.0 => pairs / most,
+                (false, Direction::Both) => pairs / 2.0,
+                _ => pairs,
+            };
+            (
+                1,
+                vec![Box::new(move || Arc::new(Float64Array::from(vec![score])))],
             )
         }
         Traversal::TopologicalSort { direction } => {
@@ -2727,6 +3014,53 @@ pub(crate) fn batch_masked(
         Ok(build())
     })?;
     Ok((batch, caveats))
+}
+
+/// The graph a function that counts shortest paths walks: the stored rows, the
+/// rows reversed, or the undirected view with a row each way. `run` gets its
+/// topology, weights and mask, and follows out-edges.
+fn walked<T>(
+    topology: &Topology,
+    weights: Option<&[f64]>,
+    mask: Option<&EdgeMask>,
+    direction: Direction,
+    run: impl FnOnce(&Topology, Option<&[f64]>, Option<&EdgeMask>) -> T,
+) -> T {
+    match (direction, weights) {
+        (Direction::Out, w) => run(topology, w, mask),
+        // The reversed graph keeps the edge ids.
+        (Direction::In, w) => run(&topology.transposed(), w, mask),
+        (Direction::Both, Some(w)) => {
+            let (view, w) = symmetric_view_weighted(topology, w, mask);
+            run(&view, Some(&w), None)
+        }
+        (Direction::Both, None) => match mask {
+            None => run(topology.symmetric(), None, None),
+            Some(_) => run(&symmetric_view(topology, mask), None, None),
+        },
+    }
+}
+
+/// The weight of each node a query gave one, from the second column of its
+/// rows (in batches). `argument` is what they were given to: "the weight -1
+/// is not ...".
+pub(crate) fn weights_of_nodes(argument: &str, weights: &[ArrayRef]) -> Result<Vec<f64>> {
+    let mut all = Vec::new();
+    for column in weights {
+        let column = cast(column, &DataType::Float64)?;
+        for w in column.as_primitive::<Float64Type>() {
+            match w {
+                Some(w) if w >= 0.0 && w.is_finite() => all.push(w),
+                _ => {
+                    let got = w.map_or("NULL".to_string(), |w| w.to_string());
+                    return Err(DataFusionError::Execution(format!(
+                        "{argument}: weights must be finite numbers, 0 or above; got {got}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// The labels a call was given for its nodes ([`TraversalParamType::Labels`]).

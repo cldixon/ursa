@@ -5,21 +5,22 @@ use std::fmt;
 use std::sync::Arc;
 
 use arrow::array::{
-    ArrayRef, BooleanArray, Float32Array, Float64Array, Int64Array, UInt32Array, UInt64Array,
+    Array, ArrayRef, AsArray, BooleanArray, Float32Array, Float64Array, Int64Array, UInt32Array,
+    UInt64Array,
 };
-use arrow::datatypes::DataType;
+use arrow::datatypes::{DataType, Float64Type};
 
 use super::call::Call;
 use super::stats;
 use crate::algo::{
-    articulation_points_from, betweenness, betweenness_weighted, bridges_from, closeness_directed,
-    closeness_weighted_directed, clustering_from_degrees, connected_components_strong,
-    connected_components_weak, core_number, degree, edge_betweenness, edge_betweenness_weighted,
-    edge_rows, harmonic, harmonic_weighted, label_propagation, layout_fa2, layout_fa2_multilevel,
-    layout_fr, louvain, louvain_weighted, lowpoint, neighbor_aggregate, pagerank,
-    pagerank_weighted, symmetric_view, symmetric_view_weighted, triangles_and_degrees,
-    triangles_only, undirected_edge_rows, undirected_view, Fa2Multilevel, Fa2Params, LayoutParams,
-    Lowpoint, MultilevelParams, PageRankParams,
+    articulation_points_from, betweenness, betweenness_weighted, betweenness_with_endpoints,
+    bridges_from, closeness_directed, closeness_weighted_directed, clustering_from_degrees,
+    connected_components_strong, connected_components_weak, core_number, degree, edge_betweenness,
+    edge_betweenness_weighted, edge_rows, harmonic, harmonic_weighted, label_propagation,
+    layout_fa2, layout_fa2_multilevel, layout_fr, louvain, louvain_weighted, lowpoint,
+    neighbor_aggregate, pagerank, pagerank_weighted, symmetric_view, symmetric_view_weighted,
+    triangles_and_degrees, triangles_only, undirected_edge_rows, undirected_view, Fa2Multilevel,
+    Fa2Params, LayoutParams, Lowpoint, MultilevelParams, PageRankParams,
 };
 use crate::algo::{attack, eigenvector, katz, strength, Attack, AttackOrder, PowerIteration};
 use crate::algo::{avg_neighbor_degree, hits, weighted_clustering};
@@ -374,7 +375,14 @@ impl<'a> Evaluator<'a> {
         if let Some(hit) = self.memo.get(&key) {
             return Ok(Arc::clone(hit));
         }
-        let arrays: Arc<[ArrayRef]> = Arc::from(self.compute(call, inputs.weights));
+        let arrays: Arc<[ArrayRef]> = match call.unnormalized() {
+            // Scaled from the counts, which a call for both shares.
+            Some(counts) => {
+                let counts = self.evaluate(&counts, inputs)?;
+                Arc::from(normalized(call, self.topo.n_nodes(), &counts))
+            }
+            None => Arc::from(self.compute(call, inputs.weights)),
+        };
         self.memo.insert(key, Arc::clone(&arrays));
         Ok(arrays)
     }
@@ -513,7 +521,7 @@ impl<'a> Evaluator<'a> {
             } => xy(in_original(topo, |topo| {
                 layout_fr(topo, mask, layout_params(iterations, k, gravity, seed))
             })),
-            Call::Degree { direction } => {
+            Call::Degree { direction, .. } => {
                 one(Arc::new(UInt32Array::from(degree(topo, mask, direction))))
             }
             Call::PageRank {
@@ -622,6 +630,34 @@ impl<'a> Evaluator<'a> {
                 sample,
                 seed,
                 direction,
+                endpoints: true,
+                ..
+            } => {
+                let run = |topo: &Topology, w: Option<&[f64]>, mask| {
+                    betweenness_with_endpoints(topo, w, mask, sample, seed)
+                };
+                // The views and the halving are those of the form below.
+                let scores: Vec<f64> = match (direction, weights) {
+                    (Direction::Both, w) => {
+                        let twice = match w {
+                            Some(w) => {
+                                let (sym, sw) = self.symmetric_weighted(w);
+                                run(sym, Some(sw), None)
+                            }
+                            None => run(self.symmetric(), None, None),
+                        };
+                        twice.into_iter().map(|x| x * 0.5).collect()
+                    }
+                    (Direction::In, w) => run(self.transposed(), w, mask),
+                    (Direction::Out, w) => run(topo, w, mask),
+                };
+                one(Arc::new(Float64Array::from(scores)))
+            }
+            Call::Betweenness {
+                sample,
+                seed,
+                direction,
+                ..
             } => {
                 let scores = match (direction, weights) {
                     // `Both`: Brandes over the symmetric view counts every unordered
@@ -653,6 +689,7 @@ impl<'a> Evaluator<'a> {
                 sample,
                 seed,
                 direction,
+                ..
             } => {
                 let rows = match (direction, weights) {
                     // `Both`: Brandes over the symmetric view, each pair's two
@@ -905,6 +942,52 @@ impl<'a> Evaluator<'a> {
             });
         }
     }
+}
+
+/// The columns of the normalized `call` on a graph of `n` nodes, from those of
+/// the call without `normalized`: its last, the score, over the most it could
+/// be (URSA-192). NetworkX's factors: for `degree` the `n - 1` other nodes;
+/// for `edge_betweenness` the `n (n - 1)` ordered pairs, and for `betweenness`
+/// the `(n - 1) (n - 2)` that do not end at the node, unless `endpoints`
+/// counts those too. An undirected score counts a pair once, so half as many.
+fn normalized(call: &Call, n: usize, counts: &[ArrayRef]) -> Vec<ArrayRef> {
+    let n = n as f64;
+    let (most, direction) = match *call {
+        // The only node of a graph has degree centrality 1, as NetworkX says.
+        Call::Degree { .. } if n <= 1.0 => {
+            let ones = vec![1.0; counts[0].len()];
+            return vec![Arc::new(Float64Array::from(ones))];
+        }
+        // Its two directions add up: a count per node, not per pair.
+        Call::Degree { .. } => (n - 1.0, Direction::Out),
+        Call::Betweenness {
+            direction,
+            endpoints: false,
+            ..
+        } => ((n - 1.0) * (n - 2.0), direction),
+        Call::Betweenness { direction, .. } | Call::EdgeBetweenness { direction, .. } => {
+            (n * (n - 1.0), direction)
+        }
+        _ => unreachable!("{} is never normalized", call.name()),
+    };
+    let most = match direction {
+        Direction::Both => most / 2.0,
+        _ => most,
+    };
+    let mut columns = counts.to_vec();
+    if let Some(score) = columns.last_mut() {
+        let counts = arrow::compute::cast(score, &DataType::Float64)
+            .expect("a count or a score casts to Float64");
+        // No pair at all (`most` is 0, or below for no node): every score is
+        // 0 already.
+        let scores = counts
+            .as_primitive::<Float64Type>()
+            .values()
+            .iter()
+            .map(|&x| if most > 0.0 { x / most } else { x });
+        *score = Arc::new(Float64Array::from_iter_values(scores));
+    }
+    columns
 }
 
 fn robustness_columns(curve: Attack) -> Vec<ArrayRef> {
