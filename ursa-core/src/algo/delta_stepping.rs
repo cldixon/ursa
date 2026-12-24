@@ -646,7 +646,10 @@ pub(crate) fn finish(
 /// fewer edges gives the lower key after the step: a value that no node's
 /// final key gives, left behind by a distance since lowered.)
 ///
-/// Returns the nodes reached, the source first, a level after another in no
+/// From several sources the search over the tight edges starts from all of
+/// them, at no edges each.
+///
+/// Returns the nodes reached, the sources first, a level after another in no
 /// order within a level, with each node's number of edges plus one (0: not
 /// reached) and its predecessor's original id (`u32::MAX`: none).
 pub(crate) fn tight_tree(
@@ -655,7 +658,7 @@ pub(crate) fn tight_tree(
     weights: &[f64],
     dir: Direction,
     dist: &mut [f64],
-    source: u32,
+    sources: &[u32],
 ) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
     let (first, second) = adjacencies(topo, dir);
     let search = Search {
@@ -669,8 +672,10 @@ pub(crate) fn tight_tree(
     let n = topo.n_nodes();
     let mut level = vec![0u32; n];
     let mut before = vec![u32::MAX; n];
-    level[source as usize] = 1;
-    let mut nodes = vec![source];
+    for &s in sources {
+        level[s as usize] = 1;
+    }
+    let mut nodes = sources.to_vec();
     let levels = atomic_u32s(&mut level);
     let befores = atomic_u32s(&mut before);
     let (mut lo, mut depth) = (0, 1);
@@ -908,6 +913,12 @@ mod tests {
                         let want = cases.map(|(mk, cut)| {
                             rows(&t, mk, &w, &[source], cut, dir, Handover::NEVER)
                         });
+                        // From a set read as one source.
+                        let set: Vec<u32> = [1, 3, n as u32 / 2, n as u32 - 1]
+                            .map(|o| t.node_of_original(o))
+                            .to_vec();
+                        let from_set = cases
+                            .map(|(mk, cut)| rows(&t, mk, &w, &set, cut, dir, Handover::NEVER));
                         let paths = |mk, handover| {
                             ends.map(|end| {
                                 route(weighted_path(&t, mk, &w, source, end, dir, handover))
@@ -924,6 +935,15 @@ mod tests {
                                 );
                                 for ((mk, cut), want) in cases.iter().zip(&want) {
                                     let got = rows(&t, *mk, &w, &[source], *cut, dir, handover);
+                                    assert_eq!(bits(&got.distance), bits(&want.distance), "{at}");
+                                    assert_eq!(got.node, want.node, "{at}");
+                                    assert_eq!(got.hops, want.hops, "{at}");
+                                    assert_eq!(got.predecessor, want.predecessor, "{at}");
+                                }
+                                // Not on the largest graph, for the time it takes.
+                                let sets = cases.iter().zip(&from_set);
+                                for ((mk, cut), want) in sets.filter(|_| n <= 400) {
+                                    let got = rows(&t, *mk, &w, &set, *cut, dir, handover);
                                     assert_eq!(bits(&got.distance), bits(&want.distance), "{at}");
                                     assert_eq!(got.node, want.node, "{at}");
                                     assert_eq!(got.hops, want.hops, "{at}");

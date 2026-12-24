@@ -17,7 +17,8 @@
 //! the shortest through that cycle's first node in node order: a breadth-first
 //! search, so the witness is short enough to read.
 //!
-//! **The longest path** relaxes each node's edges in topological order.
+//! **The longest path** relaxes each node's edges in topological order. By the
+//! number of edges it is read off the layers.
 //!
 //! A self-loop is a cycle of one edge. Parallel edges are separate edges: they
 //! change no order, a cycle takes the first row of them, and a longest path the
@@ -228,6 +229,24 @@ fn shortest_cycle_through(topo: &Topology, mask: Option<&EdgeMask>, s: u32) -> C
     cycle
 }
 
+/// The longest path to a node found so far, its three numbers side by side: an
+/// edge reads them all, at a random node.
+#[derive(Clone, Copy)]
+struct Longest {
+    cost: f64,
+    hops: u32,
+    /// The node before, or `u32::MAX`.
+    parent: u32,
+}
+
+impl Longest {
+    const NONE: Longest = Longest {
+        cost: 0.0,
+        hops: 0,
+        parent: u32::MAX,
+    };
+}
+
 /// The path of greatest total weight along `dir` (`Out` or `In`), over the
 /// edges `mask` keeps; an error if the graph has a cycle.
 ///
@@ -251,45 +270,83 @@ pub fn longest_path(
     }
     let n = topo.n_nodes();
     let order = topological_sort(topo, mask, dir)?;
-    let mut cost = vec![0.0f64; n];
-    let mut hops = vec![0u32; n];
-    let mut parent = vec![u32::MAX; n];
+    let Some(weights) = weights else {
+        return Ok(most_edges(topo, mask, dir, &order));
+    };
+    let mut best = vec![Longest::NONE; n];
     for &u in &order.node {
-        let (cu, hu) = (cost[u as usize], hops[u as usize] + 1);
-        let mut relax = |v: u32, w: f64| {
-            let i = v as usize;
+        let from = best[u as usize];
+        let (cu, hu) = (from.cost, from.hops + 1);
+        let relax = |v: u32, w: f64| {
+            let to = &mut best[v as usize];
             let c = cu + w;
-            let longer = c > cost[i] || (c == cost[i] && hu > hops[i]);
+            let longer = c > to.cost || (c == to.cost && hu > to.hops);
             let tied =
-                c == cost[i] && hu == hops[i] && topo.original_id(u) < topo.original_id(parent[i]);
+                c == to.cost && hu == to.hops && topo.original_id(u) < topo.original_id(to.parent);
             if longer || tied {
-                (cost[i], hops[i], parent[i]) = (c, hu, u);
+                *to = Longest {
+                    cost: c,
+                    hops: hu,
+                    parent: u,
+                };
             }
         };
-        match weights {
-            Some(w) => topo.for_each_weighted_neighbor(u, w, dir, mask, relax),
-            None => topo.for_each_neighbor(u, dir, mask, |v| relax(v, 1.0)),
-        }
+        topo.for_each_weighted_neighbor(u, weights, dir, mask, relax);
     }
     let end = (0..n as u32).max_by(|&a, &b| {
-        let (i, j) = (a as usize, b as usize);
-        cost[i]
-            .total_cmp(&cost[j])
-            .then(hops[i].cmp(&hops[j]))
+        let (x, y) = (&best[a as usize], &best[b as usize]);
+        x.cost
+            .total_cmp(&y.cost)
+            .then(x.hops.cmp(&y.hops))
             .then(topo.original_id(b).cmp(&topo.original_id(a)))
     });
     let mut path = LongestPath::default();
-    let Some(mut v) = end.filter(|&v| hops[v as usize] > 0) else {
+    let Some(mut v) = end.filter(|&v| best[v as usize].hops > 0) else {
         return Ok(path);
     };
     while v != u32::MAX {
         path.node.push(v);
-        path.cost.push(cost[v as usize]);
-        v = parent[v as usize];
+        path.cost.push(best[v as usize].cost);
+        v = best[v as usize].parent;
     }
     path.node.reverse();
     path.cost.reverse();
     Ok(path)
+}
+
+/// [`longest_path`] by the number of edges, which is a node's layer: a path
+/// back from the first node of the last layer, to the first node of each
+/// layer that has an edge to the one after it. Nothing is kept per node.
+fn most_edges(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    dir: Direction,
+    order: &TopologicalOrder,
+) -> LongestPath {
+    let mut path = LongestPath::default();
+    let last = order.layer.last().map_or(0, |&l| l);
+    if last == 0 {
+        return path;
+    }
+    let from = |layer: u32| order.layer.partition_point(|&l| l < layer);
+    let mut v = order.node[from(last)];
+    path.node.push(v);
+    for layer in (0..last).rev() {
+        let nodes = &order.node[from(layer)..from(layer + 1)];
+        let leads = |u: u32| {
+            let mut found = false;
+            topo.for_each_neighbor(u, dir, mask, |x| found |= x == v);
+            found
+        };
+        v = *nodes
+            .iter()
+            .find(|&&u| leads(u))
+            .expect("a node has a predecessor a layer before it");
+        path.node.push(v);
+    }
+    path.node.reverse();
+    path.cost = (0..=last).map(f64::from).collect();
+    path
 }
 
 #[cfg(test)]
