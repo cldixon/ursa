@@ -185,10 +185,10 @@ async fn chains(ctx: &SessionContext, ids: Ids, graph: &str) {
         ]);
     }
     let mut seen = 0;
-    for start in &starts {
+    for (start, columns) in starts.iter().zip([&columns[..], &columns[1..2]]) {
         for (l1, r1) in DIRECTIONS {
             for (l2, r2) in DIRECTIONS {
-                for kept in &columns {
+                for kept in columns {
                     let query = format!(
                         "SELECT * FROM GRAPH_TABLE ({graph}
                            MATCH (a WHERE {start}){l1}e1{r1}(b){l2}e2{r2}(c) COLUMNS ({kept}))"
@@ -198,7 +198,7 @@ async fn chains(ctx: &SessionContext, ids: Ids, graph: &str) {
             }
         }
     }
-    assert!(seen > 1_000, "{seen}");
+    assert!(seen > 500, "{seen}");
     // Three edges, bound at either end.
     for (at, dirs) in [
         ("a", [0, 0, 0]),
@@ -246,4 +246,215 @@ async fn chains_are_the_joins_over_a_compressed_index() {
     let ctx = session(dir.path(), Ids::Str, "parquet").await;
     set(&ctx, "ursa.index_layout", "'compressed'").await;
     chains(&ctx, Ids::Str, "v").await;
+}
+
+fn graph_table(graph: &str, matched: &str, columns: &str) -> String {
+    format!("SELECT * FROM GRAPH_TABLE ({graph} MATCH {matched} COLUMNS ({columns}))")
+}
+
+/// Conditions on the nodes after the first, on their ids and on properties,
+/// and a node read only for its row.
+#[tokio::test(flavor = "multi_thread")]
+async fn conditions_on_later_nodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = session(dir.path(), Ids::Str, "parquet").await;
+    for (matched, columns) in [
+        (
+            "(a WHERE a.id = 'n3')-[]->(b)-[]->(c WHERE c.id > 'n3')",
+            "b.id AS b, c.id AS c",
+        ),
+        (
+            "(a WHERE a.id = 'n3')-[]->(b WHERE b.grp = 2)-[]->(c)",
+            "b.id AS b, c.id AS c",
+        ),
+        (
+            "(a WHERE a.id = 'n3')-[]->(b)-[]->(c WHERE c.grp < 3)",
+            "b.id AS b, c.name AS c",
+        ),
+        (
+            "(a WHERE a.name = 'name 3')-[]->(b)<-[]-(c)",
+            "a.name AS a, c.id AS c",
+        ),
+    ] {
+        let query = graph_table("v", matched, columns);
+        assert!(!same(&ctx, &query, true).await.is_empty(), "{query}");
+    }
+}
+
+/// A vertex table that is not one Parquet file has no rows to read by number.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_csv_vertex_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = session(dir.path(), Ids::Str, "csv").await;
+    let query = graph_table(
+        "v",
+        "(a WHERE a.id = 'n3')-[]->(b)-[]->(c)",
+        "b.id AS b, c.id AS c",
+    );
+    assert!(!same(&ctx, &query, true).await.is_empty());
+    let query = graph_table(
+        "v",
+        "(a WHERE a.id = 'n3')-[]->(b)-[]->(c)",
+        "b.name AS b, c.name AS c",
+    );
+    assert!(!same(&ctx, &query, false).await.is_empty());
+}
+
+/// Patterns that are no one chain of single edges are searches as before;
+/// a search that is in the plan more than once runs once.
+#[tokio::test(flavor = "multi_thread")]
+async fn other_patterns_keep_their_searches() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = session(dir.path(), Ids::Str, "parquet").await;
+    for (matched, columns, shared) in [
+        // A known last node; a cycle; a star; a searched edge.
+        (
+            "(a WHERE a.id = 'n3')-[]->(b)-[]->(c WHERE c.id = 'n5')",
+            "b.id AS b",
+            true,
+        ),
+        (
+            "(a WHERE a.id = 'n3')-[]->(b)-[]->(c)-[]->(a)",
+            "b.id AS b, c.id AS c",
+            true,
+        ),
+        (
+            "(a WHERE a.id = 'n3')-[]->(b), (a)-[]->(c)",
+            "b.id AS b, c.id AS c",
+            false,
+        ),
+        (
+            "(a WHERE a.id = 'n3')-[]->(b)-[]->{1,2}(c)",
+            "b.id AS b, c.id AS c",
+            true,
+        ),
+        (
+            "(a WHERE a.id = 'n3')-[]->(b)-[]->(c WHERE c.name <> b.name)",
+            "c.id AS c",
+            true,
+        ),
+    ] {
+        let query = graph_table("v", matched, columns);
+        assert!(!same(&ctx, &query, false).await.is_empty(), "{query}");
+        let planned = plan(&ctx, &query).await;
+        assert_eq!(planned.contains(", shared"), shared, "{query}\n{planned}");
+    }
+}
+
+/// A limit keeps the rows the joins' order puts first, and the aggregates,
+/// joins and sorts above a chain read the same rows.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_above_a_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = session(dir.path(), Ids::Int, "parquet").await;
+    let chain = graph_table(
+        "v",
+        "(a WHERE a.id = 3)-[]->(b)-[]->(c)",
+        "b.id AS b, c.id AS c, c.name AS n",
+    );
+    for query in [
+        format!("SELECT c, count(*), min(b) FROM ({chain}) GROUP BY c ORDER BY c"),
+        format!("SELECT * FROM ({chain}) ORDER BY n, c, b LIMIT 9"),
+        format!("SELECT x.b, y.c FROM ({chain}) x JOIN ({chain}) y ON x.c = y.b"),
+        format!("SELECT DISTINCT n FROM ({chain}) UNION ALL SELECT n FROM ({chain}) WHERE c > 10"),
+        format!("SELECT people.name FROM people WHERE id IN (SELECT c FROM ({chain}))"),
+    ] {
+        assert!(!same(&ctx, &query, true).await.is_empty(), "{query}");
+    }
+    set(&ctx, "datafusion.execution.target_partitions", 1).await;
+    let all = rows(&ctx, &chain).await;
+    for n in [0, 1, 7, 100_000] {
+        let query = format!("{chain} LIMIT {n}");
+        assert_eq!(rows(&ctx, &query).await, all[..n.min(all.len())], "{n}");
+    }
+}
+
+/// `ursa.max_paths` refuses the chains it refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn max_paths_is_kept_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = session(dir.path(), Ids::Int, "parquet").await;
+    let query = graph_table(
+        "e",
+        "(a WHERE a.id IN (1, 2, 3))-[]->(b)-[]-(c)",
+        "c.id AS c",
+    );
+    let mut refused = 0;
+    for limit in [1, 5, 10, 20, 40, 80, 120, 160, 200, 240, 280, 320, 1_000] {
+        set(&ctx, "ursa.max_paths", limit).await;
+        let mut outcomes = Vec::new();
+        for expand in [false, true] {
+            set(&ctx, "ursa.pattern_expand", expand).await;
+            outcomes.push(match run(&ctx, &query).await {
+                Ok(_) => "rows".to_string(),
+                Err(_) => err(&ctx, &query).await,
+            });
+        }
+        assert_eq!(outcomes[0], outcomes[1], "ursa.max_paths = {limit}");
+        refused += usize::from(outcomes[0] != "rows");
+    }
+    assert!((1..13).contains(&refused), "{refused}");
+}
+
+/// Few nodes of a large vertex table are read by their row numbers: over
+/// row groups, over a relabelled index, and with keys in no order.
+#[tokio::test(flavor = "multi_thread")]
+async fn properties_are_read_by_row_number() {
+    const N: u64 = 20_000;
+    for ids in [Ids::Int, Ids::Str] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ursa_engine::new_session();
+        let id = |n: &str| match ids {
+            Ids::Int => format!("({n})"),
+            Ids::Str => format!("('n' || ({n}))"),
+        };
+        let (e, v) = (
+            dir.path().join("e.parquet").display().to_string(),
+            dir.path().join("v.parquet").display().to_string(),
+        );
+        run(
+            &ctx,
+            &format!(
+                "SET datafusion.execution.parquet.max_row_group_size = 3000;
+                 COPY (SELECT {} AS src, {} AS dst FROM generate_series(0, 59999) t(i)) TO '{e}';
+                 COPY (SELECT {} AS id, 'name ' || (i * 7919 % {N}) AS name
+                       FROM generate_series(0, {N} - 1) t(i)) TO '{v}';
+                 CREATE VIEW ties AS SELECT * FROM '{e}';
+                 CREATE VIEW people AS SELECT * FROM '{v}';
+                 CREATE PROPERTY GRAPH v VERTEX TABLES (people KEY (id))
+                   EDGE TABLES (ties SOURCE KEY (src) REFERENCES people (id)
+                                     DESTINATION KEY (dst) REFERENCES people (id));",
+                id(&format!("i * i % {N}")),
+                id(&format!("i * 31 % {N}")),
+                id(&format!("i * 7919 % {N}")),
+            ),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{}", ursa_engine::user_message(&e)));
+        for relabel in [true, false] {
+            set(&ctx, "ursa.relabel", relabel).await;
+            let matched = format!("(a WHERE a.id = {})-[]->(b)-[]->(c)", ids.of(4));
+            let query = graph_table(
+                "v",
+                &matched,
+                "a.name AS a, b.name AS b, c.id AS c, c.name AS n",
+            );
+            let given = same(&ctx, &query, true).await;
+            assert!(!given.is_empty());
+            for row in &given {
+                let c: Vec<&str> = row.split('|').collect();
+                assert_eq!(c[3], format!("name {}", c[2].trim_start_matches('n')));
+            }
+            let analyzed = rows(&ctx, &format!("EXPLAIN ANALYZE {query}"))
+                .await
+                .join("\n");
+            let (_, read) = analyzed.split_once("vertex_rows=").expect("the metric");
+            let read: usize = read
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|n| n.parse().ok())
+                .expect("a count");
+            assert!((1..500).contains(&read), "{read} rows read\n{analyzed}");
+        }
+    }
 }

@@ -37,21 +37,23 @@ const ONE_IN: usize = 32;
 const LOOKUP_BATCHES: usize = 64;
 
 /// The rows of `leaf`'s table at the nodes `needed`, in the table's order,
-/// with the node of the chain it is joined to.
+/// and how many of its rows were read for them.
 pub(super) async fn read(
     leaf: &VertexLeaf,
     needed: Arc<Nodes>,
     index: &Arc<GraphIndex>,
     context: &Arc<TaskContext>,
-) -> Result<(usize, VertexRows)> {
+) -> Result<(VertexRows, usize)> {
     if needed.list.is_empty() {
-        return Ok((leaf.node, VertexRows::new(Vec::new(), &needed, index)));
+        return Ok((VertexRows::new(Vec::new(), &needed, index), 0));
     }
     if leaf.numbered {
         if let Some(found) = by_number(leaf, &needed, index, context).await? {
-            return Ok((leaf.node, VertexRows::new(found, &needed, index)));
+            let read = needed.list.len();
+            return Ok((VertexRows::new(found, &needed, index), read));
         }
     }
+    let mut read = 0;
     let key = leaf.key;
     let mut batches = InOrder::new(&leaf.plan, context);
     let mut found: Vec<Kept> = Vec::new();
@@ -59,7 +61,11 @@ pub(super) async fn read(
         let mut chunk = Vec::with_capacity(LOOKUP_BATCHES);
         while chunk.len() < LOOKUP_BATCHES {
             match batches.next().await {
-                Some(batch) => chunk.push(batch?),
+                Some(batch) => {
+                    let batch = batch?;
+                    read += batch.num_rows();
+                    chunk.push(batch);
+                }
                 None => break,
             }
         }
@@ -82,7 +88,7 @@ pub(super) async fn read(
             break;
         }
     }
-    Ok((leaf.node, VertexRows::new(found, &needed, index)))
+    Ok((VertexRows::new(found, &needed, index), read))
 }
 
 /// The rows of a batch whose keys are nodes that are needed, and the nodes.

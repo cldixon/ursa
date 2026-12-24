@@ -566,8 +566,8 @@ impl PathSearchExec {
         &self.starts
     }
 
-    pub(super) fn has_targets(&self) -> bool {
-        self.targets.is_some()
+    pub(super) fn targets(&self) -> Option<&Arc<dyn ExecutionPlan>> {
+        self.targets.as_ref()
     }
 
     pub(super) fn search(&self) -> &Search {

@@ -50,7 +50,9 @@ use datafusion::physical_plan::repartition::RepartitionExec;
 use datafusion::physical_plan::replace_children_if_necessary;
 use datafusion::physical_plan::sorts::sort::SortExec;
 use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
-use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties, Partitioning};
+use datafusion::physical_plan::{
+    displayable, ExecutionPlan, ExecutionPlanProperties, Partitioning,
+};
 
 use super::exec::{GraphAlgorithmExec, GraphTraversalExec, PathSearchExec};
 use super::path_search::Search;
@@ -317,13 +319,13 @@ impl Tree {
 }
 
 /// The search whose last nodes, each once, are all `starts` gives.
-fn reached_by(starts: &Plan) -> Option<u64> {
+fn reached_by(starts: &Plan) -> Option<&PathSearchExec> {
     let mut plan = starts;
     let mut at = 0;
     loop {
         if let Some(search) = plan.downcast_ref::<PathSearchExec>() {
             let given: Vec<usize> = search.columns().indices().collect();
-            return (*given.get(at)? == END).then(|| search.number());
+            return (*given.get(at)? == END).then_some(search);
         }
         if plan.fetch().is_some() {
             return None;
@@ -350,6 +352,19 @@ fn reached_by(starts: &Plan) -> Option<u64> {
     }
 }
 
+/// Whether two searches are copies of one: lowered as one, and still from the
+/// same nodes, whatever the optimizer made of each.
+fn is_copy(a: &PathSearchExec, b: &PathSearchExec) -> bool {
+    a.number() == b.number() && a.same_index(b) && inputs(a) == inputs(b)
+}
+
+/// The plans of a search's start and target nodes, as text.
+fn inputs(search: &PathSearchExec) -> String {
+    let text = |plan: &Plan| displayable(plan.as_ref()).indent(false).to_string();
+    let targets = search.targets().map(text).unwrap_or_default();
+    format!("{}\n{targets}", text(search.starts()))
+}
+
 /// The searches among `leaves`, first to last, if they make one chain.
 fn hops(leaves: &[LeafPlan]) -> Option<Vec<usize>> {
     let searches: Vec<(usize, &PathSearchExec)> = leaves
@@ -362,15 +377,15 @@ fn hops(leaves: &[LeafPlan]) -> Option<Vec<usize>> {
     let mut first = None;
     for &(leaf, search) in &searches {
         if *search.search() != Search::one_edge(search.search().direction)
-            || search.has_targets()
+            || search.targets().is_some()
             || !search.same_index(one)
         {
             return None;
         }
         let from = reached_by(search.starts())
-            .filter(|n| searches.iter().any(|(_, other)| other.number() == *n));
+            .filter(|from| searches.iter().any(|(_, other)| is_copy(from, other)));
         let taken = match from {
-            Some(number) => after.insert(number, leaf),
+            Some(from) => after.insert(from.number(), leaf),
             None => first.replace(leaf),
         };
         if taken.is_some() {
@@ -388,6 +403,10 @@ fn hops(leaves: &[LeafPlan]) -> Option<Vec<usize>> {
 /// module docs).
 fn chain(node: &Plan) -> Option<PatternExpandExec> {
     node.downcast_ref::<HashJoinExec>()?;
+    // An operator above may count on an order the plan says the rows have.
+    if node.output_ordering().is_some() {
+        return None;
+    }
     let mut tree = Tree::default();
     let top = tree.add(node, false, true)?;
     let hops = hops(&tree.leaves)?;
@@ -530,16 +549,31 @@ fn walkable(order: &[Leaf], vertices: &[VertexLeaf]) -> bool {
 
 /// `plan` with one result for the copies of each search in it.
 fn share(plan: Plan) -> Result<Plan> {
-    let mut copies: HashMap<u64, (usize, Columns)> = HashMap::new();
+    struct Copies {
+        n: usize,
+        columns: Columns,
+        inputs: String,
+        /// Whether they are all still the same search.
+        same: bool,
+    }
+    let mut copies: HashMap<u64, Copies> = HashMap::new();
     plan.apply(|node| {
         if let Some(search) = node.downcast_ref::<PathSearchExec>() {
+            let inputs = inputs(search);
             match copies.get_mut(&search.number()) {
-                Some((n, columns)) => {
-                    *n += 1;
-                    *columns = columns.union(search.columns())?;
+                Some(copies) => {
+                    copies.n += 1;
+                    copies.columns = copies.columns.union(search.columns())?;
+                    copies.same &= copies.inputs == inputs;
                 }
                 None => {
-                    copies.insert(search.number(), (1, search.columns().clone()));
+                    let first = Copies {
+                        n: 1,
+                        columns: search.columns().clone(),
+                        inputs,
+                        same: true,
+                    };
+                    copies.insert(search.number(), first);
                 }
             }
         }
@@ -547,8 +581,8 @@ fn share(plan: Plan) -> Result<Plan> {
     })?;
     let shared: HashMap<u64, Arc<SharedSearch>> = copies
         .into_iter()
-        .filter(|(_, (n, _))| *n > 1)
-        .map(|(number, (n, columns))| (number, Arc::new(SharedSearch::new(columns, n))))
+        .filter(|(_, c)| c.n > 1 && c.same)
+        .map(|(number, c)| (number, Arc::new(SharedSearch::new(c.columns, c.n))))
         .collect();
     if shared.is_empty() {
         return Ok(plan);

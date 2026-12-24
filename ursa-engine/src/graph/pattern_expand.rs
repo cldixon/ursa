@@ -239,8 +239,13 @@ impl ExecutionPlan for PatternExpandExec {
 
     fn apply_expressions(
         &self,
-        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
     ) -> Result<TreeNodeRecursion> {
+        for filter in &self.chain.filters {
+            if f(&filter.predicate)? == TreeNodeRecursion::Stop {
+                return Ok(TreeNodeRecursion::Stop);
+            }
+        }
         Ok(TreeNodeRecursion::Continue)
     }
 
@@ -291,6 +296,7 @@ impl ExecutionPlan for PatternExpandExec {
             schema: Arc::clone(&self.schema),
             fetch: self.fetch,
             expanded: MetricBuilder::new(&self.metrics).counter("expanded", partition),
+            vertex_rows: MetricBuilder::new(&self.metrics).counter("vertex_rows", partition),
             context,
         };
         let baseline = BaselineMetrics::new(&self.metrics, partition);
@@ -316,6 +322,8 @@ struct Run {
     schema: SchemaRef,
     fetch: Option<usize>,
     expanded: Count,
+    /// The rows read of the vertex tables: those needed, or the whole tables.
+    vertex_rows: Count,
     context: Arc<TaskContext>,
 }
 
@@ -342,7 +350,9 @@ impl Run {
         let mut rows = Vec::with_capacity(self.vertices.len());
         for leaf in &self.vertices {
             let needed = Arc::clone(&reached.nodes[leaf.node]);
-            rows.push(vertex_rows::read(leaf, needed, &index, &self.context).await?);
+            let (found, read) = vertex_rows::read(leaf, needed, &index, &self.context).await?;
+            self.vertex_rows.add(read);
+            rows.push((leaf.node, found));
         }
         // 3. The rows.
         let (chain, schema, fetch) = (self.chain, self.schema, self.fetch);
