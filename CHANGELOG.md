@@ -513,6 +513,28 @@ on the Bluesky graph yet.
   visits the edges (URSA-204): about 20% less CPU on 5M edges, for 16 more
   bytes an edge during the call.
 
+### Fixed
+
+- **Wrong rows from some joins, `GROUP BY`, `DISTINCT` and `ORDER BY`**
+  (URSA-219). These came from DataFusion's planner, which Ursa now corrects,
+  and gave no error:
+  - A join condition over three or more tables could be dropped when the
+    query also had a `CROSS JOIN` (`JOIN y ON y.v = x.v + s.k`).
+  - In a query grouped over a join of a grouped subquery, a `GROUP BY` key
+    could be taken for unique, or for deciding the other keys. Sorting by it
+    ignored the later keys, `SELECT DISTINCT` of it kept repeats, joining to
+    it lost rows, and grouping by it again merged groups.
+  - The same happened after `unnest` of a grouped subquery, and in a table
+    with a `UNIQUE` column that holds NULLs.
+  - `=` and `IS NOT DISTINCT FROM` in one chain of joins could both compare
+    NULLs the way the last join does.
+- **A view over `GRAPH_TABLE` works after its database is reopened**
+  (URSA-213). It was unavailable, with "expected the graph's name". Views
+  already stored work again without being created again.
+- **Aggregating over a `UNION ALL` of `GRAPH_TABLE`s** (URSA-214), and a
+  `UNION` of them, no longer fail with an internal error when their patterns
+  differ. The union's result has the metadata its branches agree on.
+
 ## [0.16.0] — 2026-12-19
 
 ### Added

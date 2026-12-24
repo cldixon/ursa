@@ -132,6 +132,7 @@ use super::triangles::{TriangleExec, TriangleNode};
 use super::walk_count::{WalkCountExec, WalkCountNode};
 use crate::notices::{NoticeLevel, Notifier};
 use crate::options::IndexLayout;
+use crate::planner_fixes::{plan_union_schema, with_union_schemas};
 
 /// The fingerprints of an index's edges and of its vertex keys.
 type HeldKey = (String, Option<String>);
@@ -183,6 +184,9 @@ impl ExtensionPlanner for GraphPlanner {
         let unique = |graph: &str, source: &Expr, destination: &Expr| {
             key_names(session_state, graph, source, destination)
         };
+        if let Some(exec) = plan_union_schema(node, physical_inputs) {
+            return exec.map(Some);
+        }
         if let Some(node) = node.as_any().downcast_ref::<SchemaMetadataNode>() {
             return Ok(Some(Arc::new(SchemaMetadataExec::try_new(
                 Arc::clone(&physical_inputs[0]),
@@ -975,8 +979,9 @@ impl QueryPlanner for UrsaQueryPlanner {
         logical_plan: &LogicalPlan,
         session_state: &dyn Session,
     ) -> Result<Arc<dyn ExecutionPlan>> {
+        let logical_plan = with_union_schemas(logical_plan.clone())?;
         DefaultPhysicalPlanner::with_extension_planners(vec![Arc::new(GraphPlanner::default())])
-            .create_physical_plan(logical_plan, session_state)
+            .create_physical_plan(&logical_plan, session_state)
             .await
     }
 }
