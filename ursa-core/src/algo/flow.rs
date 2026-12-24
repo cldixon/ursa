@@ -49,6 +49,9 @@ pub enum FlowError {
     Unbounded,
     /// A node is among both the sources and the targets.
     SharedNode,
+    /// An edge joins a source to a target, so no set of other nodes separates
+    /// them ([`super::min_node_cut`]). The first such row's ends.
+    Adjacent { source: u32, target: u32 },
     /// A hop limit the flow does not support yet (above
     /// [`MAX_HOPS_SUPPORTED`]).
     TooManyHops { max_hops: u32 },
@@ -70,6 +73,11 @@ impl fmt::Display for FlowError {
                  capacity on every edge"
             ),
             FlowError::SharedNode => write!(f, "a node is both a source and a target"),
+            FlowError::Adjacent { source, target } => write!(
+                f,
+                "an edge joins source {source} and target {target}, so removing other nodes \
+                 cannot separate them"
+            ),
             FlowError::TooManyHops { max_hops } => write!(
                 f,
                 "max_steps => {max_hops} is not supported yet: 1 (direct edges), 2 (one \
@@ -102,7 +110,7 @@ pub struct MaxFlow {
 
 /// The residual graph: arcs `2i` and `2i + 1` are a pair, each the other's
 /// reverse, grouped by tail node in a CSR.
-struct Residual {
+pub(super) struct Residual {
     /// Per node, its arcs' range in `order`.
     offsets: Vec<usize>,
     /// Arc ids grouped by tail, in the order they were added.
@@ -118,7 +126,7 @@ struct Residual {
 impl Residual {
     /// The residual graph of `rows` (tail, head, forward capacity, backward
     /// capacity), in order.
-    fn new(n: usize, rows: &[(u32, u32, f64, f64)], track_net: bool) -> Residual {
+    pub(super) fn new(n: usize, rows: &[(u32, u32, f64, f64)], track_net: bool) -> Residual {
         let mut head = Vec::with_capacity(2 * rows.len());
         let mut cap = Vec::with_capacity(2 * rows.len());
         let mut degree = vec![0usize; n + 1];
@@ -166,7 +174,7 @@ impl Residual {
 
     /// Breadth-first levels from `s` over arcs `keep` accepts; -1 where not
     /// reached.
-    fn levels(&self, s: u32, keep: impl Fn(f64) -> bool) -> Vec<i32> {
+    pub(super) fn levels(&self, s: u32, keep: impl Fn(f64) -> bool) -> Vec<i32> {
         let mut level = vec![-1i32; self.offsets.len() - 1];
         level[s as usize] = 0;
         let mut queue = VecDeque::from([s]);
@@ -183,7 +191,7 @@ impl Residual {
     }
 
     /// Which nodes reach `t` through arcs with capacity left.
-    fn reaching(&self, t: u32) -> Vec<bool> {
+    pub(super) fn reaching(&self, t: u32) -> Vec<bool> {
         let mut reaches = vec![false; self.offsets.len() - 1];
         reaches[t as usize] = true;
         let mut queue = VecDeque::from([t]);
@@ -201,7 +209,7 @@ impl Residual {
     }
 
     /// Push a blocking flow from `s` to `t` along arcs that rise one level.
-    fn blocking_flow(&mut self, s: u32, t: u32, level: &mut [i32]) {
+    pub(super) fn blocking_flow(&mut self, s: u32, t: u32, level: &mut [i32]) {
         let mut next: Vec<usize> = self.offsets[..self.offsets.len() - 1].to_vec();
         let mut path: Vec<u32> = Vec::new();
         let mut u = s;
@@ -454,7 +462,10 @@ struct Solved {
 
 /// The sources and targets, sorted, each once; an error if they share a
 /// node.
-fn endpoints(sources: &[u32], targets: &[u32]) -> Result<(Vec<u32>, Vec<u32>), FlowError> {
+pub(super) fn endpoints(
+    sources: &[u32],
+    targets: &[u32],
+) -> Result<(Vec<u32>, Vec<u32>), FlowError> {
     let set = |nodes: &[u32]| {
         let mut nodes = nodes.to_vec();
         nodes.sort_unstable();

@@ -160,7 +160,10 @@ pub enum Call {
     ClusteringCoefficient,
     ArticulationPoints,
     Bridges,
+    BiconnectedComponents,
     CoreNumber,
+    EdgeSupport,
+    TrussNumber,
     Closeness {
         /// Which way distance is measured: from the node (`Out`), to it (`In`),
         /// or ignoring direction (`Both`).
@@ -314,6 +317,9 @@ pub enum Call {
     Eccentricity {
         direction: Direction,
     },
+    Reciprocity,
+    NodeReciprocity,
+    DirectedTriangles,
 }
 
 fn opt_u64(v: Option<u64>) -> Value {
@@ -350,7 +356,10 @@ impl Call {
             Call::ClusteringCoefficient => "clustering_coefficient",
             Call::ArticulationPoints => "articulation_points",
             Call::Bridges => "bridges",
+            Call::BiconnectedComponents => "biconnected_components",
             Call::CoreNumber => "core_number",
+            Call::EdgeSupport => "edge_support",
+            Call::TrussNumber => "truss_number",
             Call::Closeness { .. } => "closeness",
             Call::Harmonic { .. } => "harmonic",
             Call::Betweenness { .. } => "betweenness",
@@ -376,6 +385,9 @@ impl Call {
             Call::AvgNeighborDegree { .. } => "avg_neighbor_degree",
             Call::Efficiency { .. } => "efficiency",
             Call::Eccentricity { .. } => "eccentricity",
+            Call::Reciprocity => "reciprocity",
+            Call::NodeReciprocity => "node_reciprocity",
+            Call::DirectedTriangles => "directed_triangles",
         }
     }
 

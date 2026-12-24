@@ -213,7 +213,7 @@ async fn algorithms_errors() {
              pagerank, connected_components, triangle_count, clustering_coefficient, \
              betweenness, closeness, harmonic, label_propagation, louvain, leiden, articulation_points, \
              core_number, strength, eigenvector, katz, robustness, hits, avg_neighbor_degree, \
-             eccentricity, layout_fa2, layout_fr",
+             eccentricity, node_reciprocity, directed_triangles, layout_fa2, layout_fr",
         ),
         (
             "SELECT * FROM algorithms(karate, pagerank(0.9))",
@@ -585,9 +585,12 @@ louvain,algorithm
 leiden,algorithm
 articulation_points,algorithm
 bridges,algorithm
+biconnected_components,algorithm
 edge_betweenness,algorithm
 spanning_tree,algorithm
 core_number,algorithm
+edge_support,algorithm
+truss_number,algorithm
 strength,algorithm
 eigenvector,algorithm
 katz,algorithm
@@ -595,6 +598,8 @@ robustness,algorithm
 hits,algorithm
 avg_neighbor_degree,algorithm
 eccentricity,algorithm
+node_reciprocity,algorithm
+directed_triangles,algorithm
 layout_fa2,layout
 layout_fr,layout
 neighbors_agg,aggregation
@@ -604,6 +609,7 @@ diameter,statistic
 transitivity,statistic
 assortativity,statistic
 efficiency,statistic
+reciprocity,statistic
 describe,statistic
 hop,traversal
 shortest_path,traversal
@@ -613,6 +619,9 @@ induced_edges,traversal
 max_flow,traversal
 max_flow_edges,traversal
 min_cut,traversal
+node_connectivity,traversal
+min_node_cut,traversal
+global_min_cut,traversal
 personalized_pagerank,traversal
 topological_sort,traversal
 find_cycle,traversal
@@ -627,9 +636,12 @@ modularity,traversal
 community_stats,traversal
 mixing_matrix,traversal
 rich_club,traversal
+dyad_census,traversal
+triad_census,traversal
 betweenness_subset,traversal
 edge_betweenness_subset,traversal
 group_betweenness,traversal
+maximal_cliques,traversal
 algorithms,combinator
 weakly_connected_component,algorithm
 strongly_connected_component,algorithm
@@ -682,11 +694,11 @@ partition,expression,NULL
         "\
 family,functions
 aggregation,1
-algorithm,26
+algorithm,31
 combinator,1
 layout,2
-statistic,7
-traversal,25
+statistic,8
+traversal,31
 "
     );
     assert_eq!(
@@ -697,7 +709,7 @@ traversal,25
         .await,
         "name\nall_shortest_paths\navg_neighbor_degree\navg_path_length\nbetweenness\nbetweenness_subset\nbipartite_projection\ncloseness\ndegree\ndensity\n\
          describe\ndiameter\ndistances\neccentricity\nedge_betweenness\nedge_betweenness_subset\nefficiency\neigenvector\n\
-         group_betweenness\nharmonic\nhop\nk_shortest_paths\nkatz\nlongest_path\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\nnode_similarity\npagerank\n\
+         group_betweenness\nharmonic\nhop\nk_shortest_paths\nkatz\nlongest_path\nmax_flow\nmax_flow_edges\nmin_cut\nmin_node_cut\nneighbors_agg\nnode_connectivity\nnode_similarity\npagerank\n\
          personalized_pagerank\nrandom_walk\nshortest_path\nstrength\n\
          topological_sort\n"
     );
@@ -766,6 +778,19 @@ min_cut,direction,string,'out'
 min_cut,max_steps,integer or NULL,NULL
 min_cut,exclude,node ids,NULL
 min_cut,exclude_edges,query,NULL
+node_connectivity,source,node ids,required
+node_connectivity,target,node ids,required
+node_connectivity,direction,string,'out'
+node_connectivity,exclude,node ids,NULL
+node_connectivity,exclude_edges,query,NULL
+min_node_cut,source,node ids,required
+min_node_cut,target,node ids,required
+min_node_cut,direction,string,'out'
+min_node_cut,exclude,node ids,NULL
+min_node_cut,exclude_edges,query,NULL
+global_min_cut,weight,expression,NULL
+global_min_cut,exclude,node ids,NULL
+global_min_cut,exclude_edges,query,NULL
 personalized_pagerank,seeds,node ids,required
 personalized_pagerank,damping,number,0.85
 personalized_pagerank,max_iter,integer,100
@@ -834,6 +859,10 @@ mixing_matrix,exclude,node ids,NULL
 mixing_matrix,exclude_edges,query,NULL
 rich_club,exclude,node ids,NULL
 rich_club,exclude_edges,query,NULL
+dyad_census,exclude,node ids,NULL
+dyad_census,exclude_edges,query,NULL
+triad_census,exclude,node ids,NULL
+triad_census,exclude_edges,query,NULL
 betweenness_subset,source,node ids,required
 betweenness_subset,target,node ids,required
 betweenness_subset,weight,expression,NULL
@@ -852,6 +881,10 @@ group_betweenness,direction,string,'out'
 group_betweenness,normalized,boolean,false
 group_betweenness,exclude,node ids,NULL
 group_betweenness,exclude_edges,query,NULL
+maximal_cliques,min_size,integer,3
+maximal_cliques,max_cliques,integer,1000000
+maximal_cliques,exclude,node ids,NULL
+maximal_cliques,exclude_edges,query,NULL
 "
     );
     assert_eq!(
@@ -891,6 +924,11 @@ min_cut,src,Int64 or Utf8
 min_cut,dst,Int64 or Utf8
 min_cut,edge,Int64
 min_cut,capacity,Float64
+node_connectivity,node_connectivity,Int64
+min_node_cut,id,Int64 or Utf8
+global_min_cut,id,Int64 or Utf8
+global_min_cut,side,Int64
+global_min_cut,cut_weight,Float64
 personalized_pagerank,id,Int64 or Utf8
 personalized_pagerank,personalized_pagerank,Float64
 topological_sort,id,Int64 or Utf8
@@ -943,6 +981,10 @@ rich_club,degree,Int64
 rich_club,nodes,Int64
 rich_club,edges,Int64
 rich_club,rich_club,Float64
+dyad_census,dyad,Utf8
+dyad_census,pairs,Int64
+triad_census,triad,Utf8
+triad_census,triads,Int64
 betweenness_subset,id,Int64 or Utf8
 betweenness_subset,betweenness_subset,Float64
 edge_betweenness_subset,src,Int64 or Utf8
@@ -950,6 +992,9 @@ edge_betweenness_subset,dst,Int64 or Utf8
 edge_betweenness_subset,edge,Int64
 edge_betweenness_subset,edge_betweenness_subset,Float64
 group_betweenness,group_betweenness,Float64
+maximal_cliques,clique,Int64
+maximal_cliques,size,Int64
+maximal_cliques,id,Int64 or Utf8
 "
     );
     assert_eq!(
@@ -1023,6 +1068,10 @@ async fn every_function_runs_on_an_empty_graph() {
          target => (SELECT 'Marius'), direction => 'both')",
         "SELECT count(*) AS n FROM min_cut(empty, source => (SELECT 'Valjean'), target \
          => (SELECT 'Marius'))",
+        "SELECT count(*) AS n FROM min_node_cut(empty, source => (SELECT 'Valjean'), target \
+         => (SELECT 'Marius'))",
+        "SELECT count(*) AS n FROM global_min_cut(empty, weight => weight)",
+        "SELECT count(*) AS n FROM biconnected_components(empty)",
     ] {
         assert_eq!(csv(&ctx, sql).await, "n\n0\n", "{sql}");
     }
@@ -1038,17 +1087,17 @@ async fn trivial_layouts_are_hidden() {
     let per_node = "degree, pagerank, connected_components, triangle_count, \
                     clustering_coefficient, betweenness, closeness, harmonic, label_propagation, louvain, leiden, \
                     articulation_points, core_number, strength, eigenvector, katz, robustness, \
-                    hits, avg_neighbor_degree, eccentricity, layout_fa2, layout_fr";
+                    hits, avg_neighbor_degree, eccentricity, node_reciprocity, directed_triangles, layout_fa2, layout_fr";
     let all = "degree, pagerank, connected_components, triangle_count, clustering_coefficient, \
-               betweenness, closeness, harmonic, label_propagation, louvain, leiden, articulation_points, bridges, \
-               edge_betweenness, spanning_tree, core_number, strength, eigenvector, katz, robustness, hits, \
-               avg_neighbor_degree, eccentricity, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
-               diameter, transitivity, assortativity, efficiency, describe, hop, shortest_path, distances, random_walk, \
-               induced_edges, max_flow, max_flow_edges, min_cut, personalized_pagerank, \
+               betweenness, closeness, harmonic, label_propagation, louvain, leiden, articulation_points, bridges, biconnected_components, \
+               edge_betweenness, spanning_tree, core_number, edge_support, truss_number, strength, eigenvector, katz, robustness, hits, \
+               avg_neighbor_degree, eccentricity, node_reciprocity, directed_triangles, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
+               diameter, transitivity, assortativity, efficiency, reciprocity, describe, hop, shortest_path, distances, random_walk, \
+               induced_edges, max_flow, max_flow_edges, min_cut, node_connectivity, min_node_cut, global_min_cut, personalized_pagerank, \
                topological_sort, find_cycle, longest_path, node_similarity, \
                k_shortest_paths, all_shortest_paths, bipartite_projection, bipartite_sets, \
-               max_matching, modularity, community_stats, mixing_matrix, rich_club, \
-               betweenness_subset, edge_betweenness_subset, group_betweenness, algorithms";
+               max_matching, modularity, community_stats, mixing_matrix, rich_club, dyad_census, triad_census, \
+               betweenness_subset, edge_betweenness_subset, group_betweenness, maximal_cliques, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
     let unknown_nested = |name: &str| {

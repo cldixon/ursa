@@ -39,6 +39,10 @@
 //!     --kernel louvain --edges 16000000 --scale 20
 //! ```
 //!
+//! `--kernel edge-support`, `truss` and `cliques` (URSA-187) are
+//! `edge_support`, `truss_number` and `maximal_cliques` (of 3 nodes or more),
+//! the last giving up past `--max-cliques C` (20 million).
+//!
 //! `--kernel closeness` is exact unweighted closeness from every node, along
 //! `--direction` (`out`, the default, `in` or `both`).
 //!
@@ -90,8 +94,8 @@ use std::time::Instant;
 use ursa_core::algo::{
     betweenness, betweenness_weighted, bfs_distances, closeness_directed,
     closeness_weighted_directed, clustering_coefficient, dijkstra_distances, distances_masked,
-    k_hop_distances_masked, label_propagation, louvain, shortest_path, shortest_path_counted,
-    shortest_path_weighted, triangle_count,
+    edge_support, k_hop_distances_masked, label_propagation, louvain, maximal_cliques,
+    shortest_path, shortest_path_counted, shortest_path_weighted, triangle_count, truss_number,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, EdgeMask, Topology};
@@ -359,6 +363,27 @@ fn main() {
                 let total: u64 = counts.iter().sum();
                 let hash = fnv(counts.iter().copied());
                 format!("{} triangles, result hash {hash:016x}", total / 3)
+            }
+            "edge-support" | "truss" => {
+                let rows = match kernel.as_str() {
+                    "truss" => truss_number(&t, mask),
+                    _ => edge_support(&t, mask),
+                };
+                let most = rows.count.iter().max().copied().unwrap_or(0);
+                let hash = fnv(rows.count.iter().map(|&c| u64::from(c)));
+                let m = rows.edge.len();
+                format!("{m} edges, the largest {most}, result hash {hash:016x}")
+            }
+            "cliques" => {
+                let cap = number("--max-cliques").unwrap_or(20_000_000) as u64;
+                match maximal_cliques(&t, mask, |_| true, 3, cap) {
+                    Ok(found) => {
+                        let hash = fnv(found.members.iter().map(|&v| u64::from(v)));
+                        let (n, rows) = (found.len(), found.members.len());
+                        format!("{n} cliques of 3 or more, {rows} rows, result hash {hash:016x}")
+                    }
+                    Err(_) => format!("more than {cap} cliques of 3 or more"),
+                }
             }
             "clustering" => {
                 let c = clustering_coefficient(&t, None);

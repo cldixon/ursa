@@ -40,16 +40,18 @@ What there is:
 - **Centrality:** `pagerank`, `degree`, `strength` (weighted degree), `betweenness`, `closeness`, `harmonic`, `eigenvector`, `katz`, `hits` (hubs and authorities), and `edge_betweenness` for edges (below). `betweenness_subset` and `edge_betweenness_subset` count only the paths between two sets of nodes, and `group_betweenness` scores a set as one ([below](#betweenness-between-two-sets)). [Normalized scores](#normalized-scores) compare across graphs.
 - **Communities and components:** `leiden`, `louvain`, `label_propagation` and `connected_components`, and two that score communities from anywhere, `modularity` and `community_stats` ([below](#communities)).
 - **Structure:** `triangle_count`, `clustering_coefficient` (weighted too) and `avg_neighbor_degree`.
+- **Dense groups:** `edge_support` and `truss_number` for edges, `core_number` for nodes, and `maximal_cliques` ([below](#dense-groups)).
 - **Backbone:** `spanning_tree`, the lightest or heaviest edges that keep the graph connected (below).
-- **Weak points:** `articulation_points`, `bridges`, `core_number` and `robustness`, the network's attack curve (below).
+- **Weak points:** `articulation_points`, `bridges`, `biconnected_components` (the parts no single node can split), `core_number`, `robustness`, the network's attack curve, and `global_min_cut`, the lightest set of edges that holds the whole graph together (below).
 - **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter`, `efficiency`, `transitivity`, `assortativity` and `describe`. `describe` counts the components only with `full => true`; otherwise its `n_components` is NULL.
 - **Who links to whom:** `assortativity` by a value of the nodes, `mixing_matrix` and `rich_club` ([below](#do-nodes-link-to-nodes-like-themselves)).
+- **Directed patterns:** `reciprocity`, `node_reciprocity`, `directed_triangles`, `dyad_census` and `triad_census` ([below](#directed-patterns-reciprocity-dyads-and-triads)).
 - **Neighbour aggregation:** `neighbors_agg`, a value of each node aggregated over its neighbours.
 - **Layouts:** `layout_fa2` and `layout_fr`, a position (`x`, `y`) for each node.
 - **Traversals:** `hop`, `random_walk`, `shortest_path`, `distances` and `induced_edges` (below).
 - **Similarity:** `node_similarity`, the nodes that share the most neighbours, and the score of any pair (below).
 - **Two-mode graphs:** `bipartite_projection`, `bipartite_sets` and `max_matching`, for authors and papers or customers and products (below).
-- **Flow:** `max_flow`, `max_flow_edges` and `min_cut`, how much can get from one node to another, which edges carry it, and which limit it (below).
+- **Flow:** `max_flow`, `max_flow_edges` and `min_cut`, how much can get from one node to another, which edges carry it, and which limit it; `node_connectivity` and `min_node_cut`, how many nodes must go to separate the two, and which (below).
 
 Every algorithm and statistic can leave nodes or edges out of the graph for one call, `exclude => …` and `exclude_edges => …` ([below](#what-if-a-node-or-an-edge-closed)), and run once per value of an edge column, such as a month, with `partition => …` ([below](#one-run-per-month-partition)).
 
@@ -71,7 +73,7 @@ ursa: diameter() followed out-edges, the default direction, and no edge of karat
 
 Pass `direction => 'out'` to keep the directed answer without the notice.
 
-Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `leiden`, `label_propagation`, `modularity`, `community_stats`, `articulation_points`, `bridges`, `spanning_tree`, `core_number`, `robustness` and `rich_club` read the graph as undirected.
+Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `leiden`, `label_propagation`, `modularity`, `community_stats`, `articulation_points`, `bridges`, `biconnected_components`, `global_min_cut`, `spanning_tree`, `core_number`, `edge_support`, `truss_number`, `maximal_cliques`, `robustness` and `rich_club` read the graph as undirected. `hits`, `reciprocity`, `node_reciprocity`, `directed_triangles`, `dyad_census` and `triad_census` read each edge the way it is stored.
 
 ## Weights
 
@@ -491,6 +493,87 @@ ORDER BY club;
 
 `values =>` takes any query of two columns, node ids then values, so the values can come from another algorithm.
 
+## Dense groups
+
+Three functions find the parts of a graph where everyone knows everyone, or nearly. All read the graph as undirected and simple, as `triangle_count` does: one edge for each pair of nodes joined either way, however many rows join them, and no self-loops. Each connected component is read on its own.
+
+`edge_support` counts the triangles each edge is in: how many neighbours its two ends have in common. A friendship of high support is inside a group; one of support 0 joins two people with no friend in common. It returns one row per edge, `src`, `dst` and `edge` as `bridges` does, then `support`, in edge-table order. An edge stored both ways or more than once is one row, named by its first row in the edge table, and a self-loop has none. The most embedded friendship in the karate club is between the president, node 33, and node 32:
+
+```sql
+SELECT * FROM edge_support(karate)
+ORDER BY support DESC, edge
+LIMIT 3;
+```
+
+```text
+┌───────┬───────┬───────┬─────────┐
+│  src  │  dst  │ edge  │ support │
+│ Int64 │ Int64 │ Int64 │ UInt32  │
+├───────┼───────┼───────┼─────────┤
+│    32 │    33 │    77 │      10 │
+│     0 │     1 │     0 │       7 │
+│     0 │     2 │     1 │       5 │
+└───────┴───────┴───────┴─────────┘
+```
+
+`truss_number` is the largest `k` such that the edge is in the k-truss: the largest part of the graph in which every edge is in at least `k - 2` triangles of that part. It is to edges what `core_number` is to nodes, and stricter: a k-core only asks that each node has `k` neighbours in it, a k-truss that each tie is backed by common neighbours, so a k-truss is always inside the (k - 1)-core. An edge in no triangle has truss number 2, and a clique of `k` nodes is in the k-truss. `WHERE truss_number >= k` gives the k-truss, as `WHERE core_number >= k` gives the k-core. The rows are `edge_support`'s. The club's 5-truss, the group around the instructor:
+
+```sql
+SELECT src, dst, truss_number
+FROM truss_number(karate)
+WHERE truss_number >= 5
+ORDER BY edge;
+```
+
+```text
+┌───────┬───────┬──────────────┐
+│  src  │  dst  │ truss_number │
+│ Int64 │ Int64 │    UInt32    │
+├───────┼───────┼──────────────┤
+│     0 │     1 │            5 │
+│     0 │     2 │            5 │
+│     0 │     3 │            5 │
+│     0 │     7 │            5 │
+│     0 │    13 │            5 │
+│     1 │     2 │            5 │
+│     1 │     3 │            5 │
+│     1 │     7 │            5 │
+│     1 │    13 │            5 │
+│     2 │     3 │            5 │
+│     2 │     7 │            5 │
+│     2 │    13 │            5 │
+│     3 │     7 │            5 │
+│     3 │    13 │            5 │
+└───────┴───────┴──────────────┘
+```
+
+`maximal_cliques` lists the groups whose members are all joined to each other, and that no other node could be added to. Each clique has one row per member: `clique`, its number from 0, `size`, how many members it has, and `id`, the member. `min_size` leaves out those of fewer nodes; the default is 3, 2 adds the edges in no triangle, and 1 the isolated nodes. Cliques overlap, so a node can be in several. The club's largest:
+
+```sql
+SELECT clique, size, array_agg(id ORDER BY id) AS members
+FROM maximal_cliques(karate, min_size => 4)
+GROUP BY clique, size
+ORDER BY clique;
+```
+
+```text
+┌────────┬───────┬──────────────────┐
+│ clique │ size  │     members      │
+│ Int64  │ Int64 │   List(Int64)    │
+├────────┼───────┼──────────────────┤
+│      0 │     5 │ [0, 1, 2, 3, 7]  │
+│      1 │     5 │ [0, 1, 2, 3, 13] │
+│      2 │     4 │ [8, 30, 32, 33]  │
+│      3 │     4 │ [23, 29, 32, 33] │
+└────────┴───────┴──────────────────┘
+```
+
+The cliques are numbered in the graph's node order (the node table's, or without one, the order the edges first name the nodes): by their first member, then by their second, and so on. The numbers are the same on every run, but not with another `min_size` or `exclude`.
+
+A dense graph can have exponentially many maximal cliques. `max_cliques`, 1,000,000 by default, is the most the call returns; if there are more it stops with an error and returns none of them, as a part of the list could miss the largest. Raise `min_size` for fewer, or `max_cliques` for them all. Where groups are dense but not complete, `truss_number` finds them at a predictable cost.
+
+NetworkX has these as `nx.k_truss(U, k)`, one `k` at a time, and `nx.find_cliques(U)`. The first two run on their own, not inside `algorithms`, as their rows are edges.
+
 ## Weak points
 
 Which single node or edge, if it closed, would cut part of the network off? `articulation_points` answers for nodes, `bridges` for edges, and `core_number` says how deep inside the network's dense core each node sits. All three read the edges as undirected, whatever their direction, and work on each connected component on its own: on a graph of several components, a node can only cut off part of its own.
@@ -566,6 +649,101 @@ ORDER BY core_number DESC;
 ```
 
 `articulation_points` and `core_number` run inside `algorithms` like any per-node function; `bridges`, whose rows are edges, runs on its own.
+
+### biconnected_components: the parts no single node can split
+
+A biconnected component, or block, is a part of the graph that stays in one piece whichever one of its nodes goes: between any two of its nodes there are two routes that share no node in between. `biconnected_components` returns one row per edge, `src`, `dst` and `edge` as `bridges` does, then `component`, the block the edge is in. Two edges are in one block when a cycle that repeats no node runs through both, and a bridge is a block of its own. The blocks are numbered from 0 in the order of their first rows in the edge table, so the numbers are the same on every run and any number of threads. The karate club is one large block, one of the five members that only node 0 joins to the rest, and the club's one bridge:
+
+```sql
+SELECT component, count(*) AS ties, min(edge) AS first_edge
+FROM biconnected_components(karate)
+GROUP BY component
+ORDER BY component;
+```
+
+```text
+┌───────────┬───────┬────────────┐
+│ component │ ties  │ first_edge │
+│  UInt32   │ Int64 │   Int64    │
+├───────────┼───────┼────────────┤
+│         0 │    67 │          0 │
+│         1 │    10 │          3 │
+│         2 │     1 │          9 │
+└───────────┴───────┴────────────┘
+```
+
+Every edge is in exactly one block, but a node can be in several: an articulation point is in as many as its `pieces`. That is why the rows are edges. For the nodes of each block, take both ends of its edges:
+
+```sql
+SELECT component, count(*) AS members, bool_or(id = 0) AS has_node_0
+FROM (
+  SELECT component, src AS id FROM biconnected_components(karate)
+  UNION
+  SELECT component, dst FROM biconnected_components(karate)
+)
+GROUP BY component
+ORDER BY component;
+```
+
+```text
+┌───────────┬─────────┬────────────┐
+│ component │ members │ has_node_0 │
+│  UInt32   │  Int64  │  Boolean   │
+├───────────┼─────────┼────────────┤
+│         0 │      28 │ true       │
+│         1 │       6 │ true       │
+│         2 │       2 │ true       │
+└───────────┴─────────┴────────────┘
+```
+
+Edges are read as undirected, and all the rows between the same two nodes, whichever way they run, are in one block. (Two rows the same way on their own are a block of two rows, though not a bridge.) A self-loop is in no block, and its `component` is NULL: leave it out with `WHERE component IS NOT NULL`. A node with no edge is in no row. On a graph of several connected components each has blocks of its own. These are NetworkX's `biconnected_component_edges`.
+
+### global_min_cut: how much holds the whole graph together
+
+`bridges` finds the single edges that hold a part on. `global_min_cut` finds the lightest set of edges, of any size, whose removal splits the whole graph in two, reading edges as undirected (NetworkX's `stoer_wagner`). It returns one row per node: its `side`, 0 for the graph's first node and the nodes left with it, 1 for the others, and `cut_weight`, the total weight of the edges between the two sides, the same in every row. Without a `weight` that is their number, the graph's edge connectivity: how many edges must fail before it falls apart. In the club that is 1, the bridge; without member 11, who hangs on it, 2:
+
+```sql
+SELECT cut_weight, side, count(*) AS members
+FROM global_min_cut(karate, exclude => 11)
+GROUP BY cut_weight, side
+ORDER BY side;
+```
+
+```text
+┌────────────┬───────┬─────────┐
+│ cut_weight │ side  │ members │
+│  Float64   │ Int64 │  Int64  │
+├────────────┼───────┼─────────┤
+│        2.0 │     0 │      32 │
+│        2.0 │     1 │       1 │
+└────────────┴───────┴─────────┘
+```
+
+The edges cut are those with an end on each side:
+
+```sql
+WITH cut AS (SELECT * FROM global_min_cut(karate, exclude => 11))
+SELECT e.src, e.dst
+FROM ties e
+JOIN cut a ON a.id = e.src
+JOIN cut b ON b.id = e.dst
+WHERE a.side <> b.side
+ORDER BY e.src, e.dst;
+```
+
+```text
+┌───────┬───────┐
+│  src  │  dst  │
+│ Int64 │ Int64 │
+├───────┼───────┤
+│     2 │     9 │
+│     9 │    33 │
+└───────┴───────┘
+```
+
+`weight => <expr>` is what cutting each edge costs, a finite number of 0 or more. Every row is an edge: parallel rows, and the two rows of a two-way road, add up, as in [`min_cut`](#max_flow-max_flow_edges-and-min_cut) with `direction => 'both'`, and the result is the least `min_cut` between any two nodes. A self-loop is in no cut. A graph already in several components has a cut of weight 0, the first node's component against all the rest, and a node with no edge is a component. A graph of one node has no cut, and its `cut_weight` is NULL. When several cuts are the lightest, it is one of them, the same one on every run.
+
+Most graphs, of millions of edges too, take seconds. A large graph with no lightly connected part, such as a grid of a hundred thousand nodes that wraps round at its edges, can take a pass over its edges for each few nodes; the search stops with an error once it has read 10 billion edge ends, rather than run for hours. A graph of 20,000 nodes and 200,000 edges is always within the limit.
 
 ### Robustness: closing nodes one by one
 
@@ -868,6 +1046,112 @@ WHERE degree IN (0, 2, 4, 8, 12);
 ```
 
 The members with more than 8 friends are only partly friends with each other, and the two best connected, the instructor and the president, are not friends at all. It reads the graph as undirected, one edge for each pair of nodes and no self-loops, and equals `nx.rich_club_coefficient(U, normalized=False)`. There is a row for every degree from 0, whether or not a node has it, for as long as two nodes have more; an isolated node is in none. The coefficient is not normalized. Nodes of high degree are likelier to be joined in a random graph too, so a rise alone does not make a club: that takes a comparison with random graphs of the same degrees, which Ursa does not make yet.
+
+## Directed patterns: reciprocity, dyads and triads
+
+Triangles, clustering and transitivity ignore direction. Where direction is the point (who follows whom, who pays whom, what cites what), these functions read it. Here six accounts follow each other, some of them back:
+
+```sql
+CREATE VIEW follows AS SELECT * FROM (VALUES
+  ('ana', 'ben'), ('ben', 'ana'), ('ben', 'cho'), ('cho', 'ana'),
+  ('ana', 'dev'), ('dev', 'eli'), ('ana', 'eli'), ('fay', 'eli')
+) AS t(follower, followed);
+CREATE PROPERTY GRAPH social
+  EDGE TABLES (follows SOURCE KEY (follower) DESTINATION KEY (followed));
+
+SELECT * FROM reciprocity(social);
+```
+
+```text
+┌─────────────┐
+│ reciprocity │
+│   Float64   │
+├─────────────┤
+│        0.25 │
+└─────────────┘
+```
+
+`reciprocity` is the share of the edges whose reverse is an edge too, NetworkX's `overall_reciprocity`: 2 of the 8 here, `ana` to `ben` and back. `node_reciprocity` is the same share of one node's edges, in and out (NetworkX's `reciprocity(G, nodes)`), so 1 is a node all of whose links are returned. `directed_triangles` counts the two kinds of triangle each node is in: `cycles`, where the edges go round (`ana` to `ben` to `cho` and back to `ana`), and `feed_forward`, where one edge is a shortcut of the other two (`ana` to `dev` to `eli`, and `ana` to `eli`). Money that comes back to where it left is a cycle; a hierarchy has only the other kind:
+
+```sql
+SELECT r.id, round(r.node_reciprocity, 3) AS reciprocity, t.cycles, t.feed_forward
+FROM node_reciprocity(social) r JOIN directed_triangles(social) t USING (id)
+ORDER BY r.id;
+```
+
+```text
+┌──────┬─────────────┬────────┬──────────────┐
+│  id  │ reciprocity │ cycles │ feed_forward │
+│ Utf8 │   Float64   │ UInt64 │    UInt64    │
+├──────┼─────────────┼────────┼──────────────┤
+│ ana  │         0.4 │      1 │            2 │
+│ ben  │       0.667 │      1 │            1 │
+│ cho  │         0.0 │      1 │            1 │
+│ dev  │         0.0 │      0 │            1 │
+│ eli  │         0.0 │      0 │            1 │
+│ fay  │         0.0 │      0 │            0 │
+└──────┴─────────────┴────────┴──────────────┘
+```
+
+A triangle here is a set of three edges, one between each two of three nodes. So two nodes linked both ways make two of every triangle they close, one with each edge, and three nodes all linked both ways are in 2 cycles and 6 feed-forward triangles. Each triangle counts once at each of its nodes: `sum(cycles) / 3` is the number in the graph.
+
+The censuses count every pair and every triple of nodes by how they are linked. `dyad_census` returns three rows, the pairs that are `mutual` (an edge each way), `asymmetric` (one way only) and `null` (no edge), as igraph's `dyad_census`:
+
+```sql
+SELECT * FROM dyad_census(social);
+```
+
+```text
+┌────────────┬───────┐
+│    dyad    │ pairs │
+│    Utf8    │ Int64 │
+├────────────┼───────┤
+│ mutual     │     1 │
+│ asymmetric │     6 │
+│ null       │     8 │
+└────────────┴───────┘
+```
+
+`triad_census` returns a row for each of the 16 ways three nodes can be linked, always all of them in this order, as NetworkX's `triadic_census`:
+
+```sql
+SELECT * FROM triad_census(social);
+```
+
+```text
+┌───────┬────────┐
+│ triad │ triads │
+│ Utf8  │ Int64  │
+├───────┼────────┤
+│ 003   │      2 │
+│ 012   │      9 │
+│ 102   │      1 │
+│ 021D  │      0 │
+│ 021U  │      2 │
+│ 021C  │      2 │
+│ 111D  │      0 │
+│ 111U  │      2 │
+│ 030T  │      1 │
+│ 030C  │      0 │
+│ 201   │      0 │
+│ 120D  │      0 │
+│ 120U  │      0 │
+│ 120C  │      1 │
+│ 210   │      0 │
+│ 300   │      0 │
+└───────┴────────┘
+```
+
+A type's name is how many of its three pairs are mutual, asymmetric and null, then a letter where that leaves a choice: D for down, U for up, T for transitive and C for cyclic. So `003` is three nodes with no edge, `012` a single edge and a node apart from it, `021D` one node with edges to two others, `021U` one with edges from two others, `021C` a chain, `030T` a feed-forward triangle, `030C` a cycle, and `300` three nodes all linked both ways. A type is the whole pattern: the cycle of `ana`, `ben` and `cho` is the `120C` above, not a `030C`, as `ana` and `ben` are linked both ways. In a graph with no edge both ways, `030C` is the number of 3-cycles and `030T` that of feed-forward triangles.
+
+What all of them count:
+
+- **Parallel rows and self-loops.** Parallel rows are one edge, and a self-loop is none. NetworkX and igraph count a self-loop, and igraph a parallel row, in the reciprocity of a graph that has them, so drop them there to compare. igraph's other definition, `mode='ratio'`, the share of the linked pairs that are linked both ways, is `mutual / (mutual + asymmetric)` from `dyad_census`.
+- **Isolated nodes** are in the pairs and triples of the censuses, so a node table with more nodes gives larger `null` and `003` counts. `node_reciprocity` is NULL for a node with no edge, and `directed_triangles` 0. `reciprocity` does not depend on them; it is NULL in a graph with no edge.
+- **A graph in pieces** is read as one: two nodes in different pieces are a `null` pair.
+- **Very large graphs.** The `003` count grows with the cube of the nodes, and from about 3.8 million nodes it is more than an `Int64` holds. It is then NULL, and a notice says the number. The other types are counted as ever.
+
+`triad_census` does more work at nodes with many links than the triangle counts do, so on a large graph with big hubs it is much the slower. For the cycles and feed-forward triangles alone, use `directed_triangles`.
 
 ## What if a node or an edge closed?
 
@@ -1439,6 +1723,56 @@ SELECT (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, directi
 ```
 
 A source that is the target is an error. An id from a query that is not a node gives no row, as for `shortest_path`.
+
+### node_connectivity and min_node_cut
+
+`min_cut` closes edges; `min_node_cut` closes nodes. It returns the fewest nodes, other than the source and the target, whose removal leaves no path from `source` to `target`, one row each, `id`, in the graph's node order. `node_connectivity` returns how many they are, in one row, which is also the number of paths from source to target that share no node in between, as `max_flow` without a capacity is the number that share no edge. Ten paths that share no tie join the club's two leaders, but only six that share no member:
+
+```sql
+SELECT (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, direction => 'both')) AS ties,
+       (SELECT node_connectivity FROM node_connectivity(karate, source => 0, target => 33, direction => 'both')) AS members;
+```
+
+```text
+┌─────────┬─────────┐
+│  ties   │ members │
+│ Float64 │  Int64  │
+├─────────┼─────────┤
+│    10.0 │       6 │
+└─────────┴─────────┘
+```
+
+```sql
+SELECT * FROM min_node_cut(karate, source => 0, target => 33, direction => 'both');
+```
+
+```text
+┌───────┐
+│  id   │
+│ Int64 │
+├───────┤
+│     2 │
+│     8 │
+│    13 │
+│    19 │
+│    30 │
+│    31 │
+└───────┘
+```
+
+Both take `source` and `target` as `max_flow` does, one node or several each: the cut then separates every source from every target. Paths follow the edges' direction unless `direction` says otherwise. When several cuts are the smallest, it is the one nearest the target; NetworkX's `minimum_node_cut` can return another of the same size. Parallel edges and self-loops change nothing. If there is no path to begin with, as between two components, `node_connectivity` is 0 and `min_node_cut` has no rows.
+
+An edge from a source straight to a target leaves no node in between to remove, so no set of nodes separates them, and both functions say so in an error:
+
+```sql
+SELECT * FROM min_node_cut(karate, source => 0, target => 1);
+```
+
+```text
+Error: min_node_cut(): an edge joins source 0 and target 1, so removing other nodes cannot separate them; leave such edges out with exclude_edges, or cut edges with min_cut()
+```
+
+Leave such edges out with [`exclude_edges`](#what-if-a-node-or-an-edge-closed) to ask about the rest of the paths. A source that is the target is an error, and an id from a query that is not a node gives no row, as for `max_flow`.
 
 ### topological_sort, find_cycle and longest_path
 

@@ -14,6 +14,52 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **Dense groups: `edge_support`, `truss_number` and `maximal_cliques`**
+  (URSA-187). All read the graph as undirected, one edge for each pair of
+  nodes, without self-loops. Checked against NetworkX 3.7
+  (`ursa-engine/tests/round11_cohesion.rs`):
+  - `edge_support(g)`: the triangles each edge is in, the common neighbours
+    of its ends, one `(src, dst, edge, support)` row per edge.
+  - `truss_number(g)`: the largest k whose k-truss holds the edge, in the
+    same rows. `WHERE truss_number >= k` is `nx.k_truss(U, k)`, as
+    `core_number` gives the k-core.
+  - `maximal_cliques(g, min_size => 3, max_cliques => 1000000)`: one
+    `(clique, size, id)` row per member of each clique, as
+    `nx.find_cliques`, numbered in node order. More than `max_cliques` is an
+    error, never a cut list.
+- **Connectivity beyond bridges and articulation points** (URSA-188).
+  Checked against NetworkX 3.7 and igraph 1.0.0
+  (`ursa-engine/tests/round11_connectivity.rs`):
+  - `biconnected_components(g)`: the biconnected component (block) of each
+    edge, one `(src, dst, edge, component)` row per edge, numbered from 0 by
+    the blocks' first rows. A bridge is a block of its own; a self-loop is in
+    none (NULL). As `nx.biconnected_component_edges`.
+  - `node_connectivity(g, source => ..., target => ..., direction)` and
+    `min_node_cut(...)`: the fewest nodes whose removal cuts every source off
+    from every target, their number and which they are, as
+    `nx.node_connectivity` and `nx.minimum_node_cut`. An edge straight from a
+    source to a target is an error.
+  - `global_min_cut(g, weight => ...)`: the lightest set of edges that splits
+    the whole graph in two, as `nx.stoer_wagner`: one `(id, side,
+    cut_weight)` row per node. Without a weight, `cut_weight` is the graph's
+    edge connectivity; a graph in several components has 0. A million nodes
+    and ten million edges take seconds; the rare large graph that would take
+    hours is refused after 10 billion edge reads.
+- **Directed structure: reciprocity, censuses and directed triangles**
+  (URSA-189). All read the simple directed graph: parallel rows are one
+  edge, self-loops none. Checked against NetworkX 3.7, igraph 1.0.0 and a
+  scan of every triple (`ursa-engine/tests/round11_motifs.rs`):
+  - `reciprocity(g)`: the share of the edges whose reverse is an edge too,
+    as `nx.overall_reciprocity`, and `node_reciprocity(g)`: the same share of
+    each node's edges, as `nx.reciprocity(G, nodes)`.
+  - `dyad_census(g)`: one `(dyad, pairs)` row for the mutual, asymmetric and
+    null pairs of nodes.
+  - `triad_census(g)`: one `(triad, triads)` row for each of the 16 types of
+    triple, as `nx.triadic_census`. A count too large for an `Int64` (`003`,
+    from about 3.8 million nodes) is NULL, with a notice that says it.
+  - `directed_triangles(g)`: per node, the 3-cycles (`cycles`) and the
+    transitive triangles (`feed_forward`) it is in.
+
 - **`random_walk` takes weights, a direction, node2vec's bias and a
   restart** (URSA-195). Without them its walks are the same as before,
   for any `random_seed`:

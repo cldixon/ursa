@@ -14,16 +14,19 @@ use super::call::Call;
 use super::stats;
 use crate::algo::{
     articulation_points_from, betweenness, betweenness_weighted, betweenness_with_endpoints,
-    bridges_from, closeness_directed, closeness_weighted_directed, clustering_from_degrees,
-    connected_components_strong, connected_components_weak, core_number, degree, edge_betweenness,
-    edge_betweenness_weighted, edge_rows, harmonic, harmonic_weighted, label_propagation,
-    layout_fa2, layout_fa2_multilevel, layout_fr, louvain, louvain_weighted, lowpoint,
-    neighbor_aggregate, pagerank, pagerank_weighted, symmetric_view, symmetric_view_weighted,
-    triangles_and_degrees, triangles_only, undirected_edge_rows, undirected_view, Fa2Multilevel,
-    Fa2Params, LayoutParams, Lowpoint, MultilevelParams, PageRankParams,
+    biconnected_components_from, bridges_from, closeness_directed, closeness_weighted_directed,
+    clustering_from_degrees, connected_components_strong, connected_components_weak, core_number,
+    degree, edge_betweenness, edge_betweenness_weighted, edge_rows, harmonic, harmonic_weighted,
+    label_propagation, layout_fa2, layout_fa2_multilevel, layout_fr, louvain, louvain_weighted,
+    lowpoint, neighbor_aggregate, pagerank, pagerank_weighted, symmetric_view,
+    symmetric_view_weighted, triangles_and_degrees, triangles_only, undirected_edge_rows,
+    undirected_view, Fa2Multilevel, Fa2Params, LayoutParams, Lowpoint, MultilevelParams,
+    PageRankParams,
 };
 use crate::algo::{attack, eigenvector, katz, strength, Attack, AttackOrder, PowerIteration};
 use crate::algo::{avg_neighbor_degree, hits, weighted_clustering};
+use crate::algo::{directed_triangles, dyad_census, node_reciprocity};
+use crate::algo::{edge_support, truss_number, EdgeCounts};
 use crate::algo::{
     keep_community_numbers, label_propagation_from, label_propagation_weighted, louvain_levels,
     Labels, LouvainLevels, NO_LABEL,
@@ -164,6 +167,9 @@ pub enum Caveat {
         left_out: u64,
         edges: u64,
     },
+    /// `triad_census` counted `count` triads of the type `triad`, too many
+    /// for its `Int64` column, which has a null in their place.
+    TriadsPastInt64 { triad: &'static str, count: u128 },
 }
 
 impl fmt::Display for Caveat {
@@ -243,6 +249,11 @@ impl fmt::Display for Caveat {
                 f,
                 "{function}() left out {left_out} of {edges} edges, with an end that has no value"
             ),
+            Caveat::TriadsPastInt64 { triad, count } => write!(
+                f,
+                "triad_census() found {count} triads of type {triad}, more than an Int64 holds, \
+                 so their count is NULL"
+            ),
         }
     }
 }
@@ -262,8 +273,8 @@ impl fmt::Display for Caveat {
 ///    `betweenness` run over: built once (once per weight column, weighted),
 ///    and taken from the topology's own cache when there is no mask.
 /// 4. **A layout's two columns**, `x` and `y`, from one simulation.
-/// 5. **The lowpoint search** behind `articulation_points` and `bridges`
-///    ([`Lowpoint`]), run by whichever is asked for first.
+/// 5. **The lowpoint search** behind `articulation_points`, `bridges` and
+///    `biconnected_components` ([`Lowpoint`]), run by whichever is asked for first.
 ///
 /// A neighbour aggregation is not stored: it is a single segmented reduction,
 /// cheaper than the key it would need.
@@ -701,7 +712,7 @@ impl<'a> Evaluator<'a> {
                     degree, counts,
                 ))))
             }
-            // The lowpoint pair: both read the shared search.
+            // The lowpoint three: each reads the shared search.
             Call::ArticulationPoints => {
                 let points = articulation_points_from(self.lowpoint());
                 vec![
@@ -718,7 +729,18 @@ impl<'a> Evaluator<'a> {
                     Arc::new(UInt32Array::from(bridges.edge)),
                 ]
             }
+            Call::BiconnectedComponents => {
+                let blocks = biconnected_components_from(topo, mask, self.lowpoint());
+                vec![
+                    Arc::new(UInt32Array::from(blocks.src)),
+                    Arc::new(UInt32Array::from(blocks.dst)),
+                    Arc::new(UInt32Array::from(blocks.edge)),
+                    Arc::new(UInt32Array::from(blocks.component)),
+                ]
+            }
             Call::CoreNumber => one(Arc::new(UInt32Array::from(core_number(topo, mask)))),
+            Call::EdgeSupport => edge_count_columns(edge_support(topo, mask)),
+            Call::TrussNumber => edge_count_columns(truss_number(topo, mask)),
             Call::Closeness {
                 direction,
                 wf_improved,
@@ -982,6 +1004,20 @@ impl<'a> Evaluator<'a> {
                 };
                 robustness_columns(attack(topo, mask, order))
             }
+            Call::Reciprocity => {
+                let dyads = dyad_census(topo, mask, topo.n_nodes());
+                one(Arc::new(Float64Array::from(vec![dyads.reciprocity()])))
+            }
+            Call::NodeReciprocity => {
+                one(Arc::new(Float64Array::from(node_reciprocity(topo, mask))))
+            }
+            Call::DirectedTriangles => {
+                let found = directed_triangles(topo, mask);
+                vec![
+                    Arc::new(UInt64Array::from(found.cycles)),
+                    Arc::new(UInt64Array::from(found.feed_forward)),
+                ]
+            }
             Call::Transitivity => {
                 let t = if topo.n_nodes() == 0 {
                     stats::transitivity_from(&[], &[])
@@ -1116,6 +1152,15 @@ fn normalized(call: &Call, n: usize, counts: &[ArrayRef]) -> Vec<ArrayRef> {
         *score = Arc::new(Float64Array::from_iter_values(scores));
     }
     columns
+}
+
+fn edge_count_columns(rows: EdgeCounts) -> Vec<ArrayRef> {
+    vec![
+        Arc::new(UInt32Array::from(rows.src)),
+        Arc::new(UInt32Array::from(rows.dst)),
+        Arc::new(UInt32Array::from(rows.edge)),
+        Arc::new(UInt32Array::from(rows.count)),
+    ]
 }
 
 fn robustness_columns(curve: Attack) -> Vec<ArrayRef> {

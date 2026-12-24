@@ -36,6 +36,13 @@ pub fn core_number(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<u32> {
 /// The core numbers over a resolved undirected adjacency (sorted,
 /// deduplicated, no self-loops).
 pub fn core_number_over(adj: &UndirectedCsr) -> Vec<u32> {
+    peel(adj).0
+}
+
+/// The core numbers over `adj`, and the nodes in the order the peeling
+/// removed them: a degeneracy ordering, in which each node has at most as many
+/// neighbours after it as the largest core number.
+pub(super) fn peel(adj: &UndirectedCsr) -> (Vec<u32>, Vec<u32>) {
     let n = adj.offsets.len().saturating_sub(1);
     // `deg[v]`: v's degree among the nodes not yet removed, until v is
     // removed; then its core number.
@@ -86,7 +93,7 @@ pub fn core_number_over(adj: &UndirectedCsr) -> Vec<u32> {
             deg[u as usize] = du - 1;
         }
     }
-    deg
+    (deg, vert)
 }
 
 #[cfg(test)]
