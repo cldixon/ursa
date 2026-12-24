@@ -5,24 +5,29 @@ use std::fmt;
 use std::sync::Arc;
 
 use arrow::array::{
-    ArrayRef, BooleanArray, Float32Array, Float64Array, Int64Array, UInt32Array, UInt64Array,
+    Array, ArrayRef, AsArray, BooleanArray, Float32Array, Float64Array, Int64Array, UInt32Array,
+    UInt64Array,
 };
-use arrow::datatypes::DataType;
+use arrow::datatypes::{DataType, Float64Type};
 
 use super::call::Call;
 use super::stats;
 use crate::algo::{
-    articulation_points_from, betweenness, betweenness_weighted, bridges_from, closeness_directed,
-    closeness_weighted_directed, clustering_from_degrees, connected_components_strong,
-    connected_components_weak, core_number, degree, edge_betweenness, edge_betweenness_weighted,
-    edge_rows, harmonic, harmonic_weighted, label_propagation, layout_fa2, layout_fa2_multilevel,
-    layout_fr, louvain, louvain_weighted, lowpoint, neighbor_aggregate, pagerank,
-    pagerank_weighted, symmetric_view, symmetric_view_weighted, triangles_and_degrees,
-    triangles_only, undirected_edge_rows, undirected_view, Fa2Multilevel, Fa2Params, LayoutParams,
-    Lowpoint, MultilevelParams, PageRankParams,
+    articulation_points_from, betweenness, betweenness_weighted, betweenness_with_endpoints,
+    bridges_from, closeness_directed, closeness_weighted_directed, clustering_from_degrees,
+    connected_components_strong, connected_components_weak, core_number, degree, edge_betweenness,
+    edge_betweenness_weighted, edge_rows, harmonic, harmonic_weighted, label_propagation,
+    layout_fa2, layout_fa2_multilevel, layout_fr, louvain, louvain_weighted, lowpoint,
+    neighbor_aggregate, pagerank, pagerank_weighted, symmetric_view, symmetric_view_weighted,
+    triangles_and_degrees, triangles_only, undirected_edge_rows, undirected_view, Fa2Multilevel,
+    Fa2Params, LayoutParams, Lowpoint, MultilevelParams, PageRankParams,
 };
 use crate::algo::{attack, eigenvector, katz, strength, Attack, AttackOrder, PowerIteration};
 use crate::algo::{avg_neighbor_degree, hits, weighted_clustering};
+use crate::algo::{
+    keep_community_numbers, label_propagation_from, label_propagation_weighted, louvain_levels,
+    Labels, LouvainLevels, NO_LABEL,
+};
 use crate::algo::{leiden, LeidenObjective};
 use crate::algo::{spanning_tree, Objective};
 use crate::topology::{Direction, EdgeMask, Topology};
@@ -45,7 +50,11 @@ pub struct Inputs<'a> {
     /// `None` is unweighted.
     pub weights: Option<&'a [f64]>,
     /// One value per node in dense order (`None`: no value), for a neighbour
-    /// aggregation.
+    /// aggregation; or, where they are optional, what `robustness` removes
+    /// nodes by, `assortativity`'s attribute (where only which values are
+    /// equal matters if its `kind` is `'categorical'`), `label_propagation`'s
+    /// known labels and the communities `louvain` starts from (whole numbers
+    /// below 2^32, a label below [`NO_LABEL`]).
     pub attribute: Option<&'a [Option<f64>]>,
 }
 
@@ -134,12 +143,26 @@ pub enum Caveat {
     /// `sources` of `candidates` BFS sources: the graph was too large for
     /// the exact value by default.
     DiameterLowerBound { sources: usize, candidates: usize },
+    /// `louvain` was asked for a level past its last, which it returned.
+    LevelPastLast {
+        function: &'static str,
+        level: u32,
+        /// How many levels there are.
+        levels: usize,
+    },
     /// `all_shortest_paths` stopped at its `max_paths` with paths left;
     /// `total` is how many there are, where known.
     PathsLeftOut {
         function: &'static str,
         max_paths: u32,
         total: Option<u64>,
+    },
+    /// `left_out` of the graph's `edges` have an end without a node value,
+    /// so `assortativity` or `mixing_matrix` did not count them.
+    EdgesWithoutValue {
+        function: &'static str,
+        left_out: u64,
+        edges: u64,
     },
 }
 
@@ -183,6 +206,20 @@ impl fmt::Display for Caveat {
                 "diameter() is a lower bound, from {sources} of {candidates} nodes as sources; \
                  pass approximate => false for the exact diameter, which searches from every node"
             ),
+            Caveat::LevelPastLast {
+                function,
+                level,
+                levels,
+            } => {
+                let there_are = match levels {
+                    1 => "there is 1 level, 0".to_string(),
+                    n => format!("there are {n} levels, 0 to {}", n - 1),
+                };
+                write!(
+                    f,
+                    "{function}(level => {level}): {there_are}, so this is the last"
+                )
+            }
             Caveat::PathsLeftOut {
                 function,
                 max_paths,
@@ -198,6 +235,14 @@ impl fmt::Display for Caveat {
                      larger max_paths for more"
                 )
             }
+            Caveat::EdgesWithoutValue {
+                function,
+                left_out,
+                edges,
+            } => write!(
+                f,
+                "{function}() left out {left_out} of {edges} edges, with an end that has no value"
+            ),
         }
     }
 }
@@ -238,6 +283,9 @@ pub struct Evaluator<'a> {
     /// The weighted symmetric views and their per-row weights, by the address of
     /// the weight column.
     symmetric_weighted: HashMap<usize, (Topology, Vec<f64>)>,
+    /// The levels of the `louvain` calls given a `level`, by the call without
+    /// it and the address of its weights.
+    pub(super) levels: HashMap<(Call, Option<usize>), LouvainLevels>,
     /// The reversed graph, the `direction='in'` input of `pagerank` and
     /// `betweenness` (#415), built on first use.
     transposed: Option<Topology>,
@@ -258,6 +306,7 @@ impl<'a> Evaluator<'a> {
             lowpoint: None,
             symmetric: None,
             symmetric_weighted: HashMap::new(),
+            levels: HashMap::new(),
             transposed: None,
             caveats: Vec::new(),
         }
@@ -322,6 +371,46 @@ impl<'a> Evaluator<'a> {
             let curve = attack(self.topo, self.mask, AttackOrder::Scores(scores));
             return Ok(Arc::from(robustness_columns(curve)));
         }
+        if let (Call::Assortativity { direction, kind }, Some(values)) = (call, inputs.attribute) {
+            // By an attribute, not by degree. Not stored, as robustness'.
+            if values.len() != self.topo.n_nodes() {
+                return Err(DispatchError::AttributeCount {
+                    expected: self.topo.n_nodes(),
+                    got: values.len(),
+                });
+            }
+            let categorical = *kind == "categorical";
+            let found = stats::attribute_assortativity(
+                self.topo,
+                self.mask,
+                values,
+                categorical,
+                *direction,
+            );
+            if found.left_out > 0 {
+                self.caveats.push(Caveat::EdgesWithoutValue {
+                    function: spec.name,
+                    left_out: found.left_out,
+                    edges: found.edges,
+                });
+            }
+            let column = Float64Array::from(vec![found.coefficient]);
+            return Ok(Arc::from([Arc::new(column) as ArrayRef]));
+        }
+        if let (Call::LabelPropagation { .. } | Call::Louvain { .. }, Some(given)) =
+            (call, inputs.attribute)
+        {
+            // Not stored, as for `robustness`.
+            if given.len() != self.topo.n_nodes() {
+                return Err(DispatchError::AttributeCount {
+                    expected: self.topo.n_nodes(),
+                    got: given.len(),
+                });
+            }
+            let given: Vec<Option<u32>> = given.iter().map(|x| x.map(|x| x as u32)).collect();
+            let column = self.communities_from(call, inputs.weights, &given);
+            return Ok(Arc::from([column]));
+        }
         if inputs.attribute.is_some() {
             return Err(DispatchError::UnexpectedAttribute {
                 function: spec.name,
@@ -331,7 +420,14 @@ impl<'a> Evaluator<'a> {
         if let Some(hit) = self.memo.get(&key) {
             return Ok(Arc::clone(hit));
         }
-        let arrays: Arc<[ArrayRef]> = Arc::from(self.compute(call, inputs.weights));
+        let arrays: Arc<[ArrayRef]> = match call.unnormalized() {
+            // Scaled from the counts, which a call for both shares.
+            Some(counts) => {
+                let counts = self.evaluate(&counts, inputs)?;
+                Arc::from(normalized(call, self.topo.n_nodes(), &counts))
+            }
+            None => Arc::from(self.compute(call, inputs.weights)),
+        };
         self.memo.insert(key, Arc::clone(&arrays));
         Ok(arrays)
     }
@@ -422,6 +518,71 @@ impl<'a> Evaluator<'a> {
         self.lowpoint.get_or_insert_with(|| lowpoint(topo, mask))
     }
 
+    /// `label_propagation` or `louvain` from the labels `given`.
+    fn communities_from(
+        &mut self,
+        call: &Call,
+        weights: Option<&[f64]>,
+        given: &[Option<u32>],
+    ) -> ArrayRef {
+        let (topo, mask) = (self.topo, self.mask);
+        match *call {
+            Call::LabelPropagation {
+                max_iter,
+                seed,
+                parallel,
+                fixed,
+            } => {
+                let run = label_propagation_from(
+                    topo, weights, mask, given, fixed, max_iter, seed, parallel,
+                );
+                self.say_labels_changing(&run);
+                let labels = run.labels.into_iter();
+                Arc::new(UInt32Array::from_iter(
+                    labels.map(|l| (l != NO_LABEL).then_some(l)),
+                ))
+            }
+            Call::Louvain {
+                resolution,
+                seed,
+                parallel,
+                level,
+            } => {
+                let parallel =
+                    parallel.unwrap_or_else(|| crate::algo::louvain_parallel_by_default(topo));
+                let levels =
+                    louvain_levels(topo, weights, mask, resolution, seed, parallel, Some(given));
+                let mut labels = self.level_of(&levels, level);
+                keep_community_numbers(&mut labels, given);
+                Arc::new(UInt32Array::from(labels))
+            }
+            _ => unreachable!("only the calls that take labels"),
+        }
+    }
+
+    /// The labels at `level` of `levels` (`None`: the last), saying so when
+    /// it is past the last.
+    fn level_of(&mut self, levels: &LouvainLevels, level: Option<u32>) -> Vec<u32> {
+        if let Some(level) = level.filter(|&l| l as usize >= levels.len()) {
+            self.caveats.push(Caveat::LevelPastLast {
+                function: "louvain",
+                level,
+                levels: levels.len(),
+            });
+        }
+        levels.labels(level.map_or(usize::MAX, |l| l as usize))
+    }
+
+    /// A caveat for a label propagation that stopped at its `max_iter`.
+    fn say_labels_changing(&mut self, run: &Labels) {
+        if !run.converged {
+            self.caveats.push(Caveat::NotConverged {
+                function: "label_propagation",
+                iterations: run.sweeps,
+            });
+        }
+    }
+
     /// Run one call, returning every column it produces. `weights` is checked
     /// by the caller.
     fn compute(&mut self, call: &Call, weights: Option<&[f64]>) -> Vec<ArrayRef> {
@@ -470,7 +631,7 @@ impl<'a> Evaluator<'a> {
             } => xy(in_original(topo, |topo| {
                 layout_fr(topo, mask, layout_params(iterations, k, gravity, seed))
             })),
-            Call::Degree { direction } => {
+            Call::Degree { direction, .. } => {
                 one(Arc::new(UInt32Array::from(degree(topo, mask, direction))))
             }
             Call::PageRank {
@@ -579,6 +740,34 @@ impl<'a> Evaluator<'a> {
                 sample,
                 seed,
                 direction,
+                endpoints: true,
+                ..
+            } => {
+                let run = |topo: &Topology, w: Option<&[f64]>, mask| {
+                    betweenness_with_endpoints(topo, w, mask, sample, seed)
+                };
+                // The views and the halving are those of the form below.
+                let scores: Vec<f64> = match (direction, weights) {
+                    (Direction::Both, w) => {
+                        let twice = match w {
+                            Some(w) => {
+                                let (sym, sw) = self.symmetric_weighted(w);
+                                run(sym, Some(sw), None)
+                            }
+                            None => run(self.symmetric(), None, None),
+                        };
+                        twice.into_iter().map(|x| x * 0.5).collect()
+                    }
+                    (Direction::In, w) => run(self.transposed(), w, mask),
+                    (Direction::Out, w) => run(topo, w, mask),
+                };
+                one(Arc::new(Float64Array::from(scores)))
+            }
+            Call::Betweenness {
+                sample,
+                seed,
+                direction,
+                ..
             } => {
                 let scores = match (direction, weights) {
                     // `Both`: Brandes over the symmetric view counts every unordered
@@ -610,6 +799,7 @@ impl<'a> Evaluator<'a> {
                 sample,
                 seed,
                 direction,
+                ..
             } => {
                 let rows = match (direction, weights) {
                     // `Both`: Brandes over the symmetric view, each pair's two
@@ -665,24 +855,42 @@ impl<'a> Evaluator<'a> {
                 max_iter,
                 seed,
                 parallel,
+                // Without labels, nothing to fix.
+                fixed: _,
             } => {
-                let run = label_propagation(topo, mask, max_iter, seed, parallel);
-                if !run.converged {
-                    self.caveats.push(Caveat::NotConverged {
-                        function: "label_propagation",
-                        iterations: run.sweeps,
-                    });
-                }
+                let run = match weights {
+                    Some(w) => label_propagation_weighted(topo, w, mask, max_iter, seed, parallel),
+                    None => label_propagation(topo, mask, max_iter, seed, parallel),
+                };
+                self.say_labels_changing(&run);
                 one(Arc::new(UInt32Array::from(run.labels)))
             }
             Call::Louvain {
                 resolution,
                 seed,
                 parallel,
+                level,
             } => {
                 // Unsaid, a large graph's nodes move in parallel sub-rounds.
-                let parallel =
-                    parallel.unwrap_or_else(|| crate::algo::louvain_parallel_by_default(topo));
+                let run_parallel =
+                    || parallel.unwrap_or_else(|| crate::algo::louvain_parallel_by_default(topo));
+                // The levels asked of one run come from one run.
+                if level.is_some() {
+                    let run = Call::Louvain {
+                        resolution,
+                        seed,
+                        parallel,
+                        level: None,
+                    };
+                    let key = (run, weights.map(|w| w.as_ptr() as usize));
+                    let levels = self.levels.remove(&key).unwrap_or_else(|| {
+                        louvain_levels(topo, weights, mask, resolution, seed, run_parallel(), None)
+                    });
+                    let labels = self.level_of(&levels, level);
+                    self.levels.insert(key, levels);
+                    return one(Arc::new(UInt32Array::from(labels)));
+                }
+                let parallel = run_parallel();
                 let labels = match weights {
                     Some(w) => louvain_weighted(topo, w, mask, resolution, seed, parallel),
                     None => louvain(topo, mask, resolution, seed, parallel),
@@ -786,7 +994,7 @@ impl<'a> Evaluator<'a> {
                     Arc::new(Int64Array::from(vec![t.triangles])),
                 ]
             }
-            Call::Assortativity { direction } => {
+            Call::Assortativity { direction, .. } => {
                 one(Arc::new(Float64Array::from(vec![stats::assortativity(
                     topo, mask, direction,
                 )])))
@@ -862,6 +1070,52 @@ impl<'a> Evaluator<'a> {
             });
         }
     }
+}
+
+/// The columns of the normalized `call` on a graph of `n` nodes, from those of
+/// the call without `normalized`: its last, the score, over the most it could
+/// be (URSA-192). NetworkX's factors: for `degree` the `n - 1` other nodes;
+/// for `edge_betweenness` the `n (n - 1)` ordered pairs, and for `betweenness`
+/// the `(n - 1) (n - 2)` that do not end at the node, unless `endpoints`
+/// counts those too. An undirected score counts a pair once, so half as many.
+fn normalized(call: &Call, n: usize, counts: &[ArrayRef]) -> Vec<ArrayRef> {
+    let n = n as f64;
+    let (most, direction) = match *call {
+        // The only node of a graph has degree centrality 1, as NetworkX says.
+        Call::Degree { .. } if n <= 1.0 => {
+            let ones = vec![1.0; counts[0].len()];
+            return vec![Arc::new(Float64Array::from(ones))];
+        }
+        // Its two directions add up: a count per node, not per pair.
+        Call::Degree { .. } => (n - 1.0, Direction::Out),
+        Call::Betweenness {
+            direction,
+            endpoints: false,
+            ..
+        } => ((n - 1.0) * (n - 2.0), direction),
+        Call::Betweenness { direction, .. } | Call::EdgeBetweenness { direction, .. } => {
+            (n * (n - 1.0), direction)
+        }
+        _ => unreachable!("{} is never normalized", call.name()),
+    };
+    let most = match direction {
+        Direction::Both => most / 2.0,
+        _ => most,
+    };
+    let mut columns = counts.to_vec();
+    if let Some(score) = columns.last_mut() {
+        let counts = arrow::compute::cast(score, &DataType::Float64)
+            .expect("a count or a score casts to Float64");
+        // No pair at all (`most` is 0, or below for no node): every score is
+        // 0 already.
+        let scores = counts
+            .as_primitive::<Float64Type>()
+            .values()
+            .iter()
+            .map(|&x| if most > 0.0 { x / most } else { x });
+        *score = Arc::new(Float64Array::from_iter_values(scores));
+    }
+    columns
 }
 
 fn robustness_columns(curve: Attack) -> Vec<ArrayRef> {

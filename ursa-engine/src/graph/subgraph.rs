@@ -108,7 +108,8 @@ use crate::options::IndexLayout;
 ///   in their order.
 /// - `betweenness`, `edge_betweenness`, `efficiency`, `assortativity`: sums of
 ///   floats in node (or search) order; sampled sources are drawn by number.
-/// - `closeness` scaled (the default): the share of the nodes reached.
+/// - `closeness` scaled (the default): the share of the nodes reached; and
+///   `degree` normalized: the share of the other nodes.
 /// - `louvain`, `label_propagation`, `robustness`, the layouts: visit orders,
 ///   ties and starting positions follow the numbering.
 /// - A sampled `avg_path_length` or `diameter`: the sources are drawn by
@@ -133,7 +134,9 @@ pub(super) fn covers(output: &Output, layout: IndexLayout) -> bool {
     }
     let in_row_order = layout == IndexLayout::Plain;
     match output.call {
-        Call::Degree { .. }
+        Call::Degree {
+            normalized: false, ..
+        }
         | Call::ConnectedComponents { .. }
         | Call::TriangleCount
         | Call::Transitivity
@@ -757,7 +760,7 @@ impl Needs {
         Needs {
             weights: outputs.iter().any(|o| o.weight.is_some()),
             incoming: outputs.iter().any(|o| match o.call {
-                Call::Degree { direction }
+                Call::Degree { direction, .. }
                 | Call::Strength { direction }
                 | Call::AvgNeighborDegree { direction } => direction != Direction::Out,
                 _ => false,

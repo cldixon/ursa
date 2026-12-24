@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, Float32Array, Float64Array, Int64Array, UInt64Array};
+use arrow::array::{
+    Array, ArrayRef, Float32Array, Float64Array, Int64Array, UInt32Array, UInt64Array,
+};
 use arrow::datatypes::DataType;
 
 use super::stats::{self, bfs_source_scan, touched_nodes};
@@ -150,6 +152,8 @@ fn pagerank_defaults_are_networkxs() {
             ("seed", Null),
             ("dtype", Str("f64")),
             ("direction", Str("out")),
+            ("normalized", Bool(false)),
+            ("endpoints", Bool(false)),
         ]
     );
     assert_eq!(
@@ -158,7 +162,8 @@ fn pagerank_defaults_are_networkxs() {
             ("weight", Null),
             ("resolution", Float(1.0)),
             ("seed", Null),
-            ("parallel", Null)
+            ("parallel", Null),
+            ("level", Null),
         ]
     );
     assert_eq!(
@@ -188,8 +193,10 @@ fn pagerank_defaults_are_networkxs() {
         defaults("label_propagation"),
         [
             ("max_iter", UInt(100)),
+            ("weight", Null),
             ("seed", Null),
-            ("parallel", Bool(false))
+            ("parallel", Bool(false)),
+            ("fixed", Bool(true)),
         ]
     );
     assert_eq!(
@@ -243,6 +250,7 @@ fn weights_directions_and_dtypes_are_where_listed() {
             "harmonic",
             "hits",
             "katz",
+            "label_propagation",
             "leiden",
             "louvain",
             "pagerank",
@@ -454,7 +462,8 @@ fn resolves_arguments_and_fills_defaults() {
         Call::Louvain {
             resolution: 2.0,
             seed: None,
-            parallel: None
+            parallel: None,
+            level: None,
         }
     );
     // `parallel` unsaid or null is the kernel's choice; said, it is kept.
@@ -468,7 +477,8 @@ fn resolves_arguments_and_fills_defaults() {
             Call::Louvain {
                 resolution: 1.0,
                 seed: None,
-                parallel
+                parallel,
+                level: None,
             }
         );
     }
@@ -750,17 +760,19 @@ fn calls_compare_by_their_parameters() {
         Call::LabelPropagation {
             max_iter: 20,
             seed: None,
-            parallel: false
+            parallel: false,
+            fixed: true,
         },
         Call::LabelPropagation {
             max_iter: 20,
             seed: Some(0),
-            parallel: false
+            parallel: false,
+            fixed: true,
         }
     );
     // Different functions with the same parameters differ.
     assert_ne!(
-        Call::Degree {
+        Call::Strength {
             direction: Direction::Out
         },
         Call::Harmonic {
@@ -827,6 +839,7 @@ fn differing_calls_do_not_share() {
     };
     let degree = Call::Degree {
         direction: Direction::Out,
+        normalized: false,
     };
     for c in [pagerank_call(), other, degree] {
         eval.evaluate(&c, Inputs::default()).unwrap();
@@ -973,6 +986,8 @@ fn both_directions_read_the_symmetric_view() {
                 sample: None,
                 seed: None,
                 direction: Direction::Both,
+                normalized: false,
+                endpoints: false,
             },
             Inputs::default(),
         )
@@ -1001,6 +1016,8 @@ fn in_reads_the_reversed_graph() {
         sample: None,
         seed: None,
         direction,
+        normalized: false,
+        endpoints: false,
     };
     for mask in [None, Some(&mask)] {
         for weights in [None, Some(weights.as_slice())] {
@@ -1135,6 +1152,7 @@ fn weights_key_the_memo_and_are_checked() {
 
     let degree = Call::Degree {
         direction: Direction::Out,
+        normalized: false,
     };
     assert_eq!(
         eval.evaluate(&degree, weighted(&w1)).unwrap_err(),
@@ -1186,12 +1204,57 @@ fn a_neighbour_aggregation_reads_its_attribute() {
     );
 }
 
+/// `normalized => true` scales the counts of the same call without it, which
+/// the evaluator computes once for both (URSA-192).
+#[test]
+fn normalized_scores_scale_the_counts() {
+    // A path 0-1-2-3 and an isolated 4.
+    let t = topo(5, &[0, 1, 2], &[1, 2, 3]);
+    let mut eval = Evaluator::new(&t, None);
+    let mut run = |name: &str, args: &[(&str, Arg)]| {
+        let call = lookup(name).unwrap().resolve(args.to_vec()).unwrap().call;
+        let out = eval.evaluate(&call, Inputs::default()).unwrap();
+        assert_eq!(
+            out.last().unwrap().data_type(),
+            &call.output_type(out.len() - 1).unwrap().data_type()
+        );
+        Arc::clone(out.last().unwrap())
+    };
+    let on = || ("normalized", Arg::Bool(true));
+    let both = || ("direction", Arg::Str("both".into()));
+    let got = run("degree", &[on(), both()]);
+    assert_eq!(f64s(&got), [0.25, 0.5, 0.5, 0.25, 0.0]);
+    let got = run("betweenness", &[on()]);
+    assert_eq!(f64s(&got), [0.0, 2.0 / 12.0, 2.0 / 12.0, 0.0, 0.0]);
+    let got = run("betweenness", &[on(), both()]);
+    assert_eq!(f64s(&got), [0.0, 2.0 / 6.0, 2.0 / 6.0, 0.0, 0.0]);
+    let ends = || ("endpoints", Arg::Bool(true));
+    let got = run("betweenness", &[ends()]);
+    assert_eq!(f64s(&got), [3.0, 5.0, 5.0, 3.0, 0.0]);
+    let got = run("betweenness", &[on(), ends(), both()]);
+    assert_eq!(f64s(&got), [0.3, 0.5, 0.5, 0.3, 0.0]);
+    let got = run("edge_betweenness", &[on(), both()]);
+    assert_eq!(f64s(&got), [0.3, 0.4, 0.3]);
+    assert!(run("degree", &[]).as_any().is::<UInt32Array>());
+    // The counts each was scaled from are stored beside it.
+    assert_eq!(eval.memo.len(), 12);
+
+    // One node: NetworkX gives it degree centrality 1.
+    let t = topo(1, &[], &[]);
+    let call = lookup("degree").unwrap().resolve([on()]).unwrap().call;
+    let out = Evaluator::new(&t, None)
+        .evaluate(&call, Inputs::default())
+        .unwrap();
+    assert_eq!(f64s(&out[0]), [1.0]);
+}
+
 #[test]
 fn only_a_float_output_narrows() {
     let t = diamond();
     let mut eval = Evaluator::new(&t, None);
     let degree = Call::Degree {
         direction: Direction::Out,
+        normalized: false,
     };
     assert_eq!(
         eval.column(&degree, Inputs::default(), 0, OutputDtype::F32)
@@ -1616,4 +1679,44 @@ fn every_tol_states_the_unscaled_stop() {
             }
         }
     }
+}
+
+/// One evaluator runs Louvain once for all the levels asked of it, and the
+/// last level is the call without one.
+#[test]
+fn louvain_levels_come_from_one_run() {
+    let t = triangly();
+    let mut eval = Evaluator::new(&t, None);
+    let louvain = |level: Arg| call("louvain", &[("level", level)]).unwrap().call;
+    let last = eval
+        .evaluate(&louvain(Arg::Null), Inputs::default())
+        .unwrap();
+    let first = eval
+        .evaluate(&louvain(Arg::Int(0)), Inputs::default())
+        .unwrap();
+    assert_eq!(first[0].len(), t.n_nodes());
+    assert_eq!(eval.take_caveats(), []);
+    let past = eval
+        .evaluate(&louvain(Arg::Int(99)), Inputs::default())
+        .unwrap();
+    assert_eq!(&past[0], &last[0]);
+    assert_eq!(eval.levels.len(), 1);
+    let levels = eval.levels.values().next().unwrap().len();
+    let caveats = eval.take_caveats();
+    assert_eq!(
+        caveats,
+        [Caveat::LevelPastLast {
+            function: "louvain",
+            level: 99,
+            levels
+        }]
+    );
+    let there_are = match levels {
+        1 => "there is 1 level, 0".to_string(),
+        n => format!("there are {n} levels, 0 to {}", n - 1),
+    };
+    assert_eq!(
+        caveats[0].to_string(),
+        format!("louvain(level => 99): {there_are}, so this is the last")
+    );
 }

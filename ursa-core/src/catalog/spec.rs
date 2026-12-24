@@ -175,6 +175,14 @@ impl Range {
         }
     }
 
+    /// `min <= x < max`.
+    pub const fn at_least_below(min: f64, max: f64) -> Range {
+        Range {
+            min: bound(min, true),
+            max: bound(max, false),
+        }
+    }
+
     /// `min < x`.
     pub const fn above(min: f64) -> Range {
         Range {
@@ -447,6 +455,13 @@ const WEIGHT_AS_DISTANCE: ParamSpec = param(
     "A non-negative weight per edge, read as a distance: a heavier edge is longer. For a tie \
      strength (more is closer), pass 1.0 / w; null is unweighted.",
 );
+const NORMALIZED: ParamSpec = param(
+    "normalized",
+    ParamType::Bool,
+    Value::Bool(false),
+    "Divide by the largest value possible in a graph of this many nodes, so that scores of \
+     graphs of different sizes compare.",
+);
 const DTYPE: ParamSpec = param(
     "dtype",
     ParamType::Dtype,
@@ -476,13 +491,28 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         summary: "Per-node degree. Every edge counts, so parallel edges each count once. For \
                   the number of distinct neighbours, count them: count(DISTINCT dst) over the \
                   edge table grouped by src, or count(*) over hop(g, seeds => [id]), which \
-                  reaches each neighbour once.",
-        networkx: Some("G.out_degree() (in: G.in_degree(); both: U.degree() on a simple graph)"),
-        params: &[DIRECTION_ALL],
+                  reaches each neighbour once. With normalized => true, degree centrality: the \
+                  degree over the number of other nodes, a DOUBLE, which parallel edges and \
+                  self-loops can take past 1.",
+        networkx: Some(
+            "G.out_degree() (in: G.in_degree(); both: U.degree() on a simple graph; normalized: \
+             nx.out_degree_centrality(G), nx.in_degree_centrality(G), nx.degree_centrality(U))",
+        ),
+        params: &[
+            DIRECTION_ALL,
+            param(
+                "normalized",
+                ParamType::Bool,
+                Value::Bool(false),
+                "Divide by the number of other nodes (degree centrality); the column is then a \
+                 DOUBLE.",
+            ),
+        ],
         outputs: &[out("degree", ColumnType::UInt32)],
         shape: Shape::PerNode,
         build: |v| Call::Degree {
             direction: v.direction("direction"),
+            normalized: v.bool("normalized"),
         },
     },
     FunctionSpec {
@@ -574,11 +604,15 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
     FunctionSpec {
         name: "betweenness",
         family: Family::Algorithm,
-        summary: "Betweenness centrality (Brandes), unnormalized.",
+        summary: "Betweenness centrality (Brandes): the pairs of other nodes whose shortest \
+                  paths run through the node, a pair split evenly over its shortest paths. \
+                  Unnormalized by default. For the paths between two sets of nodes only, use \
+                  betweenness_subset().",
         networkx: Some(
             "nx.betweenness_centrality(G, normalized=False, endpoints=False) \
              (in: on G.reverse(), the same exact values; both: \
-             nx.betweenness_centrality(U, normalized=False))",
+             nx.betweenness_centrality(U, normalized=False)); normalized and endpoints as \
+             NetworkX's",
         ),
         params: &[
             param(
@@ -592,6 +626,14 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             SEED,
             DTYPE,
             DIRECTION_ALL,
+            NORMALIZED,
+            param(
+                "endpoints",
+                ParamType::Bool,
+                Value::Bool(false),
+                "Count the two ends of a path as on it, so a node also scores the pairs it is \
+                 one of.",
+            ),
         ],
         outputs: &[out("betweenness", ColumnType::Float64)],
         shape: Shape::PerNode,
@@ -599,6 +641,8 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             sample: v.optional_float("sample"),
             seed: v.seed("seed"),
             direction: v.direction("direction"),
+            normalized: v.bool("normalized"),
+            endpoints: v.bool("endpoints"),
         },
     },
     FunctionSpec {
@@ -646,8 +690,16 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
     FunctionSpec {
         name: "label_propagation",
         family: Family::Algorithm,
-        summary: "Community labels by label propagation.",
-        networkx: Some("nx.community.label_propagation_communities(U)"),
+        summary: "Community labels by label propagation: each node takes the label most of its \
+                  neighbours hold, reading edges as undirected, until no label changes; a label \
+                  is a node's number, and a node with no edge keeps its own. Given labels, the \
+                  known labels of some nodes, it says what the network makes of the others: the \
+                  column holds those labels, in their own type, NULL for a node no label reaches.",
+        networkx: Some(
+            "nx.community.label_propagation_communities(U) (weight: \
+             nx.community.asyn_lpa_communities(U, weight=...)) (igraph, with labels: \
+             U.community_label_propagation(initial=..., fixed=...))",
+        ),
         params: &[
             param(
                 "max_iter",
@@ -656,6 +708,13 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                 "Sweep cap; labels still changing when it is reached are said in a notice.",
             )
             .within(Range::at_least(1.0)),
+            param(
+                "weight",
+                ParamType::Weight,
+                Value::Null,
+                "A non-negative weight per edge, a strength: what a neighbour's vote counts. Null \
+                 counts each edge once.",
+            ),
             SEED,
             param(
                 "parallel",
@@ -665,6 +724,13 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                  thread count, but different labels from the serial default, with no NetworkX \
                  equivalent.",
             ),
+            param(
+                "fixed",
+                ParamType::Bool,
+                Value::Bool(true),
+                "With labels: whether a node keeps the label it was given (true) or can be \
+                 outvoted by its neighbours (false). Not read without labels.",
+            ),
         ],
         outputs: &[out("label_propagation", ColumnType::UInt32)],
         shape: Shape::PerNode,
@@ -672,13 +738,17 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             max_iter: v.count("max_iter"),
             seed: v.seed("seed"),
             parallel: v.bool("parallel"),
+            fixed: v.bool("fixed"),
         },
     },
     FunctionSpec {
         name: "louvain",
         family: Family::Algorithm,
-        summary: "Community labels by Louvain modularity optimization. A node with no edges is a community of its own: count communities of more than one member with GROUP BY louvain HAVING count(*) > 1.",
-        networkx: Some("nx.community.louvain_communities(U)"),
+        summary: "Community labels by Louvain modularity optimization. A node with no edges is a community of its own: count communities of more than one member with GROUP BY louvain HAVING count(*) > 1. Louvain merges communities level by level; level gives an earlier, finer one. Given initial, it starts from those communities, and each keeps its number.",
+        networkx: Some(
+            "nx.community.louvain_communities(U) (level => n: \
+             list(nx.community.louvain_partitions(U))[n]) (GDS, initial: seedProperty)",
+        ),
         params: &[
             WEIGHT,
             param(
@@ -698,6 +768,14 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                  NetworkX equivalent. NULL, the default, is true for a graph of 10 million \
                  edges or more and false for a smaller one.",
             ),
+            param(
+                "level",
+                ParamType::OptionalCount,
+                Value::Null,
+                "Which level of the hierarchy: 0 is the first and finest, and each level's \
+                 communities are unions of the one before's. NULL is the last. Past the last is \
+                 the last too, with a notice that says how many there are.",
+            ),
         ],
         outputs: &[out("louvain", ColumnType::UInt32)],
         shape: Shape::PerNode,
@@ -705,6 +783,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             resolution: v.float("resolution"),
             seed: v.seed("seed"),
             parallel: v.opt_bool("parallel"),
+            level: v.optional_count("level"),
         },
     },
     FunctionSpec {
@@ -788,16 +867,17 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
     FunctionSpec {
         name: "edge_betweenness",
         family: Family::Algorithm,
-        summary: "Edge betweenness centrality (Brandes), unnormalized: for each edge, the pairs of \
+        summary: "Edge betweenness centrality (Brandes): for each edge, the pairs of \
                   nodes whose shortest paths run along it, a pair split evenly over its shortest \
-                  paths. One (src, dst, edge, edge_betweenness) row per edge, ordered by edge. \
+                  paths. Unnormalized by default; for the paths between two sets of nodes only, \
+                  use edge_betweenness_subset(). One (src, dst, edge, edge_betweenness) row per edge, ordered by edge. \
                   Every row is its own edge, so parallel rows share a pair; a self-loop scores \
                   0. With direction 'both', one row per pair of nodes joined either way, edge \
                   the first row joining them, as bridges names it.",
         networkx: Some(
             "nx.edge_betweenness_centrality(G, normalized=False) with no repeated row (in: on \
              G.reverse(), the same exact values; both: \
-             nx.edge_betweenness_centrality(U, normalized=False))",
+             nx.edge_betweenness_centrality(U, normalized=False)); normalized as NetworkX's",
         ),
         params: &[
             param(
@@ -810,6 +890,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             WEIGHT_AS_DISTANCE,
             SEED,
             DIRECTION_ALL,
+            NORMALIZED,
         ],
         outputs: &[
             EDGE_KEYS[0],
@@ -822,6 +903,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             sample: v.optional_float("sample"),
             seed: v.seed("seed"),
             direction: v.direction("direction"),
+            normalized: v.bool("normalized"),
         },
     },
     FunctionSpec {
@@ -1332,22 +1414,41 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
     FunctionSpec {
         name: "assortativity",
         family: Family::Statistic,
-        summary: "Degree assortativity: the correlation of the degrees at the two ends of an \
-                  edge, from -1 to 1. Positive when hubs link to hubs (social networks), \
+        summary: "Whether nodes link to nodes like themselves, from -1 to 1. On its own, by \
+                  degree: the correlation of the degrees at the two ends of an \
+                  edge. Positive when hubs link to hubs (social networks), \
                   negative when hubs link to small nodes (route and technological networks). \
-                  'out' pairs each row's source out-degree with its target in-degree; 'both' \
-                  reads the graph as undirected. NULL when undefined: no edge, or every end of \
-                  the same degree.",
+                  Given a value per node (values or attribute), by that value: for numbers the \
+                  correlation of the two ends' values, for categories (a country, a club) \
+                  Newman's coefficient, 1 when every edge is inside a category and 0 when as \
+                  many are as chance would put there. An edge with an end that has no value is \
+                  left out, and a notice says how many were. \
+                  'out' pairs each row's source (its out-degree) with its target (its \
+                  in-degree); 'both' reads the graph as undirected. NULL when undefined: no \
+                  edge, or every end of the same degree or value.",
         networkx: Some(
             "nx.degree_assortativity_coefficient(G) with no repeated row (both: \
-             nx.degree_assortativity_coefficient(U))",
+             nx.degree_assortativity_coefficient(U)); with values, \
+             nx.numeric_assortativity_coefficient(G, attribute) or \
+             nx.attribute_assortativity_coefficient(G, attribute)",
         ),
-        params: &[param(
-            "direction",
-            ParamType::Direction(&["out", "both"]),
-            Value::Str("out"),
-            "'out': source out-degree against target in-degree; 'both': the undirected view.",
-        )],
+        params: &[
+            param(
+                "direction",
+                ParamType::Direction(&["out", "both"]),
+                Value::Str("out"),
+                "'out': source out-degree (or value) against target in-degree (or value); \
+                 'both': the undirected view.",
+            ),
+            param(
+                "kind",
+                ParamType::Choice(&["auto", "numeric", "categorical"]),
+                Value::Str("auto"),
+                "What the node values are: 'numeric', 'categorical', or 'auto', numeric for a \
+                 column of numbers and categorical for any other. Numbers that name a category \
+                 (a department code) need 'categorical'.",
+            ),
+        ],
         outputs: &[OutputSpec {
             name: "assortativity",
             ty: ColumnType::Float64,
@@ -1356,6 +1457,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         shape: Shape::OneRow,
         build: |v| Call::Assortativity {
             direction: v.direction("direction"),
+            kind: v.str("kind"),
         },
     },
     FunctionSpec {

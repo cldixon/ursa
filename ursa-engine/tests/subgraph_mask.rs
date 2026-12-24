@@ -65,7 +65,9 @@ const ALL_PAIRS: &[&str] = &[
 const NOT_COVERED: &[&str] = &[
     "SELECT * FROM pagerank({g})",
     "SELECT * FROM closeness({g})",
+    "SELECT * FROM degree({g}, normalized => true)",
     "SELECT * FROM betweenness({g})",
+    "SELECT * FROM betweenness({g}, normalized => true)",
     "SELECT * FROM louvain({g}, seed => 1)",
     "SELECT * FROM label_propagation({g}, seed => 1)",
     "SELECT * FROM clustering_coefficient({g}, weight => w)",

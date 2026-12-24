@@ -46,6 +46,10 @@
 
 use std::sync::Arc;
 
+/// The output type `ursa_functions()` gives `label_propagation`, whose column
+/// holds the labels it is given.
+const LABEL_PROPAGATION_TYPE: &str = "UInt32; the labels' type when labels is given";
+
 /// The output type `ursa_functions()` gives `neighbors_agg`, whose column's
 /// type depends on `agg` and the values (`kernels::neighbors_agg_type`).
 pub const NEIGHBORS_AGG_TYPE: &str =
@@ -232,8 +236,11 @@ pub fn functions_batch() -> Result<RecordBatch> {
                 .expect("name")
                 .append_value(compat.map_or(o.name, |d| d.column));
             // A neighbour aggregation's type depends on `agg` and the values.
+            let labelled = spec.name == "label_propagation";
             let ty = if spec.reads_attribute() {
                 NEIGHBORS_AGG_TYPE.to_string()
+            } else if labelled {
+                LABEL_PROPAGATION_TYPE.to_string()
             } else if o.ty == ColumnType::Node {
                 "Int64 or Utf8".to_string()
             } else {
@@ -244,7 +251,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
                 .append_value(ty);
             outs.field_builder::<BooleanBuilder>(2)
                 .expect("nullable")
-                .append_value(o.nullable);
+                .append_value(o.nullable || labelled);
             outs.append(true);
         }
         outputs.append(true);
@@ -271,6 +278,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
         for o in spec.outputs {
             let ty = match o.ty {
                 OutputType::Id => "Int64 or Utf8".to_string(),
+                OutputType::Label if spec.name == "mixing_matrix" => "the values' type".to_string(),
                 OutputType::Label => "the labels' type".to_string(),
                 other => other.data_type(&DataType::Null, None).to_string(),
             };
@@ -329,7 +337,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
 fn append_param(params: &mut StructBuilder, p: &TraversalParam) {
     let (ty, choices): (&str, &[&str]) = match &p.ty {
         TraversalParamType::Nodes if p.name == EXCLUDE_EDGES.name => ("query", &[]),
-        TraversalParamType::Nodes => ("node ids", &[]),
+        TraversalParamType::Nodes | TraversalParamType::WeightedNodes => ("node ids", &[]),
         TraversalParamType::Node => ("node id", &[]),
         TraversalParamType::Pairs | TraversalParamType::Labels => ("query", &[]),
         TraversalParamType::Param(ty) => (functions::sql_type(p.name, *ty), ty.choices()),

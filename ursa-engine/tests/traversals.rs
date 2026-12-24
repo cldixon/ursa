@@ -719,16 +719,18 @@ async fn errors_are_for_people() {
         (
             "SELECT * FROM random_walk(karate, seeds => [0])",
             "random_walk() needs 'steps': random_walk(<graph>, seeds => [<id>, ...], steps => \
-             <integer>, walks_per_node => 1, random_seed => NULL)",
+             <integer>, walks_per_node => 1, random_seed => NULL, weight => NULL, direction => \
+             'out', return_factor => 1.0, in_out_factor => 1.0, restart => 0.0)",
         ),
         (
             "SELECT * FROM random_walk(karate, seeds => [0], steps => 2, random_seed => -1)",
             "random_walk(random_seed =>) must be a non-negative integer or NULL; got -1",
         ),
         (
-            "SELECT * FROM random_walk(karate, seeds => [0], steps => 2, direction => 'both')",
-            "random_walk() has no parameter 'direction'. Its parameters are: seeds, steps, \
-             walks_per_node, random_seed",
+            "SELECT * FROM random_walk(karate, seeds => [0], steps => 2, mode => 'both')",
+            "random_walk() has no parameter 'mode'. Its parameters are: seeds, steps, \
+             walks_per_node, random_seed, weight, direction, return_factor, in_out_factor, \
+             restart",
         ),
         // #415: the old names and other systems' are refused, pointing to
         // Ursa's one name for the role, and only to a parameter that can take
@@ -756,22 +758,26 @@ async fn errors_are_for_people() {
         (
             "SELECT * FROM random_walk(karate, start => [0], steps => 2)",
             "random_walk() has no parameter 'start'; did you mean 'seeds'? Its parameters are: \
-             seeds, steps, walks_per_node, random_seed",
+             seeds, steps, walks_per_node, random_seed, weight, direction, return_factor, \
+             in_out_factor, restart",
         ),
         (
             "SELECT * FROM random_walk(karate, seeds => [0], steps => 2, seed => 7)",
             "random_walk() has no parameter 'seed'; did you mean 'random_seed'? Its parameters \
-             are: seeds, steps, walks_per_node, random_seed",
+             are: seeds, steps, walks_per_node, random_seed, weight, direction, return_factor, \
+             in_out_factor, restart",
         ),
         (
             "SELECT * FROM random_walk(karate, seed => [0], steps => 2)",
             "random_walk() has no parameter 'seed'; did you mean 'seeds'? Its parameters are: \
-             seeds, steps, walks_per_node, random_seed",
+             seeds, steps, walks_per_node, random_seed, weight, direction, return_factor, \
+             in_out_factor, restart",
         ),
         (
             "SELECT * FROM random_walk(karate, seeds => [0], n = 2)",
             "random_walk() has no parameter 'n'; did you mean 'steps'? Its parameters are: \
-             seeds, steps, walks_per_node, random_seed",
+             seeds, steps, walks_per_node, random_seed, weight, direction, return_factor, \
+             in_out_factor, restart",
         ),
         (
             "SELECT * FROM algorithms(karate, hop(seeds => [0]))",

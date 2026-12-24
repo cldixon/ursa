@@ -1075,7 +1075,7 @@ pub(crate) struct SortKeys {
 /// Run `f(scratch, u)` for every node of the CSR `offsets`, in parallel over
 /// blocks of nodes of about equal degree (see [`Blocks`]) when the slots are
 /// many enough and the caller is not a rayon worker.
-fn each_node<S: Send>(
+pub(crate) fn each_node<S: Send>(
     offsets: &[u64],
     init: impl Fn() -> S + Sync + Send,
     f: impl Fn(&mut S, usize) + Sync + Send,
@@ -1266,6 +1266,26 @@ impl Adjacency {
             offsets,
             targets: targets.into(),
             edge_ids,
+            packed: None,
+        }
+    }
+
+    /// This plain adjacency's neighbours with every segment in ascending
+    /// order, to look nodes up in: its edge ids are not this one's. Shared,
+    /// not copied, if they are in order already.
+    pub(crate) fn sorted_targets(&self) -> Adjacency {
+        let targets = match segments_sorted(&self.offsets, &self.targets) {
+            true => self.targets.clone(),
+            false => {
+                let mut targets = self.targets.to_vec();
+                sort_segments(&self.offsets, &mut targets, None);
+                targets.into()
+            }
+        };
+        Adjacency {
+            offsets: self.offsets.clone(),
+            edge_ids: EdgeIds::identity(targets.len()),
+            targets,
             packed: None,
         }
     }

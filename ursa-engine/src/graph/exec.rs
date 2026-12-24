@@ -107,6 +107,7 @@ use datafusion::physical_plan::{
 };
 use datafusion::physical_planner::{DefaultPhysicalPlanner, ExtensionPlanner, PhysicalPlanner};
 use futures::{FutureExt, TryStreamExt};
+use ursa_core::catalog::Call;
 use ursa_core::{EdgeInterner, IdError, IdMap, NodeOrder, RowSource, Topology};
 
 use super::in_order::{in_units, read_ahead, InOrder, UNIT_BYTES};
@@ -1322,20 +1323,27 @@ impl ExecutionPlan for GraphAlgorithmExec {
             if let Some(slot) = &shape.index_slot {
                 slot.put(Arc::clone(&index));
             }
+            let notifier = Notifier::of(context.session_config());
             let values = match values_plan {
                 Some(plan) => {
                     let batches = drain(&plan, &[0, 1], &context).await?;
-                    let function = shape.outputs.first().map_or("", |o| o.call.name());
+                    let categories = shape.outputs.iter().any(|o| {
+                        matches!(
+                            o.call,
+                            Call::Assortativity {
+                                kind: "categorical",
+                                ..
+                            }
+                        )
+                    });
+                    let call = shape.outputs.first().map(|o| o.call);
+                    let graph = &shape.edges.graph;
                     Some(kernels::node_values(
-                        &index,
-                        &shape.edges.graph,
-                        function,
-                        batches,
+                        &index, graph, call, categories, batches, &notifier,
                     )?)
                 }
                 None => None,
             };
-            let notifier = Notifier::of(context.session_config());
             let nodes = match &exclude.nodes {
                 Some(plan) => Some(drain(plan, &[0], &context).await?),
                 None => None,
@@ -1701,8 +1709,10 @@ impl ExecutionPlan for GraphTraversalExec {
             let spec = shape.traversal.spec();
             let mut nodes = Vec::with_capacity(node_plans.len());
             let mut labels = None;
+            let mut node_weights = None;
             for (i, (param, plan)) in spec.node_params().zip(&node_plans).enumerate() {
-                let columns: Vec<usize> = (0..param.columns()).collect();
+                let given = param.columns_given(plan.schema().fields().len());
+                let columns: Vec<usize> = (0..given).collect();
                 let batches = drain(plan, &columns, &context).await?;
                 let from_query = shape.from_query.get(i).copied().unwrap_or(true);
                 if param.ty == TraversalParamType::Labels {
@@ -1711,8 +1721,18 @@ impl ExecutionPlan for GraphTraversalExec {
                     let ty = plan.schema().field(1).data_type().clone();
                     let given = NodeLabels::new(&ids, column(1), &ty, index.ids.len());
                     labels = Some(given.map_err(|e| {
-                        e.explained(&format!("{}({} =>)", spec.name, param.name), &index.ids)
+                        let argument = format!("{}({} =>)", spec.name, param.name);
+                        e.explained(&argument, param.label_word(), &index.ids)
                     })?);
+                    continue;
+                }
+                if param.ty == TraversalParamType::WeightedNodes && given == 2 {
+                    let column = |c: usize| batches.iter().map(|b| Arc::clone(&b[c])).collect();
+                    let ids = node_ids(&shape, param, &index, column(0), from_query, &notifier)?;
+                    let argument = format!("{}({} =>)", spec.name, param.name);
+                    let weights: Vec<ArrayRef> = column(1);
+                    node_weights = Some(traversal::weights_of_nodes(&argument, &weights)?);
+                    nodes.push(ids);
                     continue;
                 }
                 // One list of ids per column: two for pairs.
@@ -1754,6 +1774,7 @@ impl ExecutionPlan for GraphTraversalExec {
                     &shape.traversal,
                     &nodes,
                     labels.as_ref(),
+                    node_weights.as_deref(),
                     weights,
                     &|e| index.edge_row(e),
                     &shape.columns,
@@ -1852,17 +1873,22 @@ fn node_ids(
     }
     if from_query {
         notifier.say(NoticeLevel::On, || {
-            let ids = match missing.len() {
-                1 => "1 id from the query that is not a node".to_string(),
-                n => format!("{n} ids from the query that are not nodes"),
-            };
-            format!("{function}({name} =>): skipped {ids} of graph '{graph}'")
+            skipped_ids(function, name, graph, missing.len())
         });
         return Ok(dense);
     }
     Err(DataFusionError::Execution(not_nodes(
         function, name, graph, &missing,
     )))
+}
+
+/// The notice for `n` ids of a query that are not nodes.
+pub(super) fn skipped_ids(function: &str, name: &str, graph: &str, n: usize) -> String {
+    let ids = match n {
+        1 => "1 id from the query that is not a node".to_string(),
+        n => format!("{n} ids from the query that are not nodes"),
+    };
+    format!("{function}({name} =>): skipped {ids} of graph '{graph}'")
 }
 
 /// "hop(seeds =>): 99 is not a node of graph 'pg'", or for several, the first
@@ -2011,8 +2037,11 @@ impl PhysicalOptimizerRule for KeepEdgeOrder {
                     let mut keys = vec![endpoint_keys(exec.shape.edges.endpoints)];
                     keys.extend(exec.weighted.as_ref().map(weighted_keys));
                     keys.extend(exec.shape.edges.vertices.as_ref().map(|_| vec![0]));
-                    let params = exec.shape.traversal.spec().node_params();
-                    keys.extend(params.map(|p| (0..p.columns()).collect()));
+                    let params = exec.shape.traversal.spec().node_params().zip(&exec.nodes);
+                    keys.extend(params.map(|(p, n)| {
+                        let columns = n.schema().fields().len();
+                        (0..p.columns_given(columns)).collect()
+                    }));
                     keys.extend(exec.exclude.plans().map(|_| vec![]));
                     keys
                 } else if let Some(exec) = node.downcast_ref::<TriangleExec>() {

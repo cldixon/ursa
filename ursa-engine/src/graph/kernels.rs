@@ -9,10 +9,12 @@
 //! under two names.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use datafusion::arrow::array::{
-    make_comparator, Array, ArrayRef, AsArray, DictionaryArray, Int64Array, UInt32Array,
+    make_comparator, new_null_array, Array, ArrayRef, AsArray, DictionaryArray, Int64Array,
+    UInt32Array,
 };
 use datafusion::arrow::compute::{
     cast, cast_with_options, concat, sort_to_indices, take, CastOptions, SortOptions,
@@ -88,6 +90,18 @@ pub fn batch(
     let sub_values: Option<Vec<Option<f64>>> = sub
         .zip(values)
         .map(|(sub, v)| sub.nodes.iter().map(|&n| v.values[n as usize]).collect());
+    // A correlation of values that are not finite numbers is none.
+    let correlated = outputs.iter().any(|o| {
+        matches!(o.call, Call::Assortativity { .. })
+            && values.is_some_and(|v| v.values.iter().flatten().any(|x| !x.is_finite()))
+    });
+    if correlated {
+        return Err(DataFusionError::Execution(
+            "assortativity(): a node's value is NaN or an infinity; the values must be finite \
+             numbers, or NULL for a node without one"
+                .into(),
+        ));
+    }
     // The evaluator memoizes by weight address: the columns outlive it.
     let mut eval = Evaluator::new(topology, mask);
     let mut rows = per_node.then(|| view.map_or(topology.n_nodes(), |v| v.n_nodes(index)));
@@ -121,7 +135,8 @@ pub fn batch(
             let inputs = Inputs {
                 weights,
                 attribute: (o.call.spec().reads_attribute()
-                    || super::functions::orders_by_node_values(o.call.spec()))
+                    || super::functions::kernel_takes_node_values(o.call.spec())
+                    || super::functions::node_labels(o.call.spec()).is_some())
                 .then_some(node_values)
                 .flatten(),
             };
@@ -133,7 +148,7 @@ pub fn batch(
                 .column(&call, inputs, field, OutputDtype::F64)
                 .map_err(|e| DataFusionError::Internal(format!("{}: {e}", o.call.name())))?;
             match (sub, view) {
-                (Some(sub), _) => in_parent(index, sub, o, column),
+                (Some(sub), _) => in_parent(index, sub, o, column, values.is_some()),
                 (None, Some(view)) if per_node => view.per_node(index, &call, column)?,
                 _ => column,
             }
@@ -205,7 +220,13 @@ pub fn batch(
                 let rows = edges.values().iter().map(|&e| index.edge_row(e) as i64);
                 Arc::new(Int64Array::from_iter_values(rows))
             }
-            Some(_) => retype(column, columns.full().field(i).data_type(), ordered)?,
+            Some(_) => {
+                let to = columns.full().field(i).data_type();
+                match (o.call, values) {
+                    (Call::LabelPropagation { .. }, Some(v)) => labels_of(&column, to, v)?,
+                    _ => retype(column, to, ordered)?,
+                }
+            }
         };
         match order {
             Some(order) => gather::column(&column, order),
@@ -233,13 +254,21 @@ pub enum Exclusion {
 /// per-edge function's nodes and edges as the parent's, and the labels of
 /// `connected_components` and `label_propagation`, which name a node, as
 /// the parent's original numbers, so a component is named as it is in a run
-/// without the exclusion when its smallest node is kept.
-fn in_parent(index: &GraphIndex, sub: &Subgraph, o: &Output, column: ArrayRef) -> ArrayRef {
+/// without the exclusion when its smallest node is kept. Labels the call was
+/// given (`given`) name no node.
+fn in_parent(
+    index: &GraphIndex,
+    sub: &Subgraph,
+    o: &Output,
+    column: ArrayRef,
+    given: bool,
+) -> ArrayRef {
     let ty = o.call.spec().outputs.get(o.field).map(|s| s.ty);
-    let names_node = matches!(
-        o.call,
-        Call::ConnectedComponents { .. } | Call::LabelPropagation { .. }
-    );
+    let names_node = !given
+        && matches!(
+            o.call,
+            Call::ConnectedComponents { .. } | Call::LabelPropagation { .. }
+        );
     let map = |f: &dyn Fn(u32) -> u32| -> ArrayRef {
         let values = column.as_primitive::<UInt32Type>().values();
         Arc::new(UInt32Array::from_iter_values(values.iter().map(|&x| f(x))))
@@ -337,6 +366,32 @@ fn retype(column: ArrayRef, to: &DataType, ordered: Option<&ArrayRef>) -> Result
     }
 }
 
+/// `label_propagation`'s column over the labels it was given: `column` holds
+/// each node's as an index into the distinct ones.
+fn labels_of(column: &ArrayRef, to: &DataType, given: &NodeValues) -> Result<ArrayRef> {
+    match &given.ordered {
+        Some(labels) => Ok(take(
+            labels.as_ref(),
+            column.as_primitive::<UInt32Type>(),
+            None,
+        )?),
+        // The query gave no rows.
+        None => Ok(new_null_array(to, column.len())),
+    }
+}
+
+/// What the labels given to `call` must be, if values of type `t` are not:
+/// `label_propagation` hands them on, and takes any value it can put in
+/// order; `louvain` numbers communities.
+pub fn refused_labels(call: &Call, t: &DataType) -> Option<&'static str> {
+    match call {
+        Call::Louvain { .. } => (!(t.is_integer() || t == &DataType::Null))
+            .then_some("integers from 0, as louvain numbers communities"),
+        _ => (!(t.is_numeric() || t == &DataType::Boolean || is_ordered(t)))
+            .then_some("strings, numbers, booleans, dates or times"),
+    }
+}
+
 /// The type of `neighbors_agg`'s column for `agg` over values of type
 /// `value`: `UInt32` for `count` and `n_unique`, as `degree`'s; the values'
 /// type for the `min` or `max` of values read by order (strings, dates,
@@ -366,7 +421,7 @@ pub fn is_ordered(t: &DataType) -> bool {
 
 /// The type node values of type `t` (read by order) are kept as: strings as
 /// `Utf8`, a dictionary as its values.
-fn ordered_type(t: &DataType) -> DataType {
+pub fn ordered_type(t: &DataType) -> DataType {
     match t {
         DataType::Dictionary(_, value) => ordered_type(value),
         t if is_string(t) => DataType::Utf8,
@@ -439,15 +494,28 @@ pub fn is_string(t: &DataType) -> bool {
 /// without one, and numbers are read as `f64`. Strings, dates, times and
 /// timestamps (for `count`, `n_unique`, `min` and `max`, checked when the
 /// query is planned) are read by order: as the index of the value among the
-/// distinct values, sorted. The ids follow the node-id rule of the traversals (#271): integers,
+/// distinct values, sorted; so are values of any type with `categories`, for a
+/// function that only asks which are equal. The ids follow the node-id rule of the traversals (#271): integers,
 /// or strings that are exactly an integer on a graph with integer ids. A node given two rows is an error: which one
 /// counts would depend on row order.
+///
+/// The labels of `call`, a function that takes them
+/// ([`super::functions::node_labels`]), are read by order whatever their type
+/// (a number too: an `Int64` need not fit an `f64`), except `louvain`'s, which
+/// are its community numbers; and `notifier` is told how many ids are not
+/// nodes.
 pub fn node_values(
     index: &GraphIndex,
     graph: &str,
-    function: &str,
+    call: Option<Call>,
+    categories: bool,
     batches: Vec<Vec<ArrayRef>>,
+    notifier: &Notifier,
 ) -> Result<NodeValues> {
+    let function = call.map_or("", |c| c.name());
+    let labels = call.and_then(|c| super::functions::node_labels(c.spec()));
+    let (param, one) = labels.map_or(("values", "value"), |p| (p.name, "label"));
+    let numbers_communities = matches!(call, Some(Call::Louvain { .. }));
     let id_type = index.ids.user_type();
     let wrong_id = |got: String| {
         let kind = match id_type {
@@ -455,15 +523,19 @@ pub fn node_values(
             _ => "strings",
         };
         DataFusionError::Execution(format!(
-            "{function}(values =>): the first column must be node ids of graph '{graph}', \
+            "{function}({param} =>): the first column must be node ids of graph '{graph}', \
              which are {kind}; got {got}"
         ))
     };
     let mut out: Vec<Option<f64>> = vec![None; index.ids.len()];
     let mut given = vec![false; out.len()];
-    let by_order = batches
-        .first()
-        .is_some_and(|b| is_ordered(b[1].data_type()));
+    let by_order = batches.first().is_some_and(|b| {
+        let ty = b[1].data_type();
+        (labels.is_some() && !numbers_communities)
+            || is_ordered(ty)
+            || (categories && ty != &DataType::Null)
+    });
+    let mut missing: HashSet<String> = HashSet::new();
     let (mut codes, ordered) = if by_order {
         let columns: Vec<&ArrayRef> = batches.iter().map(|b| &b[1]).collect();
         let (codes, ordered) = order_codes(&columns)?;
@@ -495,7 +567,7 @@ pub fn node_values(
         let dense = index
             .ids
             .dense_from_array(user_ids.as_ref())
-            .map_err(|e| DataFusionError::Execution(format!("{function}(values =>): {e}")))?;
+            .map_err(|e| DataFusionError::Execution(format!("{function}({param} =>): {e}")))?;
         let value_of: Box<dyn Fn(usize) -> Option<f64>> = if by_order {
             let row_codes = codes.next().unwrap_or_default();
             Box::new(move |i| row_codes[i])
@@ -505,17 +577,36 @@ pub fn node_values(
             Box::new(move |i| numbers.is_valid(i).then(|| numbers.value(i)))
         };
         for (row, node) in dense.iter().enumerate() {
-            let Some(node) = *node else { continue };
+            let Some(node) = *node else {
+                if labels.is_some() && user_ids.is_valid(row) {
+                    missing.insert(sql_text(&user_ids, row));
+                }
+                continue;
+            };
             let node = node as usize;
             if std::mem::replace(&mut given[node], true) {
                 return Err(DataFusionError::Execution(format!(
-                    "{function}(values =>) gives node {} more than one value; give each \
+                    "{function}({param} =>) gives node {} more than one {one}; give each \
                      node one row",
                     sql_text(ids, row)
                 )));
             }
             out[node] = value_of(row);
+            if let Some(x) = out[node].filter(|_| numbers_communities) {
+                if !(0.0..=f64::from(u32::MAX)).contains(&x) {
+                    return Err(DataFusionError::Execution(format!(
+                        "{function}({param} =>): the labels must be integers from 0, below \
+                         2^32; got {}",
+                        sql_text(values, row)
+                    )));
+                }
+            }
         }
+    }
+    if !missing.is_empty() {
+        notifier.say(NoticeLevel::On, || {
+            super::exec::skipped_ids(function, param, graph, missing.len())
+        });
     }
     Ok(NodeValues {
         values: out,

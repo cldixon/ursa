@@ -174,9 +174,18 @@ impl GraphAlgorithmNode {
                 (Call::NeighborAgg { agg, .. }, Some(values)) => {
                     super::kernels::neighbors_agg_type(*agg, values.schema().field(1).data_type())
                 }
-                _ => super::functions::output_type(spec.ty, &id_type),
+                // Known labels spread as they are.
+                (Call::LabelPropagation { .. }, Some(values)) => {
+                    super::kernels::ordered_type(values.schema().field(1).data_type())
+                }
+                (call, _) => {
+                    let ty = call.output_type(o.field).unwrap_or(spec.ty);
+                    super::functions::output_type(ty, &id_type)
+                }
             };
-            let field = Field::new(&o.name, ty, spec.nullable);
+            // A node no known label reaches has none.
+            let unreached = matches!(o.call, Call::LabelPropagation { .. }) && values.is_some();
+            let field = Field::new(&o.name, ty, spec.nullable || unreached);
             // An edge's ends are node keys, labelled with the vertex table
             // as `induced_edges`' are.
             let (role, label) = match (spec.ty, spec.name) {
@@ -616,7 +625,7 @@ impl UserDefinedLogicalNodeCore for GraphAlgorithmNode {
 /// 3. for a graph with a vertex table, its keys, as a
 ///    [`GraphAlgorithmNode`]'s;
 /// 4. one plan per node-id parameter (`seeds`; `source` and `target`;
-///    `start`), each of one column (two for `pairs` and `communities`): a `VALUES` list for a
+///    `start`), each of one column (two for `pairs`, `communities` and `values`): a `VALUES` list for a
 ///    literal, or the planned subquery. They run when the node runs, never while the query is
 ///    planned, and their values are cast to the graph's id type then;
 /// 5. the nodes and the edges the call leaves out (`exclude =>`,
@@ -702,14 +711,14 @@ impl GraphTraversalNode {
         }
         for (p, n) in spec.node_params().zip(&nodes) {
             let columns = n.schema().fields().len();
-            if columns != p.columns() {
+            if columns != p.columns_given(columns) {
                 let expected = match p.columns() {
                     1 => "one column",
                     _ => "two columns",
                 };
                 let of = match p.ty {
-                    TraversalParamType::Labels => "node ids then labels",
-                    _ => "node ids",
+                    TraversalParamType::Labels => format!("node ids then {}s", p.label_word()),
+                    _ => "node ids".to_string(),
                 };
                 return Err(plan(format!(
                     "{}({} =>) must be {expected} of {of}; the query returns {columns} \
@@ -967,8 +976,11 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
         if self.vertices.is_some() {
             children.push(vec![0]);
         }
-        let params = self.traversal.spec().node_params();
-        children.extend(params.map(|p| (0..p.columns()).collect()));
+        let params = self.traversal.spec().node_params().zip(&self.nodes);
+        children.extend(params.map(|(p, n)| {
+            let columns = n.schema().fields().len();
+            (0..p.columns_given(columns)).collect()
+        }));
         if self.exclude.is_some() {
             children.push(vec![0]);
         }
