@@ -23,6 +23,9 @@ So what works on EC2 runs unchanged on Fargate.
 | `stack.yml` | CloudFormation: S3 bucket, ECR, VPC, ECS cluster, Fargate task definition, IAM roles, GitHub OIDC role, the cloud-session operator user, and the instance reaper |
 | `bench-cloud.sh` | Deploy, push the image, upload the data, run on Fargate, fetch results, start, command (over SSM) and stop the EC2 instance |
 | `ec2-user-data.sh` | The EC2 instance's first boot: its time limit, `bench-finish`, Docker, the image, the data, and `ursa` |
+| `dry-run.sh` | What `bench-cloud.sh --dry-run` puts in place of `aws` and `docker` |
+| `usecase_cloud.py`, `prices.toml` | The settings, estimate and newest run of a use case, for `bench-cloud.sh --usecase`; the hourly prices it uses |
+| `test_usecase_cloud.py` | Tests of the use-case paths, with `--dry-run` and no AWS: `python3 -m unittest benchmarks/bluesky_cloud/test_usecase_cloud.py` |
 | `cloud-session-setup.sh` | Setup script for a Claude Code cloud environment: the AWS CLI and boto3 |
 
 ## The benchmark (`run.py`)
@@ -281,3 +284,26 @@ aws cloudformation delete-stack --stack-name ursa-bluesky-bench
 ```
 
 The bucket is kept (it has `DeletionPolicy: Retain`) so results and data survive. Empty and delete it by hand if you want it gone. Delete the ECR images first, or the repository's deletion fails.
+
+## Any use case on this stack
+
+The same stack runs any `usecases/<slug>/`, with an image of its own (`benchmarks/compare/Dockerfile`: a released `ursa`, every use case, the shared runner and the comparison engines). **This path has been followed with `--dry-run` only: nothing has run on AWS yet.**
+
+```bash
+export URSA_VERSION=0.16.0            # a released version; use cases have no default
+./bench-cloud.sh estimate --usecase karate --size sample          # reads files only
+./bench-cloud.sh run --usecase karate --size sample --dry-run     # every command it would run
+./bench-cloud.sh push --usecases                                  # build and push the image
+./bench-cloud.sh run --usecase karate --size sample --compare     # Fargate; costs money
+./bench-cloud.sh fetch-results --usecase karate                   # the newest karate run
+```
+
+- **The estimate** is printed first by `run` and `ec2-up` too. Its time comes from the newest committed report of that use case at that size. If there is none it says so, and shows only the hourly price and what the time limit allows. Prices are in `prices.toml`; a type that is not there gets no cost.
+- **Settings.** `usecase.toml` gives each size an `instance` (the EC2 type) and `max_hours`. `ec2-up` takes another TYPE as an argument, and `--hours` changes the limit. Fargate always uses the stack's task size.
+- **Data.** The sample is in the image. For `mid` and `full`, run `fetch.py` and `prep.py` locally, then `upload-data --usecase SLUG --size SIZE DIR`, which copies DIR to `s3://<bucket>/usecases/<slug>/<size>/`. Tasks and instances can read that prefix only once the stack has been deployed with this version of `stack.yml`. The sample does not need that.
+- **Results** go to `results/<slug>/<run id>/` in the bucket, the comparison's under `compare/`.
+- **Time limits.** On EC2 they are the ones in "The runtime limit" above. The reaper does not see Fargate tasks, so there the container enforces the limit itself (`usecases/_runner/cloud.py --max-hours`): it stops the run, uploads what was written, and exits with status 124.
+- **On an instance**, `ec2-up --usecase` copies the size's data and pulls the image; `/etc/motd` has the `docker run` command. End with `bench-finish <slug>/<run id> /work/run/out`.
+- **The image has the use cases as they were when it was pushed.** Push again after changing one.
+- **The release must have the functions a use case calls.** On the sample, 0.16.0 passes `karate` and `airlines`; `ad-chains`, `aml`, `co-purchase`, `common-crawl`, `crates`, `ldbc-snb` and `ownership` fail on it (checked 2026-12-24).
+- **GitHub Actions:** `.github/workflows/usecase-bench.yml`, started by hand. It uses the `bluesky-bench` environment, because the stack's role trusts only that one. Its first job prints the estimate, so a required reviewer can read it before approving the run.

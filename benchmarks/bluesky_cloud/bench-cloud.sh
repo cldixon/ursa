@@ -20,6 +20,27 @@
 #   bench-cloud.sh ec2-down               terminate it
 #   bench-cloud.sh outputs                print the stack's outputs
 #
+# Any use case (usecases/<slug>/) on the same stack; SIZE is sample, mid or full:
+#   bench-cloud.sh estimate --usecase SLUG --size SIZE [TYPE] [--hours H]
+#                                         instance type, time limit, hours and cost;
+#                                         reads files only, needs no AWS sign-in
+#   bench-cloud.sh push --usecases [VERSION]
+#                                         build and push the image with every use case
+#                                         and the comparison engines
+#   bench-cloud.sh upload-data --usecase SLUG --size SIZE DIR
+#                                         copy DIR to s3://BUCKET/usecases/SLUG/SIZE/
+#   bench-cloud.sh run --usecase SLUG --size SIZE [--hours H] [--compare] [run.py args...]
+#                                         run it as a Fargate task and wait
+#   bench-cloud.sh ec2-up --usecase SLUG --size SIZE [TYPE] [spot] [--hours H]
+#                                         start the size's instance, with its data and image
+#   bench-cloud.sh fetch-results --usecase SLUG [--size SIZE] [RUN_ID]
+#                                         download a run's results (default: the newest);
+#                                         fetch-results is another name for results
+#
+# --dry-run, before the command or among its arguments (for ec2-exec: right
+# after it, as the rest may be your COMMAND), prints every aws and docker
+# command instead of running it, with made-up answers. It needs no AWS sign-in.
+#
 # Settings (environment):
 #   AWS_PROFILE      required: the profile to use. Nothing falls back to a default.
 #   BENCH_ACCOUNT    required: the AWS account id you expect. Every command checks
@@ -27,7 +48,8 @@
 #                    deploys or spends anything.
 #   AWS_REGION       default us-east-1
 #   BENCH_STACK      default ursa-bluesky-bench
-#   URSA_VERSION     default 0.10.0 (push, and the run's image tag)
+#   URSA_VERSION     default 0.10.0 (push, and the run's image tag); no default
+#                    with --usecase or --usecases
 #   BENCH_RUN_ID     run: the results folder name (default: a UTC timestamp + version)
 #   BENCH_STARTED_BY run: the task's startedBy tag (default bench-cloud)
 #   BENCH_MAX_HOURS  ec2-up: the instance's time limit in hours (default 6)
@@ -35,6 +57,23 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+
+# --dry-run, and `estimate`, touch no AWS account, so they need no credentials.
+DRY_RUN='' args=()
+[ "${1:-}" != --dry-run ] || { DRY_RUN=1; shift; }
+if [ "${1:-}" = ec2-exec ]; then
+    # What follows its options is the user's command: look only right after it.
+    [ "${2:-}" != --dry-run ] || { DRY_RUN=1; shift 2; set -- ec2-exec "$@"; }
+else
+    for arg in "$@"; do
+        if [ "$arg" = --dry-run ]; then DRY_RUN=1; else args+=("$arg"); fi
+    done
+    set -- ${args[@]+"${args[@]}"}
+fi
+if [ -n "$DRY_RUN" ] || [ "${1:-}" = estimate ]; then
+    AWS_PROFILE=${AWS_PROFILE:-dry-run} BENCH_ACCOUNT=${BENCH_ACCOUNT:-000000000000}
+fi
+
 # A named profile, or credentials already in the environment (GitHub Actions'
 # OIDC role); never whatever the default profile happens to be.
 if [ -z "${AWS_ACCESS_KEY_ID:-}" ]; then
@@ -45,10 +84,73 @@ fi
 export AWS_REGION=${AWS_REGION:-us-east-1}
 export AWS_PAGER=""
 STACK=${BENCH_STACK:-ursa-bluesky-bench}
+VERSION_GIVEN=${URSA_VERSION:-}
 URSA_VERSION=${URSA_VERSION:-0.10.0}
+IMAGE_TAG=ursa-$URSA_VERSION
 
 die() { echo "bench-cloud: $*" >&2; exit 1; }
 say() { echo "bench-cloud: $*" >&2; }
+
+# shellcheck source=dry-run.sh
+[ -z "$DRY_RUN" ] || . "$here/dry-run.sh"
+
+# --- use cases ----------------------------------------------------------------
+
+is_usecase() { # does the command line name a use case?
+    local a
+    for a in "$@"; do
+        case "$a" in --usecase|--usecase=*) return 0 ;; esac
+    done
+    return 1
+}
+
+# Take --usecase, --size and --hours out of the arguments; the others go to REST.
+usecase_args() {
+    USECASE='' SIZE='' HOURS='' REST=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --usecase) USECASE=${2:?usage: --usecase SLUG}; shift 2 ;;
+            --usecase=*) USECASE=${1#*=}; shift ;;
+            --size) SIZE=${2:?usage: --size sample|mid|full}; shift 2 ;;
+            --size=*) SIZE=${1#*=}; shift ;;
+            --hours) HOURS=${2:?usage: --hours H}; shift 2 ;;
+            --hours=*) HOURS=${1#*=}; shift ;;
+            *) REST+=("$1"); shift ;;
+        esac
+    done
+    [ -n "$USECASE" ] || die "--usecase needs a slug, a directory name under usecases/"
+}
+
+# The size's settings: INSTANCE ("-" if usecase.toml names none) and HOURS.
+# --hours wins over BENCH_MAX_HOURS, which wins over usecase.toml.
+usecase_settings() { # usecase_settings [TYPE]
+    local line
+    [ -n "$SIZE" ] || die "--usecase needs --size sample, mid or full"
+    line=$(python3 -I "$here/usecase_cloud.py" resolve "$USECASE" "$SIZE" \
+        --type "${1:-}" --hours "${HOURS:-${BENCH_MAX_HOURS:-}}") || exit 1
+    INSTANCE=${line% *} HOURS=${line#* }
+}
+
+usecase_estimate() {
+    local type=$INSTANCE
+    [ "$type" != - ] || type=''
+    python3 -I "$here/usecase_cloud.py" estimate "$USECASE" "$SIZE" --type "$type" --hours "$HOURS"
+}
+
+# The use cases' image, which is not the Bluesky benchmark's: same repository,
+# another tag. No default version: most use cases need a recent release.
+usecase_image() {
+    [ -n "$VERSION_GIVEN" ] || die "set URSA_VERSION to the released version to run (use cases have no default)"
+    IMAGE_TAG=usecases-$URSA_VERSION
+}
+
+cmd_estimate() {
+    is_usecase "$@" || die "usage: estimate --usecase SLUG --size SIZE [TYPE] [--hours H]"
+    usecase_args "$@"
+    [ "${#REST[@]}" -le 1 ] || die "estimate: unexpected arguments: ${REST[*]}"
+    usecase_settings ${REST[@]+"${REST[@]}"}
+    usecase_estimate
+}
 
 check_account() {
     local acct
@@ -79,7 +181,25 @@ cmd_outputs() {
         --query 'Stacks[0].Outputs[].[OutputKey,OutputValue]' --output table
 }
 
+# The use cases' image: benchmarks/compare/Dockerfile, with usecases/ and
+# benchmarks/compare/ as this checkout has them, staged without local output.
+push_usecases() {
+    local version=${1:-$VERSION_GIVEN} repo ctx
+    [ -n "$version" ] || die "usage: push --usecases VERSION (or set URSA_VERSION)"
+    repo=$(out RepositoryUri)
+    aws ecr get-login-password | docker login --username AWS --password-stdin "${repo%%/*}"
+    ctx=$(mktemp -d)
+    tar -C "$here/../.." -cf - --exclude=__pycache__ --exclude=.ruff_cache --exclude=results \
+        --exclude='usecases/*/out' usecases benchmarks/compare | tar -C "$ctx" -xf -
+    docker build --platform linux/arm64 --build-arg "URSA_VERSION=$version" \
+        -f "$ctx/benchmarks/compare/Dockerfile" -t "$repo:usecases-$version" "$ctx"
+    rm -rf "$ctx"
+    docker push "$repo:usecases-$version"
+    say "pushed $repo:usecases-$version"
+}
+
 cmd_push() {
+    if [ "${1:-}" = --usecases ]; then shift; push_usecases "$@"; return; fi
     local version=${1:-$URSA_VERSION} repo
     repo=$(out RepositoryUri)
     aws ecr get-login-password | docker login --username AWS --password-stdin "${repo%%/*}"
@@ -96,7 +216,18 @@ cmd_push() {
     say "pushed $repo:ursa-$version"
 }
 
+upload_usecase_data() {
+    usecase_args "$@"
+    local dir=${REST[0]:-}
+    [ -n "$dir" ] || die "usage: upload-data --usecase SLUG --size SIZE DIR"
+    usecase_settings
+    [ "$SIZE" != sample ] || die "the sample is in the image; there is nothing to upload"
+    [ -d "$dir" ] || die "$dir is not a directory"
+    aws s3 cp --recursive "$dir" "s3://$(out Bucket)/usecases/$USECASE/$SIZE/"
+}
+
 cmd_upload_data() {
+    if is_usecase "$@"; then upload_usecase_data "$@"; return; fi
     local dir=${1:?usage: upload-data DIR} bucket
     bucket=$(out Bucket)
     for f in deidentified_follows_edgelist.parquet deidentified_nodes.csv.gz; do
@@ -105,7 +236,9 @@ cmd_upload_data() {
     done
 }
 
-# Register a task definition revision that runs ursa-$URSA_VERSION, print its ARN.
+# Register a task definition revision that runs $IMAGE_TAG, print its ARN. Only
+# the image changes: a revision starts from the newest one, so a size or a
+# setting changed here would carry over into later Bluesky runs.
 task_definition() {
     local family repo td
     family=$(out TaskFamily)
@@ -118,23 +251,54 @@ td["containerDefinitions"][0]["image"] = sys.argv[2]
 keep = ("family", "taskRoleArn", "executionRoleArn", "networkMode", "containerDefinitions",
         "requiresCompatibilities", "cpu", "memory", "ephemeralStorage", "runtimePlatform")
 print(json.dumps({k: td[k] for k in keep if k in td}))
-' "$td" "$repo:ursa-$URSA_VERSION" > "${TMPDIR:-/tmp}/bench-td.json"
+' "$td" "$repo:$IMAGE_TAG" > "${TMPDIR:-/tmp}/bench-td.json"
     aws ecs register-task-definition --cli-input-json "file://${TMPDIR:-/tmp}/bench-td.json" \
         --query taskDefinition.taskDefinitionArn --output text
 }
 
+# run --usecase: print the estimate, then the same Fargate task as `run`, with
+# the use cases' image and its arguments. The task ends itself at the time limit
+# (cloud.py --max-hours): the reaper sees only EC2 instances.
+run_usecase() {
+    local bucket run_id hard data=()
+    usecase_args "$@"
+    usecase_image
+    usecase_settings
+    usecase_estimate >&2
+    hard=$(out ReaperHardMaxHours 2>/dev/null || true)
+    python3 -I -c '
+import sys
+hours, hard = sys.argv[1:]
+if hard not in ("", "None") and float(hours) > float(hard):
+    sys.exit(f"bench-cloud: --hours {hours} is over the stack hard maximum ({hard} h)")
+' "$HOURS" "$hard" || exit 1
+    bucket=$(out Bucket)
+    [ "$SIZE" = sample ] || data=(--data "s3://$bucket/usecases/$USECASE/$SIZE")
+    run_id=$USECASE/${BENCH_RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)-$SIZE-ursa-$URSA_VERSION}
+    # The caller's options first: the last one wins, so none can lift the limit.
+    run_task "$bucket" "$run_id" ${REST[@]+"${REST[@]}"} \
+        --usecase "$USECASE" --size "$SIZE" ${data[@]+"${data[@]}"} \
+        --work /work/run --results "s3://$bucket/results/$run_id" --max-hours "$HOURS"
+}
+
 cmd_run() {
-    local bucket run_id td task overrides status code
+    if is_usecase "$@"; then run_usecase "$@"; return; fi
+    local bucket run_id
     bucket=$(out Bucket)
     run_id=${BENCH_RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)-ursa-$URSA_VERSION}
+    run_task "$bucket" "$run_id" --data "s3://$bucket/data" --work /work/run \
+        --results "s3://$bucket/results/$run_id" "$@"
+}
+
+# Run the image with these arguments as a Fargate task, wait, fetch the results.
+run_task() { # run_task BUCKET RUN_ID ARGS...
+    local bucket=$1 run_id=$2 td task overrides status code
+    shift 2
     td=$(task_definition)
     overrides=$(python3 -I -c '
 import json, sys
-bucket, run_id, extra = sys.argv[1], sys.argv[2], sys.argv[3:]
-cmd = ["--data", f"s3://{bucket}/data", "--work", "/work/run",
-       "--results", f"s3://{bucket}/results/{run_id}"] + extra
-print(json.dumps({"containerOverrides": [{"name": "bench", "command": cmd}]}))
-' "$bucket" "$run_id" "$@")
+print(json.dumps({"containerOverrides": [{"name": "bench", "command": sys.argv[1:]}]}))
+' "$@")
     task=$(aws ecs run-task --cluster "$(out Cluster)" --task-definition "$td" \
         --launch-type FARGATE --count 1 --started-by "${BENCH_STARTED_BY:-bench-cloud}" \
         --network-configuration "awsvpcConfiguration={subnets=[$(out Subnets)],securityGroups=[$(out SecurityGroup)],assignPublicIp=ENABLED}" \
@@ -157,17 +321,43 @@ print(json.dumps({"containerOverrides": [{"name": "bench", "command": cmd}]}))
     case "$code" in 0*) ;; *) exit 1 ;; esac
 }
 
+# results --usecase: the run ids are SLUG/RUN_ID, under results/ like the others.
+usecase_results() {
+    local bucket run_id
+    usecase_args "$@"
+    [ -d "$here/../../usecases/$USECASE" ] || die "no use case '$USECASE'"
+    run_id=${REST[0]:-}
+    if [ -z "$run_id" ]; then
+        bucket=$(out Bucket)
+        run_id=$(aws s3api list-objects-v2 --bucket "$bucket" --prefix "results/$USECASE/" --output json \
+            | python3 -I "$here/usecase_cloud.py" newest "$USECASE" "$SIZE")
+        [ -n "$run_id" ] || die "no ${SIZE:+$SIZE }runs in s3://$bucket/results/$USECASE/"
+    fi
+    cmd_results "$USECASE/$run_id"
+}
+
+# Drop the use cases' folders (results/SLUG/) from a list of prefixes under
+# results/: the newest Bluesky run is the last of what is left.
+not_usecases() {
+    local prefix slug
+    while read -r prefix; do
+        slug=${prefix#results/}; slug=${slug%/}
+        if [ -z "$slug" ] || [ ! -d "$here/../../usecases/$slug" ]; then printf '%s\n' "$prefix"; fi
+    done
+}
+
 cmd_results() {
+    if is_usecase "$@"; then usecase_results "$@"; return; fi
     local bucket run_id=${1:-} dest
     bucket=$(out Bucket)
     if [ -z "$run_id" ]; then
         run_id=$(aws s3api list-objects-v2 --bucket "$bucket" --prefix results/ --delimiter / \
-            --query 'CommonPrefixes[].Prefix' --output text | tr '\t' '\n' | sort | tail -1)
+            --query 'CommonPrefixes[].Prefix' --output text | tr '\t' '\n' | not_usecases | sort | tail -1)
         run_id=${run_id#results/}; run_id=${run_id%/}
     fi
     [ -n "$run_id" ] || die "no runs in s3://$bucket/results/"
     dest="$here/results/$run_id"
-    mkdir -p "$dest"
+    [ -n "$DRY_RUN" ] || mkdir -p "$dest"
     aws s3 cp --recursive --only-show-errors "s3://$bucket/results/$run_id/" "$dest/"
     [ -f "$dest/summary.md" ] && cat "$dest/summary.md"
     say "results in $dest"
@@ -188,6 +378,15 @@ require_instance() {
 
 cmd_ec2_up() {
     local type=r7g.4xlarge market='' hours=${BENCH_MAX_HOURS:-6} hard ami subnet existing expires spot=()
+    # shellcheck disable=SC2016  # the instance expands the date, not this script
+    local title='Bluesky benchmark' run_args='--data /work/data --work /work/run --results s3://@BUCKET@/results/ec2-$(date -u +%Y%m%dT%H%M%SZ)'
+    local copy='aws s3 cp --region @REGION@ --recursive s3://@BUCKET@/data/ /work/data/'
+    if is_usecase "$@"; then
+        usecase_args "$@"
+        usecase_image
+        set -- ${REST[@]+"${REST[@]}"}
+        type=''
+    fi
     while [ $# -gt 0 ]; do
         case "$1" in
             --hours) hours=${2:?usage: --hours H}; shift 2 ;;
@@ -197,6 +396,19 @@ cmd_ec2_up() {
             *) type=$1; shift ;;
         esac
     done
+    if [ -n "${USECASE:-}" ]; then
+        usecase_settings "$type"
+        [ "$INSTANCE" != - ] || die "usecase.toml has no instance type for $USECASE $SIZE; add it, or pass a TYPE"
+        type=$INSTANCE hours=$HOURS title="use case ($USECASE, $SIZE)"
+        run_args="--usecase $USECASE --size $SIZE --work /work/run --results s3://@BUCKET@/results/$USECASE/\$(date -u +%Y%m%dT%H%M%SZ)-$SIZE-ursa-@VERSION@"
+        copy="aws s3 cp --region @REGION@ --recursive s3://@BUCKET@/usecases/$USECASE/$SIZE/ /work/data/"
+        if [ "$SIZE" = sample ]; then
+            copy='echo "the sample is in the image: no data to copy"'
+        else
+            run_args="--data /work/data $run_args"
+        fi
+        usecase_estimate >&2
+    fi
     existing=$(instance_id)
     [ -z "$existing" ] || [ "$existing" = None ] || die "instance $existing is already up (ec2-down first)"
     # The time limit: an expiry tag set at launch (the operator policy cannot
@@ -227,7 +439,8 @@ print(t.strftime("%Y-%m-%dT%H:%M:%SZ"))
         --instance-initiated-shutdown-behavior terminate \
         --block-device-mappings 'DeviceName=/dev/xvda,Ebs={VolumeSize=250,VolumeType=gp3,Throughput=500,Iops=6000,DeleteOnTermination=true}' \
         --tag-specifications "ResourceType=instance,Tags=[{Key=ursa-bench,Value=$STACK},{Key=ursa-bench-expires,Value=$expires},{Key=Name,Value=$STACK-live}]" \
-        --user-data "$(sed -e "s|@REPO@|$(out RepositoryUri)|g" -e "s|@BUCKET@|$(out Bucket)|g" \
+        --user-data "$(sed -e "s|@TITLE@|$title|g" -e "s|@COPY_DATA@|$copy|g" \
+            -e "s|@RUN_ARGS@|$run_args|g" -e "s|@TAG@|$IMAGE_TAG|g" -e "s|@REPO@|$(out RepositoryUri)|g" -e "s|@BUCKET@|$(out Bucket)|g" \
             -e "s|@VERSION@|$URSA_VERSION|g" -e "s|@REGION@|$AWS_REGION|g" \
             -e "s|@EXPIRES@|$expires|g" "$here/ec2-user-data.sh")" \
         ${spot[@]+"${spot[@]}"} --query 'Instances[0].[InstanceId,InstanceType]' --output text
@@ -341,6 +554,7 @@ cmd_ec2_down() {
 sub=${1:-}
 [ -n "$sub" ] || { sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 2; }
 shift
+if [ "$sub" = estimate ]; then cmd_estimate "$@"; exit; fi
 check_account
 case "$sub" in
     deploy) cmd_deploy "$@" ;;
@@ -348,7 +562,7 @@ case "$sub" in
     push) cmd_push "$@" ;;
     upload-data) cmd_upload_data "$@" ;;
     run) cmd_run "$@" ;;
-    results) cmd_results "$@" ;;
+    results|fetch-results) cmd_results "$@" ;;
     ec2-up) cmd_ec2_up "$@" ;;
     ec2-status) cmd_ec2_status ;;
     ec2-exec) cmd_ec2_exec "$@" ;;

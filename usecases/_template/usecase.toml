@@ -31,20 +31,30 @@ manual = false
 
 # The sizes this use case has. Each says what it is, where its data is, and
 # what machine it needs. `data` is "sample" (committed) or "<cache>/<size>".
+# Two fields are for `benchmarks/bluesky_cloud/bench-cloud.sh --usecase`:
+# `instance`, the EC2 type to start (Graviton only: the stack is arm64), and
+# `max_hours`, after which a run on EC2 or Fargate is stopped whatever it is
+# doing (6 if left out). Leave `instance` out if nobody knows yet.
 [sizes.sample]
 what = "Small enough to commit (under 5 MB) and to run in seconds in CI"
 data = "sample"
 machine = "any laptop, seconds; CI"
+instance = "r7g.4xlarge"
+max_hours = 1
 
 [sizes.mid]
 what = "Fits a 32 GB laptop in minutes; the default for comparisons"
 data = "<cache>/mid"
 machine = "a 32 GB laptop, minutes"
+instance = "r7g.4xlarge"
+max_hours = 2
 
 [sizes.full]
 what = "The whole dataset; EC2 or Fargate only, with CL's approval"
 data = "<cache>/full"
-machine = "e.g. r8g.4xlarge (128 GB), under an hour"
+machine = "r7g.4xlarge (128 GB), under an hour"
+instance = "r7g.4xlarge"
+max_hours = 3
 
 # The exact version of every engine the reports were measured with.
 [engines]

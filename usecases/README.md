@@ -16,6 +16,7 @@ contract and agent playbook**; this page is the practical part.
 | [`karate/`](karate/) | Zachary's karate club: the worked example, the template filled in with the 34-member club that ships in `datasets/` |
 | [`ldbc-snb/`](ldbc-snb/) | The LDBC Social Network Benchmark reads in SQL/PGQ, on LDBC's own test data set, with a coverage table of what runs, what needs a rewrite and what the syntax cannot say yet |
 | [`ownership/`](ownership/) | Corporate ownership (GLEIF, UK PSC, OpenSanctions): ultimate parents, ownership rings, sanctions exposure and hidden groups. Sample is an invented fixture; the real run waits on the downloads |
+| [`standard-graphs/`](standard-graphs/) | The graphs every engine reports on (SNAP, DIMACS roads, LDBC Graphalytics), each as a size, with LDBC's validation rules and its two official example graphs. The large graphs and the leaderboard wait on the downloads |
 | [`_engines/`](_engines/) | Shared comparison engines: NetworkX, igraph, rustworkx, NetworKit, DuckDB, DuckPGQ and GAP behind one adapter each, two clocks, answers checked against `ursa` |
 | [`_runner/`](_runner/) | The shared runner: one `ursa` process per step, timed and measured, answers checked |
 | [`_template/`](_template/) | Every file in the contract, to copy for a new use case |
@@ -86,7 +87,9 @@ are skipped.
 `run.py --report`. A number goes in a post or a README only if a committed
 report has it. Runs on AWS (`full` sizes) use the stack in
 `benchmarks/bluesky_cloud/` and are approved by CL first, with a budget and a
-time limit.
+time limit: `bench-cloud.sh estimate --usecase <slug> --size <size>` prints both,
+and `run --usecase <slug> --size <size>` runs it. See "Any use case on this
+stack" in `benchmarks/bluesky_cloud/README.md`.
 
 ## The runner
 
@@ -95,5 +98,6 @@ factored out: process-per-step wall, user and sys time; peak memory as the
 process's own footprint (macOS `phys_footprint`, Linux `RssAnon + RssShmem`)
 and peak RSS; `--steps`, `--skip`, `--timeout`; checks that fail the run;
 `results.json` and `summary.md`. The Bluesky benchmark imports it.
-`_runner/usecase.py` drives a use case directory with it. Standard library only
+`_runner/usecase.py` drives a use case directory with it, and `_runner/cloud.py`
+runs one inside the cloud image. Standard library only
 (Python 3.11 or later, for `tomllib`).

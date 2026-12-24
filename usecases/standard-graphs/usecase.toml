@@ -1,0 +1,392 @@
+# The graphs every graph engine reports numbers on. Each graph is a size:
+#   fetch.py --size NAME, prep.py --size NAME, run.py --size NAME.
+# The usual fields are described in usecases/_template/usecase.toml. A size has
+# these as well, read by prep.py, run.py and compare/compare.py:
+#   format    snap, dimacs, graphalytics (downloaded), graphalytics-here (in this
+#             directory) or csv (in datasets/)
+#   files     the files, under <cache>/raw/<size>/ (or this repository)
+#   directed  only for snap, whose files do not say it reliably; an undirected
+#             graph is stored with each edge both ways
+#   distinct  the publisher lists each pair once, so prep.py need not look for
+#             repeats (it sorts and groups every edge otherwise)
+#   nodes, edges   what the publisher says; prep.py refuses a file that differs.
+#             `edges` counts lines in the file, before anything is left out
+#   laptop    part of `--size laptop`: meant for 32 GB. Nobody has measured it yet
+#   instance, max_hours   for a run on AWS: the EC2 type and its time limit
+#   skip      queries run.py leaves out by default
+
+slug = "standard-graphs"
+name = "The standard graphs"
+story = "How fast is Ursa on the graphs everybody measures, next to GAP, NetworKit and igraph, and are its answers right by LDBC's own rules."
+
+# No SHA-256 is filled in: snap.stanford.edu, www.diag.uniroma1.it and
+# ldbcouncil.org are blocked from the session that wrote this, so nobody has
+# hashed these files. fetch.py prints each digest as NOT PINNED; paste it here.
+# For the same reason the URLs are written from the publishers' naming and have
+# not been requested once. Where one is wrong, `page` is where to find it.
+
+[[sources]]
+name = "General relativity co-authorship (arXiv)"
+size = "ca-GrQc"
+url = "https://snap.stanford.edu/data/ca-GrQc.txt.gz"
+file = "ca-GrQc.txt.gz"
+page = "https://snap.stanford.edu/data/ca-GrQc.html"
+licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
+snapshot = "as served when fetched; SNAP does not version its files"
+sha256 = ""
+manual = false
+
+[[sources]]
+name = "Email in a European research institution"
+size = "email-Eu-core"
+url = "https://snap.stanford.edu/data/email-Eu-core.txt.gz"
+file = "email-Eu-core.txt.gz"
+page = "https://snap.stanford.edu/data/email-Eu-core.html"
+licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
+snapshot = "as served when fetched; SNAP does not version its files"
+sha256 = ""
+manual = false
+
+[[sources]]
+name = "Web pages and links, Google 2002"
+size = "web-Google"
+url = "https://snap.stanford.edu/data/web-Google.txt.gz"
+file = "web-Google.txt.gz"
+page = "https://snap.stanford.edu/data/web-Google.html"
+licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
+snapshot = "as served when fetched; SNAP does not version its files"
+sha256 = ""
+manual = false
+
+[[sources]]
+name = "LiveJournal friendships"
+size = "com-LiveJournal"
+url = "https://snap.stanford.edu/data/bigdata/communities/com-lj.ungraph.txt.gz"
+file = "com-lj.ungraph.txt.gz"
+page = "https://snap.stanford.edu/data/com-LiveJournal.html"
+licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
+snapshot = "as served when fetched; SNAP does not version its files"
+sha256 = ""
+manual = false
+
+[[sources]]
+name = "Orkut friendships"
+size = "com-Orkut"
+url = "https://snap.stanford.edu/data/bigdata/communities/com-orkut.ungraph.txt.gz"
+file = "com-orkut.ungraph.txt.gz"
+page = "https://snap.stanford.edu/data/com-Orkut.html"
+licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
+snapshot = "as served when fetched; SNAP does not version its files"
+sha256 = ""
+manual = false
+
+[[sources]]
+name = "Twitter followers, 2010"
+size = "twitter-2010"
+url = "https://snap.stanford.edu/data/twitter-2010.txt.gz"
+file = "twitter-2010.txt.gz"
+page = "https://snap.stanford.edu/data/twitter-2010.html"
+licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
+snapshot = "as served when fetched; SNAP does not version its files"
+sha256 = ""
+manual = false
+
+[[sources]]
+name = "Road network of New York City: arcs, by distance"
+size = "road-NY"
+url = "https://www.diag.uniroma1.it/challenge9/data/USA-road-d/USA-road-d.NY.gr.gz"
+file = "USA-road-d.NY.gr.gz"
+page = "https://www.diag.uniroma1.it/challenge9/download.shtml"
+licence = "Public domain, as quoted by a web search from https://www.diag.uniroma1.it/challenge9/download.shtml; the page itself could not be opened"
+snapshot = "9th DIMACS Implementation Challenge (2006)"
+sha256 = ""
+manual = false
+
+[[sources]]
+name = "Road network of New York City: coordinates"
+size = "road-NY"
+url = "https://www.diag.uniroma1.it/challenge9/data/USA-road-d/USA-road-d.NY.co.gz"
+file = "USA-road-d.NY.co.gz"
+page = "https://www.diag.uniroma1.it/challenge9/download.shtml"
+licence = "Public domain, as quoted by a web search from https://www.diag.uniroma1.it/challenge9/download.shtml; the page itself could not be opened"
+snapshot = "9th DIMACS Implementation Challenge (2006)"
+sha256 = ""
+manual = false
+
+[[sources]]
+name = "Road network of the whole USA: arcs, by distance"
+size = "road-USA"
+url = "https://www.diag.uniroma1.it/challenge9/data/USA-road-d/USA-road-d.USA.gr.gz"
+file = "USA-road-d.USA.gr.gz"
+page = "https://www.diag.uniroma1.it/challenge9/download.shtml"
+licence = "Public domain, as quoted by a web search from https://www.diag.uniroma1.it/challenge9/download.shtml; the page itself could not be opened"
+snapshot = "9th DIMACS Implementation Challenge (2006)"
+sha256 = ""
+manual = false
+
+[[sources]]
+name = "Road network of the whole USA: coordinates"
+size = "road-USA"
+url = "https://www.diag.uniroma1.it/challenge9/data/USA-road-d/USA-road-d.USA.co.gz"
+file = "USA-road-d.USA.co.gz"
+page = "https://www.diag.uniroma1.it/challenge9/download.shtml"
+licence = "Public domain, as quoted by a web search from https://www.diag.uniroma1.it/challenge9/download.shtml; the page itself could not be opened"
+snapshot = "9th DIMACS Implementation Challenge (2006)"
+sha256 = ""
+manual = false
+
+[[sources]]
+name = "Wikipedia talk pages, with Graphalytics' reference outputs"
+size = "wiki-Talk"
+url = "https://datasets.ldbcouncil.org/graphalytics/wiki-Talk.tar.zst"
+file = "wiki-Talk.tar.zst"
+page = "https://ldbcouncil.org/benchmarks/graphalytics/datasets"
+licence = "No licence read for the data: the page could not be opened. The graph's own origin also applies (`page`)"
+snapshot = "the March 2023 fix or later: LDBC says earlier archives had wrong or missing reference outputs"
+sha256 = ""
+manual = false
+
+[[sources]]
+name = "US patent citations, with Graphalytics' reference outputs"
+size = "cit-Patents"
+url = "https://datasets.ldbcouncil.org/graphalytics/cit-Patents.tar.zst"
+file = "cit-Patents.tar.zst"
+page = "https://ldbcouncil.org/benchmarks/graphalytics/datasets"
+licence = "No licence read for the data: the page could not be opened. The graph's own origin also applies (`page`)"
+snapshot = "the March 2023 fix or later: LDBC says earlier archives had wrong or missing reference outputs"
+sha256 = ""
+manual = false
+
+[[sources]]
+name = "LDBC Datagen social network, scale 7.5, with Graphalytics' reference outputs"
+size = "datagen-7_5-fb"
+url = "https://datasets.ldbcouncil.org/graphalytics/datagen-7_5-fb.tar.zst"
+file = "datagen-7_5-fb.tar.zst"
+page = "https://ldbcouncil.org/benchmarks/graphalytics/datasets"
+licence = "No licence read for the data: the page could not be opened. The graph's own origin also applies (`page`)"
+snapshot = "the March 2023 fix or later: LDBC says earlier archives had wrong or missing reference outputs"
+sha256 = ""
+manual = false
+
+[[sources]]
+name = "Twitter followers, 2009, with Graphalytics' reference outputs"
+size = "twitter_mpi"
+url = "https://datasets.ldbcouncil.org/graphalytics/twitter_mpi.tar.zst"
+file = "twitter_mpi.tar.zst"
+page = "https://ldbcouncil.org/benchmarks/graphalytics/datasets"
+licence = "No licence read for the data: the page could not be opened. The graph's own origin also applies (`page`)"
+snapshot = "the March 2023 fix or later: LDBC says earlier archives had wrong or missing reference outputs"
+sha256 = ""
+manual = false
+
+[sizes.sample]
+what = "A made-up graph of 1,200 nodes in Graphalytics' format (fixture.py): a social part, a street grid, chains and loose nodes"
+data = "sample"
+machine = "any laptop, seconds; CI"
+format = "graphalytics-here"
+files = ["sample/graphalytics/fixture"]
+
+[sizes.karate]
+what = "Zachary's karate club, from datasets/"
+data = "<cache>/karate"
+machine = "any laptop, seconds"
+format = "csv"
+files = ["datasets/karate_edges.csv"]
+nodes = 34
+edges = 78
+skip = ["09-sssp"]
+
+[sizes.lesmis]
+what = "Who appears with whom in Les Miserables, from datasets/"
+data = "<cache>/lesmis"
+machine = "any laptop, seconds"
+format = "csv"
+files = ["datasets/lesmis_edges.csv"]
+nodes = 77
+edges = 254
+skip = ["09-sssp"]
+
+[sizes.florentine]
+what = "Marriages between Florentine families, from datasets/"
+data = "<cache>/florentine"
+machine = "any laptop, seconds"
+format = "csv"
+files = ["datasets/florentine_edges.csv"]
+nodes = 15
+edges = 20
+skip = ["09-sssp"]
+
+[sizes.kite]
+what = "Krackhardt's kite, from datasets/"
+data = "<cache>/kite"
+machine = "any laptop, seconds"
+format = "csv"
+files = ["datasets/kite_edges.csv"]
+nodes = 10
+edges = 18
+skip = ["09-sssp"]
+
+[sizes.example-directed]
+what = "LDBC's own directed example, with its reference outputs"
+data = "<cache>/example-directed"
+machine = "any laptop, seconds"
+format = "graphalytics-here"
+files = ["sample/graphalytics/example-directed"]
+
+[sizes.example-undirected]
+what = "LDBC's own undirected example, with its reference outputs"
+data = "<cache>/example-undirected"
+machine = "any laptop, seconds"
+format = "graphalytics-here"
+files = ["sample/graphalytics/example-undirected"]
+
+[sizes.ca-GrQc]
+what = "Who wrote papers with whom in general relativity; small, for the docs"
+data = "<cache>/ca-GrQc"
+machine = "any laptop; not measured"
+format = "snap"
+files = ["ca-GrQc.txt.gz"]
+directed = false
+laptop = true
+skip = ["09-sssp"]
+
+[sizes.email-Eu-core]
+what = "Who emailed whom in one institution; small and dense, for the docs"
+data = "<cache>/email-Eu-core"
+machine = "any laptop; not measured"
+format = "snap"
+files = ["email-Eu-core.txt.gz"]
+directed = true
+nodes = 1005
+edges = 25571
+laptop = true
+skip = ["09-sssp"]
+
+[sizes.web-Google]
+what = "Web pages and their links"
+data = "<cache>/web-Google"
+machine = "any laptop; not measured"
+format = "snap"
+files = ["web-Google.txt.gz"]
+directed = true
+nodes = 875713
+edges = 5105039
+laptop = true
+skip = ["09-sssp", "10-betweenness"]
+
+[sizes.com-LiveJournal]
+what = "Friendships on LiveJournal: 34,681,189 edges, stored both ways"
+data = "<cache>/com-LiveJournal"
+machine = "a 32 GB laptop; not measured"
+format = "snap"
+files = ["com-lj.ungraph.txt.gz"]
+directed = false
+distinct = true
+nodes = 3997962
+edges = 34681189
+laptop = true
+skip = ["09-sssp", "10-betweenness"]
+
+[sizes.com-Orkut]
+what = "Friendships on Orkut: 117,185,083 edges, stored both ways"
+data = "<cache>/com-Orkut"
+machine = "a 32 GB laptop; not measured"
+format = "snap"
+files = ["com-orkut.ungraph.txt.gz"]
+directed = false
+distinct = true
+nodes = 3072441
+edges = 117185083
+laptop = true
+skip = ["09-sssp", "10-betweenness"]
+
+[sizes.road-NY]
+what = "The streets of New York City, by distance: try the road format here first"
+data = "<cache>/road-NY"
+machine = "any laptop; not measured"
+format = "dimacs"
+files = ["USA-road-d.NY.gr.gz", "USA-road-d.NY.co.gz"]
+laptop = true
+skip = ["10-betweenness"]
+
+[sizes.road-USA]
+what = "The roads of the USA, by distance: long, flat, the opposite of a social graph"
+data = "<cache>/road-USA"
+machine = "a 32 GB laptop; not measured"
+format = "dimacs"
+files = ["USA-road-d.USA.gr.gz", "USA-road-d.USA.co.gz"]
+nodes = 23947347
+edges = 58333344
+laptop = true
+skip = ["10-betweenness"]
+
+[sizes.wiki-Talk]
+what = "Who wrote on whose Wikipedia talk page; checked against LDBC's outputs"
+data = "<cache>/wiki-Talk"
+machine = "any laptop; not measured"
+format = "graphalytics"
+files = ["wiki-Talk.tar.zst"]
+nodes = 2394385
+edges = 5021410
+laptop = true
+skip = ["09-sssp", "10-betweenness"]
+
+[sizes.cit-Patents]
+what = "Which patent cites which; checked against LDBC's outputs"
+data = "<cache>/cit-Patents"
+machine = "a 32 GB laptop; not measured"
+format = "graphalytics"
+files = ["cit-Patents.tar.zst"]
+nodes = 3774768
+edges = 16518948
+laptop = true
+skip = ["09-sssp", "10-betweenness"]
+
+[sizes.datagen-7_5-fb]
+what = "A generated social network with weights, LDBC's smallest; checked against LDBC's outputs, shortest paths too"
+data = "<cache>/datagen-7_5-fb"
+machine = "a 32 GB laptop; not measured"
+format = "graphalytics"
+files = ["datagen-7_5-fb.tar.zst"]
+nodes = 633432
+edges = 34185747
+laptop = true
+skip = ["10-betweenness"]
+
+[sizes.twitter-2010]
+what = "Who follows whom on Twitter, 2010"
+data = "<cache>/twitter-2010"
+machine = "EC2, with CL's approval; see README.md"
+instance = "r7g.4xlarge"
+max_hours = 4
+format = "snap"
+files = ["twitter-2010.txt.gz"]
+directed = true
+distinct = true
+nodes = 41652230
+edges = 1468364884
+skip = ["09-sssp", "10-betweenness"]
+
+[sizes.twitter_mpi]
+what = "Who follows whom on Twitter, 2009: the Twitter graph Graphalytics has, with reference outputs"
+data = "<cache>/twitter_mpi"
+machine = "EC2, with CL's approval; see README.md"
+instance = "r7g.4xlarge"
+max_hours = 6
+format = "graphalytics"
+files = ["twitter_mpi.tar.zst"]
+nodes = 52579678
+edges = 1963263508
+skip = ["09-sssp", "10-betweenness"]
+
+# The Python engines and GAP are pinned in usecases/_engines/pins.toml, which is
+# what compare/compare.py checks a run against; repeated here for the reader.
+[engines]
+ursa = "0.17.0-dev"
+networkx = "3.7"
+igraph = "1.0.0"
+networkit = "11.3"
+gap = "commit 941462c7c42e786e4e006a9211b0576ef78d23f7"
+
+[check]
+rel_tol = 1e-6
