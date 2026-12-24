@@ -122,6 +122,7 @@ use super::node::{
 use super::path_search::{self, PathSearchNode, Search};
 use super::projection::{self, Columns};
 use super::schema_metadata::{SchemaMetadataExec, SchemaMetadataNode};
+use super::subgraph::{self, Subgraph};
 use super::traversal::{self, NodeLabels, Traversal, TraversalParam, TraversalParamType};
 use crate::notices::{NoticeLevel, Notifier};
 use crate::options::IndexLayout;
@@ -215,8 +216,22 @@ impl ExtensionPlanner for GraphPlanner {
             edges: take_input(node.exclude_edges.is_some())?,
             excluded: node.excluded.clone(),
         };
+        // A filter over another graph's edges, in a call its index can answer
+        // (URSA-46).
+        let layout = crate::options::index_layout(session_state.config());
+        let masks = values.is_none()
+            && exclude.plans().next().is_none()
+            && node.outputs.iter().all(|o| subgraph::covers(o, layout));
+        let subgraph = session_state
+            .as_any()
+            .downcast_ref::<datafusion::execution::context::SessionState>()
+            .filter(|_| masks)
+            .and_then(|state| {
+                Subgraph::of(logical_inputs[0], (source, destination), state).map(Arc::new)
+            });
         Ok(Some(Arc::new(GraphAlgorithmExec::new(
             Shape {
+                subgraph,
                 edges: Edges {
                     graph: node.graph.clone(),
                     endpoints: (source, destination),
@@ -757,20 +772,20 @@ impl QueryPlanner for UrsaQueryPlanner {
 /// A graph node's edge input: where its endpoints are, and how its index is
 /// cached.
 #[derive(Debug, Clone)]
-struct Edges {
-    graph: String,
+pub(super) struct Edges {
+    pub(super) graph: String,
     /// The source and destination columns of the first input.
     endpoints: (usize, usize),
     id_type: DataType,
     /// The edge plan's fingerprint, or `None` if it cannot be cached.
-    fingerprint: Option<String>,
+    pub(super) fingerprint: Option<String>,
     /// The graph's vertex keys, if it has a vertex table.
-    vertices: Option<VertexInput>,
+    pub(super) vertices: Option<VertexInput>,
 }
 
 /// A graph node's vertex keys: a plan of one column (see the module docs).
 #[derive(Debug, Clone)]
-struct VertexInput {
+pub(super) struct VertexInput {
     plan: Arc<dyn ExecutionPlan>,
     /// The keys' plan's fingerprint, or `None` if it cannot be cached.
     fingerprint: Option<String>,
@@ -782,7 +797,7 @@ struct VertexInput {
 
 /// A vertex table and its key, as a refusal of its keys names them.
 #[derive(Debug, Clone)]
-struct KeyNames {
+pub(super) struct KeyNames {
     table: String,
     key: String,
 }
@@ -815,6 +830,9 @@ fn close_keys(
 #[derive(Debug, Clone)]
 struct Shape {
     edges: Edges,
+    /// The graph its edges are a filter of, when every output can be
+    /// computed on that graph's index ([`super::subgraph`]).
+    subgraph: Option<Arc<Subgraph>>,
     outputs: Vec<Output>,
     per_node: bool,
     /// The outputs as `EXPLAIN` shows them.
@@ -828,14 +846,14 @@ struct Shape {
 
 /// The weighted edge plan, and where its columns are.
 #[derive(Debug, Clone)]
-struct WeightedInput {
-    plan: Arc<dyn ExecutionPlan>,
+pub(super) struct WeightedInput {
+    pub(super) plan: Arc<dyn ExecutionPlan>,
     source: usize,
     destination: usize,
     /// One column per weight expression, in the node's order.
-    weights: Vec<usize>,
+    pub(super) weights: Vec<usize>,
     /// The weighted plan's fingerprint, or `None` if it cannot be cached.
-    fingerprint: Option<String>,
+    pub(super) fingerprint: Option<String>,
 }
 
 /// The nodes and edges a call leaves out of the graph (URSA-131): its last
@@ -1074,7 +1092,22 @@ impl ExecutionPlan for GraphAlgorithmExec {
         let schema = Arc::clone(shape.columns.schema());
         let batch_size = context.session_config().batch_size();
         let run = async move {
-            let (index, weights) = verified_index(&shape.edges, input, weighted, &context).await?;
+            let masked = match &shape.subgraph {
+                Some(s) => {
+                    let needs = subgraph::Needs::of(&shape.outputs);
+                    subgraph::masked(s, &shape.edges, &input, weighted.as_ref(), needs, &context)
+                        .await?
+                }
+                None => None,
+            };
+            let (index, weights, view) = match masked {
+                Some(m) => (m.index, m.weights, Some(m.view)),
+                None => {
+                    let (index, weights) =
+                        verified_index(&shape.edges, input, weighted, &context).await?;
+                    (index, weights, None)
+                }
+            };
             if let Some(slot) = &shape.index_slot {
                 slot.put(Arc::clone(&index));
             }
@@ -1105,7 +1138,8 @@ impl ExecutionPlan for GraphAlgorithmExec {
                 excluded: &exclude.excluded,
                 notifier: &notifier,
             }
-            .exclusion(&index, nodes, edges)?;
+            .exclusion(&index, nodes, edges)?
+            .or(view.map(kernels::Exclusion::Filtered));
             // The kernels are CPU-bound and parallel (rayon): keep them off
             // the async workers (inline in the browser, which has none).
             let batch = crate::run_blocking(move || {
@@ -1119,7 +1153,10 @@ impl ExecutionPlan for GraphAlgorithmExec {
                 }
                 if !assumed.is_empty()
                     && notifier.level() >= NoticeLevel::On
-                    && index.looks_one_way()
+                    && match &excluded {
+                        Some(kernels::Exclusion::Filtered(view)) => view.looks_one_way(&index),
+                        _ => index.looks_one_way(),
+                    }
                 {
                     notifier.say(NoticeLevel::On, || {
                         super::functions::one_way_notice(&shape.edges.graph, &assumed)
@@ -1788,7 +1825,7 @@ impl PhysicalOptimizerRule for KeepEdgeOrder {
 }
 
 /// `plan` with its round-robin repartitions removed.
-fn without_round_robin(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
+pub(super) fn without_round_robin(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
     plan.transform_up(|node| {
         if let Some(repartition) = node.downcast_ref::<RepartitionExec>() {
             if matches!(repartition.partitioning(), Partitioning::RoundRobinBatch(_)) {
@@ -1817,7 +1854,7 @@ fn weighted_keys(weighted: &WeightedInput) -> Vec<usize> {
 /// that does not depend on the run or the thread count: true unless it has
 /// a join, an aggregate, a repartition, a merge of partitions or a union. A
 /// nested graph node emits its rows in a fixed order, whatever its inputs.
-fn preserves_order(plan: &Arc<dyn ExecutionPlan>) -> bool {
+pub(super) fn preserves_order(plan: &Arc<dyn ExecutionPlan>) -> bool {
     let mut preserves = true;
     let _ = plan.apply(|node| {
         if node.downcast_ref::<GraphAlgorithmExec>().is_some()
@@ -1870,7 +1907,7 @@ fn sorted(plan: Arc<dyn ExecutionPlan>, keys: &[usize]) -> Result<Arc<dyn Execut
 /// The index cache key for the edges `input` reads, if they can be cached:
 /// with a vertex table, the keys' plan and files too, so a change to the
 /// vertex table builds the index afresh.
-async fn index_key(
+pub(super) async fn index_key(
     shape: &Edges,
     input: &Arc<dyn ExecutionPlan>,
     context: &TaskContext,
@@ -2201,7 +2238,7 @@ fn between_nodes(index: &GraphIndex, src: &ArrayRef, dst: &ArrayRef) -> Result<B
 /// time as the rows are read. The first bad weight is reported once every
 /// row has been read, after any error in building the index from those
 /// rows, as when the weights were evaluated after the build.
-struct WeightReader {
+pub(super) struct WeightReader {
     columns: Vec<usize>,
     values: Vec<Vec<f64>>,
     error: Option<DataFusionError>,
@@ -2209,7 +2246,7 @@ struct WeightReader {
 
 impl WeightReader {
     /// A reader of the columns `columns`, sized for `rows` rows.
-    fn new(columns: &[usize], rows: usize) -> Self {
+    pub(super) fn new(columns: &[usize], rows: usize) -> Self {
         Self {
             columns: columns.to_vec(),
             values: columns.iter().map(|_| Vec::with_capacity(rows)).collect(),
@@ -2217,7 +2254,7 @@ impl WeightReader {
         }
     }
 
-    fn push(&mut self, batch: &RecordBatch) {
+    pub(super) fn push(&mut self, batch: &RecordBatch) {
         if self.error.is_some() {
             return;
         }
@@ -2238,7 +2275,7 @@ impl WeightReader {
     }
 
     /// One `f64` per row read, per column, or the first bad weight.
-    fn finish(self) -> Result<Vec<Vec<f64>>> {
+    pub(super) fn finish(self) -> Result<Vec<Vec<f64>>> {
         match self.error {
             Some(e) => Err(e),
             None => Ok(self.values),

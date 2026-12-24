@@ -2091,3 +2091,58 @@ async fn a_session_dropped_without_a_flush_keeps_its_reverse_adjacency() {
         "the reverse adjacency was not appended"
     );
 }
+
+/// A graph over a filter of `ties` is answered from the stored index of the
+/// whole table through a mask of its edges, so a new session loads that one
+/// and builds none (URSA-46), with the rows its own index gives.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subgraph_masks_the_stored_index_of_the_whole_table() {
+    let fixture = Fixture::new(300_000).await;
+    let first = open(&fixture.db()).await;
+    ok(
+        &first,
+        "CREATE VIEW some AS SELECT * FROM ties WHERE src % 10 < 6 AND dst % 7 <> 1;
+         CREATE PROPERTY GRAPH part EDGE TABLES
+             (some SOURCE KEY (src) DESTINATION KEY (dst));",
+    )
+    .await;
+    ok(&first, "SELECT * FROM degree(g)").await;
+    assert_eq!(counts(&first), (1, 0));
+    close(first);
+
+    let queries = [
+        "SELECT * FROM degree(part)",
+        "SELECT * FROM core_number(part)",
+        "SELECT * FROM connected_components(part)",
+        "SELECT * FROM bridges(part)",
+        "SELECT * FROM describe(part)",
+    ];
+    let second = open(&fixture.db()).await;
+    let mut masked = Vec::new();
+    for sql in queries {
+        masked.push(ok(&second, sql).await);
+        assert_eq!(counts(&second), (0, 1), "{sql}");
+    }
+    close(second);
+    // Only the whole table's index is in the store, with what was built late.
+    let third = open(&fixture.db()).await;
+    ok(&third, "SET ursa.subgraph_mask = false").await;
+    for (sql, masked) in queries.iter().zip(&masked) {
+        assert_eq!(&ok(&third, sql).await, masked, "{sql}");
+    }
+    assert_eq!(counts(&third), (1, 0));
+    close(third);
+
+    // Few edges kept, and their reverse adjacency read: an index of their own
+    // is the faster way, and the whole table's is not loaded to find that out.
+    let fourth = open(&fixture.db()).await;
+    ok(
+        &fourth,
+        "CREATE VIEW few AS SELECT * FROM ties WHERE src % 10 = 6;
+         CREATE PROPERTY GRAPH tenth EDGE TABLES
+             (few SOURCE KEY (src) DESTINATION KEY (dst));",
+    )
+    .await;
+    ok(&fourth, "SELECT * FROM degree(tenth, direction => 'in')").await;
+    assert_eq!(counts(&fourth), (1, 0));
+}
