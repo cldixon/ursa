@@ -18,9 +18,12 @@
 //   agent, scripts/agent.ts, on one session);
 // - `workspace`: tests/console-workspace.ts (the paired workspace in the
 //   page: graph tabs with owners, the presence chip and Pause, halos, and
-//   proposals previewed and applied, with scripts/agent.ts as the agent).
+//   proposals previewed and applied, with scripts/agent.ts as the agent);
+// - `demo-airlines`: tests/console-demo-airlines.ts (the demo of
+//   usecases/airlines/console-demo, start to finish, on the in-repo sample;
+//   it needs python3).
 //
-// Each starts `ursa serve` itself (seven of them on a root of their own), so
+// Each starts `ursa serve` itself (eight of them on a root of their own), so
 // each runs as a process of its own, on a port of its own: the first on PORT,
 // the next on PORT + 1, and so on. The binary is a build with `--features
 // serve` (by default $CARGO_TARGET_DIR/release/ursa; URSA_BIN= also names
@@ -48,6 +51,7 @@ const SUITES: Record<string, string> = {
   inspector: "console-inspector.ts",
   paired: "console-paired.ts",
   workspace: "console-workspace.ts",
+  "demo-airlines": "console-demo-airlines.ts",
 };
 /** A suite that has not finished in this long has hung. */
 const TIMEOUT_MS = 15 * 60_000;
@@ -149,7 +153,7 @@ const passed = (o: Outcome) => o.code === 0 && o.finished && o.failed.length ===
 console.log("\n=== summary\n");
 for (const o of outcomes) {
   const how = passed(o) ? "passed" : [o.failed.length && `${o.failed.length} failed`, !o.finished && `did not finish (exit ${o.code})`].filter(Boolean).join(", ");
-  console.log(`${passed(o) ? "ok  " : "FAIL"} ${o.name.padEnd(9)} ${String(o.ok).padStart(4)} ok, ${how} (${o.seconds.toFixed(0)} s)`);
+  console.log(`${passed(o) ? "ok  " : "FAIL"} ${o.name.padEnd(13)} ${String(o.ok).padStart(4)} ok, ${how} (${o.seconds.toFixed(0)} s)`);
 }
 const bad = outcomes.filter((o) => !passed(o));
 for (const o of bad) {

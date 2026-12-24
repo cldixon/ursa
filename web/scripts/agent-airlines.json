@@ -1,0 +1,393 @@
+{
+  "name": "What if this airport closed?",
+  "about": "The human selects an airport on their map and asks, in a note; the agent closes it with exclude =>, draws the towns that lose their last way in, writes up the finding with its evidence, and proposes the step that shows them on the human's map. Each further note adds its airports to the list.",
+  "needs": "The database and the drawing of usecases/airlines/console-demo/README.md.",
+  "vars": {
+    "closed": {
+      "table": []
+    }
+  },
+  "steps": [
+    {
+      "op": "repeat",
+      "steps": [
+        {
+          "op": "wait.note",
+          "args": {
+            "pending": true
+          },
+          "save": "asked",
+          "pause": 0,
+          "say": "Wait for a question in the Record."
+        },
+        {
+          "op": "query",
+          "args": {
+            "sql": [
+              "WITH asked AS (",
+              "  SELECT id AS code, graph FROM explorer.selection",
+              "  WHERE client = ${sql:asked.client.id}",
+              "    AND graph = coalesce(${sql:asked.note.anchor.selection.graph}, graph)",
+              "), named AS (",
+              "  SELECT code FROM network",
+              "  WHERE regexp_like(${sql:asked.note.text}, '\\b' || code || '\\b')",
+              "), closed AS (",
+              "  SELECT code, city, passengers, (code IN (${sql:closed.table[*].code})) IS NOT TRUE AS fresh",
+              "  FROM network",
+              "  WHERE code IN (SELECT code FROM asked) OR code IN (SELECT code FROM named) OR code IN (${sql:closed.table[*].code})",
+              ")",
+              "SELECT code, city, bool_or(fresh) OVER () AS fresh,",
+              "       bool_or(fresh) OVER () OR ${sql:asked.note.anchor.proposal} IS NOT NULL AS go,",
+              "       first_value(code) OVER (ORDER BY fresh DESC, passengers DESC NULLS LAST, code) AS newest,",
+              "       coalesce((SELECT max(graph) FROM asked), ${sql:closed.row.tab}) AS tab",
+              "FROM closed ORDER BY closed.fresh, passengers DESC NULLS LAST, code"
+            ]
+          },
+          "save": "closed",
+          "say": "Which airports? The asker's selection (the note's, if it carries one), a code the note names, and those closed before."
+        },
+        {
+          "op": "note.post",
+          "when": "!$closed.row.go",
+          "args": {
+            "text": "Which airport? Select one or more on your map, attach the selection to a note, and I'll close them."
+          },
+          "say": "Nothing new to close: say how to ask."
+        },
+        {
+          "op": "query",
+          "when": "$closed.row.fresh",
+          "args": {
+            "sql": [
+              "WITH after AS (",
+              "  SELECT id, connected_components AS piece",
+              "  FROM connected_components(flights, exclude => [${sql:closed.table[*].code}])",
+              "), main AS (",
+              "  SELECT piece FROM after GROUP BY piece ORDER BY count(*) DESC LIMIT 1",
+              ")",
+              "SELECT t.code, t.city, t.passengers",
+              "FROM after JOIN network t ON t.code = after.id",
+              "WHERE after.piece <> (SELECT piece FROM main)",
+              "ORDER BY t.passengers DESC NULLS LAST, t.code"
+            ]
+          },
+          "save": "towns",
+          "say": "Close them for one call: which towns are left outside the main network?"
+        },
+        {
+          "op": "graph.open",
+          "when": [
+            "$closed.row.fresh",
+            "$towns.table[0]"
+          ],
+          "args": {
+            "text": "SELECT code, passengers FROM network WHERE code IN (${sql:closed.table[*].code}, ${sql:towns.table[*].code}) AS nodes(code) ON flights",
+            "new": true,
+            "title": "${and:closed.table[*].code} closed"
+          },
+          "save": "mine",
+          "say": "A tab of my own: the closed airports and the towns that hang on them."
+        },
+        {
+          "op": "graph.find",
+          "when": [
+            "$closed.row.fresh",
+            "$towns.table[0]"
+          ],
+          "args": {
+            "graph": "$mine.graph",
+            "command": ".find WHERE code IN (${sql:towns.table[*].code})"
+          },
+          "say": "Select the towns there: they light up in my tab."
+        },
+        {
+          "op": "query",
+          "when": [
+            "$closed.row.fresh",
+            "$towns.table[0]"
+          ],
+          "args": {
+            "sql": [
+              "SELECT count(*) AS towns, sum(passengers) AS passengers,",
+              "       sum(coalesce(passengers, 1)) AS weight,",
+              "       (SELECT string_agg(city, '; ') FROM (",
+              "          SELECT city FROM network WHERE code IN (${sql:towns.table[*].code})",
+              "          ORDER BY passengers DESC NULLS LAST, code LIMIT 3)) AS busiest",
+              "FROM network WHERE code IN (${sql:towns.table[*].code})"
+            ]
+          },
+          "save": "total",
+          "say": "How many people board there in a year?"
+        },
+        {
+          "op": "query",
+          "when": [
+            "$closed.row.fresh",
+            "$towns.table[0]",
+            "!$closed.table[1]"
+          ],
+          "args": {
+            "sql": [
+              "SELECT CASE count(*) WHEN 0 THEN 'No other airport''s closing strands more.'",
+              "       ELSE count(*) || ' other airports would each strand more.' END AS verdict",
+              "FROM articulation_points(flights,",
+              "       values => (SELECT code, coalesce(passengers, 1) FROM airports))",
+              "WHERE id NOT IN (${sql:closed.table[*].code}) AND stranded_weight > ${total.row.weight}"
+            ]
+          },
+          "save": "rank",
+          "say": "Does any other single closure strand more? One call checks every airport."
+        },
+        {
+          "op": "query",
+          "when": [
+            "$closed.row.fresh",
+            "$towns.table[0]",
+            "$closed.table[1]"
+          ],
+          "args": {
+            "sql": [
+              "WITH alone AS (",
+              "  SELECT h.code AS hub, c.id, c.connected_components AS piece",
+              "  FROM (SELECT code FROM network WHERE code IN (${sql:closed.table[*].code})) h,",
+              "       LATERAL connected_components(flights, exclude => h.code) c",
+              "), sizes AS (",
+              "  SELECT hub, piece, row_number() OVER (PARTITION BY hub ORDER BY count(*) DESC) AS place",
+              "  FROM alone GROUP BY hub, piece",
+              ")",
+              "SELECT code, city, passengers FROM network",
+              "WHERE code IN (${sql:towns.table[*].code})",
+              "  AND code NOT IN (SELECT a.id FROM alone a JOIN sizes s ON s.hub = a.hub AND s.piece = a.piece",
+              "                   WHERE s.place > 1)",
+              "ORDER BY passengers DESC NULLS LAST, code"
+            ]
+          },
+          "save": "both",
+          "say": "Which towns would survive each closing alone, and are cut off by all of them together?"
+        },
+        {
+          "op": "graph.find",
+          "when": [
+            "$closed.row.fresh",
+            "$towns.table[0]",
+            "$closed.table[1]",
+            "$both.table[0]",
+            "$closed.row.tab"
+          ],
+          "args": {
+            "graph": "$closed.row.tab",
+            "command": ".find WHERE code IN (${sql:both.table[*].code})"
+          },
+          "say": "Light up, on the asker's map, the towns that only the closings together cut off."
+        },
+        {
+          "op": "query",
+          "when": [
+            "$closed.row.go",
+            "$towns.table[0]",
+            "$closed.row.tab"
+          ],
+          "args": {
+            "sql": [
+              "WITH ends AS (",
+              "  SELECT src AS hub, dst AS town FROM routes UNION SELECT dst, src FROM routes",
+              ")",
+              "SELECT hub, count(*) AS towns",
+              "FROM ends",
+              "WHERE hub IN (${sql:closed.table[*].code})",
+              "  AND town NOT IN (SELECT id FROM explorer.nodes WHERE graph = ${sql:closed.row.tab})",
+              "GROUP BY hub HAVING bool_and(town IN (${sql:towns.table[*].code}))",
+              "ORDER BY hub = ${sql:closed.row.newest} DESC, towns DESC LIMIT 1"
+            ]
+          },
+          "save": "missing",
+          "say": "Which stranded towns are missing from the asker's map, and which hub's expansion would add just them? Asked before the finding, so that the finding and the proposal are side by side in the Record."
+        },
+        {
+          "op": "finding.post",
+          "when": [
+            "$closed.row.fresh",
+            "$towns.table[0]"
+          ],
+          "args": {
+            "state": "drafting",
+            "graph": "$mine.graph",
+            "steps": [
+              "$towns.entry"
+            ]
+          },
+          "save": "draft",
+          "say": "Start a finding, still drafting.",
+          "pause": 1500
+        },
+        {
+          "op": "finding.set",
+          "when": [
+            "$closed.row.fresh",
+            "$towns.table[0]",
+            "!$closed.table[1]",
+            "$total.row.passengers"
+          ],
+          "args": {
+            "id": "$draft.id",
+            "state": "new",
+            "claim": "Closing ${and:closed.table[*].code} strands ${n:total.row.towns|town} and ${n:total.row.passengers} passengers a year",
+            "body": "They have no other way into the network. The busiest: ${total.row.busiest}. ${rank.row.verdict}",
+            "steps": [
+              "$towns.entry",
+              "$total.entry",
+              "$rank.entry"
+            ]
+          },
+          "save": "said",
+          "say": "The finding is ready: one airport, with passengers."
+        },
+        {
+          "op": "finding.set",
+          "when": [
+            "$closed.row.fresh",
+            "$towns.table[0]",
+            "!$closed.table[1]",
+            "!$total.row.passengers"
+          ],
+          "args": {
+            "id": "$draft.id",
+            "state": "new",
+            "claim": "Closing ${and:closed.table[*].code} strands ${n:total.row.towns|town}",
+            "body": "They have no other way into the network. Among them: ${total.row.busiest}. ${rank.row.verdict} This data has no passenger counts.",
+            "steps": [
+              "$towns.entry",
+              "$total.entry",
+              "$rank.entry"
+            ]
+          },
+          "save": "said",
+          "say": "The finding is ready: one airport, from data without passengers."
+        },
+        {
+          "op": "finding.set",
+          "when": [
+            "$closed.row.fresh",
+            "$towns.table[0]",
+            "$closed.table[1]",
+            "$total.row.passengers",
+            "$both.table[0]"
+          ],
+          "args": {
+            "id": "$draft.id",
+            "state": "new",
+            "claim": "Closing ${and:closed.table[*].code} strands ${n:total.row.towns|town} and ${n:total.row.passengers} passengers a year",
+            "body": "${n:both.table.length|town} would survive any one of these closings alone, but not all together: ${and:both.table[*].code}. The busiest of the ${n:total.row.towns}: ${total.row.busiest}.",
+            "steps": [
+              "$towns.entry",
+              "$total.entry",
+              "$both.entry"
+            ]
+          },
+          "save": "said",
+          "say": "The finding is ready: several airports, and towns only together they cut off, with passengers."
+        },
+        {
+          "op": "finding.set",
+          "when": [
+            "$closed.row.fresh",
+            "$towns.table[0]",
+            "$closed.table[1]",
+            "$total.row.passengers",
+            "!$both.table[0]"
+          ],
+          "args": {
+            "id": "$draft.id",
+            "state": "new",
+            "claim": "Closing ${and:closed.table[*].code} strands ${n:total.row.towns|town} and ${n:total.row.passengers} passengers a year",
+            "body": "No town hangs on the closings together that one of them alone would not cut off. The busiest of the ${n:total.row.towns}: ${total.row.busiest}.",
+            "steps": [
+              "$towns.entry",
+              "$total.entry",
+              "$both.entry"
+            ]
+          },
+          "save": "said",
+          "say": "The finding is ready: several airports, with passengers."
+        },
+        {
+          "op": "finding.set",
+          "when": [
+            "$closed.row.fresh",
+            "$towns.table[0]",
+            "$closed.table[1]",
+            "!$total.row.passengers",
+            "$both.table[0]"
+          ],
+          "args": {
+            "id": "$draft.id",
+            "state": "new",
+            "claim": "Closing ${and:closed.table[*].code} strands ${n:total.row.towns|town}",
+            "body": "${n:both.table.length|town} would survive any one of these closings alone, but not all together: ${and:both.table[*].code}. Among the ${n:total.row.towns}: ${total.row.busiest}. This data has no passenger counts.",
+            "steps": [
+              "$towns.entry",
+              "$total.entry",
+              "$both.entry"
+            ]
+          },
+          "save": "said",
+          "say": "The finding is ready: several airports, and towns only together they cut off, from data without passengers."
+        },
+        {
+          "op": "finding.set",
+          "when": [
+            "$closed.row.fresh",
+            "$towns.table[0]",
+            "$closed.table[1]",
+            "!$total.row.passengers",
+            "!$both.table[0]"
+          ],
+          "args": {
+            "id": "$draft.id",
+            "state": "new",
+            "claim": "Closing ${and:closed.table[*].code} strands ${n:total.row.towns|town}",
+            "body": "No town hangs on the closings together that one of them alone would not cut off. Among the ${n:total.row.towns}: ${total.row.busiest}. This data has no passenger counts.",
+            "steps": [
+              "$towns.entry",
+              "$total.entry",
+              "$both.entry"
+            ]
+          },
+          "save": "said",
+          "say": "The finding is ready: several airports, from data without passengers."
+        },
+        {
+          "op": "finding.post",
+          "when": [
+            "$closed.row.fresh",
+            "!$towns.table[0]"
+          ],
+          "args": {
+            "claim": "Closing ${and:closed.table[*].code} strands nobody",
+            "body": "Every airport left still has a way into the network: busy is not the same as fragile.",
+            "steps": [
+              "$towns.entry"
+            ]
+          },
+          "say": "No town is cut off: that is a finding too."
+        },
+        {
+          "op": "proposal.post",
+          "when": [
+            "$closed.row.go",
+            "$towns.table[0]",
+            "$closed.row.tab",
+            "$missing.row"
+          ],
+          "args": {
+            "summary": "Show the ${n:missing.row.towns|stranded town} that only ${missing.row.hub} reaches",
+            "command": ".expand ${missing.row.hub}",
+            "graph": "$closed.row.tab"
+          },
+          "save": "proposal",
+          "say": "Propose that step on the asker's map: theirs to preview and apply."
+        }
+      ]
+    }
+  ]
+}

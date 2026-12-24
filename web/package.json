@@ -40,6 +40,7 @@
     "test:console-inspector": "bun tests/console-inspector.ts",
     "test:console-paired": "bun tests/console-paired.ts",
     "test:console-workspace": "bun tests/console-workspace.ts",
+    "test:console-demo-airlines": "bun tests/console-demo-airlines.ts",
     "test:console-all": "bun tests/console-all.ts",
     "preview": "bun scripts/preview.ts"
   }
