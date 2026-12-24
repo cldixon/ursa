@@ -59,8 +59,8 @@ pub(crate) const TREE_MIN_GRAPH: u64 = 1_000_000;
 pub(crate) const TREE_MIN_QUEUE: usize = 1 << 11;
 /// As [`TREE_MIN_GRAPH`], for [`super::shortest_path_weighted`], which takes
 /// another pass too ([`first_settled_parents`]) and may meet its target at
-/// any moment: 1.1 to 1.6 times as long handed over at 1M and 1.5M edges, and
-/// no longer from 2M on.
+/// any moment: on one thread 1.1 to 1.6 times as long handed over at 1M and
+/// 1.5M edges, about as long at 2M, and shorter from there on.
 pub(crate) const PATH_MIN_GRAPH: u64 = 2_000_000;
 /// The edges of an average node that are to weigh at most `delta`: one, so
 /// that paths of light edges alone tend to die out rather than branch (see
