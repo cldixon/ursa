@@ -213,6 +213,7 @@ pub enum Ended {
 /// one by one: past it the pass ends with [`Ended::TooMany`], the last level
 /// visited kept in `scratch` ([`Scratch::last`]), so the caller can go on
 /// another way; `None` for no limit.
+#[allow(clippy::too_many_arguments)]
 pub fn ending_at(
     topo: &Topology,
     step: Step,
@@ -413,7 +414,7 @@ pub fn walks_by_length(
 mod tests {
     use super::*;
 
-    const GO: AtomicBool = AtomicBool::new(false);
+    static GO: AtomicBool = AtomicBool::new(false);
 
     fn random(n: u32, m: usize, seed: u64) -> Vec<(u32, u32)> {
         let mut x = seed;
