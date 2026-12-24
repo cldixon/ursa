@@ -1129,15 +1129,17 @@ export function createResults({ mount, session }) {
     const text = `${name} is looking at ${box.count.toLocaleString("en-US")}`;
     if (looking.textContent !== text) looking.textContent = text;
     looking.hidden = false;
-    const w = overlay.clientWidth;
-    const h = overlay.clientHeight;
-    const lw = looking.offsetWidth;
-    // Right of the selection, level with its top; left of it if there is no room.
-    let x = box.right + 8;
-    if (x + lw > w - 6) x = Math.max(6, box.left - 8 - lw);
-    const y = Math.min(Math.max(6, box.top - 2), h - 30);
-    looking.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+    // Beside the selection, clear of the bars and the legend; where the
+    // nodes are far apart or out of view, the legend says it instead.
+    const at = pane.otherLabelSpot({ width: looking.offsetWidth, height: looking.offsetHeight }, covers());
+    looking.hidden = !at;
+    if (at) looking.style.transform = `translate(${Math.round(at.x)}px, ${Math.round(at.y)}px)`;
+    if (lookingInLegend !== (at ? null : text)) showLegend();
   }
+  /** What the layer covers of the canvas at its top and its bottom, in CSS pixels. */
+  const covers = () => ({ top: banner.hidden && behindBar.hidden ? 0 : 52, bottom: 44 });
+  /** What the legend says of the others' selection in place of the label beside it, or null. */
+  let lookingInLegend = null;
 
   /** The legend: only what applies. */
   function showLegend() {
@@ -1145,7 +1147,8 @@ export function createResults({ mount, session }) {
     const name = other ? lookerName() : null;
     const items = [];
     if (mine) items.push(["you", "Your selection"]);
-    if (other && name) items.push(["agent", `${name}'s`]);
+    lookingInLegend = other && name && looking.hidden ? `${name} is looking at ${other.toLocaleString("en-US")}` : null;
+    if (other && name) items.push(["agent", lookingInLegend ?? `${name}'s`]);
     if (previewing && !previewing.temp) items.push(["ghost", "Proposed, not applied"]);
     legend.hidden = items.length === 0;
     legend.replaceChildren(
@@ -1212,7 +1215,8 @@ export function createResults({ mount, session }) {
     } else {
       previewing = { proposal, tab, temp: false, back, ...counts };
       try {
-        if (r.delta?.byteLength) pane.preview(r.delta);
+        // (The banner comes: the ghosts are brought into view under it.)
+        if (r.delta?.byteLength) pane.preview(r.delta, { covers: { ...covers(), top: 52 } });
       } catch (e) {
         previewing = null;
         paired.preview(proposal.id, false).catch(() => {});
@@ -1263,7 +1267,7 @@ export function createResults({ mount, session }) {
     if (p) {
       previewing = null;
       banner.hidden = true;
-      if (!p.temp) pane?.exitPreview();
+      if (!p.temp) pane?.exitPreview({ accept: true });
       emitPreview(null);
     }
     if (r.graph && r.ugr) {
@@ -1276,7 +1280,7 @@ export function createResults({ mount, session }) {
       await tab.pending;
     } else {
       const tab = tabOfGraph(proposal.graph);
-      if (tab && drawnFor === tab && pane?.isOpen() && !tab.behind) await pane.applyExplored(r, proposal.command);
+      if (tab && drawnFor === tab && pane?.isOpen() && !tab.behind) await pane.applyExplored(r, proposal.command, { theirs: ownerKind(proposal.by) !== "you" });
       else if (tab) {
         tab.saved = null;
         if (shownNow(tab) || tab === selected) await drawGraph(tab, { fresh: true });
@@ -1442,7 +1446,7 @@ export function createResults({ mount, session }) {
     overlay: () => ({
       behind: behindBar.hidden || !overlay.isConnected ? null : behindBar.textContent,
       banner: banner.hidden ? null : banner.textContent,
-      looking: looking.hidden || !overlay.isConnected ? null : looking.textContent,
+      looking: !overlay.isConnected ? null : looking.hidden ? lookingInLegend : looking.textContent,
       legend: legend.hidden || !overlay.isConnected ? null : legend.textContent,
     }),
     /** The graph pane, once made. */

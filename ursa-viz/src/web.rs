@@ -1138,6 +1138,40 @@ impl GraphView {
         Some(vec![l, t, r, b, count as f32])
     }
 
+    /// Mark `nodes` as new (what the last step added), and no other: a
+    /// solid ring round each, in the theme's agent colour (`theirs`) or its
+    /// selection colour, and their names placed before the rest
+    /// ([`GraphView::labels`]). The next delta applied clears it.
+    #[wasm_bindgen(js_name = setFresh)]
+    pub fn set_fresh(&mut self, nodes: &[u32], theirs: bool) {
+        self.view
+            .set_fresh(&self.device, &self.queue, nodes, theirs);
+    }
+
+    /// The nodes marked as new ([`GraphView::set_fresh`]), in index order.
+    pub fn fresh(&self) -> Vec<u32> {
+        self.view.fresh().to_vec()
+    }
+
+    /// How many canvas pixels a CSS pixel is: another client's rings, the
+    /// new nodes' and a preview's ghosts are so many times as large. 1 by
+    /// default.
+    #[wasm_bindgen(js_name = setPixelRatio)]
+    pub fn set_pixel_ratio(&mut self, ratio: f32) {
+        if ratio.is_finite() && ratio > 0.0 {
+            self.view.renderer_mut().pixel_ratio = ratio;
+        }
+    }
+
+    /// Where a preview's ghosts are drawn ([`GraphView::set_ghost`]), and
+    /// the nodes they hang from: `[left, top, right, bottom]` in canvas
+    /// pixels, or `undefined` with none.
+    #[wasm_bindgen(js_name = ghostBox)]
+    pub fn ghost_box(&self) -> Option<Vec<f32>> {
+        let (l, t, r, b) = self.view.ghost_box()?;
+        Some(vec![l, t, r, b])
+    }
+
     /// Preview a delta (paired mode's proposal: `bytes` is the UGR delta
     /// `graph.explore` would return for it): the nodes and edges it would
     /// add, and the removed nodes it would show again, are drawn as ghosts

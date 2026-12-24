@@ -813,7 +813,9 @@ impl LiveResult {
 /// Give the new nodes without a position one: beside the placed node a
 /// new edge joins each to, the `k`-th around a node `k` golden angles
 /// round and a little farther out; or, with no such edge, around the
-/// middle of the drawing. What a delta's new nodes start from
+/// middle of the drawing. A place a node is drawn at already is passed
+/// over, so that a new node beside a hub is not lost among the neighbours
+/// drawn there ([`Taken`]). What a delta's new nodes start from
 /// ([`LiveResult::apply`]), and where a preview draws them
 /// ([`crate::ghost`]).
 ///
@@ -846,6 +848,7 @@ pub(crate) fn place_beside(
         None => ((0.0, 0.0), 1.0),
     };
     let mut children: HashMap<usize, u32> = HashMap::new();
+    let mut taken = Taken::new(x, y, step, new_x.len());
     let mut beside = |nx: &mut [f32], ny: &mut [f32], i: usize, parent: Option<usize>| {
         let (px, py) = match parent {
             None => centre,
@@ -853,10 +856,17 @@ pub(crate) fn place_beside(
             Some(p) => (nx[p - from], ny[p - from]),
         };
         let k = children.entry(parent.unwrap_or(usize::MAX)).or_insert(0);
-        let (angle, r) = (*k as f32 * GOLDEN_ANGLE, step * ((*k + 1) as f32).sqrt());
-        *k += 1;
-        nx[i - from] = px + r * angle.cos();
-        ny[i - from] = py + r * angle.sin();
+        let around = taken.around(parent.filter(|&p| p < from));
+        let (at_x, at_y) = loop {
+            let (angle, r) = (*k as f32 * GOLDEN_ANGLE, step * ((*k + 1) as f32).sqrt());
+            *k += 1;
+            let at = (px + r * angle.cos(), py + r * angle.sin());
+            if *k as usize > around.passes || !around.has(at) {
+                break at;
+            }
+        };
+        nx[i - from] = at_x;
+        ny[i - from] = at_y;
     };
     // A node placed in one pass can be the parent in the next: a chain
     // of new nodes takes a pass a link.
@@ -880,6 +890,103 @@ pub(crate) fn place_beside(
         if new_x[i - from].is_nan() {
             beside(new_x, new_y, i, None);
         }
+    }
+}
+
+/// The most nodes whose surroundings are read for [`place_beside`]: each
+/// is a pass over every position. Past that, nodes are placed blind, as
+/// around a node that is new itself.
+const MAX_AROUND: usize = 8;
+
+/// Where nodes are drawn already around the ones [`place_beside`] places
+/// new nodes beside, read when first asked.
+struct Taken<'a> {
+    x: &'a [f32],
+    y: &'a [f32],
+    step: f32,
+    /// How many nodes are being placed.
+    new: usize,
+    around: HashMap<usize, Around>,
+    none: Around,
+}
+
+/// The nodes drawn around one, for the places near it.
+#[derive(Default)]
+struct Around {
+    /// In cells of [`Around::apart`], each `x, y`.
+    cells: HashMap<(i32, i32), Vec<(f32, f32)>>,
+    /// Two nodes nearer than this are drawn on one another.
+    apart: f32,
+    /// The places looked at before any will do.
+    passes: usize,
+}
+
+impl<'a> Taken<'a> {
+    fn new(x: &'a [f32], y: &'a [f32], step: f32, new: usize) -> Self {
+        Self {
+            x,
+            y,
+            step,
+            new,
+            around: HashMap::new(),
+            none: Around::default(),
+        }
+    }
+
+    fn around(&mut self, parent: Option<usize>) -> &Around {
+        let Some(p) = parent else {
+            return &self.none;
+        };
+        if !self.around.contains_key(&p) {
+            if self.around.len() >= MAX_AROUND {
+                return &self.none;
+            }
+            let read = self.read(p);
+            self.around.insert(p, read);
+        }
+        &self.around[&p]
+    }
+
+    fn read(&self, p: usize) -> Around {
+        // As many places again as there are nodes to place, and a turn or
+        // two more: the last is this far out.
+        let passes = 2 * self.new + 24;
+        let reach = self.step * ((passes + 1) as f32).sqrt();
+        let mut out = Around {
+            cells: HashMap::new(),
+            apart: 0.6 * self.step,
+            passes,
+        };
+        let (px, py) = (self.x[p], self.y[p]);
+        for (i, (&x, &y)) in self.x.iter().zip(self.y).enumerate() {
+            // (Not a number is not near.)
+            if i != p && (x - px).abs() < reach && (y - py).abs() < reach {
+                out.cells.entry(out.cell((x, y))).or_default().push((x, y));
+            }
+        }
+        out
+    }
+}
+
+impl Around {
+    fn cell(&self, (x, y): (f32, f32)) -> (i32, i32) {
+        (
+            (x / self.apart).floor() as i32,
+            (y / self.apart).floor() as i32,
+        )
+    }
+
+    /// Whether a node is drawn at `at`, or too near it to tell apart.
+    fn has(&self, at: (f32, f32)) -> bool {
+        if self.cells.is_empty() {
+            return false;
+        }
+        let (cx, cy) = self.cell(at);
+        let near = |&(x, y): &(f32, f32)| (x - at.0).hypot(y - at.1) < self.apart;
+        (cx.saturating_sub(1)..=cx.saturating_add(1)).any(|i| {
+            (cy.saturating_sub(1)..=cy.saturating_add(1))
+                .any(|j| self.cells.get(&(i, j)).is_some_and(|c| c.iter().any(near)))
+        })
     }
 }
 

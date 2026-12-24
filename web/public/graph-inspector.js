@@ -42,6 +42,24 @@ function style() {
 const number = (n) => n.toLocaleString("en-US");
 const plural = (n, one) => `${number(n)} ${one}${n === 1 ? "" : "s"}`;
 
+/**
+ * A node's degree, said once: `values` are its columns ([name, text]) and
+ * `drawn` how many edges are drawn at it. A result with a `degree` of its
+ * own (`degree(g)`'s) has it in `values` too: {value, others}, that text (or
+ * null, where it is what is drawn) and the other columns.
+ */
+export function degreeOf(values, drawn) {
+  const own = values.find(([name]) => name === "degree");
+  if (!own) return { value: null, others: values };
+  const same = Number(String(own[1]).replaceAll(",", "")) === drawn;
+  return { value: same ? null : own[1], others: values.filter((v) => v !== own) };
+}
+
+/** What a node is called: its name with its key after it, or its key alone. */
+export function calledOf({ key, name }) {
+  return name && name !== key ? `${name} (${key})` : key;
+}
+
 /** `name` as SQL reads an identifier: bare if it is a plain lower-case name, else quoted. */
 export function identifier(name) {
   return /^[a-z_][a-z0-9_]*$/.test(name) ? name : `"${name.replaceAll('"', '""')}"`;
@@ -106,13 +124,14 @@ export function pathCommand(from, to) {
  * across a narrow view), or "left" (the left, or the top) when what is
  * selected is drawn under where the panel would be. A subject is one of:
  *
- *   {kind: "node", index, key, keyType, label, graph, command, degree, values,
+ *   {kind: "node", index, key, name, keyType, label, graph, command, degree, values,
  *    pinned, styled}: `graph` is the property graph drawn (or null), `command`
- *    the `.graph` command that drew it, `degree` the edges drawn at the node,
+ *    the `.graph` command that drew it, `name` what the drawing calls the
+ *    node (or null: its key), `degree` the edges drawn at the node,
  *    `values` its [name, text] pairs, and `styled` whether SIZE BY and COLOR BY
  *    can name a column of its row
  *   {kind: "edge", index, src, dst, label, row, values}: `src` and `dst` are
- *    {index, key}
+ *    {index, key, name}
  *   {kind: "nodes", nodes: [{index, key, keyType}], edges}: several nodes, and
  *    how many drawn edges join two of them
  */
@@ -245,12 +264,16 @@ export function createInspector(host) {
     // In a grouped drawing (#499) a node is a group ("open" or "closed")
     // or a member of an open one ("member").
     const isGroup = subject.group === "open" || subject.group === "closed";
-    title.textContent = `${isGroup ? "group" : "node"} ${subject.key}`;
+    title.textContent = `${isGroup ? "group" : "node"} ${isGroup ? subject.key : calledOf(subject)}`;
+    title.title = title.textContent;
     const facts = [];
     if (subject.label) facts.push(["label", subject.label]);
     const degree = el("span", "value", number(subject.degree));
     const list = properties(facts);
     const dd = el("dd");
+    // The result's own degree, if it has one, is said here and not again below.
+    const { value: own, others } = degreeOf(subject.values, subject.degree);
+    if (own !== null) dd.append(el("span", "value", own), el("span", "inspector-unit", " · "));
     dd.append(degree, el("span", "inspector-unit", " drawn"));
     list.append(el("dt", null, "degree"), dd);
     const top = section();
@@ -263,13 +286,15 @@ export function createInspector(host) {
         .then(
           (whole) => {
             if (mine !== seq || whole === null || whole === undefined) return;
-            dd.append(el("span", "inspector-unit", " · "), el("span", "value", number(whole)), el("span", "inspector-unit", ` ${whole === 1 ? "neighbour" : "neighbours"} in ${subject.graph}`));
             shown.neighbours = whole;
+            // The result's degree is that count already.
+            if (own !== null && Number(own) === whole) return;
+            dd.append(el("span", "inspector-unit", " · "), el("span", "value", number(whole)), el("span", "inspector-unit", ` ${whole === 1 ? "neighbour" : "neighbours"} in ${subject.graph}`));
           },
           () => {},
         );
     }
-    if (subject.values.length) top.append(properties(subject.values));
+    if (others.length) top.append(properties(others));
 
     const actions = el("div", "inspector-actions");
     // What a command names it by: its key, or a group's "group:3".
@@ -314,7 +339,8 @@ export function createInspector(host) {
   };
 
   const showEdge = (subject, mine, started) => {
-    title.textContent = `edge ${subject.src.key} → ${subject.dst.key}`;
+    title.textContent = `edge ${subject.src.name ?? subject.src.key} → ${subject.dst.name ?? subject.dst.key}`;
+    title.title = title.textContent;
     const top = section();
     const ends = el("dl", "inspector-props");
     for (const [name, end] of [
@@ -324,7 +350,7 @@ export function createInspector(host) {
       const dd = el("dd");
       const bar = el("span", "inspector-tools");
       bar.append(button("select", `Select node ${end.key}`, () => host.select(end.index)));
-      dd.append(el("span", "value", end.key), bar);
+      dd.append(el("span", "value", calledOf(end)), bar);
       ends.append(el("dt", null, name), dd);
     }
     top.append(ends);
@@ -338,6 +364,7 @@ export function createInspector(host) {
   const showNodes = (subject) => {
     const { nodes } = subject;
     title.textContent = `${number(nodes.length)} nodes`;
+    title.title = "";
     const top = section();
     top.append(
       properties([

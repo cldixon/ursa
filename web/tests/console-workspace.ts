@@ -340,16 +340,29 @@ await settled();
 await agentCall("selection.set", { graph: gA, nodes: [0, 1, 2] });
 const haloed = await until(() => (window as any).ursaConsole.results.pane()?.otherSelectionBox()?.count === 3 && (window as any).ursaConsole.results.overlay().looking !== null, undefined, 10_000);
 o = await overlay();
-check(haloed && o.looking === "Claude is looking at 3" && /Claude's/.test(o.legend ?? ""), "the agent's selection: halos on 3 nodes, \"Claude is looking at 3\", and the legend", JSON.stringify(o));
-// The label follows the drawing: beside the selection's box.
-const placed = await ev(() => {
-  const box = (window as any).ursaConsole.results.pane().otherSelectionBox();
-  const label = document.querySelector(".rs-looking") as HTMLElement;
-  const stage = document.querySelector("#results-graph-stage")!.getBoundingClientRect();
-  const r = label.getBoundingClientRect();
-  return { box, x: r.left - stage.left, y: r.top - stage.top, w: r.width };
-});
-check(Math.abs(placed.x - (placed.box.right + 8)) < 2 || Math.abs(placed.x + placed.w - (placed.box.left - 8)) < 2, "the label sits beside the selection", JSON.stringify(placed));
+check(haloed && o.looking === "Claude is looking at 3" && /Claude(.s| is looking at 3)/.test(o.legend ?? ""), "the agent's selection: halos on 3 nodes, \"Claude is looking at 3\", and the legend", JSON.stringify(o));
+// The label is beside nodes that are together, clear of the legend, and it
+// follows the drawing; for nodes far apart the legend says it instead.
+const labelled = (count: number) =>
+  until((count) => {
+    const { results } = (window as any).ursaConsole;
+    const box = results.pane().otherSelectionBox();
+    const label = document.querySelector(".rs-looking") as HTMLElement;
+    const legend = document.querySelector(".rs-legend")?.textContent ?? "";
+    if (box?.count !== count) return false;
+    const stage = document.querySelector("#results-graph-stage")!.getBoundingClientRect();
+    const r = label.getBoundingClientRect();
+    if (box.width > 180 || box.height > 180) return label.hidden && legend.includes(`is looking at ${count}`);
+    const [x, y] = [r.left - stage.left, r.top - stage.top];
+    const apart = x >= box.right || x + r.width <= box.left || y >= box.bottom || y + r.height <= box.top;
+    return !label.hidden && !legend.includes("is looking at") && apart && Math.abs(x + r.width / 2 - box.x) < r.width + box.width && Math.abs(y - box.y) < 60 + box.height;
+  }, count, 10_000);
+const where = () => ev(() => JSON.stringify([(window as any).ursaConsole.results.pane().otherSelectionBox(), (document.querySelector(".rs-looking") as HTMLElement).hidden, (window as any).ursaConsole.results.overlay()]));
+check(await labelled(3), "the label is beside the selection, or in the legend where its nodes are far apart", await where());
+await agentCall("selection.set", { graph: gA, nodes: [2] });
+check(await labelled(1), "the label sits beside a single node", await where());
+await agentCall("selection.set", { graph: gA, nodes: [0, 1, 2] });
+await labelled(3);
 // Your selection reaches the session.
 const target = (await ev(() => (window as any).ursaConsole.results.pane().view().expandable(5)))[0];
 const canvas = page.locator("#results-graph-stage canvas");

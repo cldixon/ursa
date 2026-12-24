@@ -4,7 +4,7 @@
 //   bun test web/tests/graph-inspector.test.ts
 
 import { expect, test } from "bun:test";
-import { identifier, literal, pathCommand, whereOf, withClause } from "../public/graph-inspector.js";
+import { calledOf, degreeOf, identifier, literal, pathCommand, whereOf, withClause } from "../public/graph-inspector.js";
 
 test("a name is bare when SQL reads it as typed, and quoted otherwise", () => {
   expect(identifier("club")).toBe("club");
@@ -46,4 +46,16 @@ test("several nodes are a WHERE clause on their keys", () => {
 test("a path between two nodes is .path, which keeps the drawing", () => {
   expect(pathCommand({ key: "16", type: "int" }, { key: "26", type: "int" })).toBe(".path 16 26");
   expect(pathCommand({ key: "ann lee", type: "text" }, { key: "o'neil", type: "text" })).toBe(".path 'ann lee' 'o''neil'");
+});
+
+test("a node is called by its name, with its key", () => {
+  expect(calledOf({ key: "DEN", name: "Denver International Airport" })).toBe("Denver International Airport (DEN)");
+  expect(calledOf({ key: "33", name: null })).toBe("33");
+  expect(calledOf({ key: "ann", name: "ann" })).toBe("ann");
+});
+
+test("the degree is said once: the result's own, unless it is what is drawn", () => {
+  expect(degreeOf([["degree", "71"], ["club", "a"]], 56)).toEqual({ value: "71", others: [["club", "a"]] });
+  expect(degreeOf([["degree", "1,204"]], 1204)).toEqual({ value: null, others: [] });
+  expect(degreeOf([["club", "a"]], 4)).toEqual({ value: null, others: [["club", "a"]] });
 });

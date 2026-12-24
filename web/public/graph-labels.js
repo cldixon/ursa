@@ -35,6 +35,87 @@ export function shorten(text) {
   return chars.length > LONGEST ? `${chars.slice(0, LONGEST - 1).join("").trimEnd()}…` : line;
 }
 
+/** Names are trimmed (plainNames) on drawings of up to this many nodes, where this share of them are longer than LONG. */
+const TRIM_NODES = 20_000;
+const TRIM_SHARE = 0.25;
+const LONG = 20;
+/** A last word this share of the names have, and at least so many of them, tells none apart. */
+const COMMON_SHARE = 0.1;
+const COMMON_LEAST = 3;
+
+/**
+ * What the canvas calls the nodes `name(i)` names, `n` of them. Long names
+ * mostly end alike, and the end is what a label has no room for: "Denver
+ * International Airport" is "Denver" among airports. So where many names are
+ * long, the last words that many of them share are left off, unless two
+ * nodes would then have one name. The tooltip, the header and the inspector
+ * have the whole name. Returns a function of the node; null for no name.
+ */
+export function plainNames(n, name) {
+  if (n > TRIM_NODES) return name;
+  const all = [];
+  for (let i = 0; i < n; i++) {
+    const text = name(i);
+    if (text) all.push(text);
+  }
+  if (all.filter((t) => t.length > LONG).length < TRIM_SHARE * all.length) return name;
+  const words = (t) => t.trim().split(/\s+/);
+  // The last word, if the rest is a name without it: not the AK of "Nome, AK".
+  const end = (w) => (w.length > 1 && /[\p{L}\p{N}.)'’]$/u.test(w.at(-2)) ? w.at(-1) : null);
+  const least = Math.max(COMMON_LEAST, COMMON_SHARE * all.length);
+  // The words common at the end, then at the end of what is left, and so on:
+  // "Airport", then "International", "Regional" and "Municipal".
+  const rounds = [];
+  let left = all.map(words);
+  while (rounds.length < 4) {
+    const ends = new Map();
+    for (const w of left) if (end(w)) ends.set(end(w), (ends.get(end(w)) ?? 0) + 1);
+    const common = new Set([...ends].filter(([, k]) => k >= least).map(([w]) => w));
+    if (!common.size) break;
+    rounds.push(common);
+    left = left.map((w) => (common.has(end(w)) ? w.slice(0, -1) : w));
+  }
+  if (!rounds.length) return name;
+  const trim = (text) => {
+    let w = words(text);
+    for (const common of rounds) if (common.has(end(w))) w = w.slice(0, -1);
+    return w.join(" ");
+  };
+  const times = new Map();
+  for (const text of all) times.set(trim(text), (times.get(trim(text)) ?? 0) + 1);
+  return (i) => {
+    const text = name(i);
+    if (!text) return text;
+    const short = trim(text);
+    return times.get(short) > 1 ? text : short;
+  };
+}
+
+/** A label for a box of nodes goes beside it when the box is no larger than this, in CSS pixels. */
+const COMPACT = 180;
+
+/**
+ * Where a label of `width` by `height` goes beside `box` ({left, top, right,
+ * bottom}: the nodes it is of), on a canvas `w` by `h` whose first `top` and
+ * last `bottom` pixels are taken: {x, y}, or null where no place beside the
+ * box says which nodes are meant (they are far apart, or out of view), and
+ * the label belongs in the legend. All in CSS pixels.
+ */
+export function besideBox(box, { width, height }, { w, h, top = 0, bottom = 0 }) {
+  if (box.right - box.left > COMPACT || box.bottom - box.top > COMPACT) return null;
+  const [x, y] = [(box.left + box.right) / 2, (box.top + box.bottom) / 2];
+  if (x < 0 || x > w || y < top || y > h - bottom) return null;
+  const places = [
+    [box.right + 8, box.top - 2],
+    [box.left - 8 - width, box.top - 2],
+    [x - width / 2, box.top - 6 - height],
+    [x - width / 2, box.bottom + 6],
+  ];
+  const fits = ([px, py]) => px >= 6 && px + width <= w - 6 && py >= top + 6 && py + height <= h - bottom - 6;
+  const at = places.find(fits);
+  return at ? { x: at[0], y: at[1] } : null;
+}
+
 /** How many names a canvas of `width` by `height` CSS pixels takes. */
 export function budgetOf(width, height) {
   return Math.max(LEAST, Math.min(MOST, Math.round((width * height) / AREA)));
@@ -42,10 +123,11 @@ export function budgetOf(width, height) {
 
 /**
  * The names over `canvas` in `stage`. `view()` is the GraphView, `text(i)`
- * node i's name, `marked(i)` "selected", "hovered" or null, and `ready()`
+ * node i's label (shorten()ed), `marked(i)` "selected", "hovered", "fresh" (the last step
+ * added it) or null, `theirs()` whether another client's step did, and `ready()`
  * whether the nodes are where they will stay.
  */
-export function createNames({ stage, canvas, dpr, view, nodes, text, marked, ready }) {
+export function createNames({ stage, canvas, dpr, view, nodes, text, marked, theirs = () => false, ready }) {
   const layer = document.createElement("div");
   layer.className = "graph-names";
   layer.setAttribute("aria-hidden", "true");
@@ -69,6 +151,7 @@ export function createNames({ stage, canvas, dpr, view, nodes, text, marked, rea
   // Elements, and what each says: {el, node, dx, dy, text, mark}, dx and dy
   // from the node's centre in canvas pixels.
   const pool = [];
+  const chip = (mark) => mark === "selected" || mark === "hovered";
   let count = 0;
   let timer = 0;
 
@@ -82,8 +165,8 @@ export function createNames({ stage, canvas, dpr, view, nodes, text, marked, rea
     timer = 0;
     const v = view();
     const wide = (i) => {
-      const t = shorten(text(i));
-      return t && (Math.ceil(widthOf(t)) + (marked(i) ? CHIP : 0)) * dpr;
+      const t = text(i);
+      return t && (Math.ceil(widthOf(t)) + (chip(marked(i)) ? CHIP : 0)) * dpr;
     };
     const found = v.labels(budgetOf(canvas.clientWidth, canvas.clientHeight), HEIGHT * dpr, GAP * dpr, wide);
     count = found.length / 4;
@@ -100,9 +183,10 @@ export function createNames({ stage, canvas, dpr, view, nodes, text, marked, rea
       if (slot.el.hidden === shown) slot.el.hidden = !shown;
       if (!shown) continue;
       const [node, x, y] = found.subarray(4 * k, 4 * k + 3);
-      const t = shorten(text(node));
+      const t = text(node);
       if (slot.text !== t) slot.el.textContent = slot.text = t;
-      const mark = marked(node);
+      const said = marked(node);
+      const mark = said === "fresh" && theirs() ? "fresh theirs" : said;
       if (slot.mark !== mark) {
         slot.mark = mark;
         slot.el.className = mark ? `graph-name ${mark}` : "graph-name";

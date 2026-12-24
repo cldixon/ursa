@@ -22,7 +22,9 @@
 //   agent's, unread, the person's tab unchanged; a finding whose claim has the
 //   right towns and passengers, with its evidence; a proposal on their tab;
 // - the finding opens the agent's tab, with the towns as its selection;
-// - Preview draws the towns as ghosts and changes nothing; Apply adds them;
+// - Preview draws the towns as ghosts, brings them into view and changes
+//   nothing, and Exit preview puts the camera back; Apply adds them where the
+//   ghosts were, marked as the agent's and named until a click elsewhere;
 // - a second airport is added to the first: the finding is of both closed, and
 //   its proposal is applied too;
 // - the agent's script ran with no failed step, and the page with no error.
@@ -176,8 +178,8 @@ async function pick(code: string): Promise<string | null> {
     await page.mouse.click(box.x + at.x, box.y + at.y);
   } else {
     await page.locator("#results-graph-find").click();
-    // The plain text DEN finds every airport with it in any column.
-    await page.keyboard.insertText(`WHERE code = '${code}'`);
+    // ORD is in other airports' names too: the one whose key it is, is meant.
+    await page.keyboard.insertText(code);
     await page.keyboard.press("Enter");
   }
   // The page tells the session a moment after the view selects (it waits for
@@ -191,21 +193,23 @@ async function pick(code: string): Promise<string | null> {
   await settled();
   return ok ? (at ? "a click" : "the search") : null;
 }
-/** Zoom in on an airport, as the wheel does over it: its new towns are small beside it. */
-async function zoomTo(code: string) {
-  await showGraph(myTab);
-  await until((g) => (window as any).ursaConsole.results.drawn()?.graphTab === g && (window as any).ursaConsole.results.pane()?.isOpen(), myTab);
-  await settled();
-  const at = await ev((code) => (window as any).ursaConsole.results.pane().view().expandable(1000).find((n: any) => n.id === code) ?? null, code);
-  if (!at) return;
-  const box = (await page.locator("#results-graph-stage canvas").boundingBox())!;
-  await page.mouse.move(box.x + at.x, box.y + at.y);
-  for (let i = 0; i < 4; i++) {
-    await page.mouse.wheel(0, -240);
-    await page.waitForTimeout(40);
+const camera = (): Promise<number[]> => ev(() => Array.from((window as any).ursaConsole.results.pane().view().info().camera as number[]));
+/** Wait for the camera to rest. */
+async function rested() {
+  let was = "";
+  for (let i = 0; i < 40; i++) {
+    const now = JSON.stringify(await camera());
+    if (now === was) return;
+    was = now;
+    await page.waitForTimeout(150);
   }
-  await settled();
 }
+const places = (): Promise<{ ghosts: number[] | null; nodes: { id: string; x: number; y: number }[] }> => ev(() => (window as any).ursaConsole.results.pane().view().newPlaces());
+/** The canvas between the preview's banner and the legend, in CSS pixels. */
+const clear = async () => {
+  const box = (await page.locator("#results-graph-stage canvas").boundingBox())!;
+  return [0, 52, box.width, box.height - 44];
+};
 /** Write `text` in the Record's composer, with the selection attached or not, and post it. */
 async function postNote(text: string, attach: boolean) {
   if (attach) {
@@ -254,6 +258,16 @@ check(await until(() => (window as any).ursaConsole.record.entries().some((e: an
 
 let how = await pick(FIRST);
 check(how !== null, `${FIRST} is selected`, String(how));
+{
+  // Its name wherever it is said, and its degree once.
+  const said = await ev(() => ({
+    status: document.querySelector("#results-graph-status")?.textContent ?? "",
+    title: document.querySelector(".inspector-title")?.textContent ?? "",
+    degrees: [...document.querySelectorAll("#inspector dt")].filter((e) => e.textContent?.trim() === "degree").length,
+  }));
+  const [, name] = said.title.match(/^node (.+) \(DEN\)$/) ?? [];
+  check(!!name && said.status.startsWith(`Selected node ${name} (DEN): `) && said.status.match(/degree/g)?.length === 1 && said.degrees === 1, "the header and the Inspector name it, and say its degree once", JSON.stringify(said));
+}
 await beat("selected");
 const v0 = await version(myTab);
 await postNote("what if this closed?", true);
@@ -290,7 +304,13 @@ await beat("finding");
 async function previewAndApply(label: string, closed: string[]) {
   const towns = new Set(stranded(closed).towns);
   const at = await nodes(myTab);
-  await zoomTo(closed.at(-1)!);
+  await showGraph(myTab);
+  await until((g) => (window as any).ursaConsole.results.drawn()?.graphTab === g && (window as any).ursaConsole.results.pane()?.isOpen(), myTab);
+  await settled();
+  // From the whole map: Preview itself brings the ghosts into view.
+  await page.locator("#results-graph-stage canvas").press("0");
+  await settled();
+  const whole = await camera();
   const proposed = page.locator("#history .hx-proposal").last();
   await proposed.getByRole("button", { name: "Preview", exact: true }).click();
   const ghosted = await until(() => (window as any).ursaConsole.results.pane()?.previewCounts()?.nodes > 0);
@@ -298,13 +318,44 @@ async function previewAndApply(label: string, closed: string[]) {
   const ghosts = (await ev(() => (window as any).ursaConsole.results.pane().previewCounts()))?.nodes ?? 0;
   const banner = (await ev(() => (window as any).ursaConsole.results.overlay())).banner ?? "";
   check(ghosted && ghosts <= towns.size && banner.includes(`+${ghosts} nodes`) && (await nodes(myTab)) === at, `${label}: Preview draws the towns as ghosts, and applies nothing`, `${ghosts} ghosts; ${banner}`);
+  await rested();
+  const [left, top, right, bottom] = await clear();
+  const box = (await places()).ghosts ?? [];
+  check(box[0] >= left && box[1] >= top && box[2] <= right && box[3] <= bottom && Math.max((box[2] - box[0]) / (right - left), (box[3] - box[1]) / (bottom - top)) > 0.3, `${label}: the ghosts are in view, and large enough to see`, box.map(Math.round).join(" "));
   await beat(`${label}-preview`);
+  // Exit puts the camera back; Preview again.
+  await page.locator(".rs-preview button", { hasText: "Exit preview" }).click();
+  await rested();
+  const back = await camera();
+  check(back.every((v, i) => Math.abs(v - whole[i]) <= 1e-3 * Math.max(1, Math.abs(whole[i]))), `${label}: Exit preview puts the camera back`, `${whole} ${back}`);
+  await proposed.getByRole("button", { name: "Preview", exact: true }).click();
+  await until(() => (window as any).ursaConsole.results.pane()?.previewCounts()?.nodes > 0);
+  await rested();
   await page.locator(".rs-preview button", { hasText: "Apply" }).click();
   const applied = await until(([g, n]: any) => (window as any).ursaConsole.paired.graph(g).nodes === n, [myTab, at + ghosts] as const);
   const state = (await proposals()).at(-1)?.state;
   check(applied && state === "applied", `${label}: Apply adds them to the person's tab`, `${at} + ${ghosts} → ${await nodes(myTab)}, ${state}`);
   await settled();
+  await rested();
+  // The new towns are where their ghosts were, in view, marked as the
+  // agent's and named; a click elsewhere ends the marks.
+  const now = (await places()).nodes;
+  const near = (n: { x: number; y: number }) => n.x >= box[0] - 3 && n.x <= box[2] + 3 && n.y >= box[1] - 3 && n.y <= box[3] + 3;
+  check(now.length === ghosts && now.every((n) => towns.has(n.id)) && now.every(near), `${label}: the new towns are where the ghosts were, and marked new`, `${now.length} of ${ghosts}; ${now.filter((n) => !near(n)).map((n) => n.id)}`);
+  const info = await ev(() => {
+    const i = (window as any).ursaConsole.results.pane().view().info();
+    return { theirs: i.fresh.theirs, named: i.names.filter((n: any) => /fresh/.test(n.mark ?? "")).map((n: any) => n.text) };
+  });
+  check(info.theirs === true && info.named.length >= Math.ceil(ghosts * 0.6), `${label}: they are the agent's, and named`, info.named.join(", "));
   await beat(`${label}-applied`);
+  const empty = await ev(() => {
+    const view = (window as any).ursaConsole.results.pane().view();
+    const c = document.querySelector("#results-graph-stage canvas")!;
+    for (let y = 70; y < c.clientHeight - 60; y += 20) for (const x of [6, 12, c.clientWidth - 8]) if (view.nodeAt(x, y) == null && !view.edgeAt(x, y)) return { x, y };
+    return null;
+  });
+  if (empty) await page.locator("#results-graph-stage canvas").click({ position: empty });
+  check(empty !== null && (await until(() => (window as any).ursaConsole.results.pane().view().info().fresh.nodes.length === 0, undefined, 5_000)), `${label}: a click elsewhere ends the marks`);
   return ghosts;
 }
 const first = await previewAndApply("first", [FIRST]);
