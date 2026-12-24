@@ -9,7 +9,8 @@
 //!
 //! A tree is one operator when
 //!
-//! - its joins are inner equi-joins on columns, with no other condition;
+//! - its joins are inner equi-joins on columns, with no other condition, or
+//!   cross joins with a vertex table ([`Tree::cross`]);
 //! - its searches are of one edge each, without targets, on one index, and
 //!   make one chain: one starts from nodes the query names, and each other
 //!   from exactly the nodes another of them reached (its start nodes' plan
@@ -43,7 +44,7 @@ use datafusion::physical_optimizer::PhysicalOptimizerRule;
 use datafusion::physical_plan::aggregates::{AggregateExec, AggregateMode};
 use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
 use datafusion::physical_plan::filter::FilterExec;
-use datafusion::physical_plan::joins::HashJoinExec;
+use datafusion::physical_plan::joins::{CrossJoinExec, HashJoinExec};
 use datafusion::physical_plan::limit::{GlobalLimitExec, LocalLimitExec};
 use datafusion::physical_plan::projection::ProjectionExec;
 use datafusion::physical_plan::repartition::RepartitionExec;
@@ -163,6 +164,9 @@ struct Tree {
     equal: Vec<(Col, Col)>,
     /// The conditions on a search's column, over a batch of it alone.
     filters: Vec<(Col, Arc<dyn PhysicalExpr>, Field)>,
+    /// The tables a cross join pairs with the rest of its rows (see
+    /// [`Tree::cross`]).
+    crossed: Vec<usize>,
 }
 
 struct LeafPlan {
@@ -232,6 +236,9 @@ impl Tree {
             order.extend(build.order);
             return Some(Subtree { columns, order });
         }
+        if let Some(join) = plan.downcast_ref::<CrossJoinExec>() {
+            return self.cross(join);
+        }
         if let Some(repartition) = plan.downcast_ref::<RepartitionExec>() {
             return self.add(repartition.input(), probe, false);
         }
@@ -290,6 +297,34 @@ impl Tree {
 }
 
 impl Tree {
+    /// A vertex table paired with every row of the rest, for a join above to
+    /// keep the pairs that match: DataFusion plans a chain of three edges
+    /// that reads a property of its last node so.
+    ///
+    /// A cross join's rows come in an order that depends on its batches. But
+    /// where the leaves before the table bind its node, one of its rows is
+    /// left, and the rest is in its own order: [`chain`] checks for that.
+    fn cross(&mut self, join: &CrossJoinExec) -> Option<Subtree> {
+        let left = self.add(join.left(), false, false)?;
+        let right = self.add(join.right(), true, false)?;
+        let is_table = |side: &Subtree| match side.order[..] {
+            [leaf] => self.leaves[leaf].search().is_none(),
+            _ => false,
+        };
+        let (table, rest) = match (is_table(&left), is_table(&right)) {
+            (true, _) => (left.order, right.order),
+            (_, true) => (right.order, left.order),
+            _ => return None,
+        };
+        self.crossed.extend(&table);
+        let mut columns = left.columns;
+        columns.extend(right.columns);
+        Some(Subtree {
+            columns,
+            order: [table, rest].concat(),
+        })
+    }
+
     /// Keep `predicate`, on `input`'s rows of `columns`, if it is a condition
     /// on one node's id.
     fn condition(
@@ -484,7 +519,12 @@ fn chain(node: &Plan) -> Option<PatternExpandExec> {
         let numbered = root
             .numbering_keys()
             .is_some_and(|keys| same_file(keys, &leaf.plan));
-        if leaf.probe && !numbered {
+        let crossed = tree.crossed.contains(&i);
+        if (leaf.probe || crossed) && !numbered {
+            return None;
+        }
+        // `walkable` checks that a leaf before any but the first binds it.
+        if crossed && top.order[0] == i {
             return None;
         }
         place[i] = Leaf::Vertex(vertices.len());

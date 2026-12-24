@@ -43,7 +43,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use datafusion::arrow::array::{Array, ArrayRef, AsArray};
-use datafusion::arrow::compute::{cast, interleave};
+use datafusion::arrow::compute::{cast, concat_batches, interleave};
 use datafusion::arrow::datatypes::{DataType, SchemaRef};
 use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use datafusion::common::cast::as_boolean_array;
@@ -1311,8 +1311,33 @@ impl Matches {
             }
             out = kept;
         }
-        Ok(out)
+        merged(out, &self.p.schema)
     }
+}
+
+/// `batches` with small neighbours made one: a range may have few rows.
+fn merged(batches: Vec<RecordBatch>, schema: &SchemaRef) -> Result<Vec<RecordBatch>> {
+    let mut out = Vec::new();
+    let mut small: Vec<RecordBatch> = Vec::new();
+    let mut close = |small: &mut Vec<RecordBatch>| -> Result<()> {
+        match small.len() {
+            0 | 1 => out.append(small),
+            _ => out.push(concat_batches(schema, small.iter())?),
+        }
+        small.clear();
+        Ok(())
+    };
+    let mut rows = 0;
+    for batch in batches {
+        if rows + batch.num_rows() > BATCH_ROWS {
+            close(&mut small)?;
+            rows = 0;
+        }
+        rows += batch.num_rows();
+        small.push(batch);
+    }
+    close(&mut small)?;
+    Ok(out)
 }
 
 fn threads() -> usize {

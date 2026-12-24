@@ -39,13 +39,6 @@ async fn rows(ctx: &SessionContext, sql: &str) -> Vec<String> {
     out
 }
 
-async fn err(ctx: &SessionContext, sql: &str) -> String {
-    match run(ctx, sql).await {
-        Ok(_) => panic!("{sql} should fail"),
-        Err(e) => ursa_engine::user_message(&e),
-    }
-}
-
 async fn plan(ctx: &SessionContext, query: &str) -> String {
     let lines = rows(ctx, &format!("EXPLAIN {query}")).await.join("\n");
     lines[lines.find("physical_plan").expect("a physical plan")..].to_string()
@@ -219,6 +212,16 @@ async fn chains(ctx: &SessionContext, ids: Ids, graph: &str) {
             bound("d")
         );
         assert!(!same(ctx, &query, true).await.is_empty(), "{query}");
+        if graph == "v" {
+            // The vertex table of the last node is cross-joined to an edge.
+            for kept in [
+                "d.name AS d",
+                "a.name AS a, b.name AS b, c.grp AS c, d.name AS d",
+            ] {
+                let query = query.replace("a.id AS a, b.id AS b, c.id AS c, d.id AS d", kept);
+                assert!(!same(ctx, &query, true).await.is_empty(), "{query}");
+            }
+        }
     }
 }
 
@@ -361,31 +364,34 @@ async fn what_is_above_a_chain() {
     }
 }
 
-/// `ursa.max_paths` refuses the chains it refused.
+/// `ursa.max_paths` refuses what it refused, with the same message: a chain
+/// as one operator, and a search that shares its result.
 #[tokio::test(flavor = "multi_thread")]
 async fn max_paths_is_kept_to() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = session(dir.path(), Ids::Int, "parquet").await;
-    let query = graph_table(
-        "e",
-        "(a WHERE a.id IN (1, 2, 3))-[]->(b)-[]-(c)",
-        "c.id AS c",
-    );
-    let mut refused = 0;
-    for limit in [1, 5, 10, 20, 40, 80, 120, 160, 200, 240, 280, 320, 1_000] {
-        set(&ctx, "ursa.max_paths", limit).await;
-        let mut outcomes = Vec::new();
-        for expand in [false, true] {
-            set(&ctx, "ursa.pattern_expand", expand).await;
-            outcomes.push(match run(&ctx, &query).await {
-                Ok(_) => "rows".to_string(),
-                Err(_) => err(&ctx, &query).await,
-            });
+    for rest in ["-[]->(b)-[]-(c)", "-[]->(b)-[]->{1,2}(c)"] {
+        let query = graph_table(
+            "e",
+            &format!("(a WHERE a.id IN (1, 2, 3)){rest}"),
+            "b.id AS b, c.id AS c",
+        );
+        let mut refused = 0;
+        for limit in [1, 10, 20, 40, 80, 160, 320, 640, 100_000] {
+            set(&ctx, "ursa.max_paths", limit).await;
+            let mut outcomes = Vec::new();
+            for expand in [false, true] {
+                set(&ctx, "ursa.pattern_expand", expand).await;
+                outcomes.push(match run(&ctx, &query).await {
+                    Ok(_) => "rows".to_string(),
+                    Err(e) => ursa_engine::user_message(&e),
+                });
+            }
+            assert_eq!(outcomes[0], outcomes[1], "ursa.max_paths = {limit}");
+            refused += usize::from(outcomes[0] != "rows");
         }
-        assert_eq!(outcomes[0], outcomes[1], "ursa.max_paths = {limit}");
-        refused += usize::from(outcomes[0] != "rows");
+        assert!((1..9).contains(&refused), "{refused}: {query}");
     }
-    assert!((1..13).contains(&refused), "{refused}");
 }
 
 /// Few nodes of a large vertex table are read by their row numbers: over
