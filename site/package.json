@@ -3,19 +3,24 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "dev": "bun scripts/changelog.ts && astro dev",
+    "dev": "bun scripts/changelog.ts && URSA_SITE_DRAFTS=1 astro dev",
     "build": "bun scripts/changelog.ts && astro build",
     "preview": "astro preview",
+    "test": "bun test",
     "deploy": "bun run build && cf-wrangler build && cf deploy --prebuilt",
     "changelog": "bun scripts/changelog.ts"
   },
   "dependencies": {
+    "@astrojs/markdown-satteri": "0.4.10",
+    "@astrojs/rss": "4.0.20",
     "@astrojs/starlight": "0.43.1",
     "@lucide/astro": "1.88.0",
     "astro": "7.4.12",
     "sharp": "0.35.5",
     "simple-icons": "16.39.0",
-    "ursa-design": "file:../ursa-design"
+    "smol-toml": "1.9.1",
+    "ursa-design": "file:../ursa-design",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "cf": "1.0.0-beta.21",

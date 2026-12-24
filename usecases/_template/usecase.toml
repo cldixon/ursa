@@ -1,7 +1,7 @@
 # usecase.toml: what a use case is, where its data comes from, and what it was
 # measured with. Copy this directory to usecases/<slug>/ and fill every field.
-# run.py reads `name`, `story` and `check`; fetch.py reads `sources`; people
-# read the rest. Keep it true: a report is only as good as this file.
+# run.py reads `name`, `story` and `check`; fetch.py reads `sources`; Ursa
+# Shell reads `slug`, `name`, `story` and `shell`; people read the rest. Keep it true: a report is only as good as this file.
 
 # The directory name under usecases/: lower case, words joined by hyphens.
 slug = "example"
@@ -54,3 +54,14 @@ networkx = "3.7"
 # How run.py checks answers against expected/: floats to this relative tolerance.
 [check]
 rel_tol = 1e-6
+
+# Ursa Shell opens every use case in the browser, on its sample, at
+# https://shell.ursagraph.dev/?example=<slug> (and &query=<NN> for one query).
+# The table is optional; these are its defaults.
+[shell]
+# false keeps it out of the Examples menu, for a sample that is made up to test
+# the queries and not data to explore. Its link still works.
+menu = true
+# The queries that cannot run in a browser, by name ("09-features"), each with
+# a comment that says why: one that writes a file into {data}, say.
+skip = []

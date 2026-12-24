@@ -3,6 +3,7 @@ title: "One advisory, 310,000 dependents, 1,147 exposed: blast radius on crates.
 description: "Every crate on crates.io as a graph in Ursa SQL: how far a vulnerability really reaches once version requirements are resolved, what keeps crates on affected versions, and which crates the ecosystem leans on."
 usecase: crates
 draft: true
+tags: [security, supply chain]
 ---
 
 On 6 December, RustSec published an advisory for serde_json: a crafted input
@@ -178,20 +179,3 @@ release's dependencies here. A crate that depends on an exposed crate is
 counted exposed whether or not it calls the affected function. These
 make the version-aware numbers a careful estimate, not an audit. The
 README spells out each one.
-
-## Run it
-
-The sample, the 3,000 most depended-on crates, ships with Ursa's
-repository:
-
-```bash
-python3 usecases/crates/run.py --size sample
-```
-
-All of crates.io takes three downloads and about five minutes of preparation:
-
-```bash
-python3 usecases/crates/fetch.py --dump
-python3 usecases/crates/prep.py --size mid
-python3 usecases/crates/run.py --size mid
-```

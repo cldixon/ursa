@@ -1,7 +1,7 @@
 name: Site preview
 
-# A preview of the website (site/: the landing page, the docs and the
-# installers) for each pull request that changes it: the PR's build uploaded
+# A preview of the website (site/: the landing page, the docs, the blog with
+# its drafts and the installers) for each pull request that changes it: the PR's build uploaded
 # as a new version of the `ursa-site` Worker, not deployed, with a stable
 # alias URL for the PR,
 #
@@ -25,6 +25,16 @@ on:
       - "ursa-design/**"
       # The docs' Changelog page and the release the landing page shows.
       - "CHANGELOG.md"
+      # The blog: each use case's posts, what their "Run it yourself" blocks
+      # and tables read, and their images (site/README.md, The blog).
+      - "usecases/*/post*.md"
+      - "usecases/*/usecase.toml"
+      - "usecases/*/reports/**"
+      - "usecases/*/*.svg"
+      - "usecases/*/*.png"
+      - "usecases/*/*.jpg"
+      - "usecases/*/*.webp"
+      - "!usecases/_*/**"
       - ".github/workflows/site-preview.yml"
 
 # One preview per PR at a time; a newer push replaces an older run.
@@ -63,7 +73,10 @@ jobs:
       - run: bun install --frozen-lockfile
 
       # astro build (which fails on a broken link), then the package of dist/.
+      # Only a preview has the blog's drafts: site-deploy.yml must not set this.
       - name: Build the site
+        env:
+          URSA_SITE_DRAFTS: "1"
         run: |
           bun run build
           bunx cf-wrangler build
@@ -78,7 +91,7 @@ jobs:
           test -n "$url" || { echo "::error::no preview alias URL in cf's output"; exit 1; }
           echo "url=$url" >> "$GITHUB_OUTPUT"
 
-      # The preview serves the landing page, the docs and the installer. A new
+      # The preview serves the landing page, the docs, the blog and the installer. A new
       # version can take a few seconds to answer, so retry.
       - name: Check the preview answers
         env:
@@ -93,6 +106,7 @@ jobs:
           }
           check /
           check /docs/
+          check /blog/
           check /install.sh
           curl -fsS -o install.sh "$URL/install.sh"
           head -1 install.sh | grep -q '^#!/bin/sh'

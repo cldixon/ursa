@@ -1,11 +1,14 @@
 // The Ursa website: the landing page at / (src/pages/index.astro) and the docs
 // at /docs/ (Starlight). Starlight serves only the /docs/ tree: its pages live
-// in src/content/docs/docs/, so each one's slug starts with docs/.
+// in src/content/docs/docs/, so each one's slug starts with docs/. The blog at
+// /blog/ is Astro pages (src/pages/blog/) in Starlight's layout.
+import { satteri } from "@astrojs/markdown-satteri";
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 import starlightLinksValidator from "starlight-links-validator";
 import { palettes } from "ursa-design/tokens.js";
 import { ANALYTICS_BEACON } from "./src/consts.ts";
+import { postMarkdown } from "./src/post-markdown.ts";
 
 // An Expressive Code theme from the Night palette, after ursa-design's
 // --ursa-code-* roles, one per mode. Expressive Code needs literal colours at
@@ -65,6 +68,9 @@ export default defineConfig({
 	site: "https://ursagraph.dev",
 	trailingSlash: "always",
 	redirects,
+	// Astro's own Markdown processor, with the blog posts' report tables and
+	// links; on any other page the plugin does nothing.
+	markdown: { processor: satteri({ mdastPlugins: [postMarkdown] }) },
 	integrations: [
 		starlight({
 			title: "Ursa Docs",
@@ -85,13 +91,16 @@ export default defineConfig({
 			// A broken link between docs pages fails the build.
 			plugins: [
 				starlightLinksValidator({
-					// The landing page is an Astro page, not a Starlight one.
-					exclude: ["/"],
+					// The landing page and the blog are Astro pages, not Starlight's.
+					exclude: ["/", "/blog/", "/blog/**"],
 				}),
 			],
 			editLink: {
 				baseUrl: "https://github.com/cldixon/ursa/edit/main/site/",
 			},
+			// The blog's posts get what the docs' Markdown has: links on their
+			// headings, and asides.
+			markdown: { processedDirs: ["../usecases"] },
 			expressiveCode: {
 				// Code in the design system's colours: the surface tile, keywords
 				// in the text colour set bold, strings in the accent, comments

@@ -1,11 +1,12 @@
 ---
-// The docs header's title: the landing page's wordmark, linking home, and
-// "Docs", linking to the docs overview.
+// The header's title: the landing page's wordmark, linking home, and the part
+// of the site this is, "Docs" or "Blog", linking to its first page.
+const blog = Astro.url.pathname.startsWith("/blog/");
 ---
 
 <div class="site-title sl-flex">
 	<a href="/" class="name" translate="no" aria-label="Ursa home">Ursa</a>
-	<a href="/docs/" class="docs">Docs</a>
+	<a href={blog ? "/blog/" : "/docs/"} class="section">{blog ? "Blog" : "Docs"}</a>
 </div>
 
 <style>
@@ -24,11 +25,11 @@
 		font-weight: 600;
 		color: var(--sl-color-white);
 	}
-	.docs {
+	.section {
 		font-weight: 400;
 		color: var(--sl-color-gray-3);
 	}
-	.docs:hover {
+	.section:hover {
 		color: var(--sl-color-white);
 	}
 </style>

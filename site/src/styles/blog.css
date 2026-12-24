@@ -1,0 +1,243 @@
+/* The blog's own parts, on the docs' look (docs.css): the index's list, the
+   line under a post's title, the report tables and charts, and the "Run it
+   yourself" block. Colours are ursa-design's roles only, so both modes follow. */
+
+/* One column, the width of the docs' text. Starlight gives a page with no
+   sidebar 67.5rem. */
+:root:has(.blog-page) {
+	--sl-content-width: 48rem;
+}
+
+/* The page's foot: the theme switch and, on a phone, the nav. */
+.blog-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 1rem;
+	margin-top: 3.5rem;
+	padding-top: 0.75rem;
+	border-top: 1px solid var(--ursa-rule);
+}
+
+/* A draft's mark, its date and its tags. */
+.post-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.375rem 1rem;
+	margin: 0;
+	font-size: var(--ursa-text-small);
+	line-height: var(--ursa-leading-small);
+	color: var(--ursa-muted);
+}
+.post-meta .draft {
+	padding: 0.0625rem 0.625rem;
+	border: 1px solid var(--ursa-link);
+	border-radius: var(--ursa-radius-full);
+	color: var(--ursa-link);
+	font-weight: 500;
+}
+
+/* The index: a post is a title, a line and its meta, divided by hairlines. */
+.post-list {
+	margin: 1.5rem 0 0;
+	padding: 0;
+	list-style: none;
+}
+.post-list li {
+	padding-block: 1.75rem;
+	border-top: 1px solid var(--ursa-rule);
+}
+.blog-page .post-list h2 {
+	margin: 0;
+	padding: 0;
+	font-size: var(--ursa-text-h3);
+	font-weight: 600;
+	line-height: var(--ursa-leading-h3);
+	letter-spacing: var(--ursa-tracking-h3);
+	text-wrap: balance;
+}
+.post-list h2 a {
+	color: var(--ursa-fg);
+	text-decoration: none;
+}
+.post-list h2 a:hover {
+	color: var(--ursa-link);
+}
+.post-list li > p:not(.post-meta) {
+	margin: 0.5rem 0 0.75rem;
+	color: var(--ursa-muted);
+}
+
+/* A table from a report. Its first column is the row's name. */
+.report {
+	margin: 1.5rem 0;
+}
+.report-table {
+	overflow-x: auto;
+}
+.report table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: var(--ursa-text-small);
+	line-height: var(--ursa-leading-small);
+	font-variant-numeric: tabular-nums;
+}
+.report :is(th, td) {
+	padding: 0.5rem 1rem;
+	border-bottom: 1px solid var(--ursa-rule);
+	text-align: start;
+	vertical-align: baseline;
+}
+.report :is(th, td):first-child {
+	padding-inline-start: 0;
+}
+.report :is(th, td):last-child {
+	padding-inline-end: 0;
+}
+.report .right {
+	text-align: end;
+	white-space: nowrap;
+}
+/* On a phone a wide table scrolls, rather than squeeze its words into a
+   column one word wide. */
+.report td:not(.right) {
+	min-width: 12rem;
+}
+.report thead th {
+	color: var(--ursa-fg);
+	font-weight: 600;
+}
+.report tbody th {
+	font-weight: 400;
+}
+.report figcaption {
+	margin-top: 0.75rem;
+	font-size: var(--ursa-text-small);
+	line-height: var(--ursa-leading-small);
+	color: var(--ursa-muted);
+	/* A report's file name is long and has few places to break. */
+	overflow-wrap: anywhere;
+}
+.report a,
+.run-it a {
+	color: var(--ursa-link);
+	text-underline-offset: 0.18em;
+}
+
+/* Its bars: the first column charted (Ursa, by habit) in the primary colour,
+   the others muted. Each is named and has its value at its end. */
+.report-chart {
+	display: grid;
+	gap: 1rem;
+	margin-bottom: 1.5rem;
+	font-size: var(--ursa-text-small);
+	line-height: var(--ursa-leading-small);
+}
+.report-group .label {
+	margin-bottom: 0.25rem;
+	font-weight: 500;
+}
+.report-bar {
+	display: grid;
+	grid-template-columns: 6rem minmax(0, 1fr);
+	align-items: center;
+	gap: 0.75rem;
+	color: var(--ursa-muted);
+}
+.report-bar .name {
+	overflow-wrap: anywhere;
+}
+.report-bar .track {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	/* Room for the value after the longest bar. */
+	padding-inline-end: 5rem;
+}
+.report-bar .bar {
+	flex: none;
+	min-width: 2px;
+	height: 0.625rem;
+	border-radius: 0 4px 4px 0;
+	background: var(--ursa-muted);
+}
+.report-bar:nth-child(2) .bar {
+	background: var(--ursa-link);
+}
+.report-bar .value {
+	color: var(--ursa-fg);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* Run it yourself. */
+.run-it {
+	margin-top: 3.5rem;
+	padding: 1.5rem;
+	border: 1px solid var(--ursa-rule);
+	border-radius: var(--ursa-radius-md);
+}
+.run-it > * + * {
+	margin-top: 1rem;
+}
+.blog-page .run-it h2 {
+	margin: 0;
+	padding: 0;
+	color: var(--ursa-fg);
+	font-size: var(--ursa-text-h3);
+	font-weight: 600;
+	line-height: var(--ursa-leading-h3);
+	letter-spacing: var(--ursa-tracking-h3);
+}
+.blog-page .run-it h3 {
+	color: var(--ursa-fg);
+	font-size: 1rem;
+	font-weight: 600;
+}
+.run-it .shell-link {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.5rem;
+	padding: 0.5rem 1.125rem;
+	border-radius: var(--ursa-radius-full);
+	background: var(--ursa-primary);
+	color: var(--ursa-on-primary);
+	font-weight: 500;
+	text-decoration: none;
+}
+.run-it .shell-link:hover {
+	background: color-mix(in srgb, var(--ursa-primary) 85%, var(--ursa-fg));
+}
+.run-it .shell-link svg {
+	flex: none;
+	width: 16px;
+	height: 16px;
+}
+.run-it :is(dl, ul) {
+	font-size: var(--ursa-text-small);
+	line-height: 1.55;
+}
+.run-it dl {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	gap: 0.25rem 1rem;
+}
+.run-it dt {
+	color: var(--ursa-muted);
+}
+.run-it dd {
+	margin: 0;
+}
+.run-it ul {
+	padding: 0;
+	list-style: none;
+}
+.run-it li + li {
+	margin-top: 0.75rem;
+}
+.run-it .licence {
+	display: block;
+	color: var(--ursa-muted);
+	overflow-wrap: anywhere;
+}

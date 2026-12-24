@@ -364,6 +364,11 @@ pre {
 	.bar nav {
 		gap: var(--ursa-space-4);
 	}
+	/* With Blog there are four items, which fit beside the wordmark only as
+	   words. */
+	.bar nav:has(a[href="/blog/"]) svg {
+		display: none;
+	}
 	.lead {
 		padding-block: var(--ursa-space-4) var(--ursa-space-6);
 	}

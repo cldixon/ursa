@@ -65,7 +65,9 @@ uv venv /tmp/cmp -p 3.12 && uv pip install -p /tmp/cmp/bin/python \
    answers by hand (or against another library), and commit `expected/`.
 6. `compare/`: the engines people would really use for this job, each cell in
    its own process, every answer checked against Ursa's.
-7. `README.md` (the story and the graph's shape), `post.md` (the blog draft) and
+7. Ursa Shell opens it at `?example=<slug>`, from these files; `[shell]` in
+   `usecase.toml` keeps it out of the menu or skips a query a browser can't run.
+8. `README.md` (the story and the graph's shape), `post.md` (the blog draft) and
    a committed report in `reports/`.
 
 CI (`.github/workflows/usecases-smoke.yml`) builds `ursa` from the commit and
