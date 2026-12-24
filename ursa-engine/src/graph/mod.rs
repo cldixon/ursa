@@ -87,6 +87,7 @@ mod session;
 mod shared_search;
 mod subgraph;
 mod tie_order;
+mod times;
 pub mod traversal;
 mod triangles;
 mod vertex_keys;

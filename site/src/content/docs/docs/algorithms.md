@@ -42,18 +42,23 @@ What there is:
 - **Structure:** `triangle_count`, `clustering_coefficient` (weighted too) and `avg_neighbor_degree`.
 - **Dense groups:** `edge_support` and `truss_number` for edges, `core_number` for nodes, and `maximal_cliques` ([below](#dense-groups)).
 - **Brokers and gaps:** `constraint`, `effective_size` and `local_efficiency` for nodes, and `local_bridges` for edges ([below](#structural-holes-and-local-bridges)).
+- **Scheduling:** `coloring`, a colour (a time slot, a worker) for each node such that no two joined nodes share one, and `independent_set`, nodes no two of which are joined ([below](#colouring-and-independent-sets)).
 - **Backbone:** `spanning_tree`, the lightest or heaviest edges that keep the graph connected (below).
 - **Weak points:** `articulation_points`, `bridges`, `biconnected_components` (the parts no single node can split), `core_number`, `robustness`, the network's attack curve, and `global_min_cut`, the lightest set of edges that holds the whole graph together (below).
+- **Spectral:** `algebraic_connectivity`, one number for how well the whole graph holds together, and `fiedler`, a value per node that splits it in two ([below](#algebraic_connectivity-and-fiedler-the-graphs-weakest-direction)).
 - **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter`, `efficiency`, `transitivity`, `assortativity` and `describe`. `describe` counts the components only with `full => true`; otherwise its `n_components` is NULL.
 - **Who links to whom:** `assortativity` by a value of the nodes, `mixing_matrix` and `rich_club` ([below](#do-nodes-link-to-nodes-like-themselves)).
 - **Directed patterns:** `reciprocity`, `node_reciprocity`, `directed_triangles`, `dyad_census` and `triad_census` ([below](#directed-patterns-reciprocity-dyads-and-triads)).
+- **Hierarchy:** `trophic_level` and `reaching_centrality` for nodes, and `flow_hierarchy`, `trophic_incoherence` and `global_reaching_centrality` for the whole graph ([below](#how-hierarchical-is-it)).
 - **Neighbour aggregation:** `neighbors_agg`, a value of each node aggregated over its neighbours.
 - **Layouts:** `layout_fa2` and `layout_fr`, a position (`x`, `y`) for each node.
 - **Traversals:** `hop`, `random_walk`, `shortest_path`, `distances` and `induced_edges` (below).
+- **Paths in time:** `temporal_reach` and `earliest_arrival`, over edges with a date or a time, taken only in an order that could have happened ([below](#temporal_reach-and-earliest_arrival)).
 - **Similarity:** `node_similarity`, the nodes that share the most neighbours, and the score of any pair (below).
 - **Embeddings:** `fastrp`, a vector for each node, near in cosine similarity for nodes with similar neighbourhoods ([below](#node-embeddings)).
 - **Two-mode graphs:** `bipartite_projection`, `bipartite_sets` and `max_matching`, for authors and papers or customers and products (below).
 - **Flow:** `max_flow`, `max_flow_edges` and `min_cut`, how much can get from one node to another, which edges carry it, and which limit it; `node_connectivity` and `min_node_cut`, how many nodes must go to separate the two, and which (below).
+- **Spread:** `cascade`, `cascade_size` and `sir`, what a rumour, a failure or an infection reaches from some nodes, simulated; `influence_maximization` and `voterank`, which nodes to start from ([below](#spread-on-a-network)).
 - **Random graphs:** `erdos_renyi`, `barabasi_albert`, `watts_strogatz`, `rmat` and `stochastic_block_model` make one from nothing, and `rewire` makes one with the degrees of yours ([below](#random-graphs-and-null-models)).
 
 Every algorithm and statistic can leave nodes or edges out of the graph for one call, `exclude => …` and `exclude_edges => …` ([below](#what-if-a-node-or-an-edge-closed)), and run once per value of an edge column, such as a month, with `partition => …` ([below](#one-run-per-month-partition)).
@@ -76,7 +81,7 @@ ursa: diameter() followed out-edges, the default direction, and no edge of karat
 
 Pass `direction => 'out'` to keep the directed answer without the notice.
 
-Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `leiden`, `label_propagation`, `modularity`, `community_stats`, `articulation_points`, `bridges`, `biconnected_components`, `global_min_cut`, `spanning_tree`, `core_number`, `edge_support`, `truss_number`, `maximal_cliques`, `constraint`, `effective_size`, `local_efficiency`, `local_bridges`, `robustness` and `rich_club` read the graph as undirected. `hits`, `reciprocity`, `node_reciprocity`, `directed_triangles`, `dyad_census` and `triad_census` read each edge the way it is stored.
+Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `leiden`, `label_propagation`, `modularity`, `community_stats`, `articulation_points`, `bridges`, `biconnected_components`, `global_min_cut`, `algebraic_connectivity`, `fiedler`, `spanning_tree`, `core_number`, `edge_support`, `truss_number`, `maximal_cliques`, `constraint`, `effective_size`, `local_efficiency`, `local_bridges`, `coloring`, `independent_set`, `robustness` and `rich_club` read the graph as undirected. `hits`, `reciprocity`, `node_reciprocity`, `directed_triangles`, `dyad_census`, `triad_census`, `trophic_level`, `trophic_incoherence` and `flow_hierarchy` read each edge the way it is stored. `reaching_centrality` and `global_reaching_centrality` take `'out'` or `'in'`, not `'both'`.
 
 ## Weights
 
@@ -106,7 +111,7 @@ LIMIT 3;
 
 The weight can be any expression over the edge columns, such as `weight => log10(1 + weight)`. Weights must be non-negative and not null. The graph index does not depend on the weight, so trying several weightings reuses one index.
 
-What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz`, `louvain`, `leiden`, `label_propagation`, `constraint`, `effective_size`, `modularity`, `community_stats` and `fastrp` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `betweenness_subset`, `edge_betweenness_subset`, `group_betweenness`, `closeness`, `harmonic`, `shortest_path`, `k_shortest_paths`, `all_shortest_paths` and `distances`. `spanning_tree` adds its edges' weights up: a cost to keep low, or with `objective => 'max'` a strength to keep high. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
+What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz`, `louvain`, `leiden`, `label_propagation`, `constraint`, `effective_size`, `algebraic_connectivity`, `fiedler`, `trophic_level`, `trophic_incoherence`, `modularity`, `community_stats` and `fastrp` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `betweenness_subset`, `edge_betweenness_subset`, `group_betweenness`, `closeness`, `harmonic`, `shortest_path`, `k_shortest_paths`, `all_shortest_paths` and `distances`. `flow_hierarchy` adds up what flows along the edges on no cycle. `cascade`, `cascade_size` and `influence_maximization` read it as a probability, between 0 and 1. `spanning_tree` adds its edges' weights up: a cost to keep low, or with `objective => 'max'` a strength to keep high. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
 
 ```sql
 SELECT id, round(betweenness, 1) AS betweenness
@@ -466,8 +471,11 @@ A function whose default gives an answer that is not final says so in a notice: 
 - **`personalized_pagerank`** stops as `pagerank` does, with the same notice.
 - **`hits`** stops once a round changes the hub scores by less than `tol` (1e-8) in total, NetworkX's own stop, or at `max_iter => 100` rounds, with the same notice.
 - **`eigenvector`** and **`katz`** stop as `pagerank` does, once a round changes the scores by less than `tol` (1e-6) in total, or at `max_iter => 1000` rounds, with the same notice. NetworkX's stop is again node count × `tol`.
+- **`trophic_level`** and **`trophic_incoherence`** stop once every level is within `tol` (1e-12) times the largest of the exact one, or at `max_iter => 1000` iterations, with the same notice. They also say how many nodes have no level ([below](#how-hierarchical-is-it)).
+- **`algebraic_connectivity`** and **`fiedler`** stop once the residual `|Lx - ax|` is at most `tol` (1e-6) times the eigenvalue `a`, or at `max_iter => 1000` iterations, with the same notice. Stopped early, the value is too large, never too small.
 - **`label_propagation`** sweeps until a sweep changes no label, or `max_iter => 100` sweeps, with the same notice if labels are still changing. The first spread of known `labels` is not a sweep, and always finishes.
 - **`diameter`** is exact by default when a breadth-first search from every node takes at most 2^30 node and edge visits (every graph of up to 4,096 nodes and 258,000 edges, more nodes on sparser graphs). On a larger graph it is a lower bound from 128 sources, with a notice that says so; `approximate => false` gives the exact diameter on any graph, and `approximate => true` always gives the bound, without a notice.
+- **`reaching_centrality`** and **`global_reaching_centrality`** are exact by default unless that could take more than 2^36 node and edge visits; then they are an estimate from 4,096 nodes, with a notice. `sample => 1.0` is always exact.
 
 An answer that is approximate because you asked for it, such as `betweenness(sample => 0.1)` or `avg_path_length(sample => 0.1)`, has no notice.
 
@@ -647,6 +655,95 @@ ORDER BY span;
 
 `constraint`, `effective_size` and `local_efficiency` run inside `algorithms`; `local_bridges`, whose rows are edges, runs on its own. The first two read every triangle from each of its corners, both ways round, so on a large graph with big hubs they take many times as long as `triangle_count`. `local_efficiency` searches among the neighbours of every node, which is slow at a hub of many thousands, and `local_bridges` searches the graph around every edge it returns, which is slow on a large graph with few triangles; `edge_support(g)` with `WHERE support = 0` gives the same edges without their spans.
 
+## Colouring and independent sets
+
+What is the fewest time slots so that no student has two exams at once? Which jobs can run together? Both start from a conflict graph, whose edges join the things that clash. `coloring` gives each node a colour, a number from 0, such that no edge joins two nodes of the same one: each colour is a slot. `independent_set` picks nodes no two of which are joined.
+
+Two exams clash when a student takes both:
+
+```sql
+CREATE VIEW enrolments AS SELECT * FROM (VALUES
+  ('ana', 'algebra'), ('ana', 'biology'), ('ana', 'chemistry'),
+  ('ben', 'algebra'), ('ben', 'drama'),
+  ('cal', 'biology'), ('cal', 'economics'),
+  ('dee', 'drama'), ('dee', 'economics'),
+  ('eli', 'french')) AS t(student, exam);
+CREATE VIEW exams AS SELECT DISTINCT exam FROM enrolments ORDER BY exam;
+CREATE VIEW clashes AS
+SELECT DISTINCT a.exam AS src, b.exam AS dst
+FROM enrolments a JOIN enrolments b ON a.student = b.student AND a.exam < b.exam;
+CREATE PROPERTY GRAPH timetable
+  VERTEX TABLES (exams KEY (exam))
+  EDGE TABLES (clashes SOURCE KEY (src) REFERENCES exams (exam)
+                       DESTINATION KEY (dst) REFERENCES exams (exam));
+
+SELECT color AS slot, array_agg(id ORDER BY id) AS exams
+FROM coloring(timetable, strategy => 'dsatur')
+GROUP BY color
+ORDER BY color;
+```
+
+```text
+┌────────┬──────────────────────────────┐
+│  slot  │            exams             │
+│ UInt32 │          List(Utf8)          │
+├────────┼──────────────────────────────┤
+│      0 │ [algebra, economics, french] │
+│      1 │ [biology, drama]             │
+│      2 │ [chemistry]                  │
+└────────┴──────────────────────────────┘
+```
+
+`max(color) + 1` is the number of colours used. It is not always the fewest possible, which is hard to find on a large graph: `coloring` takes the nodes one at a time and gives each the smallest colour none of its neighbours has yet. How many it uses depends on the order, the `strategy`. Every tie goes to the node first in the graph's node order (the node table's, or without one, the order the edges first name the nodes):
+
+- **`'largest_first'`**, the default: most neighbours first. The fastest.
+- **`'smallest_last'`**: the last node is one with the fewest neighbours, the one before it has the fewest among the rest, and so on. It never uses more than the largest `core_number` plus 1.
+- **`'dsatur'`**: next, the node whose neighbours have the most different colours already, then the one with the most neighbours. It often uses the fewest, and never more than 2 on a bipartite graph, one that two colours are enough for.
+
+A clique needs a colour for each member, so the largest `size` in `maximal_cliques` is a lower bound: when it equals `max(color) + 1`, no colouring has fewer. Above, algebra, biology and chemistry all clash, so three slots are the fewest.
+
+`independent_set` returns one row per node, true for the nodes chosen: no two share an edge, and no other node could be added. Which exams can be held at the same time?
+
+```sql
+SELECT id FROM independent_set(timetable)
+WHERE independent_set
+ORDER BY id;
+```
+
+```text
+┌───────────┐
+│    id     │
+│   Utf8    │
+├───────────┤
+│ chemistry │
+│ drama     │
+│ french    │
+└───────────┘
+```
+
+It takes the nodes with the fewest neighbours first, ties by node order, and each joins unless a neighbour has. The set is maximal, not always the largest there is, which is as hard to find as the fewest colours. `seed => n` takes the nodes in a random order instead: another seed, another set. A random set is usually a little smaller, but the largest of many can beat the default.
+
+The nodes left out are a vertex cover: every edge has at least one end among them. So this is a set of exams such that moving them all would end every clash:
+
+```sql
+SELECT id FROM independent_set(timetable) WHERE NOT independent_set ORDER BY id;
+```
+
+```text
+┌───────────┐
+│    id     │
+│   Utf8    │
+├───────────┤
+│ algebra   │
+│ biology   │
+│ economics │
+└───────────┘
+```
+
+Both read the graph as undirected and simple: rows either way between two nodes are one edge, and self-loops are ignored, though a node joined to itself could strictly have no colour. A node with no edge has colour 0 and is always in the set. Components do not affect each other's validity, and each starts from colour 0. Both run inside `algorithms`, and each node depends on those before it, so they use one thread once the graph is read; the result is the same on any number.
+
+They are NetworkX's `greedy_color(U, strategy=...)`, where `'dsatur'` is `'saturation_largest_first'`, and `maximal_independent_set(U)`; igraph's `vertex_coloring_greedy` and Neo4j GDS's `gds.k1coloring` answer the first question too.
+
 ## Weak points
 
 Which single node or edge, if it closed, would cut part of the network off? `articulation_points` answers for nodes, `bridges` for edges, and `core_number` says how deep inside the network's dense core each node sits. All three read the edges as undirected, whatever their direction, and work on each connected component on its own: on a graph of several components, a node can only cut off part of its own.
@@ -817,6 +914,96 @@ ORDER BY e.src, e.dst;
 `weight => <expr>` is what cutting each edge costs, a finite number of 0 or more. Every row is an edge: parallel rows, and the two rows of a two-way road, add up, as in [`min_cut`](#max_flow-max_flow_edges-and-min_cut) with `direction => 'both'`, and the result is the least `min_cut` between any two nodes. A self-loop is in no cut. A graph already in several components has a cut of weight 0, the first node's component against all the rest, and a node with no edge is a component. A graph of one node has no cut, and its `cut_weight` is NULL. When several cuts are the lightest, it is one of them, the same one on every run.
 
 Most graphs, of millions of edges too, take seconds. A large graph with no lightly connected part, such as a grid of a hundred thousand nodes that wraps round at its edges, can take a pass over its edges for each few nodes; the search stops with an error once it has read 10 billion edge ends, rather than run for hours. A graph of 20,000 nodes and 200,000 edges is always within the limit.
+
+### algebraic_connectivity and fiedler: the graph's weakest direction
+
+`global_min_cut` often finds one node hanging by a thread. `algebraic_connectivity` weighs the edges a cut takes against the size of the parts it leaves. It returns one row: the second-smallest eigenvalue of the graph's Laplacian, the matrix with each node's degree on the diagonal and -1 for each edge. It is 0 for a graph that is not connected, small when a few edges hold a part of any size on, and the number of nodes, the most possible for simple edges, on a complete graph. It is NetworkX's `algebraic_connectivity`:
+
+```sql
+SELECT round(algebraic_connectivity, 4) AS algebraic_connectivity
+FROM algebraic_connectivity(karate);
+```
+
+```text
+┌────────────────────────┐
+│ algebraic_connectivity │
+│        Float64         │
+├────────────────────────┤
+│                 0.4685 │
+└────────────────────────┘
+```
+
+The number depends on the size of the graph as well as its shape: a longer path has a lower one. So compare it on one graph as edges come and go, with `exclude`, `exclude_edges` or `partition`, or against a [rewired](#rewire-is-it-more-than-the-degrees) copy.
+
+`fiedler` returns the eigenvector that belongs to it, one value per node, named after Miroslav Fiedler. Nodes near each other get near values, and the sign splits the graph in two parts with few edges between them, called spectral bisection. On the karate club it finds the two sides of the split that later happened, but for two members:
+
+```sql
+SELECT fiedler > 0 AS side, club, count(*) AS members
+FROM fiedler(karate) JOIN members USING (id)
+GROUP BY side, club
+ORDER BY side, club;
+```
+
+```text
+┌─────────┬─────────┬─────────┐
+│  side   │  club   │ members │
+│ Boolean │  Utf8   │  Int64  │
+├─────────┼─────────┼─────────┤
+│ false   │ Mr. Hi  │       2 │
+│ false   │ Officer │      17 │
+│ true    │ Mr. Hi  │      15 │
+└─────────┴─────────┴─────────┘
+```
+
+The two are members 2 and 8, who had friends on both sides. Beside the other ways to divide the club, by the friendships each one cuts and the size of its smallest part:
+
+```sql
+WITH parts AS (
+  SELECT 'fiedler' AS split, id, CAST(fiedler > 0 AS INTEGER) AS part FROM fiedler(karate)
+  UNION ALL SELECT 'global_min_cut', id, side FROM global_min_cut(karate)
+  UNION ALL SELECT 'louvain', id, louvain FROM louvain(karate, seed => 1)
+),
+sizes AS (SELECT split, part, count(*) AS members FROM parts GROUP BY split, part),
+cuts AS (
+  SELECT a.split, count(*) AS cut
+  FROM ties e
+  JOIN parts a ON a.id = e.src
+  JOIN parts b ON b.id = e.dst AND b.split = a.split
+  WHERE a.part <> b.part
+  GROUP BY a.split
+)
+SELECT split, count(*) AS parts, min(members) AS smallest, min(cut) AS edges_cut
+FROM sizes JOIN cuts USING (split)
+GROUP BY split
+ORDER BY split;
+```
+
+```text
+┌────────────────┬───────┬──────────┬───────────┐
+│     split      │ parts │ smallest │ edges_cut │
+│      Utf8      │ Int64 │  Int64   │   Int64   │
+├────────────────┼───────┼──────────┼───────────┤
+│ fiedler        │     2 │       15 │        10 │
+│ global_min_cut │     2 │        1 │         1 │
+│ louvain        │     4 │        5 │        21 │
+└────────────────┴───────┴──────────┴───────────┘
+```
+
+`global_min_cut` cuts the fewest edges, wherever they are. `fiedler` weighs the edges cut against the size of the parts, always two. `louvain` chooses how many parts there are. To split further, run `fiedler` again on one side, with the other as `exclude => (SELECT id ...)`.
+
+`ORDER BY fiedler` puts the nodes in a line with neighbours close together, NetworkX's `spectral_ordering`, for a matrix plot, or for storing neighbours near each other. The cut need not be at 0: a gap in the ordered values is often a better place.
+
+What to know:
+
+- **The two parts need not be alike in size.** Where a small group hangs on by an edge or two, as in most large social networks, that group is the graph's weakest direction, and `fiedler > 0` may split off a few dozen nodes of thousands. Leave the fringe out first, such as `exclude => (SELECT id FROM core_number(g) WHERE core_number < 3)`, or use `louvain`.
+- **Edges** are read as undirected, and every row counts: the rows between two nodes, whichever way they run, add up, as in `louvain`. So a graph that stores each friendship twice has twice the value of one that stores it once, and the same vector. Self-loops do not count.
+- **`weight => <expr>`** is a strength: a heavier edge is harder to cut. An edge of weight 0 is no edge.
+- **A graph in several components** has an `algebraic_connectivity` of exactly 0. NetworkX's `fiedler_vector` then raises an error. `fiedler` gives each component of two nodes or more a vector of its own, and says so in a notice, since the signs then split each component and not the graph. A node with no edge has NULL. An excluded node leaves the graph, but one that only lost its edges to `exclude_edges` stays, as a component.
+- **The values** of a component have a mean of 0 and squares that sum to 1. An eigenvector has no sign of its own, so in each component the first node, in the graph's node order (the vertex table's), whose value is not close to 0 (above a thousandth of the largest) is positive.
+- **A repeated eigenvalue** leaves the vector open. On a cycle, a square grid, a star or a complete graph, several directions are equally weak, and `fiedler` is one of many right answers, the same on every run for a `seed`; another `seed`, or NetworkX, can give another. `algebraic_connectivity` is the same for all.
+- **A graph of one node** has no second eigenvalue: NULL.
+
+Both use the same iterative solver (LOBPCG, with a multigrid preconditioner for sparse graphs such as roads and grids), which reads the edges a few times an iteration and never builds a matrix. Most graphs converge in under 100 iterations. The stop is described under [converged and exact answers](#converged-and-exact-answers).
 
 ### Robustness: closing nodes one by one
 
@@ -1225,6 +1412,79 @@ What all of them count:
 - **Very large graphs.** The `003` count grows with the cube of the nodes, and from about 3.8 million nodes it is more than an `Int64` holds. It is then NULL, and a notice says the number. The other types are counted as ever.
 
 `triad_census` does more work at nodes with many links than the triangle counts do, so on a large graph with big hubs it is much the slower. For the cycles and feed-forward triangles alone, use `directed_triangles`.
+
+## How hierarchical is it?
+
+Supply chains, org charts, citations, follower graphs and food webs are mostly hierarchies, but rarely perfect ones: some edges skip a layer, and a few run back and close a cycle. `topological_sort` refuses such a graph. These functions say how hierarchical it is, and where each node sits, with cycles or without. They read each edge the way it is stored, from the base up: here from what is eaten to what eats it, with the share of the eater's diet. The perch eat young pike, so two edges make a cycle:
+
+```sql
+CREATE VIEW diet AS SELECT * FROM (VALUES
+  ('algae', 'shrimp', 1.0), ('algae', 'snail', 1.0), ('shrimp', 'perch', 0.5),
+  ('snail', 'perch', 0.4), ('pike', 'perch', 0.1), ('perch', 'pike', 0.8),
+  ('shrimp', 'pike', 0.2), ('pike', 'heron', 1.0)
+) AS t(eaten, eater, share);
+CREATE PROPERTY GRAPH pond
+  EDGE TABLES (diet SOURCE KEY (eaten) DESTINATION KEY (eater));
+
+SELECT t.id, round(t.trophic_level, 2) AS trophic_level,
+       round(r.reaching_centrality, 2) AS reaching_centrality
+FROM trophic_level(pond, weight => share) t JOIN reaching_centrality(pond) r USING (id)
+ORDER BY t.trophic_level, t.id;
+```
+
+```text
+┌────────┬───────────────┬─────────────────────┐
+│   id   │ trophic_level │ reaching_centrality │
+│  Utf8  │    Float64    │       Float64       │
+├────────┼───────────────┼─────────────────────┤
+│ algae  │           1.0 │                 1.0 │
+│ shrimp │           2.0 │                 0.6 │
+│ snail  │           2.0 │                 0.6 │
+│ perch  │           3.2 │                 0.4 │
+│ pike   │          3.96 │                 0.4 │
+│ heron  │          4.96 │                 0.0 │
+└────────┴───────────────┴─────────────────────┘
+```
+
+`trophic_level` is 1 for a node with no incoming edge, and 1 more than the mean level of the nodes that point at it for every other, each counted by the edge's weight if there is one. In a graph of clean layers it is the layer. It is NetworkX's `trophic_levels(G, weight=...)`.
+
+`reaching_centrality` is the share of the other nodes a node reaches along edges, however many steps away: in an org chart whose edges run from manager to report, 1 for the head and 0 for someone nobody reports to. `direction => 'in'` gives the share that reach it. It is NetworkX's `local_reaching_centrality(G, v)` at every node. NetworkX's weighted form, which averages the weights along paths, is not offered.
+
+Three numbers sum up a whole graph:
+
+```sql
+SELECT round(f.flow_hierarchy, 3) AS flow_hierarchy,
+       round(t.trophic_incoherence, 3) AS trophic_incoherence,
+       round(g.global_reaching_centrality, 3) AS global_reaching_centrality
+FROM flow_hierarchy(pond) f, trophic_incoherence(pond, weight => share) t,
+     global_reaching_centrality(pond) g;
+```
+
+```text
+┌────────────────┬─────────────────────┬────────────────────────────┐
+│ flow_hierarchy │ trophic_incoherence │ global_reaching_centrality │
+│    Float64     │       Float64       │          Float64           │
+├────────────────┼─────────────────────┼────────────────────────────┤
+│           0.75 │               0.716 │                        0.6 │
+└────────────────┴─────────────────────┴────────────────────────────┘
+```
+
+- **`flow_hierarchy`** is the share of the edges, or of their `weight`, that are on no cycle: 1 for a graph without cycles, 0 when every edge is on one. NetworkX's `flow_hierarchy(G, weight=...)`.
+- **`trophic_incoherence`** is the standard deviation, over the edges, of how many levels an edge climbs: 0 when every edge climbs exactly one, larger the more edges skip levels or run back down. It is NetworkX's `trophic_incoherence_parameter(G, weight=...)`. A weight affects the levels only; every edge then counts once.
+- **`global_reaching_centrality`** is how unequal the nodes are in what they reach: the sum of each one's distance below the largest `reaching_centrality`, over the number of other nodes. It is 1 for a star whose centre points at every other node, and 0 when all reach as many, as on a cycle. NetworkX's `global_reaching_centrality(G)`.
+
+What they do at the edges:
+
+- **Nodes with no level.** A cycle that no path enters from a node with no incoming edge has nothing to measure from, and NetworkX raises on a graph that has one. `trophic_level` is NULL on its nodes and on every node after them, with the right level everywhere else, and a notice says how many are NULL. `trophic_incoherence` is then NULL, with the same notice. To go on without that cycle, leave its nodes out with `exclude => ...`.
+- **Self-loops.** A self-loop is a cycle for `flow_hierarchy`, and changes nothing for the reaching centralities. For `trophic_level` it is an incoming edge like any other, as in NetworkX, so it raises the node's level, and a node with no other incoming edge has none. `trophic_incoherence` drops self-loops before it finds the levels, NetworkX's default (`cannibalism=False`).
+- **Parallel rows** count each time, in the levels, the incoherence and the flow hierarchy, as in an `nx.MultiDiGraph`; they change nothing for the reaching centralities. `nx.trophic_incoherence_parameter` takes no multigraph, so to get its number, make the graph over one row per pair of nodes, the weights added up.
+- **Edges of weight 0** are no edges to the trophic functions' levels.
+- **Isolated nodes** have level 1 and reach nothing, but are among the other nodes that a reaching centrality is a share of. A graph in pieces needs nothing special: a node reaches only its own piece.
+- **No edge at all** makes `flow_hierarchy` and `trophic_incoherence` NULL, and the reaching centralities 0.
+
+The levels are the solution of a linear system, found one strongly connected component at a time: exact without cycles, and otherwise iterated until every level is within `tol` (1e-12) times the largest level of its component. A component that takes more than `max_iter` (1,000) iterations keeps the levels it has, which can be far off, with a notice. A few dozen are usual; what takes thousands is a chain of thousands of nodes joined both ways, along which levels run into the millions.
+
+`reaching_centrality` counts exactly by default. That is quick where one strongly connected component holds much of the graph, as on most social and web graphs: a million nodes and ten million edges take under a second. On a large graph with few cycles, such as citations, the work grows with the square of the size. Where the exact count could take more than 2^36 node and edge visits (a graph without cycles of about a million nodes and four million edges), the default is an estimate: how many of 4,096 nodes, evenly spaced through the graph, each node reaches, which is typically within a percentage point. A notice says so; `sample => 1.0` is always exact, and a smaller `sample` is always that share of the nodes, without a notice.
 
 ## Node embeddings
 
@@ -1658,6 +1918,73 @@ ORDER BY distance;
 │      2.0 │       3 │
 └──────────┴─────────┘
 ```
+
+### temporal_reach and earliest_arrival
+
+When each edge happened at a time, a path over the graph may be one that nothing could have followed: money that moved from A to B on Monday did not pay for B's transfer to C the Friday before. These two functions take only paths that respect time, whose edges come in an order in which the times never decrease. Here each row is a transfer between accounts:
+
+```sql
+CREATE VIEW payments AS SELECT src, dst, amount, CAST(day AS DATE) AS day FROM (VALUES
+  ('Ada', 'Ben', 900, '2026-03-02'), ('Ben', 'Cy', 850, '2026-02-27'),
+  ('Ben', 'Dee', 400, '2026-03-04'), ('Dee', 'Eve', 390, '2026-03-04'),
+  ('Eve', 'Cy', 380, '2026-03-09'), ('Cy', 'Fay', 800, '2026-03-01')
+) AS t(src, dst, amount, day);
+CREATE PROPERTY GRAPH ledger
+  EDGE TABLES (payments SOURCE KEY (src) DESTINATION KEY (dst));
+
+SELECT * FROM temporal_reach(ledger, seeds => 'Ada', time => day);
+```
+
+```text
+┌──────┬────────────┬───────┬─────────────┐
+│  id  │  arrival   │ hops  │ predecessor │
+│ Utf8 │   Date32   │ Int64 │    Utf8     │
+├──────┼────────────┼───────┼─────────────┤
+│ Ada  │ NULL       │     0 │ NULL        │
+│ Ben  │ 2026-03-02 │     1 │ Ada         │
+│ Dee  │ 2026-03-04 │     2 │ Ben         │
+│ Eve  │ 2026-03-04 │     3 │ Dee         │
+│ Cy   │ 2026-03-09 │     4 │ Eve         │
+└──────┴────────────┴───────┴─────────────┘
+```
+
+`arrival` is the earliest time a path gets to the node, `hops` the number of edges on that path, and `predecessor` the node before the last. Without the times, `distances` finds Cy two steps from Ada and Fay three. In time, Ben had paid Cy before Ada's money came, so it reached Cy only on 9 March, through Dee and Eve, and never got to Fay.
+
+- **Times** can be numbers, dates, timestamps or times of day, from a column or an expression over the edge table, and `arrival` is of the same type (a decimal is read as a double). Text is an error: `CAST` it. So is a NULL time, as a NULL weight is; leave such rows out in the view the graph is defined over. A time of day does not wrap at midnight.
+- **Equal times can follow each other**, as Ben's and Dee's transfers of 4 March do, whatever order the table has them in. A date cannot say which came first; a timestamp can.
+- **`start` and `end`** bound the edges used, both inclusive: `start => '2026-03-03'` asks where the money that Ada held on 3 March could go. They are constants: `DATE '…'`, `TIMESTAMP '…'`, a string that reads as one, or a number where the times are numbers. A date is its midnight, so over timestamps `end => '2026-03-31'` leaves out what happened during that day.
+- **A seed** is a row too, with 0 hops, no predecessor, and `start` as its arrival, NULL without one. Several seeds act as one source.
+- **The path** reported is one that gets to each node on its way as early as can be, so following the predecessors back traces it. Of several, it is the one of fewest edges, then the one whose predecessor comes first in the graph's node order. A path of fewer edges that arrives later is not reported.
+- **Every row of the edge table counts**: parallel edges at different times are different chances to cross. A self-loop leads nowhere new. A node no such path reaches, an isolated one or one in another component, has no row.
+- **`direction => 'both'`** uses each edge either way, for a graph of meetings or calls. `'in'` takes them from destination to source, and its times still never decrease. To ask who could have paid into an account, go back in time as well, with a negative number for a time: `time => -arrow_cast(day, 'Int32'), direction => 'in'` finds the latest day that money could leave each account and still get there, as minus the days since 1970.
+
+`earliest_arrival` returns the path to one node, one row per edge in order, with `edge` its row in the edge table. Its edges can take time to cross, with a departure and an arrival column in place of `time`, and `min_transfer` is the least wait between an arrival and the next departure:
+
+```sql
+CREATE VIEW trains AS SELECT src, dst, CAST(dep AS TIME) AS dep, CAST(arr AS TIME) AS arr FROM (VALUES
+  ('York', 'Leeds', '09:10:00', '09:35:00'), ('Leeds', 'Hull', '09:40:00', '10:40:00'),
+  ('Leeds', 'Hull', '10:10:00', '11:05:00'), ('York', 'Hull', '09:30:00', '11:20:00')
+) AS t(src, dst, dep, arr);
+CREATE PROPERTY GRAPH railway
+  EDGE TABLES (trains SOURCE KEY (src) DESTINATION KEY (dst));
+
+SELECT * FROM earliest_arrival(railway, source => 'York', target => 'Hull',
+  departs => dep, arrives => arr, min_transfer => INTERVAL '10 minutes');
+```
+
+```text
+┌───────┬───────┬───────┬───────┬────────────┬────────────┐
+│  src  │  dst  │ edge  │ step  │ departure  │  arrival   │
+│ Utf8  │ Utf8  │ Int64 │ Int64 │ Time64(ns) │ Time64(ns) │
+├───────┼───────┼───────┼───────┼────────────┼────────────┤
+│ York  │ Leeds │     0 │     0 │ 09:10:00   │ 09:35:00   │
+│ Leeds │ Hull  │     2 │     1 │ 10:10:00   │ 11:05:00   │
+└───────┴───────┴───────┴───────┴────────────┴────────────┘
+```
+
+Five minutes at Leeds are too few to catch the 09:40, and the 10:10 still beats the direct train. `start` is the earliest departure and `end` the latest arrival. `min_transfer` is an `INTERVAL`, or a number where the times are numbers; it applies between edges, not before the first, and to `time => …` as well, where it rules out two edges at one time. An edge that arrives before it departs is an error. No rows means that no path respects the times, or that the source is the target.
+
+Both read only the edges of the nodes they reach. Neither limits how long a path may wait at a node.
 
 ### personalized_pagerank
 
@@ -2203,6 +2530,150 @@ FROM induced_edges(karate, nodes => (
 ```
 
 The [function reference](/docs/reference/functions/#traversals) lists every traversal's parameters.
+
+## Spread on a network
+
+These functions simulate something that moves along the edges: a rumour, an infection, a failure. They answer what it reaches from given nodes, how fast, and which nodes to start from. The karate club's friendships go both ways and are stored once, so every call here says `direction => 'both'`.
+
+### cascade: who hears it?
+
+`cascade` runs the independent cascade model. The seeds are active at step 0. A node that has just become active gets one chance at each of its edges, in the next step: with `probability` (0.1 by default) the node at the other end becomes active too. It never tries again. The run ends when no one new is active. `cascade` runs this `runs` times (1000) and gives each node the share of the runs that reached it, `reached_share`, and the step at which they did on average, `mean_step`. A rumour starts with the instructor, member 0, and each friend passes it on to a friend with probability 0.2:
+
+```sql
+SELECT id, club, round(reached_share, 2) AS reached_share, round(mean_step, 1) AS mean_step
+FROM cascade(karate, seeds => 0, probability => 0.2, direction => 'both', runs => 10000, seed => 1) c
+JOIN karate.nodes USING (id)
+WHERE c.id IN (0, 1, 2, 11, 33)
+ORDER BY reached_share DESC;
+```
+
+```text
+┌───────┬─────────┬───────────────┬───────────┐
+│  id   │  club   │ reached_share │ mean_step │
+│ Int64 │  Utf8   │    Float64    │  Float64  │
+├───────┼─────────┼───────────────┼───────────┤
+│     0 │ Mr. Hi  │           1.0 │       0.0 │
+│     1 │ Mr. Hi  │          0.48 │       1.9 │
+│     2 │ Mr. Hi  │          0.46 │       2.0 │
+│    33 │ Officer │          0.31 │       3.0 │
+│    11 │ Mr. Hi  │           0.2 │       1.0 │
+└───────┴─────────┴───────────────┴───────────┘
+```
+
+Member 11 has one friend, the instructor, so the share is the probability itself. Members 1 and 2 also hear it through others. The president, member 33, is no friend of the instructor, and hears it late if at all. A seed has a share of 1 and a mean step of 0; a node that no run reached has a share of 0 and a NULL `mean_step`.
+
+`cascade_size` takes the same parameters and returns one row on the size of the cascade, the seeds included: its mean, standard deviation, minimum and maximum over the runs. They are the same runs, so `mean_size` is the sum of `reached_share`.
+
+```sql
+SELECT round(mean_size, 1) AS mean_size, round(stddev_size, 1) AS stddev_size, min_size, max_size
+FROM cascade_size(karate, seeds => 0, probability => 0.2, direction => 'both', runs => 10000, seed => 1);
+```
+
+```text
+┌───────────┬─────────────┬──────────┬──────────┐
+│ mean_size │ stddev_size │ min_size │ max_size │
+│  Float64  │   Float64   │  Int64   │  Int64   │
+├───────────┼─────────────┼──────────┼──────────┤
+│       8.8 │         5.3 │        1 │       27 │
+└───────────┴─────────────┴──────────┴──────────┘
+```
+
+The standard error of `mean_size` is `stddev_size / sqrt(runs)`: four times the runs halve it. `stddev_size` is NULL for a single run.
+
+For a probability per edge, pass `weight`, an expression over the edge table, in place of `probability`: `weight => trust`, or `weight => 1 - power(0.9, messages)` for a chance of 0.1 at each message. A value outside 0 to 1 is an error, not clamped, and so is giving both. A chance along each edge of 1 / the number of edges into its destination, the weighted cascade model, needs the degree as a column of the edge table's view.
+
+### sir: the epidemic curve
+
+`sir` simulates an epidemic in discrete time. Each node is susceptible, infected or recovered. The seeds are infected at step 0. In each step:
+
+1. every node that was infected when the step began tries each of its edges to a susceptible node, and infects it with probability `beta`;
+2. each of those same nodes then recovers with probability `gamma`, for good.
+
+A node infected in a step waits until the next to infect others or recover. An infection therefore lasts `1 / gamma` steps on average, and always takes at least one. The rows are the number of nodes in each state after each step, from 0 to `steps`, averaged over the runs:
+
+```sql
+SELECT step, round(susceptible, 1) AS susceptible, round(infected, 1) AS infected,
+       round(recovered, 1) AS recovered
+FROM sir(karate, seeds => 0, beta => 0.2, gamma => 0.3, steps => 20, direction => 'both', seed => 1)
+WHERE step % 4 = 0
+ORDER BY step;
+```
+
+```text
+┌───────┬─────────────┬──────────┬───────────┐
+│ step  │ susceptible │ infected │ recovered │
+│ Int64 │   Float64   │ Float64  │  Float64  │
+├───────┼─────────────┼──────────┼───────────┤
+│     0 │        33.0 │      1.0 │       0.0 │
+│     4 │        19.3 │      9.0 │       5.7 │
+│     8 │        11.4 │      6.6 │      16.0 │
+│    12 │         9.5 │      2.6 │      21.9 │
+│    16 │         9.2 │      0.8 │      24.0 │
+│    20 │         9.2 │      0.2 │      24.6 │
+└───────┴─────────────┴──────────┴───────────┘
+```
+
+`ORDER BY infected DESC LIMIT 1` gives the peak, and `recovered` in the last row the size of the epidemic, once `infected` is near 0. The curve is a mean: single runs peak higher, at different steps, and some die out at once. `gamma => 0` is the SI model, where no one recovers; `beta` and `gamma` of 1 are a breadth-first search. `steps` is at most a million.
+
+### influence_maximization: where to start
+
+Which members should hear a rumour first, for the most to hear it in the end? Not simply the best connected: two hubs with the same friends reach the same people. `influence_maximization` picks `k` nodes one at a time, each the one that adds the most to those before it:
+
+```sql
+SELECT rank, id, club, round(marginal_gain, 1) AS marginal_gain,
+       round(expected_spread, 1) AS expected_spread
+FROM influence_maximization(karate, k => 3, probability => 0.1, direction => 'both', seed => 1)
+JOIN karate.nodes USING (id)
+ORDER BY rank;
+```
+
+```text
+┌───────┬───────┬─────────┬───────────────┬─────────────────┐
+│ rank  │  id   │  club   │ marginal_gain │ expected_spread │
+│ Int64 │ Int64 │  Utf8   │    Float64    │     Float64     │
+├───────┼───────┼─────────┼───────────────┼─────────────────┤
+│     1 │     0 │ Mr. Hi  │           3.7 │             3.7 │
+│     2 │    33 │ Officer │           3.0 │             6.6 │
+│     3 │    32 │ Officer │           1.6 │             8.3 │
+└───────┴───────┴─────────┴───────────────┴─────────────────┘
+```
+
+`marginal_gain` is how many more nodes the cascade reaches on average with this seed added, and `expected_spread` how many it reaches in all. The gains only fall, so they show where more seeds stop paying. `probability`, `weight`, `direction`, `runs` and `seed` are `cascade`'s.
+
+The method is greedy, by CELF (Leskovec et al. 2007), which gives at least 63% of the spread of the best possible `k` nodes and usually nearly all of it. Finding the best is out of reach for any but tiny graphs. The spread of every choice is measured on the same `runs` samples of the edges, those `cascade` draws for the same `seed`: so the comparison between two nodes has little noise, and `cascade_size` from the nodes chosen, with the same arguments, has exactly `expected_spread` as its `mean_size`. That number is a little high, as the nodes were chosen for doing well on those samples; for a fair estimate, run `cascade_size` with another seed. A tie goes to the first in the graph's node order. With `probability => 1` nothing is random: each pick is the node that reaches the most nodes the earlier ones do not.
+
+### voterank: spreaders by election
+
+`voterank` ranks spreaders without simulating anything, so it is fast on any graph. In each round every node votes for its neighbours, and the node with the most votes is elected. It then stops voting, and those who voted for it have less of a vote left, by 1 / the average degree, so the next one elected tends to be elsewhere:
+
+```sql
+SELECT * FROM voterank(karate, k => 4, direction => 'both') ORDER BY rank;
+```
+
+```text
+┌───────┬───────┐
+│ rank  │  id   │
+│ Int64 │ Int64 │
+├───────┼───────┤
+│     1 │    33 │
+│     2 │     0 │
+│     3 │    32 │
+│     4 │     2 │
+└───────┴───────┘
+```
+
+It is `nx.voterank`, in the same order: a tie goes to the first in the graph's node order. `k => NULL` elects nodes until none gets a vote; any `k` can end early for that reason. In a directed graph with `'out'`, as NetworkX reads a `DiGraph`, the nodes that a node points at vote for it, so it finds nodes that point at many. Use `'in'` when being pointed at counts.
+
+### What to expect at the edges
+
+- **Direction:** with `'out'` something spreads from an edge's source to its destination, with `'in'` against it, with `'both'` either way.
+- **A disconnected graph:** nothing leaves the seeds' component. `influence_maximization` puts seeds in other components when they add more. An isolated node is reached only as a seed, and is a seed that adds 1; `voterank` never elects one.
+- **Parallel edges** are a chance each: two of probability `p` are one of `1 - (1 - p)²`. Remove repeats from the edge table if they mean nothing. For `voterank` they are one edge, as in an `nx.Graph`.
+- **Self-loops** do nothing. For `voterank`, one is a vote for oneself, as in NetworkX.
+- **Seeds:** a repeated seed counts once. Ids from a query that are not nodes are skipped, with a notice.
+- **The same seed** gives the same result on any number of threads, and without one a fixed seed is used. Each run draws one number per edge, whatever else is in the call, so two calls with one `seed` meet the same luck: with other seeds, a higher probability, or nodes left out by `exclude` (vaccinated, say), the difference between them is the change's effect and not the draw's. That holds for `sir` too.
+
+NetworkX has none of these but `voterank`. The models are those of NDlib (`IndependentCascadesModel`, `SIRModel`).
 
 ## Random graphs and null models
 

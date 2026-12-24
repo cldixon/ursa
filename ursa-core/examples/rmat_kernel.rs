@@ -47,7 +47,32 @@
 //! `local-bridges` (URSA-191) are the functions of those names; `--weighted`
 //! gives the first two a weight per row.
 //!
+//! `--kernel coloring` (`--strategy largest_first`, `smallest_last` or
+//! `dsatur`) and `independent-set` (`--seed S`) are the functions of those
+//! names (URSA-200), over an undirected view already built.
+//!
+//! `--kernel trophic`, `trophic-incoherence`, `flow-hierarchy` and `reaching`
+//! (URSA-199) are `trophic_levels`, `trophic_incoherence`, `flow_hierarchy`
+//! (these three take `--weighted`) and `reaching_centrality`, along
+//! `--direction` and exact with `--exact`. `--acyclic` points every edge at
+//! the larger of its two node ids, for a graph without cycles.
+//!
+//! `--kernel cascade`, `sir`, `voterank` and `influence` (URSA-198) are the
+//! functions of the spread family along `--direction`: `cascade` and `sir` from
+//! the `--sources K` nodes of `bfs`, over `--runs R` runs (1000); `cascade`
+//! and `influence` with `--probability P` (0.1); `sir` with `--beta B` (0.1),
+//! `--gamma G` (0.5) and `--hops N` steps; `voterank` and `influence` for
+//! `--k K` nodes (10).
+//!
 //! `--uniform` draws both ends of every edge uniformly, in place of R-MAT.
+//! `--grid N` is the grid of `N x N` nodes instead, or `--rows R` rows of `N`
+//! (`--rows 1`: a path).
+//!
+//! `--kernel algebraic-connectivity` and `fiedler` (URSA-201) run on the
+//! graph's largest connected component, with `--max-iter` and `--tol`.
+//!
+//! `--kernel temporal` is `temporal_reach` (URSA-197) from each of
+//! `--sources K` sources, picked as for `bfs`, over a time per edge row drawn from the seconds of a year.
 //!
 //! `--kernel closeness` is exact unweighted closeness from every node, along
 //! `--direction` (`out`, the default, `in` or `both`).
@@ -98,11 +123,15 @@
 use std::time::Instant;
 
 use ursa_core::algo::{
-    betweenness, betweenness_weighted, bfs_distances, closeness_directed,
-    closeness_weighted_directed, clustering_coefficient, constraint, dijkstra_distances,
-    distances_masked, edge_support, effective_size, k_hop_distances_masked, label_propagation,
-    local_bridges, local_efficiency, louvain, maximal_cliques, shortest_path,
-    shortest_path_counted, shortest_path_weighted, triangle_count, truss_number, Rmat,
+    algebraic_connectivity, betweenness, betweenness_weighted, bfs_distances, cascade,
+    closeness_directed, closeness_weighted_directed, clustering_coefficient, coloring,
+    connected_components_weak, constraint, dijkstra_distances, distances_masked, edge_support,
+    effective_size, fiedler, flow_hierarchy, independent_set, influence_maximization,
+    k_hop_distances_masked, label_propagation, local_bridges, local_efficiency, louvain,
+    maximal_cliques, reaching_centrality, shortest_path, shortest_path_counted,
+    shortest_path_weighted, sir, temporal_reach, triangle_count, trophic_incoherence,
+    trophic_levels, truss_number, voterank, Chance, ColoringStrategy, Rmat, SpectralParams,
+    Timetable,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, EdgeMask, Topology};
@@ -193,6 +222,30 @@ fn search_sources(t: &Topology, k: usize) -> Vec<u32> {
     out
 }
 
+/// The edges of the largest connected component, its nodes numbered in order.
+fn largest_component(n: usize, src: Vec<u32>, dst: Vec<u32>) -> (usize, Vec<u32>, Vec<u32>) {
+    let labels = connected_components_weak(&Topology::build(n, src.clone(), dst.clone()), None);
+    let mut size = vec![0usize; n];
+    labels.iter().for_each(|&l| size[l as usize] += 1);
+    let largest = (0..n).max_by_key(|&l| size[l]).unwrap_or(0) as u32;
+    let mut number = vec![u32::MAX; n];
+    let mut count = 0;
+    for (v, &label) in labels.iter().enumerate() {
+        if label == largest {
+            number[v] = count;
+            count += 1;
+        }
+    }
+    let (src, dst): (Vec<u32>, Vec<u32>) = src
+        .iter()
+        .zip(&dst)
+        .map(|(&s, &d)| (number[s as usize], number[d as usize]))
+        .filter(|e| e.0 != u32::MAX)
+        .unzip();
+    println!("largest component: {count} nodes, {} edges", src.len());
+    (count as usize, src, dst)
+}
+
 fn arg(args: &[String], name: &str) -> Option<String> {
     let i = args.iter().position(|a| a == name)?;
     Some(args.get(i + 1).expect("a value").replace('_', ""))
@@ -280,6 +333,15 @@ fn main() {
 
     let (vertices, src, dst) = if let Some(percent) = number("--planted") {
         planted(edges, percent)
+    } else if let Some(side) = number("--grid") {
+        let (side, rows) = (side as u32, number("--rows").unwrap_or(side) as u32);
+        let across = (0..side * rows).filter(|v| v % side + 1 < side);
+        let down = 0..side * (rows - 1);
+        let (src, dst) = across
+            .map(|v| (v, v + 1))
+            .chain(down.map(|v| (v, v + side)))
+            .unzip();
+        ((side * rows) as usize, src, dst)
     } else if args.iter().any(|a| a == "--uniform") {
         let mut st = 42u64;
         let mut end = |_| (next(&mut st) % vertices as u64) as u32;
@@ -296,6 +358,17 @@ fn main() {
         }
         (vertices, src, dst)
     };
+    let (src, dst) = if args.iter().any(|a| a == "--acyclic") {
+        let pairs = src.iter().zip(&dst);
+        pairs.map(|(&u, &v)| (u.min(v), u.max(v))).unzip()
+    } else {
+        (src, dst)
+    };
+    let spectral = matches!(kernel.as_str(), "algebraic-connectivity" | "fiedler");
+    let (vertices, src, dst) = match spectral {
+        true => largest_component(vertices, src, dst),
+        false => (vertices, src, dst),
+    };
     // The weights of the weighted kernels, one per edge row.
     let weighted = matches!(
         kernel.as_str(),
@@ -306,6 +379,15 @@ fn main() {
         let mut st = 41u64;
         (0..src.len())
             .map(|_| 1.0 + (next(&mut st) % 1000) as f64 / 10.0)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // The times of `temporal`, one per edge row.
+    let at: Vec<i64> = if kernel == "temporal" {
+        let mut st = 47u64;
+        (0..src.len())
+            .map(|_| (next(&mut st) % 31_536_000) as i64)
             .collect()
     } else {
         Vec::new()
@@ -329,7 +411,7 @@ fn main() {
     let triangle_family = kernel == "triangles" || kernel == "clustering";
     if !(cold && triangle_family) {
         t.incoming();
-        if triangle_family {
+        if triangle_family || kernel == "coloring" || kernel == "independent-set" {
             t.undirected();
         }
     }
@@ -352,6 +434,16 @@ fn main() {
         // The same graph with no transpose built.
         t = Topology::build(vertices, src, dst);
     }
+    let real = |name: &str, default: f64| {
+        arg(&args, name).map_or(default, |v| v.parse::<f64>().expect("a number"))
+    };
+    let runs = number("--runs").unwrap_or(1000) as u32;
+    let k = number("--k").unwrap_or(10) as u32;
+    let solver = SpectralParams {
+        max_iter: number("--max-iter").unwrap_or(1000) as u32,
+        tol: arg(&args, "--tol").map_or(1e-6, |t| t.parse().expect("a number")),
+        seed: number("--seed").map(|s| s as u64),
+    };
     // `--repeat R`: the kernel R times over on the same graph, each timed.
     for _ in 0..number("--repeat").unwrap_or(1) {
         let mut communities = None;
@@ -386,6 +478,100 @@ fn main() {
                 let hash = fnv(scores.iter().map(|x| x.map_or(0, f64::to_bits)));
                 let sum: f64 = scores.iter().flatten().sum();
                 format!("sum {sum}, result hash {hash:016x}")
+            }
+            "coloring" => {
+                let strategy = match arg(&args, "--strategy").as_deref() {
+                    // `arg` drops underscores.
+                    None | Some("largestfirst") => ColoringStrategy::LargestFirst,
+                    Some("smallestlast") => ColoringStrategy::SmallestLast,
+                    Some("dsatur") => ColoringStrategy::Dsatur,
+                    Some(other) => panic!("no strategy {other}"),
+                };
+                let color = coloring(&t, mask, strategy);
+                let hash = fnv(color.iter().map(|&c| u64::from(c)));
+                let colors = color.iter().max().map_or(0, |c| c + 1);
+                format!("{colors} colors, result hash {hash:016x}")
+            }
+            "cascade" => {
+                let chance = Chance::Same(real("--probability", 0.1));
+                let c = cascade(&t, mask, chance, &picked, dir, runs, None);
+                let hash = fnv(c.steps.iter().copied());
+                let reached: u64 = c.reached.iter().map(|&x| u64::from(x)).sum();
+                let mean = reached as f64 / f64::from(runs);
+                format!("{dir:?}, {runs} runs, mean size {mean}, result hash {hash:016x}")
+            }
+            "sir" => {
+                let (beta, gamma) = (real("--beta", 0.1), real("--gamma", 0.5));
+                let e = sir(&t, mask, beta, gamma, &picked, dir, hops, runs, None);
+                let hash = fnv(e.infections.iter().chain(&e.recoveries).copied());
+                let mean = e.infections.iter().sum::<u64>() as f64 / f64::from(runs);
+                format!("{dir:?}, {runs} runs, {mean} infected, result hash {hash:016x}")
+            }
+            "voterank" => {
+                let found = voterank(&t, mask, vertices, Some(k), dir);
+                let hash = fnv(found.iter().map(|&v| u64::from(v)));
+                format!("{dir:?}, {} nodes, result hash {hash:016x}", found.len())
+            }
+            "influence" => {
+                let chance = Chance::Same(real("--probability", 0.1));
+                let found = influence_maximization(&t, mask, |_| true, chance, k, dir, runs, None);
+                let found = found.expect("the memory");
+                let spread = found.gain.iter().sum::<u64>() as f64 / f64::from(runs);
+                let hash = fnv(found.node.iter().map(|&v| u64::from(v)));
+                format!("{dir:?}, {runs} runs, spread {spread}, result hash {hash:016x}")
+            }
+            "independent-set" => {
+                let set = independent_set(&t, mask, number("--seed").map(|s| s as u64));
+                let hash = fnv(set.iter().map(|&x| u64::from(x)));
+                let size = set.iter().filter(|&&x| x).count();
+                format!("{size} nodes, result hash {hash:016x}")
+            }
+            "trophic" => {
+                let run = trophic_levels(&t, weighted.then_some(&w[..]), mask, 1000, 1e-12);
+                let hash = fnv(run.levels.iter().map(|x| x.map_or(0, f64::to_bits)));
+                let most = run.levels.iter().flatten().fold(0.0f64, |m, &x| m.max(x));
+                let without = run.levels.iter().filter(|x| x.is_none()).count();
+                format!(
+                    "largest {most}, {without} without, {} iterations, converged {}, result \
+                     hash {hash:016x}",
+                    run.iterations, run.converged
+                )
+            }
+            "trophic-incoherence" => {
+                let w = weighted.then_some(&w[..]);
+                format!("{:?}", trophic_incoherence(&t, w, mask, 1000, 1e-12))
+            }
+            "flow-hierarchy" => {
+                let w = weighted.then_some(&w[..]);
+                format!("{:?}", flow_hierarchy(&t, w, mask))
+            }
+            "reaching" => {
+                let sample = args.iter().any(|a| a == "--exact").then_some(1.0);
+                let run = reaching_centrality(&t, mask, dir, sample);
+                let hash = fnv(run.scores.iter().map(|x| x.to_bits()));
+                format!(
+                    "{dir:?}, {} targets, global {}, result hash {hash:016x}",
+                    run.targets,
+                    run.global()
+                )
+            }
+            "algebraic-connectivity" => {
+                let w = weighted.then_some(&w[..]);
+                let run = algebraic_connectivity(&t, w, mask, solver);
+                let value = run.value.unwrap_or(f64::NAN);
+                let (rounds, done) = (run.iterations, run.converged);
+                format!("{value:e}, {rounds} iterations, converged: {done}")
+            }
+            "fiedler" => {
+                let w = weighted.then_some(&w[..]);
+                let run = fiedler(&t, w, mask, solver);
+                let hash = fnv(run.vector.iter().map(|x| x.map_or(0, f64::to_bits)));
+                let positive = run.vector.iter().flatten().filter(|x| **x > 0.0).count();
+                let (rounds, done) = (run.iterations, run.converged);
+                format!(
+                    "{positive} nodes positive, {rounds} iterations, converged: {done}, \
+                     result hash {hash:016x}"
+                )
             }
             "local-efficiency" => {
                 let scores = local_efficiency(&t, mask);
@@ -535,6 +721,28 @@ fn main() {
                         let before = d.predecessor[i].map_or(u64::MAX, u64::from);
                         let step = u64::from(d.node[i]) << 32 | u64::from(d.hops[i]);
                         [d.distance[i].to_bits(), step, before]
+                    })
+                }));
+                format!("{dir:?}, {sources} sources, {reached} reached, result hash {hash:016x}")
+            }
+            "temporal" => {
+                let table = Timetable {
+                    times: |e: u32| (at[e as usize], at[e as usize]),
+                    ready: |t| t,
+                    start: None,
+                    end: None,
+                };
+                let found: Vec<_> = picked
+                    .iter()
+                    .map(|&s| temporal_reach(&t, mask, &[s], dir, &table))
+                    .collect();
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let reached: usize = found.iter().map(|d| d.node.len()).sum();
+                let hash = fnv(found.iter().flat_map(|d| {
+                    (0..d.node.len()).flat_map(|i| {
+                        let before = d.predecessor[i].map_or(u64::MAX, u64::from);
+                        let step = u64::from(d.node[i]) << 32 | u64::from(d.hops[i]);
+                        [d.arrival[i] as u64, step, before]
                     })
                 }));
                 format!("{dir:?}, {sources} sources, {reached} reached, result hash {hash:016x}")
