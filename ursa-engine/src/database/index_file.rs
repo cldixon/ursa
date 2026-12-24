@@ -1984,15 +1984,15 @@ fn parse(
     } else {
         let offsets = scalars::<i32>(data, &take(IDS_STR_OFFSETS, 4, Some(n_nodes + 1))?);
         let strings = take(IDS_STR_BYTES, 1, None)?;
-        if offsets[0] != 0
-            || offsets.windows(2).any(|w| w[0] > w[1])
-            || offsets[n_nodes] as u64 != strings.count
-        {
+        // That they rise between is checked with the strings (`are_strings`).
+        if offsets[0] != 0 || offsets[n_nodes] as u64 != strings.count {
             return Err("the string ids' offsets are malformed".into());
         }
         let values = data.slice_with_length(strings.offset as usize, strings.count as usize);
         if !super::mapped::are_strings(&values, &offsets) {
-            return Err("the string ids are malformed: they are not UTF-8".into());
+            return Err(
+                "the string ids are malformed: they are not UTF-8, or their offsets fall".into(),
+            );
         }
         // SAFETY: the offsets start at 0, never decrease and end at
         // `values.len()` (checked above), and they bound valid UTF-8 strings
