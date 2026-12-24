@@ -27,6 +27,7 @@ mod communities;
 mod components;
 mod dag;
 mod degree;
+pub(crate) mod delta_stepping;
 mod distances;
 mod edge_betweenness;
 mod flow;

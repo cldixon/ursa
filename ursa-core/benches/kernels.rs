@@ -41,9 +41,9 @@ use arrow::array::Int64Array;
 use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion, SamplingMode};
 use ursa_core::algo::{
     betweenness, bfs_distances, closeness, clustering_coefficient, connected_components_strong,
-    connected_components_weak, degree, dijkstra_distances, k_hop, label_propagation, louvain,
-    neighbor_aggregate, pagerank, pagerank_weighted, random_walk, shortest_path, triangle_count,
-    AggKind, PageRankParams,
+    connected_components_weak, degree, dijkstra_distances, distances, k_hop, label_propagation,
+    louvain, neighbor_aggregate, pagerank, pagerank_weighted, random_walk, shortest_path,
+    shortest_path_weighted, triangle_count, AggKind, PageRankParams,
 };
 use ursa_core::{Direction, EdgeMask, IdMap, NodeOrder, Topology};
 
@@ -317,10 +317,17 @@ fn bench_traversal(c: &mut Criterion) {
         let t = warm(e);
         let n = t.n_nodes() as u32;
         let seeds: Vec<u32> = (0..64).map(|i| i * (n / 64)).collect();
+        let w = weights(t.n_edges(), 7);
         let attr: Vec<Option<f64>> = (0..n).map(|i| (i % 7 != 0).then_some(i as f64)).collect();
 
         g.bench_function(BenchmarkId::new("bfs_distances", name), |b| {
             b.iter(|| bfs_distances(&t, 0, Direction::Out))
+        });
+        g.bench_function(BenchmarkId::new("dijkstra", name), |b| {
+            b.iter(|| dijkstra_distances(&t, &w, 0, Direction::Out))
+        });
+        g.bench_function(BenchmarkId::new("distances_weighted", name), |b| {
+            b.iter(|| distances(&t, Some(&w), 0, None, Direction::Out))
         });
         g.bench_function(BenchmarkId::new("shortest_path", name), |b| {
             b.iter(|| shortest_path(&t, 0, n - 1, Direction::Both))
@@ -429,6 +436,18 @@ fn bench_scale(c: &mut Criterion) {
     });
     g.bench_function(BenchmarkId::new("dijkstra", name), |b| {
         b.iter(|| dijkstra_distances(&t, &w, hub, Direction::Out))
+    });
+    g.bench_function(BenchmarkId::new("dijkstra_1_thread", name), |b| {
+        b.iter(|| one_thread.install(|| dijkstra_distances(&t, &w, hub, Direction::Out)))
+    });
+    // SQL's `distances(weight => ...)`: the distances and the paths' tree.
+    g.bench_function(BenchmarkId::new("distances_weighted", name), |b| {
+        b.iter(|| distances(&t, Some(&w), hub, None, Direction::Out))
+    });
+    // One pair; the target is neither a hub nor on the rim.
+    let target = e.n as u32 / 8;
+    g.bench_function(BenchmarkId::new("shortest_path_weighted", name), |b| {
+        b.iter(|| shortest_path_weighted(&t, &w, hub, target, Direction::Out))
     });
     drop(t);
 

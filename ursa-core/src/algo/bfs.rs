@@ -20,6 +20,7 @@
 //! out- and in-neighbours, via the shared [`Topology::for_each_neighbor`] /
 //! [`Topology::for_each_weighted_neighbor`] helpers.
 
+use super::delta_stepping::{self, Handover, Limit};
 use super::frontier::{atomic_u32s, top_down_goes_parallel, top_down_parallel, Frontier, Parents};
 use crate::topology::{Direction, EdgeMask, Topology};
 
@@ -391,11 +392,26 @@ impl Ord for TotalF64 {
 /// edge weight from `source` to `v`, `+INFINITY` if unreachable, `0.0` for the
 /// source. The weighted analogue of [`bfs_distances`], reused by weighted
 /// closeness. `weights` must be non-negative (validated by the caller).
+///
+/// A search that reads many edges goes on as delta-stepping, on every thread
+/// (URSA-105, see the `delta_stepping` module); the distances are the same,
+/// bit for bit.
 pub fn dijkstra_distances(
     topo: &Topology,
     weights: &[f64],
     source: u32,
     dir: Direction,
+) -> Vec<f64> {
+    dijkstra_handing_over(topo, weights, source, dir, Handover::of(topo, 0, 0))
+}
+
+/// [`dijkstra_distances`], as delta-stepping from `handover` on.
+pub(super) fn dijkstra_handing_over(
+    topo: &Topology,
+    weights: &[f64],
+    source: u32,
+    dir: Direction,
+    handover: Handover,
 ) -> Vec<f64> {
     assert_eq!(
         weights.len(),
@@ -415,10 +431,31 @@ pub fn dijkstra_distances(
     let mut heap = BinaryHeap::new();
     heap.push(Reverse((TotalF64(0.0), source)));
 
+    let mut left = handover.edges;
+
     while let Some(Reverse((TotalF64(du), u))) = heap.pop() {
         if settled[u as usize] {
             continue;
         }
+        if handover.due(&mut left, heap.len()) {
+            // Without a width the search stays as it is.
+            if let Some(plan) = delta_stepping::plan(topo, None, weights, dir) {
+                let queued = heap.into_iter().map(|Reverse((d, v))| (d.0, v));
+                let queued = queued.chain([(du, u)]).collect();
+                delta_stepping::finish(
+                    topo,
+                    None,
+                    weights,
+                    dir,
+                    Limit::Distance(f64::INFINITY),
+                    plan.delta,
+                    &mut dist,
+                    queued,
+                );
+                return dist;
+            }
+        }
+        left = left.saturating_sub(delta_stepping::edges_of(topo, dir, u));
         settled[u as usize] = true;
         topo.for_each_weighted_neighbor(u, weights, dir, None, |v, w| {
             if !settled[v as usize] {
@@ -482,9 +519,6 @@ pub fn shortest_path_weighted_with_cost_masked(
         topo.n_edges(),
         "weights length must equal the edge count"
     );
-    use std::cmp::Reverse;
-    use std::collections::BinaryHeap;
-
     let n = topo.n_nodes();
     if (source as usize) >= n || (target as usize) >= n {
         return None;
@@ -492,6 +526,42 @@ pub fn shortest_path_weighted_with_cost_masked(
     if source == target {
         return Some((vec![source], vec![0.0]));
     }
+    let handover = Handover::of(topo, delta_stepping::PATH_MIN_GRAPH, 0);
+    match weighted_path(topo, mask, weights, source, target, dir, handover) {
+        Search::Done(path) => path,
+        // The parallel search cannot tell which of the equal paths is this
+        // one's (rare: see `first_settled_parents`).
+        Search::Unsure => {
+            match weighted_path(topo, mask, weights, source, target, dir, Handover::NEVER) {
+                Search::Done(path) => path,
+                Search::Unsure => unreachable!("the serial search is sure"),
+            }
+        }
+    }
+}
+
+/// What a [`weighted_path`] search came to.
+pub(super) enum Search {
+    Done(Option<(Vec<u32>, Vec<f64>)>),
+    /// The parallel half found the distances but not which path.
+    Unsure,
+}
+
+/// [`shortest_path_weighted_with_cost_masked`] for two different nodes of the
+/// graph: Dijkstra, and from `handover` on, delta-stepping.
+pub(super) fn weighted_path(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    weights: &[f64],
+    source: u32,
+    target: u32,
+    dir: Direction,
+    handover: Handover,
+) -> Search {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
+    let n = topo.n_nodes();
 
     // Zero is the clean state of all three arrays, so they come zeroed from
     // the allocator and a search writes only the pages it reaches (see
@@ -507,6 +577,7 @@ pub fn shortest_path_weighted_with_cost_masked(
     // Min-heap on tentative distance, ties by original id
     // (`Topology::original_ids`), so a locality relabel (#172) settles the
     // nodes in the same order and picks the same path among equal ones.
+    let mut left = handover.edges;
     let mut heap = BinaryHeap::new();
     heap.push(Reverse((TotalF64(0.0), topo.original_id(source))));
 
@@ -515,6 +586,37 @@ pub fn shortest_path_weighted_with_cost_masked(
         if settled[u as usize] {
             continue; // stale heap entry
         }
+        if u != target && handover.due(&mut left, heap.len()) {
+            // Without a width the search stays as it is.
+            // With zero weights the parallel half would seldom be sure of the
+            // path (see `first_settled_parents`).
+            let plan = delta_stepping::plan(topo, mask, weights, dir).filter(|p| !p.zeros);
+            if let Some(plan) = plan {
+                let queued = heap.into_iter().map(|Reverse((d, o))| (d.0, o));
+                let queued = queued
+                    .chain([(du, o)])
+                    .map(|(d, o)| (d, topo.node_of_original(o)))
+                    .collect();
+                delta_stepping::unreached_to_infinity(&mut dist, &parent);
+                drop((parent, settled));
+                let limit = Limit::Node(target);
+                delta_stepping::finish(
+                    topo, mask, weights, dir, limit, plan.delta, &mut dist, queued,
+                );
+                if dist[target as usize] == f64::INFINITY {
+                    return Search::Done(None);
+                }
+                return match delta_stepping::first_settled_parents(
+                    topo, mask, weights, dir, &mut dist, source, target,
+                ) {
+                    Some(parent) => {
+                        Search::Done(Some(path_and_costs(&parent, &dist, source, target)))
+                    }
+                    None => Search::Unsure,
+                };
+            }
+        }
+        left = left.saturating_sub(delta_stepping::edges_of(topo, dir, u));
         settled[u as usize] = true;
         if u == target {
             break; // settled the target — its distance is final
@@ -537,12 +639,17 @@ pub fn shortest_path_weighted_with_cost_masked(
     }
 
     if !settled[target as usize] {
-        return None; // unreachable
+        return Search::Done(None); // unreachable
     }
-    let path = backtrack(&parent, source, target);
-    // Cumulative cost to each node on the route, in the same forward order.
-    let costs: Vec<f64> = path.iter().map(|&v| dist[v as usize]).collect();
-    Some((path, costs))
+    Search::Done(Some(path_and_costs(&parent, &dist, source, target)))
+}
+
+/// The path read off `parent` ([`backtrack`]), and the cumulative cost to
+/// each node on it, in the same forward order.
+fn path_and_costs(parent: &[u32], dist: &[f64], source: u32, target: u32) -> (Vec<u32>, Vec<f64>) {
+    let path = backtrack(parent, source, target);
+    let costs = path.iter().map(|&v| dist[v as usize]).collect();
+    (path, costs)
 }
 
 #[cfg(test)]
