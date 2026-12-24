@@ -20,7 +20,8 @@
 //! [`GraphAlgorithmNode`]), planned as a derived table and run when the node
 //! runs, as a traversal's node ids are. Its column types are checked here: the
 //! ids integers or strings, the values numbers, or strings, dates or times for
-//! `count`, `n_unique`, `min` and `max`.
+//! `count`, `n_unique`, `min` and `max`. The labels of `label_propagation`
+//! (`labels =>`) and `louvain` (`initial =>`) are such a query too.
 //!
 //! ## Node ids as child plans
 //!
@@ -94,7 +95,7 @@ use super::path_search::{PathColumns, PathSearchNode, Search};
 use super::provenance;
 use super::schema_metadata::SchemaMetadataNode;
 use super::traversal::{
-    self, Traversal, TraversalParam, TraversalParamType, TraversalSpec, PAIRS_QUERY,
+    self, Traversal, TraversalParam, TraversalParamType, TraversalSpec, LABELS_QUERY, PAIRS_QUERY,
 };
 use super::{GraphDef, GraphRegistry, PropertyGraph, VertexTable};
 
@@ -317,7 +318,8 @@ impl RelationPlanner for GraphFunctions {
             // optional ones (URSA-163).
             Target::Function(spec)
                 if spec.reads_attribute()
-                    || (functions::takes_node_weights(spec) && gives_values(&rest, context)) =>
+                    || (functions::takes_node_weights(spec)
+                        && gives_values(spec, &rest, context)) =>
             {
                 let nodes = |c: &dyn RelationPlannerContext| {
                     self.table_source(&TableReference::partial(graph.name.as_str(), "nodes"), c)
@@ -332,7 +334,7 @@ impl RelationPlanner for GraphFunctions {
             Target::Function(spec) => {
                 // Node values given as NULL are none.
                 let rest = match functions::takes_node_weights(spec) {
-                    true => without_values(rest, context),
+                    true => without_values(spec, rest, context),
                     false => rest,
                 };
                 let (call, weight, assumed_direction) =
@@ -436,7 +438,7 @@ fn planned(
 type NodeTable<'a> = dyn Fn(&dyn RelationPlannerContext) -> Result<Arc<dyn TableSource>> + 'a;
 
 /// The node for a call to `spec`, a function that reads node values
-/// (`neighbors_agg`), over the edge table `edges` of `graph`, with the
+/// (`neighbors_agg`) or labels (`label_propagation`), over the edge table `edges` of `graph`, with the
 /// arguments after the graph (see the module docs).
 #[allow(clippy::too_many_arguments)]
 fn values_node(
@@ -449,6 +451,11 @@ fn values_node(
     nodes: &NodeTable,
 ) -> Result<GraphAlgorithmNode> {
     let f = spec.name;
+    // The query's parameter: `values`, or the labels the function takes.
+    let labels = functions::node_labels(spec).map(|p| p.name);
+    let query_param = labels.unwrap_or("values");
+    let query_form = labels.map_or(VALUES_QUERY, |_| LABELS_QUERY);
+    let second = labels.map_or("values", |_| "labels");
     // `values =>` and `attribute =>` are plans; the rest are literals.
     let mut values: Option<ast::Expr> = None;
     let mut attribute: Option<ast::Expr> = None;
@@ -462,8 +469,8 @@ fn values_node(
         {
             let name = context.normalize_ident(name.clone());
             let slot = match name.as_str() {
-                "values" => &mut values,
-                "attribute" => &mut attribute,
+                n if n == query_param => &mut values,
+                "attribute" if labels.is_none() => &mut attribute,
                 _ => {
                     literals.push(arg);
                     continue;
@@ -477,9 +484,10 @@ fn values_node(
         literals.push(arg);
     }
     let mut weights = WeightSet::new(edges.schema().as_ref().clone());
-    let (mut call, _, assumed_direction) = resolve_call(spec, literals, context, &mut weights, "")?;
+    let (mut call, weight, assumed_direction) =
+        resolve_call(spec, literals, context, &mut weights, "")?;
     // Node weights, as articulation_points takes them: numbers only.
-    let weighs = !spec.reads_attribute();
+    let weighs = !spec.reads_attribute() && labels.is_none();
     // Strings, dates and times are compared, not added.
     let by_order = matches!(
         call,
@@ -509,13 +517,13 @@ fn values_node(
                     alias: None,
                     sample: None,
                 })
-                .map_err(in_param("values"))?;
-            ("values", values)
+                .map_err(in_param(query_param))?;
+            (query_param, values)
         }
         (Some(other), None) => {
             return Err(plan(format!(
-                "{f}(values =>) must be a query of two columns, node ids then values, as \
-                 values => {VALUES_QUERY}; got {other}"
+                "{f}({query_param} =>) must be a query of two columns, node ids then {second}, \
+                 as {query_param} => {query_form}; got {other}"
             )))
         }
         (None, Some(expr)) => {
@@ -528,7 +536,7 @@ fn values_node(
     let columns = schema.fields().len();
     if columns != 2 {
         return Err(plan(format!(
-            "{f}({param} =>) must be a query of two columns, node ids then values; it returns \
+            "{f}({param} =>) must be a query of two columns, node ids then {second}; it returns \
              {columns} columns"
         )));
     }
@@ -579,6 +587,12 @@ fn values_node(
                 false => "weights",
             }
         )));
+    } else if labels.is_some() {
+        if let Some(want) = kernels::refused_labels(&call, value) {
+            return Err(plan(format!(
+                "{f}({param} =>): the labels must be {want}; got a column of type {value}"
+            )));
+        }
     } else if kernels::is_ordered(value) {
         if !by_order {
             let agg = call
@@ -610,14 +624,14 @@ fn values_node(
             name: o.name.to_string(),
             call,
             field,
-            weight: None,
+            weight,
             assumed_direction,
         })
         .collect();
     GraphAlgorithmNode::try_new(
         graph.name.clone(),
         Arc::new(edges.input),
-        None,
+        edges.weighted,
         edges.vertices,
         Some(Arc::new(values)),
         edges.source,
@@ -1616,6 +1630,15 @@ fn algorithms(
                 .map_err(|e| plan(format!("{prefix}{}", crate::user_message(&e))))?,
             None => nested_args,
         };
+        // The optional node values are one call's.
+        if functions::takes_node_weights(spec) && gives_values(spec, &nested_args, context) {
+            return Err(plan(format!(
+                "{prefix}{name}() given node values runs on its own: SELECT * FROM {}; join its \
+                 result on id",
+                signature(spec)
+            )));
+        }
+        let nested_args = without_values(spec, nested_args, context);
         let (call, weight, assumed_direction) =
             resolve_call(spec, nested_args, context, weights, &prefix)?;
         // DuckPGQ's names take 'out' as written, with no notice.
@@ -2848,35 +2871,38 @@ fn named_args(args: Vec<FunctionArg>) -> Vec<FunctionArg> {
         .collect()
 }
 
-/// `args` without `values =>` and `attribute =>`.
+/// `args` without `spec`'s optional node values (`values =>`, `attribute =>`,
+/// `labels =>`).
 fn without_values(
+    spec: &FunctionSpec,
     args: Vec<FunctionArg>,
     context: &dyn RelationPlannerContext,
 ) -> Vec<FunctionArg> {
     args.into_iter()
         .filter(|arg| match arg {
-            FunctionArg::Named { name, .. } => !matches!(
-                context.normalize_ident(name.clone()).as_str(),
-                "values" | "attribute"
-            ),
+            FunctionArg::Named { name, .. } => {
+                !functions::is_node_values(spec, &context.normalize_ident(name.clone()))
+            }
             _ => true,
         })
         .collect()
 }
 
-/// Whether `args` give node values: `values =>` or `attribute =>`, not
-/// NULL.
-fn gives_values(args: &[FunctionArg], context: &dyn RelationPlannerContext) -> bool {
+/// Whether `args` give `spec` node values: `values =>`, `attribute =>` or
+/// `labels =>`, not NULL.
+fn gives_values(
+    spec: &FunctionSpec,
+    args: &[FunctionArg],
+    context: &dyn RelationPlannerContext,
+) -> bool {
     args.iter().any(|arg| match arg {
         FunctionArg::Named {
             name,
             arg: FunctionArgExpr::Expr(expr),
             operator: FunctionArgOperator::RightArrow,
         } => {
-            matches!(
-                context.normalize_ident(name.clone()).as_str(),
-                "values" | "attribute"
-            ) && !matches!(expr, ast::Expr::Value(v) if v.value == Value::Null)
+            functions::is_node_values(spec, &context.normalize_ident(name.clone()))
+                && !matches!(expr, ast::Expr::Value(v) if v.value == Value::Null)
         }
         _ => false,
     })

@@ -690,8 +690,16 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
     FunctionSpec {
         name: "label_propagation",
         family: Family::Algorithm,
-        summary: "Community labels by label propagation.",
-        networkx: Some("nx.community.label_propagation_communities(U)"),
+        summary: "Community labels by label propagation: each node takes the label most of its \
+                  neighbours hold, reading edges as undirected, until no label changes; a label \
+                  is a node's number, and a node with no edge keeps its own. Given labels, the \
+                  known labels of some nodes, it says what the network makes of the others: the \
+                  column holds those labels, in their own type, NULL for a node no label reaches.",
+        networkx: Some(
+            "nx.community.label_propagation_communities(U) (weight: \
+             nx.community.asyn_lpa_communities(U, weight=...)) (igraph, with labels: \
+             U.community_label_propagation(initial=..., fixed=...))",
+        ),
         params: &[
             param(
                 "max_iter",
@@ -700,6 +708,13 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                 "Sweep cap; labels still changing when it is reached are said in a notice.",
             )
             .within(Range::at_least(1.0)),
+            param(
+                "weight",
+                ParamType::Weight,
+                Value::Null,
+                "A non-negative weight per edge, a strength: what a neighbour's vote counts. Null \
+                 counts each edge once.",
+            ),
             SEED,
             param(
                 "parallel",
@@ -709,6 +724,13 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                  thread count, but different labels from the serial default, with no NetworkX \
                  equivalent.",
             ),
+            param(
+                "fixed",
+                ParamType::Bool,
+                Value::Bool(true),
+                "With labels: whether a node keeps the label it was given (true) or can be \
+                 outvoted by its neighbours (false). Not read without labels.",
+            ),
         ],
         outputs: &[out("label_propagation", ColumnType::UInt32)],
         shape: Shape::PerNode,
@@ -716,13 +738,17 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             max_iter: v.count("max_iter"),
             seed: v.seed("seed"),
             parallel: v.bool("parallel"),
+            fixed: v.bool("fixed"),
         },
     },
     FunctionSpec {
         name: "louvain",
         family: Family::Algorithm,
-        summary: "Community labels by Louvain modularity optimization. A node with no edges is a community of its own: count communities of more than one member with GROUP BY louvain HAVING count(*) > 1.",
-        networkx: Some("nx.community.louvain_communities(U)"),
+        summary: "Community labels by Louvain modularity optimization. A node with no edges is a community of its own: count communities of more than one member with GROUP BY louvain HAVING count(*) > 1. Louvain merges communities level by level; level gives an earlier, finer one. Given initial, it starts from those communities, and each keeps its number.",
+        networkx: Some(
+            "nx.community.louvain_communities(U) (level => n: \
+             list(nx.community.louvain_partitions(U))[n]) (GDS, initial: seedProperty)",
+        ),
         params: &[
             WEIGHT,
             param(
@@ -742,6 +768,14 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                  NetworkX equivalent. NULL, the default, is true for a graph of 10 million \
                  edges or more and false for a smaller one.",
             ),
+            param(
+                "level",
+                ParamType::OptionalCount,
+                Value::Null,
+                "Which level of the hierarchy: 0 is the first and finest, and each level's \
+                 communities are unions of the one before's. NULL is the last. Past the last is \
+                 the last too, with a notice that says how many there are.",
+            ),
         ],
         outputs: &[out("louvain", ColumnType::UInt32)],
         shape: Shape::PerNode,
@@ -749,6 +783,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             resolution: v.float("resolution"),
             seed: v.seed("seed"),
             parallel: v.opt_bool("parallel"),
+            level: v.optional_count("level"),
         },
     },
     FunctionSpec {

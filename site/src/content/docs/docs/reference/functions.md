@@ -201,31 +201,34 @@ harmonic(graph, weight => NULL, direction => 'out')
 
 ### label_propagation
 
-Community labels by label propagation.
+Community labels by label propagation: each node takes the label most of its neighbours hold, reading edges as undirected, until no label changes; a label is a node's number, and a node with no edge keeps its own. Given labels, the known labels of some nodes, it says what the network makes of the others: the column holds those labels, in their own type, NULL for a node no label reaches.
 
 ```text
-label_propagation(graph, max_iter => 100, seed => NULL, parallel => false)
+label_propagation(graph, max_iter => 100, weight => NULL, seed => NULL, parallel => false, fixed => true, labels => NULL)
 ```
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
 | `max_iter` | integer | `100` | – | Sweep cap; labels still changing when it is reached are said in a notice. Must be at least 1. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, a strength: what a neighbour's vote counts. Null counts each edge once. |
 | `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
 | `parallel` | boolean | `false` | – | Vote in parallel sub-rounds: faster on many cores, and the same labels on any thread count, but different labels from the serial default, with no NetworkX equivalent. |
+| `fixed` | boolean | `true` | – | With labels: whether a node keeps the label it was given (true) or can be outvoted by its neighbours (false). Not read without labels. |
+| `labels` | query | `NULL` | – | A query of two columns, node ids then labels (strings, numbers, booleans, dates or times): the labels known for some nodes, at most one row each. Given, the other nodes take the labels that reach them, and the column holds these labels, NULL for a node none reaches. Ids not in the graph are skipped, with a notice. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 | `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
-**Returns:** One row per node: `id` (the node), `label_propagation` (UInt32)
+**Returns:** One row per node: `id` (the node), `label_propagation` (UInt32; the labels' type when labels is given, may be NULL)
 
-**NetworkX:** `nx.community.label_propagation_communities(U)`
+**NetworkX:** `nx.community.label_propagation_communities(U) (weight: nx.community.asyn_lpa_communities(U, weight=...)) (igraph, with labels: U.community_label_propagation(initial=..., fixed=...))`
 
 ### louvain
 
-Community labels by Louvain modularity optimization. A node with no edges is a community of its own: count communities of more than one member with GROUP BY louvain HAVING count(*) > 1.
+Community labels by Louvain modularity optimization. A node with no edges is a community of its own: count communities of more than one member with GROUP BY louvain HAVING count(*) > 1. Louvain merges communities level by level; level gives an earlier, finer one. Given initial, it starts from those communities, and each keeps its number.
 
 ```text
-louvain(graph, weight => NULL, resolution => 1.0, seed => NULL, parallel => NULL)
+louvain(graph, weight => NULL, resolution => 1.0, seed => NULL, parallel => NULL, level => NULL, initial => NULL)
 ```
 
 | Parameter | Type | Default | Choices | Description |
@@ -234,13 +237,15 @@ louvain(graph, weight => NULL, resolution => 1.0, seed => NULL, parallel => NULL
 | `resolution` | number | `1.0` | – | Modularity resolution; larger gives smaller communities. Must be above 0. |
 | `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
 | `parallel` | boolean or NULL | `NULL` | – | Move nodes in parallel sub-rounds: faster on many cores, and the same labels on any thread count, but different communities from the serial run, with no NetworkX equivalent. NULL, the default, is true for a graph of 10 million edges or more and false for a smaller one. |
+| `level` | integer or NULL | `NULL` | – | Which level of the hierarchy: 0 is the first and finest, and each level's communities are unions of the one before's. NULL is the last. Past the last is the last too, with a notice that says how many there are. |
+| `initial` | query | `NULL` | – | A query of two columns, node ids then communities (integers from 0, below 2^32), at most one row each: the partition to start from, such as an earlier run's. A node not in it starts alone. A community keeps the number most of its nodes came with. Ids not in the graph are skipped, with a notice. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 | `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
 **Returns:** One row per node: `id` (the node), `louvain` (UInt32)
 
-**NetworkX:** `nx.community.louvain_communities(U)`
+**NetworkX:** `nx.community.louvain_communities(U) (level => n: list(nx.community.louvain_partitions(U))[n]) (GDS, initial: seedProperty)`
 
 ### leiden
 

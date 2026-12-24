@@ -1079,10 +1079,10 @@ impl ExecutionPlan for GraphAlgorithmExec {
             if let Some(slot) = &shape.index_slot {
                 slot.put(Arc::clone(&index));
             }
+            let notifier = Notifier::of(context.session_config());
             let values = match values_plan {
                 Some(plan) => {
                     let batches = drain(&plan, &[0, 1], &context).await?;
-                    let function = shape.outputs.first().map_or("", |o| o.call.name());
                     let categories = shape.outputs.iter().any(|o| {
                         matches!(
                             o.call,
@@ -1092,17 +1092,14 @@ impl ExecutionPlan for GraphAlgorithmExec {
                             }
                         )
                     });
+                    let call = shape.outputs.first().map(|o| o.call);
+                    let graph = &shape.edges.graph;
                     Some(kernels::node_values(
-                        &index,
-                        &shape.edges.graph,
-                        function,
-                        categories,
-                        batches,
+                        &index, graph, call, categories, batches, &notifier,
                     )?)
                 }
                 None => None,
             };
-            let notifier = Notifier::of(context.session_config());
             let nodes = match &exclude.nodes {
                 Some(plan) => Some(drain(plan, &[0], &context).await?),
                 None => None,
@@ -1572,17 +1569,22 @@ fn node_ids(
     }
     if from_query {
         notifier.say(NoticeLevel::On, || {
-            let ids = match missing.len() {
-                1 => "1 id from the query that is not a node".to_string(),
-                n => format!("{n} ids from the query that are not nodes"),
-            };
-            format!("{function}({name} =>): skipped {ids} of graph '{graph}'")
+            skipped_ids(function, name, graph, missing.len())
         });
         return Ok(dense);
     }
     Err(DataFusionError::Execution(not_nodes(
         function, name, graph, &missing,
     )))
+}
+
+/// The notice for `n` ids of a query that are not nodes.
+pub(super) fn skipped_ids(function: &str, name: &str, graph: &str, n: usize) -> String {
+    let ids = match n {
+        1 => "1 id from the query that is not a node".to_string(),
+        n => format!("{n} ids from the query that are not nodes"),
+    };
+    format!("{function}({name} =>): skipped {ids} of graph '{graph}'")
 }
 
 /// "hop(seeds =>): 99 is not a node of graph 'pg'", or for several, the first

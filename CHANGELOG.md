@@ -41,6 +41,20 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   - `personalized_pagerank`'s `seeds` takes a query of two columns, ids then
     weights, and the jumps land on each seed in proportion to its weight. A
     repeated seed's weights add up; weights that are all 0 are an error.
+- **Community options: known labels, weights, levels and a starting
+  partition** (URSA-193). No default changes a result
+  (`ursa-engine/tests/round10_community.rs`):
+  - `label_propagation(g, labels => (SELECT id, label ...), fixed => true)`:
+    semi-supervised. Known nodes keep their label (`fixed => false`: unless
+    outvoted), the others take the labels that reach them, and the column
+    holds those labels in their own type, NULL for a node none reaches.
+  - `label_propagation(g, weight => ...)`: a neighbour's vote counts the
+    weight of its edge.
+  - `louvain(g, level => n)`: an earlier, finer level of the hierarchy, 0 the
+    first. Past the last is the last, with a notice of how many there are.
+  - `louvain(g, initial => (SELECT id, community ...))`: starts from a
+    partition, such as yesterday's, and scores no lower; a community keeps the
+    number most of its nodes came with.
 
 - **More than one path: `k_shortest_paths` and `all_shortest_paths`**
   (URSA-184), in `shortest_path`'s rows with the path's 0-based rank in

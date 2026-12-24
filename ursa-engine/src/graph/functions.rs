@@ -244,13 +244,32 @@ pub fn outputs(spec: &FunctionSpec) -> Vec<OutputSpec> {
 /// Whether `spec` may be given node values. Unlike a neighbour
 /// aggregation's, they are optional: `articulation_points`, whose
 /// `stranded_weight` weighs what a cut vertex strands (URSA-163),
-/// `robustness`, whose removal order they set, and `assortativity`, which
-/// compares them across each edge (URSA-190).
+/// `robustness`, whose removal order they set, `assortativity`, which
+/// compares them across each edge (URSA-190), and the functions that start
+/// from labels ([`node_labels`]).
 pub fn takes_node_weights(spec: &FunctionSpec) -> bool {
     matches!(
         spec.name,
         "articulation_points" | "robustness" | "assortativity"
-    )
+    ) || node_labels(spec).is_some()
+}
+
+/// The optional parameter by which `spec` takes a label per node (URSA-193),
+/// a query of node ids and labels: `label_propagation`'s known `labels` and
+/// `louvain`'s `initial` communities. They go to the catalog's kernel as its
+/// attribute.
+pub fn node_labels(spec: &FunctionSpec) -> Option<&'static ParamSpec> {
+    match spec.name {
+        "label_propagation" => Some(&LABELS),
+        "louvain" => Some(&INITIAL),
+        _ => None,
+    }
+}
+
+/// Whether `spec`'s parameter `name` gives it node values: a query, or an
+/// expression over the node table.
+pub fn is_node_values(spec: &FunctionSpec, name: &str) -> bool {
+    sql_params(spec).any(|p| p.name == name && p.ty == ParamType::Attribute)
 }
 
 /// Whether `spec`'s optional node values go to the catalog's kernel as its
@@ -367,6 +386,33 @@ const NODE_ATTRIBUTES: [ParamSpec; 2] = [
     },
 ];
 
+/// The labels `label_propagation` may take.
+const LABELS: ParamSpec = ParamSpec {
+    name: "labels",
+    ty: ParamType::Attribute,
+    default: Value::Null,
+    range: Range::ANY,
+    doc: "A query of two columns, node ids then labels (strings, numbers, booleans, dates or \
+          times): the labels known for some nodes, at most one row each. Given, the other nodes \
+          take the labels that reach them, and the column holds these labels, NULL for a node \
+          none reaches. Ids not in the graph are skipped, with a notice.",
+};
+
+/// The communities `louvain` may start from.
+const INITIAL: ParamSpec = ParamSpec {
+    name: "initial",
+    ty: ParamType::Attribute,
+    default: Value::Null,
+    range: Range::ANY,
+    doc: "A query of two columns, node ids then communities (integers from 0, below 2^32), at \
+          most one row each: the partition to start from, such as an earlier run's. A node not \
+          in it starts alone. A community keeps the number most of its nodes came with. Ids not \
+          in the graph are skipped, with a notice.",
+};
+
+/// The parameters that take a query of node ids and values.
+const QUERIES: [&str; 3] = [VALUES.name, LABELS.name, INITIAL.name];
+
 /// `neighbors_agg`'s `agg` in SQL, where `min` and `max` also take strings,
 /// dates and times.
 const AGG_DOC: &str = "The aggregation; mean and sum need numbers, and min and max take numbers, \
@@ -387,6 +433,7 @@ pub fn sql_params(spec: &FunctionSpec) -> impl Iterator<Item = &'static ParamSpe
         .into_iter()
         .chain(params.iter().filter(|p| p.ty != ParamType::Dtype))
         .chain(weights.iter())
+        .chain(node_labels(spec))
 }
 
 /// A parameter's one-line description, as SQL reads it.
@@ -417,7 +464,7 @@ pub fn sql_type(name: &str, ty: ParamType) -> &'static str {
         ParamType::Bool => "boolean",
         ParamType::OptionalBool => "boolean or NULL",
         ParamType::Choice(_) | ParamType::Direction(_) | ParamType::Dtype => "string",
-        ParamType::Attribute if name == VALUES.name => "query",
+        ParamType::Attribute if QUERIES.contains(&name) => "query",
         ParamType::Weight | ParamType::Attribute => "expression",
     }
 }
@@ -466,7 +513,7 @@ pub fn takes(name: &str, ty: ParamType, given: Given) -> bool {
         ParamType::Bool => given == Boolean,
         ParamType::OptionalBool => matches!(given, Boolean | Null),
         ParamType::Choice(_) | ParamType::Direction(_) | ParamType::Dtype => given == String,
-        ParamType::Attribute if name == VALUES.name => given == Query,
+        ParamType::Attribute if QUERIES.contains(&name) => given == Query,
         ParamType::Weight => matches!(given, Integer | Number | Null | Expression),
         ParamType::Attribute => !matches!(given, List | Query),
     }
@@ -527,6 +574,11 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
     ("metric", &["similarity_metric", "measure"]),
     ("communities", &["labels", "membership", "clusters"]),
     ("resolution", &["gamma", "resolution_parameter"]),
+    ("labels", &["seed_property", "seed_labels", "known"]),
+    (
+        "initial",
+        &["initial_membership", "initial_communities", "init"],
+    ),
 ];
 
 /// The name to suggest for the unknown parameter `name` of a function whose
@@ -821,7 +873,9 @@ fn defaults(spec: &FunctionSpec) -> Vec<String> {
     sql_params(spec)
         .filter_map(|p| match (p.ty, p.name) {
             // Optional node values: NULL, none.
-            (ParamType::Attribute, "values") if optional => Some("values => NULL".to_string()),
+            (ParamType::Attribute, query) if optional && QUERIES.contains(&query) => {
+                Some(format!("{query} => NULL"))
+            }
             (ParamType::Attribute, "values") => Some(format!("{} => {VALUES_QUERY}", p.name)),
             (ParamType::Attribute, _) => None,
             _ => Some(format!("{} => {}", p.name, sql_value(&p.default))),
@@ -930,7 +984,8 @@ mod tests {
             Call::Louvain {
                 resolution: 1.0,
                 seed: None,
-                parallel: None
+                parallel: None,
+                level: None,
             }
         );
         assert_eq!(call("triangle_count", &[]).unwrap(), Call::TriangleCount);
@@ -991,7 +1046,8 @@ mod tests {
             Call::Louvain {
                 resolution: 0.5,
                 seed: Some(7),
-                parallel: None
+                parallel: None,
+                level: None,
             }
         );
         assert_eq!(
@@ -1184,12 +1240,12 @@ mod tests {
         assert_eq!(
             crate::user_message(&unknown_param(spec, "sed", Some(Given::Integer))),
             "louvain() has no parameter 'sed'; did you mean 'seed'? Its parameters are: weight, \
-             resolution, seed, parallel"
+             resolution, seed, parallel, level, initial"
         );
         assert_eq!(
             crate::user_message(&unknown_param(spec, "sed", Some(Given::List))),
             "louvain() has no parameter 'sed'. Its parameters are: weight, resolution, seed, \
-             parallel"
+             parallel, level, initial"
         );
     }
 
@@ -1230,6 +1286,9 @@ mod tests {
             ("seed", "random_seed"),
             ("alpha", "damping"),
             ("k", "steps"),
+            // `label_propagation(labels =>)` is the labels known for some
+            // nodes, and `modularity(communities =>)` a division of them all.
+            ("labels", "communities"),
         ];
         // `describe(nodes => 'touched')` chooses which nodes to describe;
         // `induced_edges(nodes => [...])` is the node set. Both are the nodes
@@ -1358,7 +1417,8 @@ mod tests {
         );
         assert_eq!(
             nested_signature(lookup("louvain").unwrap()),
-            "louvain(weight => NULL, resolution => 1.0, seed => NULL, parallel => NULL)"
+            "louvain(weight => NULL, resolution => 1.0, seed => NULL, parallel => NULL, \
+             level => NULL, initial => NULL)"
         );
     }
 
@@ -1376,7 +1436,7 @@ mod tests {
         );
         assert_eq!(
             display_call(&call("louvain", &[]).unwrap(), None),
-            "louvain(resolution => 1.0, seed => NULL, parallel => NULL)"
+            "louvain(resolution => 1.0, seed => NULL, parallel => NULL, level => NULL)"
         );
         assert_eq!(
             display_call(&call("triangle_count", &[]).unwrap(), None),

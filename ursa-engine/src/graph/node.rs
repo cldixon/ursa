@@ -174,12 +174,18 @@ impl GraphAlgorithmNode {
                 (Call::NeighborAgg { agg, .. }, Some(values)) => {
                     super::kernels::neighbors_agg_type(*agg, values.schema().field(1).data_type())
                 }
+                // Known labels spread as they are.
+                (Call::LabelPropagation { .. }, Some(values)) => {
+                    super::kernels::ordered_type(values.schema().field(1).data_type())
+                }
                 (call, _) => {
                     let ty = call.output_type(o.field).unwrap_or(spec.ty);
                     super::functions::output_type(ty, &id_type)
                 }
             };
-            let field = Field::new(&o.name, ty, spec.nullable);
+            // A node no known label reaches has none.
+            let unreached = matches!(o.call, Call::LabelPropagation { .. }) && values.is_some();
+            let field = Field::new(&o.name, ty, spec.nullable || unreached);
             // An edge's ends are node keys, labelled with the vertex table
             // as `induced_edges`' are.
             let (role, label) = match (spec.ty, spec.name) {

@@ -102,6 +102,7 @@ LIMIT 3;
 The weight can be any expression over the edge columns, such as `weight => log10(1 + weight)`. Weights must be non-negative and not null. The graph index does not depend on the weight, so trying several weightings reuses one index.
 
 What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz`, `louvain`, `leiden`, `modularity` and `community_stats` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `betweenness_subset`, `edge_betweenness_subset`, `group_betweenness`, `closeness`, `harmonic`, `shortest_path`, `k_shortest_paths`, `all_shortest_paths` and `distances`. `spanning_tree` adds its edges' weights up: a cost to keep low, or with `objective => 'max'` a strength to keep high. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
+What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz`, `louvain`, `leiden`, `label_propagation`, `modularity` and `community_stats` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `closeness`, `harmonic`, `shortest_path`, `k_shortest_paths`, `all_shortest_paths` and `distances`. `spanning_tree` adds its edges' weights up: a cost to keep low, or with `objective => 'max'` a strength to keep high. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
 
 ```sql
 SELECT id, round(betweenness, 1) AS betweenness
@@ -205,7 +206,72 @@ ORDER BY conductance;
 └───────────┴───────┴─────────────────┴────────────┴─────────────┘
 ```
 
-What to expect at the edges:
+### Start from labels you know
+
+Often some nodes are known already: these accounts are fraud, those are fine, and the question is what the network says about the rest. `label_propagation` takes the known ones as `labels`, a query of each node's id and its label. Here only the two leaders of the karate club have a side, and the ties give one to everyone else:
+
+```sql
+SELECT club, label_propagation AS side, count(*) AS members
+FROM label_propagation(karate, labels => (SELECT id, club FROM members WHERE id IN (0, 33)), seed => 1)
+JOIN members USING (id)
+GROUP BY club, side
+ORDER BY club, side;
+```
+
+```text
+┌─────────┬─────────┬─────────┐
+│  club   │  side   │ members │
+│  Utf8   │  Utf8   │  Int64  │
+├─────────┼─────────┼─────────┤
+│ Mr. Hi  │ Mr. Hi  │      16 │
+│ Mr. Hi  │ Officer │       1 │
+│ Officer │ Mr. Hi  │       4 │
+│ Officer │ Officer │      13 │
+└─────────┴─────────┴─────────┘
+```
+
+The column holds your labels, in their own type: strings, numbers, booleans, dates or times. First the labels spread outward one edge at a time, so a node starts from the known nodes nearest to it. Then the nodes vote in sweeps, as without `labels`: each takes the label most of its neighbours hold, until a sweep changes nothing. Where labels tie, a node keeps the one it has, and a node with none yet takes the first in sorted order.
+
+- **Known labels stay.** A node keeps the label you gave it. With `fixed => false` its neighbours can outvote it, for labels that may be wrong.
+- **A node no label reaches is NULL.** That is a node with no edge, or on a component where nothing is known. (igraph gives such nodes new labels of their own.)
+- **`weight`** makes a neighbour's vote count the weight of its edge, with or without `labels`. An edge of weight 0 casts no vote. Parallel edges vote once each, and a self-loop is two votes for the node's own label.
+
+### Finer communities, and yesterday's
+
+`louvain` works in levels: it groups the nodes, then groups the groups, until nothing gains. It returns the last level. `level => 0` returns the first and finest, `level => 1` the next, and each level's communities are unions of the one before's, so together they are a hierarchy:
+
+```sql
+SELECT count(DISTINCT fine) AS fine, count(DISTINCT final) AS final
+FROM algorithms(karate, fine => louvain(level => 0, seed => 1), final => louvain(seed => 1));
+```
+
+```text
+┌───────┬───────┐
+│ fine  │ final │
+│ Int64 │ Int64 │
+├───────┼───────┤
+│     8 │     4 │
+└───────┴───────┘
+```
+
+A level past the last returns the last, with a notice that says how many there are. So `level => 99` is the way to ask:
+
+```text
+ursa: louvain(level => 99): there are 2 levels, 0 to 1, so this is the last
+```
+
+Run on a graph that changes a little every day, `louvain` can group it quite differently each time, and it numbers the communities afresh. `initial` starts from a partition instead of single nodes, such as yesterday's result:
+
+<!-- skip -->
+```sql
+SELECT id, louvain FROM louvain(today, initial => (SELECT id, louvain FROM yesterday));
+```
+
+Nodes move from there only where that raises modularity, so the result scores no lower than the partition you gave. A community keeps the number most of its nodes came with. If one splits, the larger part keeps it, and new communities get numbers above the largest you gave. A node missing from the query, or with a NULL, starts alone. The numbers must be integers from 0, below 2^32, as `louvain`'s own are. Nodes leave a community one at a time, so a start that lumps much of the graph together may stay lumped: run without `initial` from time to time, and compare the two with `modularity`.
+
+`labels` and `initial` belong to one call, so neither goes inside `algorithms()`.
+
+### What to expect at the edges
 
 - **A graph in several pieces.** No community of `leiden` spans two connected components, whatever the resolution, and a node with no edge is a community of its own. Count those with more than one member with `GROUP BY leiden HAVING count(*) > 1`.
 - **A node without a label**, missing from the query or with a NULL one, is a community of its own to `modularity`, counted in `n_communities`. In `community_stats` it has no row, and its edges to a community count as leaving it. So one set of nodes, all with one label, gives that set's conductance against the rest.
@@ -396,7 +462,7 @@ A function whose default gives an answer that is not final says so in a notice: 
 - **`personalized_pagerank`** stops as `pagerank` does, with the same notice.
 - **`hits`** stops once a round changes the hub scores by less than `tol` (1e-8) in total, NetworkX's own stop, or at `max_iter => 100` rounds, with the same notice.
 - **`eigenvector`** and **`katz`** stop as `pagerank` does, once a round changes the scores by less than `tol` (1e-6) in total, or at `max_iter => 1000` rounds, with the same notice. NetworkX's stop is again node count × `tol`.
-- **`label_propagation`** sweeps until a sweep changes no label, or `max_iter => 100` sweeps, with the same notice if labels are still changing.
+- **`label_propagation`** sweeps until a sweep changes no label, or `max_iter => 100` sweeps, with the same notice if labels are still changing. The first spread of known `labels` is not a sweep, and always finishes.
 - **`diameter`** is exact by default when a breadth-first search from every node takes at most 2^30 node and edge visits (every graph of up to 4,096 nodes and 258,000 edges, more nodes on sparser graphs). On a larger graph it is a lower bound from 128 sources, with a notice that says so; `approximate => false` gives the exact diameter on any graph, and `approximate => true` always gives the bound, without a notice.
 
 An answer that is approximate because you asked for it, such as `betweenness(sample => 0.1)` or `avg_path_length(sample => 0.1)`, has no notice.

@@ -162,7 +162,8 @@ fn pagerank_defaults_are_networkxs() {
             ("weight", Null),
             ("resolution", Float(1.0)),
             ("seed", Null),
-            ("parallel", Null)
+            ("parallel", Null),
+            ("level", Null),
         ]
     );
     assert_eq!(
@@ -192,8 +193,10 @@ fn pagerank_defaults_are_networkxs() {
         defaults("label_propagation"),
         [
             ("max_iter", UInt(100)),
+            ("weight", Null),
             ("seed", Null),
-            ("parallel", Bool(false))
+            ("parallel", Bool(false)),
+            ("fixed", Bool(true)),
         ]
     );
     assert_eq!(
@@ -247,6 +250,7 @@ fn weights_directions_and_dtypes_are_where_listed() {
             "harmonic",
             "hits",
             "katz",
+            "label_propagation",
             "leiden",
             "louvain",
             "pagerank",
@@ -458,7 +462,8 @@ fn resolves_arguments_and_fills_defaults() {
         Call::Louvain {
             resolution: 2.0,
             seed: None,
-            parallel: None
+            parallel: None,
+            level: None,
         }
     );
     // `parallel` unsaid or null is the kernel's choice; said, it is kept.
@@ -472,7 +477,8 @@ fn resolves_arguments_and_fills_defaults() {
             Call::Louvain {
                 resolution: 1.0,
                 seed: None,
-                parallel
+                parallel,
+                level: None,
             }
         );
     }
@@ -754,12 +760,14 @@ fn calls_compare_by_their_parameters() {
         Call::LabelPropagation {
             max_iter: 20,
             seed: None,
-            parallel: false
+            parallel: false,
+            fixed: true,
         },
         Call::LabelPropagation {
             max_iter: 20,
             seed: Some(0),
-            parallel: false
+            parallel: false,
+            fixed: true,
         }
     );
     // Different functions with the same parameters differ.
@@ -1671,4 +1679,44 @@ fn every_tol_states_the_unscaled_stop() {
             }
         }
     }
+}
+
+/// One evaluator runs Louvain once for all the levels asked of it, and the
+/// last level is the call without one.
+#[test]
+fn louvain_levels_come_from_one_run() {
+    let t = triangly();
+    let mut eval = Evaluator::new(&t, None);
+    let louvain = |level: Arg| call("louvain", &[("level", level)]).unwrap().call;
+    let last = eval
+        .evaluate(&louvain(Arg::Null), Inputs::default())
+        .unwrap();
+    let first = eval
+        .evaluate(&louvain(Arg::Int(0)), Inputs::default())
+        .unwrap();
+    assert_eq!(first[0].len(), t.n_nodes());
+    assert_eq!(eval.take_caveats(), []);
+    let past = eval
+        .evaluate(&louvain(Arg::Int(99)), Inputs::default())
+        .unwrap();
+    assert_eq!(&past[0], &last[0]);
+    assert_eq!(eval.levels.len(), 1);
+    let levels = eval.levels.values().next().unwrap().len();
+    let caveats = eval.take_caveats();
+    assert_eq!(
+        caveats,
+        [Caveat::LevelPastLast {
+            function: "louvain",
+            level: 99,
+            levels
+        }]
+    );
+    let there_are = match levels {
+        1 => "there is 1 level, 0".to_string(),
+        n => format!("there are {n} levels, 0 to {}", n - 1),
+    };
+    assert_eq!(
+        caveats[0].to_string(),
+        format!("louvain(level => 99): {there_are}, so this is the last")
+    );
 }
