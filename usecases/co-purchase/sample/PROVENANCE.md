@@ -6,10 +6,9 @@ or change in it is real, and none of it comes from Amazon or from SNAP.
 - Source: `../generate.py`, seed 122, run by `prep.py --size sample`. It writes
   a planted network in the file formats of SNAP's Amazon co-purchase data, and
   `prep.py` reads those files with the same code that reads SNAP's.
-- Why not a real sample: we found no licence statement for these datasets on
-  SNAP's pages (its citing page asks for a citation), and `snap.stanford.edu`
-  could not be reached from the machine this was written on. A committed
-  sample is a redistribution, so there is none.
+- Why not a real sample: SNAP's dataset pages state no licence. Its citing page
+  asks for a citation, and its licence page covers the SNAP software. Neither
+  allows a redistributed cut, and a committed sample is one, so there is none.
 - Licence: this repository's own.
 - People: none. The real `amazon-meta` file lists customer ids beside reviews;
   `prep.py` skips those lines at every size.

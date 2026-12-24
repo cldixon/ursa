@@ -4,6 +4,8 @@
 -- hidden product is in its first ten. Products still linked to the source
 -- either way are left out: a hidden link never has a link back (setup.sql), so
 -- they cannot be right, and only the walks would waste places on them.
+-- scored is how many hidden products the method gave any score at all: a
+-- product more than two hops away is out of reach of the shared-neighbour methods.
 -- mrr is the mean of 1 / rank, 0 past the tenth. 'most linked-to' shows everyone
 -- the ten most linked-to products: the bar any graph method has to clear.
 WITH walks AS (
@@ -36,15 +38,15 @@ WITH walks AS (
   WHERE w.step > 0 GROUP BY w.method, s.id, w.id
   UNION ALL
   SELECT 'two hops (shared neighbours)', id, other, similarity FROM node_similarity(store,
-    seeds => (SELECT src FROM hidden_links), metric => 'common_neighbors', top_k => 100,
+    seeds => (SELECT src FROM hidden_links), metric => 'common_neighbors', top_k => 1000,
     direction => 'both', exclude_edges => (SELECT src, dst FROM hidden_links))
   UNION ALL
   SELECT 'Jaccard', id, other, similarity FROM node_similarity(store,
-    seeds => (SELECT src FROM hidden_links), metric => 'jaccard', top_k => 100,
+    seeds => (SELECT src FROM hidden_links), metric => 'jaccard', top_k => 1000,
     direction => 'both', exclude_edges => (SELECT src, dst FROM hidden_links))
   UNION ALL
   SELECT 'Adamic-Adar', id, other, similarity FROM node_similarity(store,
-    seeds => (SELECT src FROM hidden_links), metric => 'adamic_adar', top_k => 100,
+    seeds => (SELECT src FROM hidden_links), metric => 'adamic_adar', top_k => 1000,
     direction => 'both', exclude_edges => (SELECT src, dst FROM hidden_links))
   UNION ALL
   SELECT 'most linked-to', h.src, d.id, CAST(d.degree AS DOUBLE) FROM hidden_links h
@@ -60,11 +62,12 @@ WITH walks AS (
   WHERE s.src <> s.dst AND k.src IS NULL
 )
 SELECT m.method, count(*) AS hidden,
-       count(r.rank) AS found_in_first_ten,
-       round(CAST(count(r.rank) AS DOUBLE) / count(*), 4) AS hit_rate,
-       round(sum(coalesce(1.0 / r.rank, 0)) / count(*), 4) AS mrr
+       count(r.rank) AS scored,
+       count(r.rank) FILTER (WHERE r.rank <= 10) AS found_in_first_ten,
+       round(CAST(count(r.rank) FILTER (WHERE r.rank <= 10) AS DOUBLE) / count(*), 4) AS hit_rate,
+       round(sum(CASE WHEN r.rank <= 10 THEN 1.0 / r.rank ELSE 0 END) / count(*), 4) AS mrr
 FROM (SELECT DISTINCT method FROM scores) m
 CROSS JOIN hidden_links h
-LEFT JOIN ranked r ON r.method = m.method AND r.src = h.src AND r.dst = h.dst AND r.rank <= 10
+LEFT JOIN ranked r ON r.method = m.method AND r.src = h.src AND r.dst = h.dst
 GROUP BY m.method
 ORDER BY hit_rate DESC, mrr DESC, m.method;

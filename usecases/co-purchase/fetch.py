@@ -4,10 +4,8 @@ Reads the sources from ``usecase.toml`` and writes ``<cache>/raw/<file>`` and
 ``<cache>/raw/provenance.json`` (URL, licence note, SHA-256, size, time).
 Nothing here is committed. The sample needs none of it: it is generated.
 
-SNAP publishes no checksums, and this script was written where
-snap.stanford.edu is blocked, so ``sha256`` in ``usecase.toml`` is empty until
-the first real download. An empty checksum is reported as NOT PINNED, and the
-digest to paste is printed; a wrong one fails.
+About 250 MB. SNAP publishes no checksums; ``usecase.toml`` pins the SHA-256 of
+each file as downloaded on 2026-12-24, and a file that differs fails.
 
     python3 usecases/co-purchase/fetch.py [--cache DIR]
 

@@ -1,15 +1,22 @@
-"""Build ``nodes.parquet`` and ``edges.parquet`` from the three sources.
+"""Build ``nodes.parquet`` and ``edges.parquet`` from the sources.
 
 ``--size sample`` reads the invented files in ``fixture/`` and writes the
 committed ``sample/``. ``--size mid`` reads what ``fetch.py`` put in
-``<cache>/raw/`` and writes ``<cache>/mid/``. Both use the same code and give
-the same columns (README.md lists them).
+``<cache>/raw/`` and writes ``<cache>/mid/``. ``--size gleif-sample`` cuts a few
+real groups out of the same GLEIF files into ``sample/gleif/``. All use the same
+code and give the same columns (README.md lists them).
+
+GLEIF is needed. OpenSanctions and the PSC register are used if their files are
+there; ``sources.json``, beside the output, says which were, and ``run.py`` skips
+the queries that need one that was not.
 
 What it does:
 
-1. GLEIF Level 1: one node per LEI. Names of sole proprietors are left out,
-   as they are people's names.
-2. GLEIF Level 2: active relationships, one edge each, child to parent.
+1. GLEIF Level 1: one node per LEI. The names of sole proprietors are left out,
+   as they are people's names. So is the name of every entity that no other
+   entity is held by, as no query shows it.
+2. GLEIF Level 2: active relationships, one edge each, child to parent. The
+   reporting exceptions give the reason where an entity names no parent.
 3. OpenSanctions: ``Ownership`` records, and a ``sanctioned`` flag on every
    entity whose topics include ``sanction``. Entities are matched by LEI, or by
    UK company number. Never by name.
@@ -25,7 +32,7 @@ only the hash is kept. On ``mid`` the key is random and stays in the cache.
 
 Usage::
 
-    python3 usecases/ownership/prep.py --size sample|mid [--cache DIR] [--ursa PATH]
+    python3 usecases/ownership/prep.py --size sample|gleif-sample|mid [--cache DIR] [--ursa PATH]
 
 Standard library only, plus the ``ursa`` binary to write Parquet.
 """
@@ -76,13 +83,68 @@ LEI_COLUMNS = {
     "register": "Entity.RegistrationAuthority.RegistrationAuthorityID",
     "number": "Entity.RegistrationAuthority.RegistrationAuthorityEntityID",
     "category": "Entity.EntityCategory",
+    "form": "Entity.LegalForm.EntityLegalFormCode",
+    "other_form": "Entity.LegalForm.OtherLegalForm",
     "status": "Entity.EntityStatus",
+    "registration": "Registration.RegistrationStatus",
 }
 RR_COLUMNS = {
     "child": "Relationship.StartNode.NodeID",
     "parent": "Relationship.EndNode.NodeID",
     "type": "Relationship.RelationshipType",
     "status": "Relationship.RelationshipStatus",
+}
+EXCEPTION_COLUMNS = {
+    "lei": "LEI",
+    "category": "Exception.Category",
+    "reason": "Exception.Reason.1",
+}
+# Legal forms (ISO 20275 codes) that are one person in business. A few entities
+# with one are filed as GENERAL, so the category alone lets their names through.
+# These are the codes with at least 40 entities in the 2026-12-24 publish of
+# which nine in ten or more have the category SOLE_PROPRIETOR.
+SOLE_FORMS = set(
+    [
+        "4QIE",
+        "LHBB",
+        "4QXM",
+        "ZVVM",
+        "FUKI",
+        "ECWU",
+        "OL20",
+        "95G8",
+        "ZY9X",
+        "EXD7",
+        "K09E",
+        "AZA0",
+        "BJ8Q",
+        "MV4S",
+        "1SL4",
+        "456Q",
+    ]
+)
+SOLE_WORDS = re.compile(
+    r"sole[ _]?(proprietor|trader)|individual entrepreneur|enskild (firma|n.ringsidkare)"
+    r"|\u0645\u0624\u0633\u0633\u0629 \u0641\u0631\u062f\u064a\u0629",
+    re.I,
+)
+# The real groups in sample/gleif, each named by one member. The cut takes every
+# entity linked to it by a direct parent, ultimate parent or branch record.
+CUT = {
+    "U4LOSYZ7YG4W3S5F2G91": "Standard Chartered: a chain nine levels deep",
+    "549300XMP3KDCKJXIU47": "Marsh McLennan",
+    "5493001K8NJSB0VWJ635": "Starwood Real Estate Income Trust: a missing step below the top",
+    "ZXTILKJKG63JELOEG630": "Amazon: the same",
+    "549300UINV5RINHGMG07": "Skanska: two tops with no link",
+    "549300N7NOBBURL1XC48": "VMware, Broadcom and Dell",
+    "213800HRMKKTYH7SKA24": "Liberty Global and Sunrise",
+    "549300VSXHFQVR770L55": "Univar Solutions",
+    "5299001JPPT2QFTV5D76": "ams-OSRAM: records that stop part-way up",
+    "5493007CT6ATBZ2L6826": "JBT Marel",
+    "969500DCGMF1DNOXFH76": "Bel and Unibel",
+    "CMTK1YBYNLPLIS3QLI53": "Andeavor and Western Refining",
+    "549300LFMTIIB6GGZG53": "JYP Orlando: two entities that each name the other as parent",
+    "5493003WY5Z3H8SNIN46": "International Sales and Impact: the same",
 }
 
 
@@ -127,15 +189,17 @@ class Graph:
 
     def __init__(self) -> None:
         self.ids: dict[str, int] = {}
-        self.nodes: list[list] = []  # key, kind, name, country, status, sanctioned
+        self.nodes: list[list] = []
+        # Each: key, kind, name, country, status, sanctioned, registration,
+        # no_direct_parent, no_ultimate_parent.
         self.edges: dict[tuple[int, int, str, str], tuple[str, str]] = {}
         self.uk: dict[str, str] = {}  # company number -> node key
         self.left_out: Counter[str] = Counter()
 
-    def node(self, key: str, kind: str, name="", country="", status="") -> int:
+    def node(self, key: str, kind: str, name="", country="", status="", registration="") -> int:
         if key not in self.ids:
             self.ids[key] = len(self.nodes)
-            self.nodes.append([key, kind, name, country, status, False])
+            self.nodes.append([key, kind, name, country, status, False, registration, "", ""])
         return self.ids[key]
 
     def uk_company(self, number: str) -> int:
@@ -149,12 +213,24 @@ class Graph:
         self.edges.setdefault((src, dst, relation, source), (low, high))
 
 
-def add_gleif(g: Graph, level1: Path, level2: Path) -> None:
+def is_sole(r: dict[str, str]) -> bool:
+    return (
+        r["category"] == "SOLE_PROPRIETOR"
+        or r["form"] in SOLE_FORMS
+        or bool(SOLE_WORDS.search(r["other_form"]))
+    )
+
+
+def add_gleif(g: Graph, level1: Path, level2: Path, exceptions: Path) -> None:
     for r in read_columns(level1, LEI_COLUMNS):
-        sole = r["category"] == "SOLE_PROPRIETOR"
+        sole = is_sole(r)
         g.left_out["names of sole proprietors"] += sole
         key = f"lei:{r['lei']}"
-        g.node(key, "company", "" if sole else r["name"], r["country"], r["status"])
+        # intern: 3.5M nodes share a few hundred countries and statuses.
+        country, status, registration = (
+            sys.intern(r[k]) for k in ("country", "status", "registration")
+        )
+        g.node(key, "company", "" if sole else r["name"], country, status, registration)
         if r["register"] in UK_REGISTERS and (n := uk_number(r["number"])):
             g.uk.setdefault(n, key)
     for r in read_columns(level2, RR_COLUMNS):
@@ -169,6 +245,43 @@ def add_gleif(g: Graph, level1: Path, level2: Path) -> None:
             g.left_out["GLEIF relationships with an LEI not in Level 1"] += 1
             continue
         g.edge(src, dst, RELATIONS[r["type"]], "gleif")
+    holders = {dst for _, dst, relation, _ in g.edges if relation != "fund"}
+    for i, n in enumerate(g.nodes):
+        if n[2] and i not in holders:
+            n[2] = ""
+            g.left_out["names of entities that hold no other"] += 1
+    for r in read_columns(exceptions, EXCEPTION_COLUMNS):
+        i = g.ids.get(f"lei:{r['lei']}")
+        if i is None:
+            g.left_out["GLEIF reporting exceptions with an LEI not in Level 1"] += 1
+            continue
+        g.nodes[i][7 if r["category"].startswith("DIRECT") else 8] = sys.intern(r["reason"])
+
+
+def cut(g: Graph, seeds: list[str]) -> Graph:
+    """The groups the seeds are in, whole, as a graph of their own."""
+    near: dict[int, list[int]] = {}
+    for src, dst, relation, _ in g.edges:
+        if relation != "fund":
+            near.setdefault(src, []).append(dst)
+            near.setdefault(dst, []).append(src)
+    keep = {g.ids[f"lei:{s}"] for s in seeds}
+    todo = list(keep)
+    while todo:
+        new = set(near.get(todo.pop(), [])) - keep
+        keep |= new
+        todo += new
+    small = Graph()
+    ids = {}
+    for i in sorted(keep):
+        ids[i] = small.node(g.nodes[i][0], "company")
+        small.nodes[-1] = g.nodes[i]
+    small.edges = {
+        (ids[s], ids[d], relation, source): shares
+        for (s, d, relation, source), shares in g.edges.items()
+        if s in ids and d in ids
+    }
+    return small
 
 
 def add_sanctions(g: Graph, path: Path) -> None:
@@ -270,10 +383,16 @@ def add_psc(g: Graph, paths: list[Path], key: bytes) -> None:
         done |= todo
 
 
+NODE_COLUMNS = (
+    *("key", "kind", "name", "country", "status", "sanctioned", "registration"),
+    *("no_direct_parent", "no_ultimate_parent"),
+)
 SQL = """
 COPY (SELECT CAST(id AS BIGINT) AS id, key, kind, NULLIF(name, '') AS name,
              NULLIF(country, '') AS country, NULLIF(status, '') AS status,
-             sanctioned = 'yes' AS sanctioned
+             sanctioned = 'yes' AS sanctioned, NULLIF(registration, '') AS registration,
+             NULLIF(no_direct_parent, '') AS no_direct_parent,
+             NULLIF(no_ultimate_parent, '') AS no_ultimate_parent
       FROM read_json('{tmp}/nodes.ndjson') ORDER BY id) TO '{out}/nodes.parquet';
 COPY (SELECT CAST(src AS BIGINT) AS src, CAST(dst AS BIGINT) AS dst, relation, source,
              CAST(NULLIF(share_min, '') AS DOUBLE) AS share_min,
@@ -287,9 +406,9 @@ def write(g: Graph, out: Path, ursa: str) -> None:
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         with open(Path(tmp) / "nodes.ndjson", "w") as f:
-            for i, (key, kind, name, country, status, bad) in enumerate(g.nodes):
-                row = {"id": i, "key": key, "kind": kind, "name": name, "country": country}
-                row.update(status=status, sanctioned="yes" if bad else "no")
+            for i, n in enumerate(g.nodes):
+                row = {"id": i, **dict(zip(NODE_COLUMNS, n, strict=True))}
+                row["sanctioned"] = "yes" if n[5] else "no"
                 f.write(json.dumps(row) + "\n")
         with open(Path(tmp) / "edges.ndjson", "w") as f:
             for (src, dst, relation, source), (low, high) in g.edges.items():
@@ -318,19 +437,45 @@ def provenance(g: Graph, size: str, sources: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-FIXTURE = """**Everything here is invented.** The sample is built from `fixture/`, which
-`make_fixture.py` writes: hand-made files in the formats of the GLEIF golden
-copy, the Companies House PSC snapshot and OpenSanctions. No row comes from
-those sources, no company, person or sanction in it is real, and no number from
-it says anything about the world. LEIs start `TEST00` and company numbers `ZZ`.
-There are no personal names, not even invented ones.
+FIXTURE = """**Everything in this directory's own two Parquet files is invented.**
+(`gleif/` beside them is real, and has its own `PROVENANCE.md`.) They are built
+from `fixture/`, which `make_fixture.py` writes: hand-made files in the formats
+of the GLEIF golden copy, the Companies House PSC snapshot and OpenSanctions. No
+row comes from those sources, no company, person or sanction in it is real, and
+no number from it says anything about the world. LEIs start `TEST00` and company
+numbers `ZZ`. There are no personal names, not even invented ones.
 
 Licence: as this repository (MIT or Apache-2.0)."""
 
-REAL = """Built from the GLEIF golden copy, the Companies House PSC snapshot and
-OpenSanctions; `raw/provenance.json` has each file's URL, date and SHA-256.
-OpenSanctions is CC BY-NC 4.0: non-commercial use only. Do not commit or
-publish these files."""
+GLEIF_CUT = """**This part of the sample is real**: a few whole groups cut from the
+GLEIF golden copy published on 2026-12-24 at 08:00 UTC. The rows are GLEIF's,
+less the names of entities that hold no other. `usecase.toml` has the URLs and
+the SHA-256 of the three files.
+
+Licence: CC0 1.0. GLEIF's own terms page (www.gleif.org) could not be opened
+where this was made, so the licence is from a web search's extract of it.
+
+The groups were picked because each shows something, so counts from this cut say
+nothing about GLEIF as a whole. Each is every entity linked to the one named, by
+direct parent, ultimate parent or branch records:
+
+{groups}"""
+
+REAL_GLEIF = """Built from the GLEIF golden copy (CC0 1.0); `raw/provenance.json`
+has each file's URL and SHA-256."""
+
+REAL_REST = """
+Also built from {rest}. OpenSanctions is CC BY-NC 4.0, non-commercial
+use only, and the PSC register names people. Do not commit or publish these files."""
+
+
+def person_key(cache: Path) -> bytes:
+    path = cache / "person.key"
+    if not path.exists():
+        cache.mkdir(parents=True, exist_ok=True)
+        path.touch(mode=0o600)
+        path.write_bytes(secrets.token_bytes(32))
+    return path.read_bytes()
 
 
 def default_ursa() -> str:
@@ -340,7 +485,7 @@ def default_ursa() -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--size", choices=("sample", "mid"), default="sample")
+    ap.add_argument("--size", choices=("sample", "gleif-sample", "mid"), default="sample")
     ap.add_argument(
         "--cache",
         type=Path,
@@ -348,35 +493,41 @@ def main() -> int:
         / "ownership",
         help="default ~/.cache/ursa-usecases/ownership",
     )
-    ap.add_argument("--out", type=Path, help="default: sample/ or <cache>/mid")
+    ap.add_argument("--out", type=Path, help="default: sample/, sample/gleif/ or <cache>/mid")
     ap.add_argument("--ursa", default=default_ursa())
     a = ap.parse_args()
+    raw = HERE / "fixture" if a.size == "sample" else a.cache / "raw"
+    out = a.out or {"sample": HERE / "sample", "gleif-sample": HERE / "sample" / "gleif"}.get(
+        a.size, a.cache / "mid"
+    )
+    end = ".csv" if a.size == "sample" else ".csv.zip"
+    gleif = [raw / f"{n}{end}" for n in ("lei2", "rr", "repex")]
+    if missing := [str(p) for p in gleif if not p.exists()]:
+        sys.exit(f"prep.py: missing {missing}; run fetch.py first")
+    ftm, psc = raw / "entities.ftm.json", sorted((raw / "psc").glob("*.zip"))
     if a.size == "sample":
-        raw, out, key = HERE / "fixture", a.out or HERE / "sample", b"fixture"
-        level1, level2, ftm = raw / "lei2.csv", raw / "rr.csv", raw / "entities.ftm.json"
         psc = [raw / "psc.jsonl"]
-    else:
-        raw, out = a.cache / "raw", a.out or a.cache / "mid"
-        level1, level2, ftm = raw / "lei2.csv.zip", raw / "rr.csv.zip", raw / "entities.ftm.json"
-        psc = sorted((raw / "psc").glob("*.zip"))
-        key_file = a.cache / "person.key"
-        if not key_file.exists():
-            a.cache.mkdir(parents=True, exist_ok=True)
-            key_file.touch(mode=0o600)
-            key_file.write_bytes(secrets.token_bytes(32))
-        key = key_file.read_bytes()
-    missing = [str(p) for p in (level1, level2, ftm) if not p.exists()]
-    if missing or not psc:
-        sys.exit(f"prep.py: missing {missing or raw / 'psc'}; run fetch.py first")
 
     g = Graph()
-    add_gleif(g, level1, level2)
-    add_sanctions(g, ftm)
-    add_psc(g, psc, key)
+    add_gleif(g, *gleif)
+    sources = ["gleif"]
+    if a.size == "gleif-sample":
+        g = cut(g, list(CUT))
+        text = GLEIF_CUT.format(groups="\n".join(f"- `{k}`: {v}" for k, v in CUT.items()))
+    else:
+        if ftm.exists():
+            add_sanctions(g, ftm)
+            sources.append("opensanctions")
+        if psc:
+            add_psc(g, psc, b"fixture" if a.size == "sample" else person_key(a.cache))
+            sources.append("psc")
+        text = FIXTURE if a.size == "sample" else REAL_GLEIF
+        if a.size == "mid" and sources[1:]:
+            text += REAL_REST.format(rest=" and ".join(sources[1:]))
     write(g, out, a.ursa)
-    text = provenance(g, a.size, FIXTURE if a.size == "sample" else REAL)
-    (out / "PROVENANCE.md").write_text(text)
-    print(f"wrote {out}: {len(g.nodes):,} nodes, {len(g.edges):,} edges")
+    (out / "sources.json").write_text(json.dumps(sources) + "\n")
+    (out / "PROVENANCE.md").write_text(provenance(g, a.size, text))
+    print(f"wrote {out}: {len(g.nodes):,} nodes, {len(g.edges):,} edges, from {sources}")
     return 0
 
 

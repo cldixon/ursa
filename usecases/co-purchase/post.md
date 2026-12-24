@@ -1,14 +1,13 @@
 ---
 title: "Customers also bought: recommendations and graph features from a table you already have"
-description: "Co-purchase links as a graph in SQL: recommendations by random walk, communities against the store's shelves, products that would tie a bundle together, and a features file for your model."
+description: "Amazon's co-purchase links as a graph in SQL: recommendations by random walk, communities against the store's shelves, products that would tie a bundle together, and a features file for your model."
 usecase: co-purchase
 draft: true
 ---
 
-<!-- DRAFT. The real data has not been run. Every number below comes from a
-GENERATED network and is marked as such. The parts marked WAITING need the mid
-run on SNAP's Amazon files, and the title and opening may change with it. Do
-not publish before that. -->
+<!-- DRAFT. Every number comes from reports/2026-12-24-cloud-4cpu-16gb-mid-0.17.0-dev.md,
+a run on SNAP's real files. No timings are given: that machine was shared. The
+part marked WAITING needs a quiet machine. -->
 
 If you run a store, you already have a graph. It is the table behind "customers
 who bought this also bought": one column for the product, one for the product it
@@ -22,16 +21,12 @@ writes the features back to Parquet.
 
 ## The data
 
-The dataset is Stanford SNAP's Amazon co-purchase collection: a catalogue with
-titles, departments, category paths and also-bought links, and four snapshots
-of the links from March to June 2003.
-
-**WAITING: the size and shape of the real catalogue.**
-
-Until then, the numbers here come from a network we generated: 3,004 made-up
-products and 14,415 links in the same file formats, with communities, bridges
-and changes planted in it. That is a test with known answers, not evidence
-about shoppers.
+Stanford's SNAP group collected Amazon's catalogue in the summer of 2006:
+548,552 books, CDs, DVDs and videos, each with its title, its category paths and
+a short list of products that customers also bought. Nearly a third of those links, 557,286,
+point at products outside the catalogue. That leaves 1,231,439 links among
+366,997 products. The other 181,555 products have no links, and nothing below
+can help with them.
 
 The graph is two views and one statement:
 
@@ -45,57 +40,114 @@ CREATE PROPERTY GRAPH store
 ## What goes next to this product?
 
 Start 2,000 short random walks at a product and count where they land. A
-product that many routes lead to, by short paths, is visited often:
+product that many routes lead to, by short paths, is visited often. Leave out
+what the page already lists, and the rest is a ranking:
 
 ```sql
 SELECT id, count(*) AS visits
-FROM random_walk(store, seeds => (SELECT id FROM shown), steps => 8,
+FROM random_walk(store, seeds => 162283, steps => 8,
                  walks_per_node => 2000, direction => 'both', random_seed => 7)
-GROUP BY id ORDER BY visits DESC, id;
+WHERE id <> 162283
+  AND id NOT IN (SELECT dst FROM also_bought WHERE src = 162283)
+GROUP BY id ORDER BY visits DESC, id LIMIT 5;
 ```
 
-The plain alternative counts shared neighbours: products two hops away.
+The plain alternative counts shared neighbours: products two hops away. Here are
+the walks' first three for the best seller of each department (among products
+that at least 20 pages list), with the rank the two-hop count gives them:
 
-Which is better is a question you can test. Hide one link from each of 500
-products, let each method rank candidates without it, and see how often the
+| Product | Walks recommend | Two-hop rank |
+|---|---|---:|
+| *Rich Dad, Poor Dad* (book) | *Richest Man in Babylon* | 1 |
+| | *The Millionaire Next Door* | 3 |
+| | *Rich Dad's Prophecy* | 5 |
+| *Pride and Prejudice* (DVD) | *Jane Eyre* (DVD) | 19 |
+| | *Charles Dickens Four Complete Novels* (book) | 10 |
+| | *Mansfield Park* (video) | 11 |
+| Creedence Clearwater Revival, *Chronicle, Vol. 1* (CD) | Tom Petty, *Greatest Hits* | 2 |
+| | Steve Miller Band, *Greatest Hits 1974-1978* | 4 |
+| | ZZ Top, *Greatest Hits* | 1 |
+| *Sesame Street: Learning About Letters* (video) | *Kids' Favorite Songs* (DVD) | 1 |
+| | *Learning to Share* | 2 |
+| | *Get Up and Dance* | 16 |
+
+Where a product has many neighbours in common with others, the two methods
+agree. For *Pride and Prejudice* the shared counts are small and full of ties,
+and the walks order them. They also use a link the two-hop count does not see:
+the page for *Jane Eyre* lists *Pride and Prejudice*.
+
+Lists like these always look plausible, so test them. Hide one link from each of
+500 products, let each method rank candidates without it, and see how often the
 hidden product comes back in the first ten. The engine can leave the links out
 of a call with `exclude_edges`, so there is no second graph to build.
 
-On the generated network, every graph method found between 142 and 172 of the
-500. Showing everyone the most linked-to products found 11. The gaps between
-the graph methods are mostly within the noise of 500 trials.
+| Method | Could score | Found in first ten |
+|---|---:|---:|
+| Random walks | 469 | 384 |
+| Adamic-Adar | 417 | 331 |
+| Two hops | 417 | 325 |
+| Jaccard | 417 | 215 |
+| Most linked-to products | 7 | 0 |
 
-**WAITING: the same table on the real catalogue. This is the result the
-section is for.**
+Random walks found 77% of the hidden links, against 65% for the two-hop count.
+Part of the gap is reach: 83 of the hidden products share no neighbour with
+their source, so a two-hop method never sees them. We also tried walks that
+restart, stay near or roam further. They found between 378 and 385, which is
+within the noise of 500 trials, so start with the plain one.
+
+This measures whether a method can find a link the store already had. It does
+not measure whether a shopper would buy. That takes an experiment on your store.
 
 ## Do shoppers follow the shelves?
 
-Community detection groups products by their links alone. The store has its own
-grouping, the shelf. Score both on the same links with modularity, the share of
-links inside groups beyond what chance would give.
+Up to a point. Take each linked pair of products once: 95.7% are in the same
+department, and 66.6% are on the same shelf.
 
-On the generated network, the communities score 0.9422, the shelves 0.6558 and
-the departments 0.3678. The communities that straddle two shelves are the ones
-we planted that way: gardening books with gardening DVDs, or yoga books with
-fitness videos.
+Community detection groups products by their links alone. We asked Leiden for
+groups with a minimum density, which gave 19,687 groups, the largest with 205
+products. They hold 86.2% of the links, against 66.4% for the store's own
+shelves, although the shelves are far bigger.
 
-**WAITING: the real communities that cross shelves.**
+Of the 7,312 communities with at least 20 products, 4,060 have no shelf holding
+three quarters of them. Some are one film shelf in two formats, DVD and video.
+Others are themes that a shelf plan splits:
 
-One practical lesson does not depend on whose data it is. Modularity merges
-neighbouring groups as a graph grows. On a generated network of 400,113
-products with 3,343 planted communities, Leiden by modularity returned 1,309.
-Asked for a minimum density instead (`objective => 'cpm'`), it returned 3,343.
-If your communities get coarser as your catalogue grows, look there first.
+- 107 products around sewing and fashion, 64.5% in Home & Garden and 31.8% in
+  Arts & Photography.
+- 112 products around cities and planning, 39.3% in Nonfiction and 33.0% in
+  Professional & Technical. *The Death and Life of Great American Cities* is the
+  one most pages list.
+- 176 products split between Literature & Fiction (58.0%) and Children's Books
+  (34.1%), led by *20,000 Leagues Under the Sea*.
+
+One caution: Amazon files a product on several shelves, and we kept the first.
+Some of these communities would look less mixed with all of them.
+
+The setting matters more than the algorithm. Leiden's usual objective,
+modularity, put half the linked products in groups of 2,724 or more. Asking for a
+minimum density of 1% (`objective => 'cpm', resolution => 0.01`) brought that to
+30, a size someone can merchandise. There is no right value: try a few and look.
 
 ## Which product ties a bundle together?
 
-A bridge product sits on the shortest paths between two communities.
-Betweenness measures that. Computing it from every product is slow on a large
-catalogue, so the query measures paths among 200 products spread through the
-catalogue and keeps the products with at least three links into another
-community. We planted six bridges, and it found those six and nothing else.
+A bridge product sits on the shortest paths between communities. Betweenness
+measures that. Computing it from every product is slow on a large catalogue, so
+the query measures paths among 400 products spread through the catalogue, and
+keeps products with at least three links into one other community.
 
-**WAITING: the real bridge products, and whether they make sensible bundles.**
+First is Bob Dylan's memoir, *Chronicles, Vol. 1*. It links books to music, and
+the best linked product on the other side is *The Bootleg Series, Vol. 4*, his
+1966 live album. That is a bundle anyone would recognise. Others in the first
+ten:
+
+- *To Kill a Mockingbird*, towards *Anne Frank: The Diary of a Young Girl*
+- *The Prince*, towards *Wealth of Nations*
+- The APA *Publication Manual*, towards *Understanding Nursing Research*
+
+It is an estimate. We drew another 400 products and ranked again: six of the
+ten were in the first ten both times, *Chronicles* was third, and one fell to
+96th. Draw more products before you act on the lower ranks. We have not tested
+whether any of these sell as bundles.
 
 ## Features for a model
 
@@ -113,38 +165,40 @@ COPY (
 ```
 
 The full query adds the community's size, the core number, and how many of a
-product's neighbours share its shelf. The file joins to the product table on
-its id. We have not tested whether these features improve a model.
+product's neighbours share its shelf. On this catalogue it writes 548,552 rows,
+one per product, and the file joins to the product table on its id. The
+departments already differ: a DVD is listed on 4.4 pages on average and a video
+on 0.9. We have not tested whether these features improve a model.
 
 ## What changed between the snapshots?
 
-There is a trap here. It is tempting to compare the snapshots link by link, but
-that only works if an id means the same product in both files, and we could not
-confirm that it does. So one query compares shapes only, and another counts
-shared links beside the number that chance alone would give. On the generated
-network, where ids do match, it finds 10,434 shared links against 29 by chance.
+SNAP also has four snapshots of the links from 2003. There is a trap here. It is
+tempting to look up a snapshot's products in the catalogue, or to follow a
+product from March to June. Both need an id to mean the same product in two
+files, and it does not.
 
-**WAITING: which of the two the real files look like, and what changed.**
+Two queries show it. In the catalogue, 96.4% of links stay inside a department,
+where chance gives 58.5%. Read the snapshots with the catalogue's ids and it is
+57% to 58%, about what chance gives. And the first two snapshots share 38,577
+pairs of ids, which looks like a lot until you add 1 to every id in one of them:
+38,268 still match.
+
+So we can only compare shapes. From 2 to 12 March the links went from 1,234,877
+to 3,200,440. That looks like a change in the crawl, not in shoppers: the longest list
+on a page went from five products to ten, and 400,727 products were covered
+instead of 262,111. After that little changes. From 12 March to 1 June, links per
+product went from 7.99 to 8.40, and the share of links that are listed back from
+53% to 56%.
+
+If you keep snapshots of your own table, keep the product's own id in each.
 
 ## Against NetworkX and igraph
 
-Each engine ran in its own process and every answer was checked. This is the
-generated network of 400,113 products on a busy 4-CPU cloud machine, in seconds
-from files to answer, with a limit of 60:
+We ran eight of these questions through NetworkX and igraph as well, on the real
+catalogue, and every answer that finished agreed with Ursa's within its
+tolerance.
 
-| Question | Ursa | NetworkX 3.7 | igraph 1.0.0 |
-|---|---:|---:|---:|
-| PageRank | 2.1 | 12.7 | 3.1 |
-| Clustering coefficient | 0.5 | 19.6 | 2.2 |
-| Leiden communities | 3.1 | timeout | 14.3 |
-| 20,000 random walks | 0.5 | 8.3 | 7.3 |
-
-Ursa is not always ahead. On the 3,004-product sample igraph is faster on six
-of eight questions, because starting a process is most of Ursa's time there.
-At the larger size, igraph's PageRank alone, once its graph is loaded, takes
-1.8 seconds against 2.1 for Ursa's whole run, loading included.
-
-**WAITING: the same table on the real catalogue and a quiet machine.**
+**WAITING: timings from a quiet machine.**
 
 ## Run it
 
@@ -152,10 +206,15 @@ At the larger size, igraph's PageRank alone, once its graph is loaded, takes
 python3 usecases/co-purchase/run.py --size sample
 ```
 
-For the real catalogue:
+That uses a small generated network, because SNAP states no licence for
+redistributing its data. For the real catalogue:
 
 ```bash
 python3 usecases/co-purchase/fetch.py
 python3 usecases/co-purchase/prep.py --size mid
 python3 usecases/co-purchase/run.py --size mid
 ```
+
+The data is from J. Leskovec and A. Krevl, *SNAP Datasets: Stanford Large Network
+Dataset Collection*, 2014. SNAP names as its source J. Leskovec, L. Adamic and B. Adamic,
+*The Dynamics of Viral Marketing*, 2007.

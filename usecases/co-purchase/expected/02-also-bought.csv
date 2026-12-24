@@ -1,11 +1,21 @@
-walk_rank,id,title,category,visits,shared_neighbours,two_hop_rank,links_here
-1,781,Generated Jazz Music 0781,Music / Jazz,309,4,18,true
-2,69,Generated Jazz Music 0069,Music / Jazz,293,7,2,true
-3,2937,Generated Jazz Music 2937,Music / Jazz,247,3,56,true
-4,550,Generated Jazz Music 0550,Music / Jazz,237,8,1,true
-5,823,Generated Jazz Music 0823,Music / Jazz,224,4,19,true
-6,1754,Generated Jazz Music 1754,Music / Jazz,224,6,3,true
-7,1249,Generated Jazz Music 1249,Music / Jazz,222,2,63,true
-8,2593,Generated Jazz Book 2593,Book / Business & Investing,216,3,50,true
-9,2361,Generated Jazz Music 2361,Music / Jazz,212,5,13,true
-10,1757,Generated Jazz Music 1757,Music / Jazz,205,4,23,true
+product,walk_rank,id,recommended,category,visits,shared_neighbours,two_hop_rank,links_here
+Generated Space Opera Book 1812,1,2457,Generated Space Opera DVD 2457,DVD / Science Fiction,320,3,61,true
+Generated Space Opera Book 1812,2,560,Generated Space Opera Music 0560,Music / Classical,261,5,9,true
+Generated Space Opera Book 1812,3,553,Generated Space Opera DVD 0553,DVD / Science Fiction,199,7,1,false
+Generated Space Opera Book 1812,4,2609,Generated Space Opera DVD 2609,DVD / Science Fiction,199,3,62,true
+Generated Space Opera Book 1812,5,2050,Generated Space Opera Book 2050,Book / Science Fiction & Fantasy,197,3,53,true
+Generated Gardening DVD 0642,1,534,Generated Gardening Book 0534,Book / Home & Garden,251,8,1,true
+Generated Gardening DVD 0642,2,927,Generated Gardening DVD 0927,DVD / Special Interests,251,6,5,true
+Generated Gardening DVD 0642,3,1319,Generated Gardening Book 1319,Book / Home & Garden,251,7,3,true
+Generated Gardening DVD 0642,4,2993,Generated Gardening DVD 2993,DVD / Comedy,230,5,16,true
+Generated Gardening DVD 0642,5,1897,Generated Gardening Book 1897,Book / Home & Garden,217,7,4,false
+Generated Jazz Music 1359,1,781,Generated Jazz Music 0781,Music / Jazz,294,4,18,true
+Generated Jazz Music 1359,2,69,Generated Jazz Music 0069,Music / Jazz,293,7,2,true
+Generated Jazz Music 1359,3,550,Generated Jazz Music 0550,Music / Jazz,224,8,1,true
+Generated Jazz Music 1359,4,1249,Generated Jazz Music 1249,Music / Jazz,221,2,63,true
+Generated Jazz Music 1359,5,1757,Generated Jazz Music 1757,Music / Jazz,218,4,23,true
+Generated Yoga Video 1436,1,2380,Generated Yoga Book 2380,"Book / Health, Mind & Body",252,7,4,true
+Generated Yoga Video 1436,2,2814,Generated Yoga Book 2814,"Book / Health, Mind & Body",221,7,5,true
+Generated Yoga Video 1436,3,385,Generated Yoga Video 0385,Video / Fitness,193,10,1,false
+Generated Yoga Video 1436,4,2371,Generated Yoga Video 2371,Video / Fitness,189,7,3,false
+Generated Yoga Video 1436,5,1199,Generated Yoga Book 1199,"Book / Health, Mind & Body",183,10,2,false

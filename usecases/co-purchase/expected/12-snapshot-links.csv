@@ -1,2 +1,4 @@
-earlier,later,by_chance,links_kept,links_dropped,links_new,share_kept
-2003-03-02,2003-06-01,29.2,10434,3267,8830,0.7616
+file,links,same_department,by_chance,links_in_next,links_in_next_shifted
+2003-03-02,13701,0.7729,0.4014,10434,32
+2003-06-01,19264,0.7807,0.4112,,
+catalogue,14415,0.7793,0.4115,,

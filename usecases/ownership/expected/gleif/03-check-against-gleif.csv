@@ -1,0 +1,6 @@
+outcome,entities,with_a_lapsed_lei
+1 same ultimate parent,476,61
+2 different ultimate parent,197,58
+"3 walk finds one, GLEIF records none",2,2
+4 walk never ends (a cycle),4,3
+"5 GLEIF records one, but no direct parent",127,20

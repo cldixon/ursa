@@ -34,3 +34,27 @@ SELECT id, seed AS root, distance AS levels
 FROM hop(gleif, steps => 1000, direction => 'in', seeds => (
   SELECT DISTINCT dst FROM direct_parents
   WHERE dst NOT IN (SELECT src FROM direct_parents)));
+
+-- Entities whose walked top is not the one GLEIF records.
+CREATE VIEW disagreements AS
+SELECT t.id, t.root AS walked, g.root AS recorded
+FROM walked_tops t JOIN recorded_tops g ON g.id = t.id
+WHERE t.id NOT IN (
+  SELECT a.id FROM walked_tops a JOIN recorded_tops b ON b.id = a.id AND b.root = a.root);
+
+-- Why, read from GLEIF's own records. The first reason that fits is the one given.
+CREATE VIEW disagreement_reasons AS
+WITH above AS (
+  SELECT seed AS id, id AS owner
+  FROM hop(gleif, steps => 1000, direction => 'out', seeds => (SELECT DISTINCT id FROM disagreements)))
+SELECT d.id, d.walked, d.recorded, CASE
+    WHEN a.id IS NOT NULL THEN '1 the record names a company part-way up the walk'
+    WHEN s.root = d.recorded THEN '2 the walked top records the same ultimate parent, but no direct one'
+    WHEN s.root IS NOT NULL THEN '3 the walked top records another ultimate parent'
+    WHEN r.root = d.walked THEN '4 the recorded top is elsewhere under the walked top'
+    WHEN r.root IS NOT NULL THEN '5 the recorded top has a parent of its own'
+    ELSE '6 the walked top records no parent, and the recorded one is in a separate group' END AS reason
+FROM disagreements d
+LEFT JOIN above a ON a.id = d.id AND a.owner = d.recorded
+LEFT JOIN recorded_tops s ON s.id = d.walked
+LEFT JOIN walked_tops r ON r.id = d.recorded;

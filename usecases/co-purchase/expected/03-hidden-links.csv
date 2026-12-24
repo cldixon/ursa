@@ -1,9 +1,9 @@
-method,hidden,found_in_first_ten,hit_rate,mrr
-"walk, restarts (0.3)",500,172,0.344,0.1249
-Jaccard,500,170,0.34,0.1153
-"walk, stays near (q=4)",500,167,0.334,0.1187
-two hops (shared neighbours),500,166,0.332,0.1191
-Adamic-Adar,500,159,0.318,0.1205
-walk,500,154,0.308,0.1169
-"walk, roams (q=0.25)",500,142,0.284,0.1139
-most linked-to,500,11,0.022,0.0029
+method,hidden,scored,found_in_first_ten,hit_rate,mrr
+"walk, restarts (0.3)",500,473,172,0.344,0.1249
+Jaccard,500,362,170,0.34,0.1153
+"walk, stays near (q=4)",500,489,167,0.334,0.1187
+two hops (shared neighbours),500,362,166,0.332,0.1191
+Adamic-Adar,500,362,159,0.318,0.1205
+walk,500,495,154,0.308,0.1169
+"walk, roams (q=0.25)",500,497,142,0.284,0.1139
+most linked-to,500,45,11,0.022,0.0029

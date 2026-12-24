@@ -10,8 +10,9 @@ Checks: PageRank, clustering, Jaccard, betweenness and assortativity to a
 tolerance; for communities, modularity within 0.02 of Ursa's, computed here
 with numpy for every engine; for random walks, which are random in each
 engine, the share of visits per product against the exact expected share
-(``exact_visits``, powers of the transition matrix), to a total variation
-distance of 0.05, for Ursa too.
+(``exact_visits``, powers of the transition matrix), for Ursa too. How far a
+right sampler lands from it depends on how many products are in reach, so the
+bar is measured: as many walks drawn here with numpy, and a fifth of slack.
 
     python compare.py --out /tmp/co-purchase-cmp --python .venv/bin/python \\
         [--data usecases/co-purchase/sample] [--ursa PATH] [--timeout 600]
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import functools
 import io
 import json
 import shutil
@@ -57,7 +59,8 @@ URSA_SQL = {
     " attribute => category, direction => 'both')",
     "louvain": "SELECT id, louvain FROM louvain(store, seed => 1)",
     "leiden": "SELECT id, leiden FROM leiden(store, seed => 1)",
-    "walk": "SELECT id, count(*) FROM random_walk(store, seeds => (SELECT id FROM shown),"
+    "walk": "SELECT id, count(*) FROM random_walk(store,"
+    " seeds => (SELECT id FROM shown ORDER BY salesrank, id LIMIT 1),"
     f" steps => {STEPS}, walks_per_node => {WALKS}, direction => 'both', random_seed => 7)"
     " WHERE step > 0 GROUP BY id",
 }
@@ -71,7 +74,7 @@ TOLERANCE = {
     "assortativity": 1e-9,
 }
 MODULARITY_GAP = 0.02
-WALK_TV = 0.05
+WALK_SLACK = 1.2
 
 
 def tables(data: Path):
@@ -88,12 +91,12 @@ def best(nodes: dict, department: str) -> list[int]:
 
 
 def shown(nodes: dict, src, dst) -> int:
-    """``setup.sql``'s view of the same name."""
+    """The best seller in ``setup.sql``'s view of the same name."""
     from collections import Counter
 
-    out, into = Counter(src.tolist()), set(dst.tolist())
+    out, into = Counter(src.tolist()), Counter(dst.tolist())
     rows = zip(nodes["salesrank"], nodes["id"], strict=True)
-    return min((r, i) for r, i in rows if r and out[i] >= 5 and i in into)[1]
+    return min((r, i) for r, i in rows if r and out[i] >= 5 and into[i] >= 20)[1]
 
 
 def pairs(src, dst) -> list[tuple[int, int]]:
@@ -277,8 +280,10 @@ def modularity(data: Path, labels: dict) -> float:
     return float((a == b).sum() / m - ((deg / (2 * m)) ** 2).sum())
 
 
-def exact_visits(data: Path) -> dict[str, float]:
-    """The expected share of visits per product over steps 1 to ``STEPS``."""
+@functools.cache
+def exact_visits(data: Path) -> tuple[dict[str, float], float]:
+    """The expected share of visits per product over steps 1 to ``STEPS``, and
+    the total variation distance from it of ``WALKS`` walks drawn here."""
     import numpy as np
     import scipy.sparse as sp
 
@@ -295,16 +300,27 @@ def exact_visits(data: Path) -> dict[str, float]:
     for _ in range(STEPS):
         at = at @ step
         total += at
-    return {str(ids[i]): total[i] / STEPS for i in np.nonzero(total)[0]}
+    exact = total / STEPS
+    # The same walks by a plain sampler: every row of adj, one entry an edge.
+    order = np.argsort(np.r_[a, b], kind="stable")
+    ends, start = np.r_[b, a][order], np.r_[0, np.cumsum(deg).astype(np.int64)]
+    rng, visits = np.random.default_rng(1), np.zeros(n)
+    here = np.full(WALKS, np.searchsorted(ids, shown(nodes, src, dst)))
+    for _ in range(STEPS):
+        here = ends[start[here] + rng.integers(0, deg[here].astype(np.int64))]
+        visits += np.bincount(here, minlength=n)
+    noise = float(np.abs(visits / visits.sum() - exact).sum() / 2)
+    return {str(ids[i]): float(exact[i]) for i in np.nonzero(exact)[0]}, noise
 
 
 def check(q: str, want: dict | None, got: dict | None, data: Path) -> tuple[str, str]:
     if want is None or got is None:
         return "", ""
     if q == "walk":
-        exact, n = exact_visits(data), sum(got.values())
+        (exact, noise), n = exact_visits(data), sum(got.values())
         tv = sum(abs(got.get(k, 0) / n - exact.get(k, 0)) for k in set(got) | set(exact)) / 2
-        return ("pass" if tv <= WALK_TV else "fail"), f"{tv:.3f} from the exact shares"
+        ok = tv <= WALK_SLACK * noise
+        return ("pass" if ok else "fail"), f"{tv:.3f} from the exact shares, noise {noise:.3f}"
     if set(got) != set(want):
         return "fail", f"{len(set(got) ^ set(want))} members differ"
     if q in ("louvain", "leiden"):

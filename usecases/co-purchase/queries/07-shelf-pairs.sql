@@ -1,6 +1,7 @@
 -- Question: which shelves in different departments sell together?
 -- Each pair's links against what chance would give two shelves with that many
--- links (lift). Pairs with at least 20 links between them.
+-- links (lift). Pairs with at least 20 links between them. A DVD shelf beside a
+-- video shelf is left out: the same films, in two formats.
 WITH mix AS (
   SELECT * FROM mixing_matrix(store, attribute => category, direction => 'both')
 ), ends AS (
@@ -16,4 +17,5 @@ JOIN ends b ON b.category = m.target_value
 JOIN dept da ON da.category = m.source_value
 JOIN dept db ON db.category = m.target_value
 WHERE m.source_value < m.target_value AND da.department <> db.department AND m.edges >= 20
+  AND NOT (da.department IN ('DVD', 'Video') AND db.department IN ('DVD', 'Video'))
 ORDER BY lift DESC, shelf, other_shelf LIMIT 10;

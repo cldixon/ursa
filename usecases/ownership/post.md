@@ -1,14 +1,16 @@
 ---
 title: "Who owns this company, and who else do they own?"
-description: "Ultimate parents, ownership rings, sanctions exposure and hidden groups in Ursa SQL, over GLEIF, the UK PSC register and OpenSanctions."
+description: "Ultimate parents checked against all of GLEIF, ownership rings, sanctions exposure and hidden groups, in Ursa SQL."
 usecase: ownership
 draft: true
 ---
 
-<!-- DRAFT. Not publishable yet: no real data has been run. The examples come
-from an invented sample, and the text says so. Sections marked WAITING need the
-mid report. OpenSanctions is CC BY-NC 4.0: check that this post counts as
-non-commercial use, or get a licence, before it is published. -->
+<!-- DRAFT. The GLEIF sections are from the committed mid report,
+reports/2026-12-24-cloud-4cpu-16gb-mid-0.17.0-dev.md. Sections marked WAITING need
+the UK register or OpenSanctions, which have not been run; their examples come
+from an invented sample, and the text says so. OpenSanctions is CC BY-NC 4.0:
+check that this post counts as non-commercial use, or get a licence. GLEIF's CC0
+licence was not read at its source: check it too. -->
 
 A new customer sends you a company name. Before you open the account you need to
 know who is at the top of the chain above it, what else they own, and whether
@@ -30,9 +32,10 @@ Companies and people are nodes. Each edge runs from what is owned to its owner.
 Entities are matched by LEI or company number, never by name. People appear only
 as a hash.
 
-**The results below come from an invented sample** of 38 made-up LEI entities and
-the parties around them, with the answers planted in advance. They show what each
-query does, not what the world looks like.
+**Two kinds of result follow.** Ultimate parents, groups and rings are from all of
+GLEIF as published on 24 December 2026: 3,539,787 entities. Sanctions exposure and
+hidden groups are shown on a small invented sample, with the answers planted in
+advance. Those say what the query does, not what the world looks like.
 
 ## Who is at the top?
 
@@ -46,12 +49,45 @@ FROM hop(gleif, steps => 1000, direction => 'in', seeds => (
   WHERE dst NOT IN (SELECT src FROM direct_parents)));
 ```
 
-GLEIF also records an ultimate parent, so the walk can be checked. In the sample
-18 of 25 entities agree. One does not: its record stops a level short of the top.
-Four never reach a top, because they sit in or under a ring of companies that own
-each other. The other two have only one of the two records.
+Only 128,107 entities name a direct parent. Most of the rest say why they do not,
+and the commonest reason, for 1,248,373 of them, is that people control them. So
+GLEIF alone tells you about corporate groups, and little about who is behind a
+family firm.
 
-<!-- WAITING on the mid run: the same table for all of GLEIF. -->
+Where there is a chain, it is short. 100,315 of the 128,103 entities with a top
+are one step below it. The longest chains are nine steps, under Citigroup and
+Standard Chartered. The largest groups are Morgan Stanley with 778 entities, Bank
+of America with 722 and Citigroup with 704.
+
+## Can you trust the answer?
+
+GLEIF also asks each entity for its ultimate parent, so the walk can be checked.
+120,546 entities have both. For 115,512 of them, 95.8%, the two agree.
+
+The other 5,034 are the interesting part, because GLEIF's own records explain
+most of them:
+
+- **A missing step: 2,569.** The walk stops at a company whose direct parent has
+  no LEI, or is not public. That company still names an ultimate parent, and it is
+  the same one. Morgan Stanley Domestic Holdings is the largest case, with 199
+  entities. If your walk stops, look at the ultimate parent of the company it
+  stopped at.
+- **A top that names no parent: 2,095.** The entity names an ultimate parent, but
+  the company above it reports none. 35 entities under Santander Consumer USA name
+  Banco Santander, and Santander Consumer USA itself records no parent. The
+  subsidiary knows more than the company that owns it.
+- **A record that stops short: 320.** The ultimate parent on record is only
+  part-way up the chain.
+- **Everything else: 50.** Two records that name different groups, in one way or
+  another.
+
+Age is part of it. Almost half of the entities that disagree, 48.6%, have an LEI
+that has lapsed, so nobody has confirmed the record lately. Among those that agree
+it is 27.6%.
+
+The lesson for a compliance file is to keep both answers. When they match, you
+have two records that support each other. When they do not, the reason tells you
+what to ask for.
 
 ## Who owns themselves?
 
@@ -63,11 +99,13 @@ FROM GRAPH_TABLE (control
   COLUMNS (a.id AS id, path_length(p) AS hops, vertices(p) AS route))
 ```
 
-It finds the sample's one planted ring, of three companies.
-
-<!-- WAITING on the mid run: how many rings there are, and how long. -->
+All of GLEIF has two rings. Each is a pair of companies that name each other as
+direct parent, which is more likely a filing mistake than a real cross-holding.
+Rings are rare here, but they matter: a walk that does not expect one never ends.
 
 ## How close is a sanctioned party?
+
+**On the invented sample.** This needs OpenSanctions, which has not been run yet.
 
 Walk down from every sanctioned party at once, three steps at most:
 
@@ -86,9 +124,11 @@ Steps are not shares. Sanctions rules turn on how much is owned, often half or
 more, and these sources mostly do not say. Take the result as a list of files to
 open, not a verdict.
 
-<!-- WAITING on the mid run: the counts, with no person or company named. -->
+<!-- WAITING on a mid run with OpenSanctions: the counts, with no person or company named. -->
 
 ## Which groups are hidden?
+
+**On the invented sample.** This needs the UK register, which has not been run yet.
 
 Find the connected groups in GLEIF alone, then in all sources together. A group
 in the second that covers several in the first is one GLEIF does not show. In the
@@ -98,12 +138,16 @@ all.
 This needs care with real data. The UK register gives a person a new id at each
 company, so the match uses name and month of birth. Two people can share both.
 
-<!-- WAITING on the mid run: how many groups join, and how they were checked. -->
+<!-- WAITING on a mid run with the UK register: how many groups join, and how they were checked. -->
 
 ## Compared with what people use now
 
-<!-- WAITING: DuckDB recursive CTEs and NetworkX, timed on mid, with an honest
-line on where Ursa is slower. The comparison is written and has not been run. -->
+The usual tools are a recursive CTE or a graph library. The same questions were
+run in DuckDB and in NetworkX over all of GLEIF, and all three gave the same
+answers, row for row: every walked top, every reason and both rings.
+
+<!-- WAITING: timings from a quiet machine. The rough ones so far, in the compare
+report, have DuckDB ahead of Ursa on all four GLEIF questions. Say so here. -->
 
 ## Run it yourself
 

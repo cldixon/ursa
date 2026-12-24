@@ -128,33 +128,40 @@ def main() -> int:
     for s, d in links:
         nbrs[s][d] += 1
         nbrs[d][s] += 1
-    out, into = Counter(e["src"]), set(e["dst"])
-    start = min(
-        (r["salesrank"], i)
-        for i, r in nodes.items()
-        if r["salesrank"] and out[i] >= 5 and i in into
-    )[1]
-    listed = {d for s, d in links if s == start}
+    out, into = Counter(e["src"]), Counter(e["dst"])
+    best: dict = {}
+    for i, r in nodes.items():
+        if r["salesrank"] and out[i] >= 5 and into[i] >= 20:
+            key = (r["salesrank"], i)
+            best[r["department"]] = min(best.get(r["department"], key), key)
     rows = expected("02-also-bought")
-    exact = biased_visits(nbrs, start, 8, 1, 1)
-    order = sorted((i for i in exact if i != start and i not in listed), key=lambda i: -exact[i])
-    worst = max(
-        abs(int(r["visits"]) - 16000 * exact[int(r["id"])]) / math.sqrt(16000 * exact[int(r["id"])])
-        for r in rows
-    )
-    inside = sum(int(r["id"]) in order[:15] for r in rows)
-    report(
-        worst < 5 and inside >= 9,
-        f"02: visits within {worst:.1f} standard errors (counted as "
-        f"independent) of the exact expectation; {inside} of 10 in the exact first 15",
-    )
-    ok = all(
-        int(r["shared_neighbours"] or 0) == len(set(und[start]) & set(und[int(r["id"])]))
-        for r in rows
-    )
-    ok &= all((r["links_here"] == "true") == ((int(r["id"]), start) in link_set) for r in rows)
-    same = sum(planted[int(r["id"])]["community"] == planted[start]["community"] for r in rows)
-    report(ok and same == 10, f"02: shared neighbours; {same} of 10 in the planted community")
+    ok = [r["product"] for r in rows[::5]] == [nodes[best[d][1]]["title"] for d in sorted(best)]
+    report(ok, f"02: starts from the best seller of each of {len(best)} departments")
+    for n, (_, start) in enumerate(best[d] for d in sorted(best)):
+        mine = rows[5 * n : 5 * n + 5]
+        listed = {d for s, d in links if s == start}
+        exact = biased_visits(nbrs, start, 8, 1, 1)
+        order = sorted(
+            (i for i in exact if i != start and i not in listed), key=lambda i: -exact[i]
+        )
+        worst = max(
+            abs(int(r["visits"]) - 16000 * exact[int(r["id"])])
+            / math.sqrt(16000 * exact[int(r["id"])])
+            for r in mine
+        )
+        inside = sum(int(r["id"]) in order[:10] for r in mine)
+        report(
+            worst < 5 and inside >= 4,
+            f"02: {start}: visits within {worst:.1f} standard errors (counted as "
+            f"independent) of the exact expectation; {inside} of 5 in the exact first 10",
+        )
+        ok = all(
+            int(r["shared_neighbours"] or 0) == len(set(und[start]) & set(und[int(r["id"])]))
+            for r in mine
+        )
+        ok &= all((r["links_here"] == "true") == ((int(r["id"]), start) in link_set) for r in mine)
+        same = sum(planted[int(r["id"])]["community"] == planted[start]["community"] for r in mine)
+        report(ok and same == 5, f"02: shared neighbours; {same} of 5 in the planted community")
 
     # 03: the scores that are not random, from scratch.
     pick: dict = {}
@@ -167,8 +174,9 @@ def main() -> int:
     left = [x for x in links if x not in set(hidden)]
     g = nx.Graph(left)
     pop = Counter(d for _, d in left)
-    best = sorted(pop, key=lambda i: (-pop[i], i))[:100]
+    popular = sorted(pop, key=lambda i: (-pop[i], i))[:100]
     found: Counter = Counter()
+    scored: Counter = Counter()
     for s, d in hidden:
         shared: dict = defaultdict(list)
         for m in g[s]:
@@ -181,7 +189,7 @@ def main() -> int:
             "Adamic-Adar": {
                 x: sum(1 / math.log(g.degree(y)) for y in m) for x, m in shared.items()
             },
-            "most linked-to": {x: pop[x] for x in best},
+            "most linked-to": {x: pop[x] for x in popular},
         }
         for method, sc in score.items():
             # Rounded: two sums of the same terms can differ in the last bit.
@@ -189,8 +197,10 @@ def main() -> int:
                 (x for x in sc if x not in g[s] and x != s), key=lambda x: (-round(sc[x], 12), x)
             )[:10]
             found[method] += d in top
+            scored[method] += d in sc and d not in g[s]
     rows03 = {r["method"]: r for r in expected("03-hidden-links")}
     ok = all(int(rows03[m]["found_in_first_ten"]) == n for m, n in found.items())
+    ok &= all(int(rows03[m]["scored"]) == n for m, n in scored.items())
     report(ok, f"03: hits recomputed: {dict(found)}")
 
     # The biased walk itself, against its exact distribution.
@@ -220,8 +230,8 @@ def main() -> int:
     ari = rand_index([lab[i] for i in linked], [planted[i]["community"] for i in linked])
     rows04 = {r["split"]: r for r in expected("04-communities")}
     report(
-        ari > 0.95 and int(rows04["Leiden, by density"]["groups"]) == truth["communities"],
-        f"04: Leiden finds {rows04['Leiden, by density']['groups']} communities, "
+        ari > 0.95 and int(rows04["Leiden, density 0.01"]["groups"]) == truth["communities"],
+        f"04: Leiden finds {rows04['Leiden, density 0.01']['groups']} communities, "
         f"{truth['communities']} planted; adjusted Rand index {ari:.4f}",
     )
     mixed = {"Gardening", "Space Opera", "Yoga", "Civil War", "Musicals"}
@@ -304,11 +314,25 @@ def main() -> int:
         truth["communities"],
     )
     report(ok, "11: products, links and communities per snapshot are the planted numbers")
-    r = expected("12-snapshot-links")[0]
-    ok = [int(r[k]) for k in ("links_kept", "links_dropped", "links_new")] == [
-        truth[k] for k in ("links_kept", "links_dropped", "links_new")
-    ]
-    report(ok, "12: links kept, dropped and new are the planted numbers")
+    # 12: the sample's files do share their ids, so the test must say yes.
+    snaps = pq.read_table(SAMPLE / "snapshots.parquet").to_pydict()
+    by: dict = defaultdict(set)
+    for q, s, d in zip(snaps["snapshot"], snaps["src"], snaps["dst"], strict=True):
+        by[str(q)].add((s, d))
+    march, june = (by[q] for q in sorted(by))
+    rows = {r["file"]: r for r in expected("12-snapshot-links")}
+    r = rows[min(by)]
+    ok = int(r["links_in_next"]) == len(march & june) == truth["links_kept"]
+    ok &= int(r["links_in_next_shifted"]) == len({(s + 1, d + 1) for s, d in march} & june)
+    report(ok, f"12: {r['links_in_next']} links kept, as planted; shifted ones recounted")
+    dept = {i: n["department"] for i, n in nodes.items()}
+    ok = True
+    for name, file in [*by.items(), ("catalogue", link_set)]:
+        ends = [(dept[s], dept[d]) for s, d in file if dept[s] and dept[d]]
+        a_, b_ = Counter(x for x, _ in ends), Counter(y for _, y in ends)
+        ok &= near(rows[name]["same_department"], sum(x == y for x, y in ends) / len(ends), 4)
+        ok &= near(rows[name]["by_chance"], sum(a_[k] * b_[k] for k in a_) / len(ends) ** 2, 4)
+    report(ok, "12: same_department and by_chance recounted")
     print(f"verify.py: {'all checks pass' if not failed else f'{failed} failed'}")
     return 1 if failed else 0
 

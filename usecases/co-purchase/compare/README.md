@@ -22,11 +22,17 @@ uv venv /tmp/cmp -p 3.12 && uv pip install -p /tmp/cmp/bin/python \
 | `between` | pairs of best sellers (100 books, 100 music) whose shortest paths run through each product | 1e-6 relative |
 | `assortativity` | by shelf | 1e-9 relative |
 | `louvain`, `leiden` | by modularity | modularity within 0.02, computed here with numpy |
-| `walk` | 20,000 walks of eight steps from one product | visits against the exact expected shares, total variation 0.05, Ursa's too |
+| `walk` | 20,000 walks of eight steps from one product | visits against the exact expected shares, Ursa's too: no further off than 1.2 times what the same number of walks drawn with numpy are |
 
 `verify.py` checks `expected/` without trusting Ursa: against the truth planted
 in the sample, and by recomputing the rest in plain Python and NetworkX. That
 includes the node2vec walks, against their exact distribution.
+
+The walk check used to allow a fixed distance of 0.05. On the real catalogue all
+three engines failed it, by the same 0.001 to 0.002: more products are in reach
+there, so 20,000 walks land further from the exact shares. The bar is now
+measured on the same graph. Walks with the wrong direction, `q` or a 5% restart
+still fail it on both sizes.
 
 ## Quirks
 

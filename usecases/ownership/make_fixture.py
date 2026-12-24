@@ -48,6 +48,10 @@ ULTIMATE = (
     "F1>F0 F2>F0 F3>F0 F4>F0 H2>H1 J1>J0 K1>K0 K2>K0 L1>L0"
 )
 
+# Why an entity gives no parent. C2's direct parent has no LEI, so its ultimate
+# parent is the only link it has.
+EXCEPTIONS = {"A0": "NATURAL_PERSONS", "B0": "NON_CONSOLIDATING", "C2": "NO_LEI"}
+
 COUNTRIES = {"A": "DE", "B": "FR", "C": "NL", "D": "LU", "F": "CY", "K": "IE"}
 # LEI entities that also have a (made-up) Companies House number.
 UK = {"F3": 3, "J0": 10, "L0": 11, "M0": 12, "N0": 13, "N1": 14, "K1": 15}
@@ -88,8 +92,10 @@ def level1() -> None:
                 else "",
                 "Entity.LegalJurisdiction": country,
                 "Entity.EntityCategory": "GENERAL",
+                "Entity.LegalForm.EntityLegalFormCode": "",
+                "Entity.LegalForm.OtherLegalForm": "",
                 "Entity.EntityStatus": "ACTIVE",
-                "Registration.RegistrationStatus": "LAPSED" if c == "A3" else "ISSUED",
+                "Registration.RegistrationStatus": "LAPSED" if c in ("A3", "B2") else "ISSUED",
             }
         )
     write_csv("lei2.csv", list(rows[0]), rows)
@@ -124,6 +130,20 @@ def level2() -> None:
     # Fund management is not ownership: kept as a row, in no graph.
     add(lei("M0"), lei("A0"), "IS_FUND-MANAGED_BY")
     write_csv("rr.csv", list(rows[0]), rows)
+
+
+def exceptions() -> None:
+    rows = [
+        {
+            "LEI": lei(c),
+            "Exception.Category": f"{kind}_ACCOUNTING_CONSOLIDATION_PARENT",
+            "Exception.Reason.1": reason,
+        }
+        for c, reason in EXCEPTIONS.items()
+        for kind in ("DIRECT", "ULTIMATE")
+        if (c, kind) != ("C2", "ULTIMATE")
+    ]
+    write_csv("repex.csv", list(rows[0]), rows)
 
 
 def psc() -> None:
@@ -249,6 +269,7 @@ if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     level1()
     level2()
+    exceptions()
     psc()
     sanctions()
     print(f"wrote {OUT}: {', '.join(sorted(p.name for p in OUT.iterdir()))}")

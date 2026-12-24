@@ -2,7 +2,8 @@
 against ``expected/``.
 
 ``run.py`` checks that Ursa still gives the answers in ``expected/``. This
-checks that those answers are the right ones. Nothing below is computed from
+checks that those answers are the right ones. It covers the invented sample only:
+``compare/compare.py`` checks the real cut. Nothing below is computed from
 the data: it is what the fixture was built to contain. Usage::
 
     python3 usecases/ownership/answers.py
@@ -30,6 +31,10 @@ def k(code: str) -> str:
     return f"lei:{lei(code)}"
 
 
+def n(code: str) -> str:
+    return f"Fixture Company {code} (fictional)"
+
+
 def table(name: str) -> list[tuple[str, ...]]:
     with open(HERE / "expected" / f"{name}.csv", newline="") as f:
         return [tuple(r) for r in list(csv.reader(f))[1:]]
@@ -38,6 +43,8 @@ def table(name: str) -> list[tuple[str, ...]]:
 def number(x: str) -> str:
     return x.removesuffix(".0")
 
+
+PART_WAY = "1 the record names a company part-way up the walk"
 
 PLANTED = {
     # Direct: A 7, B 3, C 1, D 4, F 4, H 1, J 1, K 2, L 1. The ended one (E1)
@@ -50,23 +57,25 @@ PLANTED = {
         ("psc", "psc", "6", "6", "4", "6"),
     },
     "03-check-against-gleif": {
-        ("1 same ultimate parent", "18"),
-        ("2 different ultimate parent", "1"),
-        ("3 walk finds one, GLEIF records none", "1"),
-        ("4 walk never ends (a cycle)", "4"),
-        ("5 GLEIF records one, but no direct parent", "1"),
+        ("1 same ultimate parent", "18", "1"),
+        ("2 different ultimate parent", "1", "1"),
+        ("3 walk finds one, GLEIF records none", "1", "0"),
+        ("4 walk never ends (a cycle)", "4", "0"),
+        ("5 GLEIF records one, but no direct parent", "1", "0"),
     },
-    "04-disagreements": {(k("B2"), k("B0"), k("B1"), "2")},
+    # B2's record names B1, which the walk passes on its way to B0. B2's LEI has
+    # lapsed, and B0 gives the reason NON_CONSOLIDATING for having no parent.
+    "04-disagreements": {(PART_WAY, "1", "1", "1", "0", "0", "1")},
     # Every group but the cycle, which has no top.
     "05-group-size": {
-        (k("A0"), "7", "5", "1"),
-        (k("F0"), "4", "4", "2"),
-        (k("B0"), "3", "2", "1"),
-        (k("K0"), "2", "1", "2"),
-        (k("C0"), "1", "1", "1"),
-        (k("H1"), "1", "1", "1"),
-        (k("J0"), "1", "1", "1"),
-        (k("L0"), "1", "1", "1"),
+        (k("A0"), n("A0"), "7", "5", "1"),
+        (k("F0"), n("F0"), "4", "4", "2"),
+        (k("B0"), n("B0"), "3", "2", "1"),
+        (k("K0"), n("K0"), "2", "1", "2"),
+        (k("C0"), n("C0"), "1", "1", "1"),
+        (k("H1"), n("H1"), "1", "1", "1"),
+        (k("J0"), n("J0"), "1", "1", "1"),
+        (k("L0"), n("L0"), "1", "1", "1"),
     },
     "07-exposure": {
         ("held by a sanctioned party", "1", "3"),
@@ -96,6 +105,25 @@ PLANTED = {
     "10-chokepoints": {(k("F3"),)},
     "11-hidden-groups": {(k("J0"), "3", "5")},
     "12-who-joins-them": {(P1, "person", "3", "50")},
+    "13-disagreeing-tops": {(k("B0"), n("B0"), k("B1"), n("B1"), PART_WAY, "1")},
+    # Level 1: A1 A6 B1 C1 F1 H2 J1 K1 K2 L1. Level 2: A2 A7 B2 B3 F2. Level 3:
+    # A3 F3. Level 4: A4 F4. Level 5: A5.
+    "14-levels": {
+        ("1", "10", "8"),
+        ("2", "5", "3"),
+        ("3", "2", "2"),
+        ("4", "2", "2"),
+        ("5", "1", "1"),
+    },
+    # Of the 38 LEI entities, 24 have a direct parent (21 of them an ultimate one
+    # too: not C1, D3 or D4) and three give a reason for having none.
+    "15-why-no-parent": {
+        ("gives a direct parent", "24", "21"),
+        ("NATURAL_PERSONS", "1", "0"),
+        ("NON_CONSOLIDATING", "1", "0"),
+        ("NO_LEI", "1", "1"),
+        ("no parent and no reason", "11", "0"),
+    },
 }
 
 
@@ -108,7 +136,7 @@ def main() -> int:
             bad.append(name)
             print(f"  missing {sorted(want - got)}\n  extra {sorted(got - want)}")
     # The deepest chain: A5 is five levels under A0.
-    ok = table("02-ultimate-parent")[0] == (k("A5"), k("A0"), "5")
+    ok = table("02-ultimate-parent")[0] == (k("A5"), k("A0"), n("A0"), "5")
     # The cycle: three entities, each three steps from itself.
     loop = {(r[0], r[1]) for r in table("06-cycles")}
     ok_loop = loop == {(k(c), "3") for c in ("D1", "D2", "D3")}

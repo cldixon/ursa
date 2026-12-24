@@ -12,12 +12,14 @@ What it writes, the same columns at every size:
   ``id``, ``asin``, ``title``, ``department`` (SNAP's ``group``: Book, Music,
   ...), ``category`` (department and store shelf, see ``shelf``),
   ``salesrank``, ``reviews`` and ``rating``. A discontinued product has only
-  its ``id`` and ``asin``.
+  its ``id`` and ``asin``. ``id`` is the catalogue's own number.
 - ``edges.parquet``: ``src``, ``dst``: the product page of ``src`` lists
   ``dst`` under "customers who bought this also bought" (the catalogue's
   ``similar`` line, with ASINs turned into ids).
 - ``snapshots.parquet``: ``snapshot`` (a date), ``src``, ``dst``: every link
-  of every snapshot edge list found (``amazon0302`` to ``amazon0601``).
+  of every snapshot edge list found (``amazon0302`` to ``amazon0601``). Each
+  file numbers its products from 0 on its own: these are not the catalogue's
+  ids (``queries/12-snapshot-links.sql``).
 
 Review lines hold customer ids. They are skipped, never parsed or written.
 
@@ -66,15 +68,18 @@ def open_text(raw: Path, name: str):
     return None
 
 
-def shelf(group: str, paths: list[str]) -> str:
+def shelf(group: str, paths: list[str]) -> str | None:
     """The store shelf of a product: ``Book / Travel``.
 
     A product has several category paths, such as
     ``|Books[283155]|Subjects[1000]|Travel[27]|Europe[..]``. The shelf is the
     name after the first ``Subjects``, ``Styles`` or ``Genres`` on the first
     path that has one; failing that, the second name of the first path that
-    has two; failing that, the department alone.
+    has two; failing that, the department alone. None without any path: 22,903
+    products in the real file have none.
     """
+    if not paths:
+        return None
     split = []
     for p in paths:
         names = [m[1].strip() for s in p.strip().split("|") if (m := SEGMENT.match(s))]
@@ -132,7 +137,7 @@ def convert(raw: Path, out: Path, ursa: str) -> dict:
         f = open_text(raw, "amazon-meta.txt")
         if f is None:
             sys.exit(f"prep.py: no amazon-meta.txt(.gz) in {raw}; run fetch.py first")
-        bare = 0
+        bare = unshelved = several = 0
         with f, open(t / "nodes.ndjson", "w", encoding="utf-8") as o:
             # JSON, not CSV: most ASINs are digits, and a CSV reader would guess
             # a number and drop their leading zeros.
@@ -141,6 +146,9 @@ def convert(raw: Path, out: Path, ursa: str) -> dict:
                 links.append((r["id"], r["similar"]))
                 group = r.get("group")
                 bare += group is None
+                if group:
+                    unshelved += not r["paths"]
+                    several += len({shelf(group, [p]) for p in r["paths"]}) > 1
                 rank = r.get("salesrank", 0)
                 row = {
                     "id": r["id"],
@@ -167,6 +175,8 @@ def convert(raw: Path, out: Path, ursa: str) -> dict:
         counts |= {
             "products": len(links),
             "products_without_metadata": bare,
+            "products_without_shelf": unshelved,
+            "products_on_several_shelves": several,
             "links": kept,
             "links_outside_catalogue": outside,
             "self_links": loops,
