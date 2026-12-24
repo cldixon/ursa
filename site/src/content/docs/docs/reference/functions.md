@@ -9,7 +9,7 @@ description: Every graph function in Ursa SQL, its parameters and its output, ge
 
 Every graph function Ursa's SQL engine offers. The page is generated from `SELECT * FROM ursa_functions()`, so it matches the engine you run.
 
-An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. `bridges`, `edge_betweenness` and `spanning_tree` return one row per edge instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score, `spanning_tree`'s weight). A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a flow, the edges that carry it and the edges that limit it. `modularity` and `community_stats`, listed with them, score communities given as a query, and `mixing_matrix` and `rich_club` describe the whole graph in several rows. `algorithms` runs several per-node functions in one call.
+An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. `bridges`, `edge_betweenness` and `spanning_tree` return one row per edge instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score, `spanning_tree`'s weight). A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a flow, the edges that carry it and the edges that limit it. `modularity` and `community_stats`, listed with them, score communities given as a query, and `mixing_matrix` and `rich_club` describe the whole graph in several rows. `betweenness_subset` and `edge_betweenness_subset` return a score per node and per edge, for the paths between two sets of nodes, and `group_betweenness` one row. `algorithms` runs several per-node functions in one call.
 
 A parameter's default is the SQL literal used when the parameter is left out. `required` means the call must give it. A `string` parameter with choices takes one of them, quoted: `direction => 'both'`. An `expression` parameter takes an expression over the edge table's columns: `weight => log10(1 + weight)`, or for an `attribute` over the node table's. A `query` parameter takes a subquery in parentheses.
 
@@ -819,7 +819,7 @@ layout_fr(graph, iterations => 300, k => 1.0, gravity => 0.02, seed => NULL)
 
 ## Traversals
 
-[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut) · [`personalized_pagerank`](#personalized_pagerank) · [`topological_sort`](#topological_sort) · [`find_cycle`](#find_cycle) · [`longest_path`](#longest_path) · [`node_similarity`](#node_similarity) · [`k_shortest_paths`](#k_shortest_paths) · [`all_shortest_paths`](#all_shortest_paths) · [`bipartite_projection`](#bipartite_projection) · [`bipartite_sets`](#bipartite_sets) · [`max_matching`](#max_matching) · [`modularity`](#modularity) · [`community_stats`](#community_stats) · [`mixing_matrix`](#mixing_matrix) · [`rich_club`](#rich_club)
+[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut) · [`personalized_pagerank`](#personalized_pagerank) · [`topological_sort`](#topological_sort) · [`find_cycle`](#find_cycle) · [`longest_path`](#longest_path) · [`node_similarity`](#node_similarity) · [`k_shortest_paths`](#k_shortest_paths) · [`all_shortest_paths`](#all_shortest_paths) · [`bipartite_projection`](#bipartite_projection) · [`bipartite_sets`](#bipartite_sets) · [`max_matching`](#max_matching) · [`modularity`](#modularity) · [`community_stats`](#community_stats) · [`mixing_matrix`](#mixing_matrix) · [`rich_club`](#rich_club) · [`betweenness_subset`](#betweenness_subset) · [`edge_betweenness_subset`](#edge_betweenness_subset) · [`group_betweenness`](#group_betweenness)
 
 ### hop
 
@@ -1299,6 +1299,75 @@ rich_club(graph)
 **Returns:** `degree` (Int64), `nodes` (Int64), `edges` (Int64), `rich_club` (Float64)
 
 **NetworkX:** `nx.rich_club_coefficient(U, normalized=False)`
+
+### betweenness_subset
+
+Betweenness centrality of the shortest paths from one set of nodes to another: one (id, betweenness_subset) row per node, in the graph's node order, the number of (source, target) pairs whose shortest paths run through the node, a pair split evenly over its shortest paths. It answers which nodes lie between two groups, such as the airports between Europe and South America, with one search per source, where betweenness makes one per node. A path's own ends do not count, but a source or target inside another pair's path does. A repeated id counts once, and a node may be in both sets. With direction 'both' a pair counts one half, as NetworkX has it: with every node in both sets that is betweenness, and with two sets that share no node, twice the score is the number of pairs.
+
+```text
+betweenness_subset(graph, source => …, target => …, weight => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `source` | node ids | `required` | – | The nodes the paths start at: a list, a query of one column, or one id. |
+| `target` | node ids | `required` | – | The nodes the paths end at: a list, a query of one column, or one id. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, read as a distance: a heavier edge is longer. For a tie strength (more is closer), pass 1.0 / w; null counts the edges. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `id` (Int64 or Utf8), `betweenness_subset` (Float64)
+
+**NetworkX:** `nx.betweenness_centrality_subset(G, sources, targets, normalized=False, weight=...) (in: on G.reverse(); both: on U)`
+
+### edge_betweenness_subset
+
+Edge betweenness centrality of the shortest paths from one set of nodes to another: one (src, dst, edge, edge_betweenness_subset) row per edge, ordered by edge, the number of (source, target) pairs whose shortest paths run along it, a pair split evenly over its shortest paths. One search per source. Rows are as edge_betweenness gives them: parallel rows share a pair, a self-loop scores 0, and with direction 'both' there is one row per pair of nodes joined either way, and a pair counts one half, as in betweenness_subset.
+
+```text
+edge_betweenness_subset(graph, source => …, target => …, weight => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `source` | node ids | `required` | – | The nodes the paths start at: a list, a query of one column, or one id. |
+| `target` | node ids | `required` | – | The nodes the paths end at: a list, a query of one column, or one id. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, read as a distance: a heavier edge is longer. For a tie strength (more is closer), pass 1.0 / w; null counts the edges. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64), `edge_betweenness_subset` (Float64)
+
+**NetworkX:** `nx.edge_betweenness_centrality_subset(G, sources, targets, normalized=False, weight=...) (in: on G.reverse(); both: on U) where the edges into a node carry equally many shortest paths; elsewhere NetworkX splits a path that goes on past the node evenly over those edges, not over the paths`
+
+### group_betweenness
+
+Betweenness centrality of a set of nodes taken as one: one (group_betweenness) row, the number of pairs of nodes outside the set whose shortest paths run through any node of it, a pair counting the share of its shortest paths that do. A path through two of the set counts once, so it is not the sum of their betweenness. With normalized => true, the share of all pairs outside the set. One search per node outside the set. 0 for an empty set.
+
+```text
+group_betweenness(graph, nodes => …, weight => NULL, direction => 'out', normalized => false)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `nodes` | node ids | `required` | – | The set: a list, a query of one column, or one id. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, read as a distance: a heavier edge is longer. For a tie strength (more is closer), pass 1.0 / w; null counts the edges. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `normalized` | boolean | `false` | – | Divide by the number of pairs of nodes outside the set. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `group_betweenness` (Float64)
+
+**NetworkX:** `nx.group_betweenness_centrality(G, nodes, normalized=False, weight=...) (in: on G.reverse(), the same values; both: on U)`
 
 ## Combining functions
 
