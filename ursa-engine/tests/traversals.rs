@@ -480,7 +480,8 @@ async fn node_ids_are_a_child_plan() {
     assert!(
         plan.contains(
             "GraphTraversal: graph=karate, edges=(ties.src, ties.dst), call=hop(seeds => \
-             (SELECT id FROM karate.nodes WHERE club = 'Officer'), steps => 2, direction => 'out')"
+             (SELECT id FROM karate.nodes WHERE club = 'Officer'), steps => 2, direction => 'out', \
+             per_seed => true)"
         ),
         "{plan}"
     );
@@ -655,17 +656,18 @@ async fn errors_are_for_people() {
     for (sql, expected) in [
         (
             "SELECT * FROM hop(karate)",
-            "hop() needs 'seeds': hop(<graph>, seeds => [<id>, ...], steps => 1, direction => 'out')",
+            "hop() needs 'seeds': hop(<graph>, seeds => [<id>, ...], steps => 1, direction => 'out', \
+             per_seed => true)",
         ),
         (
             "SELECT * FROM hop(karate, [0])",
             "hop() takes its parameters by name, as name => value; got [0]. Write \
-             hop(<graph>, seeds => [<id>, ...], steps => 1, direction => 'out')",
+             hop(<graph>, seeds => [<id>, ...], steps => 1, direction => 'out', per_seed => true)",
         ),
         (
             "SELECT * FROM hop(karate, seed => [0])",
             "hop() has no parameter 'seed'; did you mean 'seeds'? Its parameters are: seeds, \
-             steps, direction",
+             steps, direction, per_seed",
         ),
         (
             "SELECT * FROM hop(karate, seeds => [0], seeds => [1])",
@@ -681,7 +683,8 @@ async fn errors_are_for_people() {
         ),
         (
             "SELECT * FROM hop(karate, seeds => [0], weight => weight)",
-            "hop() has no parameter 'weight'. Its parameters are: seeds, steps, direction",
+            "hop() has no parameter 'weight'. Its parameters are: seeds, steps, direction, \
+             per_seed",
         ),
         (
             "SELECT * FROM hop(karate, seeds => (SELECT id, club FROM karate.nodes))",
@@ -733,22 +736,22 @@ async fn errors_are_for_people() {
         (
             "SELECT * FROM hop(karate, seeds => [0], n => 2)",
             "hop() has no parameter 'n'; did you mean 'steps'? Its parameters are: seeds, \
-             steps, direction",
+             steps, direction, per_seed",
         ),
         (
             "SELECT * FROM hop(karate, seeds => [0], max_hops => 2)",
             "hop() has no parameter 'max_hops'; did you mean 'steps'? Its parameters are: \
-             seeds, steps, direction",
+             seeds, steps, direction, per_seed",
         ),
         (
             "SELECT * FROM hop(karate, seeds => [0], depth := 2)",
             "hop() has no parameter 'depth'; did you mean 'steps'? Its parameters are: seeds, \
-             steps, direction",
+             steps, direction, per_seed",
         ),
         (
             "SELECT * FROM hop(karate, start => [0], k => 2)",
             "hop() has no parameter 'start'; did you mean 'seeds'? Its parameters are: seeds, \
-             steps, direction",
+             steps, direction, per_seed",
         ),
         (
             "SELECT * FROM random_walk(karate, start => [0], steps => 2)",
@@ -774,7 +777,7 @@ async fn errors_are_for_people() {
             "SELECT * FROM algorithms(karate, hop(seeds => [0]))",
             "algorithms(): hop() is a traversal, which returns rows of its own, not one per \
              node; call it on its own: SELECT * FROM hop(<graph>, seeds => [<id>, ...], steps => \
-             1, direction => 'out')",
+             1, direction => 'out', per_seed => true)",
         ),
         (
             "SELECT * FROM hops(karate, seeds => [0])",
@@ -1018,7 +1021,7 @@ async fn a_traversal_builds_only_the_columns_the_query_reads() {
     };
     let hop = "hop(karate, seeds => [0, 33], steps => 2)";
     let call = "GraphTraversalExec: graph=karate, call=hop(seeds => [0, 33], steps => 2, \
-                direction => 'out')";
+                direction => 'out', per_seed => true)";
     for (sql, projection) in [
         (format!("SELECT count(*) FROM {hop}"), ", projection=[]"),
         (
@@ -1404,16 +1407,8 @@ async fn distances_takes_a_source_and_explains_its_errors() {
             "distances(source =>): 99 is not a node of graph 'karate'",
         ),
         (
-            "SELECT * FROM distances(karate, source => [0, 1])",
-            "distances(source =>) takes one node id, not a list; got [0, 1]",
-        ),
-        (
-            "SELECT * FROM distances(karate, source => (SELECT id FROM karate.nodes))",
-            "distances(source =>) must be one node id; its query returned 34 rows",
-        ),
-        (
             "SELECT * FROM distances(karate, source => 'a')",
-            "distances(source =>) must be a node id of graph 'karate', which is an integer; got \
+            "distances(source =>) must be node ids of graph 'karate', which are integers; got \
              'a'",
         ),
         (
@@ -1429,7 +1424,7 @@ async fn distances_takes_a_source_and_explains_its_errors() {
             "distances() has no parameter 'cutoff'; did you mean 'max_distance'? Its parameters \
              are: source, weight, direction, max_distance",
         ),
-        // One source: a list is not one, so nothing that takes it is offered.
+        // `seeds` is no other name of `source`, though both take a list.
         (
             "SELECT * FROM distances(karate, seeds => [0])",
             "distances() has no parameter 'seeds'. Its parameters are: source, weight, \

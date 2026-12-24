@@ -40,11 +40,13 @@ What there is:
 - **Centrality:** `pagerank`, `degree`, `strength` (weighted degree), `betweenness`, `closeness`, `harmonic`, `eigenvector`, `katz`, `hits` (hubs and authorities), and `edge_betweenness` for edges (below).
 - **Communities and components:** `louvain`, `label_propagation`, `connected_components`.
 - **Structure:** `triangle_count`, `clustering_coefficient` (weighted too) and `avg_neighbor_degree`.
+- **Backbone:** `spanning_tree`, the lightest or heaviest edges that keep the graph connected (below).
 - **Weak points:** `articulation_points`, `bridges`, `core_number` and `robustness`, the network's attack curve (below).
 - **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter`, `efficiency`, `transitivity`, `assortativity` and `describe`. `describe` counts the components only with `full => true`; otherwise its `n_components` is NULL.
 - **Neighbour aggregation:** `neighbors_agg`, a value of each node aggregated over its neighbours.
 - **Layouts:** `layout_fa2` and `layout_fr`, a position (`x`, `y`) for each node.
 - **Traversals:** `hop`, `random_walk`, `shortest_path`, `distances` and `induced_edges` (below).
+- **Similarity:** `node_similarity`, the nodes that share the most neighbours, and the score of any pair (below).
 - **Flow:** `max_flow`, `max_flow_edges` and `min_cut`, how much can get from one node to another, which edges carry it, and which limit it (below).
 
 Every algorithm and statistic can leave nodes or edges out of the graph for one call, `exclude => …` and `exclude_edges => …` ([below](#what-if-a-node-or-an-edge-closed)), and run once per value of an edge column, such as a month, with `partition => …` ([below](#one-run-per-month-partition)).
@@ -67,7 +69,7 @@ ursa: diameter() followed out-edges, the default direction, and no edge of karat
 
 Pass `direction => 'out'` to keep the directed answer without the notice.
 
-Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `label_propagation`, `articulation_points`, `bridges`, `core_number` and `robustness` read the graph as undirected.
+Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `label_propagation`, `articulation_points`, `bridges`, `spanning_tree`, `core_number` and `robustness` read the graph as undirected.
 
 ## Weights
 
@@ -97,7 +99,7 @@ LIMIT 3;
 
 The weight can be any expression over the edge columns, such as `weight => log10(1 + weight)`. Weights must be non-negative and not null. The graph index does not depend on the weight, so trying several weightings reuses one index.
 
-What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz` and `louvain` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `closeness`, `harmonic`, `shortest_path` and `distances`. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
+What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz` and `louvain` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `closeness`, `harmonic`, `shortest_path` and `distances`. `spanning_tree` adds its edges' weights up: a cost to keep low, or with `objective => 'max'` a strength to keep high. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
 
 ```sql
 SELECT id, round(betweenness, 1) AS betweenness
@@ -478,6 +480,32 @@ LIMIT 3;
 
 Like `bridges`, it runs on its own, not inside `algorithms`.
 
+## Spanning trees
+
+Which links are enough to keep everything connected? `spanning_tree` returns the minimum spanning tree: the edges of least total weight that leave every node connected to all it was connected to, reading the edges as undirected. With `objective => 'max'` it is the maximum spanning tree, of greatest total weight: the backbone of a dense network, which draws legibly where the whole does not. It returns one row per edge chosen, `src`, `dst` and `edge` as `bridges` does, then its `weight`, in edge-table order. The cast of Les Misérables has 254 ties, and 76 hold its 77 characters together. The strongest three:
+
+```sql
+SELECT src, dst, edge, weight
+FROM spanning_tree(lesmis, weight => weight, objective => 'max')
+ORDER BY weight DESC, edge
+LIMIT 3;
+```
+
+```text
+┌─────────┬─────────┬───────┬─────────┐
+│   src   │   dst   │ edge  │ weight  │
+│  Utf8   │  Utf8   │ Int64 │ Float64 │
+├─────────┼─────────┼───────┼─────────┤
+│ Valjean │ Cosette │    21 │    31.0 │
+│ Cosette │ Marius  │   110 │    21.0 │
+│ Valjean │ Javert  │    22 │    17.0 │
+└─────────┴─────────┴───────┴─────────┘
+```
+
+A graph in several components gets a tree for each, a spanning forest: as many edges as nodes less components. Of edges with equal weights the first in the edge table is chosen, so the result is the same on every run. Without a weight every edge weighs 1, and the tree is the first one the table's order gives. Of several rows between two nodes, whichever way they run, only the lightest can be chosen (the heaviest, with `'max'`), and a self-loop never is. As everywhere, weights are non-negative and not null.
+
+Taking the longest edges out of a minimum spanning tree leaves the clusters of single-linkage clustering: filter the result by `weight`, and what is still connected is a cluster. The total weight is that of NetworkX's `minimum_spanning_edges` and `maximum_spanning_edges`; igraph's function is `spanning_tree` and Neo4j GDS's `gds.spanningTree`. Like `bridges`, it runs on its own, not inside `algorithms`.
+
 ## Who links to whom: neighbour degree and weighted clustering
 
 `avg_neighbor_degree` is the mean degree of a node's neighbours (NetworkX's `average_neighbor_degree`): `'out'` averages the out-degrees of the nodes it links to, `'in'` the in-degrees of the nodes linking to it, and `'both'` the degrees in the undirected view. Plotted against a node's own degree it shows how a network is wired, as assortativity (below) sums up in one number. With a weight, each neighbour counts by the weight of the edge (Barrat's weighted average nearest-neighbour degree), so it says whether a node's traffic goes to hubs. In the club, the members with the fewest friends have the best-connected ones:
@@ -724,6 +752,29 @@ SELECT * FROM hop(karate,
 
 The rows come back in no particular order; add `ORDER BY` when the order matters.
 
+To ask what a set of nodes reaches as a whole, set `per_seed => false`. The seeds then act as one source: one row per node reached, `distance` the fewest steps from any of them and `seed` the nearest one (of several as near, the first in the graph's node order). It is one search however many seeds there are, where the default runs one per seed and leaves you to take the least distance per node. Who is within two friendships of member 16 or member 26, and which of them is nearer:
+
+```sql
+SELECT seed, distance, count(*) AS members
+FROM hop(karate, seeds => [16, 26], steps => 2, direction => 'both', per_seed => false)
+GROUP BY seed, distance
+ORDER BY seed, distance;
+```
+
+```text
+┌───────┬──────────┬─────────┐
+│ seed  │ distance │ members │
+│ Int64 │  Int64   │  Int64  │
+├───────┼──────────┼─────────┤
+│    16 │        1 │       2 │
+│    16 │        2 │       3 │
+│    26 │        1 │       2 │
+│    26 │        2 │      15 │
+└───────┴──────────┴─────────┘
+```
+
+As the source of the search, the seeds are not rows, not even one that another seed reaches; the per-seed rows do hold such a pair. A node none of the seeds reaches has no row either.
+
 ### shortest_path
 
 `shortest_path` returns the path between two nodes, one edge per row, with its step number and the cost so far:
@@ -807,6 +858,26 @@ ORDER BY distance;
 
 When a node has several shortest paths, `distances` takes the one of fewest edges, and among those the one whose predecessor comes first in the graph's node order (the vertex table's order, or else the order the ids first appear in the edge table). So a query returns the same rows every time, on any number of threads. Weights must be non-negative.
 
+`source` also takes several nodes, a list or a query, and reads them as one source, as NetworkX's `multi_source_dijkstra` does: each is a row at distance 0 with no predecessor, and every other node is measured from the nearest of them. Following `predecessor` from a node leads back to that one. How far everyone in the club is from its two leaders:
+
+```sql
+SELECT distance, count(*) AS members
+FROM distances(karate, source => [0, 33], direction => 'both')
+GROUP BY distance
+ORDER BY distance;
+```
+
+```text
+┌──────────┬─────────┐
+│ distance │ members │
+│ Float64  │  Int64  │
+├──────────┼─────────┤
+│      0.0 │       2 │
+│      1.0 │      29 │
+│      2.0 │       3 │
+└──────────┴─────────┘
+```
+
 ### personalized_pagerank
 
 `personalized_pagerank` is PageRank whose random jumps all land on a set of seed nodes, instead of anywhere in the graph. A node's score is then how much of a walk that keeps restarting from the seeds ends up at it: a ranking of the whole network by how close each node is to the seeds, counting every route and not just the shortest. It answers "which airports are most within reach of Gunnison", or "which accounts sit nearest these known ones". It takes `seeds` as `hop` does (an id, a list or a query) and returns one `(id, personalized_pagerank)` row per node, the scores summing to 1; each seed weighs the same. On the routes above, from Gunnison:
@@ -833,6 +904,70 @@ ORDER BY score DESC;
 ```
 
 Denver comes first: Gunnison's only route goes there, so every walk from Gunnison passes through it, and Denver's traffic is the heaviest. O'Hare, Denver's busiest link, is next, ahead of Gunnison itself, which keeps what the jumps bring back to it. The rest follow by how much traffic reaches them from Denver. Plain `pagerank` would rank the network as a whole; this ranks it as seen from Gunnison. `damping` (0.85), `max_iter` (100), `tol` (1e-6) and `weight` are `pagerank`'s, and so is the stop, with a notice if `max_iter` comes first. A dangling node's score goes back to the seeds, as NetworkX's `pagerank(G, personalization=...)` sends it. With `direction => 'both'` the graph is read as undirected.
+
+### node_similarity
+
+`node_similarity` compares nodes by the neighbours they share: which packages have nearly the same dependencies, which accounts follow the same people. For each node it returns the others most like it, one `(id, other, similarity, shared)` row per pair, `shared` being how many neighbours the two have in common:
+
+```sql
+SELECT *
+FROM node_similarity(karate, seeds => 0, top_k => 3, direction => 'both');
+```
+
+```text
+┌───────┬───────┬─────────────────────┬────────┐
+│  id   │ other │     similarity      │ shared │
+│ Int64 │ Int64 │       Float64       │ Int64  │
+├───────┼───────┼─────────────────────┼────────┤
+│     0 │     1 │  0.3888888888888889 │      7 │
+│     0 │     3 │ 0.29411764705882354 │      5 │
+│     0 │     2 │ 0.23809523809523808 │      5 │
+└───────┴───────┴─────────────────────┴────────┘
+```
+
+`direction` says which neighbours count: `'out'` (the default) compares nodes by what they point to, `'in'` by what points to them, and `'both'` by either. `metric` is the score:
+
+| `metric`                    | Score of two nodes                                                             |
+| --------------------------- | ------------------------------------------------------------------------------ |
+| `'jaccard'` (the default)   | shared neighbours over the neighbours of either                                |
+| `'overlap'`                 | shared neighbours over the neighbours of the one that has fewer                |
+| `'cosine'`                  | shared neighbours over the square root of the product of their two counts      |
+| `'common_neighbors'`        | shared neighbours                                                              |
+| `'adamic_adar'`             | the sum over the shared neighbours of 1 / ln(degree): a rare one counts more   |
+| `'resource_allocation'`     | the sum over the shared neighbours of 1 / degree: a rare one counts more still |
+| `'preferential_attachment'` | the product of their two counts of neighbours                                  |
+
+They are NetworkX's `jaccard_coefficient`, `common_neighbors`, `adamic_adar_index`, `resource_allocation_index` and `preferential_attachment`, which NetworkX has for undirected graphs only (`direction => 'both'` here). The degree of a shared neighbour is the number of nodes that have it as a neighbour, so with `'out'` it is how many nodes point to it. `'jaccard'`, `'overlap'` and `'cosine'` also take a `weight`: the lesser weight of each shared neighbour over the greater, and the cosine of the two nodes' weights. A neighbour counts once, however many rows join it, and a self-loop is not a neighbour.
+
+Every pair of nodes could be a row, so a call needs a limit: `top_k`, a `min_similarity` above 0, or `seeds`, the nodes to find similar ones for. Only nodes that share a neighbour are compared, and only scores above 0 returned, the most similar first and ties in the graph's node order. A pair comes from each of its ends; `WHERE id < other` keeps it once.
+
+The time goes to the hubs: a neighbour that 10,000 nodes have makes 100 million pairs. `degree_cutoff => 1000` leaves out the pairs that share only neighbours more than 1,000 nodes have, which say little about them. The pairs left keep their full score. (GDS's `degreeCutoff` is another thing: it leaves out nodes with few neighbours of their own.)
+
+To score pairs you already have, give them as a query, `pairs => (SELECT a, b FROM …)`: one row for each, whatever it scores. This is link prediction. Of the members who share no tie, these are the likeliest to form one:
+
+```sql
+SELECT p.id, p.other, round(p.similarity, 3) AS adamic_adar, p.shared
+FROM node_similarity(karate, metric => 'adamic_adar', direction => 'both', pairs => (
+  SELECT a.id, b.id
+  FROM degree(karate) a JOIN degree(karate) b ON a.id < b.id
+  WHERE NOT EXISTS (SELECT 1 FROM ties e WHERE e.src = a.id AND e.dst = b.id)
+)) p
+ORDER BY adamic_adar DESC, p.id
+LIMIT 3;
+```
+
+```text
+┌───────┬───────┬─────────────┬────────┐
+│  id   │ other │ adamic_adar │ shared │
+│ Int64 │ Int64 │   Float64   │ Int64  │
+├───────┼───────┼─────────────┼────────┤
+│     2 │    33 │       4.719 │      6 │
+│     0 │    33 │       2.711 │      4 │
+│     1 │    33 │       2.253 │      3 │
+└───────┴───────┴─────────────┴────────┘
+```
+
+A pair with an id that is not a node is skipped, with a notice. Two nodes with no neighbours at all score 0, as in NetworkX. A node paired with itself shares every neighbour it has; one that no other node has would divide Adamic-Adar by ln(1) = 0, and adds 0 instead, where NetworkX fails.
 
 ### max_flow, max_flow_edges and min_cut
 
@@ -927,6 +1062,97 @@ SELECT (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, directi
 ```
 
 A source that is the target is an error. An id from a query that is not a node gives no row, as for `shortest_path`.
+
+### topological_sort, find_cycle and longest_path
+
+These three are for dependency graphs: packages, build steps, pipelines, citations, lineage. A graph whose edges never lead back to where they started is a directed acyclic graph, and its nodes can be put in an order in which every dependency is met. Here each row says that one package needs another, and how many minutes the other takes to build:
+
+```sql
+CREATE VIEW needs AS SELECT * FROM (VALUES
+  ('app', 'web', 4.0), ('app', 'db', 9.0), ('web', 'http', 2.0), ('web', 'json', 1.0),
+  ('db', 'json', 1.0), ('http', 'tls', 3.0), ('tls', 'crypto', 2.0)
+) AS t(package, dependency, minutes);
+CREATE PROPERTY GRAPH packages
+  EDGE TABLES (needs SOURCE KEY (package) DESTINATION KEY (dependency));
+
+SELECT * FROM topological_sort(packages, direction => 'in');
+```
+
+```text
+┌────────┬──────────┬───────┐
+│   id   │ position │ layer │
+│  Utf8  │  Int64   │ Int64 │
+├────────┼──────────┼───────┤
+│ json   │        0 │     0 │
+│ crypto │        1 │     0 │
+│ db     │        2 │     1 │
+│ tls    │        3 │     1 │
+│ http   │        4 │     2 │
+│ web    │        5 │     3 │
+│ app    │        6 │     4 │
+└────────┴──────────┴───────┘
+```
+
+`position` is the node's place in the order, from 0, and `layer` how deep it sits: 0 for a node that waits for nothing, else one more than the largest layer among the nodes it waits for (NetworkX's `topological_generations`). Nodes of one layer do not depend on each other, so a layer is what can be built at once, and the largest layer is the depth of the longest chain. Within a layer, nodes go in the graph's node order.
+
+`direction` says what an edge means. With `'out'`, the default, an edge's source comes before its destination, as NetworkX has it: right when edges read "is needed by" or "then". With `'in'` its destination comes first: right when edges read "depends on", as here. An edge read both ways would be a circle, so there is no `'both'`.
+
+`longest_path` is the critical path: the chain that no amount of parallel work shortens. It returns the rows `shortest_path` does. Without a `weight` it is the path of most edges; with one, of the greatest total:
+
+```sql
+SELECT * FROM longest_path(packages, weight => minutes, direction => 'in');
+```
+
+```text
+┌────────┬──────┬───────┬─────────┐
+│  src   │ dst  │ step  │  cost   │
+│  Utf8  │ Utf8 │ Int64 │ Float64 │
+├────────┼──────┼───────┼─────────┤
+│ crypto │ tls  │     0 │     2.0 │
+│ tls    │ http │     1 │     5.0 │
+│ http   │ web  │     2 │     7.0 │
+│ web    │ app  │     3 │    11.0 │
+└────────┴──────┴───────┴─────────┘
+```
+
+The app can be ready to build after 11 minutes at the earliest. Of several longest paths it takes one of the most edges, then the first in node order. Weights must be non-negative. For the longest unweighted path to every node, use `layer`.
+
+A graph with a cycle has no such order, and both functions say so:
+
+```sql
+CREATE VIEW tangled AS SELECT * FROM (VALUES
+  ('app', 'http'), ('http', 'tls'), ('tls', 'crypto'), ('crypto', 'http')
+) AS t(package, dependency);
+CREATE PROPERTY GRAPH tangle
+  EDGE TABLES (tangled SOURCE KEY (package) DESTINATION KEY (dependency));
+```
+
+```sql
+SELECT * FROM topological_sort(tangle);
+```
+
+```text
+Error: topological_sort(): the graph has a cycle through 'http', so it has no topological order; find_cycle() returns the edges of one
+```
+
+`find_cycle` returns one cycle, an edge per row in order, with the edge's row in the edge table:
+
+```sql
+SELECT * FROM find_cycle(tangle) ORDER BY step;
+```
+
+```text
+┌────────┬────────┬───────┬───────┐
+│  src   │  dst   │ edge  │ step  │
+│  Utf8  │  Utf8  │ Int64 │ Int64 │
+├────────┼────────┼───────┼───────┤
+│ http   │ tls    │     1 │     0 │
+│ tls    │ crypto │     2 │     1 │
+│ crypto │ http   │     3 │     2 │
+└────────┴────────┴───────┴───────┘
+```
+
+On a graph without cycles it returns no rows, so `SELECT count(*) = 0 AS is_dag FROM find_cycle(packages)` answers whether a graph is acyclic. A self-loop is a cycle of one edge, and two nodes joined both ways are a cycle of two. A tangled graph can have a great many cycles; this is one, the same every run, and the shortest through the node it starts at. With `source => 'app'` it looks only at what `app` reaches, and takes a cycle through `app` if there is one. To order the rest of a graph that has cycles, leave the edges of the cycles out with [`exclude_edges`](#what-if-a-node-or-an-edge-closed).
 
 ### random_walk
 

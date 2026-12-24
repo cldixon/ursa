@@ -23,6 +23,7 @@ mod centrality;
 mod closeness;
 mod clustering;
 mod components;
+mod dag;
 mod degree;
 mod distances;
 mod edge_betweenness;
@@ -49,7 +50,9 @@ pub mod quadtree;
 mod random_walk;
 mod rng;
 mod robustness;
+mod similarity;
 mod slot_weights;
+mod spanning_tree;
 mod subgraph;
 mod subrounds;
 pub mod trace;
@@ -79,8 +82,11 @@ pub use clustering::{
     clustering_coefficient, clustering_from_degrees, clustering_from_triangles, weighted_clustering,
 };
 pub use components::{connected_components_strong, connected_components_weak};
+pub use dag::{
+    find_cycle, longest_path, topological_sort, Cycle, Cyclic, LongestPath, TopologicalOrder,
+};
 pub use degree::degree;
-pub use distances::{distances, distances_masked, Distances};
+pub use distances::{distances, distances_from_set_masked, distances_masked, Distances};
 pub use edge_betweenness::{
     edge_betweenness, edge_betweenness_weighted, edge_rows, undirected_edge_rows, EdgeScores,
 };
@@ -90,7 +96,8 @@ pub use flow::{
 };
 pub use hits::{avg_neighbor_degree, hits, Hits};
 pub use hop::{
-    k_hop, k_hop_distances_masked, k_hop_masked, k_hop_reached_masked, k_hop_reached_set,
+    k_hop, k_hop_distances_masked, k_hop_from_set_masked, k_hop_masked, k_hop_reached_masked,
+    k_hop_reached_set, nearest_seeds_masked,
 };
 pub use induced::{induced_edges, InducedEdges};
 pub use kcore::{core_number, core_number_over};
@@ -111,6 +118,11 @@ pub use pagerank::{pagerank_pull, pagerank_with_budget};
 pub use personalized::personalized_pagerank;
 pub use random_walk::{random_walk, random_walk_masked, Walks};
 pub use robustness::{attack, Attack, AttackOrder};
+pub use similarity::{
+    node_similarity, pair_similarity, pairs_sharing_a_neighbor, NeighborLists, SharedPair,
+    Similarities, SimilarityLimits, SimilarityMetric,
+};
+pub use spanning_tree::{spanning_tree, Objective};
 pub use subgraph::{without_nodes, Subgraph};
 pub use triangle::{
     per_node_triangles, triangle_count, triangles_and_degrees, triangles_only, undirected_view,

@@ -2,6 +2,8 @@
 //! path each was reached by (URSA-128): NetworkX's
 //! `single_source_dijkstra(G, source, cutoff=, weight=)` (unweighted:
 //! `single_source_shortest_path_length`), igraph's `distances(source)`.
+//! The source may be several nodes read as one (URSA-180): NetworkX's
+//! `multi_source_dijkstra`.
 //!
 //! Where [`super::bfs_distances`] and [`super::dijkstra_distances`] give one
 //! distance per node of the graph, this gives one entry per node reached,
@@ -15,7 +17,8 @@
 //! fewest edges, and among those, the one whose last step comes from the
 //! node first in the graph's node order (its original id, see
 //! [`Topology::original_id`]). The path to the predecessor is chosen by the
-//! same rule, so the predecessors form a tree rooted at the source. Without
+//! same rule, so the predecessors form a tree rooted at the source (from
+//! several sources, one tree at each). Without
 //! weights the distance is the number of edges and the rule is the
 //! predecessor first in node order. Distances are summed in `f64`, so two
 //! paths are of equal distance when their sums are equal there.
@@ -26,11 +29,12 @@ use std::collections::BinaryHeap;
 use super::bfs::TotalF64;
 use crate::topology::{Direction, EdgeMask, Topology};
 
-/// The nodes a search from one source reached, as parallel vectors: entry
+/// The nodes a search from one source (or a set read as one) reached, as parallel vectors: entry
 /// `i` is node `node[i]`, at `distance[i]` from the source over the path
 /// of `hops[i]` edges whose last step is from `predecessor[i]`.
 ///
-/// The source is the first entry (distance 0, no edges, no predecessor).
+/// The source is the first entry (distance 0, no edges, no predecessor);
+/// several sources are the first entries, each so.
 /// The entries are ordered by distance, then by the number of edges, then
 /// by node order (original id), so a node comes after its predecessor.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -94,18 +98,44 @@ pub fn distances_masked(
     max_distance: Option<f64>,
     dir: Direction,
 ) -> Distances {
-    if (source as usize) >= topo.n_nodes() {
+    distances_from_set_masked(topo, mask, weights, &[source], max_distance, dir)
+}
+
+/// [`distances_masked`] from several nodes read as one source (URSA-180):
+/// each node's distance from the source nearest it, by one search, as
+/// NetworkX's `multi_source_dijkstra`.
+///
+/// Every source is an entry at distance 0 with no predecessor, the sources
+/// first, in node order; the predecessors form one tree per source, so
+/// following them from a node ends at a source nearest it. Repeated and
+/// out-of-range sources are dropped.
+pub fn distances_from_set_masked(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    weights: Option<&[f64]>,
+    sources: &[u32],
+    max_distance: Option<f64>,
+    dir: Direction,
+) -> Distances {
+    let mut sources: Vec<u32> = sources
+        .iter()
+        .copied()
+        .filter(|&s| (s as usize) < topo.n_nodes())
+        .collect();
+    sources.sort_unstable_by_key(|&s| topo.original_id(s));
+    sources.dedup();
+    if sources.is_empty() {
         return Distances::default();
     }
     match weights {
-        None => breadth_first(topo, mask, source, max_distance, dir),
+        None => breadth_first(topo, mask, sources, max_distance, dir),
         Some(w) => {
             assert_eq!(
                 w.len(),
                 topo.n_edges(),
                 "weights length must equal the edge count"
             );
-            dijkstra(topo, mask, w, source, max_distance, dir)
+            dijkstra(topo, mask, w, &sources, max_distance, dir)
         }
     }
 }
@@ -116,18 +146,20 @@ pub fn distances_masked(
 fn breadth_first(
     topo: &Topology,
     mask: Option<&EdgeMask>,
-    source: u32,
+    sources: Vec<u32>,
     max_distance: Option<f64>,
     dir: Direction,
 ) -> Distances {
     // parent[v] is v's predecessor plus one, 0 while v is unreached, so the
     // array comes zeroed from the allocator and the search writes only the
-    // pages it reaches.
+    // pages it reaches. A source is its own.
     let mut parent = vec![0u32; topo.n_nodes()];
-    parent[source as usize] = source + 1;
     let mut out = Distances::default();
-    out.push(source, 0.0, 0, None);
-    let mut frontier = vec![source];
+    for &s in &sources {
+        parent[s as usize] = s + 1;
+        out.push(s, 0.0, 0, None);
+    }
+    let mut frontier = sources;
     let mut level = 0u32;
     while !frontier.is_empty() && max_distance.is_none_or(|m| f64::from(level + 1) <= m) {
         let mut next = Vec::new();
@@ -164,30 +196,33 @@ fn dijkstra(
     topo: &Topology,
     mask: Option<&EdgeMask>,
     weights: &[f64],
-    source: u32,
+    sources: &[u32],
     max_distance: Option<f64>,
     dir: Direction,
 ) -> Distances {
     let n = topo.n_nodes();
     // Zero is the clean state of every array (see `breadth_first`): parent[v]
     // is v's predecessor plus one, 0 while no edge has reached v, and dist[v]
-    // and hops[v] are read only once parent[v] is set.
+    // and hops[v] are read only once parent[v] is set. A source is its own
+    // predecessor, at (0, 0), which no step improves on or equals.
     let mut dist = vec![0.0f64; n];
     let mut hops = vec![0u32; n];
     let mut parent = vec![0u32; n];
     let mut settled = vec![false; n];
-    parent[source as usize] = source + 1;
     let mut out = Distances::default();
 
     let mut heap = BinaryHeap::new();
-    heap.push(Reverse((TotalF64(0.0), 0u32, topo.original_id(source))));
+    for &s in sources {
+        parent[s as usize] = s + 1;
+        heap.push(Reverse((TotalF64(0.0), 0u32, topo.original_id(s))));
+    }
     while let Some(Reverse((TotalF64(du), hu, o))) = heap.pop() {
         let u = topo.node_of_original(o);
         if settled[u as usize] {
             continue; // stale heap entry
         }
         settled[u as usize] = true;
-        let before = (u != source).then(|| parent[u as usize] - 1);
+        let before = Some(parent[u as usize] - 1).filter(|&p| p != u);
         out.push(u, du, hu, before);
         topo.for_each_weighted_neighbor(u, weights, dir, mask, |v, w| {
             if settled[v as usize] {
@@ -348,6 +383,42 @@ mod tests {
                 (1, 0.0, 1, Some(0)),
                 (2, 0.0, 2, Some(1))
             ]
+        );
+    }
+
+    #[test]
+    fn several_sources_are_one() {
+        let t = path();
+        // From 3 and 0 (one repeated, one unknown): 0 and 3 at 0, whichever
+        // reaches the other; the rest from the nearest.
+        let from = |w: Option<&[f64]>, sources: &[u32], m: Option<f64>| {
+            rows(&distances_from_set_masked(
+                &t,
+                None,
+                w,
+                sources,
+                m,
+                Direction::Out,
+            ))
+        };
+        let want = vec![
+            (0, 0.0, 0, None),
+            (3, 0.0, 0, None),
+            (1, 1.0, 1, Some(0)),
+            (2, 2.0, 2, Some(1)),
+            (4, 2.0, 2, Some(1)),
+        ];
+        let ones = [1.0; 4];
+        for w in [None, Some(ones.as_slice())] {
+            assert_eq!(from(w, &[3, 0, 3, 99], None), want);
+            assert_eq!(from(w, &[3, 0], Some(1.0)), want[..3]);
+            assert!(from(w, &[99], None).is_empty());
+            assert!(from(w, &[], None).is_empty());
+        }
+        // Edges of weight 0 between sources leave each its own source.
+        assert_eq!(
+            from(Some(&[0.0; 4]), &[1, 0], None)[..2],
+            [(0, 0.0, 0, None), (1, 0.0, 0, None)]
         );
     }
 

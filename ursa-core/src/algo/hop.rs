@@ -14,7 +14,9 @@
 
 use crate::parallel::*;
 
-use super::frontier::{Frontier, FrontierPool};
+use std::sync::atomic::Ordering;
+
+use super::frontier::{atomic_u32s, Frontier, FrontierPool};
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// For each seed, gather the nodes reachable within `k` hops (`k >= 1`).
@@ -134,6 +136,105 @@ fn bfs_seed(
     (dst_out, distance_out)
 }
 
+/// The nodes reachable within `k` hops of **any** seed, the seeds read as one
+/// source (URSA-180): `(reached, distance)`, one entry per node, `distance`
+/// the fewest steps (`1..=k`) from a seed to it.
+///
+/// One breadth-first search from all the seeds, so the cost is that of one
+/// search however many seeds there are. The seeds are at distance 0 and are
+/// not entries, not even one that another seed reaches; repeated and
+/// out-of-range seeds are dropped. For every other node the distance is the
+/// least of the distances [`k_hop_distances_masked`] gives it. The nearer
+/// levels come first; the order within a level is not defined, but does not
+/// depend on the thread count. [`nearest_seeds_masked`] says which seed each
+/// entry is nearest.
+pub fn k_hop_from_set_masked(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    seeds: &[u32],
+    k: u32,
+    dir: Direction,
+) -> (Vec<u32>, Vec<u32>) {
+    let (mut reached, mut distance) = (Vec::new(), Vec::new());
+    if k == 0 || topo.n_nodes() == 0 {
+        return (reached, distance);
+    }
+    if dir != Direction::Out {
+        topo.incoming();
+    }
+    let mut search = Frontier::once(topo.n_nodes());
+    search.start(topo, dir, seeds);
+    for level in 1..=k {
+        if !search.advance(topo, dir, mask) {
+            break;
+        }
+        reached.extend_from_slice(search.level());
+        distance.resize(reached.len(), level);
+    }
+    (reached, distance)
+}
+
+/// The seed nearest each node of a [`k_hop_from_set_masked`] result, given
+/// the arguments of that search: of several at the same distance, the one
+/// first in the graph's node order ([`Topology::original_id`]).
+///
+/// A second pass over the edges of the nodes reached, level by level: the
+/// seeds nearest a node are those nearest the nodes one level before it that
+/// step to it, so the first of them is the least of theirs.
+pub fn nearest_seeds_masked(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    seeds: &[u32],
+    reached: &[u32],
+    distance: &[u32],
+    dir: Direction,
+) -> Vec<u32> {
+    let n = topo.n_nodes();
+    let mut seeds: Vec<u32> = seeds
+        .iter()
+        .copied()
+        .filter(|&s| (s as usize) < n)
+        .collect();
+    seeds.sort_unstable();
+    seeds.dedup();
+    if let [seed] = *seeds {
+        return vec![seed; reached.len()];
+    }
+    if dir != Direction::Out {
+        topo.incoming();
+    }
+    // 0 for a seed and for a node not reached: neither takes a seed below.
+    let mut level_of = vec![0u32; n];
+    for (&v, &d) in reached.iter().zip(distance) {
+        level_of[v as usize] = d;
+    }
+    // Each node's nearest seed, as its original id.
+    let mut nearest = vec![u32::MAX; n];
+    for &s in &seeds {
+        nearest[s as usize] = topo.original_id(s);
+    }
+    let shared = atomic_u32s(&mut nearest);
+    let mut before: &[u32] = &seeds;
+    for level in reached.chunk_by(|&a, &b| level_of[a as usize] == level_of[b as usize]) {
+        let d = level_of[level[0] as usize];
+        before.par_iter().for_each(|&u| {
+            // Settled by the previous round.
+            let seed = shared[u as usize].load(Ordering::Relaxed);
+            topo.for_each_neighbor(u, dir, mask, |v| {
+                let v = v as usize;
+                if level_of[v] == d && shared[v].load(Ordering::Relaxed) > seed {
+                    shared[v].fetch_min(seed, Ordering::Relaxed);
+                }
+            });
+        });
+        before = level;
+    }
+    reached
+        .iter()
+        .map(|&v| topo.node_of_original(nearest[v as usize]))
+        .collect()
+}
+
 /// The set of nodes reachable within `k` hops from **any** seed, including the
 /// seeds themselves — a multi-source BFS over the whole seed set at once.
 ///
@@ -178,6 +279,7 @@ pub fn k_hop_reached_masked(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::NodeOrder;
 
     // path 0 -> 1 -> 2 -> 3, plus a branch 1 -> 4
     fn path() -> Topology {
@@ -265,6 +367,66 @@ mod tests {
                 want.2.extend(h);
             }
             assert_eq!(got, want, "{dir:?}");
+        }
+    }
+
+    /// The set's distances and nearest seeds are the least over the rows of
+    /// each seed alone, seeds left out, with and without a mask or a relabel.
+    #[test]
+    fn a_set_is_the_least_over_its_seeds() {
+        let n = 300u32;
+        let src: Vec<u32> = (0..n).chain(0..n).collect();
+        let dst: Vec<u32> = (0..n)
+            .map(|i| (i + 1) % n)
+            .chain((0..n).map(|i| (i * i) % 41))
+            .collect();
+        let kept: Vec<bool> = (0..src.len()).map(|e| e % 5 != 0).collect();
+        let mask = EdgeMask::from_bools(&kept);
+        let plain = Topology::build(n as usize, src.clone(), dst.clone());
+        let relabelled = Topology::build_ordered(n as usize, src, dst, NodeOrder::InDegree);
+        assert!(relabelled.original_ids().is_some());
+        for t in [&plain, &relabelled] {
+            // Unsorted, one repeated and one unknown.
+            let mut seeds: Vec<u32> = [250, 7, 100, 7, 33]
+                .iter()
+                .map(|&s| t.node_of_original(s))
+                .collect();
+            seeds.push(n + 5);
+            for (mask, dir, k) in [
+                (None, Direction::Out, 1000),
+                (None, Direction::In, 3),
+                (None, Direction::Both, 2),
+                (Some(&mask), Direction::Out, 1000),
+                (Some(&mask), Direction::In, 1000),
+            ] {
+                let (s, v, d) = k_hop_distances_masked(t, mask, &seeds, k, dir);
+                let mut want = std::collections::BTreeMap::new();
+                for i in (0..v.len()).filter(|&i| !seeds.contains(&v[i])) {
+                    let row = (d[i], t.original_id(s[i]));
+                    let least = want.entry(v[i]).or_insert(row);
+                    *least = row.min(*least);
+                }
+                let (reached, distance) = k_hop_from_set_masked(t, mask, &seeds, k, dir);
+                let nearest = nearest_seeds_masked(t, mask, &seeds, &reached, &distance, dir);
+                assert!(distance.is_sorted());
+                assert_eq!(reached.len(), want.len(), "{dir:?} {k}");
+                for i in 0..reached.len() {
+                    let got = (distance[i], t.original_id(nearest[i]));
+                    assert_eq!(got, want[&reached[i]], "{dir:?} {k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_set_with_no_known_seed_or_no_steps_reaches_nothing() {
+        let t = path();
+        for (seeds, k) in [(&[][..], 3), (&[99][..], 3), (&[0, 1][..], 0)] {
+            let (reached, distance) = k_hop_from_set_masked(&t, None, seeds, k, Direction::Out);
+            assert!(reached.is_empty() && distance.is_empty());
+            let nearest =
+                nearest_seeds_masked(&t, None, seeds, &reached, &distance, Direction::Out);
+            assert!(nearest.is_empty());
         }
     }
 

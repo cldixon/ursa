@@ -264,6 +264,9 @@ fn traversal_parameters_match_the_fixture() {
         let sql: Vec<(String, Value)> = spec
             .params
             .iter()
+            // `hop`'s `per_seed` (URSA-180) is SQL's own: the fixture was
+            // recorded before it, and its default is the fixture's behaviour.
+            .filter(|p| !(spec.name == "hop" && p.name == "per_seed"))
             .map(|p| {
                 let default = match p.default {
                     None => Value::from("<required>"),

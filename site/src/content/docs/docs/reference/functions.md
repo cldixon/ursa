@@ -9,7 +9,7 @@ description: Every graph function in Ursa SQL, its parameters and its output, ge
 
 Every graph function Ursa's SQL engine offers. The page is generated from `SELECT * FROM ursa_functions()`, so it matches the engine you run.
 
-An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. `bridges` and `edge_betweenness` return one row per edge instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score). A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a flow, the edges that carry it and the edges that limit it. `algorithms` runs several per-node functions in one call.
+An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. `bridges`, `edge_betweenness` and `spanning_tree` return one row per edge instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score, `spanning_tree`'s weight). A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a flow, the edges that carry it and the edges that limit it. `algorithms` runs several per-node functions in one call.
 
 A parameter's default is the SQL literal used when the parameter is left out. `required` means the call must give it. A `string` parameter with choices takes one of them, quoted: `direction => 'both'`. An `expression` parameter takes an expression over the edge table's columns: `weight => log10(1 + weight)`, or for `neighbors_agg`'s `attribute` over the node table's. A `query` parameter takes a subquery in parentheses.
 
@@ -21,7 +21,7 @@ Every algorithm and statistic, and `algorithms`, also takes `partition`, an expr
 
 ## Algorithms
 
-[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`edge_betweenness`](#edge_betweenness) · [`core_number`](#core_number) · [`strength`](#strength) · [`eigenvector`](#eigenvector) · [`katz`](#katz) · [`robustness`](#robustness) · [`hits`](#hits) · [`avg_neighbor_degree`](#avg_neighbor_degree) · [`eccentricity`](#eccentricity) · [`weakly_connected_component`](#weakly_connected_component) · [`strongly_connected_component`](#strongly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
+[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`edge_betweenness`](#edge_betweenness) · [`spanning_tree`](#spanning_tree) · [`core_number`](#core_number) · [`strength`](#strength) · [`eigenvector`](#eigenvector) · [`katz`](#katz) · [`robustness`](#robustness) · [`hits`](#hits) · [`avg_neighbor_degree`](#avg_neighbor_degree) · [`eccentricity`](#eccentricity) · [`weakly_connected_component`](#weakly_connected_component) · [`strongly_connected_component`](#strongly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
 
 ### degree
 
@@ -300,6 +300,26 @@ edge_betweenness(graph, sample => NULL, weight => NULL, seed => NULL, direction 
 **Returns:** One row per edge it finds: `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64), `edge_betweenness` (Float64)
 
 **NetworkX:** `nx.edge_betweenness_centrality(G, normalized=False) with no repeated row (in: on G.reverse(), the same exact values; both: nx.edge_betweenness_centrality(U, normalized=False))`
+
+### spanning_tree
+
+The minimum spanning tree: the edges of least total weight that keep every connected component connected, reading edges as undirected; with objective 'max', the maximum spanning tree, of greatest total weight. One (src, dst, edge, weight) row per edge chosen, ordered by edge. A graph in several components gets a tree for each (a spanning forest): as many edges as nodes less components. Ties go to the first row in the edge table; without a weight every edge weighs 1, so the tree is the first the table's order gives. Of parallel edges only the lightest can be chosen (max: the heaviest), and a self-loop never is.
+
+```text
+spanning_tree(graph, weight => NULL, objective => 'min')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `weight` | expression | `NULL` | – | A non-negative weight per edge: what the tree adds up, a cost to keep low or, with objective 'max', a strength to keep high; null is 1 per edge. |
+| `objective` | string | `'min'` | `'min'`, `'max'` | 'min' (the least total weight) or 'max' (the greatest). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
+
+**Returns:** One row per edge it finds: `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64), `weight` (Float64)
+
+**NetworkX:** `nx.minimum_spanning_edges(nx.MultiGraph(rows), weight=w) (max: nx.maximum_spanning_edges); the same total weight, and the same edges where no two weights tie`
 
 ### core_number
 
@@ -765,14 +785,14 @@ layout_fr(graph, iterations => 300, k => 1.0, gravity => 0.02, seed => NULL)
 
 ## Traversals
 
-[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut) · [`personalized_pagerank`](#personalized_pagerank)
+[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut) · [`personalized_pagerank`](#personalized_pagerank) · [`topological_sort`](#topological_sort) · [`find_cycle`](#find_cycle) · [`longest_path`](#longest_path) · [`node_similarity`](#node_similarity)
 
 ### hop
 
-The nodes within steps of each seed: one (seed, id, distance) row per seed and node reached, distance the fewest steps from the seed to it. A seed is not its own row; a repeated seed repeats its rows. The rows come in no particular order; use ORDER BY for one.
+The nodes within steps of each seed: one (seed, id, distance) row per seed and node reached, distance the fewest steps from the seed to it. A seed is not its own row; a repeated seed repeats its rows. With per_seed => false the seeds act as one source, in one search however many they are: one row per node reached, distance the fewest steps from any seed and seed the nearest one (of several, the first in the graph's node order); no seed is a row, not even one another seed reaches. The rows come in no particular order; use ORDER BY for one.
 
 ```text
-hop(graph, seeds => …, steps => 1, direction => 'out')
+hop(graph, seeds => …, steps => 1, direction => 'out', per_seed => true)
 ```
 
 | Parameter | Type | Default | Choices | Description |
@@ -780,6 +800,7 @@ hop(graph, seeds => …, steps => 1, direction => 'out')
 | `seeds` | node ids | `required` | – | The nodes to start from: a list, a query of one column, or one id. |
 | `steps` | integer | `1` | – | How many steps to take. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `per_seed` | boolean | `true` | – | Whether each seed is searched from on its own; false reads the seeds as one source, one row per node reached. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
@@ -787,7 +808,7 @@ hop(graph, seeds => …, steps => 1, direction => 'out')
 
 **Returns:** `seed` (Int64 or Utf8), `id` (Int64 or Utf8), `distance` (Int64)
 
-**NetworkX:** `nx.single_source_shortest_path_length(G, seed, cutoff=steps), the seed left out (in: on G.reverse(); both: on U)`
+**NetworkX:** `nx.single_source_shortest_path_length(G, seed, cutoff=steps), the seed left out (in: on G.reverse(); both: on U); per_seed => false: nx.multi_source_dijkstra_path_length(G, seeds, cutoff=steps, weight=None), the seeds left out`
 
 ### shortest_path
 
@@ -814,7 +835,7 @@ shortest_path(graph, source => …, target => …, weight => NULL, direction => 
 
 ### distances
 
-The distance from source to every node it reaches: one (id, distance, hops, predecessor) row per node, the source included at distance 0. distance is the least total weight of a path, or without a weight its number of edges; hops is the number of edges on the path chosen and predecessor the node before the last (NULL for the source). Of several shortest paths, the one of fewest edges, then the one whose predecessor comes first in the graph's node order. A node not reached, or farther than max_distance, has no row. Rows are ordered by distance, then hops.
+The distance from source to every node it reaches: one (id, distance, hops, predecessor) row per node, the source included at distance 0. distance is the least total weight of a path, or without a weight its number of edges; hops is the number of edges on the path chosen and predecessor the node before the last (NULL for the source). Of several shortest paths, the one of fewest edges, then the one whose predecessor comes first in the graph's node order. Several sources act as one: each is a row at distance 0 and every other node is measured from the nearest, which its predecessors lead back to. A node not reached, or farther than max_distance, has no row. Rows are ordered by distance, then hops.
 
 ```text
 distances(graph, source => …, weight => NULL, direction => 'out', max_distance => NULL)
@@ -822,7 +843,7 @@ distances(graph, source => …, weight => NULL, direction => 'out', max_distance
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
-| `source` | node id | `required` | – | The node to measure from: an id, or a query of one value. |
+| `source` | node ids | `required` | – | The node to measure from: an id, or several (a list or a query of one column) read as one source, each node measured from the nearest. |
 | `weight` | expression | `NULL` | – | A non-negative weight per edge, summed along a path; null counts the edges. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `max_distance` | number or NULL | `NULL` | – | The farthest distance to return, inclusive; null is no limit. Must be at least 0. |
@@ -833,7 +854,7 @@ distances(graph, source => …, weight => NULL, direction => 'out', max_distance
 
 **Returns:** `id` (Int64 or Utf8), `distance` (Float64), `hops` (Int64), `predecessor` (Int64 or Utf8, may be NULL)
 
-**NetworkX:** `nx.single_source_dijkstra_path_length(G, source, cutoff=max_distance, weight=...) (unweighted: nx.single_source_shortest_path_length)`
+**NetworkX:** `nx.single_source_dijkstra_path_length(G, source, cutoff=max_distance, weight=...) (unweighted: nx.single_source_shortest_path_length; several sources: nx.multi_source_dijkstra_path_length)`
 
 ### random_walk
 
@@ -968,6 +989,92 @@ personalized_pagerank(graph, seeds => …, damping => 0.85, max_iter => 100, tol
 **Returns:** `id` (Int64 or Utf8), `personalized_pagerank` (Float64)
 
 **NetworkX:** `nx.pagerank(G, alpha=damping, personalization={s: 1 for s in seeds}, max_iter=max_iter, tol=tol / n, weight=...) (in: on G.reverse(); both: on U)`
+
+### topological_sort
+
+The nodes of a directed acyclic graph in dependency order: one (id, position, layer) row per node, ordered by position (from 0), every edge running from an earlier node to a later one. layer is 0 for a node no edge enters, else one more than the largest layer among the nodes with an edge into it, so the nodes of a layer do not depend on each other. Nodes go by layer, then by the graph's node order. With direction 'in' edges are read as 'depends on': an edge's destination comes before its source. A graph with a cycle, a self-loop included, has no such order and is an error; find_cycle gives a cycle.
+
+```text
+topological_sort(graph, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `direction` | string | `'out'` | `'out'`, `'in'` | 'out': an edge's source comes before its destination (source is needed by destination). 'in': its destination comes first (source depends on destination). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`
+
+**Returns:** `id` (Int64 or Utf8), `position` (Int64), `layer` (Int64)
+
+**NetworkX:** `nx.topological_generations(G): layer; nx.topological_sort(G) is a valid order too, ties aside (in: on G.reverse())`
+
+### find_cycle
+
+One cycle of directed edges: one (src, dst, edge, step) row per edge, in order, each edge starting where the one before ends and the last ending where the first starts; edge is its row in the edge table and step its 0-based position. No rows if the graph has none, that is, if it is a directed acyclic graph. A self-loop is a cycle of one edge, and a -> b with b -> a one of two. A graph can have many cycles; this is one, the same every run, and no shorter one passes through the node it starts at. With a source, only a cycle source reaches: through source itself if there is one.
+
+```text
+find_cycle(graph, source => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `source` | node id | `NULL` | – | Look only for a cycle that can be reached from this node: an id, or a query of one value. Null looks in the whole graph. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64), `step` (Int64)
+
+**NetworkX:** `nx.find_cycle(G, source) (a cycle, not always the same one; NetworkX raises NetworkXNoCycle where this has no rows); no rows: nx.is_directed_acyclic_graph(G)`
+
+### longest_path
+
+The longest path of a directed acyclic graph (its critical path): one row per edge, in order, with its 0-based position (step) and the cost from the path's start to its end, as shortest_path's. The longest is the one of greatest total weight, or without a weight of the most edges. Of several, one of the most edges, then the one whose end, and each predecessor back from it, comes first in the graph's node order. Of parallel edges the heaviest counts. No rows if the graph has no edges. With direction 'in' the path runs against the edges. A graph with a cycle is an error; find_cycle gives a cycle.
+
+```text
+longest_path(graph, weight => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, summed along a path; null counts the edges. |
+| `direction` | string | `'out'` | `'out'`, `'in'` | 'out': an edge's source comes before its destination (source is needed by destination). 'in': its destination comes first (source depends on destination). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`
+
+**Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `step` (Int64), `cost` (Float64)
+
+**NetworkX:** `nx.dag_longest_path(G, weight=...) (unweighted: weight=None); the last cost is nx.dag_longest_path_length`
+
+### node_similarity
+
+How alike two nodes are by the neighbours they share: one (id, other, similarity, shared) row per pair, shared the number of neighbours in common. For each node (or each of seeds) the others it shares a neighbour with, the most similar first, ties in the graph's node order; or with pairs, one row per pair given, whatever it scores. metric is the score: 'jaccard' (shared over the neighbours of either), 'overlap' (over the fewer neighbours of the two), 'cosine' (over the square root of the product of the two numbers of neighbours), 'common_neighbors' (shared itself), 'adamic_adar' and 'resource_allocation' (the sum over the shared neighbours of 1 / ln(degree) and of 1 / degree, the degree being the number of nodes that have it as a neighbour), or 'preferential_attachment' (the product of the two numbers of neighbours). Two nodes without neighbours score 0. A neighbour counts once however many rows join it, and a self-loop is none. Every pair can be a row, so a call needs top_k, a min_similarity above 0, seeds or pairs. A pair is a row from each of its ends.
+
+```text
+node_similarity(graph, seeds => NULL, pairs => NULL, metric => 'jaccard', top_k => NULL, min_similarity => NULL, degree_cutoff => NULL, weight => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `seeds` | node ids | `NULL` | – | The nodes to find similar nodes for: a list, a query of one column, or one id; null is every node. |
+| `pairs` | query | `NULL` | – | The pairs to score: a query of two columns of node ids. Not with seeds, top_k, min_similarity or degree_cutoff. |
+| `metric` | string | `'jaccard'` | `'jaccard'`, `'overlap'`, `'cosine'`, `'common_neighbors'`, `'adamic_adar'`, `'resource_allocation'`, `'preferential_attachment'` | The score. |
+| `top_k` | integer or NULL | `NULL` | – | At most this many others per node, the most similar first; null is no limit. Must be at least 1. |
+| `min_similarity` | number or NULL | `NULL` | – | Only pairs that score at least this; null is every pair that scores above 0. Must be at least 0. |
+| `degree_cutoff` | integer or NULL | `NULL` | – | Leave out the pairs that share only hubs, neighbours that more than this many nodes have, and save the time spent on them. The other pairs keep their full score. Null cuts none. Must be at least 1. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, for 'jaccard' (the lesser weights over the greater), 'overlap' and 'cosine'; null counts each neighbour once. Parallel rows add up; for 'both' the least of a pair's rows counts. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Compare the nodes by the nodes they point to, by the nodes that point to them, or by both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `id` (Int64 or Utf8), `other` (Int64 or Utf8), `similarity` (Float64), `shared` (Int64)
+
+**NetworkX:** `nx.jaccard_coefficient(U, pairs), nx.adamic_adar_index, nx.resource_allocation_index, nx.preferential_attachment and len(nx.common_neighbors(U, a, b)) (both; NetworkX has no directed form)`
 
 ## Combining functions
 

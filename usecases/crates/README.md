@@ -81,6 +81,7 @@ That simplifies four things:
 | `09-communities.sql` | Louvain communities of the ecosystem and the crates that anchor each |
 | `10-chokepoints.sql` | Directed betweenness (sampled): crates that sit on many dependency chains but that few crates name directly |
 | `11-abandonment-risk.sql` | Which crates the ecosystem leans on most can one person alone publish (one owner, no team)? Needs the database dump |
+| `12-deepest-chain.sql` | How deep do required dependencies go? The longest chain of crates that each have to be built before the next (`longest_path`). Added after the committed `mid` report, so not in it |
 
 ## What it finds (mid)
 

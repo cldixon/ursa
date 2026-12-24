@@ -1205,7 +1205,7 @@ fn traversals_match_getting_started() {
         ])),
         "Error: algorithms(): hop() is a traversal, which returns rows of its own, not one per \
          node; call it on its own: SELECT * FROM hop(<graph>, seeds => [<id>, ...], steps => 1, \
-         direction => 'out')\n --> <command>:8:48\n  |\n8 |            ); SELECT * FROM \
+         direction => 'out', per_seed => true)\n --> <command>:8:48\n  |\n8 |            ); SELECT * FROM \
          algorithms(karate, hop(seeds => [0]))\n  |                                                \
          ^^^\n"
     );
@@ -1341,6 +1341,7 @@ louvain,algorithm,7,\"\"
 articulation_points,algorithm,5,\"\"
 bridges,algorithm,3,\"\"
 edge_betweenness,algorithm,7,out in both
+spanning_tree,algorithm,5,\"\"
 core_number,algorithm,3,\"\"
 strength,algorithm,5,out in both
 eigenvector,algorithm,7,out in both
@@ -1359,7 +1360,7 @@ transitivity,statistic,3,\"\"
 assortativity,statistic,4,out both
 efficiency,statistic,5,out in both
 describe,statistic,6,out in both
-hop,traversal,5,out in both
+hop,traversal,6,out in both
 shortest_path,traversal,6,out in both
 distances,traversal,6,out in both
 random_walk,traversal,6,\"\"
@@ -1368,6 +1369,10 @@ max_flow,traversal,7,out in both
 max_flow_edges,traversal,7,out in both
 min_cut,traversal,7,out in both
 personalized_pagerank,traversal,8,out in both
+topological_sort,traversal,3,out in
+find_cycle,traversal,3,\"\"
+longest_path,traversal,4,out in
+node_similarity,traversal,10,out in both
 algorithms,combinator,3,\"\"
 weakly_connected_component,algorithm,3,\"\"
 strongly_connected_component,algorithm,3,\"\"

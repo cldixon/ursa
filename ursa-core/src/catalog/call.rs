@@ -184,6 +184,10 @@ pub enum Call {
         /// pair, halved.
         direction: Direction,
     },
+    SpanningTree {
+        /// The heaviest tree; the lightest otherwise.
+        maximum: bool,
+    },
     LabelPropagation {
         max_iter: u32,
         seed: Option<u64>,
@@ -327,6 +331,7 @@ impl Call {
             Call::Harmonic { .. } => "harmonic",
             Call::Betweenness { .. } => "betweenness",
             Call::EdgeBetweenness { .. } => "edge_betweenness",
+            Call::SpanningTree { .. } => "spanning_tree",
             Call::LabelPropagation { .. } => "label_propagation",
             Call::Louvain { .. } => "louvain",
             Call::LayoutFa2 { .. } => "layout_fa2",
@@ -393,6 +398,9 @@ impl Call {
             (Call::Robustness { order, .. }, "order") => Value::Str(order),
             (Call::ConnectedComponents { strong }, "mode") => {
                 Value::Str(if *strong { "strong" } else { "weak" })
+            }
+            (Call::SpanningTree { maximum }, "objective") => {
+                Value::Str(if *maximum { "max" } else { "min" })
             }
             (Call::Betweenness { sample, .. }, "sample")
             | (Call::EdgeBetweenness { sample, .. }, "sample")

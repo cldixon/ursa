@@ -3,6 +3,8 @@
 -- naive: every crate that depends on serde_json at any depth, whatever the
 -- version. exposed: only crates whose requirement resolves to an affected
 -- version (hop 1), and the crates that depend on those (hops 2 and on).
+-- per_seed => false searches from all of hop 1 at once and leaves its crates
+-- out, so each crate is counted once, at its fewest hops.
 -- Each with and without optional dependencies. The last row (hop NULL) is
 -- the total.
 WITH target AS (SELECT id FROM crates WHERE name = 'serde_json'),
@@ -17,17 +19,13 @@ direct_all AS (
 ), naive_required AS (
   SELECT id, distance FROM hop(required, seeds => (SELECT id FROM target), steps => 1000, direction => 'in')
 ), exposed_all AS (
-  SELECT id, min(distance) AS distance FROM (
-    SELECT id, 1 AS distance FROM direct_all
-    UNION ALL
-    SELECT id, distance + 1 FROM hop(deps, seeds => (SELECT id FROM direct_all), steps => 1000, direction => 'in'))
-  GROUP BY id
+  SELECT id, 1 AS distance FROM direct_all
+  UNION ALL
+  SELECT id, distance + 1 FROM hop(deps, seeds => (SELECT id FROM direct_all), steps => 1000, direction => 'in', per_seed => false)
 ), exposed_required AS (
-  SELECT id, min(distance) AS distance FROM (
-    SELECT id, 1 AS distance FROM direct_required
-    UNION ALL
-    SELECT id, distance + 1 FROM hop(required, seeds => (SELECT id FROM direct_required), steps => 1000, direction => 'in'))
-  GROUP BY id
+  SELECT id, 1 AS distance FROM direct_required
+  UNION ALL
+  SELECT id, distance + 1 FROM hop(required, seeds => (SELECT id FROM direct_required), steps => 1000, direction => 'in', per_seed => false)
 ), hops AS (
   SELECT distance FROM naive_all UNION SELECT distance FROM exposed_all
 )

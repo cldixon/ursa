@@ -14,6 +14,20 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **The reach of a set: `hop` and `distances` from many nodes as one
+  source** (URSA-180). From the crates.io study, where "what does this
+  advisory reach" ran one search per exposed crate and grouped millions of
+  rows. Checked against NetworkX 3.7 (`ursa-engine/tests/round8_reach.rs`):
+  - `hop(g, seeds => ..., per_seed => false)` runs one search from all the
+    seeds and returns one `(seed, id, distance)` row per node reached:
+    `distance` the fewest steps from any seed, `seed` the nearest one (a
+    tie: the first in node order). No seed is a row, not even one another
+    seed reaches. `per_seed => true`, the default, is `hop` as it was.
+  - `distances(g, source => ...)` takes several nodes, a list or a query,
+    as `nx.multi_source_dijkstra`: each is a row at distance 0, and every
+    other node is measured from the nearest, which its predecessors lead
+    back to. A list, or a query of several rows, was an error before.
+
 - **Two-stop capacity: `max_steps => 3` on `max_flow`, `max_flow_edges`
   and `min_cut`.** The airlines study's open gap: within three edges, an
   edge from a source can only be a path's first, one into a target only
@@ -37,6 +51,46 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
     path to a node it reaches. `nx.eccentricity` on a connected graph, and
     igraph's on any other (a node that reaches nothing has 0); its maximum
     is the diameter, its minimum the radius.
+
+- **`spanning_tree`: the cheapest edges that keep a graph connected**
+  (URSA-185). `spanning_tree(g, weight => ..., objective => 'min')` returns
+  the minimum spanning tree as one `(src, dst, edge, weight)` row per edge
+  chosen, as `bridges` names edges, reading edges as undirected;
+  `objective => 'max'` is the maximum spanning tree, the backbone of a dense
+  network. A graph in several components gets a tree for each, ties go to
+  the first row, and without a weight every edge weighs 1. The totals match
+  NetworkX 3.7's `minimum_spanning_edges` and `maximum_spanning_edges`
+  (`ursa-engine/tests/round8_spanning_tree.rs`).
+
+- **Dependency graphs: `topological_sort`, `find_cycle` and
+  `longest_path`** (URSA-183), for packages, build steps, pipelines and
+  lineage. Checked against NetworkX 3.7 (`ursa-engine/tests/round8_dag.rs`):
+  - `topological_sort(g, direction)`: one `(id, position, layer)` row per
+    node in dependency order, `layer` as `nx.topological_generations`.
+    `direction => 'in'` reads an edge as "depends on", for build order.
+  - `find_cycle(g, source => ...)`: one cycle as `(src, dst, edge, step)`
+    rows, and no rows when the graph is acyclic. `source` is optional.
+  - `longest_path(g, weight, direction)`: the critical path, as
+    `shortest_path`'s rows, of `nx.dag_longest_path_length`.
+  - On a graph with a cycle, `topological_sort` and `longest_path` are an
+    error that names a node on one and points to `find_cycle`.
+
+- **Node similarity and link prediction: `node_similarity`** (URSA-181).
+  Which nodes share the most neighbours, one `(id, other, similarity,
+  shared)` row per pair:
+  - `node_similarity(g, metric => 'jaccard', top_k => 10)` gives each node
+    its most similar others (GDS's `gds.nodeSimilarity`), or those of
+    `seeds`, or every pair from `min_similarity` up. A call with none of
+    these is an error, as it could return every pair of nodes.
+  - `pairs => (SELECT a, b FROM ...)` scores the pairs given, one row each,
+    as NetworkX's link prediction functions do.
+  - The metrics are `jaccard`, `overlap`, `cosine`, `common_neighbors`,
+    `adamic_adar`, `resource_allocation` and `preferential_attachment`; the
+    first three take a `weight`. `degree_cutoff` leaves out the pairs that
+    share only hubs.
+  - Checked against NetworkX 3.7, undirected and directed
+    (`ursa-engine/tests/round8_similarity.rs`).
+    `ursa_core::algo::pairs_sharing_a_neighbor` is the kernel.
 
 - **The open graph as tables: `explorer.nodes` and `explorer.edges`**
   (URSA-29). In the console (`ursa serve`), SQL can read what each graph

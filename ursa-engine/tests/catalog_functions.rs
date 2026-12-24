@@ -585,6 +585,7 @@ louvain,algorithm
 articulation_points,algorithm
 bridges,algorithm
 edge_betweenness,algorithm
+spanning_tree,algorithm
 core_number,algorithm
 strength,algorithm
 eigenvector,algorithm
@@ -612,6 +613,10 @@ max_flow,traversal
 max_flow_edges,traversal
 min_cut,traversal
 personalized_pagerank,traversal
+topological_sort,traversal
+find_cycle,traversal
+longest_path,traversal
+node_similarity,traversal
 algorithms,combinator
 weakly_connected_component,algorithm
 strongly_connected_component,algorithm
@@ -664,11 +669,11 @@ partition,expression,NULL
         "\
 family,functions
 aggregation,1
-algorithm,24
+algorithm,25
 combinator,1
 layout,2
 statistic,7
-traversal,9
+traversal,13
 "
     );
     assert_eq!(
@@ -679,10 +684,11 @@ traversal,9
         .await,
         "name\navg_neighbor_degree\navg_path_length\nbetweenness\ncloseness\ndegree\ndensity\n\
          describe\ndiameter\ndistances\neccentricity\nedge_betweenness\nefficiency\neigenvector\n\
-         harmonic\nhop\nkatz\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\npagerank\n\
-         personalized_pagerank\nshortest_path\nstrength\n"
+         harmonic\nhop\nkatz\nlongest_path\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\nnode_similarity\npagerank\n\
+         personalized_pagerank\nshortest_path\nstrength\n\
+         topological_sort\n"
     );
-    // A traversal's node ids are required; its outputs have the graph's id
+    // A traversal's node ids are required, but for find_cycle's and node_similarity's; its outputs have the graph's id
     // type.
     assert_eq!(
         csv(
@@ -697,6 +703,7 @@ name,param,type,default
 hop,seeds,node ids,required
 hop,steps,integer,1
 hop,direction,string,'out'
+hop,per_seed,boolean,true
 hop,exclude,node ids,NULL
 hop,exclude_edges,query,NULL
 shortest_path,source,node id,required
@@ -705,7 +712,7 @@ shortest_path,weight,expression,NULL
 shortest_path,direction,string,'out'
 shortest_path,exclude,node ids,NULL
 shortest_path,exclude_edges,query,NULL
-distances,source,node id,required
+distances,source,node ids,required
 distances,weight,expression,NULL
 distances,direction,string,'out'
 distances,max_distance,number or NULL,NULL
@@ -749,6 +756,26 @@ personalized_pagerank,weight,expression,NULL
 personalized_pagerank,direction,string,'out'
 personalized_pagerank,exclude,node ids,NULL
 personalized_pagerank,exclude_edges,query,NULL
+topological_sort,direction,string,'out'
+topological_sort,exclude,node ids,NULL
+topological_sort,exclude_edges,query,NULL
+find_cycle,source,node id,NULL
+find_cycle,exclude,node ids,NULL
+find_cycle,exclude_edges,query,NULL
+longest_path,weight,expression,NULL
+longest_path,direction,string,'out'
+longest_path,exclude,node ids,NULL
+longest_path,exclude_edges,query,NULL
+node_similarity,seeds,node ids,NULL
+node_similarity,pairs,query,NULL
+node_similarity,metric,string,'jaccard'
+node_similarity,top_k,integer or NULL,NULL
+node_similarity,min_similarity,number or NULL,NULL
+node_similarity,degree_cutoff,integer or NULL,NULL
+node_similarity,weight,expression,NULL
+node_similarity,direction,string,'out'
+node_similarity,exclude,node ids,NULL
+node_similarity,exclude_edges,query,NULL
 "
     );
     assert_eq!(
@@ -790,6 +817,21 @@ min_cut,edge,Int64
 min_cut,capacity,Float64
 personalized_pagerank,id,Int64 or Utf8
 personalized_pagerank,personalized_pagerank,Float64
+topological_sort,id,Int64 or Utf8
+topological_sort,position,Int64
+topological_sort,layer,Int64
+find_cycle,src,Int64 or Utf8
+find_cycle,dst,Int64 or Utf8
+find_cycle,edge,Int64
+find_cycle,step,Int64
+longest_path,src,Int64 or Utf8
+longest_path,dst,Int64 or Utf8
+longest_path,step,Int64
+longest_path,cost,Float64
+node_similarity,id,Int64 or Utf8
+node_similarity,other,Int64 or Utf8
+node_similarity,similarity,Float64
+node_similarity,shared,Int64
 "
     );
     assert_eq!(
@@ -881,10 +923,11 @@ async fn trivial_layouts_are_hidden() {
                     hits, avg_neighbor_degree, eccentricity, layout_fa2, layout_fr";
     let all = "degree, pagerank, connected_components, triangle_count, clustering_coefficient, \
                betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, \
-               edge_betweenness, core_number, strength, eigenvector, katz, robustness, hits, \
+               edge_betweenness, spanning_tree, core_number, strength, eigenvector, katz, robustness, hits, \
                avg_neighbor_degree, eccentricity, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
                diameter, transitivity, assortativity, efficiency, describe, hop, shortest_path, distances, random_walk, \
-               induced_edges, max_flow, max_flow_edges, min_cut, personalized_pagerank, algorithms";
+               induced_edges, max_flow, max_flow_edges, min_cut, personalized_pagerank, \
+               topological_sort, find_cycle, longest_path, node_similarity, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
     let unknown_nested = |name: &str| {
