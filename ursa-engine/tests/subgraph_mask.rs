@@ -9,9 +9,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use datafusion::arrow::array::{ArrayRef, Float64Array, Int64Array, StringArray};
+use datafusion::arrow::array::{ArrayRef, AsArray, Float64Array, Int64Array, StringArray};
 use datafusion::arrow::compute::concat_batches;
-use datafusion::arrow::datatypes::{Field, Schema};
+use datafusion::arrow::datatypes::{Field, Int64Type, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::TableReference;
 use datafusion::parquet::arrow::ArrowWriter;
@@ -58,15 +58,10 @@ const ALL_PAIRS: &[&str] = &[
     "SELECT * FROM harmonic({g}, direction => 'both')",
     "SELECT * FROM closeness({g}, wf_improved => false)",
     "SELECT * FROM closeness({g}, wf_improved => false, direction => 'in')",
-    "SELECT * FROM eccentricity({g})",
-    "SELECT * FROM eccentricity({g}, direction => 'both')",
-    "SELECT * FROM avg_path_length({g})",
-    "SELECT * FROM avg_path_length({g}, direction => 'both')",
-    "SELECT * FROM diameter({g}, approximate => false)",
 ];
 
 /// Calls whose bits depend on the node numbering or count: the subgraph's own
-/// index, as before.
+/// index, as before; and the searches from every node a mask slows down.
 const NOT_COVERED: &[&str] = &[
     "SELECT * FROM pagerank({g})",
     "SELECT * FROM closeness({g})",
@@ -76,9 +71,34 @@ const NOT_COVERED: &[&str] = &[
     "SELECT * FROM clustering_coefficient({g}, weight => w)",
     "SELECT * FROM avg_neighbor_degree({g}, weight => w, direction => 'both')",
     "SELECT * FROM diameter({g})",
+    "SELECT * FROM diameter({g}, approximate => false)",
+    "SELECT * FROM avg_path_length({g})",
+    "SELECT * FROM eccentricity({g})",
     "SELECT * FROM algorithms({g}, degree(), pagerank())",
     "SELECT * FROM degree({g}, exclude => (SELECT min(src) FROM kept))",
 ];
+
+/// Whether `query` reads a weight or the edges into a node. With under a tenth
+/// of the parent's edges kept, it is answered from the subgraph's own index: a
+/// weight per edge of the parent, or its reverse adjacency, costs more.
+fn reads_more(query: &str) -> bool {
+    let by_direction = ["degree(", "strength(", "avg_neighbor_degree("]
+        .iter()
+        .any(|f| query.contains(f));
+    query.contains("weight")
+        || (by_direction && (query.contains("'in'") || query.contains("'both'")))
+}
+
+/// The share of the rows of `edges` the view `kept` has, in percent.
+async fn percent_kept(ctx: &SessionContext) -> f64 {
+    let mut counts = Vec::new();
+    for table in ["kept", "edges"] {
+        let count = run(ctx, &format!("SELECT count(*) FROM {table}")).await;
+        let count = count.column(0).as_primitive::<Int64Type>().value(0);
+        counts.push(count as f64);
+    }
+    100.0 * counts[0] / counts[1]
+}
 
 struct Rng(u64);
 
@@ -208,21 +228,29 @@ async fn check(path: &Path, filter: &str, queries: &[&str], what: &str) {
     let masked = session(path, filter).await;
     run(&masked, "SELECT * FROM degree(g)").await;
     assert_eq!(index_builds(&masked), 1);
-    for query in queries {
+    // With few edges kept, those that then build an index go last.
+    let few = percent_kept(&masked).await < 10.0;
+    let (last, first): (Vec<&str>, Vec<&str>) = queries.iter().partition(|q| few && reads_more(q));
+    for query in first.iter().chain(&last) {
         let sql = query.replace("{g}", "sub");
         let (a, b) = (run(&own, &sql).await, run(&masked, &sql).await);
         // Bit for bit: `Float64Array` compares its values' bits.
         assert_eq!(a, b, "{what}, WHERE {filter}: {sql}");
-        assert_eq!(index_builds(&masked), 1, "{what}, WHERE {filter}: {sql}");
+        if !few || !reads_more(query) {
+            assert_eq!(index_builds(&masked), 1, "{what}, WHERE {filter}: {sql}");
+        }
     }
+    let builds = if last.is_empty() { 1 } else { 2 };
+    assert_eq!(index_builds(&masked), builds, "{what}, WHERE {filter}");
     assert_eq!(index_builds(&own), 1, "{what}, WHERE {filter}");
 }
 
-/// Drops all edges of some nodes and the first rows; a few; every node's
-/// but some; all; none.
+/// Keeps about 40% and not the first rows; 95%; 15%; 6%; all; none; all but the
+/// first hundredth.
 const FILTERS: &[&str] = &[
     "part >= 30 AND w > 40",
     "w < 95",
+    "w < 15",
     "w < 6",
     "w >= 0",
     "w < 0",
@@ -279,7 +307,7 @@ async fn relabelled_graphs_match_their_own_index() {
             nulls: i == 2,
         };
         write(&file(&dir), edges, 5 + i as u64);
-        for filter in ["part >= 30 AND w > 40", "w < 90", "w < 5"] {
+        for filter in ["part >= 30 AND w > 40", "w < 90", "w < 15", "w < 5"] {
             check(&file(&dir), filter, COVERED, what).await;
         }
     }
@@ -402,17 +430,23 @@ async fn a_vertex_tables_nodes_stay() {
             run(&ctx, "SELECT * FROM degree(g)").await;
             sessions.push(ctx);
         }
-        for query in &queries {
+        let few = percent_kept(&sessions[0]).await < 10.0;
+        let (last, first): (Vec<&str>, Vec<&str>) =
+            queries.iter().partition(|q| few && reads_more(q));
+        for query in first.iter().chain(&last) {
             let sql = query.replace("{g}", "sub");
             let (a, b) = (run(&sessions[0], &sql).await, run(&sessions[1], &sql).await);
             assert_eq!(a, b, "WHERE {filter}: {sql}");
-            assert_eq!(index_builds(&sessions[0]), 1, "WHERE {filter}: {sql}");
+            if !few || !reads_more(query) {
+                assert_eq!(index_builds(&sessions[0]), 1, "WHERE {filter}: {sql}");
+            }
         }
         assert_eq!(index_builds(&sessions[1]), 2, "WHERE {filter}");
         // A graph with the same edges and no vertex table is not its parent.
+        let builds = index_builds(&sessions[0]);
         put(&sessions[0], "bare", "kept", None);
         run(&sessions[0], "SELECT * FROM degree(bare)").await;
-        assert_eq!(index_builds(&sessions[0]), 2, "WHERE {filter}");
+        assert_eq!(index_builds(&sessions[0]), builds + 1, "WHERE {filter}");
     }
 }
 
@@ -489,6 +523,29 @@ async fn weights_are_the_kept_rows_alone() {
     run(&own, "SET ursa.subgraph_mask = false").await;
     let expected = own.sql(bad).await.unwrap().collect().await.unwrap_err();
     assert_eq!(user_message(&error), user_message(&expected));
+}
+
+/// Two subgraphs of one parent share its cache of weights, and neither reads
+/// the other's, whichever ran last.
+#[tokio::test(flavor = "multi_thread")]
+async fn subgraphs_of_one_parent_keep_their_own_weights() {
+    let dir = tempfile::tempdir().unwrap();
+    write(&file(&dir), SMALL, 3);
+    let own = session(&file(&dir), "w > 40").await;
+    run(&own, "SET ursa.subgraph_mask = false").await;
+    let masked = session(&file(&dir), "w > 40").await;
+    run(&masked, "SELECT * FROM degree(g)").await;
+    for ctx in [&own, &masked] {
+        run(ctx, "CREATE VIEW fewer AS SELECT * FROM edges WHERE w > 70").await;
+        put(ctx, "fewer", "fewer", None);
+    }
+    for graph in ["sub", "fewer", "sub", "fewer"] {
+        for weight in ["w", "w * 0.37"] {
+            let sql = format!("SELECT * FROM strength({graph}, weight => {weight})");
+            assert_eq!(run(&own, &sql).await, run(&masked, &sql).await, "{sql}");
+        }
+    }
+    assert_eq!(index_builds(&masked), 1);
 }
 
 /// A subgraph whose edges run the other way is not of the parent's

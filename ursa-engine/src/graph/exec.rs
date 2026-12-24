@@ -1094,7 +1094,9 @@ impl ExecutionPlan for GraphAlgorithmExec {
         let run = async move {
             let masked = match &shape.subgraph {
                 Some(s) => {
-                    subgraph::masked(s, &shape.edges, &input, weighted.as_ref(), &context).await?
+                    let needs = subgraph::Needs::of(&shape.outputs);
+                    subgraph::masked(s, &shape.edges, &input, weighted.as_ref(), needs, &context)
+                        .await?
                 }
                 None => None,
             };

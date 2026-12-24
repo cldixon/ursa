@@ -42,9 +42,9 @@
 //!
 //! ## The cache
 //!
-//! A [`View`] (the mask, the nodes, the weights read for it) is kept on the
-//! parent's [`GraphIndex`], keyed by the subgraph's own index key: its plan's
-//! fingerprint and its files' identities. A changed file changes both keys,
+//! A [`View`] (the mask and the nodes) is kept on the parent's
+//! [`GraphIndex`], with the weights read for it ([`Views`]), keyed by the
+//! subgraph's own index key: its plan's fingerprint and its files' identities. A changed file changes both keys,
 //! so neither the old index nor its views are found again, and a view lives
 //! at most as long as the index it masks.
 
@@ -89,10 +89,9 @@ use crate::options::IndexLayout;
 ///
 /// - **Counts and exact integers**: `degree`, `triangle_count`,
 ///   `core_number`, `articulation_points`, `bridges` (named by its first
-///   row), `eccentricity`; and what is one division of them:
-///   `clustering_coefficient`, `transitivity`, `density`, `describe`,
-///   `avg_neighbor_degree`, `avg_path_length` and `closeness` without the
-///   scaling, and `diameter` asked to be exact.
+///   row); and what is one division of them: `clustering_coefficient`,
+///   `transitivity`, `density`, `describe`, `avg_neighbor_degree`, and
+///   `closeness` without the scaling.
 /// - **`connected_components`**, weak and strong: a partition, its labels
 ///   renamed ([`View::relabel`]).
 /// - **`harmonic`**: each node's sum runs over its own search's levels.
@@ -110,10 +109,16 @@ use crate::options::IndexLayout;
 /// - `closeness` scaled (the default): the share of the nodes reached.
 /// - `louvain`, `label_propagation`, `robustness`, the layouts: visit orders,
 ///   ties and starting positions follow the numbering.
-/// - A sampled `avg_path_length` or `diameter`, and `diameter` left to choose:
-///   the sources are drawn by number, and the choice weighs the node count.
+/// - A sampled `avg_path_length` or `diameter`: the sources are drawn by
+///   number, and `diameter` left to choose weighs the node count.
 /// - Weighted `clustering_coefficient`, and `avg_neighbor_degree` with a
 ///   weight ignoring direction: sums over neighbours sorted by number.
+///
+/// Not covered, because an index of its own is faster: `eccentricity`, and
+/// `avg_path_length` and `diameter` when exact. They search from every node and
+/// test the mask on every edge of every search, 1.4 to 2.5 times the time with
+/// 90% and 50% of 100,000 edges kept and 10 times with 5%, where the build saved
+/// is a few milliseconds. (`harmonic` and `closeness` copy the kept edges first.)
 pub(super) fn covers(output: &Output, layout: IndexLayout) -> bool {
     let weighted = output.weight.is_some();
     // `articulation_points`' stranded weight sums floats in search order.
@@ -134,17 +139,11 @@ pub(super) fn covers(output: &Output, layout: IndexLayout) -> bool {
         | Call::ArticulationPoints
         | Call::Bridges
         | Call::Density { .. }
-        | Call::Describe { .. }
-        | Call::Eccentricity { .. } => true,
+        | Call::Describe { .. } => true,
         Call::ClusteringCoefficient
         | Call::Harmonic { .. }
-        | Call::AvgPathLength { sample: None, .. }
         | Call::Closeness {
             wf_improved: false, ..
-        }
-        | Call::Diameter {
-            approximate: Some(false),
-            ..
         } => !weighted,
         Call::Strength { .. } => !weighted || in_row_order,
         Call::AvgNeighborDegree { direction } => {
@@ -399,7 +398,6 @@ pub(crate) struct View {
     passed: Option<BooleanBuffer>,
     /// The rows that pass the filter and are no edge.
     pub n_dropped: u64,
-    weights: WeightCache,
     one_way: OnceLock<bool>,
 }
 
@@ -429,13 +427,12 @@ impl View {
             nodes: (!keyed).then(|| nodes_by_first_edge(&index.topology, &mask)),
             passed: kept.map(|_| passed),
             n_dropped: (n_passed - mask.n_kept()) as u64,
-            weights: WeightCache::default(),
             one_way: OnceLock::new(),
             mask,
         }))
     }
 
-    /// The bytes the view holds, without its weights.
+    /// The bytes the view holds.
     pub(super) fn heap_bytes(&self) -> usize {
         self.mask.words().len() * 8
             + self.nodes.as_ref().map_or(0, |n| n.len() * 4)
@@ -567,15 +564,6 @@ impl View {
         })
     }
 
-    /// The weights cached under `key`, one per edge of the parent.
-    pub(super) fn weights(&self, key: &str) -> Option<Weights> {
-        self.weights.get(key)
-    }
-
-    pub(super) fn store_weights(&self, key: String, weights: Weights) {
-        self.weights.put(key, weights)
-    }
-
     /// `column`, one value per row of the subgraph's edge plan, by the
     /// parent's edges: 0 for an edge not kept, which no kernel reads. `None`
     /// when they are not the subgraph's rows.
@@ -643,27 +631,34 @@ async fn passed(
     Ok(bits.finish())
 }
 
-/// How many views an index keeps, most recently used last. A view of a
-/// 100M-edge graph is 12.5 MB of mask and four bytes a node, but its weights
-/// are eight bytes an edge of the parent.
+/// How many views an index keeps, most recently used last: each is one bit an
+/// edge of the parent (12.5 MB for 100M edges) and four bytes a node of its
+/// own.
 const VIEWS: usize = 8;
 
 type Cell = Arc<tokio::sync::OnceCell<Option<Arc<View>>>>;
 
-/// The views of one index, by the subgraph's index key.
+/// The views of one index, by the subgraph's index key, and the weights read
+/// for them. A weight column is eight bytes an edge of the parent whatever the
+/// filter keeps, 64 times the mask, so the views share one cache of them, as
+/// large as the index's own.
 #[derive(Default)]
-pub(super) struct Views(Mutex<Vec<(String, Cell)>>);
+pub(super) struct Views {
+    cells: Mutex<Vec<(String, Cell)>>,
+    /// Keyed by the weighted edge plan, which has the view's filter in it.
+    weights: WeightCache,
+}
 
 impl fmt::Debug for Views {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let views = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let views = self.cells.lock().unwrap_or_else(|e| e.into_inner());
         write!(f, "Views({})", views.len())
     }
 }
 
 impl Views {
     fn cell(&self, key: &str) -> Cell {
-        let mut views = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut views = self.cells.lock().unwrap_or_else(|e| e.into_inner());
         let found = views.iter().position(|(k, _)| k == key);
         let entry = match found {
             Some(i) => views.remove(i),
@@ -681,15 +676,15 @@ impl Views {
 }
 
 /// The view of `index` under `key`, evaluating `plan`, the filter over its
-/// rows, if it is not cached. `None` when it is not a view of `index` or not
-/// worth one ([`worth_it`]); that is remembered too. Concurrent calls for one
-/// key wait on one evaluation.
+/// rows, if it is not cached. `None` when it is not a view of `index`; that is
+/// remembered too. Concurrent calls for one key wait on one evaluation.
 async fn view(
     index: &Arc<GraphIndex>,
     key: &str,
     graph: &str,
     plan: &Arc<dyn ExecutionPlan>,
     keyed: bool,
+    needs: Needs,
     context: &Arc<TaskContext>,
 ) -> Result<Option<Arc<View>>> {
     let notifier = Notifier::of(context.session_config());
@@ -700,14 +695,13 @@ async fn view(
             .kept_rows()
             .map_or(index.topology.n_edges(), BooleanBuffer::len);
         let passed = passed(plan, rows, context).await?;
-        if !worth_it(passed.count_set_bits(), rows) {
-            return Ok(None);
-        }
         let parent = Arc::clone(index);
         let view = crate::run_blocking(move || View::new(&parent, passed, keyed))
             .await
             .map_err(|e| DataFusionError::Execution(format!("masking an index failed: {e}")))??;
-        if let (Some(view), Some(started)) = (&view, started) {
+        // Not said of a view the call then does not use ([`masked`]).
+        let used = view.as_ref().filter(|v| needs.worth_it(v, index));
+        if let (Some(view), Some(started)) = (used, started) {
             notifier.say(NoticeLevel::All, || {
                 format!(
                     "masked the index of the edges {graph} filters: {} of {} edges kept, in {} \
@@ -725,10 +719,40 @@ async fn view(
     .cloned()
 }
 
-/// Whether a filter that keeps `kept` of `rows` rows is answered through a
-/// mask.
-fn worth_it(_kept: usize, _rows: usize) -> bool {
-    true
+/// The share of the parent's edges, in percent, under which a call that has
+/// to make something as large as the parent ([`Needs`]) is better off with an
+/// index of the kept edges alone.
+const FEW_KEPT: usize = 10;
+
+/// What the outputs of a node read that is made for every edge of the parent,
+/// kept or not, and is not there yet: over few kept edges it costs more than
+/// their own index does.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Needs {
+    /// A weight column, one value per edge of the parent.
+    weights: bool,
+    /// The parent's reverse adjacency.
+    incoming: bool,
+}
+
+impl Needs {
+    pub(super) fn of(outputs: &[Output]) -> Needs {
+        Needs {
+            weights: outputs.iter().any(|o| o.weight.is_some()),
+            incoming: outputs.iter().any(|o| match o.call {
+                Call::Degree { direction }
+                | Call::Strength { direction }
+                | Call::AvgNeighborDegree { direction } => direction != Direction::Out,
+                _ => false,
+            }),
+        }
+    }
+
+    /// Whether `view` of `index` is worth its cost.
+    fn worth_it(self, view: &View, index: &GraphIndex) -> bool {
+        let more = self.weights || (self.incoming && !index.topology.incoming_is_cheap());
+        !more || view.mask.n_kept() * 100 >= view.mask.n_edges() * FEW_KEPT
+    }
 }
 
 /// A subgraph answered from its parent's index: the index, the view of it,
@@ -743,12 +767,14 @@ pub(super) struct Masked {
 /// `edges`, is; `None` when it is answered from an index of its own instead:
 /// that index is held already, or the parent's is not, or the filter cannot be
 /// evaluated over the parent's rows (an error of the filter's on a row the
-/// scan would have skipped, say), or `ursa.subgraph_mask` is off.
+/// scan would have skipped, say), or keeps too few of them for what the call
+/// `needs`, or `ursa.subgraph_mask` is off.
 pub(super) async fn masked(
     subgraph: &Subgraph,
     edges: &Edges,
     input: &Arc<dyn ExecutionPlan>,
     weighted: Option<&WeightedInput>,
+    needs: Needs,
     context: &Arc<TaskContext>,
 ) -> Result<Option<Masked>> {
     let config = context.session_config();
@@ -760,12 +786,15 @@ pub(super) async fn masked(
     };
     // Not an error of the query's: its own build says what is wrong, if
     // anything is.
-    let Some((index, view)) = held_view(subgraph, edges, input, &cache, context)
+    let Some((index, view)) = held_view(subgraph, edges, input, &cache, needs, context)
         .await
         .unwrap_or(None)
     else {
         return Ok(None);
     };
+    if !needs.worth_it(&view, &index) {
+        return Ok(None);
+    }
     let weights = match weighted {
         None => None,
         Some(weighted) => match view_weights(&index, &view, weighted, context).await? {
@@ -785,6 +814,7 @@ async fn held_view(
     edges: &Edges,
     input: &Arc<dyn ExecutionPlan>,
     cache: &IndexCache,
+    needs: Needs,
     context: &Arc<TaskContext>,
 ) -> Result<Option<(Arc<GraphIndex>, Arc<View>)>> {
     let config = context.session_config();
@@ -827,12 +857,12 @@ async fn held_view(
     }
     let key = format!("{}\n{:?}", own.0, own.1);
     let keyed = edges.vertices.is_some();
-    let view = view(&index, &key, &edges.graph, &rows, keyed, context).await?;
+    let view = view(&index, &key, &edges.graph, &rows, keyed, needs, context).await?;
     Ok(view.map(|view| (index, view)))
 }
 
 /// The weight columns of `weighted`, the subgraph's own rows, by the edges of
-/// `index`: read once, then kept on the view. `None` when the rows read are
+/// `index`: read once, then kept beside the views. `None` when the rows read are
 /// not the view's.
 async fn view_weights(
     index: &Arc<GraphIndex>,
@@ -849,7 +879,7 @@ async fn view_weights(
         )),
         None => None,
     };
-    if let Some(weights) = key.as_ref().and_then(|k| view.weights(k)) {
+    if let Some(weights) = key.as_ref().and_then(|k| index.views.weights.get(k)) {
         return Ok(Some(weights));
     }
     let plan = match cfg!(target_arch = "wasm32") {
@@ -870,7 +900,7 @@ async fn view_weights(
     }
     let weights: Weights = Arc::new(columns);
     if let Some(key) = key {
-        view.store_weights(key, Arc::clone(&weights));
+        index.views.weights.put(key, Arc::clone(&weights));
     }
     Ok(Some(weights))
 }
@@ -883,7 +913,8 @@ mod tests {
   SubqueryAlias: e [src:Int64;N, dst:Int64;N]
     TableScan: \u{0}file 0\u{0} projection=[src, dst] [src:Int64;N, dst:Int64;N]
 \u{0}file 0\u{0}: paths [\"db/e.parquet\"]";
-    const OURS: &str = "Projection: \u{0}file 0\u{0}.dst, \u{0}file 0\u{0}.src AS s [dst:Int64;N, s:Int64;N]
+    const OURS: &str =
+        "Projection: \u{0}file 0\u{0}.dst, \u{0}file 0\u{0}.src AS s [dst:Int64;N, s:Int64;N]
   TableScan: \u{0}file 0\u{0} projection=[src, dst] [src:Int64;N, dst:Int64;N]
 \u{0}file 0\u{0}: paths [\"file:///x/e.parquet\"]";
 
@@ -896,7 +927,10 @@ mod tests {
         );
         assert_ne!(
             bare(OURS),
-            bare(&OURS.replace(".dst, \u{0}file 0\u{0}.src AS s", ".src, \u{0}file 0\u{0}.dst AS s"))
+            bare(&OURS.replace(
+                ".dst, \u{0}file 0\u{0}.src AS s",
+                ".src, \u{0}file 0\u{0}.dst AS s"
+            ))
         );
         // Only a leading qualifier goes, and only an alias of the plan's.
         let kept = "Projection: f.dst, f.src [dst:Int64;N, src:Int64;N]";
