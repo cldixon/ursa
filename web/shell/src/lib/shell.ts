@@ -858,6 +858,8 @@ export function createShell({
       return lines.join("\n").replace(/\n+$/, "");
     },
     busy: () => busy,
+    // The first line shown, counted from the top of the scrollback.
+    viewportY: () => term.buffer.active.viewportY,
     // The cursor, as a line of the screen (as `screen` numbers them) and a column.
     cursor: () => ({ y: term.buffer.active.baseY + term.buffer.active.cursorY, x: term.buffer.active.cursorX }),
     // A line's cells: the character, its colour (-1 the default) and if bold.

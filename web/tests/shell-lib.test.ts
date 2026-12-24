@@ -15,6 +15,7 @@ import { after, before, cellWidth } from "../shell/src/lib/cells";
 import { drawInput, editKey, type Edit } from "../shell/src/lib/line-editor";
 import { decodeCommands, encodeCommands } from "../shell/src/lib/share-link";
 import { fitLines, visible, wrapWords } from "../shell/src/lib/text";
+import { dragScroller } from "../shell/src/lib/touch-scroll";
 import { nextQuestion, pick, questionList, refill, withData } from "../shell/src/lib/usecases";
 
 test("CJK and emoji take two cells, an emoji sequence or a flag one cluster, a mark none", () => {
@@ -219,4 +220,32 @@ test("a query's opening comment is filled to the terminal, the question first", 
   expect(refill(sql, "Which town is furthest?", 80)).toBe("-- Question: which town is furthest?\n-- By road, as the map has it.\nSELECT 1; -- one");
   expect(refill(sql, "Which town is furthest?", 24).split("\n").every((l) => l.length <= 24)).toBe(true);
   expect(refill("SELECT 1;", "", 80)).toBe("SELECT 1;");
+});
+
+test("a finger's drag scrolls the terminal by whole lines, and a tap by none", () => {
+  const s = dragScroller(() => 17);
+  // A tap: under the slop, nothing scrolls and nothing glides.
+  s.start(300, 0);
+  expect(s.move(303, 10)).toBe(0);
+  expect(s.dragging()).toBe(false);
+  expect(s.end()).toBe(0);
+  // The finger moves down 100 px: 5 lines up into the history, 15 px owed.
+  s.start(300, 0);
+  expect(s.move(350, 16)).toBe(-2);
+  expect(s.move(400, 32)).toBe(-3);
+  expect(s.dragging()).toBe(true);
+  // Lifted while moving: it glides the same way, slows down, and stops.
+  expect(s.end()).toBeLessThan(0);
+  let lines = 0;
+  let steps = 0;
+  for (let step = s.glide(16); ; step = s.glide(16)) {
+    lines += step.lines;
+    steps++;
+    if (!step.moving) break;
+  }
+  expect(lines).toBeLessThan(0);
+  expect(steps).toBeLessThan(600);
+  // A new touch stops the glide.
+  s.start(100, 5000);
+  expect(s.glide(16).lines).toBe(0);
 });

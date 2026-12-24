@@ -118,7 +118,9 @@ static assets and an R2 bucket.
     and `line-editor.ts`): Enter sends the line to the
     shell, which runs a statement once it ends with `;` and shows the
     continuation prompt meanwhile; Shift+Enter adds a line to what is typed;
-    ↑/↓ recall history (kept in this browser); Ctrl+C copies a selection, or
+    ↑/↓ recall history (kept in this browser); a finger's drag scrolls the
+    scrollback and a flick glides (`touch-scroll.ts`: xterm.js 6 scrolls by
+    the wheel only); Ctrl+C copies a selection, or
     drops what was typed; Ctrl+L clears; Tab and Shift+Tab move the focus out
     of the terminal, to the bar (there is no completion); `.help shortcuts`
     lists every key (the `SHORTCUTS` text in `shell/src/lib/commands.ts`, which the e2e test

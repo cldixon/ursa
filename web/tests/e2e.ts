@@ -3319,6 +3319,45 @@ for (const phone of [false, true]) {
   await pctx.close();
 }
 
+// A phone: a finger's drag scrolls the terminal back through its history
+// (xterm.js 6 scrolls by the wheel only; shell/src/lib/touch-scroll.ts), a
+// drag the other way comes back, and a tap scrolls nothing.
+{
+  const sctx = await watchedContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const p = await sctx.newPage();
+  await p.goto(`${base}/?example=airlines`);
+  await ready(p);
+  await idle(p);
+  const cdp = await sctx.newCDPSession(p);
+  const touch = (type: string, y?: number) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: y === undefined ? [] : [{ x: 195, y }] } as any);
+  const drag = async (from: number, to: number) => {
+    await touch("touchStart", from);
+    for (let i = 1; i <= 10; i++) {
+      await touch("touchMove", from + ((to - from) * i) / 10);
+      await p.waitForTimeout(30);
+    }
+    // Held still before lifting, so no glide follows.
+    await p.waitForTimeout(200);
+    await touch("touchMove", to);
+    await touch("touchEnd");
+    await p.waitForTimeout(100);
+  };
+  const top = () => p.evaluate(() => (window as any).ursaShell.viewportY() as number);
+  const bottom = await top();
+  await touch("touchStart", 400);
+  await touch("touchEnd");
+  await p.waitForTimeout(100);
+  const tapped = await top();
+  await drag(300, 640);
+  const up = await top();
+  await drag(640, 300);
+  await drag(640, 300);
+  const back = await top();
+  check(bottom > 10 && tapped === bottom && up <= bottom - 10 && back === bottom, "a phone: a finger's drag scrolls the terminal's history, and back; a tap scrolls nothing", `first line ${bottom}, after a tap ${tapped}, dragged down ${up}, dragged back ${back}`);
+  check((await errors(p)) === 0, "a phone: scrolling by touch, no error", `${await errors(p)}`);
+  await sctx.close();
+}
+
 // #428: a phone zooms the graph. Two fingers pinch (zoom by the change in
 // their distance, around the point between them, and pan as it moves), one
 // drags, a tap names a node and a double tap fits. Touches are Chromium's own

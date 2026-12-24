@@ -7,12 +7,14 @@
   import { onMount } from "svelte";
   import { charProperties, wcwidth } from "./lib/cells";
   import { xtermTheme } from "./lib/theme";
+  import { attachTouchScroll } from "./lib/touch-scroll";
 
   let { onready }: { onready: (term: Terminal, fit: FitAddon) => void } = $props();
   let element: HTMLElement;
 
   onMount(() => {
     let term: Terminal | undefined;
+    let detachTouch: (() => void) | undefined;
     (async () => {
       // xterm measures the font when it opens: have it loaded first. Its DOM
       // renderer draws the text with the browser's own text rendering (and
@@ -49,9 +51,20 @@
       term.unicode.activeVersion = "ursa";
       term.open(element);
       fit.fit();
+      // xterm.js 6 scrolls by the wheel only: a finger's drag scrolls here.
+      const opened = term;
+      const rows = () => element.querySelector<HTMLElement>(".xterm-rows");
+      detachTouch = attachTouchScroll(
+        element,
+        () => (rows()?.clientHeight ?? 0) / opened.rows || 17,
+        (lines) => opened.scrollLines(lines),
+      );
       onready(term, fit);
     })();
-    return () => term?.dispose();
+    return () => {
+      detachTouch?.();
+      term?.dispose();
+    };
   });
 </script>
 
