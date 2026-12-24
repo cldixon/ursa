@@ -403,13 +403,10 @@ pub struct EdgeScores {
     pub score: Vec<f64>,
 }
 
-/// Every edge row `mask` keeps, ascending, with `scores[e]` (one per row of
-/// `topo`) as its score.
-pub fn edge_rows(topo: &Topology, mask: Option<&EdgeMask>, scores: &[f64]) -> EdgeScores {
-    let m = topo.n_edges();
-    debug_assert_eq!(scores.len(), m);
-    const NONE: u32 = u32::MAX;
-    let mut ends = vec![(NONE, NONE); m];
+/// The two ends of every edge row, by row: the node it leaves and the one it
+/// enters, both `u32::MAX` for a row `mask` leaves out.
+pub(super) fn kept_ends(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<(u32, u32)> {
+    let mut ends = vec![(u32::MAX, u32::MAX); topo.n_edges()];
     let out = topo.out();
     for u in 0..topo.n_nodes() as u32 {
         out.for_each_neighbor_row(u, |v, e| {
@@ -418,9 +415,16 @@ pub fn edge_rows(topo: &Topology, mask: Option<&EdgeMask>, scores: &[f64]) -> Ed
             }
         });
     }
+    ends
+}
+
+/// Every edge row `mask` keeps, ascending, with `scores[e]` (one per row of
+/// `topo`) as its score.
+pub fn edge_rows(topo: &Topology, mask: Option<&EdgeMask>, scores: &[f64]) -> EdgeScores {
+    debug_assert_eq!(scores.len(), topo.n_edges());
     let mut rows = EdgeScores::default();
-    for (e, &(u, v)) in ends.iter().enumerate() {
-        if u != NONE {
+    for (e, (u, v)) in kept_ends(topo, mask).into_iter().enumerate() {
+        if u != u32::MAX {
             rows.src.push(u);
             rows.dst.push(v);
             rows.edge.push(e as u32);

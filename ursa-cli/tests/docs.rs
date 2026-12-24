@@ -450,15 +450,19 @@ fn reference(rows: &[serde_json::Value]) -> String {
          parameters with `=>`. It returns one row per node: the node's `id` and its output \
          columns. `neighbors_agg` does too, from a value per node it reads, and so does a \
          layout, its columns the node's position, `x` and `y`. `bridges`, \
-         `edge_betweenness` and `spanning_tree` return one row per edge instead: the edge's ends, `src` and `dst`, \
-         and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score, \
-         `spanning_tree`'s weight). \
+         `biconnected_components`, `edge_betweenness`, `edge_support`, `truss_number` and `spanning_tree` return one row per \
+         edge instead: the edge's ends, `src` and `dst`, \
+         and its row in the edge table, `edge`, then any value (`biconnected_components`'s \
+         component, `edge_betweenness`'s score, `spanning_tree`'s weight). \
          A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a \
          flow, the edges that carry it and the edges that limit it. `modularity` and \
          `community_stats`, listed with them, score communities given as a query, and \
-         `mixing_matrix` and `rich_club` describe the whole graph in several rows. \
+         `mixing_matrix`, `rich_club`, `dyad_census` and `triad_census` describe the whole \
+         graph in several rows. \
          `betweenness_subset` and `edge_betweenness_subset` return a score per node and per \
          edge, for the paths between two sets of nodes, and `group_betweenness` one row. \
+         `maximal_cliques` returns a row per clique and member. \
+         `global_min_cut` returns the side of each node of the whole graph's lightest cut. \
          `algorithms` runs several per-node functions in one call.\n\n\
          A parameter's default is the SQL literal used when the parameter is left out. \
          `required` means the call must give it. A `string` parameter with choices takes one \

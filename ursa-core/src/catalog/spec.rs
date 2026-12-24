@@ -350,9 +350,11 @@ impl FunctionSpec {
     pub fn output_kind(&self) -> Option<OutputKind> {
         match self.family {
             Family::Algorithm => Some(match self.name {
-                "connected_components" | "label_propagation" | "louvain" | "leiden" => {
-                    OutputKind::Category
-                }
+                "connected_components"
+                | "label_propagation"
+                | "louvain"
+                | "leiden"
+                | "biconnected_components" => OutputKind::Category,
                 _ => OutputKind::Metric,
             }),
             Family::Aggregation => Some(OutputKind::Metric),
@@ -865,6 +867,37 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         build: |_| Call::Bridges,
     },
     FunctionSpec {
+        name: "biconnected_components",
+        family: Family::Algorithm,
+        summary: "The biconnected component (block) of each edge, reading edges as undirected: \
+                  the largest parts of the graph that no single node's removal splits. Two \
+                  edges are in one block when a cycle that repeats no node runs through both; a \
+                  bridge is a block of its own. One (src, dst, edge, component) row per edge, \
+                  ordered by edge. component numbers the blocks from 0 in the order of their \
+                  first rows. All the rows between two nodes, either way, are in one block, and \
+                  a self-loop is in none: NULL. Edges are in one block each, nodes can be in \
+                  several: an articulation point is in one for each of its pieces. For the nodes \
+                  of the blocks, SELECT component, src AS id FROM ... UNION SELECT component, \
+                  dst FROM ....",
+        networkx: Some(
+            "nx.biconnected_component_edges(U) (which edges share a component; a self-loop is \
+             NULL)",
+        ),
+        params: &[],
+        outputs: &[
+            EDGE_KEYS[0],
+            EDGE_KEYS[1],
+            EDGE_KEYS[2],
+            OutputSpec {
+                name: "component",
+                ty: ColumnType::UInt32,
+                nullable: true,
+            },
+        ],
+        shape: Shape::PerEdge,
+        build: |_| Call::BiconnectedComponents,
+    },
+    FunctionSpec {
         name: "edge_betweenness",
         family: Family::Algorithm,
         summary: "Edge betweenness centrality (Brandes): for each edge, the pairs of \
@@ -961,6 +994,48 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         outputs: &[out("core_number", ColumnType::UInt32)],
         shape: Shape::PerNode,
         build: |_| Call::CoreNumber,
+    },
+    FunctionSpec {
+        name: "edge_support",
+        family: Family::Algorithm,
+        summary: "The number of triangles each edge is in, the common neighbours of its two \
+                  ends, reading edges as undirected: one (src, dst, edge, support) row per pair \
+                  of nodes joined either way, edge the first row joining them, src and dst that \
+                  row's, as bridges names it, rows ordered by edge. Parallel rows are one edge, \
+                  and a self-loop has no row. An edge in no triangle has support 0: a tie \
+                  between two people with no friend in common. For the edges that hold together \
+                  in dense groups, use truss_number().",
+        networkx: Some("len(set(U[u]) & set(U[v])) for each edge (u, v), with self-loops removed"),
+        params: &[],
+        outputs: &[
+            EDGE_KEYS[0],
+            EDGE_KEYS[1],
+            EDGE_KEYS[2],
+            out("support", ColumnType::UInt32),
+        ],
+        shape: Shape::PerEdge,
+        build: |_| Call::EdgeSupport,
+    },
+    FunctionSpec {
+        name: "truss_number",
+        family: Family::Algorithm,
+        summary: "The largest k such that the edge is in the k-truss, the largest subgraph in \
+                  which every edge is in k - 2 triangles or more, reading edges as undirected: \
+                  one (src, dst, edge, truss_number) row per pair of nodes joined either way, \
+                  as edge_support gives them. WHERE truss_number >= k is the k-truss, as \
+                  core_number >= k is the k-core; a k-truss is inside the (k - 1)-core and is \
+                  a tighter group, as its ties are backed by common neighbours. An edge in no \
+                  triangle is 2.",
+        networkx: Some("the largest k with the edge in nx.k_truss(U, k), self-loops removed"),
+        params: &[],
+        outputs: &[
+            EDGE_KEYS[0],
+            EDGE_KEYS[1],
+            EDGE_KEYS[2],
+            out("truss_number", ColumnType::UInt32),
+        ],
+        shape: Shape::PerEdge,
+        build: |_| Call::TrussNumber,
     },
     FunctionSpec {
         name: "strength",
@@ -1183,6 +1258,46 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         build: |v| Call::Eccentricity {
             direction: v.direction("direction"),
         },
+    },
+    FunctionSpec {
+        name: "node_reciprocity",
+        family: Family::Algorithm,
+        summary: "The share of a node's edges, in and out, that are reciprocated: twice the \
+                  neighbours it is linked with both ways, over its in-degree plus its \
+                  out-degree. 1 when every node it links to links back and no other does. NULL \
+                  for a node with no edge. Parallel rows are one edge, and self-loops are left \
+                  out. For the whole graph in one number, use reciprocity().",
+        networkx: Some("nx.reciprocity(G, G.nodes) without self-loops"),
+        params: &[],
+        outputs: &[OutputSpec {
+            name: "node_reciprocity",
+            ty: ColumnType::Float64,
+            nullable: true,
+        }],
+        shape: Shape::PerNode,
+        build: |_| Call::NodeReciprocity,
+    },
+    FunctionSpec {
+        name: "directed_triangles",
+        family: Family::Algorithm,
+        summary: "The directed triangles each node is in: cycles counts the 3-cycles (a to b to \
+                  c and back to a), feed_forward the transitive ones (a to b to c, and a to c \
+                  directly). A triangle is a set of three edges, one between each two of three \
+                  nodes, so two nodes linked both ways make two of every triangle they close: \
+                  three nodes all linked both ways are in 2 cycles and 6 feed-forward \
+                  triangles. Each counts once at each of its three nodes, so sum / 3 is the \
+                  number in the graph. Parallel rows are one edge, and self-loops are left out. \
+                  triangle_count() ignores direction.",
+        networkx: Some(
+            "cycles: the 3-node cycles of nx.simple_cycles(G, length_bound=3) at each node",
+        ),
+        params: &[],
+        outputs: &[
+            out("cycles", ColumnType::UInt64),
+            out("feed_forward", ColumnType::UInt64),
+        ],
+        shape: Shape::PerNode,
+        build: |_| Call::DirectedTriangles,
     },
     FunctionSpec {
         name: "layout_fa2",
@@ -1484,6 +1599,24 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             sample: v.optional_float("sample"),
             direction: v.direction("direction"),
         },
+    },
+    FunctionSpec {
+        name: "reciprocity",
+        family: Family::Statistic,
+        summary: "The share of the edges whose reverse is an edge too: 1 when every link is \
+                  returned, 0 when none is. An edge and its reverse both count, so of three \
+                  edges with one pair among them it is 2/3. Parallel rows are one edge, and \
+                  self-loops are left out. NULL with no edge. For each node, use \
+                  node_reciprocity(); for the pairs behind the number, dyad_census().",
+        networkx: Some("nx.overall_reciprocity(G) without self-loops"),
+        params: &[],
+        outputs: &[OutputSpec {
+            name: "reciprocity",
+            ty: ColumnType::Float64,
+            nullable: true,
+        }],
+        shape: Shape::OneRow,
+        build: |_| Call::Reciprocity,
     },
     FunctionSpec {
         name: "describe",

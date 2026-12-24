@@ -569,6 +569,8 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
     ("top_k", &["topk", "top_n"]),
     ("k", &["n_paths", "num_paths"]),
     ("max_paths", &["path_limit", "max_results"]),
+    ("min_size", &["min", "min_nodes", "min_members"]),
+    ("max_cliques", &["clique_limit"]),
     ("min_similarity", &["similarity_cutoff", "min_score"]),
     ("pairs", &["ebunch", "node_pairs"]),
     ("metric", &["similarity_metric", "measure"]),

@@ -1,5 +1,5 @@
-//! Articulation points and bridges: one lowpoint depth-first search over the
-//! simple undirected view.
+//! Articulation points, bridges and biconnected components: one lowpoint
+//! depth-first search over the simple undirected view.
 //!
 //! This is Hopcroft and Tarjan's search (1973), the one NetworkX's
 //! `articulation_points` and `bridges` and igraph's `articulation_points` and
@@ -14,6 +14,13 @@
 //! - `low[c] > disc[p]`: nothing below `c` reaches `p` itself either, so the
 //!   edge `p - c` is the only way across: a bridge of the simple view.
 //!
+//! The *blocks* (biconnected components) fall out of the same test: the tree
+//! edge into a `c` with `low[c] >= disc[p]` is the first of a block, any other
+//! tree edge `p -> c` is in the block of the edge into `p`, and a back edge is
+//! in the block of the tree edge into its lower end. So one number per node,
+//! the block of the edge to its parent, labels every edge
+//! ([`biconnected_components_from`]), with no stack of edges.
+//!
 //! The search is iterative, an explicit stack of `(node, next slot)` frames:
 //! a long path is as deep as it is long, and a recursive search would
 //! overflow the native stack on any graph of real size. It runs serially from
@@ -27,18 +34,19 @@
 //! (a self-loop never connects anything) and collapses rows that join the
 //! same pair. That is all an articulation point depends on. A bridge also
 //! depends on how many edges join its pair, as a pair joined twice is not cut
-//! by losing one ([`bridges_from`] counts them). One search serves both
+//! by losing one ([`bridges_from`] counts them). One search serves the three
 //! functions ([`Lowpoint`]), and the evaluator keeps it for whichever is asked
-//! second.
+//! next.
 
+use super::edge_betweenness::kept_ends;
 use super::triangle::undirected_view;
 use crate::topology::{EdgeMask, Topology, UndirectedCsr};
 
 /// No node: an unvisited node's discovery time, a root's parent.
 const NONE: u32 = u32::MAX;
 
-/// What the lowpoint search leaves behind: enough for [`articulation_points_from`]
-/// and [`bridges_from`], with the search's own per-node arrays dropped.
+/// What the lowpoint search leaves behind: enough for [`articulation_points_from`],
+/// [`bridges_from`] and [`biconnected_components_from`], with the search's own per-node arrays dropped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lowpoint {
     /// Each node's parent in the DFS forest; [`u32::MAX`] for a root.
@@ -51,6 +59,9 @@ pub struct Lowpoint {
     /// How many nodes of each node's component, besides itself, are left
     /// outside the largest of those pieces.
     stranded: Vec<u32>,
+    /// The block of the tree edge from each node up to its parent, named by
+    /// the node its first tree edge enters; [`u32::MAX`] for a root.
+    block: Vec<u32>,
 }
 
 /// Per-node articulation points, as [`articulation_points`] returns them.
@@ -96,6 +107,21 @@ impl Bridges {
     pub fn is_empty(&self) -> bool {
         self.edge.is_empty()
     }
+}
+
+/// The edges of a graph with the biconnected component of each, as parallel
+/// vectors in edge order: every edge row, a self-loop's too.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BiconnectedComponents {
+    /// The dense node the edge row leaves.
+    pub src: Vec<u32>,
+    /// The dense node the edge row enters.
+    pub dst: Vec<u32>,
+    /// The edge row ([`crate::topology::Adjacency::edge_ids`]). Ascending.
+    pub edge: Vec<u32>,
+    /// The row's block, `None` for a self-loop. The blocks are numbered from
+    /// 0 in the order of their first rows.
+    pub component: Vec<Option<u32>>,
 }
 
 /// The lowpoint search over the edges `mask` keeps (`None`: every row), read
@@ -153,6 +179,7 @@ fn search(adj: &UndirectedCsr, weight: Option<&[f64]>) -> (Lowpoint, Option<Vec<
     let mut largest = vec![0u32; n];
     // The nodes in discovery order: a component's are a contiguous run.
     let mut order: Vec<u32> = Vec::with_capacity(n);
+    let mut block = vec![NONE; n];
     // The DFS stack: a node and the next slot of its neighbour list to read.
     let mut stack: Vec<(u32, usize)> = Vec::new();
     let mut time = 0u32;
@@ -227,6 +254,14 @@ fn search(adj: &UndirectedCsr, weight: Option<&[f64]>) -> (Lowpoint, Option<Vec<
         for &v in &order[first..] {
             let v = v as usize;
             let is_root = parent[v] == NONE;
+            if !is_root {
+                // Discovery order: the parent's block is known.
+                let p = parent[v] as usize;
+                block[v] = match low[v] >= disc[p] {
+                    true => v as u32,
+                    false => block[p],
+                };
+            }
             // A non-root keeps one more piece, the one holding its parent:
             // everything of the component not in a separated subtree.
             let rest = if is_root {
@@ -263,6 +298,7 @@ fn search(adj: &UndirectedCsr, weight: Option<&[f64]>) -> (Lowpoint, Option<Vec<
         cut_edge,
         pieces: separated,
         stranded: cut_off,
+        block,
     };
     (lowpoint, weighed.then_some(cut_off_w))
 }
@@ -357,6 +393,60 @@ pub fn bridges_from(topo: &Topology, mask: Option<&EdgeMask>, search: &Lowpoint)
         bridges.dst.push(d);
     }
     bridges
+}
+
+/// The biconnected components of `topo` over the edges `mask` keeps, read as
+/// undirected (see [`biconnected_components_from`]).
+pub fn biconnected_components(topo: &Topology, mask: Option<&EdgeMask>) -> BiconnectedComponents {
+    biconnected_components_from(topo, mask, &lowpoint(topo, mask))
+}
+
+/// The biconnected components read off a finished search over the same `topo`
+/// and `mask`: the block of every kept edge row.
+///
+/// Two edges are in one block when a cycle that repeats no node runs through
+/// both; an edge on no cycle, a bridge of the simple view, is a block of its
+/// own. All the rows that join one pair, whichever way they run, are in one
+/// block. A self-loop joins no two nodes and is in none. The numbers follow
+/// the rows, so they depend on neither the search nor the numbering of the
+/// nodes.
+pub fn biconnected_components_from(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    search: &Lowpoint,
+) -> BiconnectedComponents {
+    let Lowpoint { parent, block, .. } = search;
+    // The number of each block, by the node that names it.
+    let mut number = vec![NONE; topo.n_nodes()];
+    let mut next = 0;
+    let mut out = BiconnectedComponents::default();
+    for (e, (u, v)) in kept_ends(topo, mask).into_iter().enumerate() {
+        if u == NONE {
+            continue;
+        }
+        out.src.push(u);
+        out.dst.push(v);
+        out.edge.push(e as u32);
+        if u == v {
+            out.component.push(None);
+            continue;
+        }
+        // One end is below the other in the search's tree, and the edge is in
+        // the lower end's block. The upper end is in that block too, or is
+        // its top: the parent of the node that names it.
+        let (bu, bv) = (block[u as usize], block[v as usize]);
+        let b = match bv != NONE && (bu == bv || parent[bv as usize] == u) {
+            true => bv,
+            false => bu,
+        };
+        let number = &mut number[b as usize];
+        if *number == NONE {
+            *number = next;
+            next += 1;
+        }
+        out.component.push(Some(*number));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -476,6 +566,84 @@ mod tests {
         (0..m)
             .map(|_| ((next() % n as u64) as u32, (next() % n as u64) as u32))
             .collect()
+    }
+
+    /// Blocks by the definition, on the simple view: two edges that share a
+    /// node `v` are in one block when their other ends stay connected without
+    /// `v`, closed transitively. Numbered by the first row.
+    fn brute_blocks(n: usize, rows: &[(u32, u32)]) -> Vec<Option<u32>> {
+        let mut group: Vec<usize> = (0..rows.len()).collect();
+        for v in 0..n as u32 {
+            let without = components(n, rows, Some(v), |_| false);
+            let at: Vec<(usize, u32)> = (rows.iter().enumerate())
+                .filter(|(_, r)| r.0 != r.1 && (r.0 == v || r.1 == v))
+                .map(|(i, r)| (i, r.0 + r.1 - v))
+                .collect();
+            for &(i, a) in &at {
+                for &(j, b) in &at {
+                    if without[a as usize] == without[b as usize] && group[i] != group[j] {
+                        let (from, to) = (group[i], group[j]);
+                        group
+                            .iter_mut()
+                            .filter(|g| **g == from)
+                            .for_each(|g| *g = to);
+                    }
+                }
+            }
+        }
+        let mut number = BTreeMap::new();
+        (rows.iter().zip(&group))
+            .map(|(r, g)| {
+                let next = number.len() as u32;
+                (r.0 != r.1).then(|| *number.entry(*g).or_insert(next))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn blocks_match_the_definition() {
+        for case in 0..300u64 {
+            let n = 1 + (case % 12) as u32;
+            let rows = random_rows(n, (case % 23) as usize, case + 5);
+            let t = graph(n as usize, &rows);
+            let got = biconnected_components(&t, None);
+            assert_eq!(got.component, brute_blocks(n as usize, &rows), "{rows:?}");
+            let ends: Vec<_> = got
+                .src
+                .iter()
+                .copied()
+                .zip(got.dst.iter().copied())
+                .collect();
+            assert_eq!(ends, rows);
+            // A locality relabel changes no number.
+            let (src, dst) = rows.iter().copied().unzip();
+            let moved = Topology::build_ordered(n as usize, src, dst, crate::NodeOrder::InDegree);
+            assert_eq!(
+                biconnected_components(&moved, None).component,
+                got.component
+            );
+            // A mask is the graph of the rows it keeps.
+            let keep: Vec<bool> = (0..rows.len()).map(|i| i % 3 != 0).collect();
+            let kept: Vec<_> = (rows.iter().zip(&keep))
+                .filter(|r| *r.1)
+                .map(|r| *r.0)
+                .collect();
+            let masked = biconnected_components(&t, Some(&EdgeMask::from_bools(&keep)));
+            assert_eq!(masked.component, brute_blocks(n as usize, &kept));
+            assert!(masked.edge.iter().all(|&e| keep[e as usize]));
+        }
+    }
+
+    /// Deep graphs: a path is one block per edge, closed it is one block.
+    #[test]
+    fn blocks_of_a_long_path_and_cycle() {
+        let n = 300_000u32;
+        let mut rows: Vec<_> = (0..n - 1).map(|v| (v, v + 1)).collect();
+        let blocks = biconnected_components(&graph(n as usize, &rows), None);
+        assert!((0..n - 1).all(|e| blocks.component[e as usize] == Some(e)));
+        rows.push((n - 1, 0));
+        let blocks = biconnected_components(&graph(n as usize, &rows), None);
+        assert!(blocks.component.iter().all(|&c| c == Some(0)));
     }
 
     #[test]

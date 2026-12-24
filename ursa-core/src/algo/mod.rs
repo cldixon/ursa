@@ -21,8 +21,10 @@ mod bfs;
 mod biconnected;
 mod bipartite;
 mod centrality;
+mod cliques;
 mod closeness;
 mod clustering;
+mod cohesion;
 mod communities;
 mod components;
 mod dag;
@@ -31,6 +33,7 @@ mod distances;
 mod edge_betweenness;
 mod flow;
 pub(crate) mod frontier;
+mod global_cut;
 mod group_betweenness;
 mod hits;
 mod hop;
@@ -44,8 +47,10 @@ mod levels;
 mod linked;
 mod louvain;
 mod mixing;
+mod motifs;
 mod multilevel;
 mod neighbor_agg;
+mod node_cut;
 mod pagerank;
 mod personalized;
 mod propagation;
@@ -76,8 +81,9 @@ pub use bfs::{
     shortest_path_weighted_with_cost_masked,
 };
 pub use biconnected::{
-    articulation_points, articulation_points_from, bridges, bridges_from, lowpoint, lowpoint_over,
-    stranded_weight, ArticulationPoints, Bridges, Lowpoint,
+    articulation_points, articulation_points_from, biconnected_components,
+    biconnected_components_from, bridges, bridges_from, lowpoint, lowpoint_over, stranded_weight,
+    ArticulationPoints, BiconnectedComponents, Bridges, Lowpoint,
 };
 pub use bipartite::{
     bipartite_projection, bipartite_sets, max_matching, Matching, NotBipartite, Projection,
@@ -86,6 +92,7 @@ pub use bipartite::{
 pub use centrality::{
     eigenvector, katz, strength, PowerIteration, RISING_ROUNDS as KATZ_RISING_ROUNDS,
 };
+pub use cliques::{maximal_cliques, Cliques, TooManyCliques};
 pub use closeness::{
     closeness, closeness_directed, closeness_weighted, closeness_weighted_directed, harmonic,
     harmonic_weighted,
@@ -93,6 +100,7 @@ pub use closeness::{
 pub use clustering::{
     clustering_coefficient, clustering_from_degrees, clustering_from_triangles, weighted_clustering,
 };
+pub use cohesion::{edge_support, truss_number, EdgeCounts};
 pub use communities::{community_totals, CommunityTotals};
 pub use components::{connected_components_strong, connected_components_weak};
 pub use dag::{
@@ -108,6 +116,7 @@ pub use flow::{
     max_flow, max_flow_between, max_flow_edges, max_flow_edges_between, EdgeFlows, FlowError,
     MaxFlow, MAX_HOPS_SUPPORTED,
 };
+pub use global_cut::{global_min_cut, GlobalMinCut, TooMuchWork, GLOBAL_CUT_MAX_WORK};
 pub use group_betweenness::group_betweenness;
 pub use hits::{avg_neighbor_degree, hits, Hits};
 pub use hop::{
@@ -131,11 +140,16 @@ pub use louvain::{
 };
 pub(crate) use mixing::EdgeEnds;
 pub use mixing::{mixing_matrix, rich_club, Mixing, RichClub};
+pub use motifs::{
+    directed_triangles, dyad_census, node_reciprocity, triad_census, DirectedTriangles, Dyads,
+    TRIADS,
+};
 pub use multilevel::{
     edge_of_key, edge_order_by_degree, edge_order_by_degree_keys, layout_fa2_multilevel,
     Fa2Multilevel, LevelEdges, MultilevelParams, OrderKeys, ReadEdges,
 };
 pub use neighbor_agg::{neighbor_aggregate, AggKind};
+pub use node_cut::min_node_cut;
 pub use pagerank::{pagerank, pagerank_weighted, PageRank, PageRankParams};
 #[doc(hidden)]
 pub use pagerank::{pagerank_pull, pagerank_with_budget};

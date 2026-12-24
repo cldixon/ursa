@@ -90,6 +90,7 @@ fn the_catalog_lists_every_function() {
             "avg_neighbor_degree",
             "avg_path_length",
             "betweenness",
+            "biconnected_components",
             "bridges",
             "closeness",
             "clustering_coefficient",
@@ -99,8 +100,10 @@ fn the_catalog_lists_every_function() {
             "density",
             "describe",
             "diameter",
+            "directed_triangles",
             "eccentricity",
             "edge_betweenness",
+            "edge_support",
             "efficiency",
             "eigenvector",
             "harmonic",
@@ -112,12 +115,15 @@ fn the_catalog_lists_every_function() {
             "leiden",
             "louvain",
             "neighbors_agg",
+            "node_reciprocity",
             "pagerank",
+            "reciprocity",
             "robustness",
             "spanning_tree",
             "strength",
             "transitivity",
             "triangle_count",
+            "truss_number",
         ]
     );
 }
@@ -300,8 +306,13 @@ fn weights_directions_and_dtypes_are_where_listed() {
         "connected_components",
         "robustness",
         "spanning_tree",
+        "edge_support",
+        "truss_number",
         "transitivity",
         "hits",
+        "reciprocity",
+        "node_reciprocity",
+        "directed_triangles",
     ] {
         assert!(lookup(name).unwrap().directions().is_empty(), "{name}");
     }
@@ -335,11 +346,16 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             // Its columns are the edge keys, which carry roles of their own;
             // a value column would be a metric.
             ("bridges", Some(Metric)),
+            // Which block the edge is in.
+            ("biconnected_components", Some(Category)),
             // Its value column, after the keys, is a metric.
             ("edge_betweenness", Some(Metric)),
             // As edge_betweenness: the keys, then the edge's weight.
             ("spanning_tree", Some(Metric)),
             ("core_number", Some(Metric)),
+            // As edge_betweenness: the keys, then a count per edge.
+            ("edge_support", Some(Metric)),
+            ("truss_number", Some(Metric)),
             ("strength", Some(Metric)),
             ("eigenvector", Some(Metric)),
             ("katz", Some(Metric)),
@@ -348,6 +364,8 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             ("hits", Some(Metric)),
             ("avg_neighbor_degree", Some(Metric)),
             ("eccentricity", Some(Metric)),
+            ("node_reciprocity", Some(Metric)),
+            ("directed_triangles", Some(Metric)),
             ("layout_fa2", None),
             ("layout_fr", None),
             ("neighbors_agg", Some(Metric)),
@@ -357,6 +375,7 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             ("transitivity", None),
             ("assortativity", None),
             ("efficiency", None),
+            ("reciprocity", None),
             ("describe", None),
         ]
     );
