@@ -13,8 +13,17 @@ use crate::prefetch::prefetch;
 pub(crate) const DEFAULT_SEED: u64 = 0x5EED_5EED_5EED_5EED;
 
 /// `splitmix64` — a well-distributed 64-bit generator with a tiny state.
-struct SplitMix64 {
+pub(crate) struct SplitMix64 {
     state: u64,
+}
+
+/// What each draw adds to the state.
+const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// The splitmix64 sequence of `seed` from draw number `i` on: the state only
+/// counts, so any draw can be reached at once.
+pub(crate) fn splitmix64_at(seed: u64, i: u64) -> SplitMix64 {
+    SplitMix64::new(seed.wrapping_add(i.wrapping_mul(GAMMA)))
 }
 
 impl SplitMix64 {
@@ -22,8 +31,24 @@ impl SplitMix64 {
         SplitMix64 { state: seed }
     }
 
-    fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    /// The stream of item `key` under `seed`: each item's draws are its own,
+    /// whichever thread makes them and in whatever order. Both are hashed, so
+    /// streams of neighbouring keys do not overlap.
+    pub(crate) fn keyed(seed: u64, key: u64) -> Self {
+        let base = SplitMix64::new(seed ^ 0xA076_1D64_78BD_642F).next_u64();
+        SplitMix64::new(SplitMix64::new(base ^ key).next_u64())
+    }
+
+    /// Stream number `i` of `seed`, for work cut into parts that each draw
+    /// numbers of their own: the start is hashed, so that the streams of near
+    /// seeds and parts are far apart.
+    pub(crate) fn stream(seed: u64, i: u64) -> Self {
+        let start = SplitMix64::new(seed ^ 0xA076_1D64_78BD_642F).next_u64();
+        SplitMix64::new(SplitMix64::new(start ^ i).next_u64())
+    }
+
+    pub(crate) fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(GAMMA);
         let mut z = self.state;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -34,6 +59,24 @@ impl SplitMix64 {
     /// negligible for the vertex-count bounds these kernels use.
     fn below(&mut self, bound: usize) -> usize {
         (self.next_u64() % bound as u64) as usize
+    }
+
+    /// Uniform in `[0, bound)`, without bias at any bound (Lemire, "Fast
+    /// random integer generation in an interval", 2019). `bound` must be
+    /// non-zero.
+    pub(crate) fn below_u64(&mut self, bound: u64) -> u64 {
+        loop {
+            let wide = u128::from(self.next_u64()) * u128::from(bound);
+            let low = wide as u64;
+            if low >= bound || low >= bound.wrapping_neg() % bound {
+                return (wide >> 64) as u64;
+            }
+        }
+    }
+
+    /// Uniform in `[0, 1)`, a multiple of 2^-53.
+    pub(crate) fn unit(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
     }
 }
 

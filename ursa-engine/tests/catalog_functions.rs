@@ -213,7 +213,8 @@ async fn algorithms_errors() {
              pagerank, connected_components, triangle_count, clustering_coefficient, \
              betweenness, closeness, harmonic, label_propagation, louvain, leiden, articulation_points, \
              core_number, strength, eigenvector, katz, robustness, hits, avg_neighbor_degree, \
-             eccentricity, node_reciprocity, directed_triangles, layout_fa2, layout_fr",
+             eccentricity, node_reciprocity, directed_triangles, constraint, effective_size, \
+             local_efficiency, fastrp, layout_fa2, layout_fr",
         ),
         (
             "SELECT * FROM algorithms(karate, pagerank(0.9))",
@@ -591,6 +592,7 @@ spanning_tree,algorithm
 core_number,algorithm
 edge_support,algorithm
 truss_number,algorithm
+local_bridges,algorithm
 strength,algorithm
 eigenvector,algorithm
 katz,algorithm
@@ -600,6 +602,10 @@ avg_neighbor_degree,algorithm
 eccentricity,algorithm
 node_reciprocity,algorithm
 directed_triangles,algorithm
+constraint,algorithm
+effective_size,algorithm
+local_efficiency,algorithm
+fastrp,algorithm
 layout_fa2,layout
 layout_fr,layout
 neighbors_agg,aggregation
@@ -642,7 +648,13 @@ betweenness_subset,traversal
 edge_betweenness_subset,traversal
 group_betweenness,traversal
 maximal_cliques,traversal
+rewire,traversal
 algorithms,combinator
+erdos_renyi,generator
+barabasi_albert,generator
+watts_strogatz,generator
+rmat,generator
+stochastic_block_model,generator
 weakly_connected_component,algorithm
 strongly_connected_component,algorithm
 local_clustering_coefficient,algorithm
@@ -694,11 +706,11 @@ partition,expression,NULL
         "\
 family,functions
 aggregation,1
-algorithm,31
+algorithm,36
 combinator,1
 layout,2
 statistic,8
-traversal,31
+traversal,32
 "
     );
     assert_eq!(
@@ -708,7 +720,7 @@ traversal,31
         )
         .await,
         "name\nall_shortest_paths\navg_neighbor_degree\navg_path_length\nbetweenness\nbetweenness_subset\nbipartite_projection\ncloseness\ndegree\ndensity\n\
-         describe\ndiameter\ndistances\neccentricity\nedge_betweenness\nedge_betweenness_subset\nefficiency\neigenvector\n\
+         describe\ndiameter\ndistances\neccentricity\nedge_betweenness\nedge_betweenness_subset\nefficiency\neigenvector\nfastrp\n\
          group_betweenness\nharmonic\nhop\nk_shortest_paths\nkatz\nlongest_path\nmax_flow\nmax_flow_edges\nmin_cut\nmin_node_cut\nneighbors_agg\nnode_connectivity\nnode_similarity\npagerank\n\
          personalized_pagerank\nrandom_walk\nshortest_path\nstrength\n\
          topological_sort\n"
@@ -885,6 +897,11 @@ maximal_cliques,min_size,integer,3
 maximal_cliques,max_cliques,integer,1000000
 maximal_cliques,exclude,node ids,NULL
 maximal_cliques,exclude_edges,query,NULL
+rewire,swaps,integer or NULL,NULL
+rewire,direction,string,'out'
+rewire,seed,integer or NULL,NULL
+rewire,exclude,node ids,NULL
+rewire,exclude_edges,query,NULL
 "
     );
     assert_eq!(
@@ -995,6 +1012,8 @@ group_betweenness,group_betweenness,Float64
 maximal_cliques,clique,Int64
 maximal_cliques,size,Int64
 maximal_cliques,id,Int64 or Utf8
+rewire,src,Int64 or Utf8
+rewire,dst,Int64 or Utf8
 "
     );
     assert_eq!(
@@ -1087,17 +1106,19 @@ async fn trivial_layouts_are_hidden() {
     let per_node = "degree, pagerank, connected_components, triangle_count, \
                     clustering_coefficient, betweenness, closeness, harmonic, label_propagation, louvain, leiden, \
                     articulation_points, core_number, strength, eigenvector, katz, robustness, \
-                    hits, avg_neighbor_degree, eccentricity, node_reciprocity, directed_triangles, layout_fa2, layout_fr";
+                    hits, avg_neighbor_degree, eccentricity, node_reciprocity, directed_triangles, constraint, effective_size, \
+             local_efficiency, fastrp, layout_fa2, layout_fr";
     let all = "degree, pagerank, connected_components, triangle_count, clustering_coefficient, \
                betweenness, closeness, harmonic, label_propagation, louvain, leiden, articulation_points, bridges, biconnected_components, \
-               edge_betweenness, spanning_tree, core_number, edge_support, truss_number, strength, eigenvector, katz, robustness, hits, \
-               avg_neighbor_degree, eccentricity, node_reciprocity, directed_triangles, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
+               edge_betweenness, spanning_tree, core_number, edge_support, truss_number, local_bridges, strength, eigenvector, katz, robustness, hits, \
+               avg_neighbor_degree, eccentricity, node_reciprocity, directed_triangles, constraint, effective_size, \
+             local_efficiency, fastrp, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
                diameter, transitivity, assortativity, efficiency, reciprocity, describe, hop, shortest_path, distances, random_walk, \
                induced_edges, max_flow, max_flow_edges, min_cut, node_connectivity, min_node_cut, global_min_cut, personalized_pagerank, \
                topological_sort, find_cycle, longest_path, node_similarity, \
                k_shortest_paths, all_shortest_paths, bipartite_projection, bipartite_sets, \
                max_matching, modularity, community_stats, mixing_matrix, rich_club, dyad_census, triad_census, \
-               betweenness_subset, edge_betweenness_subset, group_betweenness, maximal_cliques, algorithms";
+               betweenness_subset, edge_betweenness_subset, group_betweenness, maximal_cliques, rewire, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
     let unknown_nested = |name: &str| {

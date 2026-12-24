@@ -6,8 +6,8 @@ use std::hash::{Hash, Hasher};
 
 use super::eval::OutputDtype;
 use super::spec::{
-    lookup, parse_direction, ColumnType, FunctionSpec, ParamSpec, ParamType, Range, Value,
-    FUNCTIONS,
+    lookup, parse_direction, ColumnType, FunctionSpec, NumberList, ParamSpec, ParamType, Range,
+    Value, FUNCTIONS, MAX_LIST,
 };
 use crate::algo::AggKind;
 use crate::topology::Direction;
@@ -23,7 +23,8 @@ pub enum Arg {
     Int(i128),
     Float(f64),
     Str(String),
-    /// Anything else (a list, an object, an expression): always the wrong type.
+    List(Vec<Arg>),
+    /// Anything else (an object, an expression): always the wrong type.
     Other,
 }
 
@@ -47,6 +48,8 @@ pub enum Expected {
     Bool,
     /// A boolean or null ([`ParamType::OptionalBool`]).
     BoolOrNull,
+    /// A list of 1 to [`MAX_LIST`] finite numbers ([`ParamType::NumberList`]).
+    NumberList,
 }
 
 /// What is wrong with an argument.
@@ -98,6 +101,7 @@ impl fmt::Display for ParamError {
                     Expected::Seed => "a non-negative integer or null",
                     Expected::Bool => "a boolean",
                     Expected::BoolOrNull => "a boolean or null",
+                    Expected::NumberList => "a list of 1 to 16 finite numbers",
                 };
                 write!(f, "{function}(): '{param}' must be {want}")
             }
@@ -164,6 +168,10 @@ pub enum Call {
     CoreNumber,
     EdgeSupport,
     TrussNumber,
+    LocalBridges,
+    Constraint,
+    EffectiveSize,
+    LocalEfficiency,
     Closeness {
         /// Which way distance is measured: from the node (`Out`), to it (`In`),
         /// or ignoring direction (`Both`).
@@ -320,6 +328,16 @@ pub enum Call {
     Reciprocity,
     NodeReciprocity,
     DirectedTriangles,
+    FastRp {
+        dimensions: u32,
+        /// One per iteration.
+        iteration_weights: NumberList,
+        normalization_strength: f64,
+        /// The neighbours averaged over: `Out`, `In`, or `Both` (the
+        /// undirected view).
+        direction: Direction,
+        seed: Option<u64>,
+    },
 }
 
 fn opt_u64(v: Option<u64>) -> Value {
@@ -360,6 +378,10 @@ impl Call {
             Call::CoreNumber => "core_number",
             Call::EdgeSupport => "edge_support",
             Call::TrussNumber => "truss_number",
+            Call::LocalBridges => "local_bridges",
+            Call::Constraint => "constraint",
+            Call::EffectiveSize => "effective_size",
+            Call::LocalEfficiency => "local_efficiency",
             Call::Closeness { .. } => "closeness",
             Call::Harmonic { .. } => "harmonic",
             Call::Betweenness { .. } => "betweenness",
@@ -388,6 +410,7 @@ impl Call {
             Call::Reciprocity => "reciprocity",
             Call::NodeReciprocity => "node_reciprocity",
             Call::DirectedTriangles => "directed_triangles",
+            Call::FastRp { .. } => "fastrp",
         }
     }
 
@@ -397,13 +420,15 @@ impl Call {
     }
 
     /// The type of output `field`: its spec's, but for `degree`, a count,
-    /// whose normalized form is a share of the other nodes.
+    /// whose normalized form is a share of the other nodes, and `fastrp`,
+    /// whose vectors are as long as the call says.
     pub fn output_type(&self, field: usize) -> Option<ColumnType> {
         let ty = self.spec().outputs.get(field)?.ty;
         Some(match self {
             Call::Degree {
                 normalized: true, ..
             } => ColumnType::Float64,
+            Call::FastRp { dimensions, .. } => ColumnType::Vector(*dimensions),
             _ => ty,
         })
     }
@@ -447,7 +472,8 @@ impl Call {
                 | Call::Assortativity { direction, .. }
                 | Call::AvgNeighborDegree { direction }
                 | Call::Efficiency { direction, .. }
-                | Call::Eccentricity { direction },
+                | Call::Eccentricity { direction }
+                | Call::FastRp { direction, .. },
                 "direction",
             ) => dir(*direction),
             (
@@ -488,7 +514,8 @@ impl Call {
                 | Call::Leiden { seed, .. }
                 | Call::LayoutFa2 { seed, .. }
                 | Call::LayoutFr { seed, .. }
-                | Call::Robustness { seed, .. },
+                | Call::Robustness { seed, .. }
+                | Call::FastRp { seed, .. },
                 "seed",
             ) => opt_u64(*seed),
             (Call::Louvain { resolution, .. } | Call::Leiden { resolution, .. }, "resolution") => {
@@ -530,6 +557,20 @@ impl Call {
                 approximate.map_or(Value::Null, Value::Bool)
             }
             (Call::Closeness { wf_improved, .. }, "wf_improved") => Value::Bool(*wf_improved),
+            (Call::FastRp { dimensions, .. }, "dimensions") => Value::UInt(u64::from(*dimensions)),
+            (
+                Call::FastRp {
+                    iteration_weights, ..
+                },
+                "iteration_weights",
+            ) => Value::List(*iteration_weights),
+            (
+                Call::FastRp {
+                    normalization_strength,
+                    ..
+                },
+                "normalization_strength",
+            ) => Value::Float(*normalization_strength),
             (Call::Describe { full, .. }, "full") => Value::Bool(*full),
             (Call::Describe { touched, .. }, "nodes") => {
                 Value::Str(if *touched { "touched" } else { "all" })
@@ -567,6 +608,13 @@ impl Call {
                     4,
                     param.ty.choices().iter().position(|c| *c == s).unwrap_or(0) as u64,
                 ),
+                // Its length, then its numbers.
+                Value::List(list) => {
+                    let numbers = list.as_slice();
+                    bits.extend([5, numbers.len() as u64]);
+                    bits.extend(numbers.iter().map(|x| x.to_bits()));
+                    continue;
+                }
             };
             bits.extend([tag, v]);
         }
@@ -673,6 +721,13 @@ impl Values {
         }
     }
 
+    pub(crate) fn list(&self, name: &str) -> NumberList {
+        match self.get(name) {
+            Value::List(list) => list,
+            other => panic!("{name} is not a list: {other:?}"),
+        }
+    }
+
     pub(crate) fn direction(&self, name: &str) -> Direction {
         parse_direction(self.str(name)).expect("a direction is validated")
     }
@@ -729,6 +784,20 @@ fn check_type(param: &ParamSpec, arg: Arg) -> Result<Value, ParamErrorKind> {
             Arg::Null => Ok(Value::Null),
             Arg::Bool(b) => Ok(Value::Bool(b)),
             _ => expected(Expected::BoolOrNull),
+        },
+        ParamType::NumberList => match arg {
+            Arg::List(items) if (1..=MAX_LIST).contains(&items.len()) => {
+                let numbers = items.into_iter().map(|x| match x {
+                    Arg::Int(i) => Some(i as f64),
+                    Arg::Float(f) if f.is_finite() => Some(f),
+                    _ => None,
+                });
+                match numbers.collect::<Option<Vec<f64>>>() {
+                    Some(numbers) => Ok(Value::List(NumberList::new(&numbers))),
+                    None => expected(Expected::NumberList),
+                }
+            }
+            _ => expected(Expected::NumberList),
         },
         ParamType::Choice(_) | ParamType::Direction(_) | ParamType::Dtype => {
             let choices = param.ty.choices();

@@ -425,13 +425,14 @@ fn code(text: &str) -> String {
     format!("`{text}`")
 }
 
-const FAMILIES: [(&str, &str); 6] = [
+const FAMILIES: [(&str, &str); 7] = [
     ("algorithm", "Algorithms"),
     ("statistic", "Statistics"),
     ("aggregation", "Neighbour aggregation"),
     ("layout", "Layouts"),
     ("traversal", "Traversals"),
     ("combinator", "Combining functions"),
+    ("generator", "Generators"),
 ];
 
 /// The reference page, from the rows of `ursa_functions()`.
@@ -449,11 +450,13 @@ fn reference(rows: &[serde_json::Value]) -> String {
          An algorithm or a statistic takes the graph as its first argument, then named \
          parameters with `=>`. It returns one row per node: the node's `id` and its output \
          columns. `neighbors_agg` does too, from a value per node it reads, and so does a \
-         layout, its columns the node's position, `x` and `y`. `bridges`, \
-         `biconnected_components`, `edge_betweenness`, `edge_support`, `truss_number` and `spanning_tree` return one row per \
+         layout, its columns the node's position, `x` and `y`, and `fastrp`, whose one column \
+         is a list, the node's vector. `bridges`, \
+         `biconnected_components`, `edge_betweenness`, `edge_support`, `truss_number`, \
+         `local_bridges` and `spanning_tree` return one row per \
          edge instead: the edge's ends, `src` and `dst`, \
          and its row in the edge table, `edge`, then any value (`biconnected_components`'s \
-         component, `edge_betweenness`'s score, `spanning_tree`'s weight). \
+         component, `edge_betweenness`'s score, `local_bridges`'s span, `spanning_tree`'s weight). \
          A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a \
          flow, the edges that carry it and the edges that limit it. `modularity` and \
          `community_stats`, listed with them, score communities given as a query, and \
@@ -463,7 +466,9 @@ fn reference(rows: &[serde_json::Value]) -> String {
          edge, for the paths between two sets of nodes, and `group_betweenness` one row. \
          `maximal_cliques` returns a row per clique and member. \
          `global_min_cut` returns the side of each node of the whole graph's lightest cut. \
-         `algorithms` runs several per-node functions in one call.\n\n\
+         `rewire` returns the edges of a random graph with the same degrees. \
+         `algorithms` runs several per-node functions in one call. A generator takes no graph: \
+         it returns the edges of a random one, to define a graph over.\n\n\
          A parameter's default is the SQL literal used when the parameter is left out. \
          `required` means the call must give it. A `string` parameter with choices takes one \
          of them, quoted: `direction => 'both'`. An `expression` parameter takes an \
@@ -475,7 +480,7 @@ fn reference(rows: &[serde_json::Value]) -> String {
          such as `'7'`; floats (even `2.0`), booleans and dates are refused. On a graph with \
          string ids, an integer is taken as its string. A NULL, or an id not in the graph, \
          matches no node.\n\n\
-         Every function also takes `exclude` and `exclude_edges`, to run on the graph with \
+         Every function of a graph also takes `exclude` and `exclude_edges`, to run on the graph with \
          some nodes or edges left out, without defining a second graph: \
          `connected_components(flights, exclude => (SELECT id FROM airports WHERE code = \
          'DEN'))`. An excluded node leaves the graph with every edge at it, as NetworkX's \
@@ -534,7 +539,10 @@ fn function_section(row: &serde_json::Value) -> String {
     let params = list(row, "parameters");
 
     // The call, with every parameter at its default.
-    let mut call = vec!["graph".to_string()];
+    let mut call = match text(row, "family") {
+        "generator" => vec![],
+        _ => vec!["graph".to_string()],
+    };
     // Every function's exclusions are said once, above.
     let shown = |p: &&serde_json::Value| {
         !matches!(text(p, "name"), "exclude" | "exclude_edges" | "partition")

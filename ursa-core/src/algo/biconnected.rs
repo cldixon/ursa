@@ -64,6 +64,16 @@ pub struct Lowpoint {
     block: Vec<u32>,
 }
 
+impl Lowpoint {
+    /// Whether the edge between the neighbours `a` and `b` is a bridge of the
+    /// simple view: the only way from one to the other, however many rows
+    /// join them.
+    pub(super) fn is_only_way(&self, a: u32, b: u32) -> bool {
+        let below = |c: u32, p: u32| self.cut_edge[c as usize] && self.parent[c as usize] == p;
+        below(a, b) || below(b, a)
+    }
+}
+
 /// Per-node articulation points, as [`articulation_points`] returns them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArticulationPoints {
