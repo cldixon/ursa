@@ -1893,7 +1893,9 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     const added = n1 - n0;
     if (added > 0 && added <= MAX_FRESH && kind !== "undo") {
       markFresh(Array.from({ length: added }, (_, i) => n0 + i), theirs);
-      bringing = { closer: theirs };
+      // The camera goes to another client's step only: the user's own is
+      // beside what they pointed at, and the view stays under their hand.
+      bringing = theirs ? { closer: true } : null;
     }
     // A few nodes stay where they start, which is where a preview had them:
     // the layout would pull them in among their neighbour's others.
