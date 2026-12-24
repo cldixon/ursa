@@ -1034,3 +1034,52 @@ fn searches_are_thread_count_independent() {
         );
     }
 }
+
+/// The weighted searches from one source are one function of the graph and
+/// the weights (URSA-105): Dijkstra to the end on one thread, or handed to
+/// delta-stepping after any number of edges on any number of threads. The
+/// distances are the same bits, and so are the paths, zero weights, ties and
+/// unreachable nodes among them.
+#[test]
+fn weighted_searches_are_thread_count_independent() {
+    use ursa_core::algo::{dijkstra_distances, distances, shortest_path_weighted_with_cost};
+    use ursa_core::set_delta_stepping_min_edges;
+    // Two edges a node: about a fifth of the nodes are out of reach.
+    let (n, m) = (20_000, 40_000);
+    let t = seeded_graph(n, m);
+    let rounding = |i: usize| 0.1 + (i * 7919 % 1000) as f64 / 1000.0;
+    let ties = |i: usize| (i * 7919 % 4) as f64;
+    for (name, w) in [
+        ("rounding", (0..m).map(rounding).collect::<Vec<f64>>()),
+        ("zeros and ties", (0..m).map(ties).collect()),
+        ("ties", (0..m).map(|i| 1.0 + ties(i)).collect()),
+    ] {
+        for dir in [Direction::Out, Direction::Both] {
+            let all = || {
+                let d = dijkstra_distances(&t, &w, 0, dir);
+                let bits: Vec<u64> = d.iter().map(|x| x.to_bits()).collect();
+                let paths: Vec<_> = (1..n as u32)
+                    .step_by(1999)
+                    .map(|end| shortest_path_weighted_with_cost(&t, &w, 0, end, dir))
+                    .collect();
+                (bits, distances(&t, Some(&w), 0, None, dir), paths)
+            };
+            set_delta_stepping_min_edges(Some(u64::MAX));
+            let reference = on_pool(1, all);
+            if dir == Direction::Out {
+                let unreached = f64::INFINITY.to_bits();
+                assert!(reference.0.contains(&unreached), "{name}: all are reached");
+            }
+            for handover in [1, 10_000] {
+                set_delta_stepping_min_edges(Some(handover));
+                for threads in [1, 2, 3, 4, 8] {
+                    assert!(
+                        on_pool(threads, all) == reference,
+                        "{name} {dir:?} diverged at {threads} threads after {handover} edges"
+                    );
+                }
+            }
+            set_delta_stepping_min_edges(None);
+        }
+    }
+}

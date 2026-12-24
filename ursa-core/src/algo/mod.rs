@@ -27,6 +27,7 @@ mod communities;
 mod components;
 mod dag;
 mod degree;
+pub(crate) mod delta_stepping;
 mod distances;
 mod edge_betweenness;
 mod flow;
@@ -64,7 +65,9 @@ mod subrounds;
 pub mod trace;
 pub use rng::sample_indices;
 mod triangle;
+pub mod triangle_match;
 mod undirected;
+pub mod walks;
 mod warm;
 
 pub use betweenness::{
@@ -147,7 +150,7 @@ pub use similarity::{
     Similarities, SimilarityLimits, SimilarityMetric,
 };
 pub use spanning_tree::{spanning_tree, Objective};
-pub use subgraph::{without_nodes, Subgraph};
+pub use subgraph::{nodes_by_first_edge, without_nodes, Subgraph};
 pub use triangle::{
     per_node_triangles, triangle_count, triangles_and_degrees, triangles_only, undirected_view,
     UndirectedView,

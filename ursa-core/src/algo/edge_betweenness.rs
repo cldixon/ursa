@@ -17,7 +17,7 @@
 //! scores `0.0`. The weighted form counts two paths as tied only when their
 //! total costs are exactly float-equal.
 //!
-//! `sample = Some(frac)` runs from the node kernel's `seed`-shuffled subset of
+//! `sample = Some(frac)` runs from the node kernel's `seed`-derived random subset of
 //! `⌈frac · n⌉` sources and scales by `n / k`.
 //!
 //! A source with no kept out-edge reaches nothing and credits nothing, so it

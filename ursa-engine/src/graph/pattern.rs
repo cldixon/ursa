@@ -1331,6 +1331,22 @@ pub struct Segment {
     pub targets: Option<Starts>,
 }
 
+/// A pattern of three edges between three nodes, one for each pair, matched
+/// on the graph index (URSA-80; see [`super::triangles`]): a relation named
+/// `var` with a row per match, its columns the nodes' keys.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Triangle {
+    pub var: String,
+    /// The edge table, and its source and destination columns.
+    pub edges: TableReference,
+    pub source: String,
+    pub destination: String,
+    /// The nodes and their keys, in the order of the relation's columns.
+    pub nodes: [(String, VarColumn); 3],
+    /// The edges from each node to the next, the last back to the first.
+    pub steps: [super::triangles::Step; 3],
+}
+
 /// What the query reads and binds, from its conditions and `COLUMNS`: what
 /// decides which edges are expanded through the graph index (see the module
 /// docs). The default plans joins, as a pattern was planned before.
@@ -1348,6 +1364,10 @@ pub struct Usage {
     /// The edge tables whose index is kept between queries: the ones fixed
     /// edges may be expanded on. Empty: every edge is joined.
     pub indexed: BTreeSet<TableReference>,
+    /// Whether a triangle may be matched by [`super::triangles`]: the
+    /// session lets it, and no condition reads one variable alone (it may
+    /// keep few of its rows, and a join then reads only what they meet).
+    pub triangles: bool,
 }
 
 /// Where a segment's start nodes come from.
@@ -1377,6 +1397,9 @@ pub struct Lowered {
     /// The edges searched on the graph index, joined to their end nodes in
     /// every branch. A segment's [`Starts::After`] names an earlier one.
     pub segments: Vec<Segment>,
+    /// The whole pattern, when it is a triangle matched on the graph index:
+    /// its edges are then neither joined nor segments.
+    pub triangle: Option<Triangle>,
     /// The nodes whose sources are not joined: their keys are segment columns.
     pub aliases: Vec<Alias>,
     /// One per orientation of the undirected edges: the joins of each branch
@@ -2255,7 +2278,18 @@ fn lower_one(
             planned.push((*s, false, Starts::Node));
         }
     }
-    let is_expanded = |i: usize| planned.iter().any(|(s, ..)| *s == i);
+    // Or the pattern is a triangle that no node is bound in.
+    let triangle = triangle_of(&order, &steps, bindings, usage)
+        .filter(|(e, nodes, _)| planned.is_empty() && nodes.iter().all(|n| known(e, n)))
+        .map(|(e, nodes, steps)| Triangle {
+            var: "__ursa_triangle".to_string(),
+            edges: e.table.clone(),
+            source: e.source.clone(),
+            destination: e.destination.clone(),
+            nodes: nodes.map(|n| (n.to_string(), key(n))),
+            steps,
+        });
+    let is_expanded = |i: usize| triangle.is_some() || planned.iter().any(|(s, ..)| *s == i);
 
     let reverse = |d: Direction| match d {
         Direction::Right => Direction::Left,
@@ -2338,7 +2372,12 @@ fn lower_one(
                 };
                 Some((segment.var.clone(), column.to_string()))
             });
-        if let Some(column) = at {
+        let corner = || {
+            let t = triangle.as_ref()?;
+            let i = t.nodes.iter().position(|(n, _)| n == var)?;
+            Some((t.var.clone(), super::triangles::NODES[i].to_string()))
+        };
+        if let Some(column) = at.or_else(corner) {
             aliases.push(Alias {
                 var: var.clone(),
                 column,
@@ -2367,7 +2406,12 @@ fn lower_one(
     let mut sources = Vec::new();
     for var in &order {
         let b = &bindings[var];
-        if b.is_edge && planned.iter().any(|(s, ..)| &steps[*s].edge == var) {
+        if b.is_edge
+            && steps
+                .iter()
+                .zip(0..)
+                .any(|(s, i)| &s.edge == var && is_expanded(i))
+        {
             continue;
         }
         let (table, columns) = if b.is_edge {
@@ -2406,6 +2450,13 @@ fn lower_one(
                 if a != b {
                     joins.push(Join::Equal(a, b));
                 }
+            }
+        }
+        for (i, (node, _)) in triangle.iter().flat_map(|t| t.nodes.iter().enumerate()) {
+            let name = super::triangles::NODES[i].to_string();
+            let (a, b) = (("__ursa_triangle".to_string(), name), at(node));
+            if a != b {
+                joins.push(Join::Equal(a, b));
             }
         }
         for (i, step) in steps.iter().enumerate() {
@@ -2507,6 +2558,7 @@ fn lower_one(
     Ok(Lowered {
         sources,
         segments,
+        triangle,
         aliases,
         branches,
         union,
@@ -2516,6 +2568,64 @@ fn lower_one(
         edges,
         shared: BTreeMap::new(),
     })
+}
+
+/// The edge table, the nodes and the steps between them (each to the next,
+/// the last to the first) of a pattern that is a triangle: three edges of one
+/// table, none of whose columns are read, one between each two of three
+/// nodes. `order` is the pattern's variables.
+#[allow(clippy::type_complexity)]
+fn triangle_of<'g, 's>(
+    order: &[String],
+    steps: &'s [Step],
+    bindings: &BTreeMap<String, Binding<'g>>,
+    usage: &Usage,
+) -> Option<(&'g EdgeTable, [&'s str; 3], [super::triangles::Step; 3])> {
+    use super::triangles::Step as Way;
+    let [first, _, _] = steps else {
+        return None;
+    };
+    // Three nodes and three edges, so no edge variable is written twice and
+    // no node is on its own.
+    if !usage.triangles || order.len() != 6 {
+        return None;
+    }
+    let e = bindings[&first.edge].edge?;
+    let plain = |s: &Step| {
+        let b = &bindings[&s.edge];
+        s.quantifier.is_none()
+            && b.conditions.is_empty()
+            && !usage.reads.contains_key(&s.edge)
+            && b.edge.is_some_and(|x| x.name == e.name)
+    };
+    if !steps.iter().all(plain) {
+        return None;
+    }
+    let (a, b) = (first.left.as_str(), first.right.as_str());
+    if a == b {
+        return None;
+    }
+    let c = steps
+        .iter()
+        .flat_map(|s| [s.left.as_str(), s.right.as_str()])
+        .find(|n| *n != a && *n != b)?;
+    let between = |from: &str, to: &str| {
+        steps.iter().find_map(|s| {
+            let forward = s.left == from && s.right == to;
+            if !forward && !(s.left == to && s.right == from) {
+                return None;
+            }
+            Some(match s.direction {
+                Direction::Any => Way::Both,
+                Direction::Right if forward => Way::Out,
+                Direction::Left if !forward => Way::Out,
+                _ => Way::In,
+            })
+        })
+    };
+    // Three edges, and one found for each of three different pairs.
+    let ways = [between(a, b)?, between(b, c)?, between(c, a)?];
+    Some((e, [a, b, c], ways))
 }
 
 /// The vertex table a variable is bound to, if it is bound to one.

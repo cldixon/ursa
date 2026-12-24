@@ -306,7 +306,7 @@ struct Forward {
 /// The ranks of the `n` nodes of degree `degree(v)`: the nodes of degree
 /// `min` or more ordered by `(degree, id)`, and `rank1[v]`, the rank of
 /// node `v` plus one, or 0 when it has none.
-fn ranks(n: usize, min: usize, degree: impl Fn(u32) -> usize) -> (Vec<u32>, Vec<u32>) {
+pub(super) fn ranks(n: usize, min: usize, degree: impl Fn(u32) -> usize) -> (Vec<u32>, Vec<u32>) {
     // A counting sort by degree, stable, so nodes of equal degree stay in
     // id order.
     let mut start: Vec<usize> = Vec::new();

@@ -400,6 +400,25 @@ pub fn random_walk_with(
                 nodes.push(cur);
                 continue;
             }
+            // Any edge at all, as likely as another: the neighbours are counted,
+            // which takes no decode of a compressed segment, and only the pick
+            // is decoded up to.
+            if mask.is_none() && weights.is_none() && (bias.is_none() || previous.is_none()) {
+                let a = first.adj.degree(cur) as u64;
+                let b = second.map_or(0, |s| s.adj.degree(cur) as u64);
+                if a + b == 0 {
+                    break; // dead end — the walk stops here
+                }
+                let k = rng.gen_range(0..a + b);
+                let next = match second {
+                    Some(s) if k >= a => s.adj.nth_neighbor(cur, (k - a) as usize),
+                    _ => first.adj.nth_neighbor(cur, k as usize),
+                };
+                previous = Some(cur);
+                cur = next.expect("a slot of the segment");
+                nodes.push(cur);
+                continue;
+            }
             let [here, there] = &mut scratch.here;
             let choices = Choices {
                 nodes: [

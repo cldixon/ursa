@@ -210,7 +210,26 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   inspector's "path between" and "path from here" buttons now run it
   instead of replacing the drawing with a new one.
 
+- **Where a point query spends its time** (URSA-100). At
+  `SET ursa.notices = 'all'`, `hop`, `shortest_path` and the other
+  traversals say how long the index, the id lookup, the search and the
+  result's rows took, and loading a stored index says how long opening it,
+  its checksums and the checks of its offsets and ids took.
+
 ### Changed
+
+- **`betweenness` and `edge_betweenness` with `sample =>` pick other
+  sources for a given `seed`** (URSA-100), so their estimates differ from
+  earlier versions'. The sample is still random, unbiased and the same on
+  every run; it is now drawn without shuffling every node, which took about
+  0.3 s on a graph of 40M nodes. Exact results are unchanged.
+
+- **Counting walks no longer lists them** (URSA-80). A `count(*)` over
+  `-[]->{m,n}`, alone or grouped by `path_length(p)`, by one end, or by both
+  of those, keeps a number per node instead of an entry per path, so
+  `ursa.max_paths` no longer limits how many walks it counts. A count too
+  large for a `BIGINT` is an error. `TRAIL`, `ACYCLIC`, `SIMPLE` and the
+  shortest-path selectors are unchanged.
 
 - **Counting a `GRAPH_TABLE` match no longer lists it** (URSA-146). A
   `count(*)` over a match, grouped by nothing or by columns, is counted
@@ -253,6 +272,87 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   index, and weights when asked. Properties stay in Parquet and are read
   through the row, as today. Section 4.10 of the spec. Still nothing in
   the `ursa` binary changes.
+
+### Performance
+
+Measured on one 4-core machine on R-MAT graphs; nothing here has been run
+on the Bluesky graph yet.
+
+- **A `MATCH` from a known node runs as one operator** (URSA-79). A chain of
+  single edges from a bound node (`(a WHERE a.id = 7)-[]->(b)-[]->(c)`) was
+  a search per edge, hash-joined to each other and to the whole vertex table
+  on ids. It is now one `PatternExpandExec` that follows node numbers
+  through every edge, reads the properties of only the nodes it reaches when
+  they are few (from a Parquet vertex table), and stops at a `LIMIT`. On a
+  20M-edge graph a one-edge match returning a name went from 77 to 33 ms,
+  two edges from a hub from 919 to 424 ms, and the same with `LIMIT 10` from
+  383 to 30 ms. Three edges and a property of the last node, which ran out
+  of memory, take 3.6 s. The rows are unchanged. A top-k sort over many
+  matches with string ids can be slower (597 to 861 ms over 14.7M matches);
+  rows that tie in it now come out the same on every run. Other patterns are
+  planned as before, but a search that several parts of a plan read runs
+  once. `SET ursa.pattern_expand = false` brings the old plan back, to
+  compare.
+
+- **Triangles in `MATCH` are found on the graph index** (URSA-80). A pattern
+  of three edges of one table between three nodes, such as
+  `(a)-[]->(b)-[]->(c)-[]->(a)`, its edges either way, intersects the nodes'
+  adjacency lists instead of joining the edge table to itself, for a
+  `count(*)` and for the matches. Counting the directed cycles of a
+  300k-edge graph went from 2.4 s to 0.04 s; at 5M edges, where the joins
+  passed 7 GB, it takes 0.8 s and 93 MB. The matches are the same, parallel
+  edges and self-loops included; without an `ORDER BY` they come in another
+  order. A pattern with a bound node, or that reads an edge's columns, is
+  planned as before. The `{1,3}` walk histogram from one node of a 5M-edge
+  graph went from 1.8 s and 3 GB to 0.02 s; from every node (9.15 trillion
+  walks) it takes 0.14 s. `SET ursa.match_kernels = false` brings the old
+  plans back, to compare.
+
+- **A graph over a filtered view reuses the unfiltered graph's index**
+  (URSA-46). When the index of the whole edge table is already built or
+  stored, `degree`, `connected_components`, `core_number`,
+  `triangle_count`, `bridges`, `describe`, `strength` and the other
+  functions whose results do not depend on how nodes are numbered read it
+  through a mask of the edges the filter keeps, and build and store no index
+  for the subgraph. The rows are the same, bit for bit: a subgraph's nodes
+  are still the endpoints of its edges. On 20M edges with 90% kept, a first
+  `degree` takes 0.30 s instead of 0.73 and 121 MB of working memory
+  instead of 660. Not every call gains: a first weighted `strength` with
+  half the edges kept takes 0.79 s instead of 0.62, and later calls on the
+  same subgraph are slower through the mask than on an index of its own (a
+  repeated `strength` at 50% kept: 0.18 s against 0.05 s). `pagerank`, `louvain`, `GRAPH_TABLE` and the rest build the
+  subgraph's own index as before, as do weighted `strength` and reverse
+  degrees when under 20% of the edges are kept. `SET ursa.subgraph_mask =
+  false` gives every subgraph its own index again.
+
+- **Weighted shortest paths run in parallel** (URSA-105). A weighted search
+  from one source (`distances` with a weight, and the weighted shortest
+  path) starts as Dijkstra and, on a large graph, goes on as delta-stepping
+  on every thread. Distances are the same bit for bit and the paths are the
+  same, on any number of threads. On a graph of 32M edges: distances alone
+  2.19 to 0.21 s, `distances` with its paths 3.23 to 0.46 s, one weighted
+  path 3.09 to 0.63 s; about 3 times faster for distances alone on one
+  thread.
+  `distances` stays serial under 1M edges, on grid-like graphs and from a
+  set of sources, and the weighted path under 2M edges or when a weight is
+  zero.
+
+- **Faster algorithms on the compressed index layout** (URSA-83). On x86-64
+  CPUs with SSSE3, compressed neighbour lists are decoded four at a time. On
+  a 32M-edge graph, decoding takes about 26% less time, PageRank 8 to 10%
+  less and weakly connected components 6 to 10% less; BFS is unchanged. On a
+  graph whose neighbours are mostly close together PageRank gains more
+  (39%), while a plain pass over every neighbour list is up to 20% slower.
+  An unfiltered `random_walk` no longer decodes a node's whole neighbour
+  list to pick one neighbour: 127 to 44 ms on that graph. Results and index files are unchanged.
+
+- **Less work that grows with the graph** (URSA-100). Betweenness and
+  weighted closeness no longer fill an array of every node before their
+  first source: about half the CPU time for weighted closeness on 40M mostly
+  isolated nodes and for four-source betweenness on 10M nodes in short
+  paths. Exact betweenness on a small dense graph takes 2 to 3% more.
+  Opening a stored index checks its offsets and ids on every core: 53 ms
+  instead of 94 ms on a graph of 20M nodes. Every check still runs.
 
 ## [0.16.0] — 2026-12-19
 

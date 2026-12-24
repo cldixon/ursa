@@ -109,7 +109,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use super::index_file::{
-    self, Encoded, EncodedChunk, IndexKey, MainPart, CHUNK_INCOMING, CHUNK_IN_EDGE_IDS,
+    self, Encoded, EncodedChunk, IndexKey, LoadTimes, MainPart, CHUNK_INCOMING, CHUNK_IN_EDGE_IDS,
     CHUNK_WEIGHTS,
 };
 use crate::graph::GraphIndex;
@@ -481,7 +481,7 @@ impl IndexStore {
         self: &Arc<Self>,
         key: &IndexKey,
         notifier: &Notifier,
-    ) -> Option<(Arc<GraphIndex>, u64)> {
+    ) -> Option<(Arc<GraphIndex>, u64, Option<LoadTimes>)> {
         let entry = if self.writable {
             self.use_notifier(notifier);
             let mut state = self.state();
@@ -493,7 +493,8 @@ impl IndexStore {
                 .find(|e| e.key == *key)?
         };
         let file = entry.file.clone();
-        let read = index_file::read_file(&self.dir.join(&file), key);
+        let mut times = (notifier.level() >= NoticeLevel::All).then(LoadTimes::default);
+        let read = index_file::read_file_timed(&self.dir.join(&file), key, times.as_mut());
         let mut state = self.state();
         match read {
             Ok(stored) if state.damaged.contains(&(file.clone(), stored.main)) => None,
@@ -565,7 +566,7 @@ impl IndexStore {
                     let version = stored.version;
                     self.upgrade(key, &index, &entry.graph, version, has_incoming, notifier);
                 }
-                Some((index, entry.size))
+                Some((index, entry.size, times))
             }
             Err(_) => {
                 if self.writable {

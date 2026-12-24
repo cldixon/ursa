@@ -1793,7 +1793,7 @@ fn edge_inputs(
 /// The keys of the vertex tables `tables` (each once), as one column of the
 /// node id type `id_type`, each table's keys in its own order: the nodes of a
 /// graph with a vertex table (#311). `source_of` gives a table's source.
-fn keys_plan(
+pub(super) fn keys_plan(
     tables: &[&VertexTable],
     id_type: &DataType,
     source_of: &dyn Fn(&TableReference) -> Result<Arc<dyn TableSource>>,
@@ -2039,6 +2039,8 @@ impl GraphFunctions {
             return Ok(analysis);
         }
         analysis.usage.enabled = true;
+        analysis.usage.triangles = analysis.alone.is_empty()
+            && crate::options::match_kernels(context.context_provider().options());
         // The edge tables whose index is kept: they and the vertex tables
         // their index is built with read only files.
         for e in &graph.edge_tables {
@@ -2372,6 +2374,10 @@ impl GraphFunctions {
             );
         }
         relations.extend(searches);
+        if let Some(triangle) = &lowered.triangle {
+            let source_of = |t: &TableReference| source_of(t, &*context);
+            relations.push(super::triangles::relation(graph, triangle, &source_of)?);
+        }
         let mut from: Option<LogicalPlanBuilder> = None;
         for relation in relations {
             from = Some(match from {
@@ -2381,7 +2387,7 @@ impl GraphFunctions {
         }
         let mut base = from.expect("a pattern has a node");
         // A node that is not joined has its key under its own name: the
-        // segment column it is, cast back to the key's type.
+        // segment (or triangle) column it is, cast back to the key's type.
         if !lowered.aliases.is_empty() {
             let mut projection: Vec<Expr> = base
                 .schema()
@@ -2389,15 +2395,16 @@ impl GraphFunctions {
                 .map(|(q, f)| Expr::Column(Column::new(q.cloned(), f.name())))
                 .collect();
             for alias in &lowered.aliases {
-                let segment = lowered
-                    .segments
-                    .iter()
-                    .find(|s| s.var == alias.column.0)
-                    .expect("an alias names a segment");
-                let key = if segment.start == alias.var {
-                    &segment.start_key
-                } else {
-                    &segment.end_key
+                let segment = lowered.segments.iter().find(|s| s.var == alias.column.0);
+                let corners = lowered.triangle.iter().flat_map(|t| &t.nodes);
+                let key = match segment {
+                    Some(segment) if segment.start == alias.var => &segment.start_key,
+                    Some(segment) => &segment.end_key,
+                    None => corners
+                        .filter(|(var, _)| *var == alias.var)
+                        .map(|(_, key)| key)
+                        .next()
+                        .expect("an alias names a segment or a triangle's node"),
                 };
                 let (key_type, names) = key_of(key, context)?;
                 let value = Expr::Column(Column::new(

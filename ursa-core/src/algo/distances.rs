@@ -12,7 +12,9 @@
 //! neighbourhood of a node costs that neighbourhood.
 //!
 //! **Which path.** A node usually has several shortest paths; the one chosen
-//! is the same on any thread count (the search is serial) and under a
+//! is the same on any thread count (a large weighted search from one source
+//! finishes in parallel, see the `delta_stepping` module, and its paths are
+//! read off the final distances) and under a
 //! locality relabel (#172): among the paths of least distance, one of the
 //! fewest edges, and among those, the one whose last step comes from the
 //! node first in the graph's node order (its original id, see
@@ -27,6 +29,8 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use super::bfs::TotalF64;
+use super::delta_stepping::{self, Handover, Limit};
+use crate::parallel::*;
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// The nodes a search from one source (or a set read as one) reached, as parallel vectors: entry
@@ -135,7 +139,17 @@ pub fn distances_from_set_masked(
                 topo.n_edges(),
                 "weights length must equal the edge count"
             );
-            dijkstra(topo, mask, w, &sources, max_distance, dir)
+            // From a set the search stays serial: the parallel finish reads
+            // its paths off the distances from one source.
+            let handover = match sources[..] {
+                [_] => Handover::of(
+                    topo,
+                    delta_stepping::TREE_MIN_GRAPH,
+                    delta_stepping::TREE_MIN_QUEUE,
+                ),
+                _ => Handover::NEVER,
+            };
+            dijkstra(topo, mask, w, &sources, max_distance, dir, handover)
         }
     }
 }
@@ -192,13 +206,17 @@ fn breadth_first(
 /// plus the step is the node's key) has a smaller key, so it is settled, and
 /// offers the step, before the node is: the node keeps the one first in node
 /// order among them.
-fn dijkstra(
+///
+/// From `handover` on it goes on as delta-stepping, on every thread, to the
+/// same rows (URSA-105).
+pub(super) fn dijkstra(
     topo: &Topology,
     mask: Option<&EdgeMask>,
     weights: &[f64],
     sources: &[u32],
     max_distance: Option<f64>,
     dir: Direction,
+    handover: Handover,
 ) -> Distances {
     let n = topo.n_nodes();
     // Zero is the clean state of every array (see `breadth_first`): parent[v]
@@ -210,6 +228,7 @@ fn dijkstra(
     let mut parent = vec![0u32; n];
     let mut settled = vec![false; n];
     let mut out = Distances::default();
+    let mut left = handover.edges;
 
     let mut heap = BinaryHeap::new();
     for &s in sources {
@@ -221,6 +240,31 @@ fn dijkstra(
         if settled[u as usize] {
             continue; // stale heap entry
         }
+        if handover.due(&mut left, heap.len()) {
+            debug_assert_eq!(sources.len(), 1, "only a search from one source hands over");
+            // Without a width the search stays as it is.
+            if let Some(plan) = delta_stepping::plan(topo, mask, weights, dir) {
+                let queued = heap.into_iter().map(|Reverse((d, _, o))| (d.0, o));
+                let queued = queued
+                    .chain([(du, o)])
+                    .map(|(d, o)| (d, topo.node_of_original(o)))
+                    .collect();
+                delta_stepping::unreached_to_infinity(&mut dist, &parent);
+                drop((hops, parent, settled));
+                delta_stepping::finish(
+                    topo,
+                    mask,
+                    weights,
+                    dir,
+                    Limit::Distance(max_distance.unwrap_or(f64::INFINITY)),
+                    plan.delta,
+                    &mut dist,
+                    queued,
+                );
+                return from_distances(topo, mask, weights, sources[0], dir, dist);
+            }
+        }
+        left = left.saturating_sub(delta_stepping::edges_of(topo, dir, u));
         settled[u as usize] = true;
         let before = Some(parent[u as usize] - 1).filter(|&p| p != u);
         out.push(u, du, hu, before);
@@ -254,6 +298,54 @@ fn dijkstra(
         });
     }
     out
+}
+
+/// The rows of a finished parallel search: the paths by the rule, read off
+/// the distances (see [`delta_stepping::tight_tree`]), in the order Dijkstra
+/// settles the nodes.
+fn from_distances(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    weights: &[f64],
+    source: u32,
+    dir: Direction,
+    mut dist: Vec<f64>,
+) -> Distances {
+    let (nodes, level, before) =
+        delta_stepping::tight_tree(topo, mask, weights, dir, &mut dist, source);
+    // (distance, edges, original id) as one integer: no distance is negative,
+    // so their bits order as they do.
+    let mut keys: Vec<u128> = nodes
+        .par_iter()
+        .map(|&v| {
+            let hops = level[v as usize] - 1;
+            u128::from(dist[v as usize].to_bits()) << 64
+                | u128::from(hops) << 32
+                | u128::from(topo.original_id(v))
+        })
+        .collect();
+    drop(nodes);
+    keys.par_sort_unstable();
+    let node: Vec<u32> = keys
+        .par_iter()
+        .map(|&k| topo.node_of_original(k as u32))
+        .collect();
+    let predecessor = node
+        .par_iter()
+        .map(|&v| match before[v as usize] {
+            u32::MAX => None,
+            o => Some(topo.node_of_original(o)),
+        })
+        .collect();
+    Distances {
+        distance: keys
+            .par_iter()
+            .map(|&k| f64::from_bits((k >> 64) as u64))
+            .collect(),
+        hops: keys.par_iter().map(|&k| (k >> 32) as u32).collect(),
+        node,
+        predecessor,
+    }
 }
 
 #[cfg(test)]

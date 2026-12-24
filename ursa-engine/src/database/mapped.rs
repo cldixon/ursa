@@ -285,8 +285,9 @@ pub fn crc(bytes: &[u8]) -> u32 {
 /// checked in parallel pieces: the ids of a stored index are read once here,
 /// on all cores, when it loads.
 ///
-/// The offsets must rise (not strictly) and end within `values`, which the
-/// caller has checked.
+/// The offsets are checked in the same pass: they must rise (not strictly)
+/// and stay within `values`. That they start at 0 and end at its end is the
+/// caller's to check.
 pub fn are_strings(values: &[u8], offsets: &[i32]) -> bool {
     /// The strings `offsets` bounds, a run of them at a time.
     fn piece(values: &[u8], offsets: &[i32]) -> bool {
@@ -296,8 +297,13 @@ pub fn are_strings(values: &[u8], offsets: &[i32]) -> bool {
         let mut at = 0;
         while at + 1 < offsets.len() {
             let run = &offsets[at..(at + RUN + 1).min(offsets.len())];
+            if run[0] < 0 || run.windows(2).any(|w| w[0] > w[1]) {
+                return false;
+            }
             let (first, last) = (run[0] as usize, run[run.len() - 1] as usize);
-            let bytes = &values[first..last];
+            let Some(bytes) = values.get(first..last) else {
+                return false;
+            };
             // ASCII is UTF-8 wherever it is cut. Otherwise the run must be
             // UTF-8 as a whole, and cut only between characters.
             if !bytes.is_ascii() {
@@ -533,6 +539,16 @@ mod tests {
             let mut cut = offsets.clone();
             cut[i] += 2;
             assert!(!are_strings(&values, &cut), "offset {i}");
+        }
+        // Offsets that fall, are below 0 or leave the values, at a run's and
+        // a thread's edge too: an error, not a panic.
+        let each = n.div_ceil(threads_for(values.len()));
+        for i in [1, n / 3, 1 << 12, each - 1, each, each + 1, n - 1] {
+            for bad in [offsets[i - 1] - 1, -1, i32::MAX] {
+                let mut fallen = offsets.clone();
+                fallen[i] = bad;
+                assert!(!are_strings(&values, &fallen), "offset {i} {bad}");
+            }
         }
     }
 

@@ -95,6 +95,9 @@ mod serial {
     pub trait ParSliceMutExt<T> {
         fn par_iter_mut(&mut self) -> std::slice::IterMut<'_, T>;
         fn par_chunks_mut(&mut self, chunk_size: usize) -> std::slice::ChunksMut<'_, T>;
+        fn par_sort_unstable(&mut self)
+        where
+            T: Ord;
     }
     impl<T> ParSliceMutExt<T> for [T] {
         fn par_iter_mut(&mut self) -> std::slice::IterMut<'_, T> {
@@ -102,6 +105,12 @@ mod serial {
         }
         fn par_chunks_mut(&mut self, chunk_size: usize) -> std::slice::ChunksMut<'_, T> {
             self.chunks_mut(chunk_size)
+        }
+        fn par_sort_unstable(&mut self)
+        where
+            T: Ord,
+        {
+            self.sort_unstable();
         }
     }
 

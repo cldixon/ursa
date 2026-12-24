@@ -245,7 +245,7 @@ fn visit_packed(adj: &Adjacency, u: u32, mask: Option<&EdgeMask>, f: &mut impl F
 /// [`Adjacency::for_each_neighbor`] on compressed segments, out of line.
 #[inline(never)]
 fn packed_for_each(p: &Packed, u: u32, f: impl FnMut(u32)) {
-    crate::packed::for_each(p.segment(u), f)
+    p.for_each(u, f)
 }
 
 /// [`Adjacency::any_neighbor`] on compressed segments, out of line.
@@ -258,7 +258,7 @@ fn packed_any(p: &Packed, u: u32, f: impl FnMut(u32) -> bool) -> bool {
 #[inline(never)]
 fn packed_into<'a>(p: &Packed, u: u32, buf: &'a mut Vec<u32>) -> &'a [u32] {
     buf.clear();
-    crate::packed::decode_into(p.segment(u), buf);
+    p.decode_into(u, buf);
     buf
 }
 
@@ -352,7 +352,7 @@ impl Adjacency {
                 if offsets[0] != 0 || offsets[n_nodes] != bytes {
                     return bad("has byte offsets that do not span its segments".into());
                 }
-                if offsets.windows(2).any(|w| w[0] > w[1]) {
+                if !never_decrease(offsets) {
                     return bad("has decreasing byte offsets".into());
                 }
                 self.offsets.last().map_or(0, |&m| m as usize)
@@ -376,7 +376,7 @@ impl Adjacency {
         if self.offsets[0] != 0 || self.offsets[n_nodes] != m as u64 {
             return bad("has offsets that do not span its edges".into());
         }
-        if self.offsets.windows(2).any(|w| w[0] > w[1]) {
+        if !never_decrease(&self.offsets) {
             return bad("has decreasing offsets".into());
         }
         Ok(())
@@ -651,6 +651,16 @@ impl Adjacency {
                 &self.targets[s..e]
             }
             Some(p) => packed_into(p, u, buf),
+        }
+    }
+
+    /// The `k`-th neighbour of dense node `u`, in slot order, or `None` if it
+    /// has no more than `k`. A compressed segment is decoded up to it only.
+    #[inline]
+    pub fn nth_neighbor(&self, u: u32, k: usize) -> Option<u32> {
+        match &self.packed {
+            None => self.plain_neighbors(u).get(k).copied(),
+            Some(p) => p.nth(u, k),
         }
     }
 
@@ -1298,7 +1308,7 @@ impl Adjacency {
                 let out =
                     unsafe { std::slice::from_raw_parts_mut((addr as *mut u32).add(s), e - s) };
                 let mut k = 0;
-                crate::packed::for_each(p.segment(u as u32), |v| {
+                p.for_each(u as u32, |v| {
                     out[k] = v;
                     k += 1;
                 });
@@ -1905,16 +1915,66 @@ fn in_original(adj: &Adjacency, relabel: &Relabel) -> Adjacency {
     }
 }
 
+/// Elements a thread takes at a time in the checks of a stored index's
+/// arrays.
+const CHECK_BLOCK: usize = 1 << 16;
+
+/// Whether a check of `len` elements is worth every thread. Never from inside
+/// a parallel loop: an in-adjacency is checked while it fills a `OnceLock`
+/// (`parallel::in_worker`).
+fn check_in_parallel(len: usize) -> bool {
+    use crate::parallel::{current_num_threads, in_worker};
+    len > 4 * CHECK_BLOCK && !in_worker() && current_num_threads() > 1
+}
+
 /// Whether `ids` is a permutation of `0..ids.len()`.
+///
+/// Every id marks its place, then every place must be marked: `n` ids below
+/// `n` that mark `n` places repeat none. A mark is a plain store, so the ids
+/// are marked in parallel with nothing read back; a relabelled index checks
+/// one id per node each time it is opened (URSA-100).
 fn is_permutation(ids: &[u32]) -> bool {
-    let mut seen = vec![false; ids.len()];
-    ids.iter().all(|&o| match seen.get_mut(o as usize) {
-        Some(s) if !*s => {
-            *s = true;
-            true
-        }
-        _ => false,
-    })
+    use crate::parallel::*;
+    use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    if !check_in_parallel(ids.len()) {
+        let mut seen = vec![false; ids.len()];
+        return ids.iter().all(|&o| match seen.get_mut(o as usize) {
+            Some(s) => !std::mem::replace(s, true),
+            None => false,
+        });
+    }
+    let mut seen = vec![0u8; ids.len()];
+    // SAFETY: `AtomicU8` has the size, alignment and bit validity of `u8`, and
+    // `seen` is borrowed mutably for as long as `marks` is used, so nothing
+    // else reads or writes it meanwhile.
+    let marks = unsafe { &*(seen.as_mut_slice() as *mut [u8] as *const [AtomicU8]) };
+    let in_range = ids.par_chunks(CHECK_BLOCK).all(|ids| {
+        ids.iter().all(|&o| match marks.get(o as usize) {
+            Some(mark) => {
+                mark.store(1, Relaxed);
+                true
+            }
+            None => false,
+        })
+    });
+    in_range && seen.par_chunks(CHECK_BLOCK).all(|s| !s.contains(&0))
+}
+
+/// Whether `offsets` never decrease, checked in parallel blocks when there
+/// are many: a stored index's are checked each time it is opened (URSA-100).
+fn never_decrease(offsets: &[u64]) -> bool {
+    use crate::parallel::*;
+    if !check_in_parallel(offsets.len()) {
+        return offsets.windows(2).all(|w| w[0] <= w[1]);
+    }
+    // Each block ends with the element the next one starts with.
+    let block = |b: usize| {
+        let start = b * CHECK_BLOCK;
+        let end = (start + CHECK_BLOCK + 1).min(offsets.len());
+        offsets[start..end].windows(2).all(|w| w[0] <= w[1])
+    };
+    let blocks = (offsets.len() - 1).div_ceil(CHECK_BLOCK);
+    (0..blocks).into_par_iter().all(block)
 }
 
 /// The nodes in order of `degree[k]`, highest first, each degree's nodes in
@@ -4040,6 +4100,37 @@ pub(crate) mod tests {
             got_sorted.sort_unstable();
             assert_eq!(got_sorted, expected, "in-neighbours of {node}");
         }
+    }
+
+    #[test]
+    fn a_long_array_is_checked_as_a_short_one_is() {
+        // The longer ones are checked by every thread at once.
+        for n in [1usize, 1000, 4 * CHECK_BLOCK, 4 * CHECK_BLOCK + 1, 300_000] {
+            let ids: Vec<u32> = (0..n as u32).rev().collect();
+            assert!(is_permutation(&ids), "{n}");
+            // An id repeated (so another is missing), or out of range.
+            for at in [0, n / 2, n - 1] {
+                for bad in [ids[(at + 1) % n], n as u32, u32::MAX] {
+                    let mut ids = ids.clone();
+                    let was = std::mem::replace(&mut ids[at], bad);
+                    assert_eq!(is_permutation(&ids), bad == was, "{n} {at} {bad}");
+                }
+            }
+
+            // Offsets that rise by one or stay, then with one step down,
+            // at the ends and on both sides of a block's edge.
+            let offsets: Vec<u64> = (0..=n as u64).map(|i| 5 + i / 2).collect();
+            assert!(never_decrease(&offsets), "{n}");
+            let edge = CHECK_BLOCK.min(n);
+            for at in [1, n / 2, edge - 1, edge, edge + 1, n] {
+                if (1..=n).contains(&at) {
+                    let mut offsets = offsets.clone();
+                    offsets[at] = offsets[at - 1] - 1;
+                    assert!(!never_decrease(&offsets), "{n} {at}");
+                }
+            }
+        }
+        assert!(is_permutation(&[]) && never_decrease(&[]) && never_decrease(&[7]));
     }
 
     #[test]

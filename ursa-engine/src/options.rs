@@ -294,7 +294,8 @@ pub enum NoticeLevel {
     /// failed write.
     #[default]
     On,
-    /// Every index build, load and store, however quick.
+    /// Every index build, load and store, however quick, and the phases of a
+    /// load and of a point query.
     All,
 }
 
@@ -488,6 +489,12 @@ extensions_options! {
         /// locality (#172), to compare the two. An index is cached and
         /// stored under its order. Default true.
         pub relabel: bool, default = true
+        /// Internal, for diagnosis: false gives every graph over a filtered
+        /// edge table an index of its own, instead of answering the
+        /// functions that can be from the index of the unfiltered table,
+        /// when the session holds it, through a mask of its edges
+        /// (URSA-46). Results are the same. Default true.
+        pub subgraph_mask: bool, default = true
         /// Experimental (URSA-78 spike): how a per-node result's `id`
         /// column and a GRAPH_TABLE path search's node keys give string
         /// ids: 'utf8' (a copy of each id), 'view' (`Utf8View`, views into
@@ -495,6 +502,16 @@ extensions_options! {
         /// Utf8)` over every id; per-node results only). The values are the
         /// same; only the column type changes. Default utf8.
         pub id_output: IdOutput, default = IdOutput::Utf8
+        /// Internal, for diagnosis: false plans a GRAPH_TABLE triangle as
+        /// joins, and counts the walks of a quantified edge by listing them
+        /// (within ursa.max_paths), to compare with matching and counting
+        /// them on the graph index. The results are the same. Default true.
+        pub match_kernels: bool, default = true
+        /// Internal, for diagnosis: false runs a GRAPH_TABLE pattern's
+        /// chain of edges from a known node as a search per edge, hash-joined
+        /// on ids, instead of as one operator (URSA-79), to compare the two.
+        /// The rows are the same. Default true.
+        pub pattern_expand: bool, default = true
     }
 }
 
@@ -556,6 +573,15 @@ pub fn index_layout(config: &SessionConfig) -> IndexLayout {
         .map_or(IndexLayout::default(), |o| o.index_layout)
 }
 
+/// The session's `ursa.match_kernels`: whether a triangle is matched, and
+/// walks are counted, on the graph index (URSA-80).
+pub fn match_kernels(options: &datafusion::config::ConfigOptions) -> bool {
+    options
+        .extensions
+        .get::<UrsaOptions>()
+        .is_none_or(|o| o.match_kernels)
+}
+
 /// The session's `ursa.relabel`: whether a new graph index of enough edges
 /// numbers its nodes by in-degree (#172).
 pub fn relabel(config: &SessionConfig) -> bool {
@@ -566,12 +592,31 @@ pub fn relabel(config: &SessionConfig) -> bool {
         .is_none_or(|o| o.relabel)
 }
 
+/// The session's `ursa.subgraph_mask`: whether a graph over a filtered edge
+/// table may be answered from the unfiltered table's index (URSA-46).
+pub fn subgraph_mask(config: &SessionConfig) -> bool {
+    config
+        .options()
+        .extensions
+        .get::<UrsaOptions>()
+        .is_none_or(|o| o.subgraph_mask)
+}
+
 /// The session's `ursa.id_output`.
 pub fn id_output(options: &datafusion::config::ConfigOptions) -> IdOutput {
     options
         .extensions
         .get::<UrsaOptions>()
         .map_or(IdOutput::default(), |o| o.id_output)
+}
+
+/// The session's `ursa.pattern_expand`: whether a pattern's anchored chain
+/// of edges is one operator (URSA-79).
+pub(crate) fn pattern_expand(options: &datafusion::config::ConfigOptions) -> bool {
+    options
+        .extensions
+        .get::<UrsaOptions>()
+        .is_none_or(|o| o.pattern_expand)
 }
 
 /// The session's `ursa.build_read_ahead`, if it was `SET`; `None` when it

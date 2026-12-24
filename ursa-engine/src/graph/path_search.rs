@@ -92,7 +92,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use datafusion::arrow::array::{
@@ -149,6 +149,18 @@ pub struct Search {
     pub quantifier: Quantifier,
     pub selector: Selector,
     pub mode: Mode,
+}
+
+impl Search {
+    /// The search a fixed-length edge is: one edge, any walk.
+    pub(super) fn one_edge(direction: Direction) -> Self {
+        Search {
+            direction,
+            quantifier: Quantifier::ONCE,
+            selector: Selector::All,
+            mode: Mode::Walk,
+        }
+    }
 }
 
 impl fmt::Display for Search {
@@ -236,8 +248,15 @@ pub struct PathSearchNode {
     /// How the node keys of the rows give string ids (`ursa.id_output`,
     /// URSA-78): set after planning by [`super::id_output::IdOutputRule`].
     pub id_output: IdOutput,
+    /// Which search of the lowered pattern this is: a copy of it, as the
+    /// starts of a later search hold one, has the same number, so the two
+    /// can share one result ([`super::shared_search`], URSA-79).
+    pub(super) number: u64,
     schema: DFSchemaRef,
 }
+
+/// The next [`PathSearchNode::number`].
+static NUMBER: AtomicU64 = AtomicU64::new(0);
 
 impl PathSearchNode {
     #[allow(clippy::too_many_arguments)]
@@ -274,6 +293,7 @@ impl PathSearchNode {
             destination,
             id_type,
             id_output: IdOutput::Utf8,
+            number: NUMBER.fetch_add(1, Ordering::Relaxed),
             schema,
         })
     }
@@ -943,13 +963,13 @@ fn kept(given: &Columns) -> PathColumns {
 
 /// The targets of a search: the dense nodes its paths may end at, each with
 /// a slot, and the target keys that are no node of the index.
-struct Goals {
-    slots: FxHashMap<u32, u32>,
-    unknown: HashSet<ScalarValue>,
+pub(super) struct Goals {
+    pub(super) slots: FxHashMap<u32, u32>,
+    pub(super) unknown: HashSet<ScalarValue>,
 }
 
 impl Goals {
-    fn new(ids: &IdMap, targets: &ArrayRef) -> Result<Self> {
+    pub(super) fn new(ids: &IdMap, targets: &ArrayRef) -> Result<Self> {
         let dense = ids
             .dense_from_array(targets.as_ref())
             .map_err(|e| DataFusionError::Execution(format!("in GRAPH_TABLE: {e}")))?;
@@ -1540,7 +1560,7 @@ impl<'a, T: States> Walker<'a, T> {
 /// is pointed to `hop` (a `bounded` one says it keeps one path per pair of
 /// nodes, or `k`); one without a selector to `ANY SHORTEST`. Either may
 /// raise `ursa.max_paths`.
-fn too_many_paths(limit: usize, search: &Search, bounded: bool) -> DataFusionError {
+pub(super) fn too_many_paths(limit: usize, search: &Search, bounded: bool) -> DataFusionError {
     const RAISE: &str = "or SET ursa.max_paths to a higher limit (0 for none)";
     const HOP: &str = "count the nodes at each distance with hop(…) \
                        (SELECT distance, count(*) FROM hop(g, seeds => […], steps => …) GROUP BY 1)";

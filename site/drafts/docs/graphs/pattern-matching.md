@@ -297,7 +297,7 @@ The bounds count edges, and a shortest path of at least one edge from a node bac
 
 ### How many paths
 
-A path search holds its paths in memory, and stops with an error once it holds more than `ursa.max_paths` (10,000,000 unless `SET`; `0` for no limit). The error names the setting and what to do:
+A `count(*)` of the walks of a quantified edge, alone or grouped by `path_length(p)` or by the key of one end, counts them without holding any, so `ursa.max_paths` does not limit it; a count too large for a `BIGINT` is an error. Any other path search holds its paths in memory, and stops with an error once it holds more than `ursa.max_paths` (10,000,000 unless `SET`; `0` for no limit). The error names the setting and what to do:
 
 - Without a selector, a walk's paths grow fast with its length: give the quantified edge a lower upper bound, or keep fewer paths with `ANY SHORTEST`.
 - `ANY SHORTEST` keeps one path per first and last node, so its search holds at most one partial path per node. It counts the paths it keeps, and never refuses one start node's: from one node it may reach every node of the graph. From many start nodes it can still reach the limit; to count the nodes at each distance, [`hop`](/docs/graphs/traversals/#hop) answers without listing paths, or `SET ursa.max_paths` higher. Because of that floor, `ursa.max_paths` set below the graph's node count does not limit an `ANY SHORTEST` search (nor below `k` times it a `SHORTEST k` one): the search says so in a notice on stderr, `ursa.max_paths 1000 is below the node count; ANY SHORTEST keeps up to 39650447 paths`, and its results are the same.
@@ -337,7 +337,7 @@ FROM GRAPH_TABLE (karate
 └───────┘
 ```
 
-`EXPLAIN` shows the plan: each edge followed on the index is a `PathSearchExec` of one edge (`-[]->{1,1}`), a search that stops at its last node says `, targets`, and `EXPLAIN ANALYZE` counts how many paths each one extended (`expanded=`). Edges are joined instead, as in a plain SQL join of the edge and vertex tables, when:
+`EXPLAIN` shows the plan: a chain of single edges from a bound node is one `PatternExpandExec` (`match=()-[]->()-[]->()`), which also reads the properties of the nodes it reaches and stops at a `LIMIT`; any other edge followed on the index is a `PathSearchExec` of one edge (`-[]->{1,1}`), a search that stops at its last node says `, targets`, and `EXPLAIN ANALYZE` counts how many paths each one extended (`expanded=`). Edges are joined instead, as in a plain SQL join of the edge and vertex tables, when:
 
 - no node of the path is bound (a condition such as `a.club = 'Officer'` keeps nodes, but does not name them);
 - the query reads an edge's columns (`e.since`): that edge, and the edges beyond it, are joined;
