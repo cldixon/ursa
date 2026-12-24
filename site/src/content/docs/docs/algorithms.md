@@ -734,7 +734,15 @@ ORDER BY seed, distance;
 ```
 
 ```text
-SEEDTABLE
+┌───────┬──────────┬─────────┐
+│ seed  │ distance │ members │
+│ Int64 │  Int64   │  Int64  │
+├───────┼──────────┼─────────┤
+│    16 │        1 │       2 │
+│    16 │        2 │       3 │
+│    26 │        1 │       2 │
+│    26 │        2 │      15 │
+└───────┴──────────┴─────────┘
 ```
 
 As the source of the search, the seeds are not rows, not even one that another seed reaches; the per-seed rows do hold such a pair. A node none of the seeds reaches has no row either.
@@ -832,7 +840,14 @@ ORDER BY distance;
 ```
 
 ```text
-SOURCETABLE
+┌──────────┬─────────┐
+│ distance │ members │
+│ Float64  │  Int64  │
+├──────────┼─────────┤
+│      0.0 │       2 │
+│      1.0 │      29 │
+│      2.0 │       3 │
+└──────────┴─────────┘
 ```
 
 ### personalized_pagerank
