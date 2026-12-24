@@ -106,6 +106,20 @@ fn rewrite_count(aggregate: &Aggregate) -> Result<Option<LogicalPlan>> {
     }
     let names = Names::default();
     let counted = counted(&aggregate.input, &aggregate.group_expr, &names)?.grouped(&names)?;
+    let keys: Vec<Expr> = counted.keys.iter().map(|k| col(k.as_str())).collect();
+    let n = counted.weight();
+    in_place_of(aggregate, counted.plan, keys, n).map(Some)
+}
+
+/// `plan`, which has a row per group of `aggregate` (an aggregate of nothing
+/// but `count(*)`), as `aggregate`: its schema, with each group column from
+/// `keys` and each count from `n`, expressions over `plan`.
+pub(super) fn in_place_of(
+    aggregate: &Aggregate,
+    plan: LogicalPlan,
+    keys: Vec<Expr>,
+    n: Expr,
+) -> Result<LogicalPlan> {
     let out = aggregate.schema.as_ref();
     // Each column as it was: its name, qualifier and metadata (a node's
     // provenance), and a count that is never null.
@@ -113,9 +127,9 @@ fn rewrite_count(aggregate: &Aggregate) -> Result<Option<LogicalPlan>> {
         (!field.metadata().is_empty()).then(|| FieldMetadata::from(field))
     };
     let mut exprs = Vec::with_capacity(out.fields().len());
-    for (i, key) in counted.keys.iter().enumerate() {
+    for (i, key) in keys.into_iter().enumerate() {
         let (qualifier, field) = out.qualified_field(i);
-        exprs.push(col(key.as_str()).alias_qualified_with_metadata(
+        exprs.push(key.alias_qualified_with_metadata(
             qualifier.cloned(),
             field.name(),
             field_metadata(field),
@@ -124,18 +138,16 @@ fn rewrite_count(aggregate: &Aggregate) -> Result<Option<LogicalPlan>> {
     for i in aggregate.group_expr.len()..out.fields().len() {
         let (qualifier, field) = out.qualified_field(i);
         // With no GROUP BY, one row even over no matches: a count of 0.
-        let n = coalesce(vec![counted.weight(), lit(0i64)]);
+        let n = coalesce(vec![n.clone(), lit(0i64)]);
         exprs.push(n.alias_qualified_with_metadata(
             qualifier.cloned(),
             field.name(),
             field_metadata(field),
         ));
     }
-    let plan = LogicalPlanBuilder::from(counted.plan)
-        .project(exprs)?
-        .build()?;
+    let plan = LogicalPlanBuilder::from(plan).project(exprs)?.build()?;
     if out.metadata().is_empty() {
-        return Ok(Some(plan));
+        return Ok(plan);
     }
     // The schema's own metadata too (the match's `ursa.pattern`).
     let metadata = out
@@ -144,14 +156,14 @@ fn rewrite_count(aggregate: &Aggregate) -> Result<Option<LogicalPlan>> {
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     let node = SchemaMetadataNode::try_new(Arc::new(plan), metadata)?;
-    Ok(Some(LogicalPlan::Extension(Extension {
+    Ok(LogicalPlan::Extension(Extension {
         node: Arc::new(node),
-    })))
+    }))
 }
 
 /// Whether `e` is `count(*)` (DataFusion's `count(Int64(1))`): no
 /// `DISTINCT`, filter or order, and a literal that is not null.
-fn is_count_star(e: &Expr) -> bool {
+pub(super) fn is_count_star(e: &Expr) -> bool {
     let e = match e {
         Expr::Alias(alias) => alias.expr.as_ref(),
         e => e,
@@ -603,7 +615,11 @@ fn dedup(keys: &[Expr]) -> (Vec<Expr>, Vec<usize>) {
 
 /// `key`, an expression over `schema`, with each column replaced by
 /// `column(i)`, where `i` is the column's position in `schema`.
-fn through(key: &Expr, schema: &DFSchema, column: impl Fn(usize) -> Expr) -> Result<Expr> {
+pub(super) fn through(
+    key: &Expr,
+    schema: &DFSchema,
+    column: impl Fn(usize) -> Expr,
+) -> Result<Expr> {
     key.clone()
         .transform(|e| match e {
             Expr::Column(c) => {
@@ -616,7 +632,7 @@ fn through(key: &Expr, schema: &DFSchema, column: impl Fn(usize) -> Expr) -> Res
 }
 
 /// `keys` over `from` as the same columns, by position, of `to`.
-fn by_position(keys: &[Expr], from: &DFSchema, to: &DFSchema) -> Result<Vec<Expr>> {
+pub(super) fn by_position(keys: &[Expr], from: &DFSchema, to: &DFSchema) -> Result<Vec<Expr>> {
     keys.iter()
         .map(|k| {
             through(k, from, |i| {

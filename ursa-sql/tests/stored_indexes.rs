@@ -1793,10 +1793,11 @@ async fn path_searches_give_pinned_rows_from_a_built_and_a_stored_index() {
             12601560286801748730,
         ),
     ];
-    // Under a limit of 50: the walks are refused; ANY SHORTEST counts the
+    // Under a limit of 50: the walks are refused (a plain count of them
+    // would list none, URSA-80); ANY SHORTEST counts the
     // paths it keeps, never fewer than one per node, so its 592 are not.
     const LIMITED: &str = "SET ursa.max_paths = 50;
-        SELECT count(*) FROM GRAPH_TABLE (g
+        SELECT count(*), max(id) FROM GRAPH_TABLE (g
           MATCH p = (a WHERE a.id IN (0, 1, 2))-[e]->{1,3}(b) COLUMNS (b.id))";
     const KEPT: &str = "SELECT count(*) FROM GRAPH_TABLE (g
           MATCH p = ANY SHORTEST (a WHERE a.id IN (0, 1, 2))-[e]->{1,3}(b) COLUMNS (b.id))";

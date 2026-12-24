@@ -189,7 +189,7 @@ A selector, after `p =`, says which paths to keep for each first and last node:
 
 A path mode says what a path may repeat: `WALK` (the default) anything, `TRAIL` no edge, `ACYCLIC` no node, `SIMPLE` no node except where it started. Without a selector, a path of unbounded length needs one of the last three.
 
-**What is fast.** A match is fast when it starts from a few nodes named by their key, as `a.id = 16` does above, or `a.id IN (0, 33)`. From such a node, Ursa follows the graph's index outward one edge at a time instead of joining the whole edge table. A pattern with no bound node is planned as joins. Either way, the rows are the same.
+**What is fast.** A match is fast when it starts from a few nodes named by their key, as `a.id = 16` does above, or `a.id IN (0, 33)`. From such a node, Ursa follows the graph's index outward one edge at a time instead of joining the whole edge table. A pattern with no bound node is planned as joins, except a triangle, `(a)-[]->(b)-[]->(c)-[]->(a)` with its edges either way, which Ursa finds in the index too. Counting walks, as `SELECT len, count(*) … GROUP BY len` over `-[e]->{1,3}` does, lists none of them. Either way, the rows are the same.
 
 ## Statements Ursa adds
 

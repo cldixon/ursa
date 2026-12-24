@@ -112,6 +112,9 @@ async fn same(ctx: &SessionContext, sql: &str, rewritten: bool) -> String {
 #[tokio::test]
 async fn counts_of_matches_are_the_same_with_and_without_the_rule() {
     let ctx = session().await;
+    // A triangle over one edge table is matched on the graph index (URSA-80,
+    // `match_kernels.rs`), with no join to factor: here it is joined.
+    run(&ctx, "SET ursa.match_kernels = false").await.unwrap();
     for graph in ["g", "ge", "gl"] {
         let label = if graph == "gl" { ":tie" } else { "" };
         for pattern in [

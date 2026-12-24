@@ -124,6 +124,8 @@ use super::projection::{self, Columns};
 use super::schema_metadata::{SchemaMetadataExec, SchemaMetadataNode};
 use super::subgraph::{self, Subgraph};
 use super::traversal::{self, NodeLabels, Traversal, TraversalParam, TraversalParamType};
+use super::triangles::{TriangleExec, TriangleNode};
+use super::walk_count::{WalkCountExec, WalkCountNode};
 use crate::notices::{NoticeLevel, Notifier};
 use crate::options::IndexLayout;
 
@@ -173,6 +175,34 @@ impl ExtensionPlanner for GraphPlanner {
             let mut exec = plan_path_search(node, logical_inputs, physical_inputs, unique)?;
             exec.held = held_index(&exec.shape.edges, &exec.input, session_state).await;
             return Ok(Some(Arc::new(exec)));
+        }
+        if let Some(count) = node.as_any().downcast_ref::<WalkCountNode>() {
+            let node = &count.search;
+            let unique = unique(&node.graph, &node.source, &node.destination);
+            let mut exec = plan_path_search(node, logical_inputs, physical_inputs, unique)?;
+            exec.held = held_index(&exec.shape.edges, &exec.input, session_state).await;
+            return Ok(Some(Arc::new(WalkCountExec::new(count, exec))));
+        }
+        if let Some(node) = node.as_any().downcast_ref::<TriangleNode>() {
+            let edges = Edges {
+                graph: node.graph.clone(),
+                endpoints: node.endpoint_indices()?,
+                id_type: node.id_type.clone(),
+                fingerprint: fingerprint(logical_inputs[0]),
+                vertices: vertex_input(
+                    node.vertices.is_some(),
+                    logical_inputs,
+                    physical_inputs,
+                    1,
+                    unique(&node.graph, &node.source, &node.destination),
+                )?,
+            };
+            return Ok(Some(Arc::new(TriangleExec::new(
+                node,
+                edges,
+                Arc::clone(&physical_inputs[0]),
+                session_state.config().target_partitions(),
+            ))));
         }
         let Some(node) = node.as_any().downcast_ref::<GraphAlgorithmNode>() else {
             return Ok(None);
@@ -453,10 +483,10 @@ fn plan_path_search(
 }
 
 #[derive(Debug, Clone)]
-struct PathShape {
-    edges: Edges,
-    search: Search,
-    known_only: bool,
+pub(super) struct PathShape {
+    pub(super) edges: Edges,
+    pub(super) search: Search,
+    pub(super) known_only: bool,
     /// The columns of the result it gives (see [`super::projection`]).
     columns: Columns,
 }
@@ -473,10 +503,10 @@ struct PathShape {
 /// when the node runs.
 #[derive(Debug)]
 pub struct PathSearchExec {
-    shape: PathShape,
-    input: Arc<dyn ExecutionPlan>,
-    starts: Arc<dyn ExecutionPlan>,
-    targets: Option<Arc<dyn ExecutionPlan>>,
+    pub(super) shape: PathShape,
+    pub(super) input: Arc<dyn ExecutionPlan>,
+    pub(super) starts: Arc<dyn ExecutionPlan>,
+    pub(super) targets: Option<Arc<dyn ExecutionPlan>>,
     /// Where the session kept the index when the node was planned.
     held: Option<IndexHeld>,
     /// Whether the edge and vertex inputs are left out of the children: set
@@ -726,7 +756,7 @@ impl ExecutionPlan for PathSearchExec {
 
 /// The one column of keys `plan` gives (a search's `what`: its start or
 /// target nodes), cast to the graph's node id type.
-async fn search_keys(
+pub(super) async fn search_keys(
     plan: &Arc<dyn ExecutionPlan>,
     what: &str,
     shape: &PathShape,
@@ -775,7 +805,7 @@ impl QueryPlanner for UrsaQueryPlanner {
 pub(super) struct Edges {
     pub(super) graph: String,
     /// The source and destination columns of the first input.
-    endpoints: (usize, usize),
+    pub(super) endpoints: (usize, usize),
     id_type: DataType,
     /// The edge plan's fingerprint, or `None` if it cannot be cached.
     pub(super) fingerprint: Option<String>,
@@ -786,7 +816,7 @@ pub(super) struct Edges {
 /// A graph node's vertex keys: a plan of one column (see the module docs).
 #[derive(Debug, Clone)]
 pub(super) struct VertexInput {
-    plan: Arc<dyn ExecutionPlan>,
+    pub(super) plan: Arc<dyn ExecutionPlan>,
     /// The keys' plan's fingerprint, or `None` if it cannot be cached.
     fingerprint: Option<String>,
     /// The vertex table the keys are of, when they are one table's: a build
@@ -1708,11 +1738,16 @@ impl PhysicalOptimizerRule for CollapseHeldInputs {
         plan: Arc<dyn ExecutionPlan>,
         _config: &ConfigOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        plan.transform_up(|node| match node.downcast_ref::<PathSearchExec>() {
-            Some(exec) if exec.held.is_some() && !exec.collapsed => Ok(Transformed::yes(Arc::new(
-                exec.collapse(),
-            )
-                as Arc<dyn ExecutionPlan>)),
+        plan.transform_up(|node| match path_search_of(&node) {
+            Some(exec) if exec.held.is_some() && !exec.collapsed => {
+                let collapsed: Arc<dyn ExecutionPlan> = Arc::new(exec.collapse());
+                Ok(Transformed::yes(
+                    match node.downcast_ref::<WalkCountExec>() {
+                        Some(count) => Arc::new(count.with_search(collapsed)),
+                        None => collapsed,
+                    },
+                ))
+            }
             _ => Ok(Transformed::no(node)),
         })
         .map(|t| t.data)
@@ -1725,6 +1760,15 @@ impl PhysicalOptimizerRule for CollapseHeldInputs {
     fn schema_check(&self) -> bool {
         true
     }
+}
+
+/// The path search `node` is, or whose walks it counts: its children are the
+/// search's.
+fn path_search_of(node: &Arc<dyn ExecutionPlan>) -> Option<&PathSearchExec> {
+    node.downcast_ref::<PathSearchExec>().or_else(|| {
+        node.downcast_ref::<WalkCountExec>()
+            .map(WalkCountExec::search)
+    })
 }
 
 /// Keeps a graph node's edge rows in the order the plan produces them, and
@@ -1781,7 +1825,9 @@ impl PhysicalOptimizerRule for KeepEdgeOrder {
                     keys.extend(params.map(|p| (0..p.columns()).collect()));
                     keys.extend(exec.exclude.plans().map(|_| vec![]));
                     keys
-                } else if let Some(exec) = node.downcast_ref::<PathSearchExec>() {
+                } else if let Some(exec) = node.downcast_ref::<TriangleExec>() {
+                    exec.input_keys()
+                } else if let Some(exec) = path_search_of(&node) {
                     if exec.collapsed {
                         return Ok(Transformed::no(node)); // its inputs are done
                     }
@@ -1868,6 +1914,8 @@ pub(super) fn preserves_order(plan: &Arc<dyn ExecutionPlan>) -> bool {
             || node.downcast_ref::<AggregateExec>().is_some()
             || node.downcast_ref::<UnionExec>().is_some()
             || node.downcast_ref::<InterleaveExec>().is_some()
+            // Its partitions share the matches by node, whatever their number.
+            || node.downcast_ref::<TriangleExec>().is_some()
             || node.name().contains("Join");
         if reorders {
             preserves = false;
@@ -2017,7 +2065,7 @@ pub(crate) async fn index_under(
 }
 
 /// The index, cached or built from the endpoint-only input.
-async fn unweighted_index(
+pub(super) async fn unweighted_index(
     shape: &Edges,
     input: Arc<dyn ExecutionPlan>,
     context: &Arc<TaskContext>,
