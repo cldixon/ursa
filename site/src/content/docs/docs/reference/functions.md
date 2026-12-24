@@ -880,10 +880,10 @@ distances(graph, source => …, weight => NULL, direction => 'out', max_distance
 
 ### random_walk
 
-Random walks along out-edges from each seed: one (walk_id, step, id) row per step. A walk stops early at a node with no out-edges.
+Random walks from each seed: one (walk_id, step, id) row per step, step 0 the seed. Each step follows one of the node's edges, an out-edge unless direction says otherwise, all as likely, or with a weight in proportion to it; parallel edges add up and an edge of weight 0 is never taken. return_factor and in_out_factor are node2vec's p and q: from node v, reached from t, a step to x weighs the edge's weight times 1 / return_factor if x is t, 1 if x is a neighbour of t (one the walk could step to from t: t -> x for 'out', x -> t for 'in', either for 'both', whatever its weight), and 1 / in_out_factor otherwise. With restart, each step jumps back to the seed with that probability instead: a row like any other, whose id is the seed, after which the walk has no previous node. A walk stops early at a node with no edge to follow. For GDS's gds.randomWalk, igraph's random_walk(weights=, mode=) and node2vec.
 
 ```text
-random_walk(graph, seeds => …, steps => …, walks_per_node => 1, random_seed => NULL)
+random_walk(graph, seeds => …, steps => …, walks_per_node => 1, random_seed => NULL, weight => NULL, direction => 'out', return_factor => 1.0, in_out_factor => 1.0, restart => 0.0)
 ```
 
 | Parameter | Type | Default | Choices | Description |
@@ -892,8 +892,15 @@ random_walk(graph, seeds => …, steps => …, walks_per_node => 1, random_seed 
 | `steps` | integer | `required` | – | How many steps each walk takes at most. |
 | `walks_per_node` | integer | `1` | – | How many walks start at each seed. |
 | `random_seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge: a step takes an edge with probability in proportion to it; null makes every edge as likely. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `return_factor` | number | `1.0` | – | node2vec's p: above 1, a walk steps straight back to the node it came from less often; below 1, more often. Must be above 0. |
+| `in_out_factor` | number | `1.0` | – | node2vec's q: above 1, a walk stays nearer the node it came from; below 1, it moves away, to nodes that are not its neighbours, more often. Must be above 0. |
+| `restart` | number | `0.0` | – | Probability that a step jumps back to the walk's seed instead of following an edge. Must be at least 0 and below 1. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
 
 **Returns:** `walk_id` (Int64), `step` (Int64), `id` (Int64 or Utf8)
 

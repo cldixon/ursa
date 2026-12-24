@@ -14,6 +14,17 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **`random_walk` takes weights, a direction, node2vec's bias and a
+  restart** (URSA-195). Without them its walks are the same as before,
+  for any `random_seed`:
+  - `weight => ...`: a step takes an edge in proportion to its weight.
+    Parallel rows add up, and an edge of weight 0 is never taken.
+  - `direction => 'in'` or `'both'`, as the other traversals take.
+  - `return_factor => ...` and `in_out_factor => ...`: node2vec's p and q,
+    under the names of GDS's `gds.randomWalk`.
+  - `restart => ...`: the probability that a step jumps back to the walk's
+    seed. The jump is a step, whose row's `id` is the seed.
+
 - **More than one path: `k_shortest_paths` and `all_shortest_paths`**
   (URSA-184), in `shortest_path`'s rows with the path's 0-based rank in
   front, `(path, step, src, dst, cost)`. Checked against NetworkX 3.7

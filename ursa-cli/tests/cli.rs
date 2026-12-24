@@ -1364,7 +1364,7 @@ describe,statistic,6,out in both
 hop,traversal,6,out in both
 shortest_path,traversal,6,out in both
 distances,traversal,6,out in both
-random_walk,traversal,6,\"\"
+random_walk,traversal,11,out in both
 induced_edges,traversal,3,\"\"
 max_flow,traversal,7,out in both
 max_flow_edges,traversal,7,out in both

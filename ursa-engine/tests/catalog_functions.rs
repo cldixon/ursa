@@ -693,7 +693,7 @@ traversal,20
         "name\nall_shortest_paths\navg_neighbor_degree\navg_path_length\nbetweenness\nbipartite_projection\ncloseness\ndegree\ndensity\n\
          describe\ndiameter\ndistances\neccentricity\nedge_betweenness\nefficiency\neigenvector\n\
          harmonic\nhop\nk_shortest_paths\nkatz\nlongest_path\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\nnode_similarity\npagerank\n\
-         personalized_pagerank\nshortest_path\nstrength\n\
+         personalized_pagerank\nrandom_walk\nshortest_path\nstrength\n\
          topological_sort\n"
     );
     // A traversal's node ids are required, but for find_cycle's and node_similarity's; its outputs have the graph's id
@@ -730,6 +730,11 @@ random_walk,seeds,node ids,required
 random_walk,steps,integer,required
 random_walk,walks_per_node,integer,1
 random_walk,random_seed,integer or NULL,NULL
+random_walk,weight,expression,NULL
+random_walk,direction,string,'out'
+random_walk,return_factor,number,1.0
+random_walk,in_out_factor,number,1.0
+random_walk,restart,number,0.0
 random_walk,exclude,node ids,NULL
 random_walk,exclude_edges,query,NULL
 induced_edges,nodes,node ids,required

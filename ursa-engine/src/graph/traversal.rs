@@ -69,9 +69,10 @@ use ursa_core::algo::{
     distances_from_set_masked, find_cycle, induced_edges, k_hop_distances_masked,
     k_hop_from_set_masked, k_shortest_paths, longest_path, max_flow_between,
     max_flow_edges_between, max_matching, nearest_seeds_masked, node_similarity, pair_similarity,
-    personalized_pagerank, random_walk_masked, shortest_path_masked,
+    personalized_pagerank, random_walk_with, shortest_path_masked,
     shortest_path_weighted_with_cost_masked, topological_sort, Cyclic, FlowError, NotBipartite,
-    PageRankParams, ProjectionMetric, SimilarityLimits, SimilarityMetric, MAX_HOPS_SUPPORTED,
+    PageRankParams, ProjectionMetric, SimilarityLimits, SimilarityMetric, WalkOptions,
+    MAX_HOPS_SUPPORTED,
 };
 use ursa_core::catalog::{
     direction_name, parse_direction, Caveat, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
@@ -519,8 +520,19 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
     },
     TraversalSpec {
         name: "random_walk",
-        summary: "Random walks along out-edges from each seed: one (walk_id, step, id) row per \
-                  step. A walk stops early at a node with no out-edges.",
+        summary: "Random walks from each seed: one (walk_id, step, id) row per step, step 0 the \
+                  seed. Each step follows one of the node's edges, an out-edge unless direction \
+                  says otherwise, all as likely, or with a weight in proportion to it; parallel \
+                  edges add up and an edge of weight 0 is never taken. return_factor and \
+                  in_out_factor are node2vec's p and q: from node v, reached from t, a step to x \
+                  weighs the edge's weight times 1 / return_factor if x is t, 1 if x is a \
+                  neighbour of t (one the walk could step to from t: t -> x for 'out', x -> t \
+                  for 'in', either for 'both', whatever its weight), and 1 / in_out_factor \
+                  otherwise. With restart, each step \
+                  jumps back to the seed with that probability instead: a row like any other, \
+                  whose id is the seed, after which the walk has no previous node. A walk stops \
+                  early at a node with no edge to follow. For GDS's gds.randomWalk, igraph's \
+                  random_walk(weights=, mode=) and node2vec.",
         networkx: None,
         params: &[
             param(
@@ -547,6 +559,38 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                 Some(Value::Null),
                 "Seed for the deterministic random stream; null is a fixed default.",
             ),
+            param(
+                "weight",
+                TraversalParamType::Param(ParamType::Weight),
+                Some(Value::Null),
+                "A non-negative weight per edge: a step takes an edge with probability in \
+                 proportion to it; null makes every edge as likely.",
+            ),
+            DIRECTION,
+            param(
+                "return_factor",
+                TraversalParamType::Param(ParamType::Float),
+                Some(Value::Float(1.0)),
+                "node2vec's p: above 1, a walk steps straight back to the node it came from less \
+                 often; below 1, more often.",
+            )
+            .within(Range::above(0.0)),
+            param(
+                "in_out_factor",
+                TraversalParamType::Param(ParamType::Float),
+                Some(Value::Float(1.0)),
+                "node2vec's q: above 1, a walk stays nearer the node it came from; below 1, it \
+                 moves away, to nodes that are not its neighbours, more often.",
+            )
+            .within(Range::above(0.0)),
+            param(
+                "restart",
+                TraversalParamType::Param(ParamType::Float),
+                Some(Value::Float(0.0)),
+                "Probability that a step jumps back to the walk's seed instead of following an \
+                 edge.",
+            )
+            .within(Range::at_least_below(0.0, 1.0)),
         ],
         outputs: &[
             out("walk_id", OutputType::Int64, Some(provenance::ROLE_WALK)),
@@ -1222,10 +1266,15 @@ pub enum Traversal {
         direction: Direction,
         max_distance: Option<MaxDistance>,
     },
+    /// The two factors and `restart` are kept as their bits, as `damping` is.
     RandomWalk {
         steps: u32,
         walks_per_node: u32,
         random_seed: Option<u64>,
+        direction: Direction,
+        return_factor: u64,
+        in_out_factor: u64,
+        restart: u64,
     },
     InducedEdges,
     MaxFlow {
@@ -1375,6 +1424,7 @@ impl Traversal {
             (Traversal::Hop { direction, .. }, "direction")
             | (Traversal::ShortestPath { direction }, "direction")
             | (Traversal::Distances { direction, .. }, "direction")
+            | (Traversal::RandomWalk { direction, .. }, "direction")
             | (Traversal::MaxFlow { direction, .. }, "direction")
             | (Traversal::MaxFlowEdges { direction, .. }, "direction")
             | (Traversal::MinCut { direction, .. }, "direction")
@@ -1403,6 +1453,21 @@ impl Traversal {
                 Value::UInt(u64::from(*walks_per_node))
             }
             (Traversal::RandomWalk { random_seed, .. }, "random_seed") => seed(*random_seed),
+            (
+                Traversal::RandomWalk {
+                    return_factor: x, ..
+                },
+                "return_factor",
+            )
+            | (
+                Traversal::RandomWalk {
+                    in_out_factor: x, ..
+                },
+                "in_out_factor",
+            )
+            | (Traversal::RandomWalk { restart: x, .. }, "restart") => {
+                Value::Float(f64::from_bits(*x))
+            }
             (Traversal::PersonalizedPageRank { damping, .. }, "damping") => {
                 Value::Float(f64::from_bits(*damping))
             }
@@ -1857,6 +1922,10 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             steps: count("steps"),
             walks_per_node: count("walks_per_node"),
             random_seed: seed("random_seed"),
+            direction: direction("direction"),
+            return_factor: float("return_factor").to_bits(),
+            in_out_factor: float("in_out_factor").to_bits(),
+            restart: float("restart").to_bits(),
         },
         "induced_edges" => Traversal::InducedEdges,
         "max_flow" => Traversal::MaxFlow {
@@ -2114,14 +2183,26 @@ pub(crate) fn batch_masked(
             steps,
             walks_per_node,
             random_seed,
+            direction,
+            return_factor,
+            in_out_factor,
+            restart,
         } => {
-            let walks = random_walk_masked(
+            finite_weights(traversal.name(), weights)?;
+            let walks = random_walk_with(
                 topology,
                 mask,
+                weights,
                 &known(0),
                 steps,
                 walks_per_node,
                 random_seed,
+                WalkOptions {
+                    direction,
+                    return_factor: f64::from_bits(return_factor),
+                    in_out_factor: f64::from_bits(in_out_factor),
+                    restart: f64::from_bits(restart),
+                },
             );
             (
                 walks.step.len(),
@@ -2735,7 +2816,11 @@ mod tests {
             Traversal::RandomWalk {
                 steps: 4,
                 walks_per_node: 1,
-                random_seed: None
+                random_seed: None,
+                direction: Direction::Out,
+                return_factor: 1f64.to_bits(),
+                in_out_factor: 1f64.to_bits(),
+                restart: 0f64.to_bits()
             }
         );
     }
@@ -2757,7 +2842,8 @@ mod tests {
         assert_eq!(
             message(call("random_walk", &[])),
             "random_walk() needs 'steps': random_walk(<graph>, seeds => [<id>, ...], steps => \
-             <integer>, walks_per_node => 1, random_seed => NULL)"
+             <integer>, walks_per_node => 1, random_seed => NULL, weight => NULL, direction => \
+             'out', return_factor => 1.0, in_out_factor => 1.0, restart => 0.0)"
         );
         assert_eq!(
             message(call(
@@ -2860,7 +2946,8 @@ mod tests {
         assert_eq!(
             hint("random_walk", "stepz", Given::String),
             "random_walk() has no parameter 'stepz'. Its parameters are: seeds, steps, \
-             walks_per_node, random_seed"
+             walks_per_node, random_seed, weight, direction, return_factor, in_out_factor, \
+             restart"
         );
     }
 

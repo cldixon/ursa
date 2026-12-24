@@ -1421,6 +1421,62 @@ SELECT * FROM max_matching(papers);
 SELECT * FROM random_walk(karate, seeds => [0, 1], steps => 4, walks_per_node => 2, random_seed => 7);
 ```
 
+Step 0 is the seed. By default a step takes any out-edge of the node it is at, all as likely. The options change that:
+
+| Option | What it does |
+| --- | --- |
+| `weight => …` | Takes an edge with probability in proportion to its weight. An edge of weight 0 is never taken. |
+| `direction => …` | Follows out-edges (`'out'`, the default), in-edges (`'in'`), or both (`'both'`). |
+| `restart => …` | Jumps back to the walk's seed with this probability at each step, instead of following an edge: a random walk with restart. |
+| `return_factor => …` | node2vec's *p*. Above 1, a walk steps straight back to the node it came from less often; below 1, more often. |
+| `in_out_factor => …` | node2vec's *q*. Above 1, a walk stays near the node it came from; below 1, it moves outward more often. |
+
+How often walks with restart visit each node says how close it is to the seed, counting every route. The characters nearest Marius, by how often they share a scene:
+
+```sql
+SELECT id, count(*) AS visits
+FROM random_walk(lesmis, seeds => ['Marius'], steps => 20, walks_per_node => 1000,
+                 weight => weight, direction => 'both', restart => 0.15, random_seed => 7)
+WHERE id <> 'Marius'
+GROUP BY id ORDER BY visits DESC, id LIMIT 5;
+```
+
+```text
+┌──────────────┬────────┐
+│      id      │ visits │
+│     Utf8     │ Int64  │
+├──────────────┼────────┤
+│ Valjean      │   2072 │
+│ Cosette      │   1463 │
+│ Courfeyrac   │   1051 │
+│ Enjolras     │   1026 │
+│ Gillenormand │    846 │
+└──────────────┴────────┘
+```
+
+`personalized_pagerank` computes the same kind of score exactly, without sampling; use the walks when you want the routes themselves. A restart is a step like any other: its row's `id` is the seed, and it counts towards `steps`.
+
+`return_factor` and `in_out_factor` make each step depend on the one before, as in node2vec. At node `v`, having come from `t`, an edge to `x` counts for its weight (1 without a weight) times
+
+- 1 / `return_factor` if `x` is `t`;
+- 1 if `x` is a neighbour of `t`: a node the walk could have stepped to from `t`. That is an edge from `t` to `x` with `'out'`, from `x` to `t` with `'in'`, and either with `'both'`. An edge of weight 0 is enough here;
+- 1 / `in_out_factor` for any other `x`.
+
+The first step, and the step after a restart, have no node before them and ignore both factors. To train node embeddings, write the walks to a Parquet file, one row per walk: the list of ids is the sentence a word2vec trainer takes.
+
+```sql
+COPY (
+  SELECT walk_id, array_agg(id ORDER BY step) AS walk
+  FROM random_walk(karate, seeds => (SELECT id FROM karate.nodes), steps => 80, walks_per_node => 10,
+                   direction => 'both', return_factor => 0.5, in_out_factor => 2, random_seed => 42)
+  GROUP BY walk_id
+) TO 'walks.parquet';
+```
+
+A walk stops early at a node with no edge to follow: no out-edges with `'out'`, an isolated node, or edges that all weigh 0. With `restart`, it stops there too, unless that step is a restart. A walk never leaves its seed's component. Parallel edges are each a way to go, so they add up. With `'both'`, two nodes joined both ways are joined by two edges, and a self-loop, which leads back to its own node, counts twice. The same `random_seed` gives the same walks on any number of threads.
+
+The options are those of GDS's `gds.randomWalk` (`returnFactor`, `inOutFactor`, `relationshipWeightProperty`), igraph's `random_walk(weights=, mode=)` and node2vec; NetworkX has no random walks.
+
 ### induced_edges
 
 `induced_edges` returns the graph's edges among a set of nodes: the edges whose two ends are both in the set. With a query for the nodes, it returns the part of a graph another function picked, such as the ten highest-ranked members and the ties among them:
