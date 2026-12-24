@@ -733,7 +733,9 @@ async fn view(
 /// Measured on 20M edges against a build of the subgraph's own index: with 50%
 /// kept every covered call is faster through the mask, with 30% these are even,
 /// and below 20% they are slower, up to 1.7 times. The others are about even or
-/// faster down to 0.1%, so they have no threshold.
+/// faster down to 0.1%, so they have no threshold; strong components are up to a
+/// third slower at 5%, which is what evaluating the filter only to give up on
+/// the mask would cost too.
 const FEW_KEPT: usize = 20;
 
 fn few(kept: usize, all: usize) -> bool {
