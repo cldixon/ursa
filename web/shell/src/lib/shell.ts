@@ -10,7 +10,7 @@
 // the functions `createShell` returns.
 import type { FitAddon } from "@xterm/addon-fit";
 import type { IMarker, Terminal } from "@xterm/xterm";
-import { DATASETS, EXAMPLES, findExample } from "/examples.js";
+import { DATASETS, EXAMPLES, findDataset, findExample } from "/examples.js";
 import { createPane } from "/graph-pane.js";
 import { HELP_FIRST, HIDDEN_COMMANDS, HOST_COMMANDS, LOOKS, SHORTCUTS } from "./commands";
 import { engine, engineStarted, startEngine } from "./engine";
@@ -18,11 +18,12 @@ import { History } from "./history";
 import { drawInput, editKey, eraseInput, insert as inserted } from "./line-editor";
 import { decodeCommands, encodeCommands } from "./share-link";
 import { fitLines, formatBytes, visible, wrapWords } from "./text";
+import { nextQuestion, pick, questionList, refill, withData, type UseCase } from "./usecases";
 
 /** A sample graph: what an example sets up first, quietly, and the line shown instead. */
 export type Dataset = { id: string; title: string; example: string; loaded: string; setup: string[] };
-/** An item of the Examples menu: its dataset's setup, then its commands, shown as typed. */
-export type Example = { id: string; title: string; note: string; group?: string; dataset?: string; commands: string[] };
+/** An item of the Examples menu: its dataset's setup, then its commands, shown as typed. Or a use case, whose first query they are. */
+export type Example = { id: string; title: string; note: string; group?: string; dataset?: string; commands: string[]; usecase?: UseCase };
 
 /** The most edges the graph view draws on a phone: ursa.graph_max_edges there (5,000,000 elsewhere, the engine's default). */
 const PHONE_MAX_EDGES = 500_000;
@@ -512,12 +513,15 @@ export function createShell({
       case ".dataset": {
         if (!arg) {
           const sq = (t: string) => `'${t.replace(/'/g, "''")}'`;
-          const datasetTitle = (e: Example) => DATASETS.find((d: Dataset) => d.id === (e.dataset ?? "karate"))!.title;
+          const datasetTitle = (e: Example) =>
+            e.usecase ? `Use case, ${e.usecase.queries.length} questions` : DATASETS.find((d: Dataset) => d.id === (e.dataset ?? "karate"))!.title;
           const rows = EXAMPLES.map((e: Example) => `(${sq(e.id)}, ${sq(e.title)}, ${sq(datasetTitle(e))})`).join(", ");
           return quiet(`SELECT * FROM (VALUES ${rows}) AS examples(name, title, dataset);`);
         }
-        const e = findExample(arg);
-        if (!e) return errorLine(`no example named '${arg}'; ${name} lists them`);
+        const e: Example | undefined = (name === ".example" ? findExample : findDataset)(arg) ?? findExample(rest[0]);
+        if (!e || (rest.length > 1 && !e.usecase)) return errorLine(`no example named '${arg}'; ${name} lists them`);
+        // Of a use case, the query a second word names (.example airlines 7).
+        if (e.usecase) return openUseCase(e.usecase, rest.slice(1).join(" "));
         // Queued now, it runs once this line's job has finished.
         loadExample(e);
         return true;
@@ -653,6 +657,7 @@ export function createShell({
     ran = [];
     uploads = [];
     statement = [];
+    openCase = "";
     replaceUrl("");
     if (clear) term.reset();
     cursorRow = 0;
@@ -676,10 +681,52 @@ export function createShell({
   }
 
   /** An example in a fresh session: its dataset set up quietly, then its commands as typed. */
-  function loadExample(e: Example) {
+  function loadExample(e: Example, which = "") {
+    if (e.usecase) return openUseCase(e.usecase, which);
     const session = fresh();
     const d = DATASETS.find((x: Dataset) => x.id === e.dataset);
     return runAll(e.commands, { session, fit: true, quiet: d?.setup ?? [], note: d ? `-- ${d.loaded}` : "" });
+  }
+
+  // The use case whose views and graphs this session has, so that its next
+  // query runs beside the last one and not in a fresh session.
+  let openCase = "";
+
+  const dimmed = (lines: string[]) => write(lines.map((l) => `\x1b[90m${l}\x1b[0m\r\n`).join(""));
+
+  /**
+   * A query of a use case, as typed (`which`: see `pick`), or `list` its
+   * questions. With no query named, or in a session that is not the use
+   * case's, it starts a fresh one: its setup run quietly, the query, and then
+   * the other questions. False if there is no such query.
+   */
+  async function openUseCase(u: UseCase, which: string): Promise<boolean> {
+    const picked = pick(u, which);
+    if ("error" in picked) return errorLine(picked.error);
+    if ("list" in picked) {
+      const from = u.provenance ? wrapWords(`The sample's source and licence: ${withData("{data}/PROVENANCE.md", u.id, location.origin)}`, term.cols - 1) : [];
+      await dimmed([...questionList(u, { width: term.cols - 1 }), ...from]);
+      return true;
+    }
+    const { queries } = picked;
+    const starts = !which.trim() || openCase !== u.id;
+    const session = starts ? fresh() : generation;
+    const data = (sql: string) => withData(sql, u.id, location.origin);
+    const done = runAll(
+      queries.map((q) => data(refill(q.sql, q.question, term.cols - prompt.length - 1))),
+      { session, fit: true, ...(starts ? { quiet: u.setup.map(data), note: `-- ${u.title}. ${u.story}` } : {}) },
+    );
+    // Queued after them all, so `done` is settled by then.
+    enqueue(async () => {
+      if (!(await done) || session !== generation) return;
+      openCase = u.id;
+      const width = term.cols - 1;
+      if (queries.length > 1) return;
+      setAside();
+      // Half the screen at most, so the answer stays on it.
+      await dimmed(starts ? questionList(u, { shown: queries[0], width, rows: Math.floor(term.rows / 2) }) : nextQuestion(u, queries[0], width));
+    });
+    return true;
   }
 
   // ---------------------------------------------------------------- share
@@ -768,11 +815,23 @@ export function createShell({
   engineStarted().then(
     () => {
       const shared = decodeCommands(location.hash);
-      // ?example=pagerank; ?dataset=karate, the older form, still works.
+      // ?example=pagerank, or a use case and one of its queries
+      // (?example=airlines&query=7); ?dataset=karate, the older form, still works.
       const params = new URLSearchParams(location.search);
-      const wanted = findExample(params.get("example") ?? params.get("dataset"));
+      const example = params.get("example");
+      const wanted: Example | undefined = example === null ? findDataset(params.get("dataset")) : findExample(example);
       if (wanted && !shared.length) {
-        loadExample(wanted);
+        const which = params.get("query") ?? "";
+        const wrong = wanted.usecase && pick(wanted.usecase, which);
+        if (wrong && !("queries" in wrong)) {
+          // The use case all the same, from its first query, and what was wrong.
+          loadExample(wanted);
+          if ("error" in wrong)
+            enqueue(async () => {
+              setAside();
+              await errorLine(wrong.error);
+            });
+        } else loadExample(wanted, which);
       } else {
         const session = fresh();
         if (shared.length) confirmShared(shared, session);

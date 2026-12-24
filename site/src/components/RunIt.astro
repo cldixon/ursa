@@ -1,0 +1,62 @@
+---
+// "Run it yourself", at the end of each post, from its use case's usecase.toml:
+// the sample in the Shell, the commands for the full data, and the data's
+// sources with their licences.
+import { Code } from "@astrojs/starlight/components";
+import SquareTerminal from "@lucide/astro/icons/square-terminal";
+import { useCase } from "../blog";
+import { GITHUB_URL, SHELL_URL } from "../consts";
+import { runCommands, sourcesByLicence } from "../usecase";
+
+interface Props {
+	usecase: string;
+}
+const spec = useCase(Astro.props.usecase);
+const { full, size, commands } = runCommands(spec);
+---
+
+<section class="run-it not-content" aria-labelledby="run-it">
+	<h2 id="run-it">Run it yourself</h2>
+	<p>{spec.story}</p>
+	<p>
+		<a class="shell-link" href={`${SHELL_URL}/?example=${spec.slug}`} target="_blank" rel="noopener"
+			><SquareTerminal aria-hidden="true" />Open the sample in Ursa Shell<span class="sr-only">
+				(opens in a new tab)</span
+			></a
+		>
+	</p>
+	<p>
+		{full ? "For the full data" : "To run the sample on your machine"}, from a checkout of <a href={GITHUB_URL}
+			>the repository</a
+		> with <a href="/docs/get-started/#install"><code>ursa</code> installed</a>:
+	</p>
+	<Code code={commands.join("\n")} lang="bash" />
+	{
+		size && (
+			<dl>
+				<dt>What it runs</dt>
+				<dd>{size.what}</dd>
+				<dt>Machine</dt>
+				<dd>{size.machine}</dd>
+			</dl>
+		)
+	}
+	<h3>Data</h3>
+	<ul>
+		{
+			sourcesByLicence(spec).map(({ licence, items }) => (
+				<li>
+					{items.map(({ name, href }, i) => (
+						<Fragment>
+							{i > 0 && ", "}
+							{href ? <a href={href}>{name}</a> : name}
+						</Fragment>
+					))}
+					<span class="licence">
+						Licence: {licence.map(({ text, href }) => (href ? <a href={href}>{text}</a> : text))}
+					</span>
+				</li>
+			))
+		}
+	</ul>
+</section>

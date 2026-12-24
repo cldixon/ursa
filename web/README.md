@@ -142,8 +142,8 @@ static assets and an R2 bucket.
     hides them (`start`'s `hidden`), so `.help` and completion leave them out.
   - **Examples** (`public/examples.js`). Each says what it does ("PageRank
     on a karate club", "Shortest paths"), with its dataset under it: the
-    tour first, then three groups (graph algorithms, patterns and paths, at
-    scale). Picking one starts a fresh session and sets up its dataset (the
+    tour first, then four groups (graph algorithms, patterns and paths, at
+    scale, and the use cases, below). Picking one starts a fresh session and sets up its dataset (the
     views and `CREATE PROPERTY GRAPH`) without showing it: one dimmed line
     says what is there. Then its own commands run at the prompt, as if typed,
     each after `--` comments that say what it shows (keep the explanations in
@@ -154,6 +154,29 @@ static assets and an R2 bucket.
     and a dataset's name (karate, lesmis, florentine, rmat) picks its first
     example. The menu works from the keyboard as a menu button (arrows, Home,
     End, Enter, Escape).
+  - **Use cases** are examples too, the menu's last group: every directory of
+    `usecases/` with a `usecase.toml` (not `_template` or the others that start
+    with `_`). `scripts/usecases.ts` makes them from the directories when the
+    page is built: `dist/usecases.js`, which `examples.js` imports (the name,
+    the story, `setup.sql` and the queries), and `dist/usecases/<slug>/`, the
+    files of `sample/` that the SQL reads and its `PROVENANCE.md`. A sample
+    file over 5 MB, a use case with no query to run, a file `sample/` does not
+    have and a query that writes into `{data}` each fail the build. Picking one
+    starts a fresh session, runs its setup quietly (one dimmed line: its name
+    and story), types and runs its first query, and lists its other questions
+    in half the screen at most. `.example airlines 7` runs query 7
+    (`07-regions`, by its number or name) in the same session,
+    `.example airlines list` lists every question and `.example airlines all`
+    runs every query in order. `?example=airlines&query=07-regions` opens at a
+    query. A query's opening comment is filled to the terminal's width, up to
+    100 columns, the question on a line of its own. `[shell]` in
+    `usecase.toml` leaves a use case out of the menu (`menu = false`; its link
+    still works) or skips queries that cannot run in a browser
+    (`usecases/_template/usecase.toml`). In the SQL `{data}` becomes
+    `<origin>/usecases/<slug>`, an address the engine reads by range, so the
+    Worker, `bun run preview` and `ursa serve` answer ranges there. `karate` is
+    both a use case and a dataset: `?example=karate` is the use case,
+    `?dataset=karate` (and `.dataset karate`) the dataset's first example.
   - **Share** (`.share`, a command: the bar has no button for it, since it
     shares the whole session and uploaded files do not travel) copies a link
     whose fragment holds the session's commands;
@@ -858,7 +881,9 @@ static assets and an R2 bucket.
   commands are in the URL's fragment, which never reaches the Worker. The
   module's comment has a query for page loads per day. `tests/analytics.test.ts`.
 - `src/index.ts`: the Worker. `/data/<file>` serves `datasets/<file>` from the
-  bucket with HEAD, byte ranges and validators; `/engine/<hash>.wasm` serves the
+  bucket with HEAD, byte ranges and validators; `/usecases/<slug>/<file>` serves
+  a use case's sample the same way from the static assets, which by themselves
+  answer a `Range` with 200 and the whole file; `/engine/<hash>.wasm` serves the
   engine; everything else is a static asset. A path that does not decode is
   404. `src/headers.ts` holds the security headers every response carries, from
   the Worker and `bun run preview` alike: a Content Security Policy (the page's
@@ -936,7 +961,8 @@ static assets and an R2 bucket.
   preview` serves it too, over the wasm engine (no Cancel there).
 - `scripts/`: building the engine, assembling `dist/`, and uploading to R2.
   `build.ts` first builds the page with Vite (`vite.config.ts`), which
-  empties `dist/` and copies `public/` into it, then adds the rest below.
+  empties `dist/` and copies `public/` into it, then adds the rest below, and
+  the use cases (`scripts/usecases.ts`; see Examples, above).
   `build.ts` also builds the graph view (`scripts/viz.ts`: `ursa-viz` with
   its `web` feature and the `wasm-release` profile, then wasm-bindgen) into
   `dist/viz/<hash>/`, a static asset of about 4 MB (1 MB gzipped) named by
@@ -1014,7 +1040,9 @@ http://localhost:8788.
 `tests/e2e.ts` drives the page in headless Chromium against a running site
 (`bun run preview`, `bun run dev` or a deploy): every example in the menu (each
 checked for errors, its tables and its dataset's views), `?example=`, `?dataset=`,
-`.example` and `.dataset`, SQL typed
+`.example` and `.dataset`, every use case by its link (each query run and its
+whole answer, downloaded as CSV, held against `usecases/<slug>/expected/`; a
+link to one query, `all` and `list`; a phone; its sample's ranges), SQL typed
 at the prompt (one line, several, an error), every dot-command, a long table,
 downloads in each format, Upload (with awkward file names), a shared link
 replayed in a fresh page (answered y and N, and a crafted one with escape
@@ -1071,8 +1099,8 @@ product: `.github/workflows/shell-e2e.yml` has a leg per transport, the
 (browser e2e over ursa serve)" (the socket). They run on pull requests and
 pushes to `main` that touch `web/`, the crates built into the page
 (`ursa-wasm`, `ursa-shell`, `ursa-viz` and the engine crates under them),
-`ursa-server` or `ursa-cli/src/serve.rs`, the Cargo files, or the datasets'
-inputs; they can also be started by hand (Run workflow). The worker leg does
+`ursa-server` or `ursa-cli/src/serve.rs`, the Cargo files, the use cases'
+SQL, samples and answers, or the datasets' inputs; they can also be started by hand (Run workflow). The worker leg does
 what is above, with no Cloudflare credentials:
 `bun run engine`, `bun run build`, `bun run upload:data -- --dry` (which only
 stages `.data/`), then `bun scripts/preview.ts` and the suite against it, with

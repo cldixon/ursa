@@ -1,0 +1,35 @@
+---
+// The blog's index. It is built even with no posts to show (no post is
+// published yet), so that /blog/ is never a 404; nothing links to it then.
+import { BLOG_DESCRIPTION, BLOG_TITLE, RSS_URL, visiblePosts } from "../../blog";
+import BlogPage from "../../components/BlogPage.astro";
+import PostMeta from "../../components/PostMeta.astro";
+import { postUrl } from "../../posts";
+
+const posts = await visiblePosts();
+---
+
+<BlogPage title="Blog" documentTitle={BLOG_TITLE} description={BLOG_DESCRIPTION} searchable={false}>
+	{
+		posts.length === 0 ? (
+			<p>No posts yet.</p>
+		) : (
+			<>
+				<p>
+					{BLOG_DESCRIPTION} There is an <a href={RSS_URL}>RSS feed</a>.
+				</p>
+				<ul class="post-list not-content">
+					{posts.map((post) => (
+						<li>
+							<h2>
+								<a href={postUrl(post.id)}>{post.data.title}</a>
+							</h2>
+							<p>{post.data.description}</p>
+							<PostMeta post={post} />
+						</li>
+					))}
+				</ul>
+			</>
+		)
+	}
+</BlogPage>

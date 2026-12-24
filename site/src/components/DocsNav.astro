@@ -1,15 +1,24 @@
 ---
 // The docs' nav, in Starlight's SocialIcons slot: Starlight puts it at the
 // header's right on a wide screen and in the menu's foot on a narrow one. It
-// is the landing page's nav less Docs (this is the docs): Shell, the beacon
-// (ursa-design/beacon.css), opening the shell in a new tab, then GitHub, with
-// the same icons (Lucide's terminal, the GitHub mark from Simple Icons).
+// is the landing page's nav less the part of the site this is: on the docs the
+// blog, once it has a post to show, and on the blog the docs; then Shell, the
+// beacon (ursa-design/beacon.css), opening the shell in a new tab, and GitHub,
+// with the same icons (Lucide's, the GitHub mark from Simple Icons).
+import BookOpen from "@lucide/astro/icons/book-open";
+import Newspaper from "@lucide/astro/icons/newspaper";
 import SquareTerminal from "@lucide/astro/icons/square-terminal";
 import { siGithub } from "simple-icons";
+import { visiblePosts } from "../blog";
 import { GITHUB_URL, SHELL_URL } from "../consts";
+
+const onBlog = Astro.url.pathname.startsWith("/blog/");
+const hasPosts = (await visiblePosts()).length > 0;
 ---
 
 <nav class="docs-nav" aria-label="Site">
+	{onBlog && <a href="/docs/"><BookOpen aria-hidden="true" />Docs</a>}
+	{!onBlog && hasPosts && <a href="/blog/"><Newspaper aria-hidden="true" />Blog</a>}
 	<a class="shell ursa-beacon" href={SHELL_URL} target="_blank" rel="noopener"
 		><SquareTerminal aria-hidden="true" />Shell<span class="sr-only"> (opens in a new tab)</span></a
 	>

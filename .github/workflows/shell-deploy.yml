@@ -7,7 +7,7 @@ name: Ursa Shell deploy
 # When: after "Ursa Shell e2e" passes on a push to main, so only a commit
 # whose shell e2e is green is deployed, and exactly that commit (the run's
 # head_sha, not whatever main is by then). That workflow runs only when the
-# page, the engine's crates or the datasets' inputs change, so other merges
+# page, the engine's crates, the use cases or the datasets' inputs change, so other merges
 # deploy nothing. Or by hand (Actions > Ursa Shell deploy > Run workflow), from
 # main, optionally uploading the sample datasets too.
 #

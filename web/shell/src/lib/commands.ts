@@ -6,7 +6,7 @@ export const HOST_COMMANDS = [
   [".clear", "", "Clear the screen (also Ctrl+L)"],
   // Hidden (HIDDEN_COMMANDS): .example's older name, which still works.
   [".dataset", "?NAME?", "List the examples, or run one in a fresh session"],
-  [".example", "?NAME?", "List the examples, or run one in a fresh session"],
+  [".example", "?NAME? ?N?", "List the examples, or run one in a fresh session; of a use case, query N, all or list"],
   [".export", "FORMAT", "Download the last result: csv, parquet, json or arrow"],
   [".files", "?add?", "List the files you can query by name; add picks some from your computer"],
   // Hidden (HIDDEN_COMMANDS): the page still runs it, for the graph view.

@@ -4,6 +4,7 @@ description: "Fifteen months of every US domestic flight as graphs in Ursa SQL: 
 usecase: airlines
 date: 2026-12-18
 draft: true
+tags: [transport, centrality, max flow]
 ---
 
 The plane you board and the parcel you ordered fly on different networks.
@@ -269,7 +270,7 @@ above; a `partition_by =>` on the algorithm would say it directly. And
 `max_steps` stops at two: two-stop capacity isn't supported yet. Both are on
 the list.
 
-## Run it yourself
+## The fifteen months, on your machine
 
 The prepared graphs are public. With Ursa built:
 

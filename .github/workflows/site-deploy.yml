@@ -4,7 +4,8 @@ name: Site deploy
 # to its Cloudflare Worker, `ursa-site`, at https://ursagraph.dev.
 #
 # When: on a push to main that touches site/ (the installers are
-# site/public/install.sh and install.ps1) or ursa-design/, or by hand (Actions >
+# site/public/install.sh and install.ps1), ursa-design/ or what the blog reads
+# from usecases/, or by hand (Actions >
 # Site deploy > Run workflow), from main. Pull requests build the site
 # (docs.yml, job `site`) and get a preview URL (site-preview.yml).
 #
@@ -29,6 +30,16 @@ on:
       # The docs' Changelog page, and the release the landing page shows (its
       # latest released heading): a release changes it.
       - "CHANGELOG.md"
+      # The blog: each use case's posts, what their "Run it yourself" blocks
+      # and tables read, and their images (site/README.md, The blog).
+      - "usecases/*/post*.md"
+      - "usecases/*/usecase.toml"
+      - "usecases/*/reports/**"
+      - "usecases/*/*.svg"
+      - "usecases/*/*.png"
+      - "usecases/*/*.jpg"
+      - "usecases/*/*.webp"
+      - "!usecases/_*/**"
       - ".github/workflows/site-deploy.yml"
   workflow_dispatch:
 
