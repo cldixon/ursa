@@ -256,6 +256,8 @@ await cancel.click();
 const stopped = await Promise.race([forever, Bun.sleep(15_000).then(() => null)]);
 check(stopped?.error?.kind === "cancelled", "Cancel stops the agent's query (cancel {client})", JSON.stringify(stopped?.error ?? stopped));
 const ended = await until((es, id) => es.some((e) => e.id === id && e.state === "done" && e.error === "cancelled"), runningId);
+// (The list is drawn a frame after its entries change.)
+await page.waitForFunction((id) => /cancelled/.test(document.querySelector(`#history .hx-item[data-id="${id}"] .hx-row`)?.textContent ?? ""), runningId, { timeout: 5_000 }).catch(() => {});
 const endedRow = await item(runningId).locator(":scope > .hx-row").innerText().then(flat).catch(() => "");
 check(ended && (await page.locator(`#history .hx-item[data-id="${runningId}"]`).count()) === 1 && /cancelled/.test(endedRow) && (await item(runningId).locator(".hx-cancel").count()) === 0, "its entry ends in place, cancelled", JSON.stringify(endedRow));
 
@@ -299,7 +301,7 @@ const noted = await until((es) => es.some((e) => e.op === "note" && e.note?.text
 const note = (await entries()).find((e) => e.op === "note");
 const noteText = note ? await item(note.id).innerText().then(flat) : "";
 check(
-  noted && note.note.anchor?.selection?.graph === myGraph && note.note.anchor.selection.nodes.join() === "1,2" && /You · \d\d:\d\d · note/.test(noteText) && /on your selection · 2 nodes/.test(noteText),
+  noted && note.note.anchor?.selection?.graph === myGraph && note.note.anchor.selection.nodes.join() === "1,2" && /You · \d\d:\d\d · note/.test(noteText) && /2 nodes · on your map/.test(noteText),
   "a note with the selection: anchored to it, shown with its chip",
   `${JSON.stringify(note?.note)} ${JSON.stringify(noteText)}`,
 );
@@ -412,6 +414,8 @@ check(redo, "Ask claude to redo posts a note anchored to the proposal");
 // A fresh one, applied: its step credits both.
 const p2 = await claude.ok("proposal.post", { summary: SUMMARY, command: `.expand ${slot}`, graph: myGraph });
 await item(p2.entry).waitFor({ timeout: 10_000 }).catch(() => {});
+const later = await claude.ok("note.post", { text: "Take your time." });
+await item(later.id).waitFor({ timeout: 10_000 }).catch(() => {});
 await item(p2.entry).locator(".hx-act", { hasText: "Apply" }).click();
 const applied = await until((es, id) => es.some((e) => e.proposed?.id === id && e.state === "done"), p2.id);
 const step = (await entries()).find((e) => e.proposed?.id === p2.id);
@@ -426,6 +430,40 @@ const proposedColour = step ? await item(step.id).locator(".hx-meta .hx-client")
 const youColour = step ? await item(step.id).locator(".hx-meta .hx-client").nth(1).evaluate((s) => getComputedStyle(s).color) : "";
 check(proposedColour !== youColour && youColour === violet, "claude in mint, you in violet", `${proposedColour} ${youColour}`);
 check((await item(p2.entry).count()) === 0, "the applied proposal's card gives way to its step");
+const after = step ? await item(step.id).evaluate((li) => [li.parentElement!.className, (li.nextElementSibling as HTMLElement | null)?.dataset.id]) : [];
+check(after[0] === "hx-list" && after[1] === String(later.id), "which stands where the card was, before what came after it", JSON.stringify(after));
+
+// ---------------------------------------------------------------- the composer's commands, and a press while the list changes
+
+const line = page.locator("#history .hx-input");
+await line.fill(".tables");
+await line.press("Enter");
+const out = page.locator("#history .hx-printed");
+await out.waitFor({ timeout: 10_000 }).catch(() => {});
+check((await out.count()) === 1 && /members/.test(await out.innerText()), "a dot-command shows what it printed under its entry", (await out.count()) ? (await out.innerText()).slice(0, 80) : "nothing");
+await line.fill(".expand");
+await line.press("Enter");
+await page.locator("#history .hx-problem").waitFor({ timeout: 10_000 }).catch(() => {});
+check((await page.locator("#history .hx-problem").innerText()).length > 5 && (await line.inputValue()) === ".expand", "one that cannot run says why, and stays in the composer", await page.locator("#history .hx-problem").innerText());
+await line.fill("");
+const tabsNow = await page.evaluate(() => (window as any).ursaConsole.results.tabs().length);
+await line.fill(".graph karate");
+await line.press("Enter");
+const drew = await page.waitForFunction((n) => (window as any).ursaConsole.results.tabs().length === n + 1 && (window as any).ursaConsole.results.drawn()?.kind === "graph", tabsNow, { timeout: 20_000 }).then(() => true, () => false);
+check(drew, ".graph draws a graph tab");
+const redrawn = await page.evaluate(() => (window as any).ursaConsole.results.drawn()?.graphTab as string);
+// Entries come while a button is pressed: it is still there for the release.
+const p4 = await claude.ok("proposal.post", { summary: "Hide member 5", command: ".hide 5", graph: redrawn });
+const dismiss = item(p4.entry).locator(".hx-act", { hasText: "Dismiss" });
+await dismiss.scrollIntoViewIfNeeded();
+await dismiss.hover();
+await page.mouse.down();
+await claude.ok("note.post", { text: "Another thing came up." });
+await page.waitForTimeout(250);
+await page.mouse.up();
+const declinedNow = await page.waitForFunction((id) => (window as any).ursaConsole.paired.proposals.get(id)?.state === "declined", p4.id, { timeout: 5_000 }).then(() => true, () => false);
+const shownLate = await page.locator("#history .hx-note", { hasText: "Another thing came up." }).waitFor({ timeout: 5_000 }).then(() => true, () => false);
+check(declinedNow && shownLate, "a press counts though an entry came during it, and the entry shows after it", `${declinedNow} ${shownLate}`);
 
 // ---------------------------------------------------------------- Copy as SQL
 
@@ -465,9 +503,9 @@ check(last && back && tabbed === "Open →", "the keyboard: End, Up and Down acr
 if (shots) {
   mkdirSync(shots, { recursive: true });
   // A pending proposal to show, and the selection the composer offers.
-  const p3 = await claude.ok("proposal.post", { summary: "Hide the members outside both factions", command: ".hide 2", graph: myGraph });
+  const p3 = await claude.ok("proposal.post", { summary: "Hide the members outside both factions", command: ".hide 2", graph: redrawn });
   await item(p3.entry).waitFor({ timeout: 10_000 }).catch(() => {});
-  await page.evaluate((g) => (window as any).ursaConsole.paired.select(g, [3]), myGraph);
+  await page.evaluate((g) => (window as any).ursaConsole.paired.select(g, [3]), redrawn);
   // A long query of the agent's, running in the shots (after the selection: requests wait their turn).
   const busy = claude.call("query", { sql: FOREVER });
   await page.waitForTimeout(600);

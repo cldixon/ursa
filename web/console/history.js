@@ -34,10 +34,15 @@
 //   exitPreview where it has them, else paired.js directly); an applied
 //   step's entry credits both ("Claude proposed · you applied").
 // - The filters (All, You, the agent, Findings) are kept in the browser.
-// - The composer under the list takes a note (`# …`, or any text that is not
-//   SQL or a dot-command), SQL (run as the editor runs it) or a dot-command
-//   (`feed`). A note can be anchored to the human's selection on the graph
-//   they show (attach selection), or to the finding or proposal it replies to.
+// - The composer under the list takes a note, SQL (run as the editor runs it)
+//   or a dot-command (a graph's is run in the graph pane, another through
+//   `feed`, which prints under its entry, or in the log's canvas). intent.js
+//   tells them apart: text that begins with an SQL word but reads as prose is
+//   a note. The button says Post or Run, and where it could be either, a
+//   switch beside it says which it was taken for and changes it; `#` in front
+//   makes a note, `;` at the end makes SQL. A note can be anchored to the
+//   human's selection on the graph they show (attach selection), or to the
+//   finding or proposal it replies to.
 // - Choosing an entry (click, Enter) shows its result's tab if the page
 //   still has it (a drawing's or a step's: its Graph view); else it offers
 //   to run it again, or to put it in the editor.
@@ -65,6 +70,7 @@
 //   nothing else moves the canvas.
 import { shorten } from "./results.js";
 import { statements } from "./statements.js";
+import { intent } from "./intent.js";
 import { paired as sessionPaired } from "./paired.js";
 
 /** Commands that only look: Copy as SQL leaves them out, as the shell's Share does (app.js's LOOKS). */
@@ -77,8 +83,8 @@ const VIA = { view: "from the graph", inspector: "from the inspector", search: "
 const ITEMS = new Set(["note", "finding", "proposal"]);
 /** Where the filter is kept. */
 const FILTER_KEY = "ursa-console-record-filter";
-/** What the composer runs as SQL rather than posting as a note. */
-const SQL_START = /^\s*(select|with|create|drop|insert|update|delete|explain|describe|show|set|attach|detach|copy|values|from|alter|use|pragma|call|load|install|summarize|pivot|unpivot)\b/i;
+/** Where the entry the log's canvas shows is kept, across a reload: its id and when it ran. */
+const SHOWN_KEY = "ursa-console-shown";
 /** Where the log's question is kept: the session's id and its text. */
 const QUESTION_KEY = "ursa-console-question";
 /** What Ask Claude to redo says. */
@@ -207,18 +213,41 @@ export function scriptOf(entries) {
   return { script: commands.length ? `${commands.join("\n")}\n` : "", commands };
 }
 
+/** Where a table function is called in `sql`, from `after` on: {name, call (with its arguments)}, or null. */
+function callIn(sql) {
+  const m = sql.match(/\b(?:from|join|lateral)\s+((?!select\b|values\b|unnest\b)[a-z_]\w*)\s*\(/i) ?? sql.match(/,\s*lateral\s+([a-z_]\w*)\s*\(/i);
+  if (!m) return null;
+  // To the bracket that closes it, over strings and brackets inside.
+  const open = m.index + m[0].length - 1;
+  let depth = 0;
+  for (let i = open; i < sql.length; i++) {
+    if (sql[i] === "'") i = sql.indexOf("'", i + 1) < 0 ? sql.length : sql.indexOf("'", i + 1);
+    else if (sql[i] === "(") depth++;
+    else if (sql[i] === ")" && --depth === 0) return { name: m[1], call: `${m[1]}${sql.slice(open, i + 1).replace(/\s+/g, " ")}` };
+  }
+  return { name: m[1], call: `${m[1]}${sql.slice(open).replace(/\s+/g, " ")}` };
+}
+
+/** Whether `e` read what is selected in the session (the `explorer.selection` table). */
+const readsSelection = (e) => e.op === "query" && /\bexplorer\.selection\b/i.test(e.summary ?? "");
+
 /** A step in a word or two, for an agent's collapsed line: betweenness, .expand 32, ties. */
 export function stepName(e) {
   const summary = (e.summary ?? "").trim();
   const command = summary.match(/^\.\w+/)?.[0];
+  // What it computes says more than the table it reads.
   const from = (sql) => {
     if (/\bgraph_table\s*\(/i.test(sql)) return "match";
-    const m = sql.match(/\b(?:from|join)\s+([a-z_][\w.]*)\s*(\()?/i);
-    return m ? (m[2] ? m[1] : `query ${m[1]}`) : null;
+    return callIn(sql)?.name ?? sql.match(/\b(?:from|join)\s+([a-z_][\w.]*)/i)?.[1] ?? null;
   };
-  if (command === ".graph") return [".graph", from(summary)?.replace(/^query /, "")].filter(Boolean).join(" ");
-  if (command === ".find" || command) return summary.length <= 14 ? summary : command;
+  if (command) return summary.length <= 14 ? summary : command;
   return from(summary) ?? summary.split(/\s+/)[0].toLowerCase();
+}
+
+/** A step a finding rests on, in a line: the call it makes, where it makes one, else its statement. */
+function evidenceOf(e) {
+  const summary = (e.summary ?? "").replace(/\s+/g, " ").trim();
+  return (e.op === "query" && callIn(e.summary ?? "")?.call) || summary;
 }
 
 /** Two letters for a client's disc: "Claude" C, "Chris Lee" CL. */
@@ -268,7 +297,9 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   const chips = el("div", "hx-chips");
   const anchorChip = el("span", "hx-chip hx-anchor-chip");
   const attachChip = el("button", "hx-chip hx-attach", { type: "button", "aria-pressed": "false" });
-  chips.append(anchorChip, attachChip);
+  // Where the text could be a note or SQL: which it is taken for.
+  const kindSwitch = el("button", "hx-kind", { type: "button", hidden: "" });
+  chips.append(anchorChip, attachChip, kindSwitch);
   const field = el("div", "hx-field");
   const input = el("textarea", "hx-input", {
     rows: "1",
@@ -279,7 +310,9 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   });
   const send = el("button", "hx-send", { type: "submit" });
   field.append(input, send);
-  composer.append(chips, field);
+  /** Why what was sent did not run (the workspace: the log's canvas says it there). */
+  const problem = el("p", "hx-problem", { role: "alert", hidden: "" });
+  composer.append(chips, field, problem);
   mount.append(tools, scroller, composer, live);
 
   /** Every entry, by id. */
@@ -299,6 +332,10 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   let replyTo = null;
   /** Whether the next note carries the selection. */
   let attach = false;
+  /** What the composer's author chose its text to be ("note" or "sql"), or null: intent.js says. */
+  let forced = null;
+  /** What this page's dot-commands printed, by their entry's id: the session's entries do not carry it. */
+  const printed = new Map();
   /** Which layout the Record is drawn for: "workspace" or "log". */
   let layout = "workspace";
   const inLog = () => layout === "log";
@@ -405,10 +442,12 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
 
   async function load(hello) {
     const id = hello?.session?.id ?? null;
+    const first = sessionId === undefined;
     if (id !== sessionId) {
       // Another session (the server restarted): its own Record.
       sessionId = id;
       entries.clear();
+      printed.clear();
       highest = 0;
       schedule();
     }
@@ -423,6 +462,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     // A worker started afresh counts from 1 again.
     if (got.length && got.at(-1).id < highest) {
       entries.clear();
+      printed.clear();
       highest = 0;
     }
     for (const entry of got) {
@@ -431,7 +471,25 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
       add(entry);
     }
     schedule();
+    if (first) showAgain();
   }
+  /** After a reload, the log's canvas shows what it did. */
+  async function showAgain() {
+    let kept = null;
+    try {
+      kept = JSON.parse(sessionStorage.getItem(SHOWN_KEY) ?? "null");
+    } catch {}
+    const e = kept && entries.get(kept.id);
+    // (A session started again has other entries by the same ids.)
+    if (!e || e.at !== kept.at) return;
+    if (!paired.graphs.length) await new Promise((done) => setTimeout(done, 300));
+    if (inLog() && focusedId === null) focusEntry(e);
+  }
+  const keepShown = (e) => {
+    try {
+      if (e?.id) sessionStorage.setItem(SHOWN_KEY, JSON.stringify({ id: e.id, at: e.at }));
+    } catch {}
+  };
   session.on("connect", load);
   if (session.client && session.hello) load(session.hello);
 
@@ -441,6 +499,12 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   function appliedStep(p) {
     for (const e of entries.values()) if (e.proposed?.id === p.id) return e;
     return null;
+  }
+
+  /** `list`, with each applied proposal's step where its card was: applying it moves nothing. */
+  function inPlace(list) {
+    const place = (e) => (e.proposed && itemEntry("proposal", e.proposed.id)?.id) || e.id;
+    return list.some((e) => e.proposed) ? [...list].sort((a, b) => place(a) - place(b) || a.id - b.id) : list;
   }
 
   /** Whether the filter shows `e`. */
@@ -470,8 +534,11 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     const drawings = new Map();
     const top = [];
     const node = (entry) => ({ entry, children: [] });
-    for (const e of all) {
-      if (e.op === "graph.open") {
+    for (const e of inPlace(all)) {
+      if (e.proposed) {
+        // It stands where its proposal's card did, not among its drawing's steps.
+        top.push(node(e));
+      } else if (e.op === "graph.open") {
         const n = node(e);
         if (e.drawing) drawings.set(e.drawing, n);
         const parent = e.result ? byResult.get(e.result) : null;
@@ -491,11 +558,26 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   // ---------------------------------------------------------------- rendering
 
   let frame = 0;
+  // Drawing the list replaces its buttons, and a click is lost if its button
+  // goes between the press and the release: while an agent works, that is
+  // often. What comes meanwhile is drawn once the pointer is up.
+  let pressed = false;
+  let waiting = false;
+  const release = () => {
+    pressed = false;
+    // After the click, which follows the release.
+    if (waiting) setTimeout(schedule);
+    waiting = false;
+  };
+  list.addEventListener("pointerdown", () => (pressed = true));
+  addEventListener("pointerup", release, true);
+  addEventListener("pointercancel", release, true);
   function schedule() {
     if (frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
-      render();
+      if (pressed) waiting = true;
+      else render();
     });
   }
 
@@ -604,6 +686,8 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     if (e.error && e.error !== "cancelled") body.append(text("span", "hx-error", e.error));
     button.append(body);
     li.append(button);
+    // What a command printed (the log's canvas shows it there).
+    if (!inLog() && printed.has(e.id)) li.append(text("pre", "hx-printed", printed.get(e.id), { tabindex: "0", "aria-label": `What ${shorten(e.summary ?? "", 40)} printed` }));
     if (e.state === "running" && cancellable(e)) {
       const cancel = text("button", "hx-link hx-cancel", "Cancel", { type: "button", tabindex: "-1", "aria-label": `Cancel ${shorten(e.summary ?? "", 40)}, run by ${who(e.client)}` });
       cancel.addEventListener("click", () => cancelEntry(e, cancel));
@@ -628,6 +712,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
    */
   function logItems() {
     const place = (e) => {
+      if (e.proposed) return itemEntry("proposal", e.proposed.id)?.id ?? e.id;
       if (e.op !== "finding") return e.id;
       if (e.finding?.state === "drafting") return Infinity;
       return Math.max(e.id, ...(e.finding?.steps ?? []).filter((id) => entries.has(id)).map((id) => id + 0.5));
@@ -700,9 +785,15 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     const li = el("li", `hx-item depth-0 hx-steps-item by-${actor(first.client)}`, { "data-id": key, "data-op": "steps" });
     if (running) li.classList.add("running");
     if (steps.at(-1).id > shownUpTo && shownUpTo > 0) li.classList.add("new");
-    const names = steps.map(stepName).filter((name, i, all) => name !== all[i - 1]);
+    // Reading the selection is where its answer starts: said beside its name.
+    const read = steps.some(readsSelection);
+    const told = steps.filter((e) => !readsSelection(e));
+    // What it computed and drew; the tables it looked things up in are in the steps.
+    const made = told.filter((e) => /^\s*\./.test(e.summary ?? "") || e.op !== "query" || callIn(e.summary ?? "") || /\bgraph_table\s*\(/i.test(e.summary ?? ""));
+    const names = (made.length ? made : told.length ? told : steps).map(stepName).filter((name, i, all) => all.indexOf(name) === i);
     const head = el("span", "hx-meta");
     head.append(author(first.client), sep(), time(first.at));
+    if (read) head.append(sep(), text("span", "", "read your selection"));
     const button = el("button", "hx-row hx-steps-toggle", { type: "button", tabindex: "-1", "data-key": key, "aria-expanded": String(isOpen), "aria-controls": isOpen ? `hx-${key}` : null });
     const line = el("span", "hx-steps-line");
     line.innerHTML = ICON.chevron;
@@ -736,6 +827,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   /** In the log, focus `e`: it is marked, and the canvas shows what it points at. The human's act only. */
   function focusEntry(e, view = null) {
     focusedId = e?.id ?? null;
+    keepShown(e);
     render();
     return e ? onFocus?.(e, view) : undefined;
   }
@@ -743,6 +835,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   function markFocus(e, view = "graph") {
     if (!e) return;
     focusedId = e.id;
+    keepShown(e);
     schedule();
     onFocus?.(e, view, { shown: true });
   }
@@ -790,13 +883,9 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     return li;
   }
 
-  /** What a note is about, in words: on your selection · 4 nodes. */
+  /** What a note is about, in words: Denver International Airport · on your map. */
   function anchorWords(anchor, client = paired.me) {
-    if (anchor.selection) {
-      const n = anchor.selection.nodes?.length ?? 0;
-      const whose = mine(client) ? "your" : `${who(client)}'s`;
-      return `on ${whose} selection · ${count(n, "node")} in ${anchor.selection.graph}`;
-    }
+    if (anchor.selection) return `${selectedWords(anchor.selection)} · ${graphWords(anchor.selection.graph, client)}`;
     if (anchor.finding) {
       const f = itemEntry("finding", anchor.finding)?.finding;
       return `on the finding${f?.claim ? ` · ${shorten(f.claim, 48)}` : ""}`;
@@ -807,6 +896,23 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     }
     if (anchor.result) return `on ${anchor.result}`;
     return "on something";
+  }
+
+  /** A selection ({graph, nodes, keys?}) in words: its node's name (else its key), or how many. */
+  function selectedWords({ graph, nodes = [], keys }) {
+    if (nodes.length === 1) {
+      const name = results?.nodeName?.(graph, nodes[0]) ?? keys?.[0];
+      // (A number alone would not say what it is.)
+      return name === undefined ? count(1, "node") : /^\d+$/.test(name) ? `node ${name}` : name;
+    }
+    return count(nodes.length, "node");
+  }
+  /** Where a graph tab is, in words: "on your map", or in the tab by its title. */
+  function graphWords(id, client) {
+    const g = paired.graph(id);
+    if (!g) return `on ${mine(client) ? "your" : `${who(client)}'s`} selection`;
+    if (g.owner && mine(g.owner) && paired.graphs.filter((x) => mine(x.owner)).length === 1) return "on your map";
+    return `in “${shorten(results?.titleOf?.(id) ?? g.title ?? id, 32)}”`;
   }
 
   /** A card's head: a small-caps label, and who and when on the right. */
@@ -879,10 +985,10 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
           for (const id of steps) {
             const s = entries.get(id);
             const item = el("li", "");
-            const parts = [text("code", "", s?.summary ?? `entry ${id}`), text("span", "hx-figure", s ? [outcome(s), duration(s.ms)].filter(Boolean).join(" · ") : "gone from the Record")];
+            const parts = [text("code", "", !s ? `entry ${id}` : inLog() ? evidenceOf(s) : s.summary), text("span", "hx-figure", !s ? "gone from the Record" : inLog() ? outcome(s) : [outcome(s), duration(s.ms)].filter(Boolean).join(" · "))];
             if (inLog() && s) {
               // In the log, each step it rests on opens in the canvas.
-              const show = el("button", "hx-evidence-step", { type: "button", tabindex: "-1", title: `Show in the canvas: ${s.summary ?? ""}`, "aria-current": focusedId === s.id ? "true" : null });
+              const show = el("button", "hx-evidence-step", { type: "button", tabindex: "-1", title: `Show in the canvas (${[outcome(s), duration(s.ms)].filter(Boolean).join(", ")}):\n${s.summary ?? ""}`, "aria-current": focusedId === s.id ? "true" : null });
               show.append(...parts);
               show.addEventListener("click", () => focusEntry(s));
               item.append(show);
@@ -1428,19 +1534,6 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     return nodes.length ? { graph, nodes: [...nodes] } : null;
   }
 
-  /** What the composer's text is: {kind: note|sql|command, text}. */
-  function intent(raw) {
-    const t = raw.trim();
-    // A script (a finding's steps, replayed) may start with a comment.
-    const code = t.replace(/^(\s*(--[^\n]*(\n|$)|\/\*[\s\S]*?\*\/))+/, "").trim();
-    if (code !== t) return code ? { kind: "script", text: t } : { kind: "note", text: t };
-    if (/^\.\S.*\n/.test(t)) return { kind: "script", text: t };
-    if (t.startsWith("#")) return { kind: "note", text: t.replace(/^#\s*/, "") };
-    if (t.startsWith(".")) return { kind: "command", text: t };
-    if (SQL_START.test(t)) return { kind: "sql", text: t };
-    return { kind: "note", text: t };
-  }
-
   /** The composer is as tall as its text, up to a limit (the CSS's). */
   function grow() {
     input.style.height = "auto";
@@ -1448,15 +1541,37 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     else input.style.removeProperty("height");
   }
 
+  /** Put `nodes` in `at`, unless they say what it says already: a button drawn again under the pointer loses its click. */
+  function fill(at, ...nodes) {
+    const next = el("span");
+    next.append(...nodes);
+    if (at.innerHTML !== next.innerHTML) at.replaceChildren(...next.childNodes);
+  }
+  const icon = (name) => {
+    const t = document.createElement("template");
+    t.innerHTML = ICON[name];
+    return t.content;
+  };
+
   function renderComposer() {
     grow();
     const can = paired.capable("record");
-    const what = intent(input.value);
-    send.innerHTML = "";
-    send.append(text("span", "", what.kind === "note" && input.value.trim() ? "Post" : "Run"), text("kbd", "", what.kind === "note" && input.value.trim() ? "↵" : "⌘↵"));
-    send.setAttribute("aria-label", what.kind === "note" && input.value.trim() ? "Post the note" : "Run it");
-    send.disabled = !input.value.trim() || (what.kind === "note" && !can);
+    const typed = Boolean(input.value.trim());
+    if (!typed) forced = null;
+    const what = intent(input.value, forced);
+    const note = typed && what.kind === "note";
+    composer.dataset.kind = typed ? what.kind : "empty";
+    fill(send, text("span", "", note ? "Post" : "Run"), text("kbd", "", note ? "↵" : "⌘↵"));
+    send.setAttribute("aria-label", note ? "Post the note" : "Run it");
+    send.disabled = !typed || (note && !can);
     input.placeholder = can ? "SQL, a .command, or # a note" : "SQL or a .command";
+    // Which it is taken for, where it could be either.
+    kindSwitch.hidden = !(typed && can && what.ambiguous);
+    if (!kindSwitch.hidden) {
+      fill(kindSwitch, text("span", "", note ? "a note" : "SQL"), text("span", "hx-kind-other", note ? "run as SQL" : "post as a note"));
+      kindSwitch.title = note ? "It reads as a note. Click to run it as SQL (or end it with ;)" : "It reads as SQL. Click to post it as a note (or start it with #)";
+      kindSwitch.setAttribute("aria-label", note ? "Taken for a note: run it as SQL instead" : "Taken for SQL: post it as a note instead");
+    }
     // What the note replies to.
     anchorChip.hidden = !replyTo;
     if (replyTo) {
@@ -1477,20 +1592,27 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     attachChip.hidden = !sel;
     if (!sel) attach = false;
     // On a query or a command, the selection has nothing to be attached to.
-    attachChip.disabled = Boolean(input.value.trim()) && what.kind !== "note";
+    attachChip.disabled = typed && !note;
     if (sel) {
-      attachChip.innerHTML = attach ? ICON.dot : ICON.ring;
-      attachChip.append(text("span", "", `attach selection · ${count(sel.nodes.length, "node")}`));
+      fill(attachChip, icon(attach ? "dot" : "ring"), text("span", "", `attach selection · ${selectedWords(sel)}`));
       attachChip.setAttribute("aria-pressed", String(attach));
       attachChip.title = attach ? "The note will carry your selection: click to leave it off" : "Attach your selection to the note";
     }
-    chips.hidden = anchorChip.hidden && attachChip.hidden;
+    chips.hidden = anchorChip.hidden && attachChip.hidden && kindSwitch.hidden;
   }
   attachChip.addEventListener("click", () => {
     attach = !attach;
     renderComposer();
   });
-  input.addEventListener("input", renderComposer);
+  kindSwitch.addEventListener("click", () => {
+    forced = intent(input.value, forced).kind === "note" ? "sql" : "note";
+    renderComposer();
+    input.focus();
+  });
+  input.addEventListener("input", () => {
+    problem.hidden = true;
+    renderComposer();
+  });
   input.addEventListener("keydown", (ev) => {
     // Shift+Enter is a new line; Enter, with ⌘ or Ctrl or alone, runs or posts it.
     if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
@@ -1524,23 +1646,34 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   }
 
   /**
-   * Run `text`'s statements in the log, one after another, until one fails:
-   * SQL into a result (as the editor runs it), a graph command on the canvas,
-   * another dot-command through `feed`. The canvas shows the last of them,
-   * as running it was the human's act. Rejects with the first error.
+   * Run `value`'s statements, one after another, until one fails: SQL into a
+   * result (as the editor runs it), a graph command in the graph pane, another
+   * dot-command through `feed`. In the log, the canvas shows the last of them,
+   * as running it was the human's act; in the workspace, what a command
+   * printed is under its entry. Rejects with the first error.
    */
   async function execute(value) {
     let show = null;
-    for (const s of statements(value)) {
+    const all = statements(value);
+    for (const s of all) {
       const before = highest;
+      /** What it printed, for its entry (which may come after its reply), and the canvas. */
+      const keep = (out, fits, id = null) => {
+        const e = out ? (entries.get(id) ?? myLast((x) => x.id > before && fits(x))) : null;
+        if (!e) return;
+        printed.set(e.id, out);
+        schedule();
+      };
       if (!s.command) {
-        const r = await window.ursaConsole.run(s.text, { errorShownBy: "log" });
+        // The log's canvas opens on the graph, where the result is one.
+        const r = await window.ursaConsole.run(s.text, inLog() ? { errorShownBy: "log", view: s === all.at(-1) ? "graph" : "table" } : {});
         if (r?.error) throw Object.assign(new Error(r.error.message), { shown: true });
         const id = r?.tab?.id;
         const e = id && myLast((x) => x.result === id && x.op === "query");
         if (e) show = () => focusEntry(e);
       } else if (results?.isGraphCommand?.(s.text)) {
         const { out } = await results.command(s.text);
+        keep(out, (x) => x.op.startsWith("graph."));
         const e = myLast((x) => x.id > before && x.op.startsWith("graph."));
         if (e) show = () => markFocus(e);
         else if (out) show = () => onFocus?.({ op: "feed", summary: s.text, client: paired.me, output: out }, "sql");
@@ -1550,6 +1683,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
         if (plain(r.err)) throw new Error(plain(r.err).replace(/^Error:\s*/, ""));
         // What it printed has no other place to show.
         const out = plain(r.out);
+        keep(out, (x) => x.op === "feed", r.entry);
         show = () => {
           focusedId = null;
           schedule();
@@ -1557,43 +1691,44 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
         };
       }
     }
-    await show?.();
+    if (inLog()) await show?.();
   }
 
   async function submit() {
-    const what = intent(input.value);
+    const what = intent(input.value, forced);
     if (!what.text) return;
     const before = input.value;
+    const was = forced;
     input.value = "";
+    problem.hidden = true;
     renderComposer();
     // What you post or run is read at the log's end.
     if (inLog()) scroller.scrollTop = scroller.scrollHeight;
     try {
       if (what.kind === "note") {
-        const anchor = replyTo ?? (attach && mySelection() ? { selection: mySelection() } : undefined);
+        const selection = attach && !replyTo ? mySelection() : null;
+        const anchor = replyTo ?? (selection ? { selection } : undefined);
+        // The session has the selection before the note: whoever reads the note may ask for it.
+        paired.settleSelection();
         await paired.note(what.text, anchor);
         replyTo = null;
         attach = false;
         say("Posted the note");
-      } else if (inLog()) {
-        await execute(what.text);
-      } else if (what.kind === "script") {
-        for (const s of statements(what.text)) {
-          if (s.command) await session.run("feed", { line: s.text }, { label: shorten(s.text, 40) });
-          else if ((await window.ursaConsole.run(s.text))?.error) break;
-        }
-      } else if (what.kind === "command") {
-        await session.run("feed", { line: what.text }, { label: shorten(what.text, 40) });
-      } else if (typeof window.ursaConsole?.run === "function") {
-        await window.ursaConsole.run(what.text);
       } else {
-        await session.run("query", { sql: what.text, rows: 0 }, { label: shorten(what.text, 40) });
+        await execute(what.text);
       }
     } catch (e) {
-      if (!input.value) input.value = before;
+      if (!input.value) {
+        input.value = before;
+        forced = was;
+      }
       say(`Could not: ${e.message}`);
       // A query that failed says so in its entry; a command that never ran has none.
-      if (inLog() && !e.shown) onFocus?.({ op: "feed", summary: before.trim(), client: paired.me, output: e.message, error: e.message }, "sql");
+      if (!e.shown && inLog()) onFocus?.({ op: "feed", summary: before.trim(), client: paired.me, output: e.message, error: e.message }, "sql");
+      else if (!e.shown) {
+        problem.textContent = e.message;
+        problem.hidden = false;
+      }
     }
     renderComposer();
   }

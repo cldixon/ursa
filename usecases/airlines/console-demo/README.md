@@ -53,18 +53,22 @@ ursa serve usecases/airlines/console-demo/out/full/airlines.ursa --no-open \
 cd web && bun scripts/agent.ts "http://127.0.0.1:4280/console/?token=…" scripts/agent-airlines.json
 ```
 
-Open the link the first one prints, and give the same link to the second.
-`--step-ms` paces the agent: 800 by default, about 8 seconds an answer.
+Open the link the first one prints with `&layout=log` added, and give the same
+link (with or without it) to the second. That is the **log layout**, the one to
+present in: the Record as a log at the left, one large canvas at the right. The
+browser remembers it for that port; the rail's second button goes to the
+workspace (the editor, the result tabs and the Inspector) and the workspace's
+header has a button back. It is drawn for dark: the header's last button
+switches. Nothing needs rearranging in either layout at 1440 by 900.
 
-Before the audience arrives, at 1440 by 900: close the left column (the
-header's first button), drag the line under the editor up until about three
-lines show, and drag the one under the Inspector up. The browser remembers it
-for that port.
+`--step-ms` paces the agent: 800 by default, about 8 seconds an answer.
 
 ## The script
 
-1. **Draw the network.** Paste in the editor, then Ctrl+Enter (Cmd+Enter), then
-   click **Graph** above the result:
+In the log layout. Where the workspace differs, [see below](#in-the-workspace).
+
+1. **Draw the network.** Paste in the box under the log, then Ctrl+Enter
+   (Cmd+Enter):
 
    <!-- the map -->
    ```sql
@@ -73,30 +77,36 @@ for that port.
    ```
 
    *"Every US airport with at least two ways in, joined by its busiest routes.
-   The big dots are the hubs."* (609 airports.)
+   The big dots are the hubs."* (609 airports. The canvas opens on the graph.)
 
-2. **Select Denver.** Click the search button above the graph, type
+2. **Select Denver.** Click Search, the rail's last button, type
    `WHERE code = 'DEN'`, Enter. (Plain `DEN` also selects every airport with
-   those letters in its name or city. Or click it, if you know which dot it is.)
-   The Inspector says DEN, and `+15 not shown`.
+   those letters in its name or city. Or click it: the hubs are named.) A line
+   at the canvas's corner says *Denver International Airport DEN*; **Details**
+   opens the Inspector.
 
-3. **Ask.** At the bottom of the Record, click **attach selection · 1 node**,
-   type `what if this closed?` and press Enter. *"Claude is in the session with
-   me. It sees what I selected."* The header says what it is running; a tab
-   with a green dot, **DEN closed**, appears.
+3. **Ask.** In the box, click **attach selection · Denver International
+   Airport**, type `what if this closed?` and press Enter. The note says
+   *Denver International Airport · on your map*. *"Claude is in the session with
+   me. It sees what I selected."* The header says what it is running, and its
+   steps gather in one line of the log. Your map stays as it is.
 
 4. **Read the finding.** *Closing DEN strands 15 towns and 216,439 passengers a
-   year.* Click **Open →**: the agent's tab, with the towns lit up, and under
-   the claim the three queries behind it. The first has the call that matters:
+   year.* Click **Open →**: the canvas shows the agent's graph, with the towns
+   lit up, and under the claim is the evidence. Its first line is the call that
+   matters:
 
    ```sql
    connected_components(flights, exclude => ['DEN'])
    ```
 
-5. **Preview the proposal.** Go back to your own tab, scroll the wheel over
-   Denver to zoom in, and click **Preview** on *Show the 15 stranded towns that
-   only DEN reaches*. The towns are ghosts around Denver; nothing is applied.
-   *"Claude can't change my graph. It can offer."* Then **Apply**.
+   Click it to see the 15 towns as rows; click the claim to go back.
+
+5. **Preview the proposal.** Click **Preview** on *Show the 15 stranded towns
+   that only DEN reaches*. The canvas goes back to your map, with the towns as
+   ghosts around Denver; nothing is applied. (Scroll the wheel over Denver to
+   zoom in.) *"Claude can't change my graph. It can offer."* Then **Apply**: the
+   card becomes the step, *Claude proposed · you applied*, where it stood.
 
 6. **Add O'Hare.** Search `WHERE code = 'ORD'`, attach the selection, and type
    `and this one too?`. *Closing DEN and ORD strands 24 towns and 359,296
@@ -104,15 +114,27 @@ for that port.
    make 21. Three more towns (Cody, Joplin and Fort Dodge) survive either
    closing, and not both. They are lit up on your map.
 
+### In the workspace
+
+The same story, without `&layout=log`: paste the query in the editor, and click
+**Graph** above the result; search with the button above the graph; the agent's
+graph is a tab with a green dot, **DEN closed**, beside yours; and the note, the
+finding and the proposal are in the Record at the right.
+
 Good to know:
 
 - Each note adds its airports to those already closed. To start over, stop the
   agent (Ctrl+C) and start it again; the airports closed before are forgotten.
 - A note with no airport gets *"Which airport? …"*. A note can also name one by
   its code: `and SLC?`.
-- Start a note with `#` if its first word could be SQL (`show`, `with`, `from`):
-  `# with Denver closed, who is cut off?`
-- Don't reload the page: your own map's tab does not come back.
+- The box takes SQL, commands and notes, and its button says which it took the
+  text for: **Run** or **Post**. `with Denver closed, who is cut off?` is a
+  note. Where it could be either, a switch beside it changes it; `#` in front
+  always makes a note, and `;` at the end always makes SQL.
+- Applying one proposal makes another one waiting on the same map out of date,
+  even an unrelated one: **Ask Claude to redo** brings it back.
+- A reload keeps your map (it is laid out again) and the canvas on what it
+  showed.
 - Atlanta, the busiest airport, strands nobody. It is a good third question,
   asked first (before Denver is closed).
 
@@ -137,7 +159,8 @@ already (they fly to each other), and one is two flights out.
 ## The test
 
 `web/tests/console-demo-airlines.ts` drives all of this on the sample, at the
-console's own controls, and checks the claims against a walk of the routes that
+console's own controls, in the log layout and then in the workspace
+(`DEMO_LAYOUT=log` for one of them), and checks the claims against a walk of the routes that
 shares nothing with the agent's SQL:
 
 ```bash

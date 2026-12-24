@@ -418,6 +418,19 @@ export function createResults({ mount, session }) {
     tab.meta.append(b, " ", el("span", "sep", {}, "·"), " ", rest);
   }
 
+  /**
+   * A result tab's count: its rows, or, while it shows its graph, the nodes
+   * the graph has now (a step, or a proposal applied, changes them).
+   */
+  function countTab(tab) {
+    if (tab.kind !== "result") return;
+    const nodes = tab.view === "graph" && tab.graph ? paired.graph(tab.graph)?.nodes : undefined;
+    tab.parts.rows.textContent = compact(nodes ?? tab.reply.rows);
+    const shown = nodes === undefined ? count(tab.reply.rows, "row") : count(nodes, "node");
+    tab.button.setAttribute("aria-label", `${tab.label}, ${shown}`);
+    tab.button.title = `${tab.sql.trim()}\n${count(tab.reply.rows, "row")}${nodes === undefined ? "" : ` · drawn as ${shown}`} · ${tab.id}`;
+  }
+
   /** Show `tab`'s result. */
   function select(tab) {
     if (!tab) return;
@@ -448,6 +461,7 @@ export function createResults({ mount, session }) {
       b.tabIndex = on ? 0 : -1;
       tab.views[view].hidden = !on;
     }
+    countTab(tab);
     if (tab !== selected) return Promise.resolve(false);
     if (name === "plan") showPlan(tab);
     return name === "graph" ? openGraph(tab) : Promise.resolve(false);
@@ -525,10 +539,11 @@ export function createResults({ mount, session }) {
    * Run `sql`: a tab for its result, or its notices for a statement with no
    * columns. With `replace`, the new tab takes that tab's place. With
    * `errorShownBy` ("editor", or "log"), an error is shown in full there, so the line
-   * here only says what failed and where to look (URSA-92). Resolves to
+   * here only says what failed and where to look (URSA-92). `view` is the
+   * one its tab opens in, where the result has it ("graph"). Resolves to
    * {tab} or {notices} or {error}.
    */
-  async function run(sql, { replace = null, errorShownBy = null } = {}) {
+  async function run(sql, { replace = null, errorShownBy = null, view = "table" } = {}) {
     sql = String(sql ?? "");
     if (!sql.trim()) return { error: new Error("nothing to run") };
     const label = shorten(sql, 48);
@@ -562,7 +577,7 @@ export function createResults({ mount, session }) {
       const was = replace.view;
       closeTab(replace);
       tab.view = was;
-    }
+    } else if (tab.viewTabs[view]) tab.view = view;
     select(tab);
     say(`${tab.id}: ${count(reply.rows, "row")}, ${count(reply.columns.length, "column")}${reply.graph ? ", and a graph" : ""}`);
     return { tab: api(tab) };
@@ -712,7 +727,7 @@ export function createResults({ mount, session }) {
         // client's focused tab, changing it.
         if (!target) return Promise.reject(Object.assign(new Error("no tab to draw"), { kind: "cancelled" }));
         const tab = target;
-        const which = !tabbed() ? { result: tab.id } : tab.graph ? { graph: tab.graph } : { result: tab.id, new: true };
+        const which = !tabbed() ? { result: tab.id } : tab.graph ? { graph: tab.graph } : { result: tab.id, new: true, title: tab.label };
         return session.run(op, { ...args, ...which }, { label: `graph of ${tab.id ?? tab.graph}` }).then(
           (r) => {
             if (tabbed() && r.graph) {
@@ -991,18 +1006,27 @@ export function createResults({ mount, session }) {
   function syncGraphs() {
     if (!tabbed()) return;
     const open = new Set(paired.graphs.map((g) => g.id));
+    let mineAgain = null;
     for (const tab of [...tabs]) if (tab.graph && !open.has(tab.graph)) graphClosed(tab);
     for (const g of paired.graphs) {
       const tab = tabOfGraph(g.id);
       if (tab) {
         if (tab.kind === "graph") labelGraphTab(tab, g);
+        else countTab(tab);
         continue;
       }
-      if (g.owner?.kind !== "agent" || paired.isMe(g.owner) || dismissed.has(g.id)) continue;
+      if (dismissed.has(g.id)) continue;
+      if (paired.wasMe(g.owner)) {
+        // This page's own, from before a reload: its last is shown again.
+        mineAgain = addGraphTab(g);
+        continue;
+      }
+      if (g.owner?.kind !== "agent" || paired.isMe(g.owner)) continue;
       const added = addGraphTab(g);
       markUnread(added);
       say(`${g.owner.name ?? "An agent"} opened a graph tab: ${g.title}`);
     }
+    if (mineAgain && !selected && root.checkVisibility()) select(mineAgain);
   }
 
   /** `tab`'s graph tab is no longer in the session: closed, or the least recently used of 8. */
@@ -1034,6 +1058,7 @@ export function createResults({ mount, session }) {
     const tab = tabOfGraph(e.graph);
     if (!tab) return;
     if (tab.kind === "graph" && g) labelGraphTab(tab, g);
+    else countTab(tab);
     if (paired.isMe(e.by)) return;
     // The human's view never changes by another's act alone: the tab is
     // behind until its user asks for the change (Update).
@@ -1067,7 +1092,6 @@ export function createResults({ mount, session }) {
   /** How many nodes the user has selected in the drawing shown. */
   let mine = 0;
   let offFrame = () => {};
-  let selectTimer = null;
 
   /** The drawing is new: the layer goes into its stage, with the others' selection on it. */
   function overlayBack() {
@@ -1086,16 +1110,32 @@ export function createResults({ mount, session }) {
     behindBar.hidden = true;
   }
 
-  /** The user's selection changed: the session hears it (selection.set), once it settles. */
+  /** The user's selection changed: the page knows at once, the session (selection.set) once it settles. */
   function selectionChanged(slots) {
     mine = slots.length;
     showLegend();
-    const tab = drawnFor;
-    if (!tab?.graph || !paired.capable("selection")) return;
-    clearTimeout(selectTimer);
-    selectTimer = setTimeout(() => {
-      if (drawnFor === tab && tab.graph) paired.select(tab.graph, slots);
-    }, 120);
+    if (drawnFor?.graph) paired.selecting(drawnFor.graph, slots);
+  }
+
+  /** `graph slot` → the node's name, as the drawing gave it when it was selected. */
+  const nodeNames = new Map();
+  /**
+   * The name of node `slot` of graph tab `graph` (its key, where it has no
+   * name), or null for one this page has not had selected on its own. The
+   * graph view gives a node's name in its status line only.
+   */
+  function nodeName(graph, slot) {
+    const key = `${graph} ${slot}`;
+    if (nodeNames.has(key) || drawnFor?.graph !== graph || !pane?.isOpen()) return nodeNames.get(key) ?? null;
+    const picked = pane.view()?.info()?.selection ?? [];
+    if (picked.length !== 1 || picked[0].index !== slot) return null;
+    const id = String(picked[0].id);
+    const said = pane.element.querySelector(".graph-status")?.textContent ?? "";
+    const from = "Selected node ";
+    const at = said.indexOf(` (${id}): `);
+    if (said.startsWith(from) && at > 0) nodeNames.set(key, said.slice(from.length, at));
+    else if (said.startsWith(`${from}${id}: `)) nodeNames.set(key, id);
+    return nodeNames.get(key) ?? id;
   }
 
   /** The other clients' selections in the tab drawn, as dashed mint halos. */
@@ -1121,7 +1161,9 @@ export function createResults({ mount, session }) {
   /** The label beside the others' selection, where it is drawn now (each frame). */
   function placeLooking() {
     const box = pane?.otherSelectionBox();
-    const name = box?.count ? lookerName() : null;
+    const wide = box && (box.width > overlay.clientWidth / 3 || box.height > overlay.clientHeight / 2);
+    // (A finding's graph shows what was found: its legend says so, and how many.)
+    const name = box?.count && !(wide && findingOn(drawnFor?.graph)) ? lookerName() : null;
     if (!name) {
       looking.hidden = true;
       return;
@@ -1135,9 +1177,21 @@ export function createResults({ mount, session }) {
     // Right of the selection, level with its top; left of it if there is no room.
     let x = box.right + 8;
     if (x + lw > w - 6) x = Math.max(6, box.left - 8 - lw);
-    const y = Math.min(Math.max(6, box.top - 2), h - 30);
+    let y = Math.min(Math.max(6, box.top - 2), h - 30);
+    if (wide) {
+      // Beside nodes spread over the view it is beside none of them: it stands by the legend.
+      x = legend.hidden ? legend.offsetLeft || 10 : legend.offsetLeft + legend.offsetWidth + 8;
+      y = legend.hidden ? h - 34 : legend.offsetTop + (legend.offsetHeight - looking.offsetHeight) / 2;
+    } else if (!banner.hidden && y < banner.offsetTop + banner.offsetHeight + 6) {
+      // Never over the preview's buttons.
+      const left = banner.getBoundingClientRect().left - overlay.getBoundingClientRect().left;
+      if (x < left + banner.offsetWidth + 6 && x + lw > left - 6) y = banner.offsetTop + banner.offsetHeight + 6;
+    }
     looking.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
   }
+
+  /** Whether graph tab `id` is the one an agent's finding shows: what is lit up there is the finding. */
+  const findingOn = (id) => Boolean(id) && [...paired.findings.values()].some((f) => f.graph === id && !["drafting", "dismissed"].includes(f.state));
 
   /** The legend: only what applies. */
   function showLegend() {
@@ -1145,7 +1199,7 @@ export function createResults({ mount, session }) {
     const name = other ? lookerName() : null;
     const items = [];
     if (mine) items.push(["you", "Your selection"]);
-    if (other && name) items.push(["agent", `${name}'s`]);
+    if (other && name) items.push(["agent", findingOn(drawnFor?.graph) ? `Finding · ${count(other, "node")}` : `${name}'s selection`]);
     if (previewing && !previewing.temp) items.push(["ghost", "Proposed, not applied"]);
     legend.hidden = items.length === 0;
     legend.replaceChildren(
@@ -1173,7 +1227,12 @@ export function createResults({ mount, session }) {
   paired.on("selection", (e) => {
     if (drawnFor?.graph && e.graph === drawnFor.graph) showOthers();
   });
-  paired.on("presence", () => placeLooking());
+  paired.on("presence", () => {
+    placeLooking();
+    // The connection this page had before a reload has gone: what it opened is this page's.
+    if (paired.graphs.some((g) => paired.wasMe(g.owner) && !tabOfGraph(g.id))) syncGraphs();
+  });
+  paired.on("finding", () => showLegend());
 
   // ---------------------------------------------------------------- proposals (URSA-94)
 
@@ -1436,6 +1495,9 @@ export function createResults({ mount, session }) {
     exitPreview: () => exitPreview(),
     applyProposal,
     showGraph,
+    nodeName,
+    /** What graph tab `id` is called here (its tab's label), or null. */
+    titleOf: (id) => tabOfGraph(id)?.label ?? null,
     /** The proposal previewed now, or null. */
     previewing: () => previewing?.proposal ?? null,
     /** For tests: the layer over the drawing ({behind, banner, looking, legend}: their text, or null when hidden). */

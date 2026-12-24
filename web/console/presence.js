@@ -122,7 +122,9 @@ export function mountPresence(mount) {
     }
     const paused = list.some((p) => p.state === "paused");
     pause.dataset.paused = String(paused);
-    pause.innerHTML = `${paused ? RESUME : PAUSE}<span>${paused ? "Resume" : "Pause"}</span>`;
+    // Only when it changes: a click is lost if what it pressed is replaced before the release.
+    const label = `${paused ? RESUME : PAUSE}<span>${paused ? "Resume" : "Pause"}</span>`;
+    if (pause.dataset.label !== label) pause.innerHTML = pause.dataset.label = label;
     pause.title = paused ? "Run the agents' held requests, in the order they came" : "Hold the agents' requests that have not started; yours still run";
     pause.hidden = !paired.capable("pause");
     const me = paired.me;

@@ -330,7 +330,8 @@ agent.call("query", { sql: "SELECT 1 AS one" }).then(() => (held = "ran"));
 await page.waitForTimeout(600);
 const heldWhilePaused = held;
 await page.locator(".presence-pause").click();
-check(heldWhilePaused === null && (await waitHere(() => held === "ran")) && (await chip()).pause === "Pause", "the agent's query waits while paused, and runs on Resume", `${heldWhilePaused} ${JSON.stringify(await chip())}`);
+// The agent hears its reply on its own connection: the page's presence may come after it.
+check(heldWhilePaused === null && (await waitHere(() => held === "ran")) && (await until(() => (window as any).ursaConsole.presence.state().pause === "Pause")), "the agent's query waits while paused, and runs on Resume", `${heldWhilePaused} ${JSON.stringify(await chip())}`);
 
 // ---------------------------------------------------------------- halos
 

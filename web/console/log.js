@@ -26,9 +26,6 @@ const VIEWS = [
   ["table", "Table"],
   ["sql", "SQL"],
 ];
-/** The rules (results.js) whose results are drawn first: a node's rows (pagerank's) are read as a table first. */
-const DRAWN = new Set(["edges", "path", "rings", "pattern", "graph"]);
-
 const $ = (id) => document.getElementById(id);
 const el = (tag, className, attrs = {}, words) => {
   const node = document.createElement(tag);
@@ -209,11 +206,7 @@ export function mountLog({ layout, results, paired, session }) {
 
   /** The view an entry opens in. */
   function first(e) {
-    if (e.op === "query") {
-      const graph = graphOf(e);
-      if (graph && (!graph.tab || DRAWN.has(graph.tab.graph) || graph.tab.view === "graph")) return "graph";
-      return tableOf(e) ? "table" : "sql";
-    }
+    // What can be drawn is: the canvas is for that, and Table is beside it.
     return graphOf(e) ? "graph" : tableOf(e) ? "table" : "sql";
   }
 
@@ -275,6 +268,41 @@ export function mountLog({ layout, results, paired, session }) {
   };
   for (const event of ["finding", "proposal", "graphs"]) paired.on(event, follow);
 
+  // ---------------------------------------------------------------- what is selected
+
+  // The mock's canvas has no Inspector: what is selected is a line at its
+  // corner, which opens to the Inspector over the canvas and closes to it.
+  const inspector = $("inspector");
+  const about = el("button", "canvas-about", { type: "button", "aria-expanded": "false", "aria-controls": "inspector-body" });
+  const aboutName = el("span", "canvas-about-name");
+  const aboutMore = el("span", "canvas-about-more");
+  const aboutKey = el("span", "canvas-about-key");
+  about.append(aboutName, aboutKey, aboutMore);
+  inspector.prepend(about);
+  function openAbout(open) {
+    inspector.classList.toggle("open", open);
+    about.setAttribute("aria-expanded", String(open));
+    aboutMore.textContent = open ? "Close" : "Details";
+  }
+  openAbout(false);
+  about.addEventListener("click", () => openAbout(!inspector.classList.contains("open")));
+  function nameAbout() {
+    const picked = results.pane()?.view()?.info()?.selection ?? [];
+    const graph = results.drawn()?.graphTab;
+    const name = picked.length === 1 ? results.nodeName(graph, picked[0].index) : null;
+    const key = picked.length === 1 ? String(picked[0].id) : null;
+    aboutName.textContent = picked.length > 1 ? `${picked.length.toLocaleString("en-US")} nodes` : key === null ? about.dataset.title : name && name !== key ? name : `node ${key}`;
+    aboutKey.textContent = name && name !== key ? key : "";
+  }
+  inspector.addEventListener("inspectorchange", (e) => {
+    about.dataset.title = e.detail?.title ?? "";
+    // Once the view has said what it is.
+    if (e.detail && inLog()) requestAnimationFrame(nameAbout);
+    // (It does not bubble.)
+  }, true);
+  // `i` in the graph goes to the Inspector: opened first.
+  $("results").addEventListener("keydown", (e) => e.key === "i" && !e.ctrlKey && !e.metaKey && !e.altKey && e.target.matches?.("canvas") && inLog() && openAbout(true), true);
+
   // ---------------------------------------------------------------- the rail
 
   $("rail-log").addEventListener("click", () => $("history").focus());
@@ -322,6 +350,7 @@ export function mountLog({ layout, results, paired, session }) {
       turn++;
       return;
     }
+    if (results.pane()) nameAbout();
     entry = null;
     view = null;
     const tab = results.selected();
