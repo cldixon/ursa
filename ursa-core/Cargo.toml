@@ -55,3 +55,8 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 [[bench]]
 name = "kernels"
 harness = false
+
+# Decoders for the compressed adjacency, side by side (URSA-83).
+[[bench]]
+name = "codecs"
+harness = false
