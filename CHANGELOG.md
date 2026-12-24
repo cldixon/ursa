@@ -32,6 +32,16 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   - A demo, "What if this airport closed?", on the airlines data
     (`usecases/airlines/console-demo`), with a scripted agent and a brief
     for a real one.
+  - Nodes a step adds land where their ghosts were shown and are marked as
+    new, in their author's colour, until the next step or a click elsewhere;
+    a preview brings its ghosts into view. Long names lose the words most of
+    them share ("Denver", not "Denver International Airport"). A search for
+    a node's key selects that node alone.
+  - The composer tells a note from SQL by its shape, and says Post or Run.
+    A reload keeps your own graph tabs. The demo runs in the log layout.
+  - For agents: `withdraw` takes a proposal back, `query` takes `rows`, a
+    proposal with no tab named goes to the person's tab, and an agent that
+    waits for a note shows as listening.
   - Fixed: a `.graph NAME` typed in the Console's editor reported success
     and drew nothing; a finding's Copy as SQL left out the `.graph` its
     steps need.
