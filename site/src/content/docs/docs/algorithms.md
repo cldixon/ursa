@@ -40,6 +40,7 @@ What there is:
 - **Centrality:** `pagerank`, `degree`, `strength` (weighted degree), `betweenness`, `closeness`, `harmonic`, `eigenvector`, `katz`, `hits` (hubs and authorities), and `edge_betweenness` for edges (below).
 - **Communities and components:** `louvain`, `label_propagation`, `connected_components`.
 - **Structure:** `triangle_count`, `clustering_coefficient` (weighted too) and `avg_neighbor_degree`.
+- **Backbone:** `spanning_tree`, the lightest or heaviest edges that keep the graph connected (below).
 - **Weak points:** `articulation_points`, `bridges`, `core_number` and `robustness`, the network's attack curve (below).
 - **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter`, `efficiency`, `transitivity`, `assortativity` and `describe`. `describe` counts the components only with `full => true`; otherwise its `n_components` is NULL.
 - **Neighbour aggregation:** `neighbors_agg`, a value of each node aggregated over its neighbours.
@@ -67,7 +68,7 @@ ursa: diameter() followed out-edges, the default direction, and no edge of karat
 
 Pass `direction => 'out'` to keep the directed answer without the notice.
 
-Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `label_propagation`, `articulation_points`, `bridges`, `core_number` and `robustness` read the graph as undirected.
+Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `label_propagation`, `articulation_points`, `bridges`, `spanning_tree`, `core_number` and `robustness` read the graph as undirected.
 
 ## Weights
 
@@ -97,7 +98,7 @@ LIMIT 3;
 
 The weight can be any expression over the edge columns, such as `weight => log10(1 + weight)`. Weights must be non-negative and not null. The graph index does not depend on the weight, so trying several weightings reuses one index.
 
-What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz` and `louvain` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `closeness`, `harmonic`, `shortest_path` and `distances`. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
+What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz` and `louvain` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `closeness`, `harmonic`, `shortest_path` and `distances`. `spanning_tree` adds its edges' weights up: a cost to keep low, or with `objective => 'max'` a strength to keep high. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
 
 ```sql
 SELECT id, round(betweenness, 1) AS betweenness
@@ -477,6 +478,32 @@ LIMIT 3;
 ```
 
 Like `bridges`, it runs on its own, not inside `algorithms`.
+
+## Spanning trees
+
+Which links are enough to keep everything connected? `spanning_tree` returns the minimum spanning tree: the edges of least total weight that leave every node connected to all it was connected to, reading the edges as undirected. With `objective => 'max'` it is the maximum spanning tree, of greatest total weight: the backbone of a dense network, which draws legibly where the whole does not. It returns one row per edge chosen, `src`, `dst` and `edge` as `bridges` does, then its `weight`, in edge-table order. The cast of Les Misérables has 254 ties, and 76 hold its 77 characters together. The strongest three:
+
+```sql
+SELECT src, dst, edge, weight
+FROM spanning_tree(lesmis, weight => weight, objective => 'max')
+ORDER BY weight DESC, edge
+LIMIT 3;
+```
+
+```text
+┌─────────┬─────────┬───────┬─────────┐
+│   src   │   dst   │ edge  │ weight  │
+│  Utf8   │  Utf8   │ Int64 │ Float64 │
+├─────────┼─────────┼───────┼─────────┤
+│ Valjean │ Cosette │    21 │    31.0 │
+│ Cosette │ Marius  │   110 │    21.0 │
+│ Valjean │ Javert  │    22 │    17.0 │
+└─────────┴─────────┴───────┴─────────┘
+```
+
+A graph in several components gets a tree for each, a spanning forest: as many edges as nodes less components. Of edges with equal weights the first in the edge table is chosen, so the result is the same on every run. Without a weight every edge weighs 1, and the tree is the first one the table's order gives. Of several rows between two nodes, whichever way they run, only the lightest can be chosen (the heaviest, with `'max'`), and a self-loop never is. As everywhere, weights are non-negative and not null.
+
+Taking the longest edges out of a minimum spanning tree leaves the clusters of single-linkage clustering: filter the result by `weight`, and what is still connected is a cluster. The total weight is that of NetworkX's `minimum_spanning_edges` and `maximum_spanning_edges`; igraph's function is `spanning_tree` and Neo4j GDS's `gds.spanningTree`. Like `bridges`, it runs on its own, not inside `algorithms`.
 
 ## Who links to whom: neighbour degree and weighted clustering
 

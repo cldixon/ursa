@@ -783,6 +783,49 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         },
     },
     FunctionSpec {
+        name: "spanning_tree",
+        family: Family::Algorithm,
+        summary: "The minimum spanning tree: the edges of least total weight that keep every \
+                  connected component connected, reading edges as undirected; with objective \
+                  'max', the maximum spanning tree, of greatest total weight. One (src, dst, \
+                  edge, weight) row per edge chosen, ordered by edge. A graph in several \
+                  components gets a tree for each (a spanning forest): as many edges as nodes \
+                  less components. Ties go to the first row in the edge table; without a weight \
+                  every edge weighs 1, so the tree is the first the table's order gives. Of \
+                  parallel edges only the lightest can be chosen (max: the heaviest), and a \
+                  self-loop never is.",
+        networkx: Some(
+            "nx.minimum_spanning_edges(nx.MultiGraph(rows), weight=w) (max: \
+             nx.maximum_spanning_edges); the same total weight, and the same edges where no \
+             two weights tie",
+        ),
+        params: &[
+            param(
+                "weight",
+                ParamType::Weight,
+                Value::Null,
+                "A non-negative weight per edge: what the tree adds up, a cost to keep low or, \
+                 with objective 'max', a strength to keep high; null is 1 per edge.",
+            ),
+            param(
+                "objective",
+                ParamType::Choice(&["min", "max"]),
+                Value::Str("min"),
+                "'min' (the least total weight) or 'max' (the greatest).",
+            ),
+        ],
+        outputs: &[
+            EDGE_KEYS[0],
+            EDGE_KEYS[1],
+            EDGE_KEYS[2],
+            out("weight", ColumnType::Float64),
+        ],
+        shape: Shape::PerEdge,
+        build: |v| Call::SpanningTree {
+            maximum: v.str("objective") == "max",
+        },
+    },
+    FunctionSpec {
         name: "core_number",
         family: Family::Algorithm,
         summary: "The largest k such that the node is in the k-core, the largest subgraph in \

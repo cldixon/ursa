@@ -23,6 +23,7 @@ use crate::algo::{
 };
 use crate::algo::{attack, eigenvector, katz, strength, Attack, AttackOrder, PowerIteration};
 use crate::algo::{avg_neighbor_degree, hits, weighted_clustering};
+use crate::algo::{spanning_tree, Objective};
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// The Arrow type a float-valued output column is emitted as. Kernels always
@@ -622,6 +623,19 @@ impl<'a> Evaluator<'a> {
                     Arc::new(UInt32Array::from(rows.dst)),
                     Arc::new(UInt32Array::from(rows.edge)),
                     Arc::new(Float64Array::from(rows.score)),
+                ]
+            }
+            Call::SpanningTree { maximum } => {
+                let objective = match maximum {
+                    true => Objective::Max,
+                    false => Objective::Min,
+                };
+                let tree = spanning_tree(topo, weights, mask, objective);
+                vec![
+                    Arc::new(UInt32Array::from(tree.src)),
+                    Arc::new(UInt32Array::from(tree.dst)),
+                    Arc::new(UInt32Array::from(tree.edge)),
+                    Arc::new(Float64Array::from(tree.score)),
                 ]
             }
             Call::LabelPropagation {

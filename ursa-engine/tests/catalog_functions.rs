@@ -585,6 +585,7 @@ louvain,algorithm
 articulation_points,algorithm
 bridges,algorithm
 edge_betweenness,algorithm
+spanning_tree,algorithm
 core_number,algorithm
 strength,algorithm
 eigenvector,algorithm
@@ -664,7 +665,7 @@ partition,expression,NULL
         "\
 family,functions
 aggregation,1
-algorithm,24
+algorithm,25
 combinator,1
 layout,2
 statistic,7
@@ -881,7 +882,7 @@ async fn trivial_layouts_are_hidden() {
                     hits, avg_neighbor_degree, eccentricity, layout_fa2, layout_fr";
     let all = "degree, pagerank, connected_components, triangle_count, clustering_coefficient, \
                betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, \
-               edge_betweenness, core_number, strength, eigenvector, katz, robustness, hits, \
+               edge_betweenness, spanning_tree, core_number, strength, eigenvector, katz, robustness, hits, \
                avg_neighbor_degree, eccentricity, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
                diameter, transitivity, assortativity, efficiency, describe, hop, shortest_path, distances, random_walk, \
                induced_edges, max_flow, max_flow_edges, min_cut, personalized_pagerank, algorithms";

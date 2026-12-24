@@ -111,6 +111,7 @@ fn the_catalog_lists_every_function() {
             "neighbors_agg",
             "pagerank",
             "robustness",
+            "spanning_tree",
             "strength",
             "transitivity",
             "triangle_count",
@@ -243,6 +244,7 @@ fn weights_directions_and_dtypes_are_where_listed() {
             "katz",
             "louvain",
             "pagerank",
+            "spanning_tree",
             "strength"
         ]
     );
@@ -286,6 +288,7 @@ fn weights_directions_and_dtypes_are_where_listed() {
         "layout_fr",
         "connected_components",
         "robustness",
+        "spanning_tree",
         "transitivity",
         "hits",
     ] {
@@ -322,6 +325,8 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             ("bridges", Some(Metric)),
             // Its value column, after the keys, is a metric.
             ("edge_betweenness", Some(Metric)),
+            // As edge_betweenness: the keys, then the edge's weight.
+            ("spanning_tree", Some(Metric)),
             ("core_number", Some(Metric)),
             ("strength", Some(Metric)),
             ("eigenvector", Some(Metric)),

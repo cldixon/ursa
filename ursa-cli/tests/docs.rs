@@ -449,9 +449,10 @@ fn reference(rows: &[serde_json::Value]) -> String {
          An algorithm or a statistic takes the graph as its first argument, then named \
          parameters with `=>`. It returns one row per node: the node's `id` and its output \
          columns. `neighbors_agg` does too, from a value per node it reads, and so does a \
-         layout, its columns the node's position, `x` and `y`. `bridges` and \
-         `edge_betweenness` return one row per edge instead: the edge's ends, `src` and `dst`, \
-         and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score). \
+         layout, its columns the node's position, `x` and `y`. `bridges`, \
+         `edge_betweenness` and `spanning_tree` return one row per edge instead: the edge's ends, `src` and `dst`, \
+         and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score, \
+         `spanning_tree`'s weight). \
          A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a \
          flow, the edges that carry it and the edges that limit it. \
          `algorithms` runs several per-node functions in one call.\n\n\

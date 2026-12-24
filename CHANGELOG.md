@@ -38,6 +38,16 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
     igraph's on any other (a node that reaches nothing has 0); its maximum
     is the diameter, its minimum the radius.
 
+- **`spanning_tree`: the cheapest edges that keep a graph connected**
+  (URSA-185). `spanning_tree(g, weight => ..., objective => 'min')` returns
+  the minimum spanning tree as one `(src, dst, edge, weight)` row per edge
+  chosen, as `bridges` names edges, reading edges as undirected;
+  `objective => 'max'` is the maximum spanning tree, the backbone of a dense
+  network. A graph in several components gets a tree for each, ties go to
+  the first row, and without a weight every edge weighs 1. The totals match
+  NetworkX 3.7's `minimum_spanning_edges` and `maximum_spanning_edges`
+  (`ursa-engine/tests/round8_spanning_tree.rs`).
+
 - **The open graph as tables: `explorer.nodes` and `explorer.edges`**
   (URSA-29). In the console (`ursa serve`), SQL can read what each graph
   tab shows: `explorer.nodes` has each shown node's `graph` (the tab),

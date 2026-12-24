@@ -50,6 +50,7 @@ mod random_walk;
 mod rng;
 mod robustness;
 mod slot_weights;
+mod spanning_tree;
 mod subgraph;
 mod subrounds;
 pub mod trace;
@@ -111,6 +112,7 @@ pub use pagerank::{pagerank_pull, pagerank_with_budget};
 pub use personalized::personalized_pagerank;
 pub use random_walk::{random_walk, random_walk_masked, Walks};
 pub use robustness::{attack, Attack, AttackOrder};
+pub use spanning_tree::{spanning_tree, Objective};
 pub use subgraph::{without_nodes, Subgraph};
 pub use triangle::{
     per_node_triangles, triangle_count, triangles_and_degrees, triangles_only, undirected_view,

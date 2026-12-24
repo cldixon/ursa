@@ -1341,6 +1341,7 @@ louvain,algorithm,7,\"\"
 articulation_points,algorithm,5,\"\"
 bridges,algorithm,3,\"\"
 edge_betweenness,algorithm,7,out in both
+spanning_tree,algorithm,5,\"\"
 core_number,algorithm,3,\"\"
 strength,algorithm,5,out in both
 eigenvector,algorithm,7,out in both
