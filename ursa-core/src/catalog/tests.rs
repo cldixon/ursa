@@ -107,6 +107,7 @@ fn the_catalog_lists_every_function() {
             "label_propagation",
             "layout_fa2",
             "layout_fr",
+            "leiden",
             "louvain",
             "neighbors_agg",
             "pagerank",
@@ -242,6 +243,7 @@ fn weights_directions_and_dtypes_are_where_listed() {
             "harmonic",
             "hits",
             "katz",
+            "leiden",
             "louvain",
             "pagerank",
             "spanning_tree",
@@ -285,6 +287,7 @@ fn weights_directions_and_dtypes_are_where_listed() {
     for name in [
         "triangle_count",
         "louvain",
+        "leiden",
         "layout_fr",
         "connected_components",
         "robustness",
@@ -319,6 +322,7 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             ("harmonic", Some(Metric)),
             ("label_propagation", Some(Category)),
             ("louvain", Some(Category)),
+            ("leiden", Some(Category)),
             ("articulation_points", Some(Metric)),
             // Its columns are the edge keys, which carry roles of their own;
             // a value column would be a metric.

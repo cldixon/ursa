@@ -530,7 +530,7 @@ async fn ursa_functions_lists_partition() {
         .await,
         [
             ["aggregation", "1"],
-            ["algorithm", "25"],
+            ["algorithm", "26"],
             ["combinator", "1"],
             ["layout", "2"],
             ["statistic", "7"],

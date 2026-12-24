@@ -211,7 +211,7 @@ async fn algorithms_errors() {
             "SELECT * FROM algorithms(karate, upper('x'))",
             "algorithms(): there is no graph function 'upper'. The graph functions are: degree, \
              pagerank, connected_components, triangle_count, clustering_coefficient, \
-             betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, \
+             betweenness, closeness, harmonic, label_propagation, louvain, leiden, articulation_points, \
              core_number, strength, eigenvector, katz, robustness, hits, avg_neighbor_degree, \
              eccentricity, layout_fa2, layout_fr",
         ),
@@ -582,6 +582,7 @@ closeness,algorithm
 harmonic,algorithm
 label_propagation,algorithm
 louvain,algorithm
+leiden,algorithm
 articulation_points,algorithm
 bridges,algorithm
 edge_betweenness,algorithm
@@ -617,6 +618,13 @@ topological_sort,traversal
 find_cycle,traversal
 longest_path,traversal
 node_similarity,traversal
+k_shortest_paths,traversal
+all_shortest_paths,traversal
+bipartite_projection,traversal
+bipartite_sets,traversal
+max_matching,traversal
+modularity,traversal
+community_stats,traversal
 algorithms,combinator
 weakly_connected_component,algorithm
 strongly_connected_component,algorithm
@@ -669,11 +677,11 @@ partition,expression,NULL
         "\
 family,functions
 aggregation,1
-algorithm,25
+algorithm,26
 combinator,1
 layout,2
 statistic,7
-traversal,13
+traversal,20
 "
     );
     assert_eq!(
@@ -682,9 +690,9 @@ traversal,13
             "SELECT name FROM ursa_functions() WHERE array_has(directions, 'in') ORDER BY name"
         )
         .await,
-        "name\navg_neighbor_degree\navg_path_length\nbetweenness\ncloseness\ndegree\ndensity\n\
+        "name\nall_shortest_paths\navg_neighbor_degree\navg_path_length\nbetweenness\nbipartite_projection\ncloseness\ndegree\ndensity\n\
          describe\ndiameter\ndistances\neccentricity\nedge_betweenness\nefficiency\neigenvector\n\
-         harmonic\nhop\nkatz\nlongest_path\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\nnode_similarity\npagerank\n\
+         harmonic\nhop\nk_shortest_paths\nkatz\nlongest_path\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\nnode_similarity\npagerank\n\
          personalized_pagerank\nshortest_path\nstrength\n\
          topological_sort\n"
     );
@@ -776,6 +784,39 @@ node_similarity,weight,expression,NULL
 node_similarity,direction,string,'out'
 node_similarity,exclude,node ids,NULL
 node_similarity,exclude_edges,query,NULL
+k_shortest_paths,source,node id,required
+k_shortest_paths,target,node id,required
+k_shortest_paths,k,integer,3
+k_shortest_paths,weight,expression,NULL
+k_shortest_paths,direction,string,'out'
+k_shortest_paths,exclude,node ids,NULL
+k_shortest_paths,exclude_edges,query,NULL
+all_shortest_paths,source,node id,required
+all_shortest_paths,target,node id,required
+all_shortest_paths,weight,expression,NULL
+all_shortest_paths,direction,string,'out'
+all_shortest_paths,max_paths,integer,1000
+all_shortest_paths,exclude,node ids,NULL
+all_shortest_paths,exclude_edges,query,NULL
+bipartite_projection,metric,string,'count'
+bipartite_projection,min_shared,integer,1
+bipartite_projection,degree_cutoff,integer or NULL,NULL
+bipartite_projection,direction,string,'out'
+bipartite_projection,exclude,node ids,NULL
+bipartite_projection,exclude_edges,query,NULL
+bipartite_sets,exclude,node ids,NULL
+bipartite_sets,exclude_edges,query,NULL
+max_matching,exclude,node ids,NULL
+max_matching,exclude_edges,query,NULL
+modularity,communities,query,required
+modularity,weight,expression,NULL
+modularity,resolution,number,1.0
+modularity,exclude,node ids,NULL
+modularity,exclude_edges,query,NULL
+community_stats,communities,query,required
+community_stats,weight,expression,NULL
+community_stats,exclude,node ids,NULL
+community_stats,exclude_edges,query,NULL
 "
     );
     assert_eq!(
@@ -832,6 +873,33 @@ node_similarity,id,Int64 or Utf8
 node_similarity,other,Int64 or Utf8
 node_similarity,similarity,Float64
 node_similarity,shared,Int64
+k_shortest_paths,path,Int64
+k_shortest_paths,step,Int64
+k_shortest_paths,src,Int64 or Utf8
+k_shortest_paths,dst,Int64 or Utf8
+k_shortest_paths,cost,Float64
+all_shortest_paths,path,Int64
+all_shortest_paths,step,Int64
+all_shortest_paths,src,Int64 or Utf8
+all_shortest_paths,dst,Int64 or Utf8
+all_shortest_paths,cost,Float64
+bipartite_projection,src,Int64 or Utf8
+bipartite_projection,dst,Int64 or Utf8
+bipartite_projection,weight,Float64
+bipartite_projection,shared,Int64
+bipartite_sets,id,Int64 or Utf8
+bipartite_sets,side,Int64
+max_matching,src,Int64 or Utf8
+max_matching,dst,Int64 or Utf8
+max_matching,edge,Int64
+modularity,modularity,Float64
+modularity,n_communities,Int64
+modularity,coverage,Float64
+community_stats,community,the labels' type
+community_stats,size,Int64
+community_stats,internal_weight,Float64
+community_stats,cut_weight,Float64
+community_stats,conductance,Float64
 "
     );
     assert_eq!(
@@ -918,16 +986,18 @@ async fn every_function_runs_on_an_empty_graph() {
 async fn trivial_layouts_are_hidden() {
     let ctx = session().await;
     let per_node = "degree, pagerank, connected_components, triangle_count, \
-                    clustering_coefficient, betweenness, closeness, harmonic, label_propagation, louvain, \
+                    clustering_coefficient, betweenness, closeness, harmonic, label_propagation, louvain, leiden, \
                     articulation_points, core_number, strength, eigenvector, katz, robustness, \
                     hits, avg_neighbor_degree, eccentricity, layout_fa2, layout_fr";
     let all = "degree, pagerank, connected_components, triangle_count, clustering_coefficient, \
-               betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, \
+               betweenness, closeness, harmonic, label_propagation, louvain, leiden, articulation_points, bridges, \
                edge_betweenness, spanning_tree, core_number, strength, eigenvector, katz, robustness, hits, \
                avg_neighbor_degree, eccentricity, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
                diameter, transitivity, assortativity, efficiency, describe, hop, shortest_path, distances, random_walk, \
                induced_edges, max_flow, max_flow_edges, min_cut, personalized_pagerank, \
-               topological_sort, find_cycle, longest_path, node_similarity, algorithms";
+               topological_sort, find_cycle, longest_path, node_similarity, \
+               k_shortest_paths, all_shortest_paths, bipartite_projection, bipartite_sets, \
+               max_matching, modularity, community_stats, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
     let unknown_nested = |name: &str| {

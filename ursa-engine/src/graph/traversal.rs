@@ -1,7 +1,9 @@
 //! The traversals in SQL: `hop`, `shortest_path`, `distances`, `random_walk`,
 //! `induced_edges`, `max_flow`, `max_flow_edges`, `min_cut`,
-//! `personalized_pagerank`, `node_similarity`, `topological_sort`, `find_cycle`
-//! and `longest_path`.
+//! `personalized_pagerank`, `node_similarity`, `topological_sort`, `find_cycle`,
+//! `longest_path`, `k_shortest_paths`, `all_shortest_paths`,
+//! `bipartite_projection`, `bipartite_sets`, `max_matching`, `modularity` and
+//! `community_stats`.
 //!
 //! A traversal returns rows of its own (reached pairs, path edges, walk
 //! steps), not one row per node, and some of its parameters are sets of node
@@ -36,27 +38,40 @@
 //! bound it, and `max_flow_edges` the flow on each edge. `topological_sort`,
 //! `find_cycle` and `longest_path` (URSA-183) are for dependency graphs: the
 //! first and last need a graph without cycles, and are an error on any other.
+//! `k_shortest_paths` and `all_shortest_paths` (URSA-184) return several paths
+//! in `shortest_path`'s columns, `path` numbering them.
+//! `bipartite_projection`, `bipartite_sets` and `max_matching` (URSA-186) are
+//! for two-mode graphs; the last two are an error on a graph that is not
+//! bipartite.
 //!
 //! `node_similarity`'s (URSA-181) node parameters are optional: one not given,
 //! or NULL, is a child plan of no rows, and [`Traversal::given`] tells the
 //! call which were, as an empty `seeds` is not the same as none.
+//!
+//! `modularity` and `community_stats` (URSA-182) read a label per node, a
+//! child plan of two columns whose second may be of any type
+//! ([`NodeLabels`]), and score that division of the graph.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use datafusion::arrow::array::BooleanArray;
+use datafusion::arrow::array::{new_empty_array, BooleanArray, UInt32Array};
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, Float64Array, Int64Array};
-use datafusion::arrow::compute::{cast, nullif};
+use datafusion::arrow::compute::{cast, concat, nullif, take};
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
+use datafusion::arrow::error::ArrowError;
 use datafusion::arrow::record_batch::RecordBatch;
+use datafusion::arrow::row::{Row, RowConverter, SortField};
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::{
+    all_shortest_paths, bipartite_projection, bipartite_sets, community_totals,
     distances_from_set_masked, find_cycle, induced_edges, k_hop_distances_masked,
-    k_hop_from_set_masked, longest_path, max_flow_between, max_flow_edges_between,
-    nearest_seeds_masked, node_similarity, pair_similarity, personalized_pagerank,
-    random_walk_masked, shortest_path_masked, shortest_path_weighted_with_cost_masked,
-    topological_sort, Cyclic, FlowError, PageRankParams, SimilarityLimits, SimilarityMetric,
-    MAX_HOPS_SUPPORTED,
+    k_hop_from_set_masked, k_shortest_paths, longest_path, max_flow_between,
+    max_flow_edges_between, max_matching, nearest_seeds_masked, node_similarity, pair_similarity,
+    personalized_pagerank, random_walk_masked, shortest_path_masked,
+    shortest_path_weighted_with_cost_masked, topological_sort, Cyclic, FlowError, NotBipartite,
+    PageRankParams, ProjectionMetric, SimilarityLimits, SimilarityMetric, MAX_HOPS_SUPPORTED,
 };
 use ursa_core::catalog::{
     direction_name, parse_direction, Caveat, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
@@ -83,6 +98,9 @@ pub enum TraversalParamType {
     /// Pairs of node ids: a subquery returning two columns
     /// (`(SELECT a, b FROM ...)`).
     Pairs,
+    /// A label for each node: a subquery returning two columns, node ids then
+    /// labels of any type (`(SELECT id, louvain FROM louvain(g))`).
+    Labels,
     /// A literal or a weight expression, as a catalog function's parameter.
     Param(ParamType),
 }
@@ -114,12 +132,13 @@ impl TraversalParam {
         self.columns() > 0
     }
 
-    /// How many columns of node ids the parameter's child plan has: 0 for a
-    /// parameter that takes none.
+    /// How many columns the parameter's child plan has, of node ids (and
+    /// their labels, for [`TraversalParamType::Labels`]): 0 for a parameter
+    /// that takes none.
     pub fn columns(&self) -> usize {
         match self.ty {
             TraversalParamType::Nodes | TraversalParamType::Node => 1,
-            TraversalParamType::Pairs => 2,
+            TraversalParamType::Pairs | TraversalParamType::Labels => 2,
             TraversalParamType::Param(_) => 0,
         }
     }
@@ -132,7 +151,7 @@ impl TraversalParam {
             TraversalParamType::Node => {
                 !matches!(given, Given::Number | Given::Boolean | Given::List)
             }
-            TraversalParamType::Pairs => given == Given::Query,
+            TraversalParamType::Pairs | TraversalParamType::Labels => given == Given::Query,
             TraversalParamType::Param(ty) => takes(self.name, ty, given),
         }
     }
@@ -155,6 +174,7 @@ impl TraversalParam {
             (None, TraversalParamType::Nodes) => "[<id>, ...]".to_string(),
             (None, TraversalParamType::Node) => "<id>".to_string(),
             (None, TraversalParamType::Pairs) => PAIRS_QUERY.to_string(),
+            (None, TraversalParamType::Labels) => LABELS_QUERY.to_string(),
             (None, TraversalParamType::Param(_)) => "<integer>".to_string(),
         }
     }
@@ -165,14 +185,20 @@ impl TraversalParam {
 pub enum OutputType {
     /// A node id, of the graph's id type (`Int64` or `Utf8`).
     Id,
+    /// A label the call was given, of its query's type
+    /// ([`TraversalParamType::Labels`]).
+    Label,
     Int64,
     Float64,
 }
 
 impl OutputType {
-    pub fn data_type(&self, id_type: &DataType) -> DataType {
+    /// The Arrow type, for a graph whose node ids are `id_type` and a call
+    /// given labels of type `label_type`.
+    pub fn data_type(&self, id_type: &DataType, label_type: Option<&DataType>) -> DataType {
         match self {
             OutputType::Id => id_type.clone(),
+            OutputType::Label => label_type.cloned().unwrap_or(DataType::Null),
             OutputType::Int64 => DataType::Int64,
             OutputType::Float64 => DataType::Float64,
         }
@@ -187,8 +213,8 @@ pub struct TraversalOutput {
     /// What the column is, as its field's `ursa.role` says (see
     /// [`super::provenance`]); `None` for a column with no role.
     pub role: Option<&'static str>,
-    /// Whether the column can be null: only `distances`' `predecessor`, null
-    /// for a source.
+    /// Whether the column can be null: `distances`' `predecessor`, null for a
+    /// source, and a score of communities that is undefined.
     pub nullable: bool,
 }
 
@@ -242,6 +268,8 @@ impl TraversalSpec {
     /// The output schema over `graph`, whose node ids are `id_type` and
     /// whose nodes are the keys of the vertex table `vertices` (its element
     /// name), if it has one, and whose edges are the edge table `edges`.
+    /// `label_type` is the type of the labels the call was given, if it takes
+    /// them.
     /// Each field says what it is ([`super::provenance`]): a node key
     /// carries the vertex table as its label, an edge row the edge table.
     pub fn schema(
@@ -250,12 +278,13 @@ impl TraversalSpec {
         vertices: Option<&str>,
         edges: &str,
         id_type: &DataType,
+        label_type: Option<&DataType>,
     ) -> Schema {
         Schema::new(
             self.outputs
                 .iter()
                 .map(|o| {
-                    let field = Field::new(o.name, o.ty.data_type(id_type), o.nullable);
+                    let field = Field::new(o.name, o.ty.data_type(id_type, label_type), o.nullable);
                     let label = match (o.ty, o.role) {
                         (OutputType::Id, _) => vertices,
                         (_, Some(provenance::ROLE_EDGE)) => Some(edges),
@@ -307,6 +336,17 @@ const fn out(name: &'static str, ty: OutputType, role: Option<&'static str>) -> 
     }
 }
 
+/// [`out`], of a column that can be null.
+const fn nullable(
+    name: &'static str,
+    ty: OutputType,
+    role: Option<&'static str>,
+) -> TraversalOutput {
+    let mut o = out(name, ty, role);
+    o.nullable = true;
+    o
+}
+
 const DIRECTION: TraversalParam = param(
     "direction",
     TraversalParamType::Param(ParamType::Direction(ALL_DIRECTIONS)),
@@ -325,6 +365,9 @@ const DAG_DIRECTION: TraversalParam = param(
 );
 /// The form of a `pairs =>` argument, for messages.
 pub const PAIRS_QUERY: &str = "(SELECT a, b FROM ...)";
+
+/// The form of a `communities =>` argument, for messages.
+pub const LABELS_QUERY: &str = "(SELECT id, label FROM ...)";
 
 /// Every traversal.
 pub static TRAVERSALS: &[TraversalSpec] = &[
@@ -850,7 +893,277 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
         ],
         strict_ids: true,
     },
+    TraversalSpec {
+        name: "k_shortest_paths",
+        summary: "The k shortest paths from source to target that repeat no node, best first: one \
+                  row per edge, path the path's 0-based rank, step the edge's 0-based position \
+                  on it and cost the cost from source to the edge's end, as shortest_path's. \
+                  Rows are ordered by path, then step. The shortest is the one of least total \
+                  weight, or without a weight of the fewest edges; of equal ones, the one of \
+                  fewest edges, then the one whose nodes come first in the graph's node order, \
+                  compared from the source on. A path is its nodes: parallel edges are one \
+                  step, at the least of their weights. Fewer than k paths if there are fewer; \
+                  no rows if there is none, or if source is target.",
+        networkx: Some(
+            "itertools.islice(nx.shortest_simple_paths(G, source, target, weight=...), k) (in: \
+             on G.reverse(); both: on U; equal paths may come in another order)",
+        ),
+        params: &[
+            PATH_SOURCE,
+            PATH_TARGET,
+            param(
+                "k",
+                TraversalParamType::Param(ParamType::Count),
+                Some(Value::UInt(3)),
+                "How many paths to return, at most.",
+            )
+            .within(Range::at_least(1.0)),
+            PATH_WEIGHT,
+            DIRECTION,
+        ],
+        outputs: PATHS_OUTPUTS,
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "all_shortest_paths",
+        summary: "Every shortest path from source to target: all those of the least total \
+                  weight, or without a weight of the fewest edges, in k_shortest_paths' rows \
+                  and order; count(DISTINCT path) is how many there are. Weights are summed \
+                  from the source on, and two paths are equally short when their sums are \
+                  exactly equal as floating-point numbers. There can be very many: at \
+                  max_paths it stops, with a notice that says how many there are. No rows if \
+                  there is no path, or if source is target.",
+        networkx: Some(
+            "nx.all_shortest_paths(G, source, target, weight=...) (in: on G.reverse(); both: \
+             on U)",
+        ),
+        params: &[
+            PATH_SOURCE,
+            PATH_TARGET,
+            PATH_WEIGHT,
+            DIRECTION,
+            param(
+                "max_paths",
+                TraversalParamType::Param(ParamType::Count),
+                Some(Value::UInt(1000)),
+                "The most paths to return; a result that leaves some out says so in a notice.",
+            )
+            .within(Range::at_least(1.0)),
+        ],
+        outputs: PATHS_OUTPUTS,
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "bipartite_projection",
+        summary: "A two-mode graph (authors and papers, customers and products) projected onto \
+                  one side: one (src, dst, weight, shared) row per pair of nodes that share a \
+                  neighbour, shared the number they share, so the result is an edge table to \
+                  create a graph over. direction chooses the side: for edges stored left -> \
+                  right, 'out' joins the sources that point to the same destination (the left \
+                  side) and 'in' the destinations the same source points to (the right side). \
+                  metric is the weight: 'count' (shared itself), 'jaccard' (shared over the \
+                  neighbours of either), 'overlap' (over the fewer neighbours of the two) or \
+                  'newman' (the sum over the shared neighbours of 1 / (degree - 1), so a paper \
+                  by many authors ties each pair of them less). Each pair is one row, src before \
+                  dst in the graph's node order, ordered by src, then dst. A neighbour of degree \
+                  d makes d * (d - 1) / 2 pairs, so on a graph with hubs set min_shared or \
+                  degree_cutoff. A neighbour counts once however many rows join it, and a \
+                  self-loop is none.",
+        networkx: Some(
+            "nx.bipartite.weighted_projected_graph(B, nodes) (jaccard: \
+             nx.bipartite.overlap_weighted_projected_graph; overlap: the same with \
+             jaccard=False; newman: nx.bipartite.collaboration_weighted_projected_graph): its \
+             edges, nodes being one side",
+        ),
+        params: &[
+            param(
+                "metric",
+                TraversalParamType::Param(ParamType::Choice(ProjectionMetric::NAMES)),
+                Some(Value::Str("count")),
+                "The weight of a pair.",
+            ),
+            param(
+                "min_shared",
+                TraversalParamType::Param(ParamType::Count),
+                Some(Value::UInt(1)),
+                "Only pairs that share at least this many neighbours.",
+            )
+            .within(Range::at_least(1.0)),
+            param(
+                "degree_cutoff",
+                TraversalParamType::Param(ParamType::OptionalCount),
+                Some(Value::Null),
+                "Leave out the pairs that share only hubs, neighbours joined to more than this \
+                 many nodes, and save the time spent on them. The other pairs keep their full \
+                 weight. Null cuts none.",
+            )
+            .within(Range::at_least(1.0)),
+            param(
+                "direction",
+                TraversalParamType::Param(ParamType::Direction(&["out", "in"])),
+                Some(Value::Str("out")),
+                "'out' joins the nodes that point to the same node (the sources' side); 'in' \
+                 those the same node points to (the destinations' side).",
+            ),
+        ],
+        outputs: &[
+            out("src", OutputType::Id, Some(provenance::ROLE_SRC)),
+            out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
+            out("weight", OutputType::Float64, Some(provenance::ROLE_METRIC)),
+            out("shared", OutputType::Int64, None),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "bipartite_sets",
+        summary: "The two sides of a bipartite graph: one (id, side) row per node, in the \
+                  graph's node order, side 0 or 1, every edge joining a node of side 0 and one \
+                  of side 1; reading edges as undirected. The first node of each connected \
+                  component in node order is on side 0, so a node without edges is too, and in \
+                  a graph of several components the same side of two of them can have different \
+                  numbers. A graph with a cycle of an odd number of edges, a self-loop included, \
+                  has no two sides and is an error that names a node on one.",
+        networkx: Some(
+            "nx.bipartite.color(U) (which side is 0 may differ in each component); \
+             nx.bipartite.sets(U) when U is connected; the error: not nx.is_bipartite(U)",
+        ),
+        params: &[],
+        outputs: &[
+            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+            out("side", OutputType::Int64, Some(provenance::ROLE_CATEGORY)),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "max_matching",
+        summary: "A maximum matching of a bipartite graph: as many edges as possible, no two of \
+                  which share a node, so each node is paired with at most one other; reading \
+                  edges as undirected (Hopcroft-Karp). One (src, dst, edge) row per edge, as the \
+                  graph stores it, edge its row in the edge table (the first, of several between \
+                  two nodes), ordered by edge. Many matchings can be maximum; this is one, the \
+                  same every run. Every edge counts the same: a matching of least or greatest \
+                  total weight (the assignment problem) is not supported. A graph that is not \
+                  bipartite is an error, as for bipartite_sets.",
+        networkx: Some(
+            "nx.bipartite.hopcroft_karp_matching(U, top_nodes): the same size, which edges may \
+             differ",
+        ),
+        params: &[],
+        outputs: &[
+            out("src", OutputType::Id, Some(provenance::ROLE_SRC)),
+            out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
+            out("edge", OutputType::Int64, Some(provenance::ROLE_EDGE)),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "modularity",
+        summary: "How good a division of the nodes into communities is, wherever it came from: \
+                  one (modularity, n_communities, coverage) row. modularity is the share of the \
+                  edge weight inside communities, less resolution times the share expected if \
+                  the edges were placed at random between nodes of the same degrees: 0 is no \
+                  better than chance, and 1 the limit. coverage is the share inside, unadjusted. \
+                  Reads edges as undirected: every row counts, and rows both ways add up. A \
+                  node without a label (not in the query, or NULL) is a community of its own, \
+                  counted in n_communities; a label for an id not in the graph is skipped. Both \
+                  scores are NULL for a graph without edge weight.",
+        networkx: Some(
+            "nx.community.modularity(nx.MultiGraph(rows), communities, weight=..., \
+             resolution=...) (coverage: nx.community.partition_quality(...)[0], unweighted)",
+        ),
+        params: &[
+            COMMUNITIES,
+            COMMUNITY_WEIGHT,
+            param(
+                "resolution",
+                TraversalParamType::Param(ParamType::Float),
+                Some(Value::Float(1.0)),
+                "Weight of the share expected by chance: give the resolution the communities \
+                 were found with to score what the algorithm maximized.",
+            )
+            .within(Range::at_least(0.0)),
+        ],
+        outputs: &[
+            nullable("modularity", OutputType::Float64, None),
+            out("n_communities", OutputType::Int64, None),
+            nullable("coverage", OutputType::Float64, None),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "community_stats",
+        summary: "The communities of a division of the nodes, wherever it came from: one \
+                  (community, size, internal_weight, cut_weight, conductance) row per label, in \
+                  the graph's order of their first nodes. size is the number of nodes, \
+                  internal_weight the weight of the edges with both ends inside, cut_weight of \
+                  those with one end inside, and conductance cut_weight over the summed degrees \
+                  of the community or of the rest of the graph, whichever is less: 0 is cut off \
+                  from the rest, 1 has no edge inside. Reads edges as undirected: every row \
+                  counts, and rows both ways add up. A node without a label (not in the query, \
+                  or NULL) is in no row, and its edges to a community count as cut; a label for \
+                  an id not in the graph is skipped. conductance is NULL for a community \
+                  without edges, or when no edge leaves room for a rest.",
+        networkx: Some(
+            "nx.conductance(nx.MultiGraph(rows), S, weight=...), nx.cut_size(..., S) and \
+             G.subgraph(S).size(weight=...) for each community S",
+        ),
+        params: &[COMMUNITIES, COMMUNITY_WEIGHT],
+        outputs: &[
+            out("community", OutputType::Label, Some(provenance::ROLE_CATEGORY)),
+            out("size", OutputType::Int64, None),
+            out("internal_weight", OutputType::Float64, None),
+            out("cut_weight", OutputType::Float64, None),
+            nullable("conductance", OutputType::Float64, None),
+        ],
+        strict_ids: true,
+    },
 ];
+
+/// `k_shortest_paths`' and `all_shortest_paths`' columns: `shortest_path`'s,
+/// after the path each row is of.
+const PATHS_OUTPUTS: &[TraversalOutput] = &[
+    out("path", OutputType::Int64, None),
+    out("step", OutputType::Int64, Some(provenance::ROLE_STEP)),
+    out("src", OutputType::Id, Some(provenance::ROLE_SRC)),
+    out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
+    out("cost", OutputType::Float64, None),
+];
+
+/// The parameters of the path functions.
+const PATH_SOURCE: TraversalParam = param(
+    "source",
+    TraversalParamType::Node,
+    None,
+    "The node the paths start at: an id, or a query of one value.",
+);
+const PATH_TARGET: TraversalParam = param(
+    "target",
+    TraversalParamType::Node,
+    None,
+    "The node the paths end at: an id, or a query of one value.",
+);
+const PATH_WEIGHT: TraversalParam = param(
+    "weight",
+    TraversalParamType::Param(ParamType::Weight),
+    Some(Value::Null),
+    "A non-negative weight per edge, summed along a path; null counts the edges.",
+);
+
+/// The communities `modularity` and `community_stats` score.
+const COMMUNITIES: TraversalParam = param(
+    "communities",
+    TraversalParamType::Labels,
+    None,
+    "Each node's community: a query of two columns, node ids then labels of any type, at most \
+     one row per node, such as (SELECT id, louvain FROM louvain(g)).",
+);
+
+const COMMUNITY_WEIGHT: TraversalParam = param(
+    "weight",
+    TraversalParamType::Param(ParamType::Weight),
+    Some(Value::Null),
+    "A non-negative weight per edge, a strength; null counts each edge once.",
+);
 
 /// `max_flow`'s, `max_flow_edges`' and `min_cut`'s parameters.
 const FLOW_PARAMS: &[TraversalParam] = &[
@@ -946,6 +1259,14 @@ pub enum Traversal {
     LongestPath {
         direction: Direction,
     },
+    KShortestPaths {
+        k: u32,
+        direction: Direction,
+    },
+    AllShortestPaths {
+        max_paths: u32,
+        direction: Direction,
+    },
     /// `min_similarity` is kept as its bits, as `damping` is.
     NodeSimilarity {
         scope: SimilarityScope,
@@ -955,6 +1276,19 @@ pub enum Traversal {
         degree_cutoff: Option<u32>,
         direction: Direction,
     },
+    BipartiteProjection {
+        metric: ProjectionMetric,
+        min_shared: u32,
+        degree_cutoff: Option<u32>,
+        direction: Direction,
+    },
+    BipartiteSets,
+    MaxMatching,
+    /// `resolution` is kept as its bits, as `damping` is.
+    Modularity {
+        resolution: u64,
+    },
+    CommunityStats,
 }
 
 /// Which pairs `node_similarity` scores, by the node parameters given.
@@ -1015,7 +1349,14 @@ impl Traversal {
             Traversal::TopologicalSort { .. } => "topological_sort",
             Traversal::FindCycle { .. } => "find_cycle",
             Traversal::LongestPath { .. } => "longest_path",
+            Traversal::KShortestPaths { .. } => "k_shortest_paths",
+            Traversal::AllShortestPaths { .. } => "all_shortest_paths",
             Traversal::NodeSimilarity { .. } => "node_similarity",
+            Traversal::BipartiteProjection { .. } => "bipartite_projection",
+            Traversal::BipartiteSets => "bipartite_sets",
+            Traversal::MaxMatching => "max_matching",
+            Traversal::Modularity { .. } => "modularity",
+            Traversal::CommunityStats => "community_stats",
         };
         lookup(name).expect("every traversal has a spec")
     }
@@ -1040,13 +1381,20 @@ impl Traversal {
             | (Traversal::PersonalizedPageRank { direction, .. }, "direction")
             | (Traversal::TopologicalSort { direction }, "direction")
             | (Traversal::LongestPath { direction }, "direction")
-            | (Traversal::NodeSimilarity { direction, .. }, "direction") => {
+            | (Traversal::KShortestPaths { direction, .. }, "direction")
+            | (Traversal::AllShortestPaths { direction, .. }, "direction")
+            | (Traversal::NodeSimilarity { direction, .. }, "direction")
+            | (Traversal::BipartiteProjection { direction, .. }, "direction") => {
                 Value::Str(direction_name(*direction))
             }
             (Traversal::MaxFlow { max_hops, .. }, "max_steps")
             | (Traversal::MaxFlowEdges { max_hops, .. }, "max_steps")
             | (Traversal::MinCut { max_hops, .. }, "max_steps") => {
                 max_hops.map_or(Value::Null, |k| Value::UInt(u64::from(k)))
+            }
+            (Traversal::KShortestPaths { k: n, .. }, "k")
+            | (Traversal::AllShortestPaths { max_paths: n, .. }, "max_paths") => {
+                Value::UInt(u64::from(*n))
             }
             (Traversal::Distances { max_distance, .. }, "max_distance") => {
                 max_distance.map_or(Value::Null, |m| Value::Float(m.0))
@@ -1071,9 +1419,22 @@ impl Traversal {
                     degree_cutoff: n, ..
                 },
                 "degree_cutoff",
+            )
+            | (
+                Traversal::BipartiteProjection {
+                    degree_cutoff: n, ..
+                },
+                "degree_cutoff",
             ) => n.map_or(Value::Null, |n| Value::UInt(u64::from(n))),
             (Traversal::NodeSimilarity { min_similarity, .. }, "min_similarity") => {
                 min_similarity.map_or(Value::Null, |x| Value::Float(f64::from_bits(x)))
+            }
+            (Traversal::BipartiteProjection { metric, .. }, "metric") => Value::Str(metric.name()),
+            (Traversal::BipartiteProjection { min_shared, .. }, "min_shared") => {
+                Value::UInt(u64::from(*min_shared))
+            }
+            (Traversal::Modularity { resolution }, "resolution") => {
+                Value::Float(f64::from_bits(*resolution))
             }
             _ => return None,
         })
@@ -1226,6 +1587,12 @@ pub fn not_node_ids(
         _ => string,
     }
     .replace("{graph}", graph);
+    if param.ty == TraversalParamType::Labels {
+        return format!(
+            "{function}({} =>): the first column must be {expected}; got {got}",
+            param.name
+        );
+    }
     format!(
         "{function}({} =>) must be {expected}; got {got}",
         param.name
@@ -1518,6 +1885,14 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
         "longest_path" => Traversal::LongestPath {
             direction: direction("direction"),
         },
+        "k_shortest_paths" => Traversal::KShortestPaths {
+            k: count("k"),
+            direction: direction("direction"),
+        },
+        "all_shortest_paths" => Traversal::AllShortestPaths {
+            max_paths: count("max_paths"),
+            direction: direction("direction"),
+        },
         "node_similarity" => Traversal::NodeSimilarity {
             // What was given sets it (`Traversal::given`).
             scope: SimilarityScope::All,
@@ -1533,13 +1908,29 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             degree_cutoff: optional_count("degree_cutoff"),
             direction: direction("direction"),
         },
+        "bipartite_projection" => Traversal::BipartiteProjection {
+            metric: match get("metric") {
+                Value::Str(s) => ProjectionMetric::parse(s).expect("a choice is checked"),
+                other => unreachable!("a choice is checked: {other:?}"),
+            },
+            min_shared: count("min_shared"),
+            degree_cutoff: optional_count("degree_cutoff"),
+            direction: direction("direction"),
+        },
+        "bipartite_sets" => Traversal::BipartiteSets,
+        "max_matching" => Traversal::MaxMatching,
+        "modularity" => Traversal::Modularity {
+            resolution: float("resolution").to_bits(),
+        },
+        "community_stats" => Traversal::CommunityStats,
         other => unreachable!("no traversal {other}"),
     })
 }
 
 /// Run `traversal` over a graph. `nodes` holds, per node parameter in order,
 /// its ids as dense indexes (`None` for an id not in the graph or a null), one
-/// list per column for pairs;
+/// list per column for pairs (a call that takes labels goes to
+/// [`batch_masked`]);
 /// `weights` is one `f64` per edge row for a weighted shortest path or
 /// distances;
 /// `edge_row` gives the edge table's row of an edge of the index (see
@@ -1555,7 +1946,7 @@ pub fn batch(
 ) -> Result<RecordBatch> {
     let columns = Columns::all(schema);
     batch_masked(
-        topology, ids, traversal, nodes, weights, edge_row, &columns, None,
+        topology, ids, traversal, nodes, None, weights, edge_row, &columns, None,
     )
     .map(|(batch, _)| batch)
 }
@@ -1567,13 +1958,16 @@ pub fn batch(
 /// the edges its mask keeps, and an excluded node is as an id not in the
 /// graph, so a seed, source or target that is one gives no rows. Beside the
 /// batch, what a front end should say about it: a run that stopped at its
-/// `max_iter` (`personalized_pagerank`).
+/// `max_iter` (`personalized_pagerank`) or `max_paths`
+/// (`all_shortest_paths`). `labels` are those of a call that takes them
+/// ([`TraversalParamType::Labels`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn batch_masked(
     topology: &Topology,
     ids: &IdMap,
     traversal: &Traversal,
     nodes: &[Vec<Option<u32>>],
+    labels: Option<&NodeLabels>,
     weights: Option<&[f64]>,
     edge_row: &dyn Fn(u32) -> u64,
     columns: &Columns,
@@ -1832,6 +2226,50 @@ pub(crate) fn batch_masked(
                 ],
             )
         }
+        Traversal::KShortestPaths { direction, .. }
+        | Traversal::AllShortestPaths { direction, .. } => {
+            let one = |i: usize| nodes[i].first().copied().flatten();
+            // An id not in the graph is on no path.
+            let paths = match (one(0), one(1), *traversal) {
+                (Some(s), Some(t), Traversal::KShortestPaths { k, .. }) => {
+                    k_shortest_paths(topology, mask, weights, s, t, k as usize, direction)
+                }
+                (Some(s), Some(t), Traversal::AllShortestPaths { max_paths, .. }) => {
+                    let limit = max_paths as usize;
+                    let all = all_shortest_paths(topology, mask, weights, s, t, limit, direction);
+                    if all.truncated {
+                        caveats.push(Caveat::PathsLeftOut {
+                            function: traversal.name(),
+                            max_paths,
+                            total: all.total,
+                        });
+                    }
+                    all.paths
+                }
+                _ => Vec::new(),
+            };
+            let (mut rank, mut step) = (vec![], vec![]);
+            let (mut src, mut dst, mut cost) = (vec![], vec![], vec![]);
+            for (i, path) in paths.iter().enumerate() {
+                for (j, pair) in path.node.windows(2).enumerate() {
+                    rank.push(i as i64);
+                    step.push(j as i64);
+                    src.push(pair[0]);
+                    dst.push(pair[1]);
+                    cost.push(path.cost[j + 1]);
+                }
+            }
+            (
+                step.len(),
+                vec![
+                    int(rank),
+                    int(step),
+                    node(src),
+                    node(dst),
+                    Box::new(move || Arc::new(Float64Array::from(cost))),
+                ],
+            )
+        }
         Traversal::NodeSimilarity {
             scope,
             metric,
@@ -1840,13 +2278,7 @@ pub(crate) fn batch_masked(
             degree_cutoff,
             direction,
         } => {
-            if weights.is_some_and(|w| w.iter().any(|x| !x.is_finite())) {
-                return Err(DataFusionError::Execution(format!(
-                    "{}(): weight expression produced NaN or an infinity; weights must be finite \
-                     numbers",
-                    traversal.name()
-                )));
-            }
+            finite_weights(traversal.name(), weights)?;
             let found = match scope {
                 SimilarityScope::Pairs => {
                     // A pair with an end not in the graph has no row.
@@ -1883,6 +2315,85 @@ pub(crate) fn batch_masked(
                     node(found.other),
                     Box::new(move || Arc::new(Float64Array::from(similarity))),
                     int(found.shared.into_iter().map(i64::from).collect()),
+                ],
+            )
+        }
+        Traversal::BipartiteProjection {
+            metric,
+            min_shared,
+            degree_cutoff,
+            direction,
+        } => {
+            let pairs =
+                bipartite_projection(topology, mask, metric, min_shared, degree_cutoff, direction);
+            let weight = pairs.weight;
+            (
+                weight.len(),
+                vec![
+                    node(pairs.src),
+                    node(pairs.dst),
+                    Box::new(move || Arc::new(Float64Array::from(weight))),
+                    int(pairs.shared.into_iter().map(i64::from).collect()),
+                ],
+            )
+        }
+        Traversal::BipartiteSets => {
+            let side = bipartite_sets(topology, mask)
+                .map_err(|e| not_bipartite_error(traversal.name(), ids, e))?;
+            // An excluded node is not in the graph: no row.
+            let (nodes, sides): (Vec<u32>, Vec<i64>) = (0..side.len() as u32)
+                .map(|o| topology.node_of_original(o))
+                .filter(|&v| left_out.is_none_or(|l| l.keeps(v)))
+                .map(|v| (v, i64::from(side[v as usize])))
+                .unzip();
+            (nodes.len(), vec![node(nodes), int(sides)])
+        }
+        Traversal::MaxMatching => {
+            let found = max_matching(topology, mask)
+                .map_err(|e| not_bipartite_error(traversal.name(), ids, e))?;
+            let rows: Vec<i64> = found.edge.iter().map(|&e| edge_row(e) as i64).collect();
+            (
+                rows.len(),
+                vec![node(found.src), node(found.dst), int(rows)],
+            )
+        }
+        Traversal::Modularity { resolution } => {
+            finite_weights(traversal.name(), weights)?;
+            let partition = partition(traversal.name(), labels, left_out)?;
+            let totals = community_totals(topology, weights, mask, &partition.of_node, partition.k);
+            let modularity = totals.modularity(f64::from_bits(resolution));
+            let coverage = totals.coverage();
+            (
+                1,
+                vec![
+                    Box::new(move || Arc::new(Float64Array::from(vec![modularity]))),
+                    int(vec![partition.communities as i64]),
+                    Box::new(move || Arc::new(Float64Array::from(vec![coverage]))),
+                ],
+            )
+        }
+        Traversal::CommunityStats => {
+            finite_weights(traversal.name(), weights)?;
+            let partition = partition(traversal.name(), labels, left_out)?;
+            let totals = community_totals(topology, weights, mask, &partition.of_node, partition.k);
+            let conductance = totals.conductance();
+            let rows = partition.labels;
+            let pick = |x: &[f64]| -> Vec<f64> { rows.iter().map(|&(c, _)| x[c]).collect() };
+            let (internal, cut) = (pick(&totals.internal), pick(&totals.cut));
+            let conductance: Vec<Option<f64>> = rows.iter().map(|&(c, _)| conductance[c]).collect();
+            let size = rows.iter().map(|&(c, _)| totals.size[c] as i64).collect();
+            let label = UInt32Array::from_iter_values(rows.iter().map(|&(_, label)| label));
+            let values = &labels.expect("checked by `partition`").values;
+            (
+                rows.len(),
+                vec![
+                    Box::new(move || {
+                        take(values, &label, None).expect("every label is one of the values")
+                    }),
+                    int(size),
+                    Box::new(move || Arc::new(Float64Array::from(internal))),
+                    Box::new(move || Arc::new(Float64Array::from(cut))),
+                    Box::new(move || Arc::new(Float64Array::from(conductance))),
                 ],
             )
         }
@@ -1969,6 +2480,145 @@ pub(crate) fn batch_masked(
     Ok((batch, caveats))
 }
 
+/// The labels a call was given for its nodes ([`TraversalParamType::Labels`]).
+#[derive(Debug)]
+pub(crate) struct NodeLabels {
+    /// Each node's label, as a row of `values`; `None` for a node without
+    /// one.
+    of_node: Vec<Option<u32>>,
+    /// The distinct labels.
+    values: ArrayRef,
+}
+
+/// Why labels are refused.
+#[derive(Debug)]
+pub(crate) enum LabelError {
+    /// The node has more than one row.
+    Twice(u32),
+    Arrow(ArrowError),
+}
+
+impl From<ArrowError> for LabelError {
+    fn from(e: ArrowError) -> LabelError {
+        LabelError::Arrow(e)
+    }
+}
+
+impl LabelError {
+    /// "modularity(communities =>) gives node 3 more than one label; give each
+    /// node one row", for the argument `argument`.
+    pub(crate) fn explained(self, argument: &str, ids: &IdMap) -> DataFusionError {
+        DataFusionError::Execution(match self {
+            LabelError::Twice(node) => format!(
+                "{argument} gives node {} more than one label; give each node one row",
+                sql_text(&ids.gather_user(&[node]), 0).unwrap_or_else(|| "?".into())
+            ),
+            LabelError::Arrow(e) => format!("{argument}: {e}"),
+        })
+    }
+}
+
+impl NodeLabels {
+    /// The labels in `labels` (in batches), each of the node at its row in
+    /// `nodes` (`None` for one that is not in the graph), for a graph of `n`
+    /// nodes; they are of type `ty`. Labels are the same when their values
+    /// are; NULL is none.
+    pub(crate) fn new(
+        nodes: &[Option<u32>],
+        labels: Vec<ArrayRef>,
+        ty: &DataType,
+        n: usize,
+    ) -> std::result::Result<NodeLabels, LabelError> {
+        let mut of_node = vec![None; n];
+        let refs: Vec<&dyn Array> = labels.iter().map(AsRef::as_ref).collect();
+        if refs.is_empty() {
+            let values = new_empty_array(ty);
+            return Ok(NodeLabels { of_node, values });
+        }
+        let all = concat(&refs)?;
+        let converter = RowConverter::new(vec![SortField::new(all.data_type().clone())])?;
+        let rows = converter.convert_columns(&[Arc::clone(&all)])?;
+        let nulls = all.logical_nulls();
+        let mut codes: HashMap<Row, u32> = HashMap::new();
+        let mut firsts: Vec<u32> = Vec::new();
+        let mut given = vec![false; n];
+        for (row, node) in nodes.iter().enumerate() {
+            let Some(node) = *node else { continue };
+            if std::mem::replace(&mut given[node as usize], true) {
+                return Err(LabelError::Twice(node));
+            }
+            if nulls.as_ref().is_some_and(|nulls| nulls.is_null(row)) {
+                continue;
+            }
+            let code = *codes.entry(rows.row(row)).or_insert_with(|| {
+                firsts.push(row as u32);
+                firsts.len() as u32 - 1
+            });
+            of_node[node as usize] = Some(code);
+        }
+        let values = take(&all, &UInt32Array::from(firsts), None)?;
+        Ok(NodeLabels { of_node, values })
+    }
+}
+
+/// A division of every node into the communities `0..k`.
+struct Partition {
+    of_node: Vec<u32>,
+    k: usize,
+    /// How many of them hold a node of the graph: not those of the nodes the
+    /// call leaves out.
+    communities: usize,
+    /// The labelled ones, by first node: the community and its label's row.
+    labels: Vec<(usize, u32)>,
+}
+
+/// The communities `labels` gives a graph's nodes, for `function`: a node
+/// without a label is one of its own, and so is one `left_out`, which is on
+/// no edge and not counted.
+fn partition(
+    function: &str,
+    labels: Option<&NodeLabels>,
+    left_out: Option<&Masked>,
+) -> Result<Partition> {
+    let labels = labels
+        .ok_or_else(|| DataFusionError::Internal(format!("{function}() was given no labels")))?;
+    let mut community: Vec<Option<u32>> = vec![None; labels.values.len()];
+    let mut p = Partition {
+        of_node: Vec::with_capacity(labels.of_node.len()),
+        k: 0,
+        communities: 0,
+        labels: Vec::new(),
+    };
+    for (v, label) in labels.of_node.iter().enumerate() {
+        let kept = left_out.is_none_or(|l| l.keeps(v as u32));
+        let label = label.filter(|_| kept);
+        let known = label.and_then(|l| community[l as usize]);
+        let c = known.unwrap_or_else(|| {
+            let c = p.k as u32;
+            p.k += 1;
+            p.communities += usize::from(kept);
+            if let Some(l) = label {
+                community[l as usize] = Some(c);
+                p.labels.push((c as usize, l));
+            }
+            c
+        });
+        p.of_node.push(c);
+    }
+    Ok(p)
+}
+
+/// Refuses weights that are not finite numbers.
+fn finite_weights(function: &str, weights: Option<&[f64]>) -> Result<()> {
+    if weights.is_some_and(|w| w.iter().any(|x| !x.is_finite())) {
+        return Err(DataFusionError::Execution(format!(
+            "{function}(): weight expression produced NaN or an infinity; weights must be finite \
+             numbers"
+        )));
+    }
+    Ok(())
+}
+
 /// The error of a function that needs a graph without cycles, on one that
 /// has one: "topological_sort(): the graph has a cycle through 'a', so it has
 /// no topological order; find_cycle() returns the edges of one".
@@ -1979,6 +2629,17 @@ fn cyclic_error(function: &str, what: &str, ids: &IdMap, e: Cyclic) -> DataFusio
     DataFusionError::Execution(format!(
         "{function}(): the graph has a cycle{through}, so it has no {what}; find_cycle() returns \
          the edges of one"
+    ))
+}
+
+/// The error of a function that needs a bipartite graph, on one that is not:
+/// "bipartite_sets(): the graph is not bipartite: 'a' is on a cycle of an odd
+/// number of edges, so ...".
+fn not_bipartite_error(function: &str, ids: &IdMap, e: NotBipartite) -> DataFusionError {
+    let node = sql_text(&ids.gather_user(&[e.node]), 0).unwrap_or_else(|| "a node".into());
+    DataFusionError::Execution(format!(
+        "{function}(): the graph is not bipartite: {node} is on a cycle of an odd number of \
+         edges, so the nodes do not split into two sides with every edge between them"
     ))
 }
 

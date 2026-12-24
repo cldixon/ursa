@@ -94,7 +94,7 @@ use super::path_search::{PathColumns, PathSearchNode, Search};
 use super::provenance;
 use super::schema_metadata::SchemaMetadataNode;
 use super::traversal::{
-    self, Traversal, TraversalParam, TraversalParamType, TraversalSpec, PAIRS_QUERY,
+    self, Traversal, TraversalParam, TraversalParamType, TraversalSpec, LABELS_QUERY, PAIRS_QUERY,
 };
 use super::{GraphDef, GraphRegistry, PropertyGraph, VertexTable};
 
@@ -896,6 +896,13 @@ impl NodeIds<'_> {
                 "{f}({p} =>) must be a query of two columns of node ids, as {p} => \
                  {PAIRS_QUERY}; got {other}"
             ))),
+            ast::Expr::Subquery(query) if param.ty == TraversalParamType::Labels => {
+                self.pairs(param, query, context)
+            }
+            other if param.ty == TraversalParamType::Labels => Err(plan(format!(
+                "{f}({p} =>) must be a query of two columns, node ids then labels, as {p} => \
+                 {LABELS_QUERY}; got {other}"
+            ))),
             ast::Expr::Subquery(query) => {
                 let subquery = context
                     .plan(TableFactor::Derived {
@@ -1103,7 +1110,8 @@ impl NodeIds<'_> {
 
     /// The plan of the query given to `param`, of two columns of node ids:
     /// `exclude_edges =>`'s source and destination ids of each edge, or
-    /// `pairs =>`'s two nodes of each pair.
+    /// `pairs =>`'s two nodes of each pair; or `communities =>`'s node ids
+    /// and their labels, which may be of any type.
     fn pairs(
         &self,
         param: &TraversalParam,
@@ -1113,6 +1121,7 @@ impl NodeIds<'_> {
         let (f, p) = (self.function, param.name);
         let (columns_of, example) = match param.ty {
             TraversalParamType::Pairs => (" of node ids", PAIRS_QUERY),
+            TraversalParamType::Labels => (", node ids then labels", LABELS_QUERY),
             _ => (", the source and destination ids of each edge", EDGES_QUERY),
         };
         let pairs = context
@@ -1135,7 +1144,11 @@ impl NodeIds<'_> {
                  returns {columns} columns"
             )));
         }
-        for field in pairs.schema().fields() {
+        let ids = match param.ty {
+            TraversalParamType::Labels => 1,
+            _ => 2,
+        };
+        for field in pairs.schema().fields().iter().take(ids) {
             let ty = field.data_type();
             if !traversal::is_node_id_type(ty, self.id_type) {
                 return Err(self.not_ids(param, &format!("a column of type {ty}")));

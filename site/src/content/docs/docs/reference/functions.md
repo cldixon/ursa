@@ -9,7 +9,7 @@ description: Every graph function in Ursa SQL, its parameters and its output, ge
 
 Every graph function Ursa's SQL engine offers. The page is generated from `SELECT * FROM ursa_functions()`, so it matches the engine you run.
 
-An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. `bridges`, `edge_betweenness` and `spanning_tree` return one row per edge instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score, `spanning_tree`'s weight). A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a flow, the edges that carry it and the edges that limit it. `algorithms` runs several per-node functions in one call.
+An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. `bridges`, `edge_betweenness` and `spanning_tree` return one row per edge instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score, `spanning_tree`'s weight). A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a flow, the edges that carry it and the edges that limit it. `modularity` and `community_stats`, listed with them, score communities given as a query. `algorithms` runs several per-node functions in one call.
 
 A parameter's default is the SQL literal used when the parameter is left out. `required` means the call must give it. A `string` parameter with choices takes one of them, quoted: `direction => 'both'`. An `expression` parameter takes an expression over the edge table's columns: `weight => log10(1 + weight)`, or for `neighbors_agg`'s `attribute` over the node table's. A `query` parameter takes a subquery in parentheses.
 
@@ -21,7 +21,7 @@ Every algorithm and statistic, and `algorithms`, also takes `partition`, an expr
 
 ## Algorithms
 
-[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`edge_betweenness`](#edge_betweenness) · [`spanning_tree`](#spanning_tree) · [`core_number`](#core_number) · [`strength`](#strength) · [`eigenvector`](#eigenvector) · [`katz`](#katz) · [`robustness`](#robustness) · [`hits`](#hits) · [`avg_neighbor_degree`](#avg_neighbor_degree) · [`eccentricity`](#eccentricity) · [`weakly_connected_component`](#weakly_connected_component) · [`strongly_connected_component`](#strongly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
+[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`leiden`](#leiden) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`edge_betweenness`](#edge_betweenness) · [`spanning_tree`](#spanning_tree) · [`core_number`](#core_number) · [`strength`](#strength) · [`eigenvector`](#eigenvector) · [`katz`](#katz) · [`robustness`](#robustness) · [`hits`](#hits) · [`avg_neighbor_degree`](#avg_neighbor_degree) · [`eccentricity`](#eccentricity) · [`weakly_connected_component`](#weakly_connected_component) · [`strongly_connected_component`](#strongly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
 
 ### degree
 
@@ -238,6 +238,28 @@ louvain(graph, weight => NULL, resolution => 1.0, seed => NULL, parallel => NULL
 **Returns:** One row per node: `id` (the node), `louvain` (UInt32)
 
 **NetworkX:** `nx.community.louvain_communities(U)`
+
+### leiden
+
+Community labels by the Leiden algorithm: Louvain with a refinement phase, so every community is connected, where Louvain can leave one in pieces, and modularity is usually higher. Reads edges as undirected. A node with no edges is a community of its own, and no community spans two connected components. Score the result with modularity().
+
+```text
+leiden(graph, weight => NULL, resolution => 1.0, seed => NULL, objective => 'modularity')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `resolution` | number | `1.0` | – | Larger gives smaller communities. For objective 'cpm', the edge density a community must exceed. Must be above 0. |
+| `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
+| `objective` | string | `'modularity'` | `'modularity'`, `'cpm'` | What to maximize: 'modularity', or 'cpm', the constant Potts model, which finds small communities however large the graph; it needs a resolution of its own, such as 0.05. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
+
+**Returns:** One row per node: `id` (the node), `leiden` (UInt32)
+
+**NetworkX:** `nx.community.leiden_communities(U, metric='modularity') (igraph: U.community_leiden(objective_function='modularity'); GDS: gds.leiden)`
 
 ### articulation_points
 
@@ -785,7 +807,7 @@ layout_fr(graph, iterations => 300, k => 1.0, gravity => 0.02, seed => NULL)
 
 ## Traversals
 
-[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut) · [`personalized_pagerank`](#personalized_pagerank) · [`topological_sort`](#topological_sort) · [`find_cycle`](#find_cycle) · [`longest_path`](#longest_path) · [`node_similarity`](#node_similarity)
+[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut) · [`personalized_pagerank`](#personalized_pagerank) · [`topological_sort`](#topological_sort) · [`find_cycle`](#find_cycle) · [`longest_path`](#longest_path) · [`node_similarity`](#node_similarity) · [`k_shortest_paths`](#k_shortest_paths) · [`all_shortest_paths`](#all_shortest_paths) · [`bipartite_projection`](#bipartite_projection) · [`bipartite_sets`](#bipartite_sets) · [`max_matching`](#max_matching) · [`modularity`](#modularity) · [`community_stats`](#community_stats)
 
 ### hop
 
@@ -1075,6 +1097,150 @@ node_similarity(graph, seeds => NULL, pairs => NULL, metric => 'jaccard', top_k 
 **Returns:** `id` (Int64 or Utf8), `other` (Int64 or Utf8), `similarity` (Float64), `shared` (Int64)
 
 **NetworkX:** `nx.jaccard_coefficient(U, pairs), nx.adamic_adar_index, nx.resource_allocation_index, nx.preferential_attachment and len(nx.common_neighbors(U, a, b)) (both; NetworkX has no directed form)`
+
+### k_shortest_paths
+
+The k shortest paths from source to target that repeat no node, best first: one row per edge, path the path's 0-based rank, step the edge's 0-based position on it and cost the cost from source to the edge's end, as shortest_path's. Rows are ordered by path, then step. The shortest is the one of least total weight, or without a weight of the fewest edges; of equal ones, the one of fewest edges, then the one whose nodes come first in the graph's node order, compared from the source on. A path is its nodes: parallel edges are one step, at the least of their weights. Fewer than k paths if there are fewer; no rows if there is none, or if source is target.
+
+```text
+k_shortest_paths(graph, source => …, target => …, k => 3, weight => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `source` | node id | `required` | – | The node the paths start at: an id, or a query of one value. |
+| `target` | node id | `required` | – | The node the paths end at: an id, or a query of one value. |
+| `k` | integer | `3` | – | How many paths to return, at most. Must be at least 1. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, summed along a path; null counts the edges. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `path` (Int64), `step` (Int64), `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `cost` (Float64)
+
+**NetworkX:** `itertools.islice(nx.shortest_simple_paths(G, source, target, weight=...), k) (in: on G.reverse(); both: on U; equal paths may come in another order)`
+
+### all_shortest_paths
+
+Every shortest path from source to target: all those of the least total weight, or without a weight of the fewest edges, in k_shortest_paths' rows and order; count(DISTINCT path) is how many there are. Weights are summed from the source on, and two paths are equally short when their sums are exactly equal as floating-point numbers. There can be very many: at max_paths it stops, with a notice that says how many there are. No rows if there is no path, or if source is target.
+
+```text
+all_shortest_paths(graph, source => …, target => …, weight => NULL, direction => 'out', max_paths => 1000)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `source` | node id | `required` | – | The node the paths start at: an id, or a query of one value. |
+| `target` | node id | `required` | – | The node the paths end at: an id, or a query of one value. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, summed along a path; null counts the edges. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `max_paths` | integer | `1000` | – | The most paths to return; a result that leaves some out says so in a notice. Must be at least 1. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `path` (Int64), `step` (Int64), `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `cost` (Float64)
+
+**NetworkX:** `nx.all_shortest_paths(G, source, target, weight=...) (in: on G.reverse(); both: on U)`
+
+### bipartite_projection
+
+A two-mode graph (authors and papers, customers and products) projected onto one side: one (src, dst, weight, shared) row per pair of nodes that share a neighbour, shared the number they share, so the result is an edge table to create a graph over. direction chooses the side: for edges stored left -> right, 'out' joins the sources that point to the same destination (the left side) and 'in' the destinations the same source points to (the right side). metric is the weight: 'count' (shared itself), 'jaccard' (shared over the neighbours of either), 'overlap' (over the fewer neighbours of the two) or 'newman' (the sum over the shared neighbours of 1 / (degree - 1), so a paper by many authors ties each pair of them less). Each pair is one row, src before dst in the graph's node order, ordered by src, then dst. A neighbour of degree d makes d * (d - 1) / 2 pairs, so on a graph with hubs set min_shared or degree_cutoff. A neighbour counts once however many rows join it, and a self-loop is none.
+
+```text
+bipartite_projection(graph, metric => 'count', min_shared => 1, degree_cutoff => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `metric` | string | `'count'` | `'count'`, `'jaccard'`, `'overlap'`, `'newman'` | The weight of a pair. |
+| `min_shared` | integer | `1` | – | Only pairs that share at least this many neighbours. Must be at least 1. |
+| `degree_cutoff` | integer or NULL | `NULL` | – | Leave out the pairs that share only hubs, neighbours joined to more than this many nodes, and save the time spent on them. The other pairs keep their full weight. Null cuts none. Must be at least 1. |
+| `direction` | string | `'out'` | `'out'`, `'in'` | 'out' joins the nodes that point to the same node (the sources' side); 'in' those the same node points to (the destinations' side). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`
+
+**Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `weight` (Float64), `shared` (Int64)
+
+**NetworkX:** `nx.bipartite.weighted_projected_graph(B, nodes) (jaccard: nx.bipartite.overlap_weighted_projected_graph; overlap: the same with jaccard=False; newman: nx.bipartite.collaboration_weighted_projected_graph): its edges, nodes being one side`
+
+### bipartite_sets
+
+The two sides of a bipartite graph: one (id, side) row per node, in the graph's node order, side 0 or 1, every edge joining a node of side 0 and one of side 1; reading edges as undirected. The first node of each connected component in node order is on side 0, so a node without edges is too, and in a graph of several components the same side of two of them can have different numbers. A graph with a cycle of an odd number of edges, a self-loop included, has no two sides and is an error that names a node on one.
+
+```text
+bipartite_sets(graph)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Returns:** `id` (Int64 or Utf8), `side` (Int64)
+
+**NetworkX:** `nx.bipartite.color(U) (which side is 0 may differ in each component); nx.bipartite.sets(U) when U is connected; the error: not nx.is_bipartite(U)`
+
+### max_matching
+
+A maximum matching of a bipartite graph: as many edges as possible, no two of which share a node, so each node is paired with at most one other; reading edges as undirected (Hopcroft-Karp). One (src, dst, edge) row per edge, as the graph stores it, edge its row in the edge table (the first, of several between two nodes), ordered by edge. Many matchings can be maximum; this is one, the same every run. Every edge counts the same: a matching of least or greatest total weight (the assignment problem) is not supported. A graph that is not bipartite is an error, as for bipartite_sets.
+
+```text
+max_matching(graph)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64)
+
+**NetworkX:** `nx.bipartite.hopcroft_karp_matching(U, top_nodes): the same size, which edges may differ`
+
+### modularity
+
+How good a division of the nodes into communities is, wherever it came from: one (modularity, n_communities, coverage) row. modularity is the share of the edge weight inside communities, less resolution times the share expected if the edges were placed at random between nodes of the same degrees: 0 is no better than chance, and 1 the limit. coverage is the share inside, unadjusted. Reads edges as undirected: every row counts, and rows both ways add up. A node without a label (not in the query, or NULL) is a community of its own, counted in n_communities; a label for an id not in the graph is skipped. Both scores are NULL for a graph without edge weight.
+
+```text
+modularity(graph, communities => …, weight => NULL, resolution => 1.0)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `communities` | query | `required` | – | Each node's community: a query of two columns, node ids then labels of any type, at most one row per node, such as (SELECT id, louvain FROM louvain(g)). |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, a strength; null counts each edge once. |
+| `resolution` | number | `1.0` | – | Weight of the share expected by chance: give the resolution the communities were found with to score what the algorithm maximized. Must be at least 0. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Returns:** `modularity` (Float64, may be NULL), `n_communities` (Int64), `coverage` (Float64, may be NULL)
+
+**NetworkX:** `nx.community.modularity(nx.MultiGraph(rows), communities, weight=..., resolution=...) (coverage: nx.community.partition_quality(...)[0], unweighted)`
+
+### community_stats
+
+The communities of a division of the nodes, wherever it came from: one (community, size, internal_weight, cut_weight, conductance) row per label, in the graph's order of their first nodes. size is the number of nodes, internal_weight the weight of the edges with both ends inside, cut_weight of those with one end inside, and conductance cut_weight over the summed degrees of the community or of the rest of the graph, whichever is less: 0 is cut off from the rest, 1 has no edge inside. Reads edges as undirected: every row counts, and rows both ways add up. A node without a label (not in the query, or NULL) is in no row, and its edges to a community count as cut; a label for an id not in the graph is skipped. conductance is NULL for a community without edges, or when no edge leaves room for a rest.
+
+```text
+community_stats(graph, communities => …, weight => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `communities` | query | `required` | – | Each node's community: a query of two columns, node ids then labels of any type, at most one row per node, such as (SELECT id, louvain FROM louvain(g)). |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, a strength; null counts each edge once. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Returns:** `community` (the labels' type), `size` (Int64), `internal_weight` (Float64), `cut_weight` (Float64), `conductance` (Float64, may be NULL)
+
+**NetworkX:** `nx.conductance(nx.MultiGraph(rows), S, weight=...), nx.cut_size(..., S) and G.subgraph(S).size(weight=...) for each community S`
 
 ## Combining functions
 

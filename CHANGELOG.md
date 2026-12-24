@@ -14,6 +14,19 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **More than one path: `k_shortest_paths` and `all_shortest_paths`**
+  (URSA-184), in `shortest_path`'s rows with the path's 0-based rank in
+  front, `(path, step, src, dst, cost)`. Checked against NetworkX 3.7
+  (`ursa-engine/tests/round9_paths.rs`):
+  - `k_shortest_paths(g, source => ..., target => ..., k => 3, weight,
+    direction)`: the k least-cost paths that repeat no node, by Yen's
+    algorithm, as the first k of `nx.shortest_simple_paths`. Equal paths
+    come fewest edges first, then in node order.
+  - `all_shortest_paths(g, source => ..., target => ..., weight, direction,
+    max_paths => 1000)`: every path of the least cost, as
+    `nx.all_shortest_paths`. One cut at `max_paths` says in a notice how
+    many there are.
+
 - **The reach of a set: `hop` and `distances` from many nodes as one
   source** (URSA-180). From the crates.io study, where "what does this
   advisory reach" ran one search per exposed crate and grouped millions of
@@ -51,6 +64,21 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
     path to a node it reaches. `nx.eccentricity` on a connected graph, and
     igraph's on any other (a node that reaches nothing has 0); its maximum
     is the diameter, its minimum the radius.
+
+- **Leiden communities, and a score for any communities** (URSA-182):
+  - `leiden(g, weight, resolution, seed, objective)`: a community per node,
+    as `louvain`, but every community is connected, which Louvain does not
+    promise, and modularity is usually higher.
+    `objective => 'cpm'` maximizes the constant Potts model, which finds
+    small communities in a large graph. Serial.
+  - `modularity(g, communities => (SELECT id, label FROM ...), weight,
+    resolution)`: one `(modularity, n_communities, coverage)` row for the
+    communities of any algorithm, or of a column. A node without a label is
+    a community of its own; a label for an id not in the graph is skipped.
+  - `community_stats(g, communities => ..., weight)`: one `(community, size,
+    internal_weight, cut_weight, conductance)` row per community.
+  - Checked against NetworkX 3.7 and igraph 1.0.0
+    (`ursa-engine/tests/round9_leiden.rs`).
 
 - **`spanning_tree`: the cheapest edges that keep a graph connected**
   (URSA-185). `spanning_tree(g, weight => ..., objective => 'min')` returns
@@ -91,6 +119,21 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   - Checked against NetworkX 3.7, undirected and directed
     (`ursa-engine/tests/round8_similarity.rs`).
     `ursa_core::algo::pairs_sharing_a_neighbor` is the kernel.
+
+- **Two-mode graphs: `bipartite_projection`, `bipartite_sets` and
+  `max_matching`** (URSA-186), for authors and papers, customers and
+  products. Checked against NetworkX 3.7
+  (`ursa-engine/tests/round9_bipartite.rs`):
+  - `bipartite_projection(g, metric => 'count', min_shared => 1,
+    degree_cutoff => ..., direction => 'out')` joins the nodes of one side
+    that share a neighbour, one `(src, dst, weight, shared)` row per pair:
+    an edge table to create a graph over. `'out'` projects onto the
+    sources, `'in'` onto the destinations. The weights are `count`,
+    `jaccard`, `overlap` and `newman` (collaboration).
+  - `bipartite_sets(g)`: each node's side, 0 or 1. A graph that is not
+    bipartite is an error that names a node on an odd cycle.
+  - `max_matching(g)`: the most edges no two of which share a node
+    (Hopcroft-Karp), as `(src, dst, edge)` rows. Unweighted.
 
 - **The open graph as tables: `explorer.nodes` and `explorer.edges`**
   (URSA-29). In the console (`ursa serve`), SQL can read what each graph

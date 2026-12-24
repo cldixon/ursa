@@ -1338,6 +1338,7 @@ closeness,algorithm,6,out in both
 harmonic,algorithm,5,out in both
 label_propagation,algorithm,6,\"\"
 louvain,algorithm,7,\"\"
+leiden,algorithm,7,\"\"
 articulation_points,algorithm,5,\"\"
 bridges,algorithm,3,\"\"
 edge_betweenness,algorithm,7,out in both
@@ -1373,6 +1374,13 @@ topological_sort,traversal,3,out in
 find_cycle,traversal,3,\"\"
 longest_path,traversal,4,out in
 node_similarity,traversal,10,out in both
+k_shortest_paths,traversal,7,out in both
+all_shortest_paths,traversal,7,out in both
+bipartite_projection,traversal,6,out in
+bipartite_sets,traversal,2,\"\"
+max_matching,traversal,2,\"\"
+modularity,traversal,5,\"\"
+community_stats,traversal,4,\"\"
 algorithms,combinator,3,\"\"
 weakly_connected_component,algorithm,3,\"\"
 strongly_connected_component,algorithm,3,\"\"

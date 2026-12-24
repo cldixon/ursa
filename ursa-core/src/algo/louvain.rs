@@ -46,6 +46,7 @@ macro_rules! by_weights {
         }
     };
 }
+pub(super) use by_weights;
 
 /// Community label per node (contiguous `0..k`, by first appearance in node
 /// order). The visit order, the ties and the aggregation follow the node
@@ -320,7 +321,7 @@ impl LevelTrace {
 
 /// Labels over every node, by first appearance in node order, from the
 /// compact nodes' communities: an isolated node is a community of its own.
-fn first_appearance(linked: &Linked, comm: &[u32]) -> Vec<u32> {
+pub(super) fn first_appearance(linked: &Linked, comm: &[u32]) -> Vec<u32> {
     let mut map = vec![u32::MAX; comm.len()];
     let mut next = 0u32;
     let mut label = |slot: Option<&mut u32>| {
@@ -359,7 +360,7 @@ fn first_appearance(linked: &Linked, comm: &[u32]) -> Vec<u32> {
 /// edges) no sweep-equivalent of work gained under 2e-5, so this never trims real
 /// progress there; it is a backstop against a level that keeps a few nodes trading
 /// places for negligible gains (the shape of #125's tail).
-const SWEEP_GAIN_THRESHOLD: f64 = 1e-7;
+pub(super) const SWEEP_GAIN_THRESHOLD: f64 = 1e-7;
 
 /// Hard backstop on one level's work, in sweeps of the working graph (one sweep =
 /// one visit of every node and every adjacency slot). Measured levels used 2.6–25
@@ -367,7 +368,7 @@ const SWEEP_GAIN_THRESHOLD: f64 = 1e-7;
 /// the top), growing only slowly with size, where the former sweep-to-zero-moves
 /// loop took up to 1,734 full sweeps (#125). 64 leaves headroom above that while
 /// bounding a level at O(64 · (n + m)).
-const MAX_SWEEPS: usize = 64;
+pub(super) const MAX_SWEEPS: usize = 64;
 
 /// When a level stops: [`SWEEP_GAIN_THRESHOLD`] and [`MAX_SWEEPS`], checked
 /// every sweep's worth of work. Tests shorten the sweep to stop levels mid-way.
@@ -658,7 +659,7 @@ fn one_level_in<W: Weight>(
 
 /// How far ahead in a node's adjacency [`one_level`] asks for a neighbour's
 /// community to be fetched into cache.
-const PREFETCH: usize = 16;
+pub(super) const PREFETCH: usize = 16;
 
 /// One local-moving phase in parallel sub-rounds (#387), returning a
 /// contiguous `0..k` community label per node.
@@ -993,18 +994,18 @@ impl Tally {
 /// weights in parallel arrays). Self-loops are kept apart from the adjacency
 /// so the weighted degree `k` can count them (twice, per convention) without
 /// polluting the neighbour scan.
-struct Graph {
+pub(super) struct Graph {
     /// Symmetric adjacency: edge `{u, v}` of weight `w` appears as `(v, w)` in
     /// `u`'s segment and `(u, w)` in `v`'s. Segment `u` is
     /// `offsets[u]..offsets[u + 1]`, sorted by neighbour id with no duplicates.
     offsets: Vec<usize>,
     targets: Vec<u32>,
-    weights: Weights,
+    pub(super) weights: Weights,
     self_loop: Vec<f64>,
     /// Weighted degree: `Σ weights[segment i] + 2 · self_loop[i]`.
-    k: Vec<f64>,
+    pub(super) k: Vec<f64>,
     /// `2m` — total weighted degree over all nodes.
-    m2: f64,
+    pub(super) m2: f64,
     /// Every weight and self-loop is a non-negative integer and `m2 < 2^52`,
     /// so every sum [`Graph::aggregate`] forms (of these values and their
     /// halves) is exact, and the same in any order (#359).
@@ -1021,13 +1022,13 @@ struct Graph {
 /// every sum sees the same operands in the same order: results are the same
 /// bit for bit. The loops that read weights are generic over [`Weight`] and
 /// chosen once per pass (`by_weights!`), so they stay monomorphic.
-enum Weights {
+pub(super) enum Weights {
     Counts(Vec<u8>),
     Floats(Vec<f64>),
 }
 
 /// A slot weight as a [`Weights`] store holds it.
-trait Weight: Copy + Send + Sync + 'static {
+pub(super) trait Weight: Copy + Send + Sync + 'static {
     /// The weight, as every sum uses it.
     fn get(self) -> f64;
     /// The weight of a slot coalescing `run` parallel unit edges (`run` fits).
@@ -1250,7 +1251,7 @@ fn each_slot(out: &Adjacency, ids: Option<&[u32]>, uo: u32, mut f: impl FnMut(u3
 }
 
 impl Graph {
-    fn n(&self) -> usize {
+    pub(super) fn n(&self) -> usize {
         self.self_loop.len()
     }
 
@@ -1292,7 +1293,7 @@ impl Graph {
     /// Node `u`'s neighbours and their weights, read from `ws` (this graph's
     /// weight store, as `by_weights!` gives it).
     #[inline]
-    fn neighbors<'a, W>(&'a self, ws: &'a [W], u: u32) -> (&'a [u32], &'a [W]) {
+    pub(super) fn neighbors<'a, W>(&'a self, ws: &'a [W], u: u32) -> (&'a [u32], &'a [W]) {
         let (s, e) = (self.offsets[u as usize], self.offsets[u as usize + 1]);
         (&self.targets[s..e], &ws[s..e])
     }
@@ -1329,7 +1330,7 @@ impl Graph {
     /// With `linked`, the graph is over the linked nodes only, in node order
     /// (compact ids keep the order of node ids, so every segment sorts and sums
     /// as it would in the full graph).
-    fn from_topology(
+    pub(super) fn from_topology(
         topo: &Topology,
         weights: Option<&[f64]>,
         mask: Option<&EdgeMask>,
@@ -1613,7 +1614,7 @@ impl Graph {
     /// the final offsets; the adjacency is then written straight into its final
     /// arrays, allocated once at their exact size, with no per-block buffers
     /// and no concatenation. The counting pass costs a second scan of `self`.
-    fn aggregate(&self, comm: &[u32], c: usize) -> Graph {
+    pub(super) fn aggregate(&self, comm: &[u32], c: usize) -> Graph {
         self.collapse(comm, c, |v| comm[v as usize])
     }
 
@@ -1632,7 +1633,7 @@ impl Graph {
     /// sums are grouped differently (per node first), which changes nothing
     /// when every one of them is exact; an inexact graph takes the plain
     /// path, which sums in the one fixed order.
-    fn aggregate_owned(mut self, comm: &[u32], c: usize) -> Graph {
+    pub(super) fn aggregate_owned(mut self, comm: &[u32], c: usize) -> Graph {
         if !self.exact {
             // Only the degrees can go first: aggregating never reads them.
             self.k = Vec::new();
@@ -1824,7 +1825,7 @@ impl Graph {
 
 /// Relabel community ids (each `< comm.len()`) to a contiguous `0..k` by first
 /// appearance.
-fn renumber(comm: &[u32]) -> Vec<u32> {
+pub(super) fn renumber(comm: &[u32]) -> Vec<u32> {
     let mut map = vec![u32::MAX; comm.len()];
     let mut next = 0u32;
     comm.iter()

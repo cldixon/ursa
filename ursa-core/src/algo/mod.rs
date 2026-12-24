@@ -19,9 +19,11 @@
 mod betweenness;
 mod bfs;
 mod biconnected;
+mod bipartite;
 mod centrality;
 mod closeness;
 mod clustering;
+mod communities;
 mod components;
 mod dag;
 mod degree;
@@ -32,9 +34,11 @@ pub(crate) mod frontier;
 mod hits;
 mod hop;
 mod induced;
+mod k_paths;
 mod kcore;
 mod label_prop;
 mod layout;
+mod leiden;
 mod levels;
 mod linked;
 mod louvain;
@@ -71,6 +75,10 @@ pub use biconnected::{
     articulation_points, articulation_points_from, bridges, bridges_from, lowpoint, lowpoint_over,
     stranded_weight, ArticulationPoints, Bridges, Lowpoint,
 };
+pub use bipartite::{
+    bipartite_projection, bipartite_sets, max_matching, Matching, NotBipartite, Projection,
+    ProjectionMetric,
+};
 pub use centrality::{
     eigenvector, katz, strength, PowerIteration, RISING_ROUNDS as KATZ_RISING_ROUNDS,
 };
@@ -81,6 +89,7 @@ pub use closeness::{
 pub use clustering::{
     clustering_coefficient, clustering_from_degrees, clustering_from_triangles, weighted_clustering,
 };
+pub use communities::{community_totals, CommunityTotals};
 pub use components::{connected_components_strong, connected_components_weak};
 pub use dag::{
     find_cycle, longest_path, topological_sort, Cycle, Cyclic, LongestPath, TopologicalOrder,
@@ -100,11 +109,13 @@ pub use hop::{
     k_hop_reached_set, nearest_seeds_masked,
 };
 pub use induced::{induced_edges, InducedEdges};
+pub use k_paths::{all_shortest_paths, k_shortest_paths, ShortestPaths, SimplePath};
 pub use kcore::{core_number, core_number_over};
 pub use label_prop::{label_propagation, Labels};
 pub use layout::{
     fa2_seed_positions, layout_fa2, layout_fr, Fa2Params, Fa2State, LayoutParams, Positions,
 };
+pub use leiden::{leiden, LeidenObjective};
 pub use levels::{layout_layers, layout_rings, LayersParams, RingsParams, NO_LEVEL};
 pub use louvain::{louvain, louvain_parallel_by_default, louvain_weighted, PARALLEL_FROM_EDGES};
 pub use multilevel::{

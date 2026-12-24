@@ -203,6 +203,12 @@ pub enum Call {
         /// by the graph's size ([`crate::algo::louvain_parallel_by_default`]).
         parallel: Option<bool>,
     },
+    Leiden {
+        resolution: f64,
+        seed: Option<u64>,
+        /// The constant Potts model; modularity otherwise.
+        cpm: bool,
+    },
     LayoutFa2 {
         /// Coarse to fine ([`crate::algo::layout_fa2_multilevel`]); flat
         /// ([`crate::algo::layout_fa2`]) otherwise.
@@ -334,6 +340,7 @@ impl Call {
             Call::SpanningTree { .. } => "spanning_tree",
             Call::LabelPropagation { .. } => "label_propagation",
             Call::Louvain { .. } => "louvain",
+            Call::Leiden { .. } => "leiden",
             Call::LayoutFa2 { .. } => "layout_fa2",
             Call::LayoutFr { .. } => "layout_fr",
             Call::NeighborAgg { .. } => "neighbors_agg",
@@ -411,12 +418,18 @@ impl Call {
                 | Call::EdgeBetweenness { seed, .. }
                 | Call::LabelPropagation { seed, .. }
                 | Call::Louvain { seed, .. }
+                | Call::Leiden { seed, .. }
                 | Call::LayoutFa2 { seed, .. }
                 | Call::LayoutFr { seed, .. }
                 | Call::Robustness { seed, .. },
                 "seed",
             ) => opt_u64(*seed),
-            (Call::Louvain { resolution, .. }, "resolution") => Value::Float(*resolution),
+            (Call::Louvain { resolution, .. } | Call::Leiden { resolution, .. }, "resolution") => {
+                Value::Float(*resolution)
+            }
+            (Call::Leiden { cpm, .. }, "objective") => {
+                Value::Str(if *cpm { "cpm" } else { "modularity" })
+            }
             (Call::Louvain { parallel, .. }, "parallel") => {
                 parallel.map_or(Value::Null, Value::Bool)
             }

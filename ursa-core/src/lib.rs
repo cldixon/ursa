@@ -18,7 +18,7 @@
 //! unit-tested: `degree`, `pagerank` (+ weighted), `connected_components`,
 //! `triangle_count`, `clustering_coefficient`, `closeness` and `harmonic`
 //! (+ weighted), `betweenness` (+ weighted Dijkstra-Brandes),
-//! `label_propagation`, `louvain` (+ weighted), the BFS/frontier kernels
+//! `label_propagation`, `louvain` (+ weighted), `leiden`, the BFS/frontier kernels
 //! (`bfs_distances`, `shortest_path` + weighted, `k_hop`), neighbour
 //! aggregation, and `random_walk`.
 
