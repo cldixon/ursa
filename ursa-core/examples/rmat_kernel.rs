@@ -39,6 +39,18 @@
 //!     --kernel louvain --edges 16000000 --scale 20
 //! ```
 //!
+//! `--kernel leiden` is `leiden(g, seed => 1)` and prints, with those, how many
+//! of its communities are in more than one piece (none; URSA-202). For it and
+//! louvain, `--seed S` and `--resolution R` set the two, and `--trace` prints the
+//! lines the kernel says about its phases. `--local P` draws the graph's edges
+//! between random nodes, P% of them less than 1,000 ids apart (0: a uniform
+//! random graph):
+//!
+//! ```text
+//! cargo run --release -p ursa-core --example rmat_kernel -- \
+//!     --kernel leiden --edges 10000000 --scale 20 --trace
+//! ```
+//!
 //! `--kernel edge-support`, `truss` and `cliques` (URSA-187) are
 //! `edge_support`, `truss_number` and `maximal_cliques` (of 3 nodes or more),
 //! the last giving up past `--max-cliques C` (20 million).
@@ -111,7 +123,18 @@
 //! edges; `--delta-after E` fixes after how many (URSA-105; a number above
 //! the edge count: never, the serial Dijkstra):
 //!
+//! `--kernel random-walk` is a walk of `--steps S` steps (default 20) from
+//! `--walks W` nodes, evenly strided (default: every node), along
+//! `--direction`, with `--return-factor P`, `--in-out-factor Q` and
+//! `--weighted` (URSA-203). `--weighted` also gives `label-propagation` a
+//! weight per edge (URSA-204), all 1 with `--unit-weights`. `--compressed` packs the adjacencies first,
+//! and `--uniform` replaces the R-MAT edges with uniformly drawn ones. Both
+//! kernels follow `--keep`:
+//!
 //! ```text
+//! cargo run --release -p ursa-core --example rmat_kernel -- \
+//!     --kernel random-walk --edges 10000000 --scale 20 --direction both \
+//!     --return-factor 0.01 [--weighted] [--compressed]
 //! cargo run --release -p ursa-core --example rmat_kernel -- \
 //!     --kernel dijkstra --sources 3 --edges 32000000 --scale 21
 //! cargo run --release -p ursa-core --example rmat_kernel -- \
@@ -127,11 +150,11 @@ use ursa_core::algo::{
     closeness_directed, closeness_weighted_directed, clustering_coefficient, coloring,
     connected_components_weak, constraint, dijkstra_distances, distances_masked, edge_support,
     effective_size, fiedler, flow_hierarchy, independent_set, influence_maximization,
-    k_hop_distances_masked, label_propagation, local_bridges, local_efficiency, louvain,
-    maximal_cliques, reaching_centrality, shortest_path, shortest_path_counted,
-    shortest_path_weighted, sir, temporal_reach, triangle_count, trophic_incoherence,
-    trophic_levels, truss_number, voterank, Chance, ColoringStrategy, Rmat, SpectralParams,
-    Timetable,
+    k_hop_distances_masked, label_propagation, label_propagation_weighted, leiden, local_bridges,
+    local_efficiency, louvain, maximal_cliques, random_walk_with, reaching_centrality,
+    shortest_path, shortest_path_counted, shortest_path_weighted, sir, temporal_reach, trace,
+    triangle_count, trophic_incoherence, trophic_levels, truss_number, voterank, Chance,
+    ColoringStrategy, LeidenObjective, Rmat, SpectralParams, Timetable, WalkOptions,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, EdgeMask, Topology};
@@ -183,13 +206,40 @@ fn planted(edges: usize, percent: usize) -> (usize, Vec<u32>, Vec<u32>) {
     (n, src, dst)
 }
 
-/// Modularity (γ = 1) of the communities `labels` over the edges, taken as
-/// undirected.
-fn modularity(t: &Topology, labels: &[u32]) -> f64 {
+/// How many of the communities `labels` are in more than one piece, over the
+/// edges taken as undirected.
+fn in_pieces(t: &Topology, labels: &[u32]) -> usize {
+    let mut root: Vec<u32> = (0..labels.len() as u32).collect();
+    fn find(root: &mut [u32], mut u: u32) -> u32 {
+        while root[u as usize] != u {
+            root[u as usize] = root[root[u as usize] as usize];
+            u = root[u as usize];
+        }
+        u
+    }
+    for u in 0..labels.len() as u32 {
+        for &v in t.out().neighbors(u) {
+            if labels[u as usize] == labels[v as usize] {
+                let (a, b) = (find(&mut root, u), find(&mut root, v));
+                root[a.max(b) as usize] = a.min(b);
+            }
+        }
+    }
+    let mut pieces = vec![0u32; labels.len()];
+    for (u, &r) in root.iter().enumerate() {
+        pieces[labels[u] as usize] += u32::from(r as usize == u);
+    }
+    pieces.iter().filter(|&&p| p > 1).count()
+}
+
+/// Modularity at `resolution` of the communities `labels` over the edges,
+/// taken as undirected.
+fn modularity(t: &Topology, labels: &[u32], resolution: f64) -> f64 {
     let out = t.out();
     let (mut tot, mut intra) = (vec![0.0f64; labels.len()], 0.0f64);
+    let mut buf = Vec::new();
     for u in 0..t.n_nodes() as u32 {
-        for &v in out.neighbors(u) {
+        for &v in out.neighbors_in(u, &mut buf) {
             let (a, b) = (labels[u as usize], labels[v as usize]);
             tot[a as usize] += 1.0;
             tot[b as usize] += 1.0;
@@ -199,7 +249,7 @@ fn modularity(t: &Topology, labels: &[u32]) -> f64 {
         }
     }
     let m2 = 2.0 * t.n_edges() as f64;
-    intra / m2 - tot.iter().map(|x| (x / m2) * (x / m2)).sum::<f64>()
+    intra / m2 - resolution * tot.iter().map(|x| (x / m2) * (x / m2)).sum::<f64>()
 }
 
 /// `k` search sources: the node with the most out-edges (the lowest such id),
@@ -323,6 +373,12 @@ fn main() {
     if let Some(edges) = number("--top-down-min") {
         ursa_core::set_top_down_parallel_min_edges(Some(edges as u64));
     }
+    let flag = |name: &str| args.iter().any(|a| a == name);
+    let factor = |name: &str| arg(&args, name).map_or(1.0, |v| v.parse().expect("a number"));
+    let seed = number("--seed").unwrap_or(1) as u64;
+    let resolution =
+        arg(&args, "--resolution").map_or(1.0, |v| v.parse::<f64>().expect("a number"));
+    let tracing = args.iter().any(|a| a == "--trace");
     let hops = number("--hops").unwrap_or(2) as u32;
     let dir = match arg(&args, "--direction").as_deref() {
         None | Some("out") => Direction::Out,
@@ -342,11 +398,21 @@ fn main() {
             .chain(down.map(|v| (v, v + side)))
             .unzip();
         ((side * rows) as usize, src, dst)
-    } else if args.iter().any(|a| a == "--uniform") {
+    } else if flag("--uniform") {
         let mut st = 42u64;
         let mut end = |_| (next(&mut st) % vertices as u64) as u32;
         let src: Vec<u32> = (0..edges).map(&mut end).collect();
         let dst = (0..edges).map(end).collect();
+        (vertices, src, dst)
+    } else if let Some(percent) = number("--local") {
+        let (mut st, n) = (42u64, vertices as u64);
+        let (src, dst) = (0..edges)
+            .map(|_| {
+                let (s, d) = (next(&mut st) % n, next(&mut st) % n);
+                let near = next(&mut st) % 100 < percent as u64;
+                (s as u32, if near { (s + d % 1000) % n } else { d } as u32)
+            })
+            .unzip();
         (vertices, src, dst)
     } else {
         let (mut src, mut dst) = rmat(edges, scale, 42);
@@ -373,12 +439,12 @@ fn main() {
     let weighted = matches!(
         kernel.as_str(),
         "dijkstra" | "distances" | "path-weighted" | "closeness-weighted" | "betweenness-weighted"
-    );
-    let weighted = weighted || args.iter().any(|a| a == "--weighted");
+    ) || flag("--weighted");
+    let spread = if flag("--unit-weights") { 0.0 } else { 1.0 };
     let w: Vec<f64> = if weighted {
         let mut st = 41u64;
         (0..src.len())
-            .map(|_| 1.0 + (next(&mut st) % 1000) as f64 / 10.0)
+            .map(|_| 1.0 + (next(&mut st) % 1000) as f64 / 10.0 * spread)
             .collect()
     } else {
         Vec::new()
@@ -414,6 +480,10 @@ fn main() {
         if triangle_family || kernel == "coloring" || kernel == "independent-set" {
             t.undirected();
         }
+    }
+    if flag("--compressed") {
+        t = t.compressed(None);
+        t.incoming();
     }
     // The sources of `bfs` and `hop`, picked before the clock starts.
     let picked = search_sources(&t, sources);
@@ -612,11 +682,49 @@ fn main() {
             }
             "label-propagation" => {
                 // Described after the clock stops: the modularity takes a pass.
-                communities = Some(label_propagation(&t, None, 20, Some(1), parallel).labels);
+                let run = match flag("--weighted") {
+                    true => label_propagation_weighted(&t, &w, mask, 20, Some(1), parallel),
+                    false => label_propagation(&t, mask, 20, Some(1), parallel),
+                };
+                communities = Some(run.labels);
                 String::new()
             }
+            "random-walk" => {
+                let walks = number("--walks").unwrap_or(vertices).max(1);
+                let starts: Vec<u32> = (0..walks)
+                    .map(|i| (i as u64 * vertices as u64 / walks as u64) as u32)
+                    .collect();
+                let steps = number("--steps").unwrap_or(20) as u32;
+                let options = WalkOptions {
+                    direction: dir,
+                    return_factor: factor("--return-factor"),
+                    in_out_factor: factor("--in-out-factor"),
+                    restart: 0.0,
+                };
+                let weights = flag("--weighted").then_some(&w[..]);
+                let walked = random_walk_with(&t, mask, weights, &starts, steps, 1, None, options);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let hash = fnv(walked.node.iter().map(|&v| u64::from(v)));
+                format!(
+                    "{dir:?}, {walks} walks, {} rows, result hash {hash:016x}",
+                    walked.node.len()
+                )
+            }
             "louvain" => {
-                communities = Some(louvain(&t, None, 1.0, Some(1), parallel));
+                let run = || louvain(&t, None, resolution, Some(seed), parallel);
+                communities = Some(match tracing {
+                    true => trace::traced(Box::new(|l| println!("  {l}")), run),
+                    false => run(),
+                });
+                String::new()
+            }
+            "leiden" => {
+                let q = LeidenObjective::Modularity;
+                let run = || leiden(&t, None, None, q, resolution, Some(seed));
+                communities = Some(match tracing {
+                    true => trace::traced(Box::new(|l| println!("  {l}")), run),
+                    false => run(),
+                });
                 String::new()
             }
             "bfs" => {
@@ -781,8 +889,8 @@ fn main() {
             }
             other => {
                 panic!(
-                    "--kernel is triangles, betweenness, label-propagation, louvain, closeness, \
-                 bfs, hop, apl, path, dijkstra, distances, path-weighted, closeness-weighted, \
+                    "--kernel is triangles, betweenness, label-propagation, louvain, leiden, closeness, \
+                 random-walk, bfs, hop, apl, path, dijkstra, distances, path-weighted, closeness-weighted, \
                  betweenness-weighted or none, not {other}"
                 )
             }
@@ -801,8 +909,11 @@ fn main() {
                 "{}, {} communities, modularity {:.5}, result hash {hash:016x}",
                 if parallel { "parallel" } else { "serial" },
                 distinct.len(),
-                modularity(&t, &labels)
+                modularity(&t, &labels, resolution)
             );
+            if kernel == "leiden" {
+                result += &format!(", {} in pieces", in_pieces(&t, &labels));
+            }
         }
         println!("{kernel}: {edges} edges, {vertices} nodes: {wall:.2} s wall, {cpu} CPU-s");
         if let (Some(before), Some(peak)) = (rss_before, status_kib("VmHWM:")) {

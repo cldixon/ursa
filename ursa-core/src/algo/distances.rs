@@ -12,13 +12,12 @@
 //! neighbourhood of a node costs that neighbourhood.
 //!
 //! **Which path.** A node usually has several shortest paths; the one chosen
-//! is the same on any thread count (a large weighted search from one source
-//! finishes in parallel, see the `delta_stepping` module, and its paths are
-//! read off the final distances) and under a
-//! locality relabel (#172): among the paths of least distance, one of the
-//! fewest edges, and among those, the one whose last step comes from the
-//! node first in the graph's node order (its original id, see
-//! [`Topology::original_id`]). The path to the predecessor is chosen by the
+//! is the same on any thread count (a large weighted search finishes in
+//! parallel, see the `delta_stepping` module, and its paths are read off the
+//! final distances) and under a locality relabel (#172): among the paths of
+//! least distance, one of the fewest edges, and among those, the one whose
+//! last step comes from the node first in the graph's node order (its original
+//! id, see [`Topology::original_id`]). The path to the predecessor is chosen by the
 //! same rule, so the predecessors form a tree rooted at the source (from
 //! several sources, one tree at each). Without
 //! weights the distance is the number of edges and the rule is the
@@ -139,16 +138,11 @@ pub fn distances_from_set_masked(
                 topo.n_edges(),
                 "weights length must equal the edge count"
             );
-            // From a set the search stays serial: the parallel finish reads
-            // its paths off the distances from one source.
-            let handover = match sources[..] {
-                [_] => Handover::of(
-                    topo,
-                    delta_stepping::TREE_MIN_GRAPH,
-                    delta_stepping::TREE_MIN_QUEUE,
-                ),
-                _ => Handover::NEVER,
-            };
+            let handover = Handover::of(
+                topo,
+                delta_stepping::TREE_MIN_GRAPH,
+                delta_stepping::TREE_MIN_QUEUE,
+            );
             dijkstra(topo, mask, w, &sources, max_distance, dir, handover)
         }
     }
@@ -241,7 +235,6 @@ pub(super) fn dijkstra(
             continue; // stale heap entry
         }
         if handover.due(&mut left, heap.len()) {
-            debug_assert_eq!(sources.len(), 1, "only a search from one source hands over");
             // Without a width the search stays as it is.
             if let Some(plan) = delta_stepping::plan(topo, mask, weights, dir) {
                 let queued = heap.into_iter().map(|Reverse((d, _, o))| (d.0, o));
@@ -261,7 +254,7 @@ pub(super) fn dijkstra(
                     &mut dist,
                     queued,
                 );
-                return from_distances(topo, mask, weights, sources[0], dir, dist);
+                return from_distances(topo, mask, weights, sources, dir, dist);
             }
         }
         left = left.saturating_sub(delta_stepping::edges_of(topo, dir, u));
@@ -307,12 +300,12 @@ fn from_distances(
     topo: &Topology,
     mask: Option<&EdgeMask>,
     weights: &[f64],
-    source: u32,
+    sources: &[u32],
     dir: Direction,
     mut dist: Vec<f64>,
 ) -> Distances {
     let (nodes, level, before) =
-        delta_stepping::tight_tree(topo, mask, weights, dir, &mut dist, source);
+        delta_stepping::tight_tree(topo, mask, weights, dir, &mut dist, sources);
     // (distance, edges, original id) as one integer: no distance is negative,
     // so their bits order as they do.
     let mut keys: Vec<u128> = nodes
@@ -512,6 +505,46 @@ mod tests {
             from(Some(&[0.0; 4]), &[1, 0], None)[..2],
             [(0, 0.0, 0, None), (1, 0.0, 0, None)]
         );
+    }
+
+    /// A node as near one source as another takes the path of fewest edges,
+    /// then the predecessor first in node order, whichever source that is
+    /// from, and whether or not the search is handed over.
+    #[test]
+    fn a_node_between_two_sources() {
+        // Sources 0 and 1. 2: at 1 from either, one edge. 3: at 1 from 0 over
+        // 4, and from 1 by one edge. 5: at 1 from 1 over 6, and from 0 over
+        // 4, both two edges. An edge of weight 0 joins the sources, each way.
+        let rows_of = [
+            (1, 2, 1.0),
+            (0, 2, 1.0),
+            (0, 4, 0.5),
+            (4, 3, 0.5),
+            (1, 3, 1.0),
+            (1, 6, 0.5),
+            (6, 5, 0.5),
+            (4, 5, 0.5),
+            (0, 1, 0.0),
+            (1, 0, 0.0),
+        ];
+        let (src, dst) = rows_of.iter().map(|r| (r.0, r.1)).unzip();
+        let w: Vec<f64> = rows_of.iter().map(|r| r.2).collect();
+        let t = Topology::build(7, src, dst);
+        for handover in [Handover::NEVER, Handover::after(0), Handover::after(3)] {
+            let d = dijkstra(&t, None, &w, &[0, 1], None, Direction::Out, handover);
+            assert_eq!(
+                rows(&d),
+                vec![
+                    (0, 0.0, 0, None),
+                    (1, 0.0, 0, None),
+                    (4, 0.5, 1, Some(0)),
+                    (6, 0.5, 1, Some(1)),
+                    (2, 1.0, 1, Some(0)),
+                    (3, 1.0, 1, Some(1)),
+                    (5, 1.0, 2, Some(4)),
+                ]
+            );
+        }
     }
 
     #[test]

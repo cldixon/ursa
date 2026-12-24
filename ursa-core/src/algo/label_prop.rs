@@ -29,6 +29,7 @@ use crate::parallel::*;
 
 use super::linked::Linked;
 use super::rng::{shuffled_order, DEFAULT_SEED};
+use super::slot_weights::SlotWeighted;
 use super::subrounds::{places, run_of, sub_rounds};
 use crate::topology::{Adjacency, EdgeMask, Topology};
 
@@ -249,11 +250,13 @@ impl Ballots for OneEach<'_> {
     }
 }
 
-/// An edge counts its weight; one of weight 0 is not read.
+/// An edge counts its weight; one of weight 0 casts no vote. The weights are
+/// gathered once into the slot order of each adjacency, so a vote reads them
+/// in step with the neighbours: by edge row, a read at random per vote took
+/// most of the time weights cost (URSA-204).
 struct Weighted<'a> {
     edges: OneEach<'a>,
-    /// Per edge row.
-    weights: &'a [f64],
+    by_slot: SlotWeighted<'a>,
 }
 
 impl<'a> Weighted<'a> {
@@ -265,7 +268,7 @@ impl<'a> Weighted<'a> {
     ) -> Self {
         Weighted {
             edges: OneEach::new(topo, inc, mask),
-            weights,
+            by_slot: SlotWeighted::over(Some(topo.out()), Some(inc), weights, mask),
         }
     }
 }
@@ -280,14 +283,11 @@ impl Ballots for Weighted<'_> {
 
     #[inline(always)]
     fn each(&self, u: u32, mut f: impl FnMut(u32, f64)) {
-        for adj in [self.edges.out, self.edges.inc] {
-            adj.for_each_neighbor_row(u, |v, e| {
-                let w = self.weights[e as usize];
-                if w > 0.0 && self.edges.mask.is_none_or(|m| m.keep(e)) {
-                    f(v, w);
-                }
-            });
-        }
+        self.by_slot.for_each(u, |v, w| {
+            if w > 0.0 {
+                f(v, w);
+            }
+        });
     }
 }
 

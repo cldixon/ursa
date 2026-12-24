@@ -175,19 +175,35 @@ impl<'a> SlotWeighted<'a> {
         dir: Direction,
         mask: Option<&'a EdgeMask>,
     ) -> Self {
-        let side = |adj: &'a Adjacency| SlotSide {
-            adj,
-            w: slot_weights(adj, weights),
-            keep: mask.map(|m| slot_mask(adj, m)),
-        };
         let (out, inc) = match dir {
             Direction::Out => (true, false),
             Direction::In => (false, true),
             Direction::Both => (true, true),
         };
+        Self::over(
+            out.then(|| topo.out()),
+            inc.then(|| topo.incoming()),
+            weights,
+            mask,
+        )
+    }
+
+    /// [`Self::new`] over adjacencies the caller holds, such as an
+    /// in-adjacency read for one call ([`Topology::incoming_for_call`]).
+    pub(crate) fn over(
+        out: Option<&'a Adjacency>,
+        inc: Option<&'a Adjacency>,
+        weights: &'a [f64],
+        mask: Option<&'a EdgeMask>,
+    ) -> Self {
+        let side = |adj: &'a Adjacency| SlotSide {
+            adj,
+            w: slot_weights(adj, weights),
+            keep: mask.map(|m| slot_mask(adj, m)),
+        };
         SlotWeighted {
-            out: out.then(|| side(topo.out())),
-            inc: inc.then(|| side(topo.incoming())),
+            out: out.map(side),
+            inc: inc.map(side),
         }
     }
 

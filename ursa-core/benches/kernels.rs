@@ -40,10 +40,13 @@ use std::time::Duration;
 use arrow::array::Int64Array;
 use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion, SamplingMode};
 use ursa_core::algo::{
-    betweenness, bfs_distances, closeness, clustering_coefficient, connected_components_strong,
-    connected_components_weak, degree, dijkstra_distances, distances, k_hop, label_propagation,
-    louvain, neighbor_aggregate, pagerank, pagerank_weighted, random_walk, shortest_path,
-    shortest_path_weighted, triangle_count, AggKind, PageRankParams,
+    betweenness, bfs_distances, bipartite_projection, closeness, clustering_coefficient,
+    connected_components_strong, connected_components_weak, degree, dijkstra_distances, distances,
+    distances_from_set_masked, k_hop, k_shortest_paths, label_propagation,
+    label_propagation_weighted, leiden, longest_path, louvain, neighbor_aggregate, node_similarity,
+    pagerank, pagerank_weighted, pair_similarity, random_walk, random_walk_with, shortest_path,
+    shortest_path_weighted, spanning_tree, triangle_count, AggKind, LeidenObjective, Objective,
+    PageRankParams, ProjectionMetric, SimilarityLimits, SimilarityMetric, WalkOptions,
 };
 use ursa_core::{Direction, EdgeMask, IdMap, NodeOrder, Topology};
 
@@ -300,6 +303,12 @@ fn bench_linear(c: &mut Criterion) {
         g.bench_function(BenchmarkId::new("label_propagation", name), |b| {
             b.iter(|| label_propagation(&t, None, 10, Some(42), false).labels)
         });
+        // Every weight 1: the unweighted run's labels, so what weights cost
+        // (URSA-204).
+        let ones = vec![1.0; t.n_edges()];
+        g.bench_function(BenchmarkId::new("label_propagation_weighted", name), |b| {
+            b.iter(|| label_propagation_weighted(&t, &ones, None, 10, Some(42), false).labels)
+        });
         // ~100 sampled Brandes sources at every size.
         let frac = 100.0 / t.n_nodes() as f64;
         g.bench_function(BenchmarkId::new("betweenness_sampled", name), |b| {
@@ -361,7 +370,158 @@ fn bench_small(c: &mut Criterion) {
         g.bench_function(BenchmarkId::new("louvain", name), |b| {
             b.iter(|| louvain(&t, None, 1.0, Some(42), false))
         });
+        g.bench_function(BenchmarkId::new("leiden", name), |b| {
+            b.iter(|| leiden(&t, None, None, LeidenObjective::Modularity, 1.0, Some(42)))
+        });
     }
+    // Local moving over a skewed graph too large for the cache of a core
+    // (URSA-202).
+    {
+        let t = warm(&rmat_1m());
+        let name = "rmat/1M";
+        g.bench_function(BenchmarkId::new("louvain", name), |b| {
+            b.iter(|| louvain(&t, None, 1.0, Some(42), false))
+        });
+        g.bench_function(BenchmarkId::new("louvain_parallel", name), |b| {
+            b.iter(|| louvain(&t, None, 1.0, Some(42), true))
+        });
+        g.bench_function(BenchmarkId::new("leiden", name), |b| {
+            b.iter(|| leiden(&t, None, None, LeidenObjective::Modularity, 1.0, Some(42)))
+        });
+    }
+    g.finish();
+}
+
+/// What a walk's options cost (URSA-203): a walk of twenty steps from every
+/// node, along both directions, beside the walk without any (`uniform`). The
+/// steps back that weigh a hundred times the others and those away that weigh
+/// a hundredth are what refusing steps alone is slow at. `few` is the call of
+/// a few walks, which must not pay for the whole graph.
+fn bench_walks(c: &mut Criterion) {
+    let name = "rmat/1M";
+    let t = warm(&rmat_1m());
+    let packed = warm(&rmat_1m()).compressed(None);
+    packed.incoming();
+    let w = weights(t.n_edges(), 7);
+    let mut rng = XorShift::new(8);
+    let half: Vec<bool> = (0..t.n_edges()).map(|_| rng.unit() < 0.5).collect();
+    let mask = EdgeMask::from_bools(&half);
+    let every: Vec<u32> = (0..t.n_nodes() as u32).collect();
+    let few: Vec<u32> = (0..64).map(|i| i * (every.len() as u32 / 64)).collect();
+    let (all, w, mask) = (&every[..], Some(&w[..]), Some(&mask));
+
+    let mut g = c.benchmark_group("walks");
+    for (case, t, mask, w, starts, p, q) in [
+        ("uniform", &t, None, None, all, 1.0, 1.0),
+        ("weighted", &t, None, w, all, 1.0, 1.0),
+        ("p0.5_q2", &t, None, None, all, 0.5, 2.0),
+        ("p0.01", &t, None, None, all, 0.01, 1.0),
+        ("q100", &t, None, None, all, 1.0, 100.0),
+        ("weighted_p0.5_q2", &t, None, w, all, 0.5, 2.0),
+        ("masked", &t, mask, None, all, 1.0, 1.0),
+        ("masked_weighted_p0.5_q2", &t, mask, w, all, 0.5, 2.0),
+        ("compressed", &packed, None, None, all, 1.0, 1.0),
+        ("compressed_weighted", &packed, None, w, all, 1.0, 1.0),
+        ("compressed_p0.5_q2", &packed, None, None, all, 0.5, 2.0),
+        ("few_weighted", &t, None, w, &few[..], 1.0, 1.0),
+        ("few_p0.5_q2", &t, None, None, &few[..], 0.5, 2.0),
+    ] {
+        let options = WalkOptions {
+            direction: Direction::Both,
+            return_factor: p,
+            in_out_factor: q,
+            restart: 0.0,
+        };
+        g.bench_function(BenchmarkId::new(case, name), |b| {
+            b.iter(|| random_walk_with(t, mask, w, starts, 20, 1, Some(42), options))
+        });
+    }
+    g.finish();
+}
+
+/// The algorithms of rounds 8 and 9 (URSA-180 to 186), on the smaller skewed
+/// graph: what each costs beside the kernels above.
+/// `ursa-core/examples/round_kernels.rs` runs them at any size.
+fn bench_rounds(c: &mut Criterion) {
+    let name = "rmat/100k";
+    let e = rmat_100k();
+    let t = warm(&e);
+    let w = weights(t.n_edges(), 7);
+    let mut g = c.benchmark_group("rounds");
+    g.sampling_mode(SamplingMode::Flat);
+
+    // From the node with the most out-edges to one of the farthest from it.
+    let hub = (0..e.n as u32).max_by_key(|&v| t.out().degree(v)).unwrap();
+    let far = *distances(&t, Some(&w), hub, None, Direction::Out)
+        .node
+        .last()
+        .unwrap();
+    for (kind, w) in [("unweighted", None), ("weighted", Some(&w[..]))] {
+        g.bench_function(BenchmarkId::new(format!("k_paths_10_{kind}"), name), |b| {
+            b.iter(|| k_shortest_paths(&t, None, w, hub, far, 10, Direction::Out))
+        });
+    }
+
+    // Large enough for the search to finish on every thread.
+    {
+        let e = rmat_1m();
+        let t = warm(&e);
+        let w = weights(t.n_edges(), 7);
+        let sources: Vec<u32> = (0..100).map(|i| i * (e.n as u32 / 100)).collect();
+        g.bench_function(BenchmarkId::new("distances_from_100", "rmat/1M"), |b| {
+            b.iter(|| distances_from_set_masked(&t, None, Some(&w), &sources, None, Direction::Out))
+        });
+    }
+
+    // Each row from the lower of its ends to the higher.
+    {
+        let rows = e.src.iter().zip(&e.dst).filter(|(a, b)| a != b);
+        let (src, dst) = rows.map(|(&a, &b)| (a.min(b), a.max(b))).unzip();
+        let t = Topology::build(e.n, src, dst);
+        t.out().edge_ids(0);
+        let w = weights(t.n_edges(), 7);
+        for (kind, w) in [("unweighted", None), ("weighted", Some(&w[..]))] {
+            g.bench_function(
+                BenchmarkId::new(format!("longest_path_{kind}"), name),
+                |b| b.iter(|| longest_path(&t, None, w, Direction::Out).unwrap()),
+            );
+        }
+    }
+
+    for (kind, w) in [("rows", None), ("weighted", Some(&w[..]))] {
+        g.bench_function(
+            BenchmarkId::new(format!("spanning_tree_{kind}"), name),
+            |b| b.iter(|| spanning_tree(&t, w, None, Objective::Min)),
+        );
+    }
+
+    for (kind, metric, degree_cutoff) in [
+        ("jaccard", SimilarityMetric::Jaccard, None),
+        ("adamic_adar", SimilarityMetric::AdamicAdar, None),
+        ("cutoff_100", SimilarityMetric::Jaccard, Some(100)),
+    ] {
+        let limits = SimilarityLimits {
+            top_k: Some(10),
+            min_similarity: None,
+            degree_cutoff,
+        };
+        g.bench_function(BenchmarkId::new(format!("similarity_{kind}"), name), |b| {
+            b.iter(|| node_similarity(&t, None, None, None, metric, limits, Direction::Both))
+        });
+    }
+    let pairs: Vec<(u32, u32)> = (0..100).map(|i| (i * 97, i * 31 + 1)).collect();
+    g.bench_function(BenchmarkId::new("similarity_100_pairs", name), |b| {
+        b.iter(|| {
+            let metric = SimilarityMetric::AdamicAdar;
+            pair_similarity(&t, None, None, &pairs, metric, Direction::Both)
+        })
+    });
+    g.bench_function(BenchmarkId::new("projection_cutoff_50", name), |b| {
+        b.iter(|| {
+            let metric = ProjectionMetric::Count;
+            bipartite_projection(&t, None, metric, 1, Some(50), Direction::Out)
+        })
+    });
     g.finish();
 }
 
@@ -502,7 +662,7 @@ fn bench_scale(c: &mut Criterion) {
 criterion_group! {
     name = benches;
     config = config();
-    targets = bench_topology, bench_interning, bench_linear, bench_traversal, bench_small,
-        bench_scale
+    targets = bench_topology, bench_interning, bench_linear, bench_traversal, bench_walks, bench_small,
+        bench_rounds, bench_scale
 }
 criterion_main!(benches);

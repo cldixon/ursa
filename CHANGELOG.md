@@ -520,6 +520,45 @@ on the Bluesky graph yet.
   Opening a stored index checks its offsets and ids on every core: 53 ms
   instead of 94 ms on a graph of 20M nodes. Every check still runs.
 
+- **`k_shortest_paths` is up to 50 times faster** (URSA-184). Searches
+  after the first are guided by a search back from the target: 20 weighted
+  paths over 5M edges take about 0.5 s instead of 31 s. The paths are the
+  same.
+
+- **`node_similarity` and `bipartite_projection`** (URSA-181, URSA-186).
+  `node_similarity` with a `degree_cutoff` is about 6 times faster and other
+  whole-graph runs about 1.6 times. Scoring a few pairs no longer reads the
+  whole graph: 100 pairs over 20M edges take 10 ms instead of 380 ms.
+  `bipartite_projection` is 2 to 9 times faster. The rows are the same.
+
+- **A weighted `spanning_tree` takes about a third of the time and less
+  than half the memory on 20M edges** (URSA-185): most rows are ruled out
+  before sorting. Weighted distances from a set of sources use every
+  thread (URSA-180), as those from one source do: 3 times faster on 20M
+  edges. `longest_path` without weights is about 2.5 times faster
+  (URSA-183).
+
+- **`leiden` is 1.4 to 1.8 times as fast on graphs of 10M edges** (URSA-202),
+  with the same communities for a seed as before: refinement runs in
+  parallel, and local moving takes fewer cache misses. It takes 1.4 times
+  as long as `louvain` on a uniform random graph, 1.8 times on a planted
+  partition and 2.2 times on R-MAT, down from 2.4 to 3.2 times.
+
+- **`random_walk` with options** (URSA-203). A walk with `weight`,
+  `return_factor`, `in_out_factor` or `exclude`, or on a compressed index,
+  no longer prepares the whole graph or re-reads a hub at every step. On 10M
+  edges and 1M walks, `return_factor => 0.01` takes 3.5 s instead of 259 s,
+  a masked walk uses 1.2 CPU-seconds instead of 44, and weighted, biased
+  walks on a compressed index use 12 instead of 86. `in_out_factor => 100`
+  is about 5 times cheaper and still about 10 times an unbiased walk. Walks
+  without `return_factor` or `in_out_factor` are unchanged for a given
+  `random_seed`; walks with them differ from the first version of those
+  options, with the same probabilities.
+
+- **`label_propagation` with `weight`** reads its weights in the order it
+  visits the edges (URSA-204): about 20% less CPU on 5M edges, for 16 more
+  bytes an edge during the call.
+
 ## [0.16.0] — 2026-12-19
 
 ### Added
