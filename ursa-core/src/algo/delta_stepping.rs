@@ -50,11 +50,12 @@ const HANDOVER_SHARE: u64 = 64;
 /// paths take another pass over the edges ([`tight_tree`]) and a sort, which
 /// cost 15% on an R-MAT graph of 500k edges and were paid for at 700k to 1M.
 pub(crate) const TREE_MIN_GRAPH: u64 = 1_000_000;
-/// The fewest entries in Dijkstra's queue with which it hands over. A grid's
-/// frontier is a thin line: its queue is short, so Dijkstra is cheap, and the
-/// tree is many levels too small to share. A grid of 4M edges took 1.2 times
-/// as long handed over, and one of 16M, whose frontier is twice as wide, 0.43
-/// times as long on four threads.
+/// The fewest entries in Dijkstra's queue with which it hands over, asked once.
+/// A grid's frontier is a thin line: its queue is short, so Dijkstra is cheap,
+/// and the tree is many levels too small to share. Grids of 4M and 8M edges
+/// took 1.2 to 1.4 times the CPU time handed over, and most when they were
+/// handed over late, as their queue grew; on R-MAT and random graphs the queue
+/// is far past this by then.
 pub(crate) const TREE_MIN_QUEUE: usize = 1 << 11;
 /// As [`TREE_MIN_GRAPH`], for [`super::shortest_path_weighted`], which takes
 /// another pass too ([`first_settled_parents`]) and may meet its target at
@@ -102,7 +103,7 @@ pub fn set_delta_stepping_min_edges(edges: Option<u64>) {
 }
 
 /// When a search that began as Dijkstra goes on here: once it has read
-/// `edges` edges (`u64::MAX`: never) and holds `queued` queue entries.
+/// `edges` edges (`u64::MAX`: never), if it then holds `queued` queue entries.
 #[derive(Clone, Copy)]
 pub(crate) struct Handover {
     pub(crate) edges: u64,
@@ -115,6 +116,18 @@ impl Handover {
     /// After this many edges, however short the queue.
     pub(crate) const fn after(edges: u64) -> Self {
         Handover { edges, queued: 0 }
+    }
+
+    /// Whether to hand over now: `left` is what is left of [`Self::edges`],
+    /// and `queue` the entries queued. Yes at most once, as a search that has
+    /// come this far without is better off as it is.
+    #[inline]
+    pub(crate) fn due(self, left: &mut u64, queue: usize) -> bool {
+        if *left != 0 {
+            return false;
+        }
+        *left = u64::MAX;
+        queue >= self.queued
     }
 
     /// For a search of this graph by a kernel that hands over on graphs of

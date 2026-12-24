@@ -437,9 +437,8 @@ pub(super) fn dijkstra_handing_over(
         if settled[u as usize] {
             continue;
         }
-        if left == 0 && heap.len() >= handover.queued {
-            // Asked once: without a width the search stays as it is.
-            left = u64::MAX;
+        if handover.due(&mut left, heap.len()) {
+            // Without a width the search stays as it is.
             if let Some(plan) = delta_stepping::plan(topo, None, weights, dir) {
                 let queued = heap.into_iter().map(|Reverse((d, v))| (d.0, v));
                 let queued = queued.chain([(du, u)]).collect();
@@ -587,9 +586,8 @@ pub(super) fn weighted_path(
         if settled[u as usize] {
             continue; // stale heap entry
         }
-        if left == 0 && heap.len() >= handover.queued && u != target {
-            // Asked once: without a width the search stays as it is.
-            left = u64::MAX;
+        if u != target && handover.due(&mut left, heap.len()) {
+            // Without a width the search stays as it is.
             // With zero weights the parallel half would seldom be sure of the
             // path (see `first_settled_parents`).
             let plan = delta_stepping::plan(topo, mask, weights, dir).filter(|p| !p.zeros);

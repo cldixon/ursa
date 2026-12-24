@@ -200,9 +200,8 @@ pub(super) fn dijkstra(
         if settled[u as usize] {
             continue; // stale heap entry
         }
-        if left == 0 && heap.len() >= handover.queued {
-            // Asked once: without a width the search stays as it is.
-            left = u64::MAX;
+        if handover.due(&mut left, heap.len()) {
+            // Without a width the search stays as it is.
             if let Some(plan) = delta_stepping::plan(topo, mask, weights, dir) {
                 let queued = heap.into_iter().map(|Reverse((d, _, o))| (d.0, o));
                 let queued = queued
