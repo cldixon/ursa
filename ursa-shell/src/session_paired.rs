@@ -49,6 +49,9 @@ struct Presence {
     doing: Option<(String, u64)>,
     /// The graph tab it shows.
     graph: Option<String>,
+    /// An agent that is waiting to hear from the human
+    /// ([`Session::listening`]).
+    listening: bool,
 }
 
 /// One graph tab.
@@ -146,6 +149,7 @@ impl Paired {
             (Some(_), _) if !(agent && self.paused) => "running",
             _ if agent && self.paused => "paused",
             _ if waiting > 0 => "waiting",
+            _ if c.listening => "listening",
             _ => "idle",
         };
         let mut p = json!({
@@ -163,6 +167,7 @@ impl Paired {
         }
         if agent {
             p["waiting"] = json!(waiting);
+            p["listening"] = json!(c.listening);
         }
         p
     }
@@ -264,6 +269,7 @@ impl Session {
                 client: client.clone(),
                 doing: None,
                 graph: None,
+                listening: false,
             }),
         }
         self.paired.membership_dirty = true;
@@ -281,6 +287,18 @@ impl Session {
             slot.selections.retain(|(c, _)| c != id);
             if slot.selections.len() != n {
                 self.paired.selections_dirty = true;
+            }
+        }
+    }
+
+    /// The agent `id` waits to hear from the human, or no longer does: its
+    /// host says so (`ursa serve`'s `wait_for_human`), as waiting is no
+    /// request of the session's.
+    pub fn listening(&mut self, id: &str, on: bool) {
+        if let Some(c) = self.paired.client_mut(id) {
+            if c.listening != on {
+                c.listening = on;
+                self.paired.presence_dirty = true;
             }
         }
     }
@@ -366,6 +384,7 @@ impl Session {
             "proposal.apply" => self.proposal_apply(args).await,
             "proposal.decline" => self.proposal_decide(args, "declined"),
             "proposal.restore" => self.proposal_decide(args, "restore"),
+            "proposal.withdraw" => self.proposal_withdraw(args),
             _ => return None,
         };
         Some(outcome)
@@ -1003,7 +1022,7 @@ impl Session {
             "id": id,
             "claim": claim,
             "body": a.str_opt("body"),
-            "steps": steps(args.get("steps"))?,
+            "steps": self.evidence(args.get("steps"))?,
             "graph": graph,
             "state": state,
             "by": me.client,
@@ -1028,7 +1047,7 @@ impl Session {
             .position(|f| f.value["id"] == id)
             .ok_or_else(|| Error::not_found(format!("no finding {id}")))?;
         let author = self.paired.findings[i].value["by"]["id"] == me.id.as_str();
-        let edits = ["claim", "body", "steps"]
+        let edits = ["claim", "body", "steps", "graph"]
             .iter()
             .any(|k| args.get(*k).is_some());
         if edits && !author {
@@ -1044,7 +1063,13 @@ impl Session {
             value["body"] = body.clone();
         }
         if args.get("steps").is_some() {
-            value["steps"] = steps(args.get("steps"))?;
+            value["steps"] = self.evidence(args.get("steps"))?;
+        }
+        if let Some(graph) = args.get("graph") {
+            if let Some(g) = graph.as_str() {
+                self.paired.slot(g)?;
+            }
+            value["graph"] = json!(graph.as_str());
         }
         if let Some(state) = a.str_opt("state") {
             let from = value["state"].as_str().unwrap_or("");
@@ -1081,6 +1106,30 @@ impl Session {
             fields: json!({"finding": value}),
         });
         Ok(Reply::json(json!({"finding": value})))
+    }
+
+    /// A finding's `steps`: the ids of entries that ran something. An id
+    /// older than the entries the history keeps is let through.
+    fn evidence(&self, given: Option<&Value>) -> Result<Value, Error> {
+        let steps = steps(given)?;
+        for id in steps.as_array().into_iter().flatten() {
+            let id = id.as_u64().unwrap_or(0);
+            match self.history.op_of(id) {
+                Some("note" | "finding" | "proposal") => {
+                    return Err(Error::protocol(format!(
+                        "entry {id} is no step: a finding's steps are queries and graph steps"
+                    )))
+                }
+                None if !self.history.forgot(id) => {
+                    return Err(Error::protocol(format!(
+                        "no entry {id} in the Record: steps are the entry ids of the queries and \
+                         graph steps that show the claim"
+                    )))
+                }
+                _ => {}
+            }
+        }
+        Ok(steps)
     }
 
     // --- Proposals ------------------------------------------------------
@@ -1292,6 +1341,23 @@ impl Session {
         let mut reply = reply;
         reply.result["proposal"] = self.paired.proposals[i].value.clone();
         Ok(reply)
+    }
+
+    /// Its author takes back a proposal the human has not decided on.
+    fn proposal_withdraw(&mut self, args: &Value) -> Result<Reply, Error> {
+        let me = self.me();
+        let i = self.proposal(Args(args).str("id")?)?;
+        let mut value = self.paired.proposals[i].value.clone();
+        if value["by"]["id"] != me.id.as_str() {
+            return Err(Error::forbidden("only a proposal's author may withdraw it"));
+        }
+        let state = value["state"].as_str().unwrap_or("");
+        if !matches!(state, "pending" | "previewing" | "stale") {
+            return Err(Error::protocol(format!("this proposal is {state}")));
+        }
+        value["state"] = json!("withdrawn");
+        self.set_proposal(i, value.clone());
+        Ok(Reply::json(json!({"proposal": value})))
     }
 
     fn proposal_decide(&mut self, args: &Value, how: &str) -> Result<Reply, Error> {
