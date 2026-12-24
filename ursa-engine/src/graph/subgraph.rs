@@ -27,7 +27,9 @@
 //! a kernel runs under the mask only when its result does not depend on the
 //! numbering or on the count of nodes without an edge: see [`covers`], which
 //! says why for each. A node with any call not covered builds the subgraph's
-//! own index, as before; and once that index is held, every call uses it.
+//! own index, as before; and once that index is held, every call uses it. So
+//! does a call that costs more under the mask than that index, when the filter
+//! keeps few edges ([`Needs`], [`FEW_KEPT`]).
 //!
 //! ## Which plans
 //!
@@ -719,20 +721,30 @@ async fn view(
     .cloned()
 }
 
-/// The share of the parent's edges, in percent, under which a call that has
-/// to make something as large as the parent ([`Needs`]) is better off with an
-/// index of the kept edges alone.
-const FEW_KEPT: usize = 10;
+/// The share of the parent's edges, in percent, under which a call whose work
+/// is for every edge of the parent more than once ([`Needs`]) is better off with
+/// an index of the kept edges alone.
+///
+/// Measured on 20M edges against a build of the subgraph's own index: with 50%
+/// kept every covered call is faster through the mask; `strength` by a weight
+/// is even at 30% and a third slower at 20%, `degree` both ways even at 30% and
+/// a tenth slower at 20%, strong components even at 20% and a sixth slower at
+/// 10%. The calls that read the parent's edges once or twice (`degree`,
+/// `connected_components`, `core_number`, `triangle_count`, `bridges`,
+/// `describe`) are as fast or faster down to 0.1%, so they have no threshold.
+const FEW_KEPT: usize = 30;
 
-/// What the outputs of a node read that is made for every edge of the parent,
-/// kept or not, and is not there yet: over few kept edges it costs more than
-/// their own index does.
+/// What the outputs of a node do for every edge of the parent, kept or not,
+/// beyond a pass or two over them: with few edges kept it costs more than their
+/// own index does.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Needs {
-    /// A weight column, one value per edge of the parent.
+    /// Fill a weight column, one value per edge of the parent.
     weights: bool,
-    /// The parent's reverse adjacency.
+    /// Build the parent's reverse adjacency, if it is not there yet.
     incoming: bool,
+    /// Pass over the edges until nothing changes: strong components.
+    rounds: bool,
 }
 
 impl Needs {
@@ -745,12 +757,16 @@ impl Needs {
                 | Call::AvgNeighborDegree { direction } => direction != Direction::Out,
                 _ => false,
             }),
+            rounds: outputs
+                .iter()
+                .any(|o| matches!(o.call, Call::ConnectedComponents { strong: true })),
         }
     }
 
     /// Whether `view` of `index` is worth its cost.
     fn worth_it(self, view: &View, index: &GraphIndex) -> bool {
-        let more = self.weights || (self.incoming && !index.topology.incoming_is_cheap());
+        let more =
+            self.weights || self.rounds || (self.incoming && !index.topology.incoming_is_cheap());
         !more || view.mask.n_kept() * 100 >= view.mask.n_edges() * FEW_KEPT
     }
 }

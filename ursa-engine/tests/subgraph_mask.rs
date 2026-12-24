@@ -78,14 +78,15 @@ const NOT_COVERED: &[&str] = &[
     "SELECT * FROM degree({g}, exclude => (SELECT min(src) FROM kept))",
 ];
 
-/// Whether `query` reads a weight or the edges into a node. With under a tenth
-/// of the parent's edges kept, it is answered from the subgraph's own index: a
-/// weight per edge of the parent, or its reverse adjacency, costs more.
+/// Whether `query` reads a weight, the edges into a node, or the edges round
+/// after round. With under 30% of the parent's edges kept, it is answered from
+/// the subgraph's own index, which costs less.
 fn reads_more(query: &str) -> bool {
     let by_direction = ["degree(", "strength(", "avg_neighbor_degree("]
         .iter()
         .any(|f| query.contains(f));
     query.contains("weight")
+        || query.contains("'strong'")
         || (by_direction && (query.contains("'in'") || query.contains("'both'")))
 }
 
@@ -229,7 +230,7 @@ async fn check(path: &Path, filter: &str, queries: &[&str], what: &str) {
     run(&masked, "SELECT * FROM degree(g)").await;
     assert_eq!(index_builds(&masked), 1);
     // With few edges kept, those that then build an index go last.
-    let few = percent_kept(&masked).await < 10.0;
+    let few = percent_kept(&masked).await < 30.0;
     let (last, first): (Vec<&str>, Vec<&str>) = queries.iter().partition(|q| few && reads_more(q));
     for query in first.iter().chain(&last) {
         let sql = query.replace("{g}", "sub");
@@ -245,12 +246,12 @@ async fn check(path: &Path, filter: &str, queries: &[&str], what: &str) {
     assert_eq!(index_builds(&own), 1, "{what}, WHERE {filter}");
 }
 
-/// Keeps about 40% and not the first rows; 95%; 15%; 6%; all; none; all but the
+/// Keeps about 40% and not the first rows; 95%; 35%; 6%; all; none; all but the
 /// first hundredth.
 const FILTERS: &[&str] = &[
     "part >= 30 AND w > 40",
     "w < 95",
-    "w < 15",
+    "w < 35",
     "w < 6",
     "w >= 0",
     "w < 0",
@@ -307,7 +308,7 @@ async fn relabelled_graphs_match_their_own_index() {
             nulls: i == 2,
         };
         write(&file(&dir), edges, 5 + i as u64);
-        for filter in ["part >= 30 AND w > 40", "w < 90", "w < 15", "w < 5"] {
+        for filter in ["part >= 30 AND w > 40", "w < 90", "w < 35", "w < 5"] {
             check(&file(&dir), filter, COVERED, what).await;
         }
     }
@@ -430,7 +431,7 @@ async fn a_vertex_tables_nodes_stay() {
             run(&ctx, "SELECT * FROM degree(g)").await;
             sessions.push(ctx);
         }
-        let few = percent_kept(&sessions[0]).await < 10.0;
+        let few = percent_kept(&sessions[0]).await < 30.0;
         let (last, first): (Vec<&str>, Vec<&str>) =
             queries.iter().partition(|q| few && reads_more(q));
         for query in first.iter().chain(&last) {
@@ -536,7 +537,7 @@ async fn subgraphs_of_one_parent_keep_their_own_weights() {
     let masked = session(&file(&dir), "w > 40").await;
     run(&masked, "SELECT * FROM degree(g)").await;
     for ctx in [&own, &masked] {
-        run(ctx, "CREATE VIEW fewer AS SELECT * FROM edges WHERE w > 70").await;
+        run(ctx, "CREATE VIEW fewer AS SELECT * FROM edges WHERE w > 60").await;
         put(ctx, "fewer", "fewer", None);
     }
     for graph in ["sub", "fewer", "sub", "fewer"] {

@@ -240,7 +240,7 @@ FROM connected_components(lesmis_strong);
 
 Without a node table, the nodes of a subgraph are the endpoints of the edges it keeps. A character whose every tie is weaker than 3 is not in `lesmis_strong`.
 
-When Ursa already has the graph index of the unfiltered table, `degree`, `strength`, `connected_components`, `core_number`, `triangle_count`, `describe` and the other functions whose results do not depend on how nodes are numbered read it through a mask of the kept edges, and build no index for the subgraph. The rows are the same as from an index of its own. Other functions, such as `pagerank` and `louvain`, and `GRAPH_TABLE` build the subgraph's index the first time, and every call after that uses it.
+When Ursa already has the graph index of the unfiltered table, `degree`, `strength`, `connected_components`, `core_number`, `triangle_count`, `describe` and the other functions whose results do not depend on how nodes are numbered read it through a mask of the kept edges, and build no index for the subgraph. The rows are the same as from an index of its own. Other functions, such as `pagerank` and `louvain`, and `GRAPH_TABLE` build the subgraph's index the first time, and every call after that uses it. So do `strength` with a weight, `degree` and `strength` with `direction => 'in'` or `'both'`, and strong components when the filter keeps under 30% of the edges, where that index is the faster way.
 
 With a node table (**new in 0.7**), the node table defines the nodes, so a subgraph keeps every one of them. This subgraph of the karate club keeps the ties from members 5 and up. Ten members, 0 to 4 among them, have no ties left, and are still nodes:
 
