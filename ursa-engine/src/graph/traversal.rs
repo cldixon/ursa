@@ -41,6 +41,7 @@
 //! or NULL, is a child plan of no rows, and [`Traversal::given`] tells the
 //! call which were, as an empty `seeds` is not the same as none.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use datafusion::arrow::array::BooleanArray;
@@ -50,11 +51,12 @@ use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::{
-    distances_masked, find_cycle, induced_edges, k_hop_distances_masked, longest_path,
-    max_flow_between, max_flow_edges_between, node_similarity, pair_similarity,
-    personalized_pagerank, random_walk_masked, shortest_path_masked,
-    shortest_path_weighted_with_cost_masked, topological_sort, Cyclic, FlowError, PageRankParams,
-    SimilarityLimits, SimilarityMetric, MAX_HOPS_SUPPORTED,
+    distances_from_set_masked, find_cycle, induced_edges, k_hop_distances_masked,
+    k_hop_from_set_masked, longest_path, max_flow_between, max_flow_edges_between,
+    nearest_seeds_masked, node_similarity, pair_similarity, personalized_pagerank,
+    random_walk_masked, shortest_path_masked, shortest_path_weighted_with_cost_masked,
+    topological_sort, Cyclic, FlowError, PageRankParams, SimilarityLimits, SimilarityMetric,
+    MAX_HOPS_SUPPORTED,
 };
 use ursa_core::catalog::{
     direction_name, parse_direction, Caveat, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
@@ -145,7 +147,8 @@ impl TraversalParam {
     pub fn shown_default(&self) -> String {
         match (self.default, self.ty) {
             (Some(v), _) => sql_value(&v),
-            // A flow's ends are one node, or several (URSA-164).
+            // A flow's ends and a distance's source are one node, or several
+            // (URSA-164, URSA-180).
             (None, TraversalParamType::Nodes) if matches!(self.name, "source" | "target") => {
                 "<id>".to_string()
             }
@@ -185,7 +188,7 @@ pub struct TraversalOutput {
     /// [`super::provenance`]); `None` for a column with no role.
     pub role: Option<&'static str>,
     /// Whether the column can be null: only `distances`' `predecessor`, null
-    /// for the source.
+    /// for a source.
     pub nullable: bool,
 }
 
@@ -267,8 +270,8 @@ impl TraversalSpec {
         )
     }
 
-    /// `hop(<graph>, seeds => [<id>, ...], steps => 1, direction => 'out')`: the
-    /// call with every parameter at its default, for messages.
+    /// `hop(<graph>, seeds => [<id>, ...], steps => 1, direction => 'out',
+    /// per_seed => true)`: the call with every parameter at its default, for messages.
     pub fn signature(&self) -> String {
         let mut parts = vec!["<graph>".to_string()];
         parts.extend(
@@ -329,11 +332,17 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
         name: "hop",
         summary: "The nodes within steps of each seed: one (seed, id, distance) row per seed \
                   and node reached, distance the fewest steps from the seed to it. A seed is not \
-                  its own row; a repeated seed repeats its rows. The rows come in no particular \
-                  order; use ORDER BY for one.",
+                  its own row; a repeated seed repeats its rows. With per_seed => false the \
+                  seeds act as one source, in one search however many they are: one row per \
+                  node reached, distance the fewest steps from any seed and seed the nearest \
+                  one (of several, the first in the graph's node order); no seed is a row, not \
+                  even one another seed reaches. The rows come in no particular order; use \
+                  ORDER BY for one.",
         networkx: Some(
             "nx.single_source_shortest_path_length(G, seed, cutoff=steps), the seed left out \
-             (in: on G.reverse(); both: on U)",
+             (in: on G.reverse(); both: on U); per_seed => false: \
+             nx.multi_source_dijkstra_path_length(G, seeds, cutoff=steps, weight=None), the \
+             seeds left out",
         ),
         params: &[
             param(
@@ -349,6 +358,13 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                 "How many steps to take.",
             ),
             DIRECTION,
+            param(
+                "per_seed",
+                TraversalParamType::Param(ParamType::Bool),
+                Some(Value::Bool(true)),
+                "Whether each seed is searched from on its own; false reads the seeds as one \
+                 source, one row per node reached.",
+            ),
         ],
         outputs: &[
             out("seed", OutputType::Id, Some(provenance::ROLE_SEED)),
@@ -409,18 +425,22 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                   hops is the number of edges on the path chosen and predecessor the node \
                   before the last (NULL for the source). Of several shortest paths, the one of \
                   fewest edges, then the one whose predecessor comes first in the graph's node \
-                  order. A node not reached, or farther than max_distance, has no row. Rows \
+                  order. Several sources act as one: each is a row at distance 0 and every \
+                  other node is measured from the nearest, which its predecessors lead back to. \
+                  A node not reached, or farther than max_distance, has no row. Rows \
                   are ordered by distance, then hops.",
         networkx: Some(
             "nx.single_source_dijkstra_path_length(G, source, cutoff=max_distance, \
-             weight=...) (unweighted: nx.single_source_shortest_path_length)",
+             weight=...) (unweighted: nx.single_source_shortest_path_length; several sources: \
+             nx.multi_source_dijkstra_path_length)",
         ),
         params: &[
             param(
                 "source",
-                TraversalParamType::Node,
+                TraversalParamType::Nodes,
                 None,
-                "The node to measure from: an id, or a query of one value.",
+                "The node to measure from: an id, or several (a list or a query of one column) \
+                 read as one source, each node measured from the nearest.",
             ),
             param(
                 "weight",
@@ -878,6 +898,9 @@ pub enum Traversal {
     Hop {
         steps: u32,
         direction: Direction,
+        /// Whether each seed has rows of its own, or the seeds are one
+        /// source (URSA-180).
+        per_seed: bool,
     },
     ShortestPath {
         direction: Direction,
@@ -1007,6 +1030,7 @@ impl Traversal {
         Some(match (self, name) {
             (Traversal::Hop { steps, .. }, "steps")
             | (Traversal::RandomWalk { steps, .. }, "steps") => Value::UInt(u64::from(*steps)),
+            (Traversal::Hop { per_seed, .. }, "per_seed") => Value::Bool(*per_seed),
             (Traversal::Hop { direction, .. }, "direction")
             | (Traversal::ShortestPath { direction }, "direction")
             | (Traversal::Distances { direction, .. }, "direction")
@@ -1290,6 +1314,10 @@ fn check(spec: &TraversalSpec, param: &TraversalParam, literal: &Literal) -> Res
             }
             _ => Err(expected(Expected::Count)),
         },
+        ParamType::Bool => match literal {
+            Literal::Boolean(b) => Ok(Value::Bool(*b)),
+            _ => Err(expected(Expected::Bool)),
+        },
         ParamType::Float => match literal {
             Literal::Number(n) => match n.parse::<f64>() {
                 Ok(x) if !x.is_finite() => Err(expected(Expected::FiniteNumber)),
@@ -1446,6 +1474,7 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
         "hop" => Traversal::Hop {
             steps: count("steps"),
             direction: direction("direction"),
+            per_seed: get("per_seed") == Value::Bool(true),
         },
         "shortest_path" => Traversal::ShortestPath {
             direction: direction("direction"),
@@ -1571,7 +1600,38 @@ pub(crate) fn batch_masked(
     // An id not in the graph reaches nothing (#225).
     let known = |i: usize| -> Vec<u32> { nodes[i].iter().flatten().copied().collect() };
     let (rows, builds): (usize, Vec<Build>) = match *traversal {
-        Traversal::Hop { steps, direction } => {
+        Traversal::Hop {
+            steps,
+            direction,
+            per_seed: false,
+        } => {
+            let seeds = known(0);
+            let (reached, distance) =
+                k_hop_from_set_masked(topology, mask, &seeds, steps, direction);
+            let reached = Rc::new(reached);
+            let steps_out: Vec<i64> = distance.iter().map(|&d| i64::from(d)).collect();
+            let nodes = Rc::clone(&reached);
+            (
+                reached.len(),
+                vec![
+                    // Which seed is nearest takes a second pass over the
+                    // edges, made only when the column is read.
+                    Box::new(move || {
+                        let nearest = nearest_seeds_masked(
+                            topology, mask, &seeds, &nodes, &distance, direction,
+                        );
+                        ids.gather_user(&nearest)
+                    }),
+                    Box::new(move || ids.gather_user(&reached)),
+                    int(steps_out),
+                ],
+            )
+        }
+        Traversal::Hop {
+            steps,
+            direction,
+            per_seed: true,
+        } => {
             let (seed, reached, distance) =
                 k_hop_distances_masked(topology, mask, &known(0), steps, direction);
             let distance: Vec<i64> = distance.into_iter().map(i64::from).collect();
@@ -1621,19 +1681,16 @@ pub(crate) fn batch_masked(
             direction,
             max_distance,
         } => {
-            let reached = match nodes[0].first().copied().flatten() {
-                Some(source) => distances_masked(
-                    topology,
-                    mask,
-                    weights,
-                    source,
-                    max_distance.map(|m| m.0),
-                    direction,
-                ),
-                None => Default::default(),
-            };
+            let reached = distances_from_set_masked(
+                topology,
+                mask,
+                weights,
+                &known(0),
+                max_distance.map(|m| m.0),
+                direction,
+            );
             let hops: Vec<i64> = reached.hops.iter().map(|&h| i64::from(h)).collect();
-            // The source's predecessor is null: its own id, nulled.
+            // A source's predecessor is null: its own id, nulled.
             let is_source: BooleanArray = reached
                 .predecessor
                 .iter()
@@ -1995,7 +2052,8 @@ mod tests {
             call("hop", &[]).unwrap(),
             Traversal::Hop {
                 steps: 1,
-                direction: Direction::Out
+                direction: Direction::Out,
+                per_seed: true
             }
         );
         assert_eq!(
@@ -2088,8 +2146,13 @@ mod tests {
             call("hop", &[("direction", Literal::String("Both".into()))]).unwrap(),
             Traversal::Hop {
                 steps: 1,
-                direction: Direction::Both
+                direction: Direction::Both,
+                per_seed: true
             }
+        );
+        assert_eq!(
+            message(call("hop", &[("per_seed", num("0"))])),
+            "hop(per_seed =>) must be a boolean; got 0"
         );
     }
 
@@ -2119,6 +2182,7 @@ mod tests {
             ("shortest_path", "dst", Given::Integer, "target"),
             ("distances", "cutoff", Given::Number, "max_distance"),
             ("distances", "src", Given::Integer, "source"),
+            ("distances", "sources", Given::List, "source"),
         ] {
             let message = hint(function, name, given);
             assert!(
@@ -2129,7 +2193,7 @@ mod tests {
         assert_eq!(
             hint("hop", "n", Given::Integer),
             "hop() has no parameter 'n'; did you mean 'steps'? Its parameters are: seeds, \
-             steps, direction"
+             steps, direction, per_seed"
         );
         // Nothing that can take a string is close to 'steps'.
         assert_eq!(
@@ -2172,7 +2236,8 @@ mod tests {
         );
         assert_eq!(
             lookup("hop").unwrap().signature(),
-            "hop(<graph>, seeds => [<id>, ...], steps => 1, direction => 'out')"
+            "hop(<graph>, seeds => [<id>, ...], steps => 1, direction => 'out', per_seed => \
+             true)"
         );
         assert_eq!(
             lookup("shortest_path").unwrap().signature(),
@@ -2191,7 +2256,7 @@ mod tests {
         let hop = call("hop", &[("steps", num("2"))]).unwrap();
         assert_eq!(
             hop.display(&["[0]".into()], None),
-            "hop(seeds => [0], steps => 2, direction => 'out')"
+            "hop(seeds => [0], steps => 2, direction => 'out', per_seed => true)"
         );
         let path = call("shortest_path", &[]).unwrap();
         assert_eq!(

@@ -789,10 +789,10 @@ layout_fr(graph, iterations => 300, k => 1.0, gravity => 0.02, seed => NULL)
 
 ### hop
 
-The nodes within steps of each seed: one (seed, id, distance) row per seed and node reached, distance the fewest steps from the seed to it. A seed is not its own row; a repeated seed repeats its rows. The rows come in no particular order; use ORDER BY for one.
+The nodes within steps of each seed: one (seed, id, distance) row per seed and node reached, distance the fewest steps from the seed to it. A seed is not its own row; a repeated seed repeats its rows. With per_seed => false the seeds act as one source, in one search however many they are: one row per node reached, distance the fewest steps from any seed and seed the nearest one (of several, the first in the graph's node order); no seed is a row, not even one another seed reaches. The rows come in no particular order; use ORDER BY for one.
 
 ```text
-hop(graph, seeds => …, steps => 1, direction => 'out')
+hop(graph, seeds => …, steps => 1, direction => 'out', per_seed => true)
 ```
 
 | Parameter | Type | Default | Choices | Description |
@@ -800,6 +800,7 @@ hop(graph, seeds => …, steps => 1, direction => 'out')
 | `seeds` | node ids | `required` | – | The nodes to start from: a list, a query of one column, or one id. |
 | `steps` | integer | `1` | – | How many steps to take. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `per_seed` | boolean | `true` | – | Whether each seed is searched from on its own; false reads the seeds as one source, one row per node reached. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
@@ -807,7 +808,7 @@ hop(graph, seeds => …, steps => 1, direction => 'out')
 
 **Returns:** `seed` (Int64 or Utf8), `id` (Int64 or Utf8), `distance` (Int64)
 
-**NetworkX:** `nx.single_source_shortest_path_length(G, seed, cutoff=steps), the seed left out (in: on G.reverse(); both: on U)`
+**NetworkX:** `nx.single_source_shortest_path_length(G, seed, cutoff=steps), the seed left out (in: on G.reverse(); both: on U); per_seed => false: nx.multi_source_dijkstra_path_length(G, seeds, cutoff=steps, weight=None), the seeds left out`
 
 ### shortest_path
 
@@ -834,7 +835,7 @@ shortest_path(graph, source => …, target => …, weight => NULL, direction => 
 
 ### distances
 
-The distance from source to every node it reaches: one (id, distance, hops, predecessor) row per node, the source included at distance 0. distance is the least total weight of a path, or without a weight its number of edges; hops is the number of edges on the path chosen and predecessor the node before the last (NULL for the source). Of several shortest paths, the one of fewest edges, then the one whose predecessor comes first in the graph's node order. A node not reached, or farther than max_distance, has no row. Rows are ordered by distance, then hops.
+The distance from source to every node it reaches: one (id, distance, hops, predecessor) row per node, the source included at distance 0. distance is the least total weight of a path, or without a weight its number of edges; hops is the number of edges on the path chosen and predecessor the node before the last (NULL for the source). Of several shortest paths, the one of fewest edges, then the one whose predecessor comes first in the graph's node order. Several sources act as one: each is a row at distance 0 and every other node is measured from the nearest, which its predecessors lead back to. A node not reached, or farther than max_distance, has no row. Rows are ordered by distance, then hops.
 
 ```text
 distances(graph, source => …, weight => NULL, direction => 'out', max_distance => NULL)
@@ -842,7 +843,7 @@ distances(graph, source => …, weight => NULL, direction => 'out', max_distance
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
-| `source` | node id | `required` | – | The node to measure from: an id, or a query of one value. |
+| `source` | node ids | `required` | – | The node to measure from: an id, or several (a list or a query of one column) read as one source, each node measured from the nearest. |
 | `weight` | expression | `NULL` | – | A non-negative weight per edge, summed along a path; null counts the edges. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `max_distance` | number or NULL | `NULL` | – | The farthest distance to return, inclusive; null is no limit. Must be at least 0. |
@@ -853,7 +854,7 @@ distances(graph, source => …, weight => NULL, direction => 'out', max_distance
 
 **Returns:** `id` (Int64 or Utf8), `distance` (Float64), `hops` (Int64), `predecessor` (Int64 or Utf8, may be NULL)
 
-**NetworkX:** `nx.single_source_dijkstra_path_length(G, source, cutoff=max_distance, weight=...) (unweighted: nx.single_source_shortest_path_length)`
+**NetworkX:** `nx.single_source_dijkstra_path_length(G, source, cutoff=max_distance, weight=...) (unweighted: nx.single_source_shortest_path_length; several sources: nx.multi_source_dijkstra_path_length)`
 
 ### random_walk
 

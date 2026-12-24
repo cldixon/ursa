@@ -1205,7 +1205,7 @@ fn traversals_match_getting_started() {
         ])),
         "Error: algorithms(): hop() is a traversal, which returns rows of its own, not one per \
          node; call it on its own: SELECT * FROM hop(<graph>, seeds => [<id>, ...], steps => 1, \
-         direction => 'out')\n --> <command>:8:48\n  |\n8 |            ); SELECT * FROM \
+         direction => 'out', per_seed => true)\n --> <command>:8:48\n  |\n8 |            ); SELECT * FROM \
          algorithms(karate, hop(seeds => [0]))\n  |                                                \
          ^^^\n"
     );
@@ -1360,7 +1360,7 @@ transitivity,statistic,3,\"\"
 assortativity,statistic,4,out both
 efficiency,statistic,5,out in both
 describe,statistic,6,out in both
-hop,traversal,5,out in both
+hop,traversal,6,out in both
 shortest_path,traversal,6,out in both
 distances,traversal,6,out in both
 random_walk,traversal,6,\"\"
