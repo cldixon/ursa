@@ -22,7 +22,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 use ursa_shell::session::{Error, Options, Reply, Root, Session};
@@ -129,8 +129,30 @@ impl SessionHandle {
         }
     }
 
+    /// Say `hello` as `client`, `{id, name, kind}`: the session's first is
+    /// waited for, and a later one only joins it, as [`crate::wire`] does.
+    pub(crate) async fn greet(&self, client: &Value) -> Result<(), Error> {
+        if self.hello.get().is_some() {
+            crate::wire::notify_session(self, client, JOIN, client.clone());
+            return Ok(());
+        }
+        let (_cancel, cancelled) = watch::channel(false);
+        let (reply, answer) = oneshot::channel();
+        self.send(Job {
+            client: Some(client.clone()),
+            op: "hello".into(),
+            args: json!({"protocol": 1, "session": "shared", "client": client}),
+            parts: Vec::new(),
+            cancel: cancelled,
+            reply,
+        });
+        let hello = answer.await.unwrap_or_else(|_| Err(crash()))?;
+        self.hello.get_or_init(|| hello.result);
+        Ok(())
+    }
+
     /// The session has stopped.
-    fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         self.jobs.is_closed()
     }
 }

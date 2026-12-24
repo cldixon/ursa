@@ -355,15 +355,17 @@ pub const OPS: &[Op] = &[
     Op {
         name: "selections",
         args: "`graph?`",
-        result: "`{graph, selections: [{client, nodes}]}`",
-        about: "Every client's selection in a graph tab",
+        result: "`{graph, selections: [{client, nodes, keys}]}`",
+        about: "Every client's selection in a graph tab: its node slots, and those nodes' keys \
+                as text",
     },
     Op {
         name: "note.post",
         args: "`text`, `anchor?`",
         result: "`{id}`",
         about: "Adds a note to the Record: an entry with `op: \"note\"`. `anchor` says what it \
-                is about (`{selection: {graph, nodes}}`, `{result}`, `{finding}`, `{proposal}`)",
+                is about (`{selection: {graph, nodes}}`, `{result}`, `{finding}`, `{proposal}`); \
+                the entry's `selection` has its nodes' `keys` too",
     },
     Op {
         name: "finding.post",

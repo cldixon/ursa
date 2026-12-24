@@ -776,9 +776,29 @@ impl Session {
         let list: Vec<Value> = slot
             .selections
             .iter()
-            .map(|(c, nodes)| json!({"client": self.client_named(c), "nodes": nodes}))
+            .map(|(c, nodes)| {
+                json!({
+                    "client": self.client_named(c),
+                    "nodes": nodes,
+                    "keys": self.keys_of(&graph, nodes),
+                })
+            })
             .collect();
         Ok(Reply::json(json!({"graph": graph, "selections": list})))
+    }
+
+    /// The keys of graph tab `graph`'s node slots `nodes`, as text: what a
+    /// client that draws nothing (an agent) knows a node by.
+    fn keys_of(&self, graph: &str, nodes: &[u32]) -> Vec<String> {
+        let Some(result) = self.explorer_of(graph).map(|e| e.result()) else {
+            return Vec::new();
+        };
+        let keys = result.node_keys();
+        nodes
+            .iter()
+            .filter(|&&n| (n as usize) < result.n_nodes())
+            .map(|&n| keys.get(n as usize).to_string())
+            .collect()
     }
 
     fn client_named(&self, id: &str) -> Value {
@@ -944,6 +964,15 @@ impl Session {
         let mut note = json!({"text": text});
         if let Some(anchor) = args.get("anchor").filter(|a| !a.is_null()) {
             note["anchor"] = anchor.clone();
+            // A selection's nodes by key too, as they are now: slots mean
+            // nothing to a client that does not draw the tab.
+            let selection = &anchor["selection"];
+            if let (Some(graph), Ok(nodes)) = (
+                selection["graph"].as_str(),
+                node_list(selection.get("nodes")),
+            ) {
+                note["anchor"]["selection"]["keys"] = json!(self.keys_of(graph, &nodes));
+            }
         }
         let id = self
             .history

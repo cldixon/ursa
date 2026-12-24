@@ -14,6 +14,9 @@
 //! read, so that the token is on no command line (URSA-20), and serves until Ctrl+C, which stops it
 //! gracefully: running requests are cancelled and the pages' sessions
 //! closed.
+//!
+//! It also prints the command that pairs Claude Code with the Console's
+//! session, over MCP (design/console.md §9).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -142,6 +145,25 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
                 bound.port()
             ));
         }
+        // An agent joins the same session over MCP. Its configuration holds
+        // the token, so it is a file too, kept until the server stops.
+        let _agents = match PrivateFile::new("mcp.json", &bound.mcp_config()) {
+            Ok(file) => {
+                say(&format!(
+                    "To pair with Claude Code, in another terminal: {}",
+                    agent_command(&file.path)
+                ));
+                Some(file)
+            }
+            Err(e) => {
+                say(&format!(
+                    "Agents connect over MCP at {} (its configuration could not be \
+                     written: {e}).",
+                    bound.mcp_url()
+                ));
+                None
+            }
+        };
         // Kept until the server stops, which removes it.
         let _opener = (!args.no_open).then(|| open_browser(&bound.url()));
         bound
@@ -245,18 +267,32 @@ fn served(path: Option<&Path>, read_only: bool) -> Result<Served, String> {
 /// is never on a command line: the browser is given this file's path, and
 /// reads the link from the file. (Jupyter opens its server the same way.)
 struct Opener {
-    /// The redirect file, `open.html` in `dir`.
-    page: PathBuf,
+    /// The redirect file, `open.html`.
+    page: PrivateFile,
+}
+
+impl Opener {
+    /// Write the page that redirects to `url`.
+    fn new(url: &str) -> std::io::Result<Opener> {
+        let page = PrivateFile::new("open.html", &redirect_page(url))?;
+        Ok(Opener { page })
+    }
+}
+
+/// A file with the run's token in it, which only the user can read, in a
+/// directory of its own.
+struct PrivateFile {
+    path: PathBuf,
     /// Removed, with the file, when this is dropped: when the server stops.
     _dir: tempfile::TempDir,
 }
 
-impl Opener {
-    /// Write the page that redirects to `url`: in a new directory in the
-    /// temporary directory (on Unix, mode 0700, and the file 0600; on
-    /// Windows, `%TEMP%` is the user's own, under their profile, and the
-    /// directory and file inherit its permissions).
-    fn new(url: &str) -> std::io::Result<Opener> {
+impl PrivateFile {
+    /// Write `text` to `name` in a new directory in the temporary directory
+    /// (on Unix, mode 0700, and the file 0600; on Windows, `%TEMP%` is the
+    /// user's own, under their profile, and the directory and file inherit
+    /// its permissions).
+    fn new(name: &str, text: &str) -> std::io::Result<PrivateFile> {
         let mut builder = tempfile::Builder::new();
         builder.prefix("ursa-serve-");
         // tempfile makes a directory as `mkdir` does, readable by all
@@ -264,15 +300,31 @@ impl Opener {
         #[cfg(unix)]
         builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
         let dir = builder.tempdir()?;
-        let page = dir.path().join("open.html");
+        let path = dir.path().join(name);
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&page)?;
-        std::io::Write::write_all(&mut file, redirect_page(url).as_bytes())?;
+        let mut file = options.open(&path)?;
+        std::io::Write::write_all(&mut file, text.as_bytes())?;
         file.sync_all()?;
-        Ok(Opener { page, _dir: dir })
+        Ok(PrivateFile { path, _dir: dir })
+    }
+}
+
+/// The command that starts Claude Code with the server's session: it reads
+/// the token from `config`, so that it is on no command line and in no
+/// lasting configuration (each run of the server has a token of its own).
+fn agent_command(config: &Path) -> String {
+    let path = config.display().to_string();
+    let plain =
+        |c: char| c.is_ascii_alphanumeric() || "/:._-".contains(c) || cfg!(windows) && c == '\\';
+    if path.chars().all(plain) {
+        format!("claude --mcp-config {path}")
+    } else if cfg!(windows) {
+        format!("claude --mcp-config \"{path}\"")
+    } else {
+        format!("claude --mcp-config '{}'", path.replace('\'', "'\\''"))
     }
 }
 
@@ -338,7 +390,7 @@ fn open_browser(url: &str) -> Option<Opener> {
             return None;
         }
     };
-    let mut command = open_command(&opener.page);
+    let mut command = open_command(&opener.page.path);
     let program = command.get_program().to_string_lossy().into_owned();
     match command.spawn() {
         // Reaped on a thread of its own, so it leaves no zombie behind.
@@ -440,7 +492,7 @@ mod tests {
     #[test]
     fn the_command_that_opens_the_browser_has_no_token() {
         let opener = Opener::new(URL).unwrap();
-        let command = open_command(&opener.page);
+        let command = open_command(&opener.page.path);
         let mut argv = vec![command.get_program().to_os_string()];
         argv.extend(command.get_args().map(std::ffi::OsStr::to_os_string));
         for arg in &argv {
@@ -448,7 +500,10 @@ mod tests {
             assert!(!arg.contains("abcDEF123"), "{argv:?}");
             assert!(!arg.contains("token"), "{argv:?}");
         }
-        assert_eq!(command.get_args().last(), Some(opener.page.as_os_str()));
+        assert_eq!(
+            command.get_args().last(),
+            Some(opener.page.path.as_os_str())
+        );
         let program = if cfg!(target_os = "macos") {
             "open"
         } else if cfg!(windows) {
@@ -464,7 +519,7 @@ mod tests {
     #[test]
     fn the_redirect_file_is_the_users_own_and_goes_at_the_end() {
         let opener = Opener::new(URL).unwrap();
-        let page = std::fs::read_to_string(&opener.page).unwrap();
+        let page = std::fs::read_to_string(&opener.page.path).unwrap();
         assert!(
             page.contains(&format!(
                 "<meta http-equiv=\"refresh\" content=\"0;url={URL}\">"
@@ -476,12 +531,12 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode(&opener.page), 0o600);
-            assert_eq!(mode(opener.page.parent().unwrap()), 0o700);
+            assert_eq!(mode(&opener.page.path), 0o600);
+            assert_eq!(mode(opener.page.path.parent().unwrap()), 0o700);
         }
         let (page, dir) = (
-            opener.page.clone(),
-            opener.page.parent().unwrap().to_owned(),
+            opener.page.path.clone(),
+            opener.page.path.parent().unwrap().to_owned(),
         );
         drop(opener);
         assert!(!page.exists() && !dir.exists());

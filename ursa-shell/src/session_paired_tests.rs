@@ -389,6 +389,8 @@ async fn selections_are_per_client_and_queryable() {
         .await
         .unwrap();
     assert_eq!(all["selections"].as_array().unwrap().len(), 2);
+    // By key too, for a client that draws nothing.
+    assert_eq!(all["selections"][1]["keys"], json!(["4"]), "{all}");
 
     let rows = pair
         .claude(
@@ -443,7 +445,9 @@ async fn notes_and_findings_are_in_the_record() {
         .collect();
     assert!(ops.ends_with(&["note", "query", "finding"]), "{ops:?}");
     let note = &entries[entries.as_array().unwrap().len() - 3];
-    assert_eq!(note["note"]["anchor"]["selection"]["graph"], "g1");
+    let selection = &note["note"]["anchor"]["selection"];
+    assert_eq!(selection["graph"], "g1");
+    assert_eq!(selection["keys"].as_array().unwrap().len(), 1, "{note}");
 
     let id = posted["id"].as_str().unwrap();
     // An agent may not keep its own finding; a human may.
