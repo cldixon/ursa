@@ -453,6 +453,8 @@ async fn properties_are_read_by_row_number() {
             let lowered = plan(&ctx, &query3).await;
             assert!(lowered.contains("CrossJoinExec"), "{lowered}");
             assert!(!same(&ctx, &query3, true).await.is_empty());
+            let query3 = query3.replace("->(d)", "->(d WHERE d.name <> 'name 1')");
+            assert!(!same(&ctx, &query3, true).await.is_empty());
             let analyzed = rows(&ctx, &format!("EXPLAIN ANALYZE {query}"))
                 .await
                 .join("\n");

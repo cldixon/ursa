@@ -40,8 +40,10 @@ use datafusion::parquet::arrow::arrow_reader::{ArrowReaderOptions, RowSelection}
 use datafusion::parquet::arrow::async_reader::AsyncFileReader;
 use datafusion::parquet::file::metadata::ParquetMetaData;
 use datafusion::physical_expr::expressions::{lit, DynamicFilterPhysicalExpr};
+use datafusion::physical_plan::filter::FilterExec;
 use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
 use datafusion::physical_plan::projection::ProjectionExec;
+use datafusion::physical_plan::repartition::RepartitionExec;
 use datafusion::physical_plan::{
     replace_children_if_necessary, ExecutionPlan, ExecutionPlanProperties,
 };
@@ -218,6 +220,36 @@ pub(crate) fn same_file(a: &Arc<dyn ExecutionPlan>, b: &Arc<dyn ExecutionPlan>) 
         }
         _ => false,
     }
+}
+
+/// Whether `plan` gives only rows of the one file that `whole` scans every
+/// row of ([`same_file`]), each at most once: it may leave some out.
+pub(crate) fn rows_of(plan: &Arc<dyn ExecutionPlan>, whole: &Arc<dyn ExecutionPlan>) -> bool {
+    let mut plan = plan;
+    while plan.downcast_ref::<ProjectionExec>().is_some()
+        || plan.downcast_ref::<FilterExec>().is_some()
+        || plan.downcast_ref::<RepartitionExec>().is_some()
+    {
+        plan = plan.children()[0];
+    }
+    let (Some((store, file)), Some(scan)) =
+        (scanned_file(whole), plan.downcast_ref::<DataSourceExec>())
+    else {
+        return false;
+    };
+    let Some(config) = scan.data_source().downcast_ref::<FileScanConfig>() else {
+        return false;
+    };
+    let size = file.object_meta.size as i64;
+    // Of a file listed twice, the ranges add up to more than the file.
+    let mut read = 0;
+    for part in config.file_groups.iter().flat_map(|g| g.files()) {
+        if part.object_meta != file.object_meta {
+            return false;
+        }
+        read += part.range.as_ref().map_or(size, |r| r.end - r.start);
+    }
+    config.object_store_url.to_string() == store && read <= size
 }
 
 /// Whether `source` filters no row itself: its predicate, if it has one, is

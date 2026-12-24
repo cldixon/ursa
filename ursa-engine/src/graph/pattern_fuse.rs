@@ -61,7 +61,7 @@ use super::pattern_expand::{Chain, Leaf, NodeFilter, Output, PatternExpandExec, 
 use super::projection::Columns;
 use super::schema_metadata::SchemaMetadataExec;
 use super::shared_search::{SharedRun, SharedSearch};
-use super::view::rows::same_file;
+use super::view::rows::{rows_of, same_file};
 
 type Plan = Arc<dyn ExecutionPlan>;
 
@@ -530,13 +530,18 @@ fn chain(node: &Plan) -> Option<PatternExpandExec> {
         let numbered = root
             .numbering_keys()
             .is_some_and(|keys| same_file(keys, &leaf.plan));
-        let crossed = tree.crossed.contains(&i);
-        if (leaf.probe || crossed) && !numbered {
+        if leaf.probe && !numbered {
             return None;
         }
-        // `walkable` checks that a leaf before any but the first binds it.
-        if crossed && top.order[0] == i {
-            return None;
+        if tree.crossed.contains(&i) {
+            // One row a node, as the vertex table's, some left out or not.
+            // `walkable` checks that a leaf before any but the first binds it.
+            let unique = root
+                .numbering_keys()
+                .is_some_and(|keys| rows_of(&leaf.plan, keys));
+            if !unique || top.order[0] == i {
+                return None;
+            }
         }
         place[i] = Leaf::Vertex(vertices.len());
         vertices.push(VertexLeaf {

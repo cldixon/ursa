@@ -129,6 +129,9 @@ use super::traversal::{self, Traversal, TraversalParam, TraversalParamType};
 use crate::notices::{NoticeLevel, Notifier};
 use crate::options::IndexLayout;
 
+/// The fingerprints of an index's edges and of its vertex keys.
+type HeldKey = (String, Option<String>);
+
 /// Plans Ursa's graph nodes. One plans one query.
 #[derive(Debug, Default)]
 pub struct GraphPlanner {
@@ -136,7 +139,7 @@ pub struct GraphPlanner {
     /// far, by its fingerprint and its vertex keys': the searches of a
     /// pattern read one index, and each look asks a remote store for the
     /// identity of every file (URSA-79).
-    held: tokio::sync::Mutex<HashMap<(String, Option<String>), Option<IndexHeld>>>,
+    held: tokio::sync::Mutex<HashMap<HeldKey, Option<IndexHeld>>>,
 }
 
 impl GraphPlanner {
