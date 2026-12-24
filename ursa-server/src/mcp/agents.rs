@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, oneshot, watch, Notify};
 use ursa_shell::session::{Error, Reply};
 
 use crate::security::new_token;
-use crate::session::{crash, Job, SessionHandle, JOIN, LEAVE};
+use crate::session::{crash, Job, SessionHandle, JOIN, LEAVE, LISTENING};
 use crate::wire::{notify_session, Outgoing};
 use crate::Shared;
 
@@ -37,6 +37,10 @@ const AGENTS: usize = 64;
 /// How long a request waits for the human to resume the agents, before the
 /// agent is told that they are paused. Below any client's own time limit.
 const PAUSE_WAIT: Duration = Duration::from_secs(10);
+
+/// How long after a wait that heard nothing the agent is still listening:
+/// it is thinking of calling again, and its presence should not blink.
+const LISTENS_FOR: Duration = Duration::from_secs(30);
 
 /// How many of the human's messages wait for the agent to read them.
 const INBOX: usize = 200;
@@ -80,6 +84,7 @@ impl Agents {
                 seen: Instant::now(),
             }),
             running: Mutex::default(),
+            listening: Mutex::new(Listening::No),
             inbox: Arc::new(Inbox::new(&id)),
         });
         agent.attach(shared).await?;
@@ -129,7 +134,15 @@ impl Agents {
                 continue;
             };
             let gone = lock(&agent.here).gone();
-            if let Some(link) = link.as_mut().filter(|link| link.present && gone) {
+            let Some(link) = link.as_mut().filter(|link| link.present) else {
+                continue;
+            };
+            let quiet = matches!(&*lock(&agent.listening),
+                Listening::Until(end) if *end <= Instant::now());
+            if quiet || gone {
+                agent.stop_listening(&link.handle);
+            }
+            if gone {
                 link.present = false;
                 link.leave(&agent.client);
             }
@@ -146,7 +159,19 @@ pub(super) struct Agent {
     here: Mutex<Here>,
     /// Its requests under way, by JSON-RPC id, with what cancels each.
     running: Mutex<HashMap<String, watch::Sender<bool>>>,
+    /// What the session's presence says of it.
+    listening: Mutex<Listening>,
     inbox: Arc<Inbox>,
+}
+
+/// Whether an agent waits to hear from the human, for its presence.
+#[derive(Clone, Copy)]
+enum Listening {
+    No,
+    /// In `wait_for_human` now.
+    Now,
+    /// It heard nothing and has not called again: still so until then.
+    Until(Instant),
 }
 
 /// An agent's place in the shared session.
@@ -233,6 +258,14 @@ impl Agent {
         Ok(handle)
     }
 
+    /// It does something else than listen for the human, or nothing.
+    fn stop_listening(&self, handle: &SessionHandle) {
+        let was = std::mem::replace(&mut *lock(&self.listening), Listening::No);
+        if !matches!(was, Listening::No) {
+            notify_session(handle, &self.client, LISTENING, json!(false));
+        }
+    }
+
     /// An event stream it opened: it is here while the guard is kept.
     pub(super) fn stream(self: &Arc<Self>) -> StreamGuard {
         let mut here = lock(&self.here);
@@ -306,6 +339,7 @@ impl Turn {
     /// up, never having run, and the agent is told.
     pub(super) async fn op(&self, op: &str, args: Value) -> Result<Reply, Error> {
         let handle = self.agent.attach(&self.shared).await?;
+        self.agent.stop_listening(&handle);
         let (give_up, given_up) = watch::channel(false);
         let (reply, mut answer) = oneshot::channel();
         handle.send(Job {
@@ -351,10 +385,19 @@ impl Turn {
     }
 
     /// What the human said since the agent last read it, waiting up to
-    /// `wait` for something.
+    /// `wait` for something. Meanwhile its presence says that it listens.
     pub(super) async fn listen(&self, wait: Duration) -> Result<Heard, Error> {
         // Paused or not, it is in the session.
-        self.agent.attach(&self.shared).await?;
+        let handle = self.agent.attach(&self.shared).await?;
+        let mut ears = Ears {
+            agent: &self.agent,
+            handle,
+            nothing: false,
+        };
+        if !wait.is_zero() {
+            *lock(&self.agent.listening) = Listening::Now;
+            notify_session(&ears.handle, &self.agent.client, LISTENING, json!(true));
+        }
         let mut cancelled = self.cancelled.clone();
         let mut stopping = self.shared.stopping.clone();
         tokio::select! {
@@ -364,12 +407,34 @@ impl Turn {
             _ = stopping.wait_for(|s| *s) => return Err(internal("the server stopped")),
             () = tokio::time::sleep(wait) => {}
         }
-        Ok(self.agent.inbox.take())
+        let heard = self.agent.inbox.take();
+        ears.nothing = heard.items.is_empty();
+        Ok(heard)
     }
 
     /// How much the human said that the agent has not read.
     pub(super) fn unread(&self) -> usize {
         lock(&self.agent.inbox.state).items.len()
+    }
+}
+
+/// An agent listening for the human, until it is dropped: with something
+/// heard, the call cancelled or its connection closed, it no longer does.
+struct Ears<'a> {
+    agent: &'a Agent,
+    handle: SessionHandle,
+    nothing: bool,
+}
+
+impl Drop for Ears<'_> {
+    fn drop(&mut self) {
+        if !self.nothing {
+            return self.agent.stop_listening(&self.handle);
+        }
+        let mut listening = lock(&self.agent.listening);
+        if matches!(*listening, Listening::Now) {
+            *listening = Listening::Until(Instant::now() + LISTENS_FOR);
+        }
     }
 }
 
@@ -520,6 +585,13 @@ fn note(entry: &Value) -> Option<Value> {
     });
     if let Some(anchor) = entry["note"].get("anchor") {
         item["about"] = anchor.clone();
+        // An agent knows nodes by their `keys`, not by the view's slots.
+        let selection = item["about"].get_mut("selection");
+        if let Some(selection) = selection.and_then(Value::as_object_mut) {
+            if selection.contains_key("keys") {
+                selection.remove("nodes");
+            }
+        }
     }
     Some(item)
 }

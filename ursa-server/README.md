@@ -106,17 +106,20 @@ an agent's SQL can write files under the root and change the database.
 
 | tool | what it does |
 |---|---|
-| `query` | runs SQL: columns, row count, the first 20 rows, how it can be drawn |
+| `query` | runs SQL: columns, row count, the first 20 rows (`rows`: up to 200), how it can be drawn |
 | `catalog`, `sources` | the tables and graphs; the files under the root |
 | `clients`, `graphs`, `selection` | who is here, the graph tabs, the nodes the human selected, by key |
 | `graph_open`, `graph_explore`, `graph_find`, `graph_close` | draws in tabs of the agent's own; marks nodes in any tab |
-| `note`, `finding`, `propose` | speaks, posts a claim with its evidence, proposes a step on the human's tab |
+| `note`, `finding`, `propose`, `withdraw` | speaks, posts a claim with its evidence, proposes a step on the human's tab, takes the proposal back |
 | `record`, `wait_for_human` | what everyone ran and said; the human's next note or decision |
 
 - **The human in control:** the session refuses an agent's step on a tab it
   does not own. Paused, an agent's calls wait ten seconds to be resumed, then
   fail with `paused`, never having run. The human's Stop, MCP's
   `notifications/cancelled` and a closed connection all cancel a query.
+- **Listening:** while an agent is in `wait_for_human`, and for 30 seconds after
+  one that heard nothing, its presence is `listening`: the human sees that it
+  waits for them.
 - **Presence:** the server hears that an agent has gone by its event stream
   (`GET /mcp`, which carries no events), and takes it out of the presence
   five seconds later; a client that opened none, after 15 minutes without a

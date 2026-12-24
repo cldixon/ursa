@@ -259,6 +259,7 @@ async fn the_handshake_is_mcps() {
             "note",
             "finding",
             "propose",
+            "withdraw",
             "record",
             "wait_for_human"
         ]
@@ -315,11 +316,25 @@ async fn a_query_is_a_summary_and_the_human_sees_it_run() {
     assert_eq!(said["sample"].as_array().unwrap().len(), 20);
     assert_eq!(said["sample"][3], json!({"n": 3, "t": "x"}));
     assert_eq!(said["graph"], Value::Null);
+    assert_eq!(said["left_out"], 30);
     // In the human's Record, as the agent's.
     let entry = event(&mut you, "activity", |a| a["state"] == "done").await;
     assert_eq!(entry["client"]["name"], "Claude Code", "{entry}");
     assert_eq!(entry["client"]["kind"], "agent");
     assert_eq!(entry["id"], said["entry"]);
+    let whole = agent
+        .ok(
+            "query",
+            json!({"sql": "SELECT value AS n FROM range(0, 50)", "rows": 60}),
+        )
+        .await;
+    assert_eq!(whole["sample"].as_array().unwrap().len(), 50);
+    assert!(whole.get("left_out").is_none(), "{whole}");
+    // Two columns of one type are not edges for that alone.
+    let said = agent
+        .ok("query", json!({"sql": "SELECT 'a' AS code, 'b' AS city"}))
+        .await;
+    assert_eq!(said["graph"], Value::Null, "{said}");
     // A file of the root, and one that can be drawn.
     let said = agent
         .ok("query", json!({"sql": "SELECT src, dst FROM 'ties.csv'"}))
@@ -385,6 +400,7 @@ async fn a_finding_and_a_proposal_reach_the_human_and_the_answers_come_back() {
         .fails("graph_explore", json!({"command": ".hide 1", "graph": tab}))
         .await;
     assert!(why.starts_with("forbidden: "), "{why}");
+    assert!(why.contains("use the propose tool"), "{why}");
     let why = agent
         .fails("graph_explore", json!({"command": ".hide 99"}))
         .await;
@@ -471,6 +487,7 @@ async fn a_finding_and_a_proposal_reach_the_human_and_the_answers_come_back() {
     let keys = &picked["selections"][0]["nodes"];
     assert_eq!(keys.as_array().unwrap().len(), 2, "{picked}");
     assert_eq!(&heard[2]["about"]["selection"]["keys"], keys);
+    assert!(heard[2]["about"]["selection"].get("nodes").is_none());
 
     // The agent answers on that selection.
     agent
@@ -503,6 +520,80 @@ async fn waiting_ends_when_the_human_speaks() {
     });
     assert_eq!(heard["heard"][0]["note"], "Look at 3", "{heard}");
     assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_human_sees_that_it_listens() {
+    let server = Server::start().await;
+    let mut you = human(&server).await;
+    let agent = Agent::connect(&server).await;
+    let state = |p: &Value, state: &str| {
+        let clients = p["clients"].as_array().unwrap();
+        clients
+            .iter()
+            .any(|c| c["kind"] == "agent" && c["state"] == state)
+    };
+    // A look is no wait.
+    agent.ok("wait_for_human", json!({"seconds": 0})).await;
+    let clients = agent.ok("clients", json!({})).await;
+    assert!(state(&clients, "idle"), "{clients}");
+    // A wait that hears something: it listens until then.
+    tokio::join!(agent.ok("wait_for_human", json!({"seconds": 30})), async {
+        event(&mut you, "presence", |p| state(p, "listening")).await;
+        does(&mut you, "note.post", json!({"text": "Look at 3"})).await;
+    });
+    let seen = does(&mut you, "clients", json!({})).await;
+    assert!(state(&seen, "idle"), "{seen}");
+    // One that hears nothing: still so, until its next call.
+    agent.ok("wait_for_human", json!({"seconds": 1})).await;
+    let seen = does(&mut you, "clients", json!({})).await;
+    assert!(state(&seen, "listening"), "{seen}");
+    agent.ok("query", json!({"sql": "SELECT 1 AS a"})).await;
+    let seen = does(&mut you, "clients", json!({})).await;
+    assert!(state(&seen, "idle"), "{seen}");
+    // Paused, it may still listen; its connection closed, it does not.
+    let wait = rpc(
+        "tools/call",
+        json!({"name": "wait_for_human", "arguments": {"seconds": 30}}),
+    );
+    let stream = begin(&server, "POST", &agent.headers(), &wait).await;
+    event(&mut you, "presence", |p| state(p, "listening")).await;
+    drop(stream);
+    event(&mut you, "presence", |p| state(p, "idle")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proposal_is_for_the_humans_tab_whatever_they_look_at() {
+    let server = Server::start().await;
+    let mut you = human(&server).await;
+    let agent = Agent::connect(&server).await;
+    let tab = does(&mut you, "graph.open", json!({"text": EDGES, "new": true})).await;
+    let mine = agent.ok("graph_open", json!({"text": EDGES})).await;
+    // They opened the agent's tab, from a finding.
+    does(&mut you, "graph.focus", json!({"graph": mine["graph"]})).await;
+    let step = json!({"command": ".hide 4", "summary": "Without 4"});
+    let said = agent.ok("propose", step.clone()).await;
+    assert_eq!(said["graph"], tab["graph"], "{said}");
+    let mut own = step.clone();
+    own["graph"] = mine["graph"].clone();
+    let why = agent.fails("propose", own).await;
+    assert!(why.contains("graph_explore"), "{why}");
+    assert!(why.contains(tab["graph"].as_str().unwrap()), "{why}");
+    let back = agent.ok("withdraw", json!({"proposal": said["id"]})).await;
+    assert_eq!(back["state"], "withdrawn", "{back}");
+    let mut old = step.clone();
+    old["version"] = json!(7);
+    let said = agent.ok("propose", old).await;
+    assert_eq!(said["state"], "stale", "{said}");
+    assert!(
+        said["why"].as_str().unwrap().contains("version 1"),
+        "{said}"
+    );
+    // With two tabs of theirs, the one they look at, or else it asks.
+    does(&mut you, "graph.open", json!({"text": EDGES, "new": true})).await;
+    does(&mut you, "graph.focus", json!({"graph": mine["graph"]})).await;
+    let why = agent.fails("propose", step).await;
+    assert!(why.contains("name one with graph"), "{why}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

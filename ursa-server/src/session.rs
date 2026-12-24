@@ -94,9 +94,11 @@ pub(crate) struct SessionHandle {
 type Current = Arc<Mutex<Option<(Value, watch::Sender<bool>)>>>;
 
 /// The ops a host sends its session for a connection, not for a client:
-/// joining and leaving (§4.8's presence).
+/// joining and leaving (§4.8's presence), and an agent's starting (`true`)
+/// or ending to listen for the human.
 pub(crate) const JOIN: &str = "~join";
 pub(crate) const LEAVE: &str = "~leave";
+pub(crate) const LISTENING: &str = "~listening";
 
 /// The connections attached to a session, as their writers' queues: weak,
 /// so that a closed connection's writer still ends.
@@ -307,8 +309,10 @@ impl Actor {
                                 }
                             }
                         };
-                        // Joining, leaving and saying hello are never held.
-                        let holdable = !matches!(job.op.as_str(), LEAVE | JOIN | "hello");
+                        // Joining, leaving, listening and saying hello are
+                        // never held.
+                        let holdable =
+                            !matches!(job.op.as_str(), LEAVE | JOIN | LISTENING | "hello");
                         if session.agents_paused() && is_agent(&job) && holdable {
                             held.push_back(job);
                             continue;
@@ -323,6 +327,11 @@ impl Actor {
                             }
                             LEAVE => {
                                 session.leave(job.args.as_str().unwrap_or(""));
+                                Ok(Reply::default())
+                            }
+                            LISTENING => {
+                                let id = job.client.as_ref().and_then(|c| c["id"].as_str());
+                                session.listening(id.unwrap_or(""), job.args == true);
                                 Ok(Reply::default())
                             }
                             _ => {
