@@ -344,14 +344,14 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 34px;
+  min-height: 34px;
   padding: 0 4px 0 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--input-bg, var(--bg));
 }
 .hx-field:focus-within { border-color: color-mix(in srgb, var(--hx-you) 70%, var(--border)); }
-.hx-input { flex: 1; min-width: 0; border: 0; background: none; color: var(--fg); font: 12.5px/1 var(--mono); outline: none; }
+.hx-input { flex: 1; min-width: 0; border: 0; background: none; color: var(--fg); font: 12.5px/1.5 var(--mono); outline: none; max-height: 9.2em; padding: 6px 0; resize: none; }
 .hx-input::placeholder { color: var(--muted); opacity: 0.85; font-family: var(--ursa-font-sans, system-ui, sans-serif); }
 .console-page .hx-input:focus-visible { outline: none; }
 .hx-send {

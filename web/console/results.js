@@ -53,8 +53,13 @@
 //   leaves it); a `.graph` proposal's new graph is shown in a tab of its own
 //   meanwhile. exitPreview(), applyProposal(p) (the change is drawn: the one
 //   agent change the human chose), showGraph(id), and on("preview", fn).
+// - For the log layout (URSA-95): openResult(entry) opens a tab on a result
+//   the session keeps that this page did not run (an agent's, or this page's
+//   before a reload), and command(line) runs a graph command (`.graph …` in a
+//   tab of its own; `.expand 2` and the rest on the graph drawn).
+import { tableFromIPC } from "./vendor/arrow.mjs";
 import { createTable, PAGE } from "./table.js";
-import { createPane } from "/graph-pane.js";
+import { createPane, PANE_COMMANDS } from "/graph-pane.js";
 import { paired } from "./paired.js";
 
 const FORMATS = [
@@ -470,7 +475,8 @@ export function createResults({ mount, session }) {
     tab.button.remove();
     tab.panel.remove();
     tab.closed = true;
-    const freed = tab.dropped || !tab.id ? Promise.resolve() : direct("close", { result: tab.id }).catch(() => {});
+    // A result another client ran (openResult) is theirs: only its tab goes.
+    const freed = tab.dropped || !tab.id || tab.borrowed ? Promise.resolve() : direct("close", { result: tab.id }).catch(() => {});
     if (selected === tab) {
       selected = null;
       const next = then === undefined ? tabs[Math.min(at, tabs.length - 1)] : then;
@@ -518,7 +524,7 @@ export function createResults({ mount, session }) {
   /**
    * Run `sql`: a tab for its result, or its notices for a statement with no
    * columns. With `replace`, the new tab takes that tab's place. With
-   * `errorShownBy` ("editor"), an error is shown in full there, so the line
+   * `errorShownBy` ("editor", or "log"), an error is shown in full there, so the line
    * here only says what failed and where to look (URSA-92). Resolves to
    * {tab} or {notices} or {error}.
    */
@@ -532,6 +538,8 @@ export function createResults({ mount, session }) {
     } catch (e) {
       const cancelled = e.kind === "cancelled";
       if (cancelled) showMessage({ kind: "info", text: `Cancelled: ${label}` });
+      // (The log is beside this panel, and its entry has the error in full.)
+      else if (errorShownBy === "log") showMessage(null);
       else if (errorShownBy) showMessage({ kind: "error", text: `Failed: ${label}. The error is shown in the ${errorShownBy}.` });
       else {
         showMessage({ kind: "error", text: e.message });
@@ -558,6 +566,64 @@ export function createResults({ mount, session }) {
     select(tab);
     say(`${tab.id}: ${count(reply.rows, "row")}, ${count(reply.columns.length, "column")}${reply.graph ? ", and a graph" : ""}`);
     return { tab: api(tab) };
+  }
+
+  /**
+   * A tab on a result the session keeps that this page has none for: `entry`
+   * is its query's entry in the Record ({result, summary, rows, ms, client}).
+   * Its columns are read from its first page (`fetch`). Resolves to the tab;
+   * rejects with `not_found` once the session has dropped it.
+   */
+  async function openResult(entry) {
+    const have = tabs.find((t) => t.id === entry.result && !t.dropped);
+    if (have) return api(have);
+    const first = (await direct("fetch", { result: entry.result, offset: 0, rows: PAGE })).arrow;
+    const columns = tableFromIPC(first).schema.fields.map((f) => ({ name: f.name, type: String(f.type), nullable: f.nullable, metadata: Object.fromEntries(f.metadata ?? []) }));
+    // Another call may have opened it meanwhile.
+    const again = tabs.find((t) => t.id === entry.result && !t.dropped);
+    if (again) return api(again);
+    const tab = addTab(entry.summary ?? "", { result: entry.result, rows: entry.rows ?? 0, columns, ms: entry.ms ?? 0, arrow: first, graph: null });
+    tab.owner = entry.client ?? null;
+    tab.borrowed = !paired.isMe(entry.client);
+    tab.parts.owner.dataset.owner = ownerKind(tab.owner);
+    return api(tab);
+  }
+
+  /** Whether `line` is a command the graph pane runs (`.graph karate`, `.expand 2`). */
+  const isGraphCommand = (line) => PANE_COMMANDS.includes(line.trim().split(/\s+/)[0]);
+
+  /**
+   * Run a graph command: `.graph …` draws in a graph tab of its own (a bare
+   * `.graph` draws the result shown); the others act on the graph drawn.
+   * Resolves to {out}; rejects with what went wrong.
+   */
+  async function command(line) {
+    line = line.trim().replace(/;\s*$/, "");
+    const text = line.replace(/^\.graph\b\s*/, "");
+    if (/^\.graph\b/.test(line) && !/^(history|detail)\b/i.test(text)) {
+      if (!text) {
+        const shown = selected?.viewTabs?.graph ? selected : [...tabs].reverse().find((t) => t.viewTabs?.graph && !t.dropped);
+        if (!shown) throw new Error("no result to draw: run a query first, or name a graph (.graph karate)");
+        select(shown);
+        await showView(shown, "graph");
+        return { out: "" };
+      }
+      if (!tabbed()) return stepped(await exec(line));
+      const r = await session.run("graph.open", { text, new: true, title: shorten(text) }, { label: shorten(line, 48) });
+      const tab = tabOfGraph(r.graph) ?? addGraphTab({ ...(paired.graph(r.graph) ?? {}), id: r.graph, title: r.title ?? shorten(text), owner: r.owner ?? paired.me });
+      tab.version = r.version ?? null;
+      tab.sent = { ugr: r.ugr, positions: r.positions, skipped: r.skipped };
+      select(tab);
+      await tab.pending;
+      return { out: "" };
+    }
+    if (!drawnFor || !pane?.isOpen()) throw new Error(`${line.split(/\s+/)[0]} acts on the graph shown: draw one first`);
+    return stepped(await exec(line));
+  }
+  const plain = (s) => String(s ?? "").replace(/\x1b\[[0-9;]*m/g, "").trim();
+  function stepped(r) {
+    if (!r?.ok) throw new Error(plain(r?.error ?? r?.err) || "it could not run");
+    return { out: plain(r.out) };
   }
 
   // ---------------------------------------------------------------- export
@@ -1331,6 +1397,9 @@ export function createResults({ mount, session }) {
 
   return {
     run,
+    openResult,
+    command,
+    isGraphCommand,
     /** The open tabs, in order. */
     tabs: () => tabs.map(api),
     /** The tab shown, or null. */

@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="/console/editor.css">
   <link rel="stylesheet" href="/console/history.css">
   <link rel="stylesheet" href="/console/inspector.css">
+  <link rel="stylesheet" href="/console/log.css">
   <link rel="modulepreload" href="/console/vendor/codemirror.mjs">
   <script type="module" src="/console/console.js"></script>
   <script type="module" src="/console/editor.js"></script>
@@ -42,10 +43,16 @@
               aria-label="Sources and catalog" title="Show or hide the sources and catalog">
         <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></g><path class="fill" d="M5 6.5h3.5v11H5z"/></svg>
       </button>
+      <!-- The log layout (URSA-95); its rail comes back here. -->
+      <button id="to-log" type="button" class="icon-button" aria-label="Switch to the log layout" title="The log: the Record beside a large canvas">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4.5h8l3 3v12h-11Z"/><path d="M9.5 10.5h5M9.5 13.5h5M9.5 16.5h3"/></g></svg>
+      </button>
     </div>
     <a class="brand" href="/console/" title="Ursa Console">
       <span class="label"><b>Ursa</b> <span class="label-rest">Console</span></span>
     </a>
+    <!-- What the session is of: its root's name and path (the log layout's header). -->
+    <div id="identity" class="identity" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6"><ellipse cx="12" cy="6" rx="7" ry="2.8"/><path d="M5 6v12c0 1.5 3.1 2.8 7 2.8s7-1.3 7-2.8V6M5 12c0 1.5 3.1 2.8 7 2.8s7-1.3 7-2.8"/></g></svg><span id="identity-name" class="identity-name"></span><bdi id="identity-path" class="identity-path"></bdi></div>
     <div class="console-head-side right">
       <!-- Paired mode (§4.8): the agents in the session, what each does, and
            Pause; then you (presence.js). Hidden with no agent. -->
@@ -67,6 +74,21 @@
        column away). Under 1024px the side columns become drawers. Each
        panel's body (data-mount) is where its issue mounts its UI. -->
   <div id="console" class="console">
+    <!-- The log layout's rail (log.js): hidden in the workspace. -->
+    <nav id="rail" class="rail" aria-label="Views" tabindex="-1">
+      <button id="rail-log" type="button" class="rail-button" aria-current="true" aria-label="Log" title="Log: the Record beside the canvas">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4.5h8l3 3v12h-11Z"/><path d="M9.5 10.5h5M9.5 13.5h5M9.5 16.5h3"/></g></svg>
+      </button>
+      <button id="rail-graph" type="button" class="rail-button" aria-label="Graph workspace" title="Graph: the workspace, with the editor, the result tabs and the inspector">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="6" cy="6.5" r="2.2"/><circle cx="18" cy="8.5" r="2.2"/><circle cx="10" cy="18" r="2.2"/><path d="M8.2 6.9l7.6 1.2M6.8 8.6l2.5 7.3M16.6 10.3l-5.2 6"/></g></svg>
+      </button>
+      <button id="rail-files" type="button" class="rail-button" aria-label="Files and catalog" aria-expanded="false" aria-controls="left" title="Files: the sources and the catalog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      </button>
+      <button id="rail-search" type="button" class="rail-button" aria-label="Search the graph" title="Search: find nodes in the graph shown (/)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="11" cy="11" r="5.5"/><path d="M15.2 15.2 19.5 19.5"/></g></svg>
+      </button>
+    </nav>
     <aside id="left" class="column side left" aria-label="Sources and catalog">
       <section id="sources" class="panel" aria-labelledby="sources-title" tabindex="-1" data-panel="sources">
         <h2 class="panel-head"><button type="button" id="sources-title" class="panel-toggle" aria-expanded="true" aria-controls="sources-body"><svg class="chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Sources</button></h2>
@@ -96,6 +118,9 @@
          aria-label="Resize the sources and catalog" data-split="left-width"></div>
 
     <main id="main" class="column main" aria-label="Query">
+      <!-- The log layout's canvas: its head and its SQL view (log.js). -->
+      <div id="canvas-head" class="canvas-head"></div>
+      <div id="canvas-text" class="canvas-text" hidden></div>
       <section id="editor" class="panel" aria-labelledby="editor-title" tabindex="-1" data-panel="editor">
         <h2 class="panel-head"><button type="button" id="editor-title" class="panel-toggle" aria-expanded="true" aria-controls="editor-body"><svg class="chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Editor</button></h2>
         <div id="editor-body" class="panel-body" data-mount="editor">

@@ -7,6 +7,7 @@
 //   useQuery("SELECT * FROM t LIMIT 100", { from: "catalog" });
 //
 // In order, the first that is there:
+// (In the log layout, the log's composer, before any of these.)
 // 1. the Editor (URSA-13): `ursaConsole.editor.insert(text, {statement:
 //    true})`, which puts it on a line of its own at the end, selected;
 // 2. the Results panel (URSA-14): `ursaConsole.run(text)`, which runs it into
@@ -20,13 +21,18 @@
 // edited (the Catalog's tables and graphs).
 //
 // It resolves to what happened: {how: "inserted" | "inserted and run" |
-// "run" | "ran" | "copied" | "failed", rows?, ms?, error?}, which the
+// "composed" | "ran in the log" | "run" | "ran" | "copied" | "failed", rows?, ms?, error?}, which the
 // panels show.
 import { session } from "./session.js";
 
 /** Hand `text` (SQL, or a dot-command) to the editor, or run it. */
 export async function useQuery(text, { label, run = false } = {}) {
   const ursa = window.ursaConsole ?? {};
+  // The log layout (log.js) shows no editor: its composer takes the text.
+  if (ursa.layout?.layout() === "log" && ursa.record?.compose) {
+    await ursa.record.compose(text, { run });
+    return { how: run ? "ran in the log" : "composed" };
+  }
   const editor = ursa.editor;
   if (editor && typeof editor.insert === "function") {
     // A statement of its own: on its own line at the end, selected, and
@@ -59,6 +65,10 @@ export async function useQuery(text, { label, run = false } = {}) {
 /** What happened, in a few words, for a panel's note. */
 export function describe(outcome, text) {
   switch (outcome.how) {
+    case "composed":
+      return `In the composer: ${text}`;
+    case "ran in the log":
+      return `Ran in the log: ${text}`;
     case "inserted":
       return `In the editor: ${text}`;
     case "inserted and run":
