@@ -9,7 +9,8 @@
 //
 // On a graph of up to CHOOSE_MOVING nodes the choice is made again each frame.
 // On a larger one, while the view moves, the names there are follow their
-// nodes, and the choice is made again once it has rested for REST_MS.
+// nodes, and the choice is made again once it has rested for REST_MS, in a
+// task of its own.
 
 /** The most nodes whose names are chosen again every frame. */
 const CHOOSE_MOVING = 5000;
@@ -130,10 +131,11 @@ export function createNames({ stage, canvas, dpr, view, nodes, text, marked, rea
     /** After a frame; `moving` is whether the camera or the nodes are. */
     frame(moving) {
       if (!ready()) return clear();
-      if (!moving || nodes() <= CHOOSE_MOVING) return choose();
+      if (nodes() <= CHOOSE_MOVING) return choose();
+      // Never in the frame itself, which a click waits for.
       follow();
       clearTimeout(timer);
-      timer = setTimeout(() => ready() && choose(), REST_MS);
+      timer = setTimeout(() => ready() && choose(), moving ? REST_MS : 0);
     },
     /** The nodes have other indexes or names (a delta): nothing is kept. */
     clear,
