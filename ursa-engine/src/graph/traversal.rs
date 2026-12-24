@@ -1946,7 +1946,16 @@ pub fn batch(
 ) -> Result<RecordBatch> {
     let columns = Columns::all(schema);
     batch_masked(
-        topology, ids, traversal, nodes, None, weights, edge_row, &columns, None,
+        topology,
+        ids,
+        traversal,
+        nodes,
+        None,
+        weights,
+        edge_row,
+        &columns,
+        None,
+        &mut || {},
     )
     .map(|(batch, _)| batch)
 }
@@ -1960,7 +1969,9 @@ pub fn batch(
 /// batch, what a front end should say about it: a run that stopped at its
 /// `max_iter` (`personalized_pagerank`) or `max_paths`
 /// (`all_shortest_paths`). `labels` are those of a call that takes them
-/// ([`TraversalParamType::Labels`]).
+/// ([`TraversalParamType::Labels`]). `searched` is called once, when the
+/// search is done and only the columns are left to build, so a caller can time
+/// the two apart.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn batch_masked(
     topology: &Topology,
@@ -1972,6 +1983,7 @@ pub(crate) fn batch_masked(
     edge_row: &dyn Fn(u32) -> u64,
     columns: &Columns,
     left_out: Option<&Masked>,
+    searched: &mut dyn FnMut(),
 ) -> Result<(RecordBatch, Vec<Caveat>)> {
     let mut caveats = Vec::new();
     // A column, built when it is asked for.
@@ -2470,6 +2482,7 @@ pub(crate) fn batch_masked(
             }
         }
     };
+    searched();
     let mut builds: Vec<Option<Build>> = builds.into_iter().map(Some).collect();
     let batch = columns.batch(rows, |i| {
         let build = builds.get_mut(i).and_then(Option::take).ok_or_else(|| {

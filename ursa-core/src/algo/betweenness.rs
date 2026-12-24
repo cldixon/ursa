@@ -12,9 +12,9 @@
 //! ([`betweenness_weighted`]) counts equal-cost alternate paths as ties only when
 //! their total costs are *exactly* float-equal.
 //!
-//! Exact is `O(n · m)`. `sample = Some(frac)` runs Brandes from a `seed`-shuffled
-//! subset of `⌈frac · n⌉` sources and scales the result by `n / k` (the
-//! Brandes–Pich estimator); a shuffled subset (not a layout-correlated stride) is
+//! Exact is `O(n · m)`. `sample = Some(frac)` runs Brandes from a `seed`-derived
+//! random subset of `⌈frac · n⌉` sources and scales the result by `n / k` (the
+//! Brandes–Pich estimator); a random subset (not a layout-correlated stride) is
 //! unbiased, and the seed makes it reproducible. Sources run in parallel over
 //! fixed-size chunks whose partial vectors are combined in a fixed order, so the
 //! total is identical run to run at any thread count.
@@ -31,10 +31,10 @@ use std::collections::BinaryHeap;
 
 use crate::parallel::*;
 
-use super::bfs::TotalF64;
+use super::bfs::{TentativeDistances, TotalF64};
 use super::closeness::{EveryNode, NodeSlots};
 use super::linked::Linked;
-use super::rng::{shuffled_order, DEFAULT_SEED};
+use super::rng::{sampled_order, DEFAULT_SEED};
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// Brandes chunk size: each chunk of this many sources is summed into its own
@@ -286,22 +286,29 @@ fn reverse_accumulate(
     }
 }
 
-/// One node's unweighted Brandes state. Kept together (rather than as parallel
-/// `dist`/`sigma`/`delta` arrays) because both passes touch all three for a node
-/// at once: on graphs larger than cache, that is one memory access per visited
-/// edge instead of up to three.
-#[derive(Clone, Copy)]
-struct NodeState {
-    sigma: f64,
-    delta: f64,
-    dist: i32,
-}
+/// One node's unweighted Brandes state: its three words. Kept together (rather
+/// than as parallel arrays) because both passes touch all three for a node at
+/// once: on graphs larger than cache, that is one memory access per visited edge
+/// instead of up to three.
+///
+/// `SIGMA` and `DELTA` are the bits of an `f64`. `DEPTH` is the hop distance
+/// plus one, 0 while the node is not reached. So the clean state is all zero
+/// bits, and an array of integers rather than a struct is what lets `vec!` take
+/// it zeroed from the allocator: a pass writes only the pages it reaches, where
+/// filling the scratch wrote 24 bytes per node of the graph for each thread
+/// before the first source ran (URSA-100).
+type NodeState = [u64; 3];
+const SIGMA: usize = 0;
+const DELTA: usize = 1;
+const DEPTH: usize = 2;
 
-const CLEAN: NodeState = NodeState {
-    sigma: 0.0,
-    delta: 0.0,
-    dist: -1,
-};
+const CLEAN: NodeState = [0; 3];
+
+/// Add `x` to the `f64` whose bits `word` holds.
+#[inline(always)]
+fn add_to(word: &mut u64, x: f64) {
+    *word = (f64::from_bits(*word) + x).to_bits();
+}
 
 /// Reusable per-source scratch for unweighted Brandes. Held clean between sources:
 /// every source resets exactly the nodes it visited (recorded in `order`, which
@@ -327,7 +334,7 @@ impl BrandesState for BrandesScratch {
         &self.order
     }
     fn delta(&self, w: u32) -> f64 {
-        self.node[w as usize].delta
+        f64::from_bits(self.node[w as usize][DELTA])
     }
     fn reset(&mut self) {
         for &w in self.order.iter() {
@@ -343,14 +350,16 @@ impl BrandesState for BrandesScratch {
 /// node's list is read newest first; within one node the order does not
 /// change the result, since each predecessor receives the same value.
 struct Preds {
-    /// The newest entry of each node's list, or [`Preds::NONE`].
+    /// The newest entry of each node's list, plus one; [`Preds::NONE`] (zero)
+    /// for an empty list, so a clean array is zeroed memory (URSA-100).
     head: Vec<u32>,
-    /// Each entry: a predecessor, and the entry after it in its list.
+    /// Each entry: a predecessor, and the entry after it in its list (as
+    /// `head` names it).
     entries: Vec<(u32, u32)>,
 }
 
 impl Preds {
-    const NONE: u32 = u32::MAX;
+    const NONE: u32 = 0;
 
     fn new(n: usize) -> Self {
         Preds {
@@ -362,8 +371,8 @@ impl Preds {
     /// Add `v` to `w`'s predecessors.
     #[inline(always)]
     fn push(&mut self, w: u32, v: u32) {
-        let at = u32::try_from(self.entries.len()).expect("predecessor entries fit a u32");
         self.entries.push((v, self.head[w as usize]));
+        let at = u32::try_from(self.entries.len()).expect("predecessor entries fit a u32");
         self.head[w as usize] = at;
     }
 
@@ -379,7 +388,7 @@ impl Preds {
     fn each(&self, w: u32, mut f: impl FnMut(u32)) {
         let mut at = self.head[w as usize];
         while at != Self::NONE {
-            let (v, next) = self.entries[at as usize];
+            let (v, next) = self.entries[at as usize - 1];
             f(v);
             at = next;
         }
@@ -394,9 +403,10 @@ impl Preds {
     }
 }
 
-/// Reusable per-source scratch for weighted (Dijkstra) Brandes.
+/// Reusable per-source scratch for weighted (Dijkstra) Brandes. Clean is all
+/// zero bits, as the unweighted scratch's ([`NodeState`]).
 struct BrandesWeightedScratch {
-    dist: Vec<f64>,
+    dist: TentativeDistances,
     sigma: Vec<f64>,
     delta: Vec<f64>,
     preds: Preds,
@@ -408,7 +418,7 @@ struct BrandesWeightedScratch {
 impl BrandesWeightedScratch {
     fn new(n: usize) -> Self {
         BrandesWeightedScratch {
-            dist: vec![f64::INFINITY; n],
+            dist: TentativeDistances::new(n),
             sigma: vec![0.0f64; n],
             delta: vec![0.0f64; n],
             preds: Preds::new(n),
@@ -430,7 +440,7 @@ impl BrandesState for BrandesWeightedScratch {
         // The heap is already drained by the Dijkstra loop.
         for &w in self.order.iter() {
             let wi = w as usize;
-            self.dist[wi] = f64::INFINITY;
+            self.dist.clear(w);
             self.sigma[wi] = 0.0;
             self.delta[wi] = 0.0;
             self.settled[wi] = false;
@@ -541,31 +551,28 @@ fn brandes_from(
 ) {
     let BrandesScratch { node, order } = sc;
 
-    node[s as usize].dist = 0;
-    node[s as usize].sigma = 1.0;
+    node[s as usize][DEPTH] = 1;
+    node[s as usize][SIGMA] = 1.0f64.to_bits();
     order.push(s);
 
     let mut head = 0;
     while head < order.len() {
         let v = order[head];
         head += 1;
-        let NodeState {
-            sigma: sv,
-            dist: dv,
-            ..
-        } = node[v as usize];
+        let [sv, _, dv] = node[v as usize];
+        let sv = f64::from_bits(sv);
         // Visit each out-neighbour `w`; under a mask, masked-out rows are skipped
         // (the subgraph's shortest-path counts).
         topo.for_each_neighbor(v, Direction::Out, mask, |w| {
             let nw = &mut node[w as usize];
-            // First time we reach w: set its distance and enqueue.
-            if nw.dist < 0 {
-                nw.dist = dv + 1;
+            // First time we reach w: set its depth and enqueue.
+            if nw[DEPTH] == 0 {
+                nw[DEPTH] = dv + 1;
                 order.push(w);
             }
             // w is one hop further along a shortest path through v.
-            if nw.dist == dv + 1 {
-                nw.sigma += sv;
+            if nw[DEPTH] == dv + 1 {
+                add_to(&mut nw[SIGMA], sv);
             }
         });
     }
@@ -574,16 +581,16 @@ fn brandes_from(
     // packed node state. The source is `order[0]`; it has no predecessors and no
     // dependency of its own, so the walk stops before it.
     for &w in order[1..].iter().rev() {
-        let NodeState {
-            sigma: sw,
-            delta: dw,
-            dist: dpw,
-        } = node[w as usize];
+        let [sw, dw, dpw] = node[w as usize];
+        let (sw, dw) = (f64::from_bits(sw), f64::from_bits(dw));
         let coeff = (1.0 + dw) / sw;
         topo.for_each_neighbor(w, Direction::In, mask, |v| {
             let nv = &mut node[v as usize];
-            if nv.dist == dpw - 1 {
-                nv.delta += nv.sigma * coeff;
+            // `w` is not the source, so `dpw - 1` is at least 1: never the depth
+            // of a node not reached.
+            if nv[DEPTH] == dpw - 1 {
+                let sigma = f64::from_bits(nv[SIGMA]);
+                add_to(&mut nv[DELTA], sigma * coeff);
             }
         });
         if let Some(bc) = bc.as_deref_mut() {
@@ -691,7 +698,7 @@ fn brandes_from_weighted(
         heap,
     } = sc;
 
-    dist[s as usize] = 0.0;
+    dist.set(s, 0.0);
     sigma[s as usize] = 1.0;
     heap.push(Reverse((TotalF64(0.0), s)));
 
@@ -711,14 +718,15 @@ fn brandes_from_weighted(
                 continue;
             }
             let nd = du + weights[e as usize];
-            if nd < dist[w_node as usize] {
+            let known = dist.get(w_node);
+            if nd < known {
                 // Strictly shorter: reset counts and predecessors.
-                dist[w_node as usize] = nd;
+                dist.set(w_node, nd);
                 sigma[w_node as usize] = sigma[u as usize];
                 preds.clear(w_node);
                 preds.push(w_node, u);
                 heap.push(Reverse((TotalF64(nd), w_node)));
-            } else if nd == dist[w_node as usize] {
+            } else if nd == known {
                 // Equal-cost alternate path: accumulate.
                 sigma[w_node as usize] += sigma[u as usize];
                 preds.push(w_node, u);
@@ -733,11 +741,12 @@ fn brandes_from_weighted(
 /// `None` → every node; `Some(frac)` → a deterministic, seed-derived random subset
 /// of `⌈frac · n⌉` sources, at least one when `n > 0`.
 ///
-/// A `seed`-shuffled subset (not an evenly-strided one): dense index order is
+/// A `seed`-derived random subset (not an evenly-strided one): dense index order is
 /// first-seen input order, which correlates with data layout (files sorted by
 /// community / crawl order), so a stride would be a *biased* sample for the
-/// Brandes–Pich `n/k` estimator. `shuffled_order(n, seed)[..k]` is unbiased and
-/// still fully reproducible given the seed. The subset is drawn over the
+/// Brandes–Pich `n/k` estimator. [`sampled_order`] is unbiased, still fully
+/// reproducible given the seed, and costs `O(k)`, not a shuffle of every node
+/// (URSA-100). The subset is drawn over the
 /// original node ids ([`Topology::original_ids`]), so a locality relabel
 /// (#172) samples the same nodes.
 pub(super) fn sample_sources(topo: &Topology, frac: Option<f64>, seed: Option<u64>) -> Vec<u32> {
@@ -750,10 +759,9 @@ pub(super) fn sample_sources(topo: &Topology, frac: Option<f64>, seed: Option<u6
             if k == 0 {
                 return Vec::new();
             }
-            let order = shuffled_order(n, seed.unwrap_or(DEFAULT_SEED));
-            order[..k]
-                .iter()
-                .map(|&o| topo.node_of_original(o))
+            sampled_order(n, k, seed.unwrap_or(DEFAULT_SEED))
+                .into_iter()
+                .map(|o| topo.node_of_original(o))
                 .collect()
         }
     }
@@ -1039,7 +1047,7 @@ mod tests {
             betweenness(&t, None, Some(0.5), Some(7)),
             "same seed must give the same sampled estimate"
         );
-        // sample_sources picks a seed-shuffled subset, so different seeds generally
+        // sample_sources picks a seed-derived subset, so different seeds generally
         // pick different sources (and here different estimates).
         let a = sample_sources(&Topology::build(7, vec![], vec![]), Some(0.5), Some(1));
         let b = sample_sources(&Topology::build(7, vec![], vec![]), Some(0.5), Some(2));

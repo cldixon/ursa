@@ -888,21 +888,23 @@ impl IndexCache {
                 // Reading a file and checking it is blocking work.
                 let loaded = crate::run_blocking(move || {
                     let loaded = IndexStore::load(&store, &key, &reader);
-                    loaded.map(|(index, size)| (index, size, store))
+                    loaded.map(|(index, size, times)| (index, size, times, store))
                 })
                 .await
                 .ok()
                 .flatten();
-                if let Some((index, size, store)) = loaded {
+                if let Some((index, size, times, store)) = loaded {
                     loads.fetch_add(1, Ordering::Relaxed);
                     notifier.say(NoticeLevel::All, || {
                         format!(
-                            "loaded the index for {} ({} edges) from {} ({}){}",
+                            "loaded the index for {} ({} edges) from {} ({}){}{}",
                             info.graph(),
                             notices::count(index.topology.n_edges() as u64),
                             store.database(),
                             notices::size(size),
-                            took(started)
+                            took(started),
+                            // Where the load spent its time (URSA-100).
+                            times.map_or(String::new(), |t| format!(": {t}"))
                         )
                     });
                     return Ok(index);

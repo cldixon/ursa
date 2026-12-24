@@ -21,7 +21,10 @@
 //!   nothing. So are a `SET` of the limit below what is already stored
 //!   (#353), and a limit Ursa 0.8 or 0.9 saved in the database, which is no
 //!   longer applied.
-//! - `all`: also every build, load and store, however quick.
+//! - `all`: also every build, load and store, however quick, and where a
+//!   load and a point query (`hop`, `shortest_path`, …) spent their time:
+//!   the stored index's opening and its checks, then the index, the id
+//!   lookup, the search and the rows of the result (URSA-100).
 //! - `off`: nothing.
 //!
 //! A notice decided on a background thread (a failed write, a chunk appended
@@ -253,6 +256,18 @@ pub fn duration(duration: Duration) -> String {
     }
 }
 
+/// `duration` for people, for a phase that may take microseconds: `0.012 ms`,
+/// `3.4 ms`, `127 ms`, then as [`duration`] from a second up.
+pub fn phase(duration: Duration) -> String {
+    let ms = duration.as_secs_f64() * 1e3;
+    match ms {
+        ..1.0 => format!("{ms:.3} ms"),
+        ..100.0 => format!("{ms:.1} ms"),
+        ..1000.0 => format!("{ms:.0} ms"),
+        _ => self::duration(duration),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,5 +325,9 @@ mod tests {
         assert_eq!(count(12_345), "12.3K");
         assert_eq!(duration(Duration::from_millis(30_700)), "30.7 s");
         assert_eq!(duration(Duration::from_secs(245)), "4 min 5 s");
+        assert_eq!(phase(Duration::from_micros(12)), "0.012 ms");
+        assert_eq!(phase(Duration::from_micros(3_420)), "3.4 ms");
+        assert_eq!(phase(Duration::from_millis(127)), "127 ms");
+        assert_eq!(phase(Duration::from_millis(1_500)), "1.5 s");
     }
 }

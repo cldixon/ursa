@@ -1228,6 +1228,52 @@ async fn verified_index(
     }
 }
 
+/// The phases of one call and what each took, for its notice at
+/// `ursa.notices = 'all'` (URSA-100). At any other level the clock is not read
+/// and nothing is kept.
+struct Phases {
+    last: Option<Instant>,
+    took: Vec<(&'static str, Duration)>,
+}
+
+impl Phases {
+    fn start(notifier: &Notifier) -> Self {
+        Self {
+            last: phase_clock(notifier),
+            took: Vec::new(),
+        }
+    }
+
+    /// `phase` ends now, and the next begins.
+    fn done(&mut self, phase: &'static str) {
+        if let Some(last) = &mut self.last {
+            let now = Instant::now();
+            self.took.push((phase, now - *last));
+            *last = now;
+        }
+    }
+
+    /// `hop on g took 13.1 ms: index 12.0 ms, id lookup 0.040 ms, …`.
+    fn say(&self, notifier: &Notifier, call: &str) {
+        if self.last.is_none() {
+            return;
+        }
+        notifier.say(NoticeLevel::All, || {
+            let took: Vec<String> = self
+                .took
+                .iter()
+                .map(|(phase, took)| format!("{phase} {}", crate::notices::phase(*took)))
+                .collect();
+            let all: Duration = self.took.iter().map(|(_, took)| *took).sum();
+            format!(
+                "{call} took {}: {}",
+                crate::notices::phase(all),
+                took.join(", ")
+            )
+        });
+    }
+}
+
 /// What a [`GraphTraversalExec`] computes, besides its children.
 #[derive(Debug, Clone)]
 struct TraversalShape {
@@ -1392,6 +1438,10 @@ impl ExecutionPlan for GraphTraversalExec {
         let schema = Arc::clone(shape.columns.schema());
         let batch_size = context.session_config().batch_size();
         let run = async move {
+            // Where the call spends its time, said at `ursa.notices = 'all'`
+            // (URSA-100).
+            let notifier = Notifier::of(context.session_config());
+            let mut phases = Phases::start(&notifier);
             let (index, weights) = match weighted {
                 None => (unweighted_index(&shape.edges, input, &context).await?, None),
                 Some(w) => {
@@ -1399,6 +1449,7 @@ impl ExecutionPlan for GraphTraversalExec {
                     (index, Some(weights))
                 }
             };
+            phases.done("index");
             let spec = shape.traversal.spec();
             let mut nodes = Vec::with_capacity(node_plans.len());
             let mut labels = None;
@@ -1406,7 +1457,6 @@ impl ExecutionPlan for GraphTraversalExec {
                 let columns: Vec<usize> = (0..param.columns()).collect();
                 let batches = drain(plan, &columns, &context).await?;
                 let from_query = shape.from_query.get(i).copied().unwrap_or(true);
-                let notifier = Notifier::of(context.session_config());
                 if param.ty == TraversalParamType::Labels {
                     let column = |c: usize| batches.iter().map(|b| Arc::clone(&b[c])).collect();
                     let ids = node_ids(&shape, param, &index, column(0), from_query, &notifier)?;
@@ -1423,6 +1473,7 @@ impl ExecutionPlan for GraphTraversalExec {
                     nodes.push(node_ids(&shape, param, &index, ids, from_query, &notifier)?);
                 }
             }
+            phases.done("id lookup");
             // What the call leaves out (URSA-131): a mask over the index's
             // own edges, and the nodes it keeps.
             let left_out = match (&exclude.nodes, &exclude.edges) {
@@ -1436,18 +1487,20 @@ impl ExecutionPlan for GraphTraversalExec {
                         Some(plan) => Some(drain(plan, &[0, 1], &context).await?),
                         None => None,
                     };
-                    let notifier = Notifier::of(context.session_config());
-                    super::exclude::Excluding {
+                    let masked = super::exclude::Excluding {
                         graph: &shape.edges.graph,
                         excluded: &exclude.excluded,
                         notifier: &notifier,
                     }
-                    .masked(&index, n, e)?
+                    .masked(&index, n, e)?;
+                    phases.done("exclusions");
+                    masked
                 }
             };
-            let batch = crate::run_blocking(move || {
+            let call = format!("{} on {}", shape.traversal.name(), shape.edges.graph);
+            let (batch, phases) = crate::run_blocking(move || {
                 let weights = weights.as_ref().map(|w| w[0].as_slice());
-                traversal::batch_masked(
+                let batch = traversal::batch_masked(
                     &index.topology,
                     &index.ids,
                     &shape.traversal,
@@ -1457,13 +1510,16 @@ impl ExecutionPlan for GraphTraversalExec {
                     &|e| index.edge_row(e),
                     &shape.columns,
                     left_out.as_ref(),
-                )
+                    &mut || phases.done("search"),
+                )?;
+                phases.done("result rows");
+                Ok::<_, DataFusionError>((batch, phases))
             })
             .await
             .map_err(|e| DataFusionError::Execution(format!("a graph kernel failed: {e}")))??;
+            phases.say(&notifier, &call);
             // A run that stopped at its max_iter (URSA-132).
             let (batch, caveats) = batch;
-            let notifier = Notifier::of(context.session_config());
             for caveat in caveats {
                 notifier.say(NoticeLevel::On, || caveat.to_string());
             }
