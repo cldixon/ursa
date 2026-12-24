@@ -260,19 +260,19 @@ async fn conditions_on_later_nodes() {
     let ctx = session(dir.path(), Ids::Str, "parquet").await;
     for (matched, columns) in [
         (
-            "(a WHERE a.id = 'n3')-[]->(b)-[]->(c WHERE c.id > 'n3')",
+            "(a WHERE a.id IN ('n0', 'n1', 'n3'))-[]->(b)-[]->(c WHERE c.id > 'n3')",
             "b.id AS b, c.id AS c",
         ),
         (
-            "(a WHERE a.id = 'n3')-[]->(b WHERE b.grp = 2)-[]->(c)",
+            "(a WHERE a.id IN ('n0', 'n1', 'n3'))-[]->(b WHERE b.grp = 2)-[]->(c)",
             "b.id AS b, c.id AS c",
         ),
         (
-            "(a WHERE a.id = 'n3')-[]->(b)-[]->(c WHERE c.grp < 3)",
+            "(a WHERE a.id IN ('n0', 'n1', 'n3'))-[]->(b)-[]->(c WHERE c.grp < 3)",
             "b.id AS b, c.name AS c",
         ),
         (
-            "(a WHERE a.name = 'name 3')-[]->(b)<-[]-(c)",
+            "(a WHERE a.id = 'n3' AND a.name = 'name 3')-[]->(b)<-[]-(c)",
             "a.name AS a, c.id AS c",
         ),
     ] {
@@ -281,61 +281,48 @@ async fn conditions_on_later_nodes() {
     }
 }
 
-/// A vertex table that is not one Parquet file has no rows to read by number.
+/// A vertex table that is not one Parquet file has no rows to read by number: on a join's
+/// probe side, it stays in the join.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_csv_vertex_table() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = session(dir.path(), Ids::Str, "csv").await;
     let query = graph_table(
         "v",
-        "(a WHERE a.id = 'n3')-[]->(b)-[]->(c)",
+        "(a WHERE a.id IN ('n0', 'n1', 'n3'))-[]->(b)-[]->(c)",
         "b.id AS b, c.id AS c",
     );
     assert!(!same(&ctx, &query, true).await.is_empty());
     let query = graph_table(
         "v",
-        "(a WHERE a.id = 'n3')-[]->(b)-[]->(c)",
+        "(a WHERE a.id IN ('n0', 'n1', 'n3'))-[]->(b)-[]->(c)",
         "b.name AS b, c.name AS c",
     );
-    assert!(!same(&ctx, &query, false).await.is_empty());
+    assert!(!same(&ctx, &query, true).await.is_empty());
+    assert!(plan(&ctx, &query).await.contains("HashJoinExec"));
 }
 
-/// Patterns that are no one chain of single edges are searches as before;
-/// a search that is in the plan more than once runs once.
+/// Patterns that are no one chain of single edges are searches as before,
+/// each run once however often it is in the plan. Of a cycle, the chain that
+/// leads to its last edge is one operator.
 #[tokio::test(flavor = "multi_thread")]
 async fn other_patterns_keep_their_searches() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = session(dir.path(), Ids::Str, "parquet").await;
-    for (matched, columns, shared) in [
-        // A known last node; a cycle; a star; a searched edge.
+    for (rest, fused, shared) in [
         (
-            "(a WHERE a.id = 'n3')-[]->(b)-[]->(c WHERE c.id = 'n5')",
-            "b.id AS b",
-            true,
-        ),
-        (
-            "(a WHERE a.id = 'n3')-[]->(b)-[]->(c)-[]->(a)",
-            "b.id AS b, c.id AS c",
-            true,
-        ),
-        (
-            "(a WHERE a.id = 'n3')-[]->(b), (a)-[]->(c)",
-            "b.id AS b, c.id AS c",
+            "-[]->(b)-[]->(c WHERE c.id IN ('n5', 'n6', 'n7', 'n8'))",
             false,
-        ),
-        (
-            "(a WHERE a.id = 'n3')-[]->(b)-[]->{1,2}(c)",
-            "b.id AS b, c.id AS c",
             true,
         ),
-        (
-            "(a WHERE a.id = 'n3')-[]->(b)-[]->(c WHERE c.name <> b.name)",
-            "c.id AS c",
-            true,
-        ),
+        ("-[]->(b)-[]->(c)-[]->(a)", true, false),
+        ("-[]->(b), (a)-[]->(c)", false, false),
+        ("-[]->(b)-[]->{1,2}(c)", false, true),
+        ("-[]->(b)-[]->(c WHERE c.name <> b.name)", false, true),
     ] {
-        let query = graph_table("v", matched, columns);
-        assert!(!same(&ctx, &query, false).await.is_empty(), "{query}");
+        let matched = format!("(a WHERE a.id IN ('n0', 'n1', 'n3')){rest}");
+        let query = graph_table("v", &matched, "b.id AS b, c.id AS c");
+        assert!(!same(&ctx, &query, fused).await.is_empty(), "{query}");
         let planned = plan(&ctx, &query).await;
         assert_eq!(planned.contains(", shared"), shared, "{query}\n{planned}");
     }
@@ -356,8 +343,13 @@ async fn what_is_above_a_chain() {
         format!("SELECT c, count(*), min(b) FROM ({chain}) GROUP BY c ORDER BY c"),
         format!("SELECT * FROM ({chain}) ORDER BY n, c, b LIMIT 9"),
         format!("SELECT x.b, y.c FROM ({chain}) x JOIN ({chain}) y ON x.c = y.b"),
-        format!("SELECT DISTINCT n FROM ({chain}) UNION ALL SELECT n FROM ({chain}) WHERE c > 10"),
+        format!("SELECT DISTINCT n FROM ({chain}) UNION ALL SELECT n FROM ({chain}) WHERE c > 10 ORDER BY n"),
         format!("SELECT people.name FROM people WHERE id IN (SELECT c FROM ({chain}))"),
+        // A table joined to the last node, with several rows for some.
+        format!(
+            "SELECT b, c, t.x FROM ({chain}) p JOIN (VALUES (1, 'x'), (30, 'u'), (1, 'y'), \
+             (20, 'v'), (NULL, 'z'), (1, 'w'), (35, 'q')) t(id, x) ON t.id = p.c"
+        ),
     ] {
         assert!(!same(&ctx, &query, true).await.is_empty(), "{query}");
     }
@@ -424,8 +416,8 @@ async fn properties_are_read_by_row_number() {
                  CREATE PROPERTY GRAPH v VERTEX TABLES (people KEY (id))
                    EDGE TABLES (ties SOURCE KEY (src) REFERENCES people (id)
                                      DESTINATION KEY (dst) REFERENCES people (id));",
-                id(&format!("i * i % {N}")),
-                id(&format!("i * 31 % {N}")),
+                id(&format!("i % {N}")),
+                id(&format!("(i * 31 + i / {N} * 7) % {N}")),
                 id(&format!("i * 7919 % {N}")),
             ),
         )

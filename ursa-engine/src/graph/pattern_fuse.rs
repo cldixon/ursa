@@ -20,7 +20,7 @@
 //! - the order of the joins' rows is one the operator walks (see
 //!   [`super::pattern_expand`]).
 //!
-//! Every other relation is read whole, as the build side of a hash join is.
+//! Every other relation is one table's, and is read whole, as the build side of a hash join is.
 //! One on a probe side is streamed past the join today, whatever its size, so
 //! it is taken in only when its rows can be read by number.
 //!
@@ -272,6 +272,11 @@ impl Tree {
             }
             None => (0..plan.schema().fields().len()).collect(),
         };
+        // A relation that is a join of its own is left to the joins.
+        let joins = plan.exists(|node| Ok(node.children().len() > 1)).ok()?;
+        if joins && plan.downcast_ref::<PathSearchExec>().is_none() {
+            return None;
+        }
         let leaf = self.leaves.len();
         self.leaves.push(LeafPlan {
             plan: Arc::clone(plan),
@@ -358,11 +363,23 @@ fn is_copy(a: &PathSearchExec, b: &PathSearchExec) -> bool {
     a.number() == b.number() && a.same_index(b) && inputs(a) == inputs(b)
 }
 
-/// The plans of a search's start and target nodes, as text.
+/// The plans of a search's start and target nodes, as text. The optimizer
+/// numbers the expressions it computes once afresh for each copy
+/// (`__common_expr_7`); columns are by their index too, so the numbers go.
 fn inputs(search: &PathSearchExec) -> String {
-    let text = |plan: &Plan| displayable(plan.as_ref()).indent(false).to_string();
-    let targets = search.targets().map(text).unwrap_or_default();
-    format!("{}\n{targets}", text(search.starts()))
+    const COMMON: &str = "__common_expr_";
+    let mut text = String::new();
+    for plan in std::iter::once(search.starts()).chain(search.targets()) {
+        let shown = displayable(plan.as_ref()).indent(false).to_string();
+        let mut parts = shown.split(COMMON);
+        text.push_str(parts.next().unwrap_or_default());
+        for part in parts {
+            text.push_str(COMMON);
+            text.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit()));
+        }
+        text.push('\n');
+    }
+    text
 }
 
 /// The searches among `leaves`, first to last, if they make one chain.
