@@ -394,7 +394,11 @@ async function previewAndApply(label: string, closed: string[]) {
   check(back.every((v, i) => Math.abs(v - whole[i]) <= 1e-3 * Math.max(1, Math.abs(whole[i]))), `${label}: Exit preview puts the camera back`, `${whole} ${back}`);
   await proposed.getByRole("button", { name: "Preview", exact: true }).click();
   await until(() => (window as any).ursaConsole.results.pane()?.previewCounts()?.nodes > 0);
+  // (The camera sets off for the ghosts a frame or two after they are drawn.)
+  await page.waitForTimeout(400);
   await rested();
+  // Where the ghosts stand in this preview, which is the one applied.
+  const shown = (await places()).ghosts ?? box;
   await page.locator(".rs-preview button", { hasText: "Apply" }).click();
   const applied = await until(([g, n]: any) => (window as any).ursaConsole.paired.graph(g).nodes === n, [myTab, at + ghosts] as const);
   const state = (await proposals()).at(-1)?.state;
@@ -416,8 +420,10 @@ async function previewAndApply(label: string, closed: string[]) {
   // The new towns are where their ghosts were, in view, marked as the
   // agent's and named; a click elsewhere ends the marks.
   const now = (await places()).nodes;
-  const near = (n: { x: number; y: number }) => n.x >= box[0] - 3 && n.x <= box[2] + 3 && n.y >= box[1] - 3 && n.y <= box[3] + 3;
-  check(now.length === ghosts && now.every((n) => towns.has(n.id)) && now.every(near), `${label}: the new towns are where the ghosts were, and marked new`, `${now.length} of ${ghosts}; ${now.filter((n) => !near(n)).map((n) => n.id)}`);
+  // (Around a crowded hub a town can land a ring further out than its ghost: within half the ghosts' size of them.)
+  const slack = 3 + Math.max(shown[2] - shown[0], shown[3] - shown[1]) / 2;
+  const near = (n: { x: number; y: number }) => n.x >= shown[0] - slack && n.x <= shown[2] + slack && n.y >= shown[1] - slack && n.y <= shown[3] + slack;
+  check(now.length === ghosts && now.every((n) => towns.has(n.id)) && now.every(near), `${label}: the new towns are about where the ghosts were, and marked new`, `${now.length} of ${ghosts}; ${now.filter((n) => !near(n)).map((n) => `${n.id}@${Math.round(n.x)},${Math.round(n.y)}`)}; ghosts ${shown.map(Math.round)}`);
   const info = await ev(() => {
     const i = (window as any).ursaConsole.results.pane().view().info();
     return { theirs: i.fresh.theirs, named: i.names.filter((n: any) => /fresh/.test(n.mark ?? "")).map((n: any) => n.text) };
