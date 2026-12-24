@@ -398,10 +398,12 @@ async fn max_paths_limits_a_search_with_the_right_remedy() {
         rows(&ctx, "SHOW ursa.max_paths").await,
         ["ursa.max_paths|10000000"]
     );
-    const WALKS: &str =
-        "SELECT count(*) FROM GRAPH_TABLE (g MATCH (a)-[e]->{1,2}(b) COLUMNS (b.id AS b))";
+    // With the largest end, for a plain count lists no walks (URSA-80) and
+    // is not limited.
+    const WALKS: &str = "SELECT count(*), max(b) FROM GRAPH_TABLE (g
+        MATCH (a)-[e]->{1,2}(b) COLUMNS (b.id AS b))";
     // 2,450 paths of one edge, and 49 more of two from each.
-    assert_eq!(rows(&ctx, WALKS).await, ["122500"]);
+    assert_eq!(rows(&ctx, WALKS).await, ["122500|49"]);
     ok(&ctx, "SET ursa.max_paths = 1000").await;
     let message = err(&ctx, WALKS).await;
     assert_contains(
@@ -452,7 +454,7 @@ async fn max_paths_limits_a_search_with_the_right_remedy() {
 
     // 0 is no limit.
     ok(&ctx, "SET ursa.max_paths = 0").await;
-    assert_eq!(rows(&ctx, WALKS).await, ["122500"]);
+    assert_eq!(rows(&ctx, WALKS).await, ["122500|49"]);
     assert_eq!(rows(&ctx, SHORTEST).await, ["2500"]);
     ok(&ctx, "RESET ursa.max_paths").await;
     assert_eq!(
@@ -534,7 +536,7 @@ async fn a_limit_below_the_floor_says_so() {
     ok(&ctx, "SET ursa.max_paths = 10").await;
     err(
         &ctx,
-        "SELECT count(*) FROM GRAPH_TABLE (g MATCH (a)-[e]->{1,2}(b) COLUMNS (b.id AS b))",
+        "SELECT max(b) FROM GRAPH_TABLE (g MATCH (a)-[e]->{1,2}(b) COLUMNS (b.id AS b))",
     )
     .await;
     assert_eq!(taken(), Vec::<String>::new());
@@ -584,6 +586,8 @@ async fn any_shortest_counts_destinations_not_paths() {
 #[tokio::test]
 async fn a_path_search_builds_only_the_columns_the_query_reads() {
     let ctx = students().await;
+    // Counts of walks list none otherwise (URSA-80, `match_kernels.rs`).
+    ok(&ctx, "SET ursa.match_kernels = false").await;
     let operator = |sql: String| {
         let ctx = ctx.clone();
         async move {
