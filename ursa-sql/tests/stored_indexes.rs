@@ -2066,4 +2066,18 @@ async fn a_subgraph_masks_the_stored_index_of_the_whole_table() {
         assert_eq!(&ok(&third, sql).await, masked, "{sql}");
     }
     assert_eq!(counts(&third), (1, 0));
+    close(third);
+
+    // Few edges kept, and their reverse adjacency read: an index of their own
+    // is the faster way, and the whole table's is not loaded to find that out.
+    let fourth = open(&fixture.db()).await;
+    ok(
+        &fourth,
+        "CREATE VIEW few AS SELECT * FROM ties WHERE src % 10 = 6;
+         CREATE PROPERTY GRAPH tenth EDGE TABLES
+             (few SOURCE KEY (src) DESTINATION KEY (dst));",
+    )
+    .await;
+    ok(&fourth, "SELECT * FROM degree(tenth, direction => 'in')").await;
+    assert_eq!(counts(&fourth), (1, 0));
 }

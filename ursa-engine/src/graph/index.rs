@@ -804,6 +804,24 @@ impl IndexCache {
             })
     }
 
+    /// The index for `key`, whatever aliases its edge plan has, if it is built
+    /// and cached here; the session's database is not looked in.
+    pub(super) fn held_here(&self, key: &(String, Vec<FileIdentity>)) -> Option<Arc<GraphIndex>> {
+        let like = bare(&key.0);
+        let fingerprint = {
+            let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            slots
+                .iter()
+                .find(|(k, s)| {
+                    s.files == key.1
+                        && s.cell.get().is_some_and(|i| !i.is_damaged())
+                        && bare(k) == like
+                })
+                .map(|(k, _)| k.clone())?
+        };
+        self.get(&(fingerprint, key.1.clone()))
+    }
+
     /// The index for `key`, whatever aliases its edge plan has, if it is kept
     /// here or in the session's database, from which it is loaded; nothing
     /// is built.
@@ -813,20 +831,8 @@ impl IndexCache {
         key: &(String, Vec<FileIdentity>),
         info: &BuildInfo,
     ) -> Option<Arc<GraphIndex>> {
-        let like = bare(&key.0);
-        let cached = {
-            let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-            slots
-                .iter()
-                .find(|(k, s)| {
-                    s.files == key.1
-                        && s.cell.get().is_some_and(|i| !i.is_damaged())
-                        && bare(k) == like
-                })
-                .map(|(k, _)| k.clone())
-        };
-        if let Some(fingerprint) = cached {
-            return self.get(&(fingerprint, key.1.clone()));
+        if let Some(index) = self.held_here(key) {
+            return Some(index);
         }
         let db = database_of_config(config)?;
         let like = bare(&portable(&key.0, db.dir()));

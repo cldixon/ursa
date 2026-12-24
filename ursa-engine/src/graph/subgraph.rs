@@ -678,13 +678,15 @@ impl Views {
 }
 
 /// The view of `index` under `key`, evaluating `plan`, the filter over its
-/// rows, if it is not cached. `None` when it is not a view of `index`; that is
+/// rows, if it is neither cached nor `read` already. `None` when it is not a view of `index`; that is
 /// remembered too. Concurrent calls for one key wait on one evaluation.
+#[allow(clippy::too_many_arguments)]
 async fn view(
     index: &Arc<GraphIndex>,
     key: &str,
     graph: &str,
     plan: &Arc<dyn ExecutionPlan>,
+    read: Option<BooleanBuffer>,
     keyed: bool,
     needs: Needs,
     context: &Arc<TaskContext>,
@@ -696,7 +698,10 @@ async fn view(
         let rows = index
             .kept_rows()
             .map_or(index.topology.n_edges(), BooleanBuffer::len);
-        let passed = passed(plan, rows, context).await?;
+        let passed = match read {
+            Some(read) => read,
+            None => passed(plan, rows, context).await?,
+        };
         let parent = Arc::clone(index);
         let view = crate::run_blocking(move || View::new(&parent, passed, keyed))
             .await
@@ -721,30 +726,28 @@ async fn view(
     .cloned()
 }
 
-/// The share of the parent's edges, in percent, under which a call whose work
-/// is for every edge of the parent more than once ([`Needs`]) is better off with
-/// an index of the kept edges alone.
+/// The share of the parent's edges, in percent, under which a call that makes
+/// something as large as the parent ([`Needs`]) is better off with an index of
+/// the kept edges alone.
 ///
 /// Measured on 20M edges against a build of the subgraph's own index: with 50%
-/// kept every covered call is faster through the mask; `strength` by a weight
-/// is even at 30% and a third slower at 20%, `degree` both ways even at 30% and
-/// a tenth slower at 20%, strong components even at 20% and a sixth slower at
-/// 10%. The calls that read the parent's edges once or twice (`degree`,
-/// `connected_components`, `core_number`, `triangle_count`, `bridges`,
-/// `describe`) are as fast or faster down to 0.1%, so they have no threshold.
-const FEW_KEPT: usize = 30;
+/// kept every covered call is faster through the mask, with 30% these are even,
+/// and below 20% they are slower, up to 1.7 times. The others are about even or
+/// faster down to 0.1%, so they have no threshold.
+const FEW_KEPT: usize = 20;
 
-/// What the outputs of a node do for every edge of the parent, kept or not,
-/// beyond a pass or two over them: with few edges kept it costs more than their
-/// own index does.
+fn few(kept: usize, all: usize) -> bool {
+    kept * 100 < all * FEW_KEPT
+}
+
+/// What the outputs of a node read that is made for every edge of the parent,
+/// kept or not: over few kept edges it costs more than their own index does.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Needs {
-    /// Fill a weight column, one value per edge of the parent.
+    /// A weight column, one value per edge of the parent.
     weights: bool,
-    /// Build the parent's reverse adjacency, if it is not there yet.
+    /// The parent's reverse adjacency, built if it is not there yet.
     incoming: bool,
-    /// Pass over the edges until nothing changes: strong components.
-    rounds: bool,
 }
 
 impl Needs {
@@ -757,17 +760,13 @@ impl Needs {
                 | Call::AvgNeighborDegree { direction } => direction != Direction::Out,
                 _ => false,
             }),
-            rounds: outputs
-                .iter()
-                .any(|o| matches!(o.call, Call::ConnectedComponents { strong: true })),
         }
     }
 
     /// Whether `view` of `index` is worth its cost.
     fn worth_it(self, view: &View, index: &GraphIndex) -> bool {
-        let more =
-            self.weights || self.rounds || (self.incoming && !index.topology.incoming_is_cheap());
-        !more || view.mask.n_kept() * 100 >= view.mask.n_edges() * FEW_KEPT
+        let more = self.weights || (self.incoming && !index.topology.incoming_is_cheap());
+        !more || !few(view.mask.n_kept(), view.mask.n_edges())
     }
 }
 
@@ -860,6 +859,16 @@ async fn held_view(
         graph: Some(format!("the edges {} filters", edges.graph)),
         size: None,
     };
+    // Loading a stored index and checking it is most of what the mask costs:
+    // when few kept edges would rule the mask out, count them first.
+    let mut read = None;
+    if (needs.weights || needs.incoming) && cache.held_here(&key).is_none() {
+        let passed = passed(&rows, 0, context).await?;
+        if few(passed.count_set_bits(), passed.len()) {
+            return Ok(None);
+        }
+        read = Some(passed);
+    }
     let Some(index) = cache.held(config, &key, &info).await else {
         return Ok(None);
     };
@@ -873,7 +882,17 @@ async fn held_view(
     }
     let key = format!("{}\n{:?}", own.0, own.1);
     let keyed = edges.vertices.is_some();
-    let view = view(&index, &key, &edges.graph, &rows, keyed, needs, context).await?;
+    let view = view(
+        &index,
+        &key,
+        &edges.graph,
+        &rows,
+        read,
+        keyed,
+        needs,
+        context,
+    )
+    .await?;
     Ok(view.map(|view| (index, view)))
 }
 
