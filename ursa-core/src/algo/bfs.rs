@@ -20,7 +20,7 @@
 //! out- and in-neighbours, via the shared [`Topology::for_each_neighbor`] /
 //! [`Topology::for_each_weighted_neighbor`] helpers.
 
-use super::delta_stepping::{self, Limit};
+use super::delta_stepping::{self, Handover, Limit};
 use super::frontier::{atomic_u32s, top_down_goes_parallel, top_down_parallel, Frontier, Parents};
 use crate::topology::{Direction, EdgeMask, Topology};
 
@@ -402,23 +402,16 @@ pub fn dijkstra_distances(
     source: u32,
     dir: Direction,
 ) -> Vec<f64> {
-    dijkstra_handing_over(
-        topo,
-        weights,
-        source,
-        dir,
-        delta_stepping::handover_edges(topo, delta_stepping::HANDOVER_DISTANCES),
-    )
+    dijkstra_handing_over(topo, weights, source, dir, Handover::of(topo, 0, 0))
 }
 
-/// [`dijkstra_distances`], as delta-stepping once it has read `handover`
-/// edges (`u64::MAX`: never).
+/// [`dijkstra_distances`], as delta-stepping from `handover` on.
 pub(super) fn dijkstra_handing_over(
     topo: &Topology,
     weights: &[f64],
     source: u32,
     dir: Direction,
-    handover: u64,
+    handover: Handover,
 ) -> Vec<f64> {
     assert_eq!(
         weights.len(),
@@ -438,13 +431,13 @@ pub(super) fn dijkstra_handing_over(
     let mut heap = BinaryHeap::new();
     heap.push(Reverse((TotalF64(0.0), source)));
 
-    let mut left = handover;
+    let mut left = handover.edges;
 
     while let Some(Reverse((TotalF64(du), u))) = heap.pop() {
         if settled[u as usize] {
             continue;
         }
-        if left == 0 {
+        if left == 0 && heap.len() >= handover.queued {
             // Asked once: without a width the search stays as it is.
             left = u64::MAX;
             if let Some(plan) = delta_stepping::plan(topo, None, weights, dir) {
@@ -534,15 +527,17 @@ pub fn shortest_path_weighted_with_cost_masked(
     if source == target {
         return Some((vec![source], vec![0.0]));
     }
-    let handover = delta_stepping::handover_edges(topo, delta_stepping::HANDOVER_PATH);
+    let handover = Handover::of(topo, delta_stepping::PATH_MIN_GRAPH, 0);
     match weighted_path(topo, mask, weights, source, target, dir, handover) {
         Search::Done(path) => path,
         // The parallel search cannot tell which of the equal paths is this
         // one's (rare: see `first_settled_parents`).
-        Search::Unsure => match weighted_path(topo, mask, weights, source, target, dir, u64::MAX) {
-            Search::Done(path) => path,
-            Search::Unsure => unreachable!("the serial search is sure"),
-        },
+        Search::Unsure => {
+            match weighted_path(topo, mask, weights, source, target, dir, Handover::NEVER) {
+                Search::Done(path) => path,
+                Search::Unsure => unreachable!("the serial search is sure"),
+            }
+        }
     }
 }
 
@@ -554,7 +549,7 @@ pub(super) enum Search {
 }
 
 /// [`shortest_path_weighted_with_cost_masked`] for two different nodes of the
-/// graph: Dijkstra, and once it has read `handover` edges, delta-stepping.
+/// graph: Dijkstra, and from `handover` on, delta-stepping.
 pub(super) fn weighted_path(
     topo: &Topology,
     mask: Option<&EdgeMask>,
@@ -562,7 +557,7 @@ pub(super) fn weighted_path(
     source: u32,
     target: u32,
     dir: Direction,
-    handover: u64,
+    handover: Handover,
 ) -> Search {
     use std::cmp::Reverse;
     use std::collections::BinaryHeap;
@@ -583,7 +578,7 @@ pub(super) fn weighted_path(
     // Min-heap on tentative distance, ties by original id
     // (`Topology::original_ids`), so a locality relabel (#172) settles the
     // nodes in the same order and picks the same path among equal ones.
-    let mut left = handover;
+    let mut left = handover.edges;
     let mut heap = BinaryHeap::new();
     heap.push(Reverse((TotalF64(0.0), topo.original_id(source))));
 
@@ -592,7 +587,7 @@ pub(super) fn weighted_path(
         if settled[u as usize] {
             continue; // stale heap entry
         }
-        if left == 0 && u != target {
+        if left == 0 && heap.len() >= handover.queued && u != target {
             // Asked once: without a width the search stays as it is.
             left = u64::MAX;
             // With zero weights the parallel half would seldom be sure of the

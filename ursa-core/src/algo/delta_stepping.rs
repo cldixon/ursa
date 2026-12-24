@@ -25,7 +25,7 @@
 //! under which an average node has [`LIGHT_EDGES`] edges.
 //!
 //! **A search starts as Dijkstra** and comes here only once it has read
-//! some number of edges ([`handover_edges`]), with what it has settled and
+//! some number of edges ([`Handover`]), with what it has settled and
 //! queued: a small graph, or a neighbourhood within a cut-off, never pays
 //! for a pass over the weights or a fork.
 
@@ -37,20 +37,30 @@ use crate::parallel::*;
 use crate::prefetch::prefetch;
 use crate::topology::{Adjacency, Direction, EdgeMask, Topology};
 
-/// The edges [`super::dijkstra_distances`] reads as Dijkstra before it goes on
-/// here. This and the next two are where the change was seen to pay on R-MAT
-/// graphs of 100k to 8M edges, by CPU time.
-pub(crate) const HANDOVER_DISTANCES: u64 = 1 << 16;
-/// As [`HANDOVER_DISTANCES`], for [`super::distances()`], whose paths take
-/// another pass over the edges ([`tight_tree`]).
-pub(crate) const HANDOVER_TREE: u64 = 1 << 18;
-/// As [`HANDOVER_DISTANCES`], for [`super::shortest_path_weighted`], which
-/// also takes another pass ([`first_settled_parents`]), and as Dijkstra may
-/// meet its target at any moment.
-pub(crate) const HANDOVER_PATH: u64 = 1 << 20;
+/// The edges a search reads as Dijkstra before it goes on here, where the
+/// graph is large enough for its kernel (the next two). On R-MAT, random and
+/// grid graphs of 500k to 16M edges, on one and on four threads, a handover
+/// at 2^16 edges was at least as fast as any later one wherever handing over
+/// paid at all: a late one pays for both halves.
+const HANDOVER: u64 = 1 << 16;
 /// And at least one in this many of the graph's edges, as [`plan`] reads
 /// every weight.
 const HANDOVER_SHARE: u64 = 64;
+/// The fewest edges of a graph on which [`super::distances()`] hands over: its
+/// paths take another pass over the edges ([`tight_tree`]) and a sort, which
+/// cost 15% on an R-MAT graph of 500k edges and were paid for at 700k to 1M.
+pub(crate) const TREE_MIN_GRAPH: u64 = 1_000_000;
+/// The fewest entries in Dijkstra's queue with which it hands over. A grid's
+/// frontier is a thin line: its queue is short, so Dijkstra is cheap, and the
+/// tree is many levels too small to share. A grid of 4M edges took 1.2 times
+/// as long handed over, and one of 16M, whose frontier is twice as wide, 0.43
+/// times as long on four threads.
+pub(crate) const TREE_MIN_QUEUE: usize = 1 << 11;
+/// As [`TREE_MIN_GRAPH`], for [`super::shortest_path_weighted`], which takes
+/// another pass too ([`first_settled_parents`]) and may meet its target at
+/// any moment: 1.1 to 1.6 times as long handed over at 1M and 1.5M edges, and
+/// no longer from 2M on.
+pub(crate) const PATH_MIN_GRAPH: u64 = 2_000_000;
 /// The edges of an average node that are to weigh at most `delta`: one, so
 /// that paths of light edges alone tend to die out rather than branch (see
 /// [`plan`]).
@@ -80,7 +90,7 @@ const PASS: usize = 1 << 16;
 
 /// A fixed handover overriding the default (0: none). See
 /// [`set_delta_stepping_min_edges`].
-static HANDOVER: AtomicU64 = AtomicU64::new(0);
+static FIXED_HANDOVER: AtomicU64 = AtomicU64::new(0);
 
 /// Fix the edges a weighted search reads as Dijkstra before it goes on in
 /// parallel (`None`: back to the default; `u64::MAX`: never). Process-wide;
@@ -88,17 +98,39 @@ static HANDOVER: AtomicU64 = AtomicU64::new(0);
 /// for tuning.
 #[doc(hidden)]
 pub fn set_delta_stepping_min_edges(edges: Option<u64>) {
-    HANDOVER.store(edges.map_or(0, |e| e.max(1)), Relaxed);
+    FIXED_HANDOVER.store(edges.map_or(0, |e| e.max(1)), Relaxed);
 }
 
-/// The edges a search of this graph reads as Dijkstra before it goes on here
-/// (`least`: the kernel's own minimum, such as [`HANDOVER_DISTANCES`]),
-/// on one thread as on many: it takes less CPU time than Dijkstra too, as it
-/// has no heap and can ask for memory ahead of its reads.
-pub(crate) fn handover_edges(topo: &Topology, least: u64) -> u64 {
-    match HANDOVER.load(Relaxed) {
-        0 => least.max(topo.n_edges() as u64 / HANDOVER_SHARE),
-        fixed => fixed,
+/// When a search that began as Dijkstra goes on here: once it has read
+/// `edges` edges (`u64::MAX`: never) and holds `queued` queue entries.
+#[derive(Clone, Copy)]
+pub(crate) struct Handover {
+    pub(crate) edges: u64,
+    pub(crate) queued: usize,
+}
+
+impl Handover {
+    pub(crate) const NEVER: Handover = Handover::after(u64::MAX);
+
+    /// After this many edges, however short the queue.
+    pub(crate) const fn after(edges: u64) -> Self {
+        Handover { edges, queued: 0 }
+    }
+
+    /// For a search of this graph by a kernel that hands over on graphs of
+    /// `min_graph` edges or more, with `queued` queue entries or more. The
+    /// same on one thread as on many: it takes less CPU time than Dijkstra
+    /// too, as it has no heap and can ask for memory ahead of its reads.
+    pub(crate) fn of(topo: &Topology, min_graph: u64, queued: usize) -> Self {
+        let m = topo.n_edges() as u64;
+        match FIXED_HANDOVER.load(Relaxed) {
+            0 if m < min_graph => Self::NEVER,
+            0 => Handover {
+                edges: HANDOVER.max(m / HANDOVER_SHARE),
+                queued,
+            },
+            fixed => Self::after(fixed),
+        }
     }
 }
 
@@ -146,9 +178,9 @@ pub(crate) struct Plan {
 /// edge a node such paths go on branching and run through the whole graph,
 /// and with weights over many orders of magnitude a node is then lowered
 /// over and over (a grid with log-normal weights took 0.12 s of CPU time at
-/// one or two light edges a node, and 57 s at four). Here it is read off the weights instead of
-/// assuming their shape: the average node (of those with an edge, over kept
-/// edges) has [`LIGHT_EDGES`] edges of weight at most `delta`, so `delta` is
+/// one or two light edges a node, and 57 s at four). Here it is read off the
+/// weights instead of assuming their shape: the average node (of those with an
+/// edge, over kept edges) has [`LIGHT_EDGES`] edges of weight at most `delta`, so `delta` is
 /// that quantile, `LIGHT_EDGES / degree`, of the positive weights. A
 /// quantile, unlike the mean, is not moved by a few huge weights, nor put
 /// below the smallest weight when all are far from zero. When the degree is
@@ -470,8 +502,7 @@ pub(crate) fn unreached_to_infinity(dist: &mut [f64], parent: &[u32]) {
 /// node's distance so far, and infinity elsewhere (and none is `-0.0`).
 /// `queued` holds at least every node that is reached but not settled, with
 /// that distance; entries out of date are passed over. `delta` is
-/// [`plan`]'s. Returns how many nodes it relaxed, each
-/// time counted.
+/// [`plan`]'s. Returns how many nodes it relaxed, each time counted.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn finish(
     topo: &Topology,
@@ -856,22 +887,22 @@ mod tests {
                     let source = t.node_of_original(1);
                     let ends = [0, n as u32 / 2].map(|o| t.node_of_original(o));
                     for dir in [Direction::Out, Direction::In, Direction::Both] {
-                        let whole = dijkstra_handing_over(&t, &w, source, dir, u64::MAX);
+                        let whole = dijkstra_handing_over(&t, &w, source, dir, Handover::NEVER);
                         let reached: Vec<f64> =
                             whole.iter().copied().filter(|d| d.is_finite()).collect();
                         let cut = reached.iter().sum::<f64>() / reached.len() as f64;
                         let cases = [(None, None), (Some(&mask), None), (None, Some(cut))];
-                        let want =
-                            cases.map(|(mk, cut)| rows(&t, mk, &w, source, cut, dir, u64::MAX));
+                        let want = cases
+                            .map(|(mk, cut)| rows(&t, mk, &w, source, cut, dir, Handover::NEVER));
                         let paths = |mk, handover| {
                             ends.map(|end| {
                                 route(weighted_path(&t, mk, &w, source, end, dir, handover))
                             })
                         };
-                        let routes = [None, Some(&mask)].map(|mk| paths(mk, u64::MAX));
+                        let routes = [None, Some(&mask)].map(|mk| paths(mk, Handover::NEVER));
                         on_pools(|threads| {
                             let at = format!("{kind} n={n} {order:?} {packed} {dir:?} {threads}");
-                            for handover in [0, m as u64 / 3] {
+                            for handover in [0, m as u64 / 3].map(Handover::after) {
                                 assert_eq!(
                                     bits(&dijkstra_handing_over(&t, &w, source, dir, handover)),
                                     bits(&whole),
@@ -910,7 +941,7 @@ mod tests {
         let t = Topology::build(n, src, dst);
         for kind in ["uniform", "zeros", "wide"] {
             let w = weights(kind, m, &mut st);
-            let want = dijkstra_handing_over(&t, &w, 0, Direction::Out, u64::MAX);
+            let want = dijkstra_handing_over(&t, &w, 0, Direction::Out, Handover::NEVER);
             for delta in [1e-300, 1e-9, 0.01, 1.0, 1e6, 1e300] {
                 on_pools(|threads| {
                     let mut dist = vec![f64::INFINITY; n];
@@ -941,7 +972,7 @@ mod tests {
         // 0 -> 2 at 1 + 2^-52, 0 -> 1 -> 2 at 1; 2 -> 3 of weight 2^60.
         let t = Topology::build(4, vec![0, 0, 1, 2], vec![2, 1, 2, 3]);
         let w = [1.0 + f64::EPSILON, 0.5, 0.5, 2f64.powi(60)];
-        for handover in [0, 1, u64::MAX] {
+        for handover in [0, 1, u64::MAX].map(Handover::after) {
             let d = rows(&t, None, &w, 0, None, Direction::Out, handover);
             assert_eq!(d.node, [0, 1, 2, 3]);
             assert_eq!(d.hops, [0, 1, 2, 3]);
@@ -967,7 +998,7 @@ mod tests {
         let w = weights("wide", src.len(), &mut st);
         let n = (side * side) as usize;
         let t = Topology::build(n, src, dst);
-        let want = dijkstra_handing_over(&t, &w, 0, Direction::Out, u64::MAX);
+        let want = dijkstra_handing_over(&t, &w, 0, Direction::Out, Handover::NEVER);
         on_pools(|threads| {
             let mut dist = vec![f64::INFINITY; n];
             dist[0] = 0.0;
@@ -987,12 +1018,15 @@ mod tests {
         let n = 20_000u32;
         let t = Topology::build(n as usize, (0..n - 1).collect(), (1..n).collect());
         let w: Vec<f64> = (0..n - 1).map(|i| 0.1 + f64::from(i % 7)).collect();
-        for handover in [0, 5000] {
+        for handover in [0, 5000].map(Handover::after) {
             let got = rows(&t, None, &w, 0, None, Direction::Out, handover);
-            assert_eq!(got, rows(&t, None, &w, 0, None, Direction::Out, u64::MAX));
+            assert_eq!(
+                got,
+                rows(&t, None, &w, 0, None, Direction::Out, Handover::NEVER)
+            );
             let path = |h| route(weighted_path(&t, None, &w, 0, n - 1, Direction::Out, h));
             assert!(path(handover).is_ok());
-            assert_eq!(path(handover), path(u64::MAX));
+            assert_eq!(path(handover), path(Handover::NEVER));
         }
     }
 

@@ -26,7 +26,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use super::bfs::TotalF64;
-use super::delta_stepping::{self, Limit};
+use super::delta_stepping::{self, Handover, Limit};
 use crate::parallel::*;
 use crate::topology::{Direction, EdgeMask, Topology};
 
@@ -109,7 +109,11 @@ pub fn distances_masked(
                 topo.n_edges(),
                 "weights length must equal the edge count"
             );
-            let handover = delta_stepping::handover_edges(topo, delta_stepping::HANDOVER_TREE);
+            let handover = Handover::of(
+                topo,
+                delta_stepping::TREE_MIN_GRAPH,
+                delta_stepping::TREE_MIN_QUEUE,
+            );
             dijkstra(topo, mask, w, source, max_distance, dir, handover)
         }
     }
@@ -166,8 +170,8 @@ fn breadth_first(
 /// offers the step, before the node is: the node keeps the one first in node
 /// order among them.
 ///
-/// Once it has read `handover` edges (`u64::MAX`: never) it goes on as
-/// delta-stepping, on every thread, to the same rows (URSA-105).
+/// From `handover` on it goes on as delta-stepping, on every thread, to the
+/// same rows (URSA-105).
 pub(super) fn dijkstra(
     topo: &Topology,
     mask: Option<&EdgeMask>,
@@ -175,7 +179,7 @@ pub(super) fn dijkstra(
     source: u32,
     max_distance: Option<f64>,
     dir: Direction,
-    handover: u64,
+    handover: Handover,
 ) -> Distances {
     let n = topo.n_nodes();
     // Zero is the clean state of every array (see `breadth_first`): parent[v]
@@ -187,7 +191,7 @@ pub(super) fn dijkstra(
     let mut settled = vec![false; n];
     parent[source as usize] = source + 1;
     let mut out = Distances::default();
-    let mut left = handover;
+    let mut left = handover.edges;
 
     let mut heap = BinaryHeap::new();
     heap.push(Reverse((TotalF64(0.0), 0u32, topo.original_id(source))));
@@ -196,7 +200,7 @@ pub(super) fn dijkstra(
         if settled[u as usize] {
             continue; // stale heap entry
         }
-        if left == 0 {
+        if left == 0 && heap.len() >= handover.queued {
             // Asked once: without a width the search stays as it is.
             left = u64::MAX;
             if let Some(plan) = delta_stepping::plan(topo, mask, weights, dir) {
