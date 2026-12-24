@@ -212,7 +212,7 @@ const tabOrder = await page.evaluate(() => {
   const all = [...document.querySelectorAll<HTMLElement>("button, a[href], [tabindex='0']")].filter((el) => el.offsetParent !== null && !el.closest(".skip-links") && !el.closest('[data-mount="sources"], [data-mount="catalog"], [data-mount="history"]'));
   return all.map((el) => el.id || el.dataset.split || el.className);
 });
-const expected = ["toggle-left", "brand", "toggle-right", "theme", "sources-title", "left", "catalog-title", "left-width", "editor-title", "editor-run", "editor-run all", "main", "results-title", "right-width", "inspector-title", "right", "history-title"];
+const expected = ["toggle-left", "to-log", "brand", "toggle-right", "theme", "sources-title", "left", "catalog-title", "left-width", "editor-title", "editor-run", "editor-run all", "main", "results-title", "right-width", "inspector-title", "right", "history-title"];
 check(JSON.stringify(tabOrder) === JSON.stringify(expected), "the focus order follows the layout", tabOrder.join(" "));
 
 // The splitters' keys.

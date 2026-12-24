@@ -1,0 +1,349 @@
+// The log layout's own parts (URSA-95; design board H2; design/console.md
+// §6): the rail at its left, and the canvas's head and SQL view. The log
+// itself is the Record (history.js, setLayout("log")), and the canvas the
+// Results panel (results.js) with its tabs put away: one session, one state,
+// two layouts (layout.js).
+//
+//   import { mountLog } from "/console/log.js";
+//   const log = mountLog({ layout, results, paired, session });
+//   const record = mountRecord(mount, { …, onFocus: log.show });
+//   log.attach(record);
+//
+// - The canvas shows what the focused entry points at, and its head names it:
+//   a finding's or a note's graph tab, a query's result, a step's graph. An
+//   entry is focused by choosing it, or by running it: nothing an agent does
+//   changes the canvas (the design's P3).
+// - Graph / Table / SQL show the same entry another way: its graph tab; its
+//   result's rows (a finding's: the last query it rests on), read from the
+//   session, whoever ran it; and the statements that reproduce it, to copy or
+//   run again. One an entry has not got is disabled, and says why.
+// - The rail: Log (this layout), Graph (the workspace), Files (the sources
+//   and the catalog, in a drawer; what is chosen there goes to the composer)
+//   and Search (the graph's own search).
+
+const VIEWS = [
+  ["graph", "Graph"],
+  ["table", "Table"],
+  ["sql", "SQL"],
+];
+/** The rules (results.js) whose results are drawn first: a node's rows (pagerank's) are read as a table first. */
+const DRAWN = new Set(["edges", "path", "rings", "pattern", "graph"]);
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, className, attrs = {}, words) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (words !== undefined) node.textContent = words;
+  return node;
+};
+const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+
+export function mountLog({ layout, results, paired, session }) {
+  let record = null;
+  const inLog = () => layout.layout() === "log";
+
+  // ---------------------------------------------------------------- the canvas's head
+
+  const head = $("canvas-head");
+  const dot = el("span", "canvas-dot", { "aria-hidden": "true" });
+  const kind = el("span", "canvas-kind");
+  const title = el("h2", "canvas-title");
+  const views = el("div", "canvas-views", { role: "group", "aria-label": "Show it as" });
+  const buttons = {};
+  for (const [name, label] of VIEWS) {
+    buttons[name] = el("button", "canvas-view", { type: "button", "data-view": name, "aria-pressed": "false" }, label);
+    buttons[name].addEventListener("click", () => entry && show(entry, name));
+    views.append(buttons[name]);
+  }
+  head.append(dot, kind, title, views);
+
+  // The SQL view, and what a command printed; over the Results panel's place.
+  const textView = $("canvas-text");
+  const why = el("p", "canvas-why", { hidden: "" });
+  const code = el("pre", "canvas-code", { tabindex: "0", "aria-label": "SQL" });
+  const output = el("pre", "canvas-output", { hidden: "", tabindex: "0", "aria-label": "What it printed" });
+  const tools = el("div", "canvas-tools");
+  const copy = el("button", "rs-button", { type: "button" }, "Copy");
+  const again = el("button", "rs-button", { type: "button" }, "Run again");
+  tools.append(copy, again);
+  textView.append(why, code, output, tools);
+  copy.addEventListener("click", async () => {
+    const done = await navigator.clipboard.writeText(code.textContent).then(() => true, () => false);
+    copy.textContent = done ? "Copied" : "Could not copy";
+    setTimeout(() => (copy.textContent = "Copy"), 1600);
+  });
+  again.addEventListener("click", () => entry && record.runAgain(entry));
+
+  /** The entry shown, and how. */
+  let entry = null;
+  let view = null;
+  /** Each show() is a later one: an earlier one still waiting gives way. */
+  let turn = 0;
+
+  // ---------------------------------------------------------------- what an entry points at
+
+  /** The graph tab the session still has by `id`, or null. */
+  const graphTab = (id) => (id && paired.graph(id) ? id : null);
+  /** This page's tab on result `id`, or null. */
+  const tabOf = (id) => (id && results.tabs().find((t) => t.id === id && !t.dropped && !t.closed)) || null;
+
+  /** The query whose rows `e` shows as a table, or null. */
+  function tableOf(e) {
+    if (e.op === "query") return e.result && !e.error ? e : null;
+    if (e.op === "finding") return (e.finding?.steps ?? []).map((id) => record.get(id)).findLast((s) => s?.op === "query" && s.result && !s.error) ?? null;
+    if (e.op === "note" && e.note?.anchor?.result) return record.entries().find((q) => q.op === "query" && q.result === e.note.anchor.result) ?? null;
+    if (e.op?.startsWith("graph.")) return record.queryOf(e);
+    return null;
+  }
+
+  /** The graph `e` shows: {tab} (a result's own, drawn or to draw) or {graph} (a graph tab), or null. */
+  function graphOf(e) {
+    if (e.op === "query") {
+      const tab = tabOf(e.result);
+      if (tab?.graph) return { tab };
+      // Drawn before (by another page, or this one before a reload).
+      const drawing = record.entries().findLast((d) => d.op === "graph.open" && e.result && d.result === e.result && graphTab(d.graph));
+      return drawing ? { graph: drawing.graph } : null;
+    }
+    const anchor = e.note?.anchor;
+    const id =
+      e.op === "finding" ? e.finding?.graph
+      : e.op === "proposal" ? e.proposal?.graph
+      : e.op === "note" ? (anchor?.selection?.graph ?? paired.findings.get(anchor?.finding)?.graph ?? paired.proposals.get(anchor?.proposal)?.graph)
+      : e.graph;
+    if (graphTab(id)) return { graph: id };
+    const query = e.op?.startsWith("graph.") ? record.queryOf(e) : null;
+    const tab = tabOf(query?.result);
+    return tab?.graph ? { tab } : null;
+  }
+
+  /** The statements that reproduce `e`. */
+  function sqlOf(e) {
+    if (e.op === "finding") return record.scriptOf(e).script.trim();
+    if (e.op === "proposal") return e.proposal?.command ?? "";
+    if (e.op === "note") return "";
+    if (e.op === "graph.open" && oneLine(e.summary) === ".graph") {
+      const query = record.queryOf(e);
+      return query ? `.graph ${query.summary.trim().replace(/;\s*$/, "")}` : ".graph";
+    }
+    return (e.summary ?? "").trim();
+  }
+
+  /** What `e` is, and its name, for the head. */
+  function named(e) {
+    switch (e.op) {
+      case "finding":
+        return ["Finding", e.finding?.claim || "Still being written"];
+      case "proposal":
+        return ["Proposal", e.proposal?.summary ?? e.summary];
+      case "note":
+        return ["Note", e.note?.text ?? e.summary];
+      case "query":
+        return ["Query", oneLine(e.summary)];
+      case "graph.open":
+        return ["Drawing", oneLine(sqlOf(e))];
+      case "feed":
+        return ["Command", oneLine(e.summary)];
+      default:
+        return ["Step", oneLine(e.summary)];
+    }
+  }
+
+  const whose = (e) => (paired.isMe(e.client) ? "you" : e.client?.kind === "agent" ? "agent" : "other");
+
+  // ---------------------------------------------------------------- showing it
+
+  /** Draw the head, and which view shows. */
+  function render() {
+    const main = $("main");
+    main.dataset.canvas = view ?? "empty";
+    head.dataset.by = entry ? whose(entry) : "none";
+    if (!entry) {
+      kind.textContent = "Canvas";
+      title.textContent = "";
+      title.title = "";
+    } else {
+      const [what, name] = named(entry);
+      kind.textContent = what;
+      title.textContent = name;
+      title.title = name;
+    }
+    const can = entry ? { graph: Boolean(graphOf(entry)), table: Boolean(tableOf(entry)), sql: Boolean(sqlOf(entry)) } : {};
+    const no = { graph: "It has no graph to show", table: "It has no rows to show", sql: "There is no SQL to it" };
+    for (const [name, label] of VIEWS) {
+      const b = buttons[name];
+      b.setAttribute("aria-pressed", String(view === name));
+      b.disabled = !can[name] && view !== name;
+      b.title = b.disabled ? (entry ? no[name] : "Choose an entry in the log first") : `Show it as ${name === "sql" ? "SQL" : `a ${label.toLowerCase()}`}`;
+    }
+    textView.hidden = !(inLog() && (view === "sql" || !view));
+    if (!textView.hidden) renderText();
+  }
+
+  /** The SQL view: the entry's statements, or what the canvas is for. */
+  function renderText() {
+    textView.classList.toggle("empty", !entry);
+    if (!entry) {
+      why.hidden = false;
+      why.textContent = "Choose an entry in the log and what it points at shows here: its graph, its rows or its SQL. Or run a query below the log.";
+      why.classList.remove("error");
+      code.hidden = output.hidden = tools.hidden = true;
+      return;
+    }
+    const sql = sqlOf(entry);
+    code.hidden = !sql;
+    code.textContent = sql;
+    output.hidden = !entry.output || Boolean(entry.error);
+    output.textContent = entry.output ?? "";
+    tools.hidden = !sql;
+    // What it asked for: an entry's own statement runs again; a finding is replayed from its card.
+    again.hidden = entry.op === "finding" || entry.op === "proposal";
+    const words = entry.error ? (entry.error === "cancelled" ? "It was cancelled." : entry.error) : reason;
+    why.hidden = !words;
+    why.textContent = words ?? "";
+    why.classList.toggle("error", Boolean(entry.error && entry.error !== "cancelled"));
+  }
+  /** Why the SQL shows in place of a graph or rows that have gone, or null. */
+  let reason = null;
+
+  /** The view an entry opens in. */
+  function first(e) {
+    if (e.op === "query") {
+      const graph = graphOf(e);
+      if (graph && (!graph.tab || DRAWN.has(graph.tab.graph) || graph.tab.view === "graph")) return "graph";
+      return tableOf(e) ? "table" : "sql";
+    }
+    return graphOf(e) ? "graph" : tableOf(e) ? "table" : "sql";
+  }
+
+  /**
+   * Show `e` in the canvas, as `wanted` (by default the view it opens in).
+   * With `shown`, the canvas has it already (a preview, an applied step):
+   * only the head follows.
+   */
+  async function show(e, wanted = null, { shown = false } = {}) {
+    if (!inLog()) return;
+    const mine = ++turn;
+    entry = e;
+    view = wanted ?? first(e);
+    reason = null;
+    render();
+    if (shown || view === "sql") return;
+    try {
+      if (view === "graph") {
+        const g = graphOf(e);
+        if (!g) throw Object.assign(new Error("Its graph has been closed in the session."), { kind: "not_found" });
+        if (g.tab) await g.tab.show("graph");
+        else await results.showGraph(g.graph);
+        ownEscape();
+      } else {
+        const q = tableOf(e);
+        const tab = await results.openResult(q);
+        // Chosen meanwhile: another entry has the canvas.
+        if (mine !== turn) return;
+        tab.show("table");
+      }
+    } catch (err) {
+      if (mine !== turn) return;
+      view = "sql";
+      reason = err?.kind === "not_found" ? `${wanted === "graph" || e.op !== "query" ? "What it showed" : "Its result"} has gone from the session: run it again to see it.` : err.message;
+    }
+    if (mine === turn) render();
+  }
+
+  // Esc in the graph clears the selection, as in the workspace, and then
+  // goes back to the log: the canvas keeps its drawing.
+  let escaping = false;
+  function ownEscape() {
+    const stage = results.pane()?.element.querySelector(".graph-stage");
+    if (escaping || !stage) return;
+    escaping = true;
+    stage.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Escape" || !inLog() || ev.defaultPrevented) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!results.pane().view()?.clearSelection()) document.querySelector("#history .hx-row[aria-current], #history .hx-row[tabindex='0']")?.focus();
+    });
+  }
+
+  // What it shows changes in place: a claim edited, a finding kept, a graph closed.
+  const follow = () => {
+    if (!inLog() || !entry) return;
+    entry = (entry.id && record?.get(entry.id)) || entry;
+    render();
+  };
+  for (const event of ["finding", "proposal", "graphs"]) paired.on(event, follow);
+
+  // ---------------------------------------------------------------- the rail
+
+  $("rail-log").addEventListener("click", () => $("history").focus());
+  $("rail-graph").addEventListener("click", () => {
+    layout.setLayout("workspace");
+    $("to-log").focus();
+  });
+  $("to-log").addEventListener("click", () => {
+    layout.setLayout("log");
+    $("rail-log").focus();
+  });
+  $("rail-files").addEventListener("click", () => {
+    const open = !layout.shown("left");
+    layout.toggle("left", open);
+    if (open) $("sources").focus();
+  });
+  $("rail-search").addEventListener("click", async () => {
+    if (view !== "graph") {
+      if (!entry || !graphOf(entry)) return;
+      await show(entry, "graph");
+    }
+    // The pane's own search (/).
+    const form = results.pane()?.element.querySelector(".graph-search");
+    if (form?.hidden) results.pane().element.querySelector(".graph-head button[aria-expanded]")?.click();
+    form?.querySelector("input")?.focus();
+  });
+
+  function identity() {
+    const cwd = session.hello?.session?.cwd;
+    $("identity").hidden = !cwd;
+    if (!cwd) return;
+    $("identity-name").textContent = cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd;
+    $("identity-path").textContent = cwd;
+    $("identity").title = `The session's root: ${cwd}`;
+  }
+  session.on("connect", identity);
+  identity();
+
+  // ---------------------------------------------------------------- the layout
+
+  /** Into the log: the canvas has what the workspace showed, under the entry it is of. */
+  function changed() {
+    record.setLayout(layout.layout());
+    if (!inLog()) {
+      turn++;
+      return;
+    }
+    entry = null;
+    view = null;
+    const tab = results.selected();
+    const of = tab && record.entries().findLast((e) => (tab.id ? e.op === "query" && e.result === tab.id : e.op === "graph.open" && e.graph === tab.graphTab));
+    if (of) record.focusShown(of, tab.view === "graph" ? "graph" : tab.view === "table" ? "table" : "sql");
+    render();
+  }
+
+  return {
+    show,
+    attach(to) {
+      record = to;
+      layout.onLayout(changed);
+      changed();
+    },
+    /** For tests: {entry (its id), kind, title, view, can: the views it offers}. */
+    state: () => ({
+      entry: entry?.id ?? null,
+      kind: kind.textContent,
+      title: title.textContent,
+      view,
+      can: VIEWS.map(([name]) => name).filter((name) => !buttons[name].disabled),
+    }),
+  };
+}
