@@ -488,6 +488,12 @@ extensions_options! {
         /// locality (#172), to compare the two. An index is cached and
         /// stored under its order. Default true.
         pub relabel: bool, default = true
+        /// Internal, for diagnosis: false gives every graph over a filtered
+        /// edge table an index of its own, instead of answering the
+        /// functions that can be from the index of the unfiltered table,
+        /// when the session holds it, through a mask of its edges
+        /// (URSA-46). Results are the same. Default true.
+        pub subgraph_mask: bool, default = true
         /// Experimental (URSA-78 spike): how a per-node result's `id`
         /// column and a GRAPH_TABLE path search's node keys give string
         /// ids: 'utf8' (a copy of each id), 'view' (`Utf8View`, views into
@@ -564,6 +570,16 @@ pub fn relabel(config: &SessionConfig) -> bool {
         .extensions
         .get::<UrsaOptions>()
         .is_none_or(|o| o.relabel)
+}
+
+/// The session's `ursa.subgraph_mask`: whether a graph over a filtered edge
+/// table may be answered from the unfiltered table's index (URSA-46).
+pub fn subgraph_mask(config: &SessionConfig) -> bool {
+    config
+        .options()
+        .extensions
+        .get::<UrsaOptions>()
+        .is_none_or(|o| o.subgraph_mask)
 }
 
 /// The session's `ursa.id_output`.

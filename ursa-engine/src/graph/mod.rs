@@ -80,6 +80,7 @@ pub mod provenance;
 mod relation;
 mod schema_metadata;
 mod session;
+mod subgraph;
 mod tie_order;
 pub mod traversal;
 mod vertex_keys;

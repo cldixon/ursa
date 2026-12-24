@@ -111,7 +111,7 @@ pub use pagerank::{pagerank_pull, pagerank_with_budget};
 pub use personalized::personalized_pagerank;
 pub use random_walk::{random_walk, random_walk_masked, Walks};
 pub use robustness::{attack, Attack, AttackOrder};
-pub use subgraph::{without_nodes, Subgraph};
+pub use subgraph::{nodes_by_first_edge, without_nodes, Subgraph};
 pub use triangle::{
     per_node_triangles, triangle_count, triangles_and_degrees, triangles_only, undirected_view,
     UndirectedView,
