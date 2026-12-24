@@ -1,0 +1,1952 @@
+{
+ "note": "Planted by fixture.py. Invented data.",
+ "ads": 254,
+ "missing_ads": [
+  "1972-41-09",
+  "2025-60-01"
+ ],
+ "supersedes": [
+  [
+   "1987-57-23",
+   "1985-46-44"
+  ],
+  [
+   "1988-63-25",
+   "1986-46-27"
+  ],
+  [
+   "1989-48-01",
+   "1972-41-09"
+  ],
+  [
+   "1989-65-36",
+   "1986-51-46"
+  ],
+  [
+   "1990-51-37",
+   "1987-57-23"
+  ],
+  [
+   "1990-54-20",
+   "1986-53-28"
+  ],
+  [
+   "1990-64-24",
+   "1986-43-23"
+  ],
+  [
+   "1991-45-25",
+   "1988-41-30"
+  ],
+  [
+   "1991-47-05",
+   "1987-41-02"
+  ],
+  [
+   "1992-53-21",
+   "1988-65-31"
+  ],
+  [
+   "1992-60-45",
+   "1989-65-36"
+  ],
+  [
+   "1993-42-38",
+   "1987-65-38"
+  ],
+  [
+   "1993-42-42",
+   "1990-51-37"
+  ],
+  [
+   "1993-43-48",
+   "1989-65-45"
+  ],
+  [
+   "1993-52-47",
+   "1987-62-44"
+  ],
+  [
+   "1993-57-41",
+   "1990-64-24"
+  ],
+  [
+   "1993-64-38",
+   "1991-45-25"
+  ],
+  [
+   "1994-47-47",
+   "1992-65-50"
+  ],
+  [
+   "1994-50-47",
+   "1990-57-34"
+  ],
+  [
+   "1994-64-27",
+   "1992-58-25"
+  ],
+  [
+   "1995-42-31",
+   "1989-61-35"
+  ],
+  [
+   "1995-50-02",
+   "1990-43-06"
+  ],
+  [
+   "1995-50-39",
+   "1990-42-32"
+  ],
+  [
+   "1995-54-21",
+   "1993-57-41"
+  ],
+  [
+   "1995-55-37",
+   "1990-56-29"
+  ],
+  [
+   "1996-51-33",
+   "1992-59-40"
+  ],
+  [
+   "1996-52-11",
+   "1991-47-05"
+  ],
+  [
+   "1996-58-38",
+   "1991-46-29"
+  ],
+  [
+   "1997-52-50",
+   "1995-55-37"
+  ],
+  [
+   "1997-58-46",
+   "1993-66-41"
+  ],
+  [
+   "1998-42-08R1",
+   "1998-42-08"
+  ],
+  [
+   "1998-46-41",
+   "1994-64-27"
+  ],
+  [
+   "1998-47-29",
+   "1992-53-21"
+  ],
+  [
+   "1998-48-23",
+   "1993-52-47"
+  ],
+  [
+   "1998-49-34",
+   "1993-45-35"
+  ],
+  [
+   "1998-51-33",
+   "1993-41-26"
+  ],
+  [
+   "1998-55-31",
+   "1994-63-35"
+  ],
+  [
+   "1998-57-35",
+   "1992-59-42"
+  ],
+  [
+   "1999-45-41",
+   "1995-42-31"
+  ],
+  [
+   "1999-52-48",
+   "1996-60-39"
+  ],
+  [
+   "1999-53-23",
+   "1993-52-25"
+  ],
+  [
+   "1999-55-35",
+   "1995-51-22"
+  ],
+  [
+   "1999-57-27",
+   "1995-50-39"
+  ],
+  [
+   "2000-44-37",
+   "1997-54-22"
+  ],
+  [
+   "2000-50-38",
+   "1997-43-33"
+  ],
+  [
+   "2000-56-22",
+   "1995-60-23"
+  ],
+  [
+   "2000-59-30",
+   "1995-64-39"
+  ],
+  [
+   "2000-66-26",
+   "1994-50-47"
+  ],
+  [
+   "2001-52-21",
+   "1998-59-25"
+  ],
+  [
+   "2001-63-20",
+   "1998-49-41"
+  ],
+  [
+   "2001-63-28",
+   "1995-46-20"
+  ],
+  [
+   "2002-42-10",
+   "1995-50-02"
+  ],
+  [
+   "2002-44-30",
+   "1996-65-37"
+  ],
+  [
+   "2002-54-45",
+   "1998-55-31"
+  ],
+  [
+   "2002-60-47",
+   "1998-61-27"
+  ],
+  [
+   "2003-43-28",
+   "2001-50-21"
+  ],
+  [
+   "2003-44-09",
+   "1996-52-11"
+  ],
+  [
+   "2003-46-20",
+   "1999-44-22"
+  ],
+  [
+   "2003-51-40",
+   "1999-51-41"
+  ],
+  [
+   "2003-55-22",
+   "1997-52-50"
+  ],
+  [
+   "2003-58-26",
+   "1998-49-34"
+  ],
+  [
+   "2003-60-21",
+   "1999-52-48"
+  ],
+  [
+   "2003-61-28",
+   "1998-63-26"
+  ],
+  [
+   "2004-42-43",
+   "2002-54-45"
+  ],
+  [
+   "2004-45-50",
+   "2002-48-32"
+  ],
+  [
+   "2004-47-28",
+   "1998-51-33"
+  ],
+  [
+   "2004-47-49",
+   "1998-48-23"
+  ],
+  [
+   "2004-60-21",
+   "2002-42-22"
+  ],
+  [
+   "2004-60-40",
+   "2000-66-26"
+  ],
+  [
+   "2004-61-07",
+   "1998-46-13"
+  ],
+  [
+   "2005-41-41",
+   "2001-55-38"
+  ],
+  [
+   "2005-43-20",
+   "1999-53-23"
+  ],
+  [
+   "2005-47-40",
+   "1999-55-35"
+  ],
+  [
+   "2005-48-48",
+   "2002-44-30"
+  ],
+  [
+   "2005-55-40",
+   "2000-56-22"
+  ],
+  [
+   "2005-60-48",
+   "2003-51-40"
+  ],
+  [
+   "2005-66-30",
+   "1999-44-50"
+  ],
+  [
+   "2006-46-21",
+   "2001-63-20"
+  ],
+  [
+   "2006-47-40",
+   "2003-59-24"
+  ],
+  [
+   "2006-62-41",
+   "2000-41-31"
+  ],
+  [
+   "2007-42-42",
+   "2002-47-35"
+  ],
+  [
+   "2007-44-28",
+   "2003-60-21"
+  ],
+  [
+   "2007-45-31",
+   "2003-64-31"
+  ],
+  [
+   "2007-56-24",
+   "2005-53-44"
+  ],
+  [
+   "2007-63-41",
+   "2002-55-47"
+  ],
+  [
+   "2007-66-28",
+   "2005-55-36"
+  ],
+  [
+   "2008-44-40",
+   "2006-58-34"
+  ],
+  [
+   "2008-45-47",
+   "2005-53-20"
+  ],
+  [
+   "2008-65-27",
+   "2003-55-25"
+  ],
+  [
+   "2009-42-23",
+   "2004-51-39"
+  ],
+  [
+   "2009-44-21",
+   "2005-41-41"
+  ],
+  [
+   "2009-52-23",
+   "2005-63-41"
+  ],
+  [
+   "2009-55-08",
+   "2002-42-10"
+  ],
+  [
+   "2009-55-08",
+   "2004-61-07"
+  ],
+  [
+   "2009-65-27",
+   "2005-47-29"
+  ],
+  [
+   "2010-46-45",
+   "2004-41-31"
+  ],
+  [
+   "2010-48-41",
+   "2008-59-48"
+  ],
+  [
+   "2010-51-01",
+   "2001-45-12"
+  ],
+  [
+   "2010-56-27",
+   "2005-47-40"
+  ],
+  [
+   "2010-65-34",
+   "2008-44-36"
+  ],
+  [
+   "2011-48-36",
+   "2007-47-49"
+  ],
+  [
+   "2011-52-37",
+   "2005-55-40"
+  ],
+  [
+   "2011-54-24",
+   "2008-52-23"
+  ],
+  [
+   "2011-60-03",
+   "2003-44-09"
+  ],
+  [
+   "2011-63-34",
+   "2008-54-49"
+  ],
+  [
+   "2011-65-34",
+   "2009-63-45"
+  ],
+  [
+   "2011-66-38",
+   "2005-43-20"
+  ],
+  [
+   "2012-48-21",
+   "2007-63-41"
+  ],
+  [
+   "2012-52-23",
+   "2007-57-27"
+  ],
+  [
+   "2012-55-38",
+   "2009-52-23"
+  ],
+  [
+   "2012-58-06",
+   "2001-45-12"
+  ],
+  [
+   "2012-60-49",
+   "2006-54-38"
+  ],
+  [
+   "2013-59-22",
+   "2009-44-44"
+  ],
+  [
+   "2014-49-33",
+   "2009-48-50"
+  ],
+  [
+   "2014-53-09",
+   "2006-44-03"
+  ],
+  [
+   "2014-64-48",
+   "2011-48-36"
+  ],
+  [
+   "2014-65-35",
+   "2009-57-49"
+  ],
+  [
+   "2015-62-36",
+   "2010-62-36"
+  ],
+  [
+   "2016-42-38",
+   "2011-65-34"
+  ],
+  [
+   "2016-46-08",
+   "2007-57-02"
+  ],
+  [
+   "2017-48-50",
+   "2012-60-49"
+  ],
+  [
+   "2017-65-41",
+   "2015-62-36"
+  ],
+  [
+   "2018-51-24",
+   "2013-59-22"
+  ],
+  [
+   "2018-58-34",
+   "2012-55-38"
+  ],
+  [
+   "2019-48-04",
+   "2009-55-08"
+  ],
+  [
+   "2019-50-20",
+   "2014-64-48"
+  ],
+  [
+   "2021-49-14",
+   "2011-60-03"
+  ],
+  [
+   "2021-50-35",
+   "2016-42-38"
+  ],
+  [
+   "2025-60-01",
+   "2013-59-10"
+  ]
+ ],
+ "in_force": [
+  "1985-41-46",
+  "1986-54-39",
+  "1987-43-22",
+  "1988-63-25",
+  "1989-48-01",
+  "1989-49-25",
+  "1989-52-29",
+  "1990-43-39",
+  "1990-46-25",
+  "1990-54-20",
+  "1990-55-35",
+  "1990-59-47",
+  "1991-51-39",
+  "1992-57-29",
+  "1992-59-45",
+  "1992-60-45",
+  "1992-64-47",
+  "1993-42-38",
+  "1993-42-42",
+  "1993-43-48",
+  "1993-46-26",
+  "1993-64-33",
+  "1993-64-38",
+  "1994-47-47",
+  "1995-54-21",
+  "1996-51-33",
+  "1996-56-40",
+  "1996-58-38",
+  "1996-63-30",
+  "1996-66-22",
+  "1997-44-39",
+  "1997-56-30",
+  "1997-58-46",
+  "1998-42-08R1",
+  "1998-46-41",
+  "1998-47-29",
+  "1998-57-35",
+  "1999-45-41",
+  "1999-54-44",
+  "1999-57-27",
+  "2000-44-37",
+  "2000-48-48",
+  "2000-50-38",
+  "2000-59-30",
+  "2000-63-24",
+  "2001-52-21",
+  "2001-63-28",
+  "2002-46-28",
+  "2002-53-41",
+  "2002-60-47",
+  "2003-43-28",
+  "2003-46-20",
+  "2003-55-22",
+  "2003-58-26",
+  "2003-61-28",
+  "2004-42-43",
+  "2004-45-50",
+  "2004-47-28",
+  "2004-47-49",
+  "2004-56-26",
+  "2004-60-21",
+  "2004-60-40",
+  "2005-42-41",
+  "2005-48-48",
+  "2005-49-44",
+  "2005-60-48",
+  "2005-61-21",
+  "2005-63-04",
+  "2005-66-30",
+  "2006-46-21",
+  "2006-47-40",
+  "2006-51-20",
+  "2006-53-34",
+  "2006-62-41",
+  "2007-42-42",
+  "2007-44-28",
+  "2007-45-31",
+  "2007-46-26",
+  "2007-56-24",
+  "2007-66-28",
+  "2008-43-36",
+  "2008-44-37",
+  "2008-44-40",
+  "2008-45-47",
+  "2008-47-07",
+  "2008-64-35",
+  "2008-64-48",
+  "2008-65-27",
+  "2009-41-29",
+  "2009-42-23",
+  "2009-44-21",
+  "2009-51-38",
+  "2009-58-20",
+  "2009-59-23",
+  "2009-65-27",
+  "2010-46-45",
+  "2010-48-41",
+  "2010-51-01",
+  "2010-56-27",
+  "2010-63-45",
+  "2010-65-34",
+  "2011-52-37",
+  "2011-54-24",
+  "2011-63-34",
+  "2011-66-38",
+  "2012-48-21",
+  "2012-52-23",
+  "2012-58-06",
+  "2014-49-33",
+  "2014-53-09",
+  "2014-62-12",
+  "2014-65-35",
+  "2015-65-05",
+  "2016-46-08",
+  "2016-64-15",
+  "2017-48-50",
+  "2017-54-02",
+  "2017-65-41",
+  "2018-47-07",
+  "2018-51-24",
+  "2018-58-34",
+  "2019-48-04",
+  "2019-50-20",
+  "2020-43-06",
+  "2021-49-14",
+  "2021-50-35",
+  "2022-45-11"
+ ],
+ "applies_to": {
+  "1985-41-46": [
+   "TARNFIELD T12",
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "1985-46-44": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "1986-43-23": [
+   "NORWICK 710-200",
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "1986-46-27": [
+   "VELMORA V100"
+  ],
+  "1986-51-46": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II",
+   "BRACKWATER BR66"
+  ],
+  "1986-53-28": [
+   "NORWICK 710-300"
+  ],
+  "1986-54-39": [
+   "BRACKWATER BR66"
+  ],
+  "1987-41-02": [
+   "NORWICK 710-300"
+  ],
+  "1987-43-22": [
+   "QUILLON Q400-401"
+  ],
+  "1987-57-23": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "1987-62-44": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "1987-65-38": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II",
+   "BRACKWATER BR66"
+  ],
+  "1988-41-30": [
+   "NORWICK 710-300"
+  ],
+  "1988-63-25": [
+   "VELMORA V100"
+  ],
+  "1988-65-31": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "1989-48-01": [
+   "TARNFIELD T20"
+  ],
+  "1989-49-25": [
+   "BRACKWATER BR66"
+  ],
+  "1989-52-29": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "1989-61-35": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "1989-65-36": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II",
+   "BRACKWATER BR66"
+  ],
+  "1989-65-45": [
+   "VELMORA V100"
+  ],
+  "1990-42-32": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "1990-43-06": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "1990-43-39": [
+   "BRACKWATER BR66"
+  ],
+  "1990-46-25": [
+   "BRACKWATER BR66"
+  ],
+  "1990-51-37": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "1990-54-20": [
+   "NORWICK 710-300"
+  ],
+  "1990-55-35": [
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "1990-56-29": [
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "1990-57-34": [
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "1990-59-47": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "1990-64-24": [
+   "NORWICK 710-200",
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "1991-45-25": [
+   "NORWICK 710-300"
+  ],
+  "1991-46-29": [
+   "TARNFIELD T12"
+  ],
+  "1991-47-05": [
+   "NORWICK 710-300"
+  ],
+  "1991-51-39": [
+   "TARNFIELD T18",
+   "TARNFIELD T18R"
+  ],
+  "1992-53-21": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "1992-57-29": [
+   "QUILLON Q400-401"
+  ],
+  "1992-58-25": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "1992-59-40": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "1992-59-42": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "1992-59-45": [
+   "VELMORA V100"
+  ],
+  "1992-60-45": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II",
+   "BRACKWATER BR66"
+  ],
+  "1992-64-47": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "1992-65-50": [
+   "QUILLON Q400-401"
+  ],
+  "1993-41-26": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "1993-42-38": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II",
+   "BRACKWATER BR66"
+  ],
+  "1993-42-42": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "1993-43-48": [
+   "VELMORA V100"
+  ],
+  "1993-45-35": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "1993-46-26": [
+   "VELMORA V100"
+  ],
+  "1993-52-25": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "1993-52-47": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "1993-57-41": [
+   "NORWICK 710-200",
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "1993-64-33": [
+   "QUILLON Q400-401"
+  ],
+  "1993-64-38": [
+   "NORWICK 710-300"
+  ],
+  "1993-66-41": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "1994-47-47": [
+   "QUILLON Q400-401"
+  ],
+  "1994-50-47": [
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "1994-63-35": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "1994-64-27": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "1995-42-31": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "1995-46-20": [
+   "NORWICK 710-300"
+  ],
+  "1995-50-02": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "1995-50-39": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "1995-51-22": [
+   "VELMORA V100"
+  ],
+  "1995-54-21": [
+   "NORWICK 710-200",
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "1995-55-37": [
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "1995-60-23": [
+   "VELMORA V90A"
+  ],
+  "1995-64-39": [
+   "BRACKWATER BR66"
+  ],
+  "1996-51-33": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "1996-52-11": [
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "1996-56-40": [
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "1996-58-38": [
+   "TARNFIELD T12"
+  ],
+  "1996-60-39": [
+   "VELMORA V100"
+  ],
+  "1996-63-30": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "1996-65-37": [
+   "TARNFIELD T12"
+  ],
+  "1996-66-22": [
+   "QUILLON Q400-401"
+  ],
+  "1997-43-33": [
+   "VELMORA V100"
+  ],
+  "1997-44-39": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "1997-52-50": [
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "1997-54-22": [
+   "NORWICK 710-200",
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "1997-56-30": [
+   "NORWICK 710-300"
+  ],
+  "1997-58-46": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "1998-42-08": [
+   "BRACKWATER BR66"
+  ],
+  "1998-42-08R1": [
+   "BRACKWATER BR66"
+  ],
+  "1998-46-13": [
+   "QUILLON Q400-401"
+  ],
+  "1998-46-41": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "1998-47-29": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "1998-48-23": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "1998-49-34": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "1998-49-41": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "1998-51-33": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "1998-55-31": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "1998-57-35": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "1998-59-25": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "1998-61-27": [
+   "NORWICK 710-200",
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "1998-63-26": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "1999-44-22": [
+   "BRACKWATER BR66"
+  ],
+  "1999-44-50": [
+   "TARNFIELD T20"
+  ],
+  "1999-45-41": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "1999-51-41": [
+   "TARNFIELD T12"
+  ],
+  "1999-52-48": [
+   "VELMORA V100"
+  ],
+  "1999-53-23": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "1999-54-44": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "1999-55-35": [
+   "VELMORA V100"
+  ],
+  "1999-57-27": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "2000-41-31": [
+   "TARNFIELD T20"
+  ],
+  "2000-44-37": [
+   "NORWICK 710-200",
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "2000-48-48": [
+   "VELMORA V100"
+  ],
+  "2000-50-38": [
+   "VELMORA V100"
+  ],
+  "2000-56-22": [
+   "VELMORA V90A"
+  ],
+  "2000-59-30": [
+   "BRACKWATER BR66"
+  ],
+  "2000-63-24": [
+   "TARNFIELD T12"
+  ],
+  "2000-66-26": [
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "2001-45-12": [
+   "TARNFIELD T12",
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "2001-50-21": [
+   "QUILLON Q400-401"
+  ],
+  "2001-52-21": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "2001-55-38": [
+   "TARNFIELD T18",
+   "TARNFIELD T18R"
+  ],
+  "2001-63-20": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "2001-63-28": [
+   "NORWICK 710-300"
+  ],
+  "2002-42-10": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "2002-42-22": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "2002-44-30": [
+   "TARNFIELD T12"
+  ],
+  "2002-46-28": [
+   "VELMORA V90A"
+  ],
+  "2002-47-35": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "2002-48-32": [
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "2002-53-41": [
+   "TARNFIELD T12",
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "2002-54-45": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "2002-55-47": [
+   "QUILLON Q400-401"
+  ],
+  "2002-60-47": [
+   "NORWICK 710-200",
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "2003-43-28": [
+   "QUILLON Q400-401"
+  ],
+  "2003-44-09": [
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "2003-46-20": [
+   "BRACKWATER BR66"
+  ],
+  "2003-51-40": [
+   "TARNFIELD T12"
+  ],
+  "2003-55-22": [
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "2003-55-25": [
+   "VELMORA V90A"
+  ],
+  "2003-58-26": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "2003-59-24": [
+   "VELMORA V90A"
+  ],
+  "2003-60-21": [
+   "VELMORA V100"
+  ],
+  "2003-61-28": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "2003-64-31": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II",
+   "BRACKWATER BR66"
+  ],
+  "2004-41-31": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "2004-42-43": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "2004-45-50": [
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "2004-47-28": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "2004-47-49": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "2004-51-39": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "2004-56-26": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II",
+   "BRACKWATER BR66"
+  ],
+  "2004-60-21": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "2004-60-40": [
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "2004-61-07": [
+   "QUILLON Q400-401"
+  ],
+  "2005-41-41": [
+   "TARNFIELD T18",
+   "TARNFIELD T18R"
+  ],
+  "2005-42-41": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II",
+   "BRACKWATER BR66"
+  ],
+  "2005-43-20": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "2005-47-29": [
+   "TARNFIELD T18",
+   "TARNFIELD T18R"
+  ],
+  "2005-47-40": [
+   "VELMORA V100"
+  ],
+  "2005-48-48": [
+   "TARNFIELD T12"
+  ],
+  "2005-49-44": [
+   "QUILLON Q400-401"
+  ],
+  "2005-53-20": [
+   "NORWICK 710-200",
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "2005-53-44": [
+   "VELMORA V100"
+  ],
+  "2005-55-36": [
+   "TARNFIELD T20"
+  ],
+  "2005-55-40": [
+   "VELMORA V90A"
+  ],
+  "2005-60-48": [
+   "TARNFIELD T12"
+  ],
+  "2005-61-21": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "2005-63-04": [
+   "TARNFIELD T18",
+   "TARNFIELD T18R"
+  ],
+  "2005-63-41": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "2005-66-30": [
+   "TARNFIELD T20"
+  ],
+  "2006-44-03": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "2006-46-21": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "2006-47-40": [
+   "VELMORA V90A"
+  ],
+  "2006-51-20": [
+   "BRACKWATER BR66"
+  ],
+  "2006-53-34": [
+   "VELMORA V90A"
+  ],
+  "2006-54-38": [
+   "NORWICK 710-300"
+  ],
+  "2006-58-34": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "2006-62-41": [
+   "TARNFIELD T20"
+  ],
+  "2007-42-42": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "2007-44-28": [
+   "VELMORA V100"
+  ],
+  "2007-45-31": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II",
+   "BRACKWATER BR66"
+  ],
+  "2007-46-26": [
+   "TARNFIELD T12",
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "2007-47-49": [
+   "BRACKWATER BR66"
+  ],
+  "2007-56-24": [
+   "VELMORA V100"
+  ],
+  "2007-57-02": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "2007-57-27": [
+   "VELMORA V90A"
+  ],
+  "2007-63-41": [
+   "QUILLON Q400-401"
+  ],
+  "2007-66-28": [
+   "TARNFIELD T20"
+  ],
+  "2008-43-36": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "2008-44-36": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "2008-44-37": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II",
+   "BRACKWATER BR66"
+  ],
+  "2008-44-40": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "2008-45-47": [
+   "NORWICK 710-200",
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "2008-47-07": [
+   "TARNFIELD T18",
+   "TARNFIELD T18R"
+  ],
+  "2008-52-23": [
+   "VELMORA V100"
+  ],
+  "2008-54-49": [
+   "TARNFIELD T20"
+  ],
+  "2008-59-48": [
+   "TARNFIELD T20"
+  ],
+  "2008-64-35": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "2008-64-48": [
+   "TARNFIELD T18",
+   "TARNFIELD T18R"
+  ],
+  "2008-65-27": [
+   "VELMORA V90A"
+  ],
+  "2009-41-29": [
+   "TARNFIELD T18",
+   "TARNFIELD T18R"
+  ],
+  "2009-42-23": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "2009-44-21": [
+   "TARNFIELD T18",
+   "TARNFIELD T18R"
+  ],
+  "2009-44-44": [
+   "QUILLON Q400-401"
+  ],
+  "2009-48-50": [
+   "NORWICK 710-300"
+  ],
+  "2009-51-38": [
+   "QUILLON Q400-401"
+  ],
+  "2009-52-23": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "2009-55-08": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "2009-57-49": [
+   "QUILLON Q400-401"
+  ],
+  "2009-58-20": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "2009-59-23": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "2009-63-45": [
+   "QUILLON Q400-401"
+  ],
+  "2009-65-27": [
+   "TARNFIELD T18",
+   "TARNFIELD T18R"
+  ],
+  "2010-46-45": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "2010-48-41": [
+   "TARNFIELD T20"
+  ],
+  "2010-51-01": [
+   "TARNFIELD T12"
+  ],
+  "2010-56-27": [
+   "VELMORA V100"
+  ],
+  "2010-62-36": [
+   "TARNFIELD T12",
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "2010-63-45": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "2010-65-34": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "2011-48-36": [
+   "BRACKWATER BR66"
+  ],
+  "2011-52-37": [
+   "VELMORA V90A"
+  ],
+  "2011-54-24": [
+   "VELMORA V100"
+  ],
+  "2011-60-03": [
+   "NORWICK 710-200",
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "2011-63-34": [
+   "TARNFIELD T20"
+  ],
+  "2011-65-34": [
+   "QUILLON Q400-401"
+  ],
+  "2011-66-38": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "2012-48-21": [
+   "QUILLON Q400-401"
+  ],
+  "2012-52-23": [
+   "VELMORA V90A"
+  ],
+  "2012-55-38": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "2012-58-06": [
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "2012-60-49": [
+   "NORWICK 710-300"
+  ],
+  "2013-59-10": [
+   "VELMORA V100"
+  ],
+  "2013-59-22": [
+   "QUILLON Q400-401"
+  ],
+  "2014-49-33": [
+   "NORWICK 710-300"
+  ],
+  "2014-53-09": [
+   "VELMORA V90",
+   "VELMORA V90A"
+  ],
+  "2014-62-12": [
+   "TARNFIELD T12A",
+   "TARNFIELD T18",
+   "TARNFIELD T20"
+  ],
+  "2014-64-48": [
+   "BRACKWATER BR66"
+  ],
+  "2014-65-35": [
+   "QUILLON Q400-401"
+  ],
+  "2015-62-36": [
+   "TARNFIELD T12",
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "2015-65-05": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "2016-42-38": [
+   "QUILLON Q400-401"
+  ],
+  "2016-46-08": [
+   "BRACKWATER BR44",
+   "BRACKWATER BR44-II"
+  ],
+  "2016-64-15": [
+   "NORWICK 710-400",
+   "QUILLON Q300-201"
+  ],
+  "2017-48-50": [
+   "NORWICK 710-300"
+  ],
+  "2017-54-02": [
+   "DUNMARROW ENGINES DM56-3"
+  ],
+  "2017-65-41": [
+   "TARNFIELD T12",
+   "TARNFIELD T12A",
+   "TARNFIELD T12B"
+  ],
+  "2018-47-07": [
+   "TARNFIELD T18",
+   "TARNFIELD T18R"
+  ],
+  "2018-51-24": [
+   "QUILLON Q400-401"
+  ],
+  "2018-58-34": [
+   "NORWICK 720-100",
+   "NORWICK 720-200"
+  ],
+  "2019-48-04": [
+   "QUILLON Q300-101",
+   "QUILLON Q300-102",
+   "QUILLON Q300-201"
+  ],
+  "2019-50-20": [
+   "BRACKWATER BR66"
+  ],
+  "2020-43-06": [
+   "NORWICK 700-100"
+  ],
+  "2021-49-14": [
+   "NORWICK 710-200",
+   "NORWICK 710-300",
+   "NORWICK 710-400"
+  ],
+  "2021-50-35": [
+   "QUILLON Q400-401"
+  ],
+  "2022-45-11": []
+ },
+ "aircraft": 278,
+ "aircraft_model": {
+  "N00001": "NORWICK 710-300",
+  "N00002": "NORWICK 710-300",
+  "N00003": "NORWICK 710-300",
+  "N00004": "NORWICK 710-400",
+  "N00005": "NORWICK 720-200",
+  "N00006": "QUILLON Q300-201",
+  "N00007": "QUILLON Q300-201",
+  "N00008": "TARNFIELD T20",
+  "N00009": "BRACKWATER BR66",
+  "N00010": "QUILLON Q300-101",
+  "N00011": "QUILLON Q300-101",
+  "N00012": "QUILLON Q300-101",
+  "N00013": "QUILLON Q300-101",
+  "N00014": "QUILLON Q300-102",
+  "N00015": "QUILLON Q300-102",
+  "N00016": "QUILLON Q300-102",
+  "N00017": "QUILLON Q400-401",
+  "N00018": "NORWICK 710-200",
+  "N00019": "NORWICK 710-200",
+  "N00020": "NORWICK 710-200",
+  "N00021": "NORWICK 710-200",
+  "N00022": "NORWICK 720-100",
+  "N00023": "NORWICK 720-100",
+  "N00024": "NORWICK 720-100",
+  "N00025": "TARNFIELD T12",
+  "N00026": "TARNFIELD T12",
+  "N00027": "TARNFIELD T12",
+  "N00028": "TARNFIELD T12A",
+  "N00029": "TARNFIELD T12A",
+  "N00030": "TARNFIELD T12A",
+  "N00031": "TARNFIELD T18",
+  "N00032": "BRACKWATER BR44",
+  "N00033": "BRACKWATER BR44",
+  "N00034": "BRACKWATER BR44",
+  "N00035": "BRACKWATER BR44-II",
+  "N00036": "BRACKWATER BR44-II",
+  "N00037": "BRACKWATER BR44-II",
+  "N00038": "BRACKWATER BR66",
+  "N00039": "BRACKWATER BR66",
+  "N00040": "BRACKWATER BR66",
+  "N00041": "VELMORA V100",
+  "N00042": "VELMORA V90",
+  "N00043": "VELMORA V90",
+  "N00044": "VELMORA V90A",
+  "N00045": "VELMORA V90A",
+  "N00046": "VELMORA V100",
+  "N00047": "TARNFIELD T18",
+  "N00048": "TARNFIELD T12A",
+  "N00049": "VELMORA V100",
+  "N00050": "TARNFIELD T20",
+  "N00051": "TARNFIELD T18R",
+  "N00052": "BRACKWATER BR44-II",
+  "N00053": "BRACKWATER BR44-II",
+  "N00054": "TARNFIELD T20",
+  "N00055": "VELMORA V90A",
+  "N00056": "TARNFIELD T20",
+  "N00057": "BRACKWATER BR44-II",
+  "N00058": "TARNFIELD T18R",
+  "N00059": "TARNFIELD T18",
+  "N00060": "TARNFIELD T20",
+  "N00061": "TARNFIELD T18",
+  "N00062": "BRACKWATER BR44",
+  "N00063": "BRACKWATER BR44-II",
+  "N00064": "TARNFIELD T20",
+  "N00065": "TARNFIELD T18",
+  "N00066": "VELMORA V90",
+  "N00067": "TARNFIELD T20",
+  "N00068": "VELMORA V90A",
+  "N00069": "VELMORA V100",
+  "N00070": "TARNFIELD T12A",
+  "N00071": "VELMORA V100",
+  "N00072": "TARNFIELD T20",
+  "N00073": "TARNFIELD T12",
+  "N00074": "TARNFIELD T12B",
+  "N00075": "BRACKWATER BR44",
+  "N00076": "VELMORA V90A",
+  "N00077": "BRACKWATER BR44",
+  "N00078": "BRACKWATER BR44",
+  "N00079": "VELMORA V90A",
+  "N00080": "TARNFIELD T18R",
+  "N00081": "VELMORA V100",
+  "N00082": "TARNFIELD T18",
+  "N00083": "VELMORA V90",
+  "N00084": "TARNFIELD T20",
+  "N00085": "BRACKWATER BR44-II",
+  "N00086": "BRACKWATER BR44",
+  "N00087": "TARNFIELD T18",
+  "N00088": "TARNFIELD T12B",
+  "N00089": "BRACKWATER BR44",
+  "N00090": "TARNFIELD T20",
+  "N00091": "TARNFIELD T20",
+  "N00092": "TARNFIELD T20",
+  "N00093": "TARNFIELD T12A",
+  "N00094": "TARNFIELD T18R",
+  "N00095": "TARNFIELD T12A",
+  "N00096": "BRACKWATER BR44-II",
+  "N00097": "TARNFIELD T18R",
+  "N00098": "TARNFIELD T18R",
+  "N00099": "TARNFIELD T12B",
+  "N00100": "TARNFIELD T18R",
+  "N00101": "VELMORA V90A",
+  "N00102": "TARNFIELD T12",
+  "N00103": "TARNFIELD T12",
+  "N00104": "TARNFIELD T18",
+  "N00105": "BRACKWATER BR66",
+  "N00106": "BRACKWATER BR66",
+  "N00107": "BRACKWATER BR66",
+  "N00108": "TARNFIELD T12A",
+  "N00109": "TARNFIELD T18R",
+  "N00110": "TARNFIELD T18R",
+  "N00111": "TARNFIELD T20",
+  "N00112": "VELMORA V100",
+  "N00113": "TARNFIELD T20",
+  "N00114": "VELMORA V90A",
+  "N00115": "TARNFIELD T20",
+  "N00116": "BRACKWATER BR44-II",
+  "N00117": "TARNFIELD T20",
+  "N00118": "VELMORA V90A",
+  "N00119": "VELMORA V90",
+  "N00120": "BRACKWATER BR44-II",
+  "N00121": "BRACKWATER BR66",
+  "N00122": "TARNFIELD T12B",
+  "N00123": "TARNFIELD T20",
+  "N00124": "TARNFIELD T18R",
+  "N00125": "VELMORA V90",
+  "N00126": "VELMORA V100",
+  "N00127": "VELMORA V90A",
+  "N00128": "TARNFIELD T18",
+  "N00129": "TARNFIELD T20",
+  "N00130": "TARNFIELD T12A",
+  "N00131": "TARNFIELD T12A",
+  "N00132": "TARNFIELD T12A",
+  "N00133": "BRACKWATER BR66",
+  "N00134": "BRACKWATER BR66",
+  "N00135": "TARNFIELD T20",
+  "N00136": "VELMORA V100",
+  "N00137": "TARNFIELD T18",
+  "N00138": "TARNFIELD T12A",
+  "N00139": "TARNFIELD T12A",
+  "N00140": "VELMORA V100",
+  "N00141": "TARNFIELD T20",
+  "N00142": "BRACKWATER BR44",
+  "N00143": "VELMORA V100",
+  "N00144": "VELMORA V90A",
+  "N00145": "VELMORA V90",
+  "N00146": "BRACKWATER BR44",
+  "N00147": "TARNFIELD T12A",
+  "N00148": "TARNFIELD T18",
+  "N00149": "VELMORA V90",
+  "N00150": "TARNFIELD T12B",
+  "N00151": "TARNFIELD T12B",
+  "N00152": "BRACKWATER BR44",
+  "N00153": "TARNFIELD T12A",
+  "N00154": "TARNFIELD T12",
+  "N00155": "VELMORA V100",
+  "N00156": "BRACKWATER BR44-II",
+  "N00157": "VELMORA V90A",
+  "N00158": "VELMORA V90",
+  "N00159": "BRACKWATER BR44",
+  "N00160": "BRACKWATER BR66",
+  "N00161": "VELMORA V100",
+  "N00162": "TARNFIELD T20",
+  "N00163": "VELMORA V100",
+  "N00164": "TARNFIELD T18R",
+  "N00165": "VELMORA V90",
+  "N00166": "TARNFIELD T12B",
+  "N00167": "VELMORA V90A",
+  "N00168": "BRACKWATER BR66",
+  "N00169": "BRACKWATER BR44",
+  "N00170": "VELMORA V100",
+  "N00171": "VELMORA V90A",
+  "N00172": "VELMORA V100",
+  "N00173": "TARNFIELD T20",
+  "N00174": "BRACKWATER BR44-II",
+  "N00175": "VELMORA V90",
+  "N00176": "TARNFIELD T20",
+  "N00177": "BRACKWATER BR44-II",
+  "N00178": "TARNFIELD T20",
+  "N00179": "VELMORA V90",
+  "N00180": "TARNFIELD T18",
+  "N00181": "TARNFIELD T12",
+  "N00182": "TARNFIELD T18R",
+  "N00183": "BRACKWATER BR44-II",
+  "N00184": "VELMORA V100",
+  "N00185": "TARNFIELD T12",
+  "N00186": "VELMORA V100",
+  "N00187": "TARNFIELD T20",
+  "N00188": "BRACKWATER BR44-II",
+  "N00189": "TARNFIELD T12",
+  "N00190": "TARNFIELD T12",
+  "N00191": "TARNFIELD T12A",
+  "N00192": "BRACKWATER BR66",
+  "N00193": "TARNFIELD T12B",
+  "N00194": "TARNFIELD T12",
+  "N00195": "BRACKWATER BR44-II",
+  "N00196": "TARNFIELD T18R",
+  "N00197": "TARNFIELD T12",
+  "N00198": "BRACKWATER BR44",
+  "N00199": "BRACKWATER BR44",
+  "N00200": "TARNFIELD T20",
+  "N00201": "BRACKWATER BR66",
+  "N00202": "BRACKWATER BR66",
+  "N00203": "BRACKWATER BR44-II",
+  "N00204": "TARNFIELD T12A",
+  "N00205": "TARNFIELD T18",
+  "N00206": "TARNFIELD T18R",
+  "N00207": "TARNFIELD T18R",
+  "N00208": "BRACKWATER BR66",
+  "N00209": "BRACKWATER BR44",
+  "N00210": "TARNFIELD T12A",
+  "N00211": "TARNFIELD T12",
+  "N00212": "BRACKWATER BR44",
+  "N00213": "TARNFIELD T18R",
+  "N00214": "TARNFIELD T12B",
+  "N00215": "VELMORA V90A",
+  "N00216": "VELMORA V90A",
+  "N00217": "VELMORA V100",
+  "N00218": "VELMORA V90",
+  "N00219": "TARNFIELD T12",
+  "N00220": "BRACKWATER BR44",
+  "N00221": "TARNFIELD T12",
+  "N00222": "TARNFIELD T18",
+  "N00223": "TARNFIELD T12B",
+  "N00224": "TARNFIELD T12",
+  "N00225": "TARNFIELD T18R",
+  "N00226": "TARNFIELD T12A",
+  "N00227": "TARNFIELD T12B",
+  "N00228": "BRACKWATER BR66",
+  "N00229": "TARNFIELD T12B",
+  "N00230": "BRACKWATER BR66",
+  "N00231": "VELMORA V90",
+  "N00232": "TARNFIELD T12",
+  "N00233": "VELMORA V100",
+  "N00234": "BRACKWATER BR44",
+  "N00235": "TARNFIELD T18",
+  "N00236": "TARNFIELD T18",
+  "N00237": "TARNFIELD T12B",
+  "N00238": "VELMORA V100",
+  "N00239": "TARNFIELD T18",
+  "N00240": "TARNFIELD T12",
+  "N00241": "TARNFIELD T12B",
+  "N00242": "VELMORA V90",
+  "N00243": "BRACKWATER BR44",
+  "N00244": "BRACKWATER BR44-II",
+  "N00245": "TARNFIELD T12B",
+  "N00246": "TARNFIELD T18",
+  "N00247": "TARNFIELD T12A",
+  "N00248": "TARNFIELD T20",
+  "N00249": "TARNFIELD T12B",
+  "N00250": "BRACKWATER BR66",
+  "N00251": "BRACKWATER BR44",
+  "N00252": "BRACKWATER BR44",
+  "N00253": "BRACKWATER BR44",
+  "N00254": "TARNFIELD T12A",
+  "N00255": "VELMORA V90A",
+  "N00256": "BRACKWATER BR66",
+  "N00257": "TARNFIELD T12B",
+  "N00258": "TARNFIELD T18",
+  "N00259": "TARNFIELD T12B",
+  "N00260": "VELMORA V90A",
+  "N00261": "VELMORA V100",
+  "N00262": "BRACKWATER BR66",
+  "N00263": "BRACKWATER BR66",
+  "N00264": "TARNFIELD T20",
+  "N00265": "VELMORA V90A",
+  "N00266": "VELMORA V100",
+  "N00267": "TARNFIELD T18",
+  "N00268": "BRACKWATER BR44-II",
+  "N00269": "BRACKWATER BR44-II",
+  "N00270": "TARNFIELD T12",
+  "N00271": "TARNFIELD T12",
+  "N00272": "VELMORA V100",
+  "N00273": "TARNFIELD T12B",
+  "N00274": "VELMORA V90",
+  "N00275": "VELMORA V90A",
+  "N00276": "TARNFIELD T12"
+ },
+ "aircraft_company": {
+  "N00001": "IMAGINARY AIR LINES",
+  "N00002": "IMAGINARY AIR LINES",
+  "N00003": "IMAGINARY AIR LINES",
+  "N00004": "IMAGINARY AIR LINES",
+  "N00005": "IMAGINARY AIR LINES",
+  "N00006": "IMAGINARY AIR LINES",
+  "N00007": "IMAGINARY AIR LINES",
+  "N00008": "IMAGINARY AIR LINES",
+  "N00009": "IMAGINARY AIR LINES",
+  "N00010": "NOWHERE REGIONAL AIRWAYS LLC",
+  "N00011": "NOWHERE REGIONAL AIRWAYS LLC",
+  "N00012": "NOWHERE REGIONAL AIRWAYS LLC",
+  "N00013": "NOWHERE REGIONAL AIRWAYS LLC",
+  "N00014": "NOWHERE REGIONAL AIRWAYS LLC",
+  "N00015": "NOWHERE REGIONAL AIRWAYS LLC",
+  "N00016": "NOWHERE REGIONAL AIRWAYS LLC",
+  "N00017": "NOWHERE REGIONAL AIRWAYS LLC",
+  "N00018": "PRETEND AIR CARGO CORP",
+  "N00019": "PRETEND AIR CARGO CORP",
+  "N00020": "PRETEND AIR CARGO CORP",
+  "N00021": "PRETEND AIR CARGO CORP",
+  "N00022": "PRETEND AIR CARGO CORP",
+  "N00023": "PRETEND AIR CARGO CORP",
+  "N00024": "PRETEND AIR CARGO CORP",
+  "N00025": "MADE-UP FLIGHT SCHOOL INC",
+  "N00026": "MADE-UP FLIGHT SCHOOL INC",
+  "N00027": "MADE-UP FLIGHT SCHOOL INC",
+  "N00028": "MADE-UP FLIGHT SCHOOL INC",
+  "N00029": "MADE-UP FLIGHT SCHOOL INC",
+  "N00030": "MADE-UP FLIGHT SCHOOL INC",
+  "N00031": "MADE-UP FLIGHT SCHOOL INC",
+  "N00032": "PLACEHOLDER HELICOPTERS LLC",
+  "N00033": "PLACEHOLDER HELICOPTERS LLC",
+  "N00034": "PLACEHOLDER HELICOPTERS LLC",
+  "N00035": "PLACEHOLDER HELICOPTERS LLC",
+  "N00036": "PLACEHOLDER HELICOPTERS LLC",
+  "N00037": "PLACEHOLDER HELICOPTERS LLC",
+  "N00038": "PLACEHOLDER HELICOPTERS LLC",
+  "N00039": "EXAMPLE COUNTY SHERIFF",
+  "N00040": "EXAMPLE COUNTY SHERIFF",
+  "N00041": "EXAMPLE COUNTY SHERIFF",
+  "N00042": "FICTIONAL CHARTER CO",
+  "N00043": "FICTIONAL CHARTER CO",
+  "N00044": "FICTIONAL CHARTER CO",
+  "N00045": "FICTIONAL CHARTER CO",
+  "N00046": "FICTIONAL CHARTER CO"
+ },
+ "chosen_ad": "2019-48-04",
+ "chosen_operator": "IMAGINARY AIR LINES",
+ "rejected_links": [
+  "2005-63-04",
+  "2008-47-07",
+  "2015-65-05"
+ ],
+ "unmatched_ads": [
+  "2022-45-11"
+ ],
+ "bridging_ads": [
+  "2014-62-12",
+  "2016-64-15"
+ ]
+}

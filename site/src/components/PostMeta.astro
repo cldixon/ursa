@@ -1,0 +1,21 @@
+---
+// The line about a post: that it is a draft (previews only), its date, its tags.
+import type { Post } from "../blog";
+
+interface Props {
+	post: Post;
+}
+const { draft, date, tags } = Astro.props.post.data;
+// A date in the front matter is midnight UTC, whatever the build's time zone.
+const format = new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeZone: "UTC" });
+---
+
+{
+	(draft || date || tags.length > 0) && (
+		<p class="post-meta not-content">
+			{draft && <span class="draft">Draft</span>}
+			{date && <time datetime={date.toISOString().slice(0, 10)}>{format.format(date)}</time>}
+			{tags.length > 0 && <span>{tags.join(", ")}</span>}
+		</p>
+	)
+}

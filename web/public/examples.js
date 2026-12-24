@@ -16,6 +16,11 @@
 // The first example is the tour (`.tour`, or ?example=tour): one story on the
 // karate club for a first visit, in four steps that each say what they show.
 // It has no dataset to set up: it makes its own views and graph, as steps.
+//
+// The use cases (../usecases/ in the repository) come after them. They are not
+// written here: the build makes usecases.js from their directories
+// (web/scripts/usecases.ts), beside this file in dist/.
+import { USECASES } from "./usecases.js";
 
 /**
  * The sample graphs: what an example's dataset sets up before its commands
@@ -113,11 +118,11 @@ ORDER BY path;
 };
 
 /**
- * The menu, in order: the tour, then the examples by group. `dataset` is set
+ * The built-in examples, in the menu's order: the tour, then by group. `dataset` is set
  * up first (DATASETS); `note` is the menu's second line: the dataset, and
  * what the example shows on it.
  */
-export const EXAMPLES = [
+const BUILT_IN = [
   TOUR,
   {
     id: "pagerank",
@@ -260,9 +265,37 @@ ORDER BY steps;`,
   },
 ];
 
-/** The example a name picks: an example's id, or a dataset's (its first example). */
+/** A use case as an example: its first query is what picking it runs. */
+const fromUseCase = (usecase) => ({
+  id: usecase.id,
+  group: "Use cases",
+  title: usecase.title,
+  note: usecase.note,
+  commands: [usecase.queries[0].sql],
+  usecase,
+});
+
+/** The menu, and what `.example` lists: the examples above, then the use cases. */
+export const EXAMPLES = [...BUILT_IN, ...USECASES.filter((u) => u.menu).map(fromUseCase)];
+
+const normal = (name) => String(name ?? "").trim().toLowerCase();
+
+/**
+ * The example a name picks: an example's id, a use case's (one the menu does
+ * not list too), or a dataset's (its first example).
+ */
 export function findExample(name) {
-  const id = String(name ?? "").trim().toLowerCase();
-  const alias = DATASETS.find((d) => d.id === id)?.example;
-  return EXAMPLES.find((e) => e.id === (alias ?? id));
+  const id = normal(name);
+  const usecase = USECASES.find((u) => u.id === id);
+  return BUILT_IN.find((e) => e.id === id) ?? (usecase ? fromUseCase(usecase) : findDataset(id));
+}
+
+/**
+ * What ?dataset= and .dataset pick, the older names: a dataset's first
+ * example before a use case of the same name (karate).
+ */
+export function findDataset(name) {
+  const id = normal(name);
+  const first = DATASETS.find((d) => d.id === id)?.example;
+  return first ? BUILT_IN.find((e) => e.id === first) : BUILT_IN.find((e) => e.id === id);
 }

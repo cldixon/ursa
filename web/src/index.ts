@@ -13,6 +13,9 @@
  *   It is too big for a static asset (the limit is 25 MiB a file; the engine is
  *   about 31 MB), so it is stored brotli-compressed (about 5 MB) and sent as is,
  *   with `Content-Encoding: br`. The name is a content hash: cached for good.
+ * - /usecases/<slug>/<file> serves a use case's sample, a static asset, with
+ *   HEAD and byte ranges as /data/ has them: static assets themselves answer a
+ *   `Range` with 200 and the whole file, which the engine refuses.
  * - everything else is a static asset (dist/: the page, the engine's JS glue
  *   and engine.json, which names the current .wasm).
  *
@@ -33,6 +36,7 @@ import { withSecurityHeaders } from "./headers";
 
 const DATA_PREFIX = "/data/";
 const ENGINE_PREFIX = "/engine/";
+const USECASES_PREFIX = "/usecases/";
 
 /** A dataset file name: no directories, no dot files. */
 const DATA_FILE = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
@@ -90,40 +94,66 @@ async function serveData(request: Request, env: Env, file: string): Promise<Resp
 
 	const headers = new Headers();
 	head.writeHttpMetadata(headers);
-	const extension = file.slice(file.lastIndexOf(".") + 1);
-	if (!headers.has("content-type")) headers.set("content-type", TYPES[extension] ?? "application/octet-stream");
+	if (!headers.has("content-type")) headers.set("content-type", typeOf(file));
 	headers.set("etag", head.httpEtag);
 	headers.set("last-modified", head.uploaded.toUTCString());
-	headers.set("accept-ranges", "bytes");
 	headers.set("cache-control", "public, max-age=3600");
+	return serveRanged(request, headers, head.size, async (range) => (await env.DATA.get(key, range ? { range } : undefined))?.body ?? null);
+}
+
+/** The type of a data file, by its extension. */
+const typeOf = (file: string) => TYPES[file.slice(file.lastIndexOf(".") + 1)] ?? "application/octet-stream";
+
+/**
+ * Answers a GET or HEAD for `size` bytes that `read` gives, whole or a range,
+ * under `headers`, whose ETag If-None-Match and If-Range are held to.
+ */
+async function serveRanged(request: Request, headers: Headers, size: number, read: (range: ByteRange | null) => Promise<BodyInit | null>): Promise<Response> {
+	const etag = headers.get("etag");
+	headers.set("accept-ranges", "bytes");
 
 	const ifNoneMatch = request.headers.get("if-none-match");
-	if (ifNoneMatch && ifNoneMatch === head.httpEtag) {
+	if (ifNoneMatch && ifNoneMatch === etag) {
 		return new Response(null, { status: 304, headers });
 	}
 
 	// Ignore Range when If-Range names a different version of the object.
 	const ifRange = request.headers.get("if-range");
-	const rangeHeader = ifRange && ifRange !== head.httpEtag ? null : request.headers.get("range");
-	const range = parseRange(rangeHeader, head.size);
+	const rangeHeader = ifRange && ifRange !== etag ? null : request.headers.get("range");
+	const range = parseRange(rangeHeader, size);
 
 	if (range === "unsatisfiable") {
-		headers.set("content-range", `bytes */${head.size}`);
+		headers.set("content-range", `bytes */${size}`);
 		return new Response(null, { status: 416, headers });
 	}
 
-	const length = range ? range.length : head.size;
+	const length = range ? range.length : size;
 	headers.set("content-length", String(length));
 	if (range) {
-		headers.set("content-range", `bytes ${range.offset}-${range.offset + range.length - 1}/${head.size}`);
+		headers.set("content-range", `bytes ${range.offset}-${range.offset + range.length - 1}/${size}`);
 	}
 	const status = range ? 206 : 200;
 
 	if (request.method === "HEAD") return new Response(null, { status, headers });
 
-	const object = await env.DATA.get(key, range ? { range } : undefined);
-	if (!object) return new Response("Not found\n", { status: 404 });
-	return new Response(object.body, { status, headers });
+	const body = await read(range);
+	if (body === null) return new Response("Not found\n", { status: 404 });
+	return new Response(body, { status, headers });
+}
+
+/**
+ * Serves a use case's sample file from the static assets. It is read whole
+ * (5 MB at most, which the build checks) and the range cut from it.
+ */
+async function serveSample(request: Request, env: Env, path: string): Promise<Response> {
+	if (request.method !== "GET" && request.method !== "HEAD") return methodNotAllowed();
+	const asset = await env.ASSETS.fetch(new URL(request.url));
+	if (asset.status !== 200) return asset;
+	const bytes = await asset.arrayBuffer();
+	const headers = new Headers({ "content-type": typeOf(path), "cache-control": "public, max-age=0, must-revalidate" });
+	const etag = asset.headers.get("etag");
+	if (etag) headers.set("etag", etag);
+	return serveRanged(request, headers, bytes.byteLength, async (range) => (range ? bytes.slice(range.offset, range.offset + range.length) : bytes));
 }
 
 /** Serves a content-hashed engine build, stored brotli-compressed, as is. */
@@ -162,6 +192,7 @@ async function route(request: Request, env: Env): Promise<Response> {
 	if (path.startsWith(ENGINE_PREFIX) && path.endsWith(".wasm")) {
 		return serveEngine(request, env, path.slice(ENGINE_PREFIX.length));
 	}
+	if (path.startsWith(USECASES_PREFIX)) return serveSample(request, env, path);
 	return env.ASSETS.fetch(request);
 }
 

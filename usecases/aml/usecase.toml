@@ -1,0 +1,91 @@
+# Money-laundering patterns in transfers: rings, fans and pass-through chains,
+# found by shape and by time order. Every field is described in
+# usecases/_template/usecase.toml.
+
+slug = "aml"
+name = "Money-laundering rings in transfer data"
+story = "Which transfers go round in a ring, fan out and back in, or pass straight through, each one later than the last, and how often is that laundering."
+
+# The committed sample is GENERATED (generate.py, seed 120): no outside data.
+# The sources below are for the mid, full and elliptic sizes. Both are on
+# Kaggle, which needs a sign-in, so a person downloads them (manual = true). No
+# SHA-256 is pinned yet: fetch.py prints it, to be filled in after the first
+# download. `set` is ours: fetch.py --only reads it.
+
+[[sources]]
+name = "IBM Transactions for Anti Money Laundering, HI-Small, transfers"
+url = "https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml"
+licence = "CDLA-Sharing-1.0, as IBM's https://github.com/IBM/AML-Data states for its data; confirm on the Kaggle page"
+snapshot = "not downloaded yet"
+sha256 = ""
+file = "HI-Small_Trans.csv"
+manual = true
+set = "ibm"
+
+[[sources]]
+name = "IBM Transactions for Anti Money Laundering, HI-Small, labelled attempts"
+url = "https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml"
+licence = "CDLA-Sharing-1.0, as IBM's https://github.com/IBM/AML-Data states for its data; confirm on the Kaggle page"
+snapshot = "not downloaded yet"
+sha256 = ""
+file = "HI-Small_Patterns.txt"
+manual = true
+set = "ibm"
+
+[[sources]]
+name = "Elliptic Data Set, payment flows"
+url = "https://www.kaggle.com/datasets/ellipticco/elliptic-data-set"
+licence = "Not confirmed here (Kaggle is blocked): read it on the Kaggle page. Nothing of it is committed"
+snapshot = "not downloaded yet"
+sha256 = ""
+file = "elliptic_txs_edgelist.csv"
+manual = true
+set = "elliptic"
+
+[[sources]]
+name = "Elliptic Data Set, labels"
+url = "https://www.kaggle.com/datasets/ellipticco/elliptic-data-set"
+licence = "Not confirmed here (Kaggle is blocked): read it on the Kaggle page. Nothing of it is committed"
+snapshot = "not downloaded yet"
+sha256 = ""
+file = "elliptic_txs_classes.csv"
+manual = true
+set = "elliptic"
+
+[[sources]]
+name = "Elliptic Data Set, time steps and features"
+url = "https://www.kaggle.com/datasets/ellipticco/elliptic-data-set"
+licence = "Not confirmed here (Kaggle is blocked): read it on the Kaggle page. Nothing of it is committed"
+snapshot = "not downloaded yet"
+sha256 = ""
+file = "elliptic_txs_features.csv"
+manual = true
+set = "elliptic"
+
+[sizes.sample]
+what = "Generated: 1,996 accounts and 10,672 transfers over 30 days, with 51 planted laundering attempts and 63 look-alikes"
+data = "sample"
+machine = "any laptop, seconds; CI"
+
+[sizes.mid]
+what = "IBM's HI-Small (synthetic, labelled). Not run yet. prep.py --size elliptic writes the Elliptic graph to <cache>/elliptic, run with --data"
+data = "<cache>/mid"
+machine = "a 32 GB laptop; time not known yet"
+
+[sizes.full]
+what = "IBM's HI-Large (synthetic, labelled). Not run yet; needs CL's approval"
+data = "<cache>/full"
+machine = "not known yet"
+
+[engines]
+ursa = "0.17.0-dev"
+duckdb = "2.0.1"
+networkx = "3.7"
+
+[check]
+rel_tol = 1e-6
+
+# The Ursa Shell (web/scripts/usecases.ts). The committed sample is made up to
+# test the queries, so it stays out of the Examples menu; its link still works.
+[shell]
+menu = false

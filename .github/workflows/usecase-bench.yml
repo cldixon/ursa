@@ -1,0 +1,132 @@
+name: Use case benchmark
+
+# One use case (usecases/<slug>/) as a Fargate task in the maintainer's AWS
+# account, on the Bluesky benchmark's stack. Manual only: each run costs money.
+# The first job prints the estimate and touches no AWS; the second waits for the
+# environment's reviewers, builds the image, runs the task and waits for it.
+# See "Any use case on this stack" in benchmarks/bluesky_cloud/README.md.
+#
+# Setup is the Bluesky benchmark's (same README, "GitHub Actions"). It uses the
+# same `bluesky-bench` environment, because the stack's IAM role trusts only
+# that one.
+on:
+  workflow_dispatch:
+    inputs:
+      usecase:
+        description: "The use case: a directory name under usecases/, e.g. karate"
+        required: true
+      size:
+        description: "The size; mid and full need their data uploaded first"
+        required: true
+        type: choice
+        options: [sample, mid, full]
+        default: sample
+      ursa_version:
+        description: "The ursa-cli release to run, e.g. 0.16.0"
+        required: true
+      hours:
+        description: "Time limit in hours (empty: max_hours in usecase.toml)"
+        required: false
+        default: ""
+      compare:
+        description: "Also run compare/compare.py, with the other engines"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: usecase-bench
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  USECASE: ${{ inputs.usecase }}
+  SIZE: ${{ inputs.size }}
+  URSA_VERSION: ${{ inputs.ursa_version }}
+  BENCH_MAX_HOURS: ${{ inputs.hours }}
+
+jobs:
+  estimate:
+    name: Estimate (${{ inputs.usecase }}, ${{ inputs.size }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the inputs
+        run: |
+          [[ "$URSA_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "ursa_version must look like 0.16.0"; exit 1; }
+          [[ "$USECASE" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "usecase is a directory name under usecases/"; exit 1; }
+          [[ -z "$BENCH_MAX_HOURS" || "$BENCH_MAX_HOURS" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "hours must be a number or empty"; exit 1; }
+
+      - name: Print the estimate
+        run: |
+          estimate=$(benchmarks/bluesky_cloud/bench-cloud.sh estimate --usecase "$USECASE" --size "$SIZE")
+          printf '```\n%s\n```\n' "$estimate" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  bench:
+    name: Fargate run (${{ inputs.usecase }}, ${{ inputs.size }}, ursa ${{ inputs.ursa_version }})
+    needs: estimate
+    runs-on: ubuntu-24.04-arm
+    environment: bluesky-bench
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.BENCH_AWS_REGION || 'us-east-1' }}
+      BENCH_STACK: ${{ vars.BENCH_STACK || 'ursa-bluesky-bench' }}
+      BENCH_ACCOUNT: ${{ vars.BENCH_ACCOUNT }}
+      BENCH_STARTED_BY: gh-${{ github.run_id }}
+      BENCH_RUN_ID: gh-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.size }}-ursa-${{ inputs.ursa_version }}
+      COMPARE: ${{ inputs.compare }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the environment
+        run: |
+          [[ -n "$BENCH_ACCOUNT" ]] || { echo "set the BENCH_ACCOUNT variable on the bluesky-bench environment"; exit 1; }
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.BENCH_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 21600
+
+      - name: Build and push the image
+        run: benchmarks/bluesky_cloud/bench-cloud.sh push --usecases "$URSA_VERSION"
+
+      - name: Run the use case on Fargate
+        run: |
+          args=(--usecase "$USECASE" --size "$SIZE")
+          [[ "$COMPARE" == true ]] && args+=(--compare)
+          benchmarks/bluesky_cloud/bench-cloud.sh run "${args[@]}"
+
+      - name: Job summary
+        if: always()
+        run: |
+          d="benchmarks/bluesky_cloud/results/$USECASE/$BENCH_RUN_ID"
+          if [[ -f "$d/summary.md" ]]; then cat "$d/summary.md" >> "$GITHUB_STEP_SUMMARY"; else echo "No results (see the run step's log)." >> "$GITHUB_STEP_SUMMARY"; fi
+          if [[ -f "$d/compare/summary.md" ]]; then cat "$d/compare/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: usecase-bench-${{ inputs.usecase }}-${{ env.BENCH_RUN_ID }}
+          path: benchmarks/bluesky_cloud/results/
+          if-no-files-found: ignore
+          retention-days: 90
+
+      # A cancelled workflow must not leave a 16 vCPU task running.
+      - name: Stop the task if the run was cancelled
+        if: cancelled()
+        run: |
+          cluster=$(aws cloudformation describe-stacks --stack-name "$BENCH_STACK" \
+            --query "Stacks[0].Outputs[?OutputKey=='Cluster'].OutputValue" --output text)
+          for t in $(aws ecs list-tasks --cluster "$cluster" --started-by "$BENCH_STARTED_BY" --query 'taskArns[]' --output text); do
+            aws ecs stop-task --cluster "$cluster" --task "$t" --reason "workflow cancelled" >/dev/null
+            echo "stopped $t"
+          done

@@ -1,0 +1,105 @@
+# Corporate ownership: ultimate parents, groups, cycles and sanctions exposure.
+# Every field is described in usecases/_template/usecase.toml.
+#
+# LICENCE WARNING: OpenSanctions is free for NON-COMMERCIAL use only.
+
+slug = "ownership"
+name = "Corporate ownership, ultimate parents and sanctions exposure"
+story = "Who really owns a company, which companies are one group, and how close each is to a sanctioned party."
+
+# GLEIF is pinned to one publish: the URLs answer for a while after the day, and
+# fetch.py checks the SHA-256. (The publish listing also counts each file's rows:
+# 3,539,787 in Level 1, 496,268 in Level 2 and 6,572,455 exceptions.)
+# The licence was not read at its source: www.gleif.org could not be opened from
+# where this was built. A web search's extract of that page says CC0 1.0.
+[[sources]]
+group = "gleif"
+name = "GLEIF golden copy, Level 1 (LEI-CDF 3.1, CSV)"
+url = "https://goldencopy.gleif.org/api/v2/golden-copies/publishes/lei2/{publish}.csv"
+licence = "CC0 1.0; https://www.gleif.org/en/meta/lei-data-terms-of-use"
+snapshot = "20261224-0800"
+sha256 = "cd33a9d5ae567680075ca2ffc475a3f9011fb21fdc598a2b1dc3d5b329732a7e"
+file = "lei2.csv.zip"
+manual = false
+
+[[sources]]
+group = "gleif"
+name = "GLEIF golden copy, Level 2 relationship records (RR-CDF 2.1, CSV)"
+url = "https://goldencopy.gleif.org/api/v2/golden-copies/publishes/rr/{publish}.csv"
+licence = "CC0 1.0; https://www.gleif.org/en/meta/lei-data-terms-of-use"
+snapshot = "20261224-0800"
+sha256 = "a7c6dd68ef88177c2bb03e6b91e6d9d4a06c006a66bc0188d337d16b002c1b63"
+file = "rr.csv.zip"
+manual = false
+
+[[sources]]
+group = "gleif"
+name = "GLEIF golden copy, Level 2 reporting exceptions (REPEX 2.1, CSV)"
+url = "https://goldencopy.gleif.org/api/v2/golden-copies/publishes/repex/{publish}.csv"
+licence = "CC0 1.0; https://www.gleif.org/en/meta/lei-data-terms-of-use"
+snapshot = "20261224-0800"
+sha256 = "f1e8f7c382b8c684120381b7cf30b29734b520dc300052368f3056e34393584e"
+file = "repex.csv.zip"
+manual = false
+
+# The other two sources have not been downloaded: their hosts were out of reach.
+# Both are rebuilt daily and their addresses are unchecked. Put the date and
+# SHA-256 here with the first report that uses them.
+[[sources]]
+group = "psc"
+name = "Companies House, people with significant control snapshot (names people: never commit)"
+url = "https://download.companieshouse.gov.uk/psc-snapshot-{date}_{part}of{parts}.zip"
+licence = "Companies House public data, free to reuse; confirm the terms on the download page before the mid run: https://download.companieshouse.gov.uk/en_pscdata.html"
+snapshot = "not taken yet"
+sha256 = ""
+file = "psc/psc-snapshot_{part}of{parts}.zip"
+manual = false
+parts = true
+
+[[sources]]
+group = "opensanctions"
+name = "OpenSanctions default dataset (FollowTheMoney entities)"
+url = "https://data.opensanctions.org/datasets/{yyyymmdd}/default/entities.ftm.json"
+licence = "CC BY-NC 4.0, NON-COMMERCIAL USE ONLY; commercial use needs a licence from OpenSanctions: https://www.opensanctions.org/licensing/"
+snapshot = "not taken yet"
+sha256 = ""
+file = "entities.ftm.json"
+manual = false
+
+# What a query needs besides GLEIF. run.py skips it, and says so, when the data
+# was built without that source.
+[needs]
+"07-exposure" = ["opensanctions"]
+"08-exposed-entities" = ["opensanctions"]
+"09-exposure-paths" = ["opensanctions"]
+"10-chokepoints" = ["opensanctions"]
+"11-hidden-groups" = ["psc"]
+"12-who-joins-them" = ["psc"]
+
+[sizes.sample]
+what = "Two parts: an invented fixture in all three sources' formats, with planted answers, and in sample/gleif a real cut of GLEIF (14 groups, 840 entities)"
+data = "sample"
+machine = "any laptop, seconds; CI"
+
+[sizes.mid]
+what = "All of GLEIF, 3.5M entities. With the UK register and OpenSanctions as well, if they have been fetched (not run yet)"
+data = "<cache>/mid"
+machine = "4 CPUs and 16 GB: prep.py took 2 minutes and 1.4 GB, the nine GLEIF queries 5 seconds and under 1 GB. Not measured with the other two sources"
+
+[sizes.full]
+what = "None: mid is already all of GLEIF"
+data = "<cache>/full"
+machine = "none"
+
+[engines]
+ursa = "0.17.0-dev"
+duckdb = "2.0.1"
+networkx = "3.7"
+
+[check]
+rel_tol = 1e-6
+
+# The Ursa Shell (web/scripts/usecases.ts). The committed sample is made up to
+# test the queries, so it stays out of the Examples menu; its link still works.
+[shell]
+menu = false

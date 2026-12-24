@@ -3,6 +3,7 @@ title: "Thirty-four people and a split: Zachary's karate club in SQL"
 description: "The smallest real social network, three questions, and the same answers as NetworkX."
 usecase: karate
 draft: true
+tags: [community detection, centrality]
 ---
 
 In the early 1970s the anthropologist Wayne Zachary spent two years watching a
@@ -54,8 +55,8 @@ points match exactly, PageRank and betweenness to six digits, and the
 modularity of the two Louvain partitions is within 0.002. At 34 nodes,
 timings say nothing about speed, so this post leaves them out.
 
-## Run it
-
-```bash
-python3 usecases/karate/run.py --size sample
+```report
+file: reports/2026-12-13-cloud-4cpu-16gb-sample-0.16.0-dev-compare.md
+columns: [Question, check]
+caption: Ursa's answers checked against NetworkX's.
 ```

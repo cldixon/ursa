@@ -1,0 +1,86 @@
+# Product co-purchase: "customers who bought this also bought" as a graph.
+# Every field is described in usecases/_template/usecase.toml.
+
+slug = "co-purchase"
+name = "Product co-purchase, customers also bought"
+story = "The also-bought links a store already keeps in a table, turned into recommendations, communities, bundles and model features with SQL, and written back to Parquet."
+
+# The sample is GENERATED (generate.py, seed 122): no product in it is real.
+# The sources below are for mid. SNAP publishes no checksums: these SHA-256s are
+# of the files as downloaded on 2026-12-24.
+[[sources]]
+name = "Generated sample network"
+generated = true
+file = "generate.py"
+licence = "This repository's own"
+snapshot = "seed 122"
+
+[[sources]]
+name = "SNAP Amazon product metadata (amazon-meta)"
+url = "https://snap.stanford.edu/data/bigdata/amazon/amazon-meta.txt.gz"
+licence = "None stated on the dataset's page or SNAP's index (read 2026-12-24); SNAP asks for a citation (https://snap.stanford.edu/citing.html). Not redistributed here"
+snapshot = "collected in summer 2006"
+sha256 = "c3f21ed369cf859c8f97c9249532a957a52e00101339077dd564eca51483c232"
+file = "amazon-meta.txt.gz"
+
+[[sources]]
+name = "SNAP Amazon co-purchase network, 2003-03-02"
+url = "https://snap.stanford.edu/data/amazon0302.txt.gz"
+licence = "None stated on the dataset's page or SNAP's index (read 2026-12-24); SNAP asks for a citation (https://snap.stanford.edu/citing.html). Not redistributed here"
+snapshot = "2003-03-02"
+sha256 = "5f1071ac04203b1bc8fc4af5fb473818a180ff1b97e3d7bd716d789801d1f2a3"
+file = "amazon0302.txt.gz"
+
+[[sources]]
+name = "SNAP Amazon co-purchase network, 2003-03-12"
+url = "https://snap.stanford.edu/data/amazon0312.txt.gz"
+licence = "None stated on the dataset's page or SNAP's index (read 2026-12-24); SNAP asks for a citation (https://snap.stanford.edu/citing.html). Not redistributed here"
+snapshot = "2003-03-12"
+sha256 = "723ef5f6d130dd9bb4bac7611daf98f54a89a4a6c2e5135ed2cc397f5d8e8144"
+file = "amazon0312.txt.gz"
+
+[[sources]]
+name = "SNAP Amazon co-purchase network, 2003-05-05"
+url = "https://snap.stanford.edu/data/amazon0505.txt.gz"
+licence = "None stated on the dataset's page or SNAP's index (read 2026-12-24); SNAP asks for a citation (https://snap.stanford.edu/citing.html). Not redistributed here"
+snapshot = "2003-05-05"
+sha256 = "1038dc5679c910ccd60eba09ace9afb9d0a87e16dd36c2cd2a08cbe5315509c0"
+file = "amazon0505.txt.gz"
+
+[[sources]]
+name = "SNAP Amazon co-purchase network, 2003-06-01"
+url = "https://snap.stanford.edu/data/amazon0601.txt.gz"
+licence = "None stated on the dataset's page or SNAP's index (read 2026-12-24); SNAP asks for a citation (https://snap.stanford.edu/citing.html). Not redistributed here"
+snapshot = "2003-06-01"
+sha256 = "aa6dea3bac74bf8e396f23a42a44eb1a913f9837cb388a688a70b2cae8944a7b"
+file = "amazon0601.txt.gz"
+
+[sizes.sample]
+what = "GENERATED: about 3,000 products with planted communities, bridges and changes"
+data = "sample"
+machine = "any laptop, seconds; CI"
+
+[sizes.mid]
+what = "SNAP's whole catalogue and its also-bought links, and the four 2003 snapshots"
+data = "<cache>/mid"
+machine = "a 16 GB laptop, minutes"
+
+[sizes.full]
+what = "None: mid is the whole dataset"
+data = "<cache>/full"
+machine = "none"
+
+[engines]
+ursa = "0.17.0-dev"
+networkx = "3.7"
+igraph = "1.0.0"
+
+[check]
+rel_tol = 1e-6
+
+# The Ursa Shell (web/scripts/usecases.ts). The committed sample is generated,
+# so it stays out of the Examples menu; its link still works.
+[shell]
+menu = false
+# 09-features writes features.parquet into {data}, which a browser only reads.
+skip = ["09-features"]

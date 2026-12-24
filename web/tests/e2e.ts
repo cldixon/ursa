@@ -22,6 +22,7 @@
 // docs and the website (a Share link is answered y).
 import { chromium, type Page } from "playwright";
 import { SECURITY_HEADERS } from "../src/headers";
+import type { UseCase } from "../shell/src/lib/usecases";
 
 const base = (Bun.argv[2] ?? "http://localhost:8788").replace(/\/$/, "");
 const shots = Bun.argv[3];
@@ -219,7 +220,7 @@ await page.click("#terminal");
     return [b.getAttribute("aria-haspopup"), b.getAttribute("aria-controls"), m.getAttribute("role"), m.getAttribute("aria-labelledby"), m.querySelector("button")!.tabIndex].join(",");
   });
   check(attrs === "menu,example-menu,menu,examples,-1", "the menu's aria attributes", attrs);
-  // The tour first, then three groups under their headings; each item says
+  // The tour first, then four groups under their headings; each item says
   // what it does, and its dataset under it.
   const menu = await page.evaluate(() =>
     [...document.querySelectorAll("#example-menu .menu-group")].map((g) => ({
@@ -229,8 +230,8 @@ await page.click("#terminal");
     })),
   );
   check(
-    JSON.stringify(menu.map((g) => g.heading)) === '["","Graph algorithms","Patterns and paths","At scale"]' && menu[0].items[0][0] === "Take the four-step tour" && menu.every((g) => g.labelled && g.items.every(([t, n]) => t && n)),
-    "the Examples menu: the tour, then three groups, each item with its dataset",
+    JSON.stringify(menu.map((g) => g.heading)) === '["","Graph algorithms","Patterns and paths","At scale","Use cases"]' && menu[0].items[0][0] === "Take the four-step tour" && menu.every((g) => g.labelled && g.items.every(([t, n]) => t && n)),
+    "the Examples menu: the tour, then four groups, each item with its dataset",
     JSON.stringify(menu.map((g) => [g.heading, g.items.length])),
   );
   check(!JSON.stringify(menu).toLowerCase().includes("graph view") && !JSON.stringify(menu).includes(".graph"), "the Examples menu offers no graph view");
@@ -241,9 +242,12 @@ await page.click("#terminal");
 // dataset without showing the setup (one dimmed line says what is there),
 // and its queries print a table each, with no error. .tables then lists the
 // views its dataset made.
-type Example = { id: string; title: string; note: string; group?: string; dataset?: string; commands: string[] };
+type Example = { id: string; title: string; note: string; group?: string; dataset?: string; commands: string[]; usecase?: UseCase };
 type Dataset = { id: string; title: string; example: string; loaded: string; setup: string[] };
-const examples: Example[] = await page.evaluate(() => (window as any).ursaShell.examples);
+// The use cases (usecases/, from their directories) are the last group, and
+// have checks of their own below.
+const listedExamples: Example[] = await page.evaluate(() => (window as any).ursaShell.examples);
+const examples = listedExamples.filter((e) => !e.usecase);
 const datasets: Dataset[] = await page.evaluate(() => (window as any).ursaShell.datasets);
 /** The example a name picks, as findExample does: an example's id, or a dataset's first example. */
 const example = (name: string) => examples.find((e) => e.id === (datasets.find((d) => d.id === name)?.example ?? name))!;
@@ -251,6 +255,7 @@ const flat = (t: string) => t.replace(/\s+/g, " ");
 /** The views an example's dataset makes. */
 const viewsOf = (e: Example) => (datasets.find((d) => d.id === e.dataset)?.setup ?? []).flatMap((c) => [...c.matchAll(/CREATE VIEW (\w+)/g)].map((m) => m[1]));
 check(examples.length === 10 && examples[0].id === "tour", "ten examples, the tour first", examples.map((e) => e.id).join(", "));
+check(new Set(listedExamples.map((e) => e.id)).size === listedExamples.length, "no use case has an example's name", listedExamples.map((e) => e.id).join(", "));
 for (const [i, e] of examples.entries()) {
   const t = Date.now();
   if (i === 0) {
@@ -368,10 +373,10 @@ check((await after(".history 2")).includes(".files"), ".history");
 await type(".example");
 {
   const t = lastTable(await after(".example"));
-  check(t.head.join(",") === "name,title,dataset" && JSON.stringify(t.rows.map((r) => r[0])) === JSON.stringify(examples.map((e) => e.id)), ".example lists the examples", JSON.stringify(t.rows.map((r) => r[0])));
+  check(t.head.join(",") === "name,title,dataset" && JSON.stringify(t.rows.map((r) => r[0])) === JSON.stringify(listedExamples.map((e) => e.id)), ".example lists the examples", JSON.stringify(t.rows.map((r) => r[0])));
 }
 await type(".dataset");
-check(lastTable(await after(".dataset")).rows.length === examples.length, ".dataset lists them too");
+check(lastTable(await after(".dataset")).rows.length === listedExamples.length, ".dataset lists them too");
 // COPY … TO writes a file in the session, which a read finds by its name
 // (#517). A relative path was "relative URL without a base", and
 // memory://uploads/… ended the engine.
@@ -3314,6 +3319,45 @@ for (const phone of [false, true]) {
   await pctx.close();
 }
 
+// A phone: a finger's drag scrolls the terminal back through its history
+// (xterm.js 6 scrolls by the wheel only; shell/src/lib/touch-scroll.ts), a
+// drag the other way comes back, and a tap scrolls nothing.
+{
+  const sctx = await watchedContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const p = await sctx.newPage();
+  await p.goto(`${base}/?example=airlines`);
+  await ready(p);
+  await idle(p);
+  const cdp = await sctx.newCDPSession(p);
+  const touch = (type: string, y?: number) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: y === undefined ? [] : [{ x: 195, y }] } as any);
+  const drag = async (from: number, to: number) => {
+    await touch("touchStart", from);
+    for (let i = 1; i <= 10; i++) {
+      await touch("touchMove", from + ((to - from) * i) / 10);
+      await p.waitForTimeout(30);
+    }
+    // Held still before lifting, so no glide follows.
+    await p.waitForTimeout(200);
+    await touch("touchMove", to);
+    await touch("touchEnd");
+    await p.waitForTimeout(100);
+  };
+  const top = () => p.evaluate(() => (window as any).ursaShell.viewportY() as number);
+  const bottom = await top();
+  await touch("touchStart", 400);
+  await touch("touchEnd");
+  await p.waitForTimeout(100);
+  const tapped = await top();
+  await drag(300, 640);
+  const up = await top();
+  await drag(640, 300);
+  await drag(640, 300);
+  const back = await top();
+  check(bottom > 10 && tapped === bottom && up <= bottom - 10 && back === bottom, "a phone: a finger's drag scrolls the terminal's history, and back; a tap scrolls nothing", `first line ${bottom}, after a tap ${tapped}, dragged down ${up}, dragged back ${back}`);
+  check((await errors(p)) === 0, "a phone: scrolling by touch, no error", `${await errors(p)}`);
+  await sctx.close();
+}
+
 // #428: a phone zooms the graph. Two fingers pinch (zoom by the change in
 // their distance, around the point between them, and pan as it moves), one
 // drags, a tap names a node and a double tap fits. Touches are Chromium's own
@@ -3639,6 +3683,128 @@ for (const phone of [false, true]) {
   await hctx.close();
 }
 
+// URSA-124: every use case (usecases/ in the repository) opens by its link,
+// ?example=<slug>, the ones the menu leaves out too: its setup without an
+// error, its first query typed and answered, the other questions listed. Then
+// each other query, by number, in the same session. Every answer, whole, is
+// the one the ursa CLI gave: expected/NN-name.csv, floats to the use case's
+// own tolerance (usecases/_runner/usecase.py checks the CLI the same way).
+{
+  const uctx = await watchedContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+  const open = async (query: string) => {
+    const u = await uctx.newPage();
+    u.on("pageerror", (e) => failures.push(`page error: ${e.message}`));
+    await u.goto(`${base}/?${query}`);
+    await ready(u);
+    await idle(u);
+    return u;
+  };
+  const { linkCommands } = await import("../scripts/share-link.ts");
+  const list = await open("");
+  const usecases: UseCase[] = await list.evaluate(async () => (await import("/usecases.js" as string)).USECASES);
+  await list.close();
+  check(["airlines", "karate"].every((id) => usecases.some((u) => u.id === id)), "the use cases are examples", usecases.map((u) => u.id).join(", "));
+  const inMenu = listedExamples.filter((e) => e.usecase).map((e) => e.id);
+  check(JSON.stringify(inMenu) === JSON.stringify(usecases.filter((u) => u.menu).map((u) => u.id)), "the menu lists every use case but those with menu = false", inMenu.join(", "));
+
+  const parse = (csv: string) => {
+    const rows: string[][] = [[]];
+    for (const [, quoted, plain, end] of csv.replace(/\r\n/g, "\n").trimEnd().matchAll(/(?:"((?:[^"]|"")*)"|([^",\n]*))(,|\n|$)/g)) {
+      rows.at(-1)!.push(quoted?.replaceAll('""', '"') ?? plain ?? "");
+      if (end === "\n") rows.push([]);
+      if (end === "") break;
+    }
+    return rows;
+  };
+  /** Where `got` is not `want`, or "" if it is, floats within `tolerance` of each other. */
+  const differs = (got: string[][], want: string[][], tolerance: number) => {
+    if (got.length !== want.length) return `${got.length - 1} rows, not ${want.length - 1}`;
+    for (const [i, row] of want.entries())
+      for (let j = 0; j < Math.max(row.length, got[i].length); j++) {
+        const [g, w] = [got[i][j], row[j]];
+        const near = g && w && Math.abs(Number(g) - Number(w)) <= tolerance * Math.max(Math.abs(Number(g)), Math.abs(Number(w)));
+        if (g !== w && !near) return `row ${i}: ${JSON.stringify(got[i])}, not ${JSON.stringify(row)}`;
+      }
+    return "";
+  };
+
+  for (const u of usecases) {
+    const dir = new URL(`../../usecases/${u.id}/`, import.meta.url);
+    const { check: checks } = Bun.TOML.parse(await Bun.file(new URL("usecase.toml", dir)).text()) as any;
+    const p = await open(`example=${u.id}`);
+    await p.click("#terminal");
+    let seen = "";
+    for (const [i, q] of u.queries.entries()) {
+      const t = Date.now();
+      if (i > 0) await type(`.example ${u.id} ${q.number}`, p);
+      const text = await screen(p);
+      const said = text.slice(seen.length);
+      const [error] = said.match(/^Error: .*$/m) ?? [];
+      const label = `use case ${u.id}: ${q.name}`;
+      if (i === 0) {
+        const heard = flat(said);
+        check(heard.includes(flat(`-- ${u.title}. ${u.story}`)) && !/^ursa> CREATE/m.test(said), `use case ${u.id}: set up quietly, said in one line`, heard.slice(0, 300));
+        check(u.queries.length === 1 || new RegExp(`^ +${u.queries[1].number}  \\S`, "m").test(said), `use case ${u.id}: its other questions are listed`, said.slice(-300));
+        if (shots) await p.screenshot({ path: `${shots}/usecase-${u.id}.png` });
+      }
+      check(!error && said.includes("┌") && flat(said).toLowerCase().includes(q.question.split(" ").slice(0, 5).join(" ").toLowerCase()), `${label} runs`, error ?? `${Date.now() - t} ms`);
+      seen = text;
+      if (error) continue;
+      const file = Bun.file(new URL(`expected/${q.name}.csv`, dir));
+      if (!(await file.exists())) continue;
+      const [download] = await Promise.all([p.waitForEvent("download"), type(".export csv", p)]);
+      const wrong = differs(parse(await Bun.file((await download.path())!).text()), parse(await file.text()), checks?.rel_tol ?? 0);
+      check(!wrong, `${label} gives expected/'s answer`, wrong);
+      seen = await screen(p);
+    }
+    await p.close();
+  }
+
+  // A link to one query, by its name or number; and to one that is not there.
+  let p = await open("example=airlines&query=05-denver-stranded");
+  check((await tables(p)) === 1 && !(await errors(p)) && (await screen(p)).includes("Question: if Denver closed"), "?example=airlines&query=05-denver-stranded runs that query", (await screen(p)).slice(0, 300));
+  await p.close();
+  p = await open("example=karate&query=99");
+  check((await tables(p)) === 1 && (await screen(p)).includes("Error: karate has no query '99'; .example karate list shows them"), "a link to a query that is not there says so, after the first", (await screen(p)).slice(-300));
+  await p.click("#terminal");
+  // all, and list; and a word after an example that is no use case.
+  await type(".clear", p);
+  await type(".example karate all", p);
+  check((await tables(p)) === 3 && !(await errors(p)), ".example karate all runs every query", `${await tables(p)} tables`);
+  await type(".example karate list", p);
+  check(count(await after(".example karate list", p), "?") === 3, ".example karate list lists the questions", await after(".example karate list", p));
+  await type(".example pagerank 2", p);
+  check((await after(".example pagerank 2", p)).startsWith("Error: no example named 'pagerank 2'"), "an example that is no use case takes no query", await after(".example pagerank 2", p));
+  // What was set up is shared: the link's commands read the same files.
+  await type(".share", p);
+  const shared = linkCommands(p.url());
+  check(shared.some((c) => c.includes(`'${base}/usecases/karate/nodes.parquet'`)), "a shared link of a use case reads its sample", shared[0]);
+  await p.close();
+
+  // A phone: the query and the questions broken to fit, and the answer in sight.
+  const small = await uctx.newPage();
+  await small.setViewportSize({ width: 390, height: 844 });
+  await small.goto(`${base}/?example=airlines`);
+  await ready(small);
+  await idle(small);
+  const width: number = await small.evaluate(() => (window as any).ursaShell.cols());
+  const over = (await screen(small)).split("\n").filter((l) => [...l].length >= width);
+  check(over.length === 0, "a use case fits a phone without wrapping mid-word", over[0]);
+  check(await small.evaluate(() => [...document.querySelectorAll(".xterm-rows > div")].some((r) => r.textContent!.startsWith("└"))), "the first answer is on a phone's screen, over the other questions");
+  if (shots) await small.screenshot({ path: `${shots}/usecase-airlines-phone.png` });
+  await uctx.close();
+
+  // The samples answer HEAD and ranges, as the engine asks.
+  const sample = `${base}/usecases/karate/nodes.parquet`;
+  const head = await fetch(sample, { method: "HEAD" });
+  const size = Number(head.headers.get("content-length"));
+  const part = await fetch(sample, { headers: { range: "bytes=0-3" } });
+  const tail = await fetch(sample, { headers: { range: `bytes=${size - 4}-` } });
+  const past = await fetch(sample, { headers: { range: `bytes=${size}-` } });
+  const said = [head.status, size > 0, part.status, await part.text(), part.headers.get("content-range"), tail.status, await tail.text(), past.status].join(" ");
+  check(said === `200 true 206 PAR1 bytes 0-3/${size} 206 PAR1 416`, "a use case's sample answers HEAD and byte ranges", said);
+}
+
 // The security headers, on every kind of response.
 for (const path of ["/", "/app.js", "/engine/engine.json", "/data/manifest.json", "/data/no_such_file.csv", "/no/such/page"]) {
   const r = await fetch(`${base}${path}`);
@@ -3695,6 +3861,8 @@ for (const path of [
     "/viz/viz.json",
     viz.module,
     viz.module.replace(/\.js$/, "_bg.wasm"),
+    "/usecases.js",
+    "/usecases/karate/nodes.parquet",
     "/data/manifest.json",
     "/data/karate_edges.parquet",
     "/data/no_such_file.csv",

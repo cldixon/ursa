@@ -1,0 +1,21 @@
+by_walking,by_walking_name,by_gleif_record,by_gleif_record_name,reason,entities
+lei:549300DROSYZFL55QA16,"SREIT MULTIFAMILY HOLDINGS, L.L.C.",lei:5493001K8NJSB0VWJ635,"STARWOOD REAL ESTATE INCOME TRUST, INC.","2 the walked top records the same ultimate parent, but no direct one",102
+lei:549300U86HFZCO8DHK93,Skanska Central Europe Holding AB,lei:549300UINV5RINHGMG07,Skanska AB,"6 the walked top records no parent, and the recorded one is in a separate group",20
+lei:5299001JPPT2QFTV5D76,ams-OSRAM AG,lei:549300UH52ZS8O00MO03,OSRAM GmbH,1 the record names a company part-way up the walk,18
+lei:254900CIGWSUUJPAXP93,"Amazon Data Services, Inc.",lei:ZXTILKJKG63JELOEG630,"AMAZON.COM, INC.","2 the walked top records the same ultimate parent, but no direct one",17
+lei:8945002A2JBZ7TCK9618,Univar Solutions Canada Ltd.,lei:254900LMFT1CY9IYB476,"APOLLO GLOBAL MANAGEMENT, INC.","6 the walked top records no parent, and the recorded one is in a separate group",7
+lei:254900LMFT1CY9IYB476,"APOLLO GLOBAL MANAGEMENT, INC.",lei:549300VPLIABVVS5BS26,DAISY UK BIDCO LIMITED,"6 the walked top records no parent, and the recorded one is in a separate group",3
+lei:5493005GNGE7UFJCIL03,BEL,lei:969500DCGMF1DNOXFH76,UNIBEL,"6 the walked top records no parent, and the recorded one is in a separate group",2
+lei:549300UINV5RINHGMG07,Skanska AB,lei:549300EUI56FBMK34838,SKANSKA NORGE AS,1 the record names a company part-way up the walk,2
+lei:549300UZVCMVOKIFDK45,"SREIT HOTEL HOLDINGS, L.L.C.",lei:5493001K8NJSB0VWJ635,"STARWOOD REAL ESTATE INCOME TRUST, INC.","2 the walked top records the same ultimate parent, but no direct one",2
+lei:549300WBYI496S1N8811,"SREIT INTERNATIONAL DEBT HOLDINGS, L.P.",lei:5493001K8NJSB0VWJ635,"STARWOOD REAL ESTATE INCOME TRUST, INC.","2 the walked top records the same ultimate parent, but no direct one",2
+lei:635400JLB3WFYSTYYH04,MARSH (MERCER) IRELAND HOLDINGS LIMITED,lei:549300XMP3KDCKJXIU47,"MARSH & MCLENNAN COMPANIES, INC.","2 the walked top records the same ultimate parent, but no direct one",2
+lei:04Y1L40RYNUCL020XS57,"Western Refining, Inc.",lei:CMTK1YBYNLPLIS3QLI53,ANDEAVOR,5 the recorded top has a parent of its own,1
+lei:213800HRMKKTYH7SKA24,LIBERTY GLOBAL LTD.,lei:549300BSGXG3QLIQYT84,LIBERTY GLOBAL HOLDINGS LIMITED,1 the record names a company part-way up the walk,1
+lei:213800HRMKKTYH7SKA24,LIBERTY GLOBAL LTD.,lei:549300BSGXG3QLIQYT84,LIBERTY GLOBAL HOLDINGS LIMITED,4 the recorded top is elsewhere under the walked top,1
+lei:213800O46STI727TCW79,JLT SPECIALTY LIMITED,lei:213800XRWB6SDDCZZ434,JLT GROUP HOLDINGS LIMITED,"2 the walked top records the same ultimate parent, but no direct one",1
+lei:213800RS9HRGTWOGCO08,SUNRISE COMMUNICATIONS AG,lei:549300BSGXG3QLIQYT84,LIBERTY GLOBAL HOLDINGS LIMITED,5 the recorded top has a parent of its own,1
+lei:254900LMFT1CY9IYB476,"APOLLO GLOBAL MANAGEMENT, INC.",lei:549300VSXHFQVR770L55,UNIVAR SOLUTIONS LLC,1 the record names a company part-way up the walk,1
+lei:254900YHDTOZ9ADGPZ55,"SECOR Asset Management, LP",lei:549300XMP3KDCKJXIU47,"MARSH & MCLENNAN COMPANIES, INC.","6 the walked top records no parent, and the recorded one is in a separate group",1
+lei:254900ZARLSVK41DKO78,DELL INTERNATIONAL L.L.C.,lei:549300TJB5YBRUPOG437,Dell Technologies Inc.,"2 the walked top records the same ultimate parent, but no direct one",1
+lei:5493007CT6ATBZ2L6826,JBT MAREL CORPORATION,lei:5299008YTLEN09WTHW26,JBT Marel ehf.,1 the record names a company part-way up the walk,1

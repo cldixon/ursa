@@ -11,7 +11,8 @@
 //! engine. `/data/PATH` serves a file under the root directory (no `..`,
 //! no hidden names) to a page with the token, with `HEAD` and byte ranges, as
 //! the deploy serves the datasets; a range is read from the file, not the
-//! whole file.
+//! whole file. The page's own files answer ranges too: the engine reads the
+//! use cases' samples (`/usecases/…`, in `web/dist`) from them over HTTP.
 
 use std::borrow::Cow;
 use std::io::SeekFrom;
@@ -175,22 +176,47 @@ pub(crate) async fn asset(State(shared): State<Arc<Shared>>, request: Request) -
     let Some(bytes) = page_file(&shared.config.assets, &path).await else {
         return not_found();
     };
-    let length = bytes.len().to_string();
+    let size = bytes.len() as u64;
+    let (status, start, end, content_range) = match range(request.headers(), size) {
+        None => (StatusCode::OK, 0, bytes.len(), None),
+        Some(Some((start, end))) => (
+            StatusCode::PARTIAL_CONTENT,
+            start as usize,
+            end as usize + 1,
+            Some(format!("bytes {start}-{end}/{size}")),
+        ),
+        Some(None) => {
+            return (
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [(CONTENT_RANGE, format!("bytes */{size}"))],
+            )
+                .into_response()
+        }
+    };
     let body = if method == Method::HEAD {
         Body::empty()
+    } else if content_range.is_some() {
+        Body::from(bytes[start..end].to_vec())
     } else {
         Body::from(bytes)
     };
-    (
+    let mut response = (
+        status,
         [
             (CONTENT_TYPE, content_type(&path).to_string()),
-            (CONTENT_LENGTH, length),
+            (CONTENT_LENGTH, (end - start).to_string()),
+            (ACCEPT_RANGES, "bytes".to_string()),
             // The files change when the page is rebuilt: ask each time.
             (CACHE_CONTROL, "no-cache".to_string()),
         ],
         body,
     )
-        .into_response()
+        .into_response();
+    if let Some(content_range) = content_range {
+        let value = content_range.parse().expect("a header value");
+        response.headers_mut().insert(CONTENT_RANGE, value);
+    }
+    response
 }
 
 /// A page (`/`, the shell, or `/console/`), from its `file`, for this

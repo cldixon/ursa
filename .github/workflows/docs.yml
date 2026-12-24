@@ -34,6 +34,16 @@ on:
       - "README.md"
       - "ursa-cli/README.md"
       - "CHANGELOG.md"
+      # The blog: each use case's posts, what their "Run it yourself" blocks
+      # and tables read, and their images (site/README.md, The blog).
+      - "usecases/*/post*.md"
+      - "usecases/*/usecase.toml"
+      - "usecases/*/reports/**"
+      - "usecases/*/*.svg"
+      - "usecases/*/*.png"
+      - "usecases/*/*.jpg"
+      - "usecases/*/*.webp"
+      - "!usecases/_*/**"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
@@ -59,6 +69,7 @@ jobs:
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
+      - run: bun test
       # astro build checks every link between docs pages
       # (starlight-links-validator) and fails on a broken one.
       - run: bun run build

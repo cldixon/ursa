@@ -1,0 +1,23 @@
+# The one place that says which version of each comparison engine is used.
+# `python3 pins.py` prints the PyPI requirements; `gap/build.sh` reads [gap].
+
+[python]
+duckdb = "2.0.1"
+igraph = "1.0.0"
+networkit = "11.3"
+networkx = "3.7"
+numpy = "2.5.5"
+pyarrow = "27.0.0"
+rustworkx = "0.18.1"
+scipy = "1.18.1"
+
+# DuckPGQ is a DuckDB community extension: DuckDB downloads the build made for
+# its own version, so the [python] duckdb pin decides which one that is.
+[duckpgq]
+repository = "community"
+
+# The GAP Benchmark Suite, built from source.
+[gap]
+url = "https://github.com/sbeamer/gapbs"
+commit = "941462c7c42e786e4e006a9211b0576ef78d23f7"
+describe = "v1.5-2-g941462c"

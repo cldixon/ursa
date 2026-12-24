@@ -23,6 +23,8 @@ name: Ursa Shell e2e
 # and ursa-shell (the engine), ursa-viz (the graph view), the engine crates
 # under them, the workspace's Cargo files and
 # toolchain (profiles, versions), the bundled CSVs and the R-MAT generator;
+# the use cases the page opens (usecases/: their SQL and samples, which the
+# build puts in the page, and the answers the suite checks them against);
 # and the native server's own code: ursa-server and `ursa serve` (ursa-cli's
 # serve.rs). The console's paths (web/console, web/public, web/tests/console*,
 # ursa-shell's session) are under web/** and ursa-shell/**.
@@ -44,6 +46,11 @@ on:
       - "Cargo.toml"
       - "rust-toolchain.toml"
       - "datasets/**"
+      - "usecases/*/usecase.toml"
+      - "usecases/*/setup.sql"
+      - "usecases/*/queries/**"
+      - "usecases/*/sample/**"
+      - "usecases/*/expected/**"
       - "benchmarks/sql_scale/gen.py"
       - ".github/workflows/shell-e2e.yml"
   push:
@@ -64,6 +71,11 @@ on:
       - "Cargo.toml"
       - "rust-toolchain.toml"
       - "datasets/**"
+      - "usecases/*/usecase.toml"
+      - "usecases/*/setup.sql"
+      - "usecases/*/queries/**"
+      - "usecases/*/sample/**"
+      - "usecases/*/expected/**"
       - "benchmarks/sql_scale/gen.py"
       - ".github/workflows/shell-e2e.yml"
   workflow_dispatch:

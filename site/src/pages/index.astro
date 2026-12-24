@@ -7,10 +7,12 @@
 // is no picker), the halftone sweep, and the licence and who made it along
 // the foot. Everything else is one click away, in the docs or the shell.
 import { ANALYTICS_BEACON, AUTHOR, GITHUB_URL, INSTALL, INSTALL_WINDOWS, SHELL_URL, TOUR_URL } from "../consts";
+import { visiblePosts } from "../blog";
 import { version } from "../release";
 // Icons: Lucide for the interface's glyphs, one set on one 24px grid; the
 // GitHub mark is the brand's own path (Simple Icons), unmodified.
 import BookOpen from "@lucide/astro/icons/book-open";
+import Newspaper from "@lucide/astro/icons/newspaper";
 import Copy from "@lucide/astro/icons/copy";
 import SquareTerminal from "@lucide/astro/icons/square-terminal";
 import { siGithub } from "simple-icons";
@@ -27,6 +29,8 @@ const command = (line: string) => {
 const unix = command(INSTALL);
 const windows = command(INSTALL_WINDOWS);
 
+// The blog is in the nav once it has a post to show.
+const hasPosts = (await visiblePosts()).length > 0;
 ---
 
 <!doctype html>
@@ -53,6 +57,7 @@ const windows = command(INSTALL_WINDOWS);
 				<a class="wordmark" href="/">Ursa</a>
 				<nav aria-label="Site">
 					<a href="/docs/"><BookOpen aria-hidden="true" />Docs</a>
+					{hasPosts && <a href="/blog/"><Newspaper aria-hidden="true" />Blog</a>}
 					<a class="shell ursa-beacon" href={SHELL_URL} target="_blank" rel="noopener"
 						><SquareTerminal aria-hidden="true" />Shell<span class="visually-hidden"> (opens in a new tab)</span></a
 					>

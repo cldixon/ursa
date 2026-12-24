@@ -1,0 +1,26 @@
+---
+// One post: usecases/<slug>/post.md, then the "Run it yourself" block.
+import { render } from "astro:content";
+import type { GetStaticPaths } from "astro";
+import { type Post, visiblePosts } from "../../blog";
+import BlogPage from "../../components/BlogPage.astro";
+import PostMeta from "../../components/PostMeta.astro";
+import RunIt from "../../components/RunIt.astro";
+
+export const getStaticPaths = (async () => {
+	const posts = await visiblePosts();
+	return posts.map((post) => ({ params: { id: post.id }, props: { post } }));
+}) satisfies GetStaticPaths;
+
+interface Props {
+	post: Post;
+}
+const { post } = Astro.props;
+const { Content } = await render(post);
+---
+
+<BlogPage title={post.data.title} description={post.data.description} noindex={post.data.draft}>
+	<PostMeta post={post} />
+	<Content />
+	<RunIt usecase={post.data.usecase} />
+</BlogPage>

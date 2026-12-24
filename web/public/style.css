@@ -265,6 +265,9 @@ html, .dropdown-menu, .xterm-viewport { scrollbar-color: var(--scrollbar) transp
   background: var(--ursa-bg);
 }
 .terminal .xterm { height: 100%; }
+/* A finger's drag scrolls the terminal (shell/src/lib/touch-scroll.ts), not
+   the page: no panning or pull-to-refresh starts on it. */
+.terminal { touch-action: none; overscroll-behavior: contain; }
 .terminal .xterm-viewport { background: var(--ursa-bg) !important; }
 /* The hidden textarea xterm.js types into: at under 16px, iOS zooms the page
    in when it takes the focus. Nothing shows it, so its size changes nothing. */

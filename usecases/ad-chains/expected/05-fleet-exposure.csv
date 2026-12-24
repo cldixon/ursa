@@ -1,0 +1,104 @@
+aircraft,model,ad,effective_date,subject,rule
+N00001,NORWICK 710-300,1990-54-20,1990-06-18,Cabin pressure relief valve,exact
+N00001,NORWICK 710-300,1993-64-38,1993-10-27,Engine mount bolts,exact
+N00001,NORWICK 710-300,1995-54-21,1995-06-18,Engine mount bolts,exact
+N00001,NORWICK 710-300,1996-56-40,1996-07-16,Hydraulic line chafing,exact
+N00001,NORWICK 710-300,1997-56-30,1997-07-15,Engine mount bolts,exact
+N00001,NORWICK 710-300,2000-44-37,2000-02-15,Cabin pressure relief valve,exact
+N00001,NORWICK 710-300,2001-63-28,2001-10-12,Engine mount bolts,exact
+N00001,NORWICK 710-300,2002-60-47,2002-09-07,Engine mount bolts,exact
+N00001,NORWICK 710-300,2004-45-50,2004-02-02,Door latch inspection,exact
+N00001,NORWICK 710-300,2008-45-47,2008-02-01,Elevator trim tab,exact
+N00001,NORWICK 710-300,2014-49-33,2014-04-17,Fuel pump wiring,exact
+N00001,NORWICK 710-300,2017-48-50,2017-04-07,Landing gear actuator,exact
+N00001,NORWICK 710-300,2021-49-14,2021-04-14,Aft bulkhead cracks (correction),exact
+N00002,NORWICK 710-300,1990-54-20,1990-06-18,Cabin pressure relief valve,exact
+N00002,NORWICK 710-300,1993-64-38,1993-10-27,Engine mount bolts,exact
+N00002,NORWICK 710-300,1995-54-21,1995-06-18,Engine mount bolts,exact
+N00002,NORWICK 710-300,1996-56-40,1996-07-16,Hydraulic line chafing,exact
+N00002,NORWICK 710-300,1997-56-30,1997-07-15,Engine mount bolts,exact
+N00002,NORWICK 710-300,2000-44-37,2000-02-15,Cabin pressure relief valve,exact
+N00002,NORWICK 710-300,2001-63-28,2001-10-12,Engine mount bolts,exact
+N00002,NORWICK 710-300,2002-60-47,2002-09-07,Engine mount bolts,exact
+N00002,NORWICK 710-300,2004-45-50,2004-02-02,Door latch inspection,exact
+N00002,NORWICK 710-300,2008-45-47,2008-02-01,Elevator trim tab,exact
+N00002,NORWICK 710-300,2014-49-33,2014-04-17,Fuel pump wiring,exact
+N00002,NORWICK 710-300,2017-48-50,2017-04-07,Landing gear actuator,exact
+N00002,NORWICK 710-300,2021-49-14,2021-04-14,Aft bulkhead cracks (correction),exact
+N00003,NORWICK 710-300,1990-54-20,1990-06-18,Cabin pressure relief valve,exact
+N00003,NORWICK 710-300,1993-64-38,1993-10-27,Engine mount bolts,exact
+N00003,NORWICK 710-300,1995-54-21,1995-06-18,Engine mount bolts,exact
+N00003,NORWICK 710-300,1996-56-40,1996-07-16,Hydraulic line chafing,exact
+N00003,NORWICK 710-300,1997-56-30,1997-07-15,Engine mount bolts,exact
+N00003,NORWICK 710-300,2000-44-37,2000-02-15,Cabin pressure relief valve,exact
+N00003,NORWICK 710-300,2001-63-28,2001-10-12,Engine mount bolts,exact
+N00003,NORWICK 710-300,2002-60-47,2002-09-07,Engine mount bolts,exact
+N00003,NORWICK 710-300,2004-45-50,2004-02-02,Door latch inspection,exact
+N00003,NORWICK 710-300,2008-45-47,2008-02-01,Elevator trim tab,exact
+N00003,NORWICK 710-300,2014-49-33,2014-04-17,Fuel pump wiring,exact
+N00003,NORWICK 710-300,2017-48-50,2017-04-07,Landing gear actuator,exact
+N00003,NORWICK 710-300,2021-49-14,2021-04-14,Aft bulkhead cracks (correction),exact
+N00004,NORWICK 710-400,1995-54-21,1995-06-18,Engine mount bolts,exact
+N00004,NORWICK 710-400,1996-56-40,1996-07-16,Hydraulic line chafing,exact
+N00004,NORWICK 710-400,2000-44-37,2000-02-15,Cabin pressure relief valve,exact
+N00004,NORWICK 710-400,2002-60-47,2002-09-07,Engine mount bolts,exact
+N00004,NORWICK 710-400,2004-45-50,2004-02-02,Door latch inspection,exact
+N00004,NORWICK 710-400,2008-45-47,2008-02-01,Elevator trim tab,exact
+N00004,NORWICK 710-400,2016-64-15,2016-10-23,Life-limited parts,exact
+N00004,NORWICK 710-400,2021-49-14,2021-04-14,Aft bulkhead cracks (correction),exact
+N00005,NORWICK 720-200,1997-44-39,1997-02-15,Wing spar cracks,exact
+N00005,NORWICK 720-200,1997-58-46,1997-08-12,Cabin pressure relief valve,series
+N00005,NORWICK 720-200,1999-45-41,1999-02-28,Cabin pressure relief valve,series
+N00005,NORWICK 720-200,1999-54-44,1999-06-22,Pitot heat indication,exact
+N00005,NORWICK 720-200,1999-57-27,1999-07-27,Hydraulic line chafing,series
+N00005,NORWICK 720-200,2004-47-28,2004-03-21,Hydraulic line chafing,exact
+N00005,NORWICK 720-200,2007-42-42,2007-01-21,Hydraulic line chafing,exact
+N00005,NORWICK 720-200,2008-44-40,2008-02-15,Wing spar cracks,series
+N00005,NORWICK 720-200,2010-46-45,2010-03-11,Wing spar cracks,exact
+N00005,NORWICK 720-200,2010-65-34,2010-11-08,Hydraulic line chafing,exact
+N00005,NORWICK 720-200,2015-65-05,2015-11-03,Oxygen mask,exact
+N00005,NORWICK 720-200,2018-58-34,2018-08-10,Pitot heat indication,exact
+N00006,QUILLON Q300-201,1989-52-29,1989-05-24,Fuel pump wiring,exact
+N00006,QUILLON Q300-201,1992-64-47,1992-10-28,Elevator trim tab,exact
+N00006,QUILLON Q300-201,1996-51-33,1996-05-12,Wing spar cracks,exact
+N00006,QUILLON Q300-201,1998-46-41,1998-03-10,Door latch inspection,exact
+N00006,QUILLON Q300-201,1998-47-29,1998-03-21,Rudder control rod,exact
+N00006,QUILLON Q300-201,2004-42-43,2004-01-21,Door latch inspection,"family, a guess"
+N00006,QUILLON Q300-201,2008-64-35,2008-10-26,Hydraulic line chafing,exact
+N00006,QUILLON Q300-201,2009-58-20,2009-08-08,Door latch inspection,exact
+N00006,QUILLON Q300-201,2009-59-23,2009-08-21,Landing gear actuator,"family, a guess"
+N00006,QUILLON Q300-201,2016-64-15,2016-10-23,Life-limited parts,exact
+N00006,QUILLON Q300-201,2019-48-04,2019-03-02,Flap tracks and actuators,"family, a guess"
+N00007,QUILLON Q300-201,1989-52-29,1989-05-24,Fuel pump wiring,exact
+N00007,QUILLON Q300-201,1992-64-47,1992-10-28,Elevator trim tab,exact
+N00007,QUILLON Q300-201,1996-51-33,1996-05-12,Wing spar cracks,exact
+N00007,QUILLON Q300-201,1998-46-41,1998-03-10,Door latch inspection,exact
+N00007,QUILLON Q300-201,1998-47-29,1998-03-21,Rudder control rod,exact
+N00007,QUILLON Q300-201,2004-42-43,2004-01-21,Door latch inspection,"family, a guess"
+N00007,QUILLON Q300-201,2008-64-35,2008-10-26,Hydraulic line chafing,exact
+N00007,QUILLON Q300-201,2009-58-20,2009-08-08,Door latch inspection,exact
+N00007,QUILLON Q300-201,2009-59-23,2009-08-21,Landing gear actuator,"family, a guess"
+N00007,QUILLON Q300-201,2016-64-15,2016-10-23,Life-limited parts,exact
+N00007,QUILLON Q300-201,2019-48-04,2019-03-02,Flap tracks and actuators,"family, a guess"
+N00008,TARNFIELD T20,1989-48-01,1989-03-02,Propeller governor,exact
+N00008,TARNFIELD T20,2005-66-30,2005-11-21,Cabin pressure relief valve,exact
+N00008,TARNFIELD T20,2006-62-41,2006-10-01,Wing spar cracks,exact
+N00008,TARNFIELD T20,2007-66-28,2007-11-20,Fuel pump wiring,exact
+N00008,TARNFIELD T20,2010-48-41,2010-04-05,Pitot heat indication,exact
+N00008,TARNFIELD T20,2011-63-34,2011-10-13,Engine mount bolts,exact
+N00008,TARNFIELD T20,2014-62-12,2014-09-28,Life-limited parts,exact
+N00009,BRACKWATER BR66,1986-54-39,1986-06-21,Door latch inspection,exact
+N00009,BRACKWATER BR66,1989-49-25,1989-04-16,Door latch inspection,exact
+N00009,BRACKWATER BR66,1990-43-39,1990-02-02,Door latch inspection,exact
+N00009,BRACKWATER BR66,1990-46-25,1990-03-08,Elevator trim tab,exact
+N00009,BRACKWATER BR66,1992-60-45,1992-09-07,Cabin pressure relief valve,all models
+N00009,BRACKWATER BR66,1993-42-38,1993-01-20,Hydraulic line chafing,all models
+N00009,BRACKWATER BR66,1998-42-08R1,1998-01-15,Clutch shaft,exact
+N00009,BRACKWATER BR66,2000-59-30,2000-08-23,Door latch inspection,exact
+N00009,BRACKWATER BR66,2003-46-20,2003-03-07,Cabin pressure relief valve,exact
+N00009,BRACKWATER BR66,2004-56-26,2004-07-14,Landing gear actuator,all models
+N00009,BRACKWATER BR66,2005-42-41,2005-01-20,Cabin pressure relief valve,all models
+N00009,BRACKWATER BR66,2006-51-20,2006-05-10,Wing spar cracks,exact
+N00009,BRACKWATER BR66,2007-45-31,2007-02-27,Rudder control rod,all models
+N00009,BRACKWATER BR66,2008-44-37,2008-02-15,Door latch inspection,all models
+N00009,BRACKWATER BR66,2019-50-20,2019-04-28,Wing spar cracks,exact
