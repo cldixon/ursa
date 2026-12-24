@@ -14,6 +14,95 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **Node embeddings: `fastrp`** (URSA-196). `fastrp(g, dimensions => 128,
+  iteration_weights => [0.0, 1.0, 1.0], normalization_strength => 0.0, weight
+  => ..., direction => 'both', seed => ...)` returns `(id, embedding)`, a
+  fixed-length list of 32-bit floats per node, by fast random projection
+  (Chen et al. 2019), as Neo4j GDS's `gds.fastRP`. Nodes with similar
+  neighbourhoods have a high cosine similarity: `1 -
+  cosine_distance(a.embedding, b.embedding)`. The same seed gives the same
+  bits on any number of threads. Checked against the algorithm in numpy
+  (`ursa-engine/tests/round12_fastrp.rs`). It is the first function with a
+  list column and a list-valued parameter.
+- **Random graphs and null models** (URSA-194). A new family of table
+  functions, `generator`, takes no graph and returns the `(src, dst)` edges
+  of a random one, for a view or a table and then `CREATE
+  PROPERTY GRAPH`. A `seed` gives the same rows in the same order on
+  any number of threads (`ursa-engine/tests/round12_generators.rs`):
+  - `erdos_renyi(n => ..., p => ... | m => ..., directed => false)`,
+    `barabasi_albert(n => ..., m => ...)`, `watts_strogatz(n => ..., k =>
+    ..., p => ...)` and `stochastic_block_model(sizes => [...], p_in => ...,
+    p_out => ...)`: the models of the NetworkX functions of those names,
+    without self-loops or repeated edges.
+  - `rmat(scale => ..., edge_factor => 16, a, b, c)`: Graph500's generator,
+    repeated edges and self-loops included.
+  - `rewire(g, swaps => NULL, direction => 'out', seed)`: the graph's edges
+    swapped at random, every node keeping its degree, as igraph's `rewire`
+    and `nx.double_edge_swap`. The docs use it to ask whether a graph has
+    more triangles than its degrees explain, and for small-world sigma.
+- **Dense groups: `edge_support`, `truss_number` and `maximal_cliques`**
+  (URSA-187). All read the graph as undirected, one edge for each pair of
+  nodes, without self-loops. Checked against NetworkX 3.7
+  (`ursa-engine/tests/round11_cohesion.rs`):
+  - `edge_support(g)`: the triangles each edge is in, the common neighbours
+    of its ends, one `(src, dst, edge, support)` row per edge.
+  - `truss_number(g)`: the largest k whose k-truss holds the edge, in the
+    same rows. `WHERE truss_number >= k` is `nx.k_truss(U, k)`, as
+    `core_number` gives the k-core.
+  - `maximal_cliques(g, min_size => 3, max_cliques => 1000000)`: one
+    `(clique, size, id)` row per member of each clique, as
+    `nx.find_cliques`, numbered in node order. More than `max_cliques` is an
+    error, never a cut list.
+- **Connectivity beyond bridges and articulation points** (URSA-188).
+  Checked against NetworkX 3.7 and igraph 1.0.0
+  (`ursa-engine/tests/round11_connectivity.rs`):
+  - `biconnected_components(g)`: the biconnected component (block) of each
+    edge, one `(src, dst, edge, component)` row per edge, numbered from 0 by
+    the blocks' first rows. A bridge is a block of its own; a self-loop is in
+    none (NULL). As `nx.biconnected_component_edges`.
+  - `node_connectivity(g, source => ..., target => ..., direction)` and
+    `min_node_cut(...)`: the fewest nodes whose removal cuts every source off
+    from every target, their number and which they are, as
+    `nx.node_connectivity` and `nx.minimum_node_cut`. An edge straight from a
+    source to a target is an error.
+  - `global_min_cut(g, weight => ...)`: the lightest set of edges that splits
+    the whole graph in two, as `nx.stoer_wagner`: one `(id, side,
+    cut_weight)` row per node. Without a weight, `cut_weight` is the graph's
+    edge connectivity; a graph in several components has 0. A million nodes
+    and ten million edges take seconds; the rare large graph that would take
+    hours is refused after 10 billion edge reads.
+- **Directed structure: reciprocity, censuses and directed triangles**
+  (URSA-189). All read the simple directed graph: parallel rows are one
+  edge, self-loops none. Checked against NetworkX 3.7, igraph 1.0.0 and a
+  scan of every triple (`ursa-engine/tests/round11_motifs.rs`):
+  - `reciprocity(g)`: the share of the edges whose reverse is an edge too,
+    as `nx.overall_reciprocity`, and `node_reciprocity(g)`: the same share of
+    each node's edges, as `nx.reciprocity(G, nodes)`.
+  - `dyad_census(g)`: one `(dyad, pairs)` row for the mutual, asymmetric and
+    null pairs of nodes.
+  - `triad_census(g)`: one `(triad, triads)` row for each of the 16 types of
+    triple, as `nx.triadic_census`. A count too large for an `Int64` (`003`,
+    from about 3.8 million nodes) is NULL, with a notice that says it.
+  - `directed_triangles(g)`: per node, the 3-cycles (`cycles`) and the
+    transitive triangles (`feed_forward`) it is in.
+
+- **Structural holes: `constraint`, `effective_size`, `local_efficiency`
+  and `local_bridges`** (URSA-191). Checked against NetworkX 3.7
+  (`ursa-engine/tests/round12_holes.rs`):
+  - `constraint(g, weight => ...)`: Burt's constraint of each node, low for a
+    broker between groups, as `nx.constraint`. A tie weighs the rows each way
+    between two nodes; a node with none is NULL.
+  - `effective_size(g, weight => ...)`: each node's neighbours less how
+    redundant they are, and `efficiency`, that over their number, as
+    `nx.effective_size(G, nodes=G)`. Without `nodes`, NetworkX 3.7 with a
+    recent SciPy departs from its own formula where ties differ in weight.
+  - `local_efficiency(g)`: how well a node's neighbours reach each other
+    without it. Its mean is `nx.local_efficiency`.
+  - `local_bridges(g)`: the edges whose ends share no neighbour, one `(src,
+    dst, edge, span)` row each, `span` being the distance between the ends
+    without the edge, NULL if there is no other path. As
+    `nx.local_bridges(U, with_span=True)`.
+
 - **`random_walk` takes weights, a direction, node2vec's bias and a
   restart** (URSA-195). Without them its walks are the same as before,
   for any `random_seed`:

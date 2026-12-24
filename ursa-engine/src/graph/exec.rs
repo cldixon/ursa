@@ -1423,7 +1423,10 @@ impl ExecutionPlan for GraphAlgorithmExec {
 /// result whole; given as one batch, the operators above would run on one
 /// core, because a repartition hands out whole batches (URSA-76). Each batch
 /// is a slice: it shares the result's buffers, and nothing is copied.
-fn sliced(batch: RecordBatch, rows: usize) -> impl futures::Stream<Item = Result<RecordBatch>> {
+pub(super) fn sliced(
+    batch: RecordBatch,
+    rows: usize,
+) -> impl futures::Stream<Item = Result<RecordBatch>> {
     let (n, rows) = (batch.num_rows(), rows.max(1));
     // A result of no rows is still one batch, as it was.
     let starts = (0..n.max(1)).step_by(rows);

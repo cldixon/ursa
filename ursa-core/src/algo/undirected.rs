@@ -19,7 +19,7 @@
 use crate::blocks::Blocks;
 
 use super::triangle::{undirected_view, UndirectedView};
-use crate::topology::{EdgeMask, Topology};
+use crate::topology::{EdgeMask, Topology, UndirectedCsr};
 
 /// The unweighted symmetric view of `topo` (honoring `mask`): one `u -> v` and one
 /// `v -> u` row per distinct unordered pair, self-loops dropped. Row order is by
@@ -58,6 +58,74 @@ pub fn symmetric_view_weighted(
         topo.n_edges(),
         "weights length must equal the edge count"
     );
+    // The first entry of each run is the pair's minimum weight; keep only that
+    // one.
+    let (adj, wts) = pairs(
+        topo,
+        mask,
+        |_, e| weights[e as usize],
+        |nb| nb.dedup_by_key(|p| p.0),
+    );
+    (
+        Topology::from_undirected(topo.n_nodes(), adj.offsets, adj.targets).numbered_as(topo),
+        wts,
+    )
+}
+
+/// The mutual weights (Burt 1992, as NetworkX's `structuralholes` reads
+/// them): the undirected adjacency, and per slot `u, v` the weight of the tie
+/// between its ends, `a_uv + a_vu`. `a_uv` is the total weight of the rows
+/// `u -> v`, or without `weights` 1 if there is any: a pair joined both ways
+/// is then a tie of 2. Pairs of weight 0 are no tie and are left out.
+///
+/// The rows of a pair are added in the order of their weights, so its two
+/// slots hold the same bits.
+pub(super) fn mutual_weights(
+    topo: &Topology,
+    weights: Option<&[f64]>,
+    mask: Option<&EdgeMask>,
+) -> (UndirectedCsr, Vec<f64>) {
+    let add = |later: &mut (u32, f64), kept: &mut (u32, f64)| {
+        let same = later.0 == kept.0;
+        if same {
+            kept.1 += later.1;
+        }
+        same
+    };
+    match weights {
+        Some(w) => pairs(
+            topo,
+            mask,
+            |_, e| w[e as usize],
+            |nb| {
+                nb.dedup_by(add);
+                nb.retain(|p| p.1 > 0.0);
+            },
+        ),
+        None => pairs(
+            topo,
+            mask,
+            // Which way the row runs, until each way is down to one.
+            |out, _| if out { 0.0 } else { 1.0 },
+            |nb| {
+                nb.dedup();
+                nb.iter_mut().for_each(|p| p.1 = 1.0);
+                nb.dedup_by(add);
+            },
+        ),
+    }
+}
+
+/// The undirected adjacency over the rows `mask` keeps, self-loops dropped,
+/// with a value per slot. Node `u` reads `(neighbour, value(out, e))` for each
+/// of its rows `e`, `out` when the row leaves `u`; `merge` gets them sorted
+/// and leaves one entry per neighbour, in order.
+fn pairs(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    value: impl Fn(bool, u32) -> f64 + Sync,
+    merge: impl Fn(&mut Vec<(u32, f64)>) + Sync,
+) -> (UndirectedCsr, Vec<f64>) {
     let n = topo.n_nodes();
     let out = topo.out();
     // Build the transpose before the parallel loop rather than lazily inside it.
@@ -79,17 +147,15 @@ pub fn symmetric_view_weighted(
         for (u, len) in nodes.zip(lens) {
             let u = u as u32;
             nb.clear();
-            for adj in [out, inc] {
+            for (adj, is_out) in [(out, true), (inc, false)] {
                 adj.for_each_neighbor_row(u, |w, e| {
                     if w != u && mask.is_none_or(|m| m.keep(e)) {
-                        nb.push((w, weights[e as usize]));
+                        nb.push((w, value(is_out, e)));
                     }
                 });
             }
-            // Sort by neighbour, then weight, so the first entry of each run is the
-            // pair's minimum weight; keep only that one.
             nb.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-            nb.dedup_by_key(|p| p.0);
+            merge(&mut nb);
             let start = bound[u as usize] as usize;
             // SAFETY: segments `bound[u]..bound[u + 1]` are disjoint across nodes,
             // `nb` holds at most `out_deg + in_deg` entries so it fits in its
@@ -120,10 +186,7 @@ pub fn symmetric_view_weighted(
     targets.shrink_to_fit();
     wts.truncate(write);
     wts.shrink_to_fit();
-    (
-        Topology::from_undirected(n, offsets, targets).numbered_as(topo),
-        wts,
-    )
+    (UndirectedCsr { offsets, targets }, wts)
 }
 
 #[cfg(test)]

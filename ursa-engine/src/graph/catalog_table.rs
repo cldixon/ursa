@@ -3,7 +3,7 @@
 //! One row per function SQL can call: every algorithm, statistic and
 //! aggregation of `ursa_core::catalog` that SQL offers (not the layouts,
 //! hidden until the visualization work; see [`functions`]), then the
-//! traversals, then `algorithms`. The list columns are Arrow lists and
+//! traversals, then `algorithms`, then the generators, which take no graph. The list columns are Arrow lists and
 //! structs, not strings, so they stay usable both ways:
 //!
 //! - from SQL: `unnest(parameters)`, `array_has(directions, 'in')`,
@@ -16,7 +16,7 @@
 //! | column       | type                                                     |
 //! |--------------|----------------------------------------------------------|
 //! | `name`       | the function's name                                      |
-//! | `family`     | `algorithm`, `statistic`, `aggregation`, `traversal` or `combinator` |
+//! | `family`     | `algorithm`, `statistic`, `aggregation`, `traversal`, `combinator` or `generator` |
 //! | `summary`    | one line on what it computes                             |
 //! | `networkx`   | the NetworkX call it matches, or NULL                    |
 //! | `parameters` | list of {name, type, default, choices, range, doc}, call order |
@@ -70,8 +70,9 @@ use ursa_core::catalog::{ColumnType, Family};
 
 use super::exclude::{EXCLUDE, EXCLUDE_EDGES};
 use super::functions::{self, plan, sql_value, ALGORITHMS, URSA_FUNCTIONS};
+use super::generator::GENERATORS;
 use super::partition::PARTITION;
-use super::traversal::{OutputType, TraversalParam, TraversalParamType, TRAVERSALS};
+use super::traversal::{OutputType, TraversalParam, TraversalParamType, TraversalSpec, TRAVERSALS};
 
 /// The `ursa_functions()` table function.
 #[derive(Debug)]
@@ -143,6 +144,9 @@ fn family_name(family: Family) -> &'static str {
         Family::Statistic => "statistic",
     }
 }
+
+/// The type of a vector column, whose length is the call's `dimensions`.
+const VECTOR_TYPE: &str = "FixedSizeList(dimensions x Float32)";
 
 /// The summary of the `algorithms` row.
 const ALGORITHMS_SUMMARY: &str = "Several per-node functions over one index, one row per node: \
@@ -243,6 +247,8 @@ pub fn functions_batch() -> Result<RecordBatch> {
                 LABEL_PROPAGATION_TYPE.to_string()
             } else if o.ty == ColumnType::Node {
                 "Int64 or Utf8".to_string()
+            } else if matches!(o.ty, ColumnType::Vector(_)) {
+                VECTOR_TYPE.to_string()
             } else {
                 functions::output_type(o.ty, &DataType::Null).to_string()
             };
@@ -274,25 +280,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
             directions.values().append_value(d);
         }
         directions.append(true);
-        let outs = outputs.values();
-        for o in spec.outputs {
-            let ty = match o.ty {
-                OutputType::Id => "Int64 or Utf8".to_string(),
-                OutputType::Label if spec.name == "mixing_matrix" => "the values' type".to_string(),
-                OutputType::Label => "the labels' type".to_string(),
-                other => other.data_type(&DataType::Null, None).to_string(),
-            };
-            outs.field_builder::<StringBuilder>(0)
-                .expect("name")
-                .append_value(o.name);
-            outs.field_builder::<StringBuilder>(1)
-                .expect("type")
-                .append_value(ty);
-            outs.field_builder::<BooleanBuilder>(2)
-                .expect("nullable")
-                .append_value(o.nullable);
-            outs.append(true);
-        }
+        append_outputs(outputs.values(), spec);
         outputs.append(true);
     }
 
@@ -308,6 +296,23 @@ pub fn functions_batch() -> Result<RecordBatch> {
     parameters.append(true);
     directions.append(true);
     outputs.append(true);
+
+    // A generator takes no graph, so there is nothing to leave out of it.
+    for spec in GENERATORS {
+        name.append_value(spec.name);
+        family.append_value("generator");
+        same_as.append_null();
+        duckpgq.append_value(false);
+        summary.append_value(spec.summary);
+        networkx.append_option(spec.networkx);
+        for p in spec.params {
+            append_param(parameters.values(), p);
+        }
+        parameters.append(true);
+        directions.append(true);
+        append_outputs(outputs.values(), spec);
+        outputs.append(true);
+    }
 
     let columns: Vec<ArrayRef> = vec![
         Arc::new(name.finish()),
@@ -332,6 +337,28 @@ pub fn functions_batch() -> Result<RecordBatch> {
     Ok(take_record_batch(&batch, &UInt32Array::from(order))?)
 }
 
+/// The output columns of a traversal or a generator.
+fn append_outputs(outs: &mut StructBuilder, spec: &TraversalSpec) {
+    for o in spec.outputs {
+        let ty = match o.ty {
+            OutputType::Id => "Int64 or Utf8".to_string(),
+            OutputType::Label if spec.name == "mixing_matrix" => "the values' type".to_string(),
+            OutputType::Label => "the labels' type".to_string(),
+            other => other.data_type(&DataType::Null, None).to_string(),
+        };
+        outs.field_builder::<StringBuilder>(0)
+            .expect("name")
+            .append_value(o.name);
+        outs.field_builder::<StringBuilder>(1)
+            .expect("type")
+            .append_value(ty);
+        outs.field_builder::<BooleanBuilder>(2)
+            .expect("nullable")
+            .append_value(o.nullable);
+        outs.append(true);
+    }
+}
+
 /// One row of a parameter list: a traversal's parameter, or `exclude` and
 /// `exclude_edges`.
 fn append_param(params: &mut StructBuilder, p: &TraversalParam) {
@@ -340,6 +367,7 @@ fn append_param(params: &mut StructBuilder, p: &TraversalParam) {
         TraversalParamType::Nodes | TraversalParamType::WeightedNodes => ("node ids", &[]),
         TraversalParamType::Node => ("node id", &[]),
         TraversalParamType::Pairs | TraversalParamType::Labels => ("query", &[]),
+        TraversalParamType::Integers => ("list of integers", &[]),
         TraversalParamType::Param(ty) => (functions::sql_type(p.name, *ty), ty.choices()),
     };
     params

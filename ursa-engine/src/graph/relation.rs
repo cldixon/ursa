@@ -11,6 +11,10 @@
 //! [`GraphTraversalNode`] over the same edge table plus one child plan per
 //! node-id argument.
 //!
+//! A generator, `erdos_renyi(n => 1000, p => 0.01)`, is planned here too, for
+//! its named arguments. It takes no graph: it is a scan of a table of its own
+//! ([`super::generator`]).
+//!
 //! ## Node values as a child plan
 //!
 //! `neighbors_agg` reads one value per node, given as `values => (SELECT id,
@@ -78,13 +82,14 @@ use datafusion::sql::sqlparser::parser::Parser;
 use datafusion::sql::sqlparser::tokenizer::Token;
 use futures::FutureExt;
 use ursa_core::algo::AggKind;
-use ursa_core::catalog::{Call, FunctionSpec};
+use ursa_core::catalog::{Call, FunctionSpec, ParamType};
 
 use super::exclude::{EDGES_QUERY, EXCLUDE, EXCLUDE_EDGES};
 use super::functions::{
     self, did_you_mean, is_per_node, nested_signature, plan, signature, DuckPgqName, Given,
     Literal, ALGORITHMS, VALUES_QUERY,
 };
+use super::generator::{self, Argument};
 use super::kernels;
 use super::node::{
     endpoint_id_type, weight_column, Excluded, GraphAlgorithmNode, GraphTraversalNode, Output,
@@ -124,6 +129,8 @@ enum Target {
     Traversal(&'static TraversalSpec),
     /// DuckPGQ's name for a catalog function (#298).
     DuckPgq(&'static DuckPgqName),
+    /// A generator, which takes no graph (URSA-194).
+    Generator(&'static TraversalSpec),
 }
 
 impl Target {
@@ -131,7 +138,7 @@ impl Target {
         match self {
             Target::Function(spec) => spec.name,
             Target::Algorithms => ALGORITHMS,
-            Target::Traversal(spec) => spec.name,
+            Target::Traversal(spec) | Target::Generator(spec) => spec.name,
             Target::DuckPgq(d) => d.name,
         }
     }
@@ -141,7 +148,7 @@ impl Target {
         match self {
             Target::Function(spec) => signature(spec),
             Target::Algorithms => ALGORITHMS_SIGNATURE.to_string(),
-            Target::Traversal(spec) => spec.signature(),
+            Target::Traversal(spec) | Target::Generator(spec) => spec.signature(),
             Target::DuckPgq(d) => format!("{}(<graph>, <vertex table>, <edge table>)", d.name),
         }
     }
@@ -190,6 +197,7 @@ impl RelationPlanner for GraphFunctions {
                     f == ALGORITHMS
                         || functions::lookup(&f).is_some()
                         || traversal::lookup(&f).is_some()
+                        || generator::lookup(&f).is_some()
                         || functions::duckpgq(&f).is_some()
                 }),
                 _ => false,
@@ -239,6 +247,8 @@ impl RelationPlanner for GraphFunctions {
             Target::Traversal(spec)
         } else if let Some(d) = functions::duckpgq(&function_name) {
             Target::DuckPgq(d)
+        } else if let Some(spec) = generator::lookup(&function_name) {
+            Target::Generator(spec)
         } else {
             if let Some(why) = functions::duckpgq_path_function(&function_name)
                 .or_else(|| functions::duckpgq_refused(&function_name))
@@ -251,7 +261,7 @@ impl RelationPlanner for GraphFunctions {
                 return Err(no_such_function(
                     &function_name,
                     "",
-                    functions::names().collect(),
+                    functions::names_over_a_graph().collect(),
                 ));
             }
             return Ok(RelationPlanning::Original(Box::new(relation)));
@@ -285,6 +295,9 @@ impl RelationPlanner for GraphFunctions {
                 target.name(),
                 target.signature()
             )));
+        }
+        if let Target::Generator(spec) = target {
+            return planned(generator_scan(spec, args.args, context)?, target, alias);
         }
         let (graph, rest) = self.graph_argument(target, args, context)?;
         // `exclude =>` and `exclude_edges =>` (URSA-131), on every function.
@@ -387,6 +400,7 @@ impl RelationPlanner for GraphFunctions {
                 }];
                 (outputs, is_per_node(spec))
             }
+            Target::Generator(_) => unreachable!("planned above, without a graph"),
             Target::Algorithms => (algorithms(rest, context, &mut weights)?, true),
             Target::Traversal(spec) => {
                 let nodes = |c: &dyn RelationPlannerContext| {
@@ -833,6 +847,71 @@ fn traversal_node(
         vertex_label(graph),
         graph.edges.name.clone(),
     )
+}
+
+/// The scan for a call to the generator `spec`: its arguments, all literals.
+fn generator_scan(
+    spec: &'static TraversalSpec,
+    args: Vec<FunctionArg>,
+    context: &dyn RelationPlannerContext,
+) -> Result<LogicalPlan> {
+    let f = spec.name;
+    let mut arguments: Vec<(String, Argument)> = Vec::new();
+    for arg in named_args(args) {
+        let FunctionArg::Named {
+            name,
+            arg,
+            operator: FunctionArgOperator::RightArrow,
+        } = arg
+        else {
+            return Err(plan(format!(
+                "{f}() takes no graph, and its parameters by name, as name => value; got {arg}. \
+                 Write {}",
+                spec.signature()
+            )));
+        };
+        let name = context.normalize_ident(name);
+        let Some(param) = spec.param(&name) else {
+            return Err(traversal::unknown_param(spec, &name, Some(given(&arg))));
+        };
+        if arguments.iter().any(|(n, _)| *n == name) {
+            return Err(plan(format!("{f}() was given '{name}' more than once")));
+        }
+        let argument = if param.ty == TraversalParamType::Integers {
+            Argument::Integers(integers(&arg).ok_or_else(|| {
+                plan(format!(
+                    "{f}({name} =>) must be a list of non-negative integers below 2^32, such as \
+                     [100, 50]; got {arg}"
+                ))
+            })?)
+        } else {
+            Argument::Literal(literal(&arg).ok_or_else(|| {
+                plan(format!(
+                    "{f}({name} =>) must be a literal (a number, a boolean or NULL); got {arg}"
+                ))
+            })?)
+        };
+        arguments.push((name, argument));
+    }
+    let (call, table) = generator::table(spec, &arguments)?;
+    LogicalPlanBuilder::scan(
+        TableReference::bare(call),
+        provider_as_source(Arc::new(table)),
+        None,
+    )?
+    .build()
+}
+
+/// The list of integers `arg` is, `[100, 50]`, if it is one.
+fn integers(arg: &FunctionArgExpr) -> Option<Vec<u32>> {
+    let FunctionArgExpr::Expr(ast::Expr::Array(list)) = arg else {
+        return None;
+    };
+    let integer = |e: &ast::Expr| match literal(&FunctionArgExpr::Expr(e.clone()))? {
+        Literal::Number(n) => n.parse().ok(),
+        _ => None,
+    };
+    list.elem.iter().map(integer).collect()
 }
 
 /// Whether `expr` is the literal NULL.
@@ -1481,7 +1560,11 @@ fn resolve_call(
                         Some(given(&arg)),
                     )));
                 }
-                let value = literal(&arg).ok_or_else(|| {
+                let takes_list = spec
+                    .param(&name)
+                    .is_some_and(|p| p.ty == ParamType::NumberList);
+                let list = takes_list.then(|| list_literal(&arg)).flatten();
+                let value = list.or_else(|| literal(&arg)).ok_or_else(|| {
                     plan(format!(
                         "{prefix}{}({name} =>) must be a literal (a number, a string, a \
                          boolean or NULL); got {arg}",
@@ -2925,6 +3008,18 @@ fn given(arg: &FunctionArgExpr) -> Given {
         FunctionArgExpr::Expr(ast::Expr::Subquery(_)) => Given::Query,
         _ => Given::Expression,
     }
+}
+
+/// A list of literals, `[0.0, 1.0]`.
+fn list_literal(arg: &FunctionArgExpr) -> Option<Literal> {
+    let FunctionArgExpr::Expr(ast::Expr::Array(array)) = arg else {
+        return None;
+    };
+    let items = array.elem.iter();
+    items
+        .map(|item| literal(&FunctionArgExpr::Expr(item.clone())))
+        .collect::<Option<Vec<_>>>()
+        .map(Literal::List)
 }
 
 fn literal(arg: &FunctionArgExpr) -> Option<Literal> {

@@ -295,12 +295,12 @@ struct Scratch {
 /// The nodes of degree 2 or more, ordered by `(degree, id)`, are numbered by
 /// their place in that order, their rank. Each has the list of its neighbours
 /// of higher rank, as ranks, ascending.
-struct Forward {
+pub(super) struct Forward {
     /// The node of each rank.
-    order: Vec<u32>,
+    pub(super) order: Vec<u32>,
     /// The list of rank `r` is `lists[offsets[r]..offsets[r + 1]]`.
-    offsets: Vec<u64>,
-    lists: Vec<u32>,
+    pub(super) offsets: Vec<u64>,
+    pub(super) lists: Vec<u32>,
 }
 
 /// The ranks of the `n` nodes of degree `degree(v)`: the nodes of degree
@@ -341,6 +341,13 @@ impl Forward {
     fn build(adj: &UndirectedCsr) -> Forward {
         let n = adj.offsets.len().saturating_sub(1);
         let (order, rank1) = ranks(n, 2, |v| adj.degree(v));
+        Forward::oriented(adj, order, &rank1)
+    }
+
+    /// The oriented lists of `adj` under a ranking of the caller's: `order`
+    /// the node of each rank, `rank1[v]` the rank of node `v` plus one, or 0
+    /// for a node left out.
+    pub(super) fn oriented(adj: &UndirectedCsr, order: Vec<u32>, rank1: &[u32]) -> Forward {
         let n_ranked = order.len();
 
         // The ranks above rank `r` among the neighbours of its node.
@@ -351,8 +358,8 @@ impl Forward {
                 .filter(move |&r1| r1 > r + 1)
                 .map(|r1| r1 - 1)
         };
-        // The ranks go up by degree, so the heavy ones are contiguous:
-        // blocks of about equal degree (see `Blocks`).
+        // Ranks that go up by degree have the heavy ones contiguous: blocks
+        // of about equal degree (see `Blocks`).
         let blocks = Blocks::of_costs(n_ranked, |r| adj.degree(order[r]) as u64);
         let mut lens = vec![0u32; n_ranked];
         blocks.for_each_mut(&mut lens, |ranks, lens| {
@@ -404,7 +411,12 @@ impl Forward {
     /// lower-ranked end, as the higher rank, and each list is sorted and
     /// deduplicated. Ranked by the view's degrees from 2 up, that is the set
     /// of ranks [`Forward::build`] puts in it, in the same order.
-    fn gather(topo: &Topology, mask: Option<&EdgeMask>, degree: &[u32], min: usize) -> Forward {
+    pub(super) fn gather(
+        topo: &Topology,
+        mask: Option<&EdgeMask>,
+        degree: &[u32],
+        min: usize,
+    ) -> Forward {
         let (order, rank1) = ranks(topo.n_nodes(), min, |v| degree[v as usize] as usize);
         let lists = topo.gather_lists(mask, order.len(), |u, w| {
             let (ru, rw) = (rank1[u as usize], rank1[w as usize]);
@@ -447,7 +459,7 @@ impl Forward {
 
     /// The ranks above rank `r` that it has an edge to, ascending.
     #[inline]
-    fn list(&self, r: u32) -> &[u32] {
+    pub(super) fn list(&self, r: u32) -> &[u32] {
         &self.lists[self.offsets[r as usize] as usize..self.offsets[r as usize + 1] as usize]
     }
 }
@@ -460,10 +472,20 @@ impl Forward {
 #[inline]
 fn intersect(a: &[u32], b: &[u32], credit: &mut [u32]) -> u32 {
     let mut found = 0u32;
-    let mut hit = |i: usize| {
+    common(a, b, |i, _| {
         credit[i] += 1;
         found += 1;
-    };
+        true
+    });
+    found
+}
+
+/// `hit(i, j)` for every value in both `a` and `b`, each ascending and
+/// distinct, where `a[i] == b[j]` is that value, in ascending order; stops
+/// when `hit` returns false. Lists of close lengths are merged, and a much
+/// longer one is searched for the entries of the other.
+#[inline]
+pub(super) fn common(a: &[u32], b: &[u32], mut hit: impl FnMut(usize, usize) -> bool) {
     let (mut i, mut j) = (0usize, 0usize);
     if a.len() * GALLOP_RATIO <= b.len() {
         while i < a.len() {
@@ -472,7 +494,9 @@ fn intersect(a: &[u32], b: &[u32], credit: &mut [u32]) -> u32 {
                 break;
             }
             if b[j] == a[i] {
-                hit(i);
+                if !hit(i, j) {
+                    return;
+                }
                 j += 1;
             }
             i += 1;
@@ -484,7 +508,9 @@ fn intersect(a: &[u32], b: &[u32], credit: &mut [u32]) -> u32 {
                 break;
             }
             if a[i] == b[j] {
-                hit(i);
+                if !hit(i, j) {
+                    return;
+                }
                 i += 1;
             }
             j += 1;
@@ -495,14 +521,15 @@ fn intersect(a: &[u32], b: &[u32], credit: &mut [u32]) -> u32 {
                 std::cmp::Ordering::Less => i += 1,
                 std::cmp::Ordering::Greater => j += 1,
                 std::cmp::Ordering::Equal => {
-                    hit(i);
+                    if !hit(i, j) {
+                        return;
+                    }
                     i += 1;
                     j += 1;
                 }
             }
         }
     }
-    found
 }
 
 /// The first index at or after `from` whose value in the ascending `list` is at

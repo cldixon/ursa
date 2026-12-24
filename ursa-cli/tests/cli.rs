@@ -1341,9 +1341,13 @@ louvain,algorithm,9,\"\"
 leiden,algorithm,7,\"\"
 articulation_points,algorithm,5,\"\"
 bridges,algorithm,3,\"\"
+biconnected_components,algorithm,3,\"\"
 edge_betweenness,algorithm,8,out in both
 spanning_tree,algorithm,5,\"\"
 core_number,algorithm,3,\"\"
+edge_support,algorithm,3,\"\"
+truss_number,algorithm,3,\"\"
+local_bridges,algorithm,3,\"\"
 strength,algorithm,5,out in both
 eigenvector,algorithm,7,out in both
 katz,algorithm,8,out in both
@@ -1351,6 +1355,12 @@ robustness,algorithm,7,\"\"
 hits,algorithm,6,\"\"
 avg_neighbor_degree,algorithm,5,out in both
 eccentricity,algorithm,4,out in both
+node_reciprocity,algorithm,3,\"\"
+directed_triangles,algorithm,3,\"\"
+constraint,algorithm,4,\"\"
+effective_size,algorithm,4,\"\"
+local_efficiency,algorithm,3,\"\"
+fastrp,algorithm,9,out in both
 layout_fa2,layout,12,\"\"
 layout_fr,layout,7,\"\"
 neighbors_agg,aggregation,7,out in both
@@ -1360,6 +1370,7 @@ diameter,statistic,5,out in both
 transitivity,statistic,3,\"\"
 assortativity,statistic,7,out both
 efficiency,statistic,5,out in both
+reciprocity,statistic,3,\"\"
 describe,statistic,6,out in both
 hop,traversal,6,out in both
 shortest_path,traversal,6,out in both
@@ -1369,6 +1380,9 @@ induced_edges,traversal,3,\"\"
 max_flow,traversal,7,out in both
 max_flow_edges,traversal,7,out in both
 min_cut,traversal,7,out in both
+node_connectivity,traversal,5,out in both
+min_node_cut,traversal,5,out in both
+global_min_cut,traversal,3,\"\"
 personalized_pagerank,traversal,8,out in both
 topological_sort,traversal,3,out in
 find_cycle,traversal,3,\"\"
@@ -1383,10 +1397,19 @@ modularity,traversal,5,\"\"
 community_stats,traversal,4,\"\"
 mixing_matrix,traversal,5,out both
 rich_club,traversal,2,\"\"
+dyad_census,traversal,2,\"\"
+triad_census,traversal,2,\"\"
 betweenness_subset,traversal,6,out in both
 edge_betweenness_subset,traversal,6,out in both
 group_betweenness,traversal,6,out in both
+maximal_cliques,traversal,4,\"\"
+rewire,traversal,5,out both
 algorithms,combinator,3,\"\"
+erdos_renyi,generator,5,\"\"
+barabasi_albert,generator,3,\"\"
+watts_strogatz,generator,4,\"\"
+rmat,generator,6,\"\"
+stochastic_block_model,generator,4,\"\"
 weakly_connected_component,algorithm,3,\"\"
 strongly_connected_component,algorithm,3,\"\"
 local_clustering_coefficient,algorithm,4,\"\"
@@ -1399,6 +1422,36 @@ local_clustering_coefficient,algorithm,4,\"\"
         ]))),
         "Error: ursa_functions() takes no arguments: SELECT * FROM ursa_functions()\n"
     );
+}
+
+/// A graph made, defined and measured in one session, the same on any number
+/// of threads (URSA-194).
+#[test]
+fn a_generated_graph_is_a_graph_like_any_other() {
+    let run = |threads: &str| {
+        let sql = "CREATE TABLE people AS SELECT value AS id FROM range(0, 20000); \
+                   CREATE TABLE knows AS SELECT * FROM erdos_renyi(n => 20000, p => 0.001, \
+                   seed => 1); \
+                   CREATE PROPERTY GRAPH g VERTEX TABLES (people KEY (id)) EDGE TABLES (knows \
+                   SOURCE KEY (src) REFERENCES people (id) DESTINATION KEY (dst) REFERENCES \
+                   people (id)); \
+                   CREATE VIEW mixed AS SELECT * FROM rewire(g, direction => 'both', seed => 2); \
+                   CREATE PROPERTY GRAPH h EDGE TABLES (mixed SOURCE KEY (src) DESTINATION KEY \
+                   (dst)); \
+                   SELECT count(*) AS n, sum(a.degree - b.degree) AS moved, \
+                   sum(pagerank * a.id) AS score \
+                   FROM degree(g, direction => 'both') a JOIN degree(h, direction => 'both') b \
+                   USING (id) JOIN pagerank(h, direction => 'both') USING (id)";
+        let out = Command::new(env!("CARGO_BIN_EXE_ursa"))
+            .args(["--format", "csv", "-c", sql])
+            .env("RAYON_NUM_THREADS", threads)
+            .output()
+            .expect("ursa runs");
+        ok(out)
+    };
+    let one = run("1");
+    assert!(one.contains("\n20000,0,"), "{one}");
+    assert_eq!(one, run("4"));
 }
 
 /// `-f` files and stdin take dot-commands, as `-init` and `.read` do (and as

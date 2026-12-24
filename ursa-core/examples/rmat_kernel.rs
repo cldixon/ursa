@@ -51,6 +51,16 @@
 //!     --kernel leiden --edges 10000000 --scale 20 --trace
 //! ```
 //!
+//! `--kernel edge-support`, `truss` and `cliques` (URSA-187) are
+//! `edge_support`, `truss_number` and `maximal_cliques` (of 3 nodes or more),
+//! the last giving up past `--max-cliques C` (20 million).
+//!
+//! `--kernel constraint`, `effective-size`, `local-efficiency` and
+//! `local-bridges` (URSA-191) are the functions of those names; `--weighted`
+//! gives the first two a weight per row.
+//!
+//! `--uniform` draws both ends of every edge uniformly, in place of R-MAT.
+//!
 //! `--kernel closeness` is exact unweighted closeness from every node, along
 //! `--direction` (`out`, the default, `in` or `both`).
 //!
@@ -112,10 +122,11 @@ use std::time::Instant;
 
 use ursa_core::algo::{
     betweenness, betweenness_weighted, bfs_distances, closeness_directed,
-    closeness_weighted_directed, clustering_coefficient, dijkstra_distances, distances_masked,
-    k_hop_distances_masked, label_propagation, label_propagation_weighted, leiden, louvain,
+    closeness_weighted_directed, clustering_coefficient, constraint, dijkstra_distances,
+    distances_masked, edge_support, effective_size, k_hop_distances_masked, label_propagation,
+    label_propagation_weighted, leiden, local_bridges, local_efficiency, louvain, maximal_cliques,
     random_walk_with, shortest_path, shortest_path_counted, shortest_path_weighted, trace,
-    triangle_count, LeidenObjective, WalkOptions,
+    triangle_count, truss_number, LeidenObjective, Rmat, WalkOptions,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, EdgeMask, Topology};
@@ -131,19 +142,8 @@ fn next(state: &mut u64) -> u64 {
 
 /// `edges` R-MAT edges over `2^scale` node slots.
 fn rmat(edges: usize, scale: u32, seed: u64) -> (Vec<u32>, Vec<u32>) {
-    let mut st = seed;
-    let (a, ab, abc) = (0.57, 0.76, 0.95);
-    (0..edges)
-        .map(|_| {
-            let (mut s, mut d) = (0u32, 0u32);
-            for _ in 0..scale {
-                let r = (next(&mut st) >> 11) as f64 / (1u64 << 53) as f64;
-                s = s << 1 | u32::from(r >= ab);
-                d = d << 1 | u32::from((r >= a && r < ab) || r >= abc);
-            }
-            (s, d)
-        })
-        .unzip()
+    let model = Rmat::graph500(scale);
+    (0..edges as u64).map(|i| model.edge(seed, i)).unzip()
 }
 
 /// A planted-partition graph: `edges / 16` nodes cut into consecutive
@@ -339,8 +339,9 @@ fn main() {
         planted(edges, percent)
     } else if flag("--uniform") {
         let mut st = 42u64;
-        let mut end = || (next(&mut st) % vertices as u64) as u32;
-        let (src, dst) = (0..edges).map(|_| (end(), end())).unzip();
+        let mut end = |_| (next(&mut st) % vertices as u64) as u32;
+        let src: Vec<u32> = (0..edges).map(&mut end).collect();
+        let dst = (0..edges).map(end).collect();
         (vertices, src, dst)
     } else if let Some(percent) = number("--local") {
         let (mut st, n) = (42u64, vertices as u64);
@@ -436,6 +437,51 @@ fn main() {
                 let total: u64 = counts.iter().sum();
                 let hash = fnv(counts.iter().copied());
                 format!("{} triangles, result hash {hash:016x}", total / 3)
+            }
+            "edge-support" | "truss" => {
+                let rows = match kernel.as_str() {
+                    "truss" => truss_number(&t, mask),
+                    _ => edge_support(&t, mask),
+                };
+                let most = rows.count.iter().max().copied().unwrap_or(0);
+                let hash = fnv(rows.count.iter().map(|&c| u64::from(c)));
+                let m = rows.edge.len();
+                format!("{m} edges, the largest {most}, result hash {hash:016x}")
+            }
+            "constraint" | "effective-size" => {
+                let w = weighted.then_some(&w[..]);
+                let scores = match kernel.as_str() {
+                    "constraint" => constraint(&t, w, mask),
+                    _ => effective_size(&t, w, mask).size,
+                };
+                let hash = fnv(scores.iter().map(|x| x.map_or(0, f64::to_bits)));
+                let sum: f64 = scores.iter().flatten().sum();
+                format!("sum {sum}, result hash {hash:016x}")
+            }
+            "local-efficiency" => {
+                let scores = local_efficiency(&t, mask);
+                let hash = fnv(scores.iter().map(|x| x.to_bits()));
+                let mean = scores.iter().sum::<f64>() / vertices as f64;
+                format!("mean {mean}, result hash {hash:016x}")
+            }
+            "local-bridges" => {
+                let rows = local_bridges(&t, mask);
+                let hash = fnv(rows.span.iter().map(|s| u64::from(s.unwrap_or(0))));
+                let most = rows.span.iter().flatten().max().copied().unwrap_or(0);
+                let only = rows.span.iter().filter(|s| s.is_none()).count();
+                let m = rows.edge.len();
+                format!("{m} edges, {only} bridges, span up to {most}, result hash {hash:016x}")
+            }
+            "cliques" => {
+                let cap = number("--max-cliques").unwrap_or(20_000_000) as u64;
+                match maximal_cliques(&t, mask, |_| true, 3, cap) {
+                    Ok(found) => {
+                        let hash = fnv(found.members.iter().map(|&v| u64::from(v)));
+                        let (n, rows) = (found.len(), found.members.len());
+                        format!("{n} cliques of 3 or more, {rows} rows, result hash {hash:016x}")
+                    }
+                    Err(_) => format!("more than {cap} cliques of 3 or more"),
+                }
             }
             "clustering" => {
                 let c = clustering_coefficient(&t, None);

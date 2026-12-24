@@ -1,10 +1,12 @@
 //! The traversals in SQL: `hop`, `shortest_path`, `distances`, `random_walk`,
 //! `induced_edges`, `max_flow`, `max_flow_edges`, `min_cut`,
+//! `node_connectivity`, `min_node_cut`, `global_min_cut`,
 //! `personalized_pagerank`, `node_similarity`, `topological_sort`, `find_cycle`,
 //! `longest_path`, `k_shortest_paths`, `all_shortest_paths`,
 //! `bipartite_projection`, `bipartite_sets`, `max_matching`, `modularity`,
-//! `community_stats`, `mixing_matrix`, `rich_club`, `betweenness_subset`,
-//! `edge_betweenness_subset` and `group_betweenness`.
+//! `community_stats`, `mixing_matrix`, `rich_club`, `dyad_census`,
+//! `triad_census`, `betweenness_subset`, `edge_betweenness_subset`,
+//! `group_betweenness`, `maximal_cliques` and `rewire`.
 //!
 //! A traversal returns rows of its own (reached pairs, path edges, walk
 //! steps), not one row per node, and some of its parameters are sets of node
@@ -62,17 +64,37 @@
 //! in the catalog, whose functions can take node values already
 //! (`robustness`).
 //!
+//! `min_node_cut`, `node_connectivity` and `global_min_cut` (URSA-188) are the
+//! other minimum cuts: of nodes between two sets, whose size is what
+//! `node_connectivity` returns, as `max_flow` is what `min_cut` adds up to;
+//! and of edges, between any two parts of the whole graph. The last takes no
+//! nodes, but an excluded node must not count as a part of its own, and a
+//! catalog kernel is not told of one.
+//!
+//! `dyad_census` and `triad_census` (URSA-189) are whole-graph statistics of
+//! several rows too, one per type of pair or triple, always all of them.
+//!
 //! `betweenness_subset`, `edge_betweenness_subset` and `group_betweenness`
 //! (URSA-192) are betweenness of the paths between two sets of nodes, and of
 //! a set taken as one. They are here, not options of the catalog's
 //! `betweenness`, because a catalog call is a few literals that key a memo
 //! and can be nested in `algorithms()`, and has no node sets.
+//!
+//! `maximal_cliques` (URSA-187) returns a row per clique and member, neither
+//! per node nor per edge, so it is here too. Past its `max_cliques` it is an
+//! error, not a part of the answer with a notice: which cliques a part holds
+//! would mean nothing, and the largest could be missing.
+//!
+//! `rewire` (URSA-194) returns the edges of another graph: this one's with
+//! their ends swapped at random. A call without a seed draws one when it is
+//! planned, as the generators do ([`super::generator`]), so the plan names the
+//! one graph it stands for.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use datafusion::arrow::array::{new_empty_array, BooleanArray, UInt32Array};
+use datafusion::arrow::array::{new_empty_array, BooleanArray, StringArray, UInt32Array};
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, Float64Array, Int64Array};
 use datafusion::arrow::compute::{cast, concat, nullif, take};
 use datafusion::arrow::datatypes::{DataType, Field, Float64Type, Schema};
@@ -82,14 +104,16 @@ use datafusion::arrow::row::{Row, RowConverter, SortField};
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::{
     all_shortest_paths, betweenness_subset, bipartite_projection, bipartite_sets, community_totals,
-    distances_from_set_masked, edge_betweenness_subset, edge_rows, find_cycle, group_betweenness,
-    induced_edges, k_hop_distances_masked, k_hop_from_set_masked, k_shortest_paths, longest_path,
-    max_flow_between, max_flow_edges_between, max_matching, mixing_matrix, nearest_seeds_masked,
-    node_similarity, pair_similarity, personalized_pagerank, random_walk_with, rich_club,
-    shortest_path_masked, shortest_path_weighted_with_cost_masked, symmetric_view,
-    symmetric_view_weighted, topological_sort, undirected_edge_rows, Cyclic, FlowError,
-    NotBipartite, PageRankParams, ProjectionMetric, SimilarityLimits, SimilarityMetric,
-    WalkOptions, MAX_HOPS_SUPPORTED,
+    distances_from_set_masked, dyad_census, edge_betweenness_subset, edge_rows, find_cycle,
+    global_min_cut, group_betweenness, induced_edges, k_hop_distances_masked,
+    k_hop_from_set_masked, k_shortest_paths, longest_path, max_flow_between,
+    max_flow_edges_between, max_matching, maximal_cliques, min_node_cut, mixing_matrix,
+    nearest_seeds_masked, node_similarity, pair_similarity, personalized_pagerank,
+    random_walk_with, rewire, rich_club, shortest_path_masked,
+    shortest_path_weighted_with_cost_masked, symmetric_view, symmetric_view_weighted,
+    topological_sort, triad_census, undirected_edge_rows, Cyclic, FlowError, NotBipartite,
+    OutOfMemory, PageRankParams, ProjectionMetric, SimilarityLimits, SimilarityMetric,
+    TooManyCliques, WalkOptions, GLOBAL_CUT_MAX_WORK, MAX_HOPS_SUPPORTED, TRIADS,
 };
 use ursa_core::catalog::{
     direction_name, parse_direction, Caveat, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
@@ -123,6 +147,9 @@ pub enum TraversalParamType {
     /// A label for each node: a subquery returning two columns, node ids then
     /// labels of any type (`(SELECT id, louvain FROM louvain(g))`).
     Labels,
+    /// A list of non-negative integers, `[100, 50]` (a generator's block
+    /// sizes).
+    Integers,
     /// A literal or a weight expression, as a catalog function's parameter.
     Param(ParamType),
 }
@@ -143,7 +170,7 @@ pub struct TraversalParam {
 
 impl TraversalParam {
     /// The parameter, accepting only numbers in `range`.
-    const fn within(mut self, range: Range) -> TraversalParam {
+    pub(super) const fn within(mut self, range: Range) -> TraversalParam {
         self.range = range;
         self
     }
@@ -164,7 +191,7 @@ impl TraversalParam {
             | TraversalParamType::WeightedNodes
             | TraversalParamType::Node => 1,
             TraversalParamType::Pairs | TraversalParamType::Labels => 2,
-            TraversalParamType::Param(_) => 0,
+            TraversalParamType::Integers | TraversalParamType::Param(_) => 0,
         }
     }
 
@@ -189,6 +216,7 @@ impl TraversalParam {
                 !matches!(given, Given::Number | Given::Boolean | Given::List)
             }
             TraversalParamType::Pairs | TraversalParamType::Labels => given == Given::Query,
+            TraversalParamType::Integers => given == Given::List,
             TraversalParamType::Param(ty) => takes(self.name, ty, given),
         }
     }
@@ -238,6 +266,8 @@ impl TraversalParam {
             }
             (None, TraversalParamType::Node) => "<id>".to_string(),
             (None, TraversalParamType::Pairs) => PAIRS_QUERY.to_string(),
+            (None, TraversalParamType::Integers) => "[<integer>, ...]".to_string(),
+            (None, TraversalParamType::Param(ParamType::Float)) => "<number>".to_string(),
             (None, TraversalParamType::Param(_)) => "<integer>".to_string(),
         }
     }
@@ -251,6 +281,8 @@ pub enum OutputType {
     /// A label the call was given, of its query's type
     /// ([`TraversalParamType::Labels`]).
     Label,
+    /// The name of what the row counts (`triad_census`' `triad`).
+    Utf8,
     Int64,
     Float64,
 }
@@ -262,6 +294,7 @@ impl OutputType {
         match self {
             OutputType::Id => id_type.clone(),
             OutputType::Label => label_type.cloned().unwrap_or(DataType::Null),
+            OutputType::Utf8 => DataType::Utf8,
             OutputType::Int64 => DataType::Int64,
             OutputType::Float64 => DataType::Float64,
         }
@@ -364,9 +397,13 @@ impl TraversalSpec {
 
     /// `hop(<graph>, seeds => [<id>, ...], steps => 1, direction => 'out',
     /// per_seed => true)`: the call with every parameter at its default, for messages.
-    /// `attribute`, the alternative to `values`, is left out.
+    /// `attribute`, the alternative to `values`, is left out. A generator has
+    /// no graph.
     pub fn signature(&self) -> String {
-        let mut parts = vec!["<graph>".to_string()];
+        let mut parts = match super::generator::lookup(self.name) {
+            Some(_) => vec![],
+            None => vec!["<graph>".to_string()],
+        };
         parts.extend(
             self.params
                 .iter()
@@ -377,7 +414,7 @@ impl TraversalSpec {
     }
 }
 
-const fn param(
+pub(super) const fn param(
     name: &'static str,
     ty: TraversalParamType,
     default: Option<Value>,
@@ -392,7 +429,11 @@ const fn param(
     }
 }
 
-const fn out(name: &'static str, ty: OutputType, role: Option<&'static str>) -> TraversalOutput {
+pub(super) const fn out(
+    name: &'static str,
+    ty: OutputType,
+    role: Option<&'static str>,
+) -> TraversalOutput {
     TraversalOutput {
         name,
         ty,
@@ -759,6 +800,82 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
             out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
             out("edge", OutputType::Int64, Some(provenance::ROLE_EDGE)),
             out("capacity", OutputType::Float64, None),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "node_connectivity",
+        summary: "How many nodes must go to cut source off from target: one row, \
+                  node_connectivity, the fewest nodes other than source and target whose \
+                  removal leaves no path from source to target. It is also the number of paths \
+                  from source to target that share no node in between, as max_flow without a \
+                  capacity is the number that share no edge; min_node_cut gives the nodes. 0 if \
+                  there is no path. Takes several sources or targets, which act as one: the cut \
+                  separates every source from every target. An edge from a source straight to a \
+                  target is an error, as no node is in between. No row if source or target is \
+                  not in the graph.",
+        networkx: Some(
+            "nx.node_connectivity(G, source, target) where no edge joins them (both: on U)",
+        ),
+        params: NODE_CUT_PARAMS,
+        outputs: &[out(
+            "node_connectivity",
+            OutputType::Int64,
+            Some(provenance::ROLE_METRIC),
+        )],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "min_node_cut",
+        summary: "A minimum node cut between source and target: the fewest nodes, other than \
+                  source and target, whose removal leaves no path from source to target. One \
+                  (id) row per node, in the graph's node order; as many as node_connectivity, \
+                  and none if there is no path. Of the minimum cuts, the one nearest the target, \
+                  as for min_cut. Takes several sources or targets, which act as one: the cut \
+                  separates every source from every target, and none of them is in it. An edge \
+                  from a source straight to a target is an error, as no node is in between.",
+        networkx: Some(
+            "nx.minimum_node_cut(G, source, target): the same size, which nodes may differ \
+             (both: on U; empty where an edge joins them)",
+        ),
+        params: NODE_CUT_PARAMS,
+        outputs: &[out("id", OutputType::Id, Some(provenance::ROLE_NODE))],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "global_min_cut",
+        summary: "The minimum cut of the whole graph, reading edges as undirected: the lightest \
+                  set of edges whose removal splits it in two (Stoer-Wagner). One (id, side, \
+                  cut_weight) row per node, in the graph's node order: side is 0 for the first \
+                  node and the nodes on its side, 1 for the others, and cut_weight, the same in \
+                  every row, the total weight of the edges between the sides. Without a weight \
+                  that is their number, the graph's edge connectivity: how many edges must fail \
+                  before it falls apart. Every row is an edge, so parallel and reciprocal rows \
+                  add up, as in min_cut with direction 'both'; a self-loop is in no cut. A graph \
+                  in several components has a cut of 0, the first node's component against the \
+                  rest. Several cuts can be minimum; this is one, the same every run. A graph of \
+                  one node has no cut: cut_weight is NULL. A very large graph with no lightly \
+                  connected part can take too long, and is an error.",
+        networkx: Some(
+            "nx.stoer_wagner(U, weight=...), each edge of U weighing the sum of the rows between \
+             its ends: the same weight, the sides may differ (NetworkX raises on a graph in \
+             several components)",
+        ),
+        params: &[param(
+            "weight",
+            TraversalParamType::Param(ParamType::Weight),
+            Some(Value::Null),
+            "A non-negative weight per edge: what cutting it costs; null is 1 per edge.",
+        )],
+        outputs: &[
+            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+            out("side", OutputType::Int64, Some(provenance::ROLE_CATEGORY)),
+            TraversalOutput {
+                name: "cut_weight",
+                ty: OutputType::Float64,
+                role: None,
+                nullable: true,
+            },
         ],
         strict_ids: true,
     },
@@ -1300,6 +1417,43 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
         strict_ids: true,
     },
     TraversalSpec {
+        name: "dyad_census",
+        summary: "How the pairs of nodes are linked: three (dyad, pairs) rows, 'mutual' for the \
+                  pairs with an edge each way, 'asymmetric' for those with an edge one way \
+                  only and 'null' for those with none, always in that order. They sum to n * \
+                  (n - 1) / 2, every pair of the graph's nodes, isolated ones too. Parallel \
+                  rows are one edge, and self-loops are left out. reciprocity() is the same as \
+                  one number, 2 * mutual / (2 * mutual + asymmetric). As igraph's \
+                  g.dyad_census(); NetworkX has none.",
+        networkx: None,
+        params: &[],
+        outputs: &[
+            out("dyad", OutputType::Utf8, None),
+            out("pairs", OutputType::Int64, None),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "triad_census",
+        summary: "How the triples of nodes are linked: one (triad, triads) row for each of the \
+                  16 ways three nodes can be, always all of them and in the standard order. \
+                  triad is the type's MAN name: how many of the three pairs are mutual, \
+                  asymmetric (an edge one way) and null, then D (down), U (up), T (transitive) \
+                  or C (cyclic) where that leaves a choice. '030C' is a 3-cycle, '030T' a \
+                  feed-forward triangle, '003' three nodes with no edge. triads sums to every \
+                  triple of the graph's nodes, isolated ones too. Parallel rows are one edge, \
+                  and self-loops are left out. A count too large for an Int64 is NULL, with a \
+                  notice that says it: that of '003' on a sparse graph of 3.8 million nodes or \
+                  more.",
+        networkx: Some("nx.triadic_census(G)"),
+        params: &[],
+        outputs: &[
+            out("triad", OutputType::Utf8, None),
+            nullable("triads", OutputType::Int64, None),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
         name: "betweenness_subset",
         summary: "Betweenness centrality of the shortest paths from one set of nodes to another: \
                   one (id, betweenness_subset) row per node, in the graph's node order, the \
@@ -1384,6 +1538,89 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
             ),
         ],
         outputs: &[out("group_betweenness", OutputType::Float64, None)],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "maximal_cliques",
+        summary: "The maximal cliques: the groups of nodes that are all joined to each other and \
+                  that no other node is joined to all of. One (clique, size, id) row per member, \
+                  clique numbering the cliques from 0 and size its number of members, for \
+                  cliques of min_size nodes or more. Cliques overlap, so a node can be in many. \
+                  They are numbered in the graph's node order: by first member, then by second, \
+                  and so on; the members of one are in that order too. Reads the graph as \
+                  undirected: one edge per pair of nodes, self-loops dropped. There can be \
+                  exponentially many in a dense graph, so more than max_cliques is an error, \
+                  never a part of the list. For dense groups that need not be complete, use \
+                  truss_number() or core_number().",
+        networkx: Some("nx.find_cliques(U) (igraph: U.maximal_cliques(min=min_size))"),
+        params: &[
+            param(
+                "min_size",
+                TraversalParamType::Param(ParamType::Count),
+                Some(Value::UInt(3)),
+                "The fewest nodes a clique has: 2 adds the edges in no triangle, 1 the nodes \
+                 with no edge.",
+            )
+            .within(Range::at_least(1.0)),
+            param(
+                "max_cliques",
+                TraversalParamType::Param(ParamType::Count),
+                Some(Value::UInt(1_000_000)),
+                "The most cliques to return; a graph with more is an error.",
+            )
+            .within(Range::at_least(1.0)),
+        ],
+        outputs: &[
+            out("clique", OutputType::Int64, None),
+            out("size", OutputType::Int64, None),
+            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "rewire",
+        summary: "The graph's edges with their ends swapped at random, every node keeping its \
+                  degree: a null model, to ask whether a statistic is more than the degrees \
+                  alone would give. One (src, dst) row per edge of the new graph. Each attempt \
+                  picks two edges a - b and c - d and makes them a - d and c - b, unless that \
+                  would make a self-loop or an edge there is already. It starts from the simple \
+                  graph: parallel rows are one edge and self-loops are left out, so the result \
+                  has neither. Nodes with no edge have no row; define the new graph over the \
+                  same vertex table to keep them.",
+        networkx: Some(
+            "nx.directed_edge_swap(G, nswap) (both: nx.double_edge_swap(U, nswap)), which count \
+             the swaps made, not tried, and make other draws; igraph's Graph.rewire(n) counts \
+             as Ursa does",
+        ),
+        params: &[
+            param(
+                "swaps",
+                TraversalParamType::Param(ParamType::OptionalCount),
+                Some(Value::Null),
+                "How many swaps to try; null is 10 for each edge, igraph's default. 0 changes \
+                 nothing.",
+            ),
+            param(
+                "direction",
+                TraversalParamType::Param(ParamType::Direction(&["out", "both"])),
+                Some(Value::Str("out")),
+                "'out': edges are directed, and each node keeps its out-degree and its \
+                 in-degree. 'both': edges are undirected, one for each pair of nodes joined \
+                 either way, and each node keeps its number of neighbours.",
+            ),
+            param(
+                "seed",
+                TraversalParamType::Param(ParamType::Seed),
+                Some(Value::Null),
+                "Seed of the random draws: one seed gives the same edges on any number of \
+                 threads. Null draws a new seed each time the statement is planned, which \
+                 EXPLAIN shows.",
+            ),
+        ],
+        outputs: &[
+            out("src", OutputType::Id, Some(provenance::ROLE_SRC)),
+            out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
+        ],
         strict_ids: true,
     },
 ];
@@ -1490,6 +1727,24 @@ const FLOW_PARAMS: &[TraversalParam] = &[
     .within(Range::at_least(1.0)),
 ];
 
+/// `node_connectivity`'s and `min_node_cut`'s parameters.
+const NODE_CUT_PARAMS: &[TraversalParam] = &[
+    param(
+        "source",
+        TraversalParamType::Nodes,
+        None,
+        "The node to cut off: an id, or several (a list or a query of one column).",
+    ),
+    param(
+        "target",
+        TraversalParamType::Nodes,
+        None,
+        "The node to cut it off from: an id, or several (a list or a query of one column). \
+         None may be a source.",
+    ),
+    DIRECTION,
+];
+
 /// The traversal called `name`.
 pub fn lookup(name: &str) -> Option<&'static TraversalSpec> {
     TRAVERSALS.iter().find(|t| t.name == name)
@@ -1536,6 +1791,13 @@ pub enum Traversal {
         direction: Direction,
         max_hops: Option<u32>,
     },
+    NodeConnectivity {
+        direction: Direction,
+    },
+    MinNodeCut {
+        direction: Direction,
+    },
+    GlobalMinCut,
     /// `damping` and `tol` are kept as their bits, so a [`Traversal`] is
     /// `Eq`, `Ord` and `Hash`.
     PersonalizedPageRank {
@@ -1589,6 +1851,8 @@ pub enum Traversal {
         direction: Direction,
     },
     RichClub,
+    DyadCensus,
+    TriadCensus,
     BetweennessSubset {
         direction: Direction,
     },
@@ -1598,6 +1862,16 @@ pub enum Traversal {
     GroupBetweenness {
         direction: Direction,
         normalized: bool,
+    },
+    MaximalCliques {
+        min_size: u32,
+        max_cliques: u32,
+    },
+    Rewire {
+        swaps: Option<u32>,
+        directed: bool,
+        /// The one given, or drawn.
+        seed: u64,
     },
 }
 
@@ -1655,6 +1929,9 @@ impl Traversal {
             Traversal::MaxFlow { .. } => "max_flow",
             Traversal::MaxFlowEdges { .. } => "max_flow_edges",
             Traversal::MinCut { .. } => "min_cut",
+            Traversal::NodeConnectivity { .. } => "node_connectivity",
+            Traversal::MinNodeCut { .. } => "min_node_cut",
+            Traversal::GlobalMinCut => "global_min_cut",
             Traversal::PersonalizedPageRank { .. } => "personalized_pagerank",
             Traversal::TopologicalSort { .. } => "topological_sort",
             Traversal::FindCycle { .. } => "find_cycle",
@@ -1669,9 +1946,13 @@ impl Traversal {
             Traversal::CommunityStats => "community_stats",
             Traversal::MixingMatrix { .. } => "mixing_matrix",
             Traversal::RichClub => "rich_club",
+            Traversal::DyadCensus => "dyad_census",
+            Traversal::TriadCensus => "triad_census",
             Traversal::BetweennessSubset { .. } => "betweenness_subset",
             Traversal::EdgeBetweennessSubset { .. } => "edge_betweenness_subset",
             Traversal::GroupBetweenness { .. } => "group_betweenness",
+            Traversal::MaximalCliques { .. } => "maximal_cliques",
+            Traversal::Rewire { .. } => "rewire",
         };
         lookup(name).expect("every traversal has a spec")
     }
@@ -1694,6 +1975,8 @@ impl Traversal {
             | (Traversal::MaxFlow { direction, .. }, "direction")
             | (Traversal::MaxFlowEdges { direction, .. }, "direction")
             | (Traversal::MinCut { direction, .. }, "direction")
+            | (Traversal::NodeConnectivity { direction }, "direction")
+            | (Traversal::MinNodeCut { direction }, "direction")
             | (Traversal::PersonalizedPageRank { direction, .. }, "direction")
             | (Traversal::TopologicalSort { direction }, "direction")
             | (Traversal::LongestPath { direction }, "direction")
@@ -1717,6 +2000,10 @@ impl Traversal {
             }
             (Traversal::KShortestPaths { k: n, .. }, "k")
             | (Traversal::AllShortestPaths { max_paths: n, .. }, "max_paths") => {
+                Value::UInt(u64::from(*n))
+            }
+            (Traversal::MaximalCliques { min_size: n, .. }, "min_size")
+            | (Traversal::MaximalCliques { max_cliques: n, .. }, "max_cliques") => {
                 Value::UInt(u64::from(*n))
             }
             (Traversal::Distances { max_distance, .. }, "max_distance") => {
@@ -1771,6 +2058,13 @@ impl Traversal {
             (Traversal::BipartiteProjection { min_shared, .. }, "min_shared") => {
                 Value::UInt(u64::from(*min_shared))
             }
+            (Traversal::Rewire { swaps, .. }, "swaps") => {
+                swaps.map_or(Value::Null, |n| Value::UInt(u64::from(n)))
+            }
+            (Traversal::Rewire { directed, .. }, "direction") => {
+                Value::Str(if *directed { "out" } else { "both" })
+            }
+            (Traversal::Rewire { seed, .. }, "seed") => Value::UInt(*seed),
             (Traversal::Modularity { resolution }, "resolution") => {
                 Value::Float(f64::from_bits(*resolution))
             }
@@ -1993,7 +2287,11 @@ pub fn first_refused_node_id(values: &ArrayRef, id_type: &DataType) -> Option<us
 }
 
 /// Check one literal against a parameter, by the catalog's rules.
-fn check(spec: &TraversalSpec, param: &TraversalParam, literal: &Literal) -> Result<Value> {
+pub(super) fn check(
+    spec: &TraversalSpec,
+    param: &TraversalParam,
+    literal: &Literal,
+) -> Result<Value> {
     let name = param.name;
     let TraversalParamType::Param(ty) = param.ty else {
         return Err(DataFusionError::Internal(format!(
@@ -2223,6 +2521,13 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             direction: direction("direction"),
             max_hops: max_hops()?,
         },
+        "node_connectivity" => Traversal::NodeConnectivity {
+            direction: direction("direction"),
+        },
+        "min_node_cut" => Traversal::MinNodeCut {
+            direction: direction("direction"),
+        },
+        "global_min_cut" => Traversal::GlobalMinCut,
         "personalized_pagerank" => Traversal::PersonalizedPageRank {
             damping: float("damping").to_bits(),
             max_iter: count("max_iter"),
@@ -2279,6 +2584,8 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             direction: direction("direction"),
         },
         "rich_club" => Traversal::RichClub,
+        "dyad_census" => Traversal::DyadCensus,
+        "triad_census" => Traversal::TriadCensus,
         "betweenness_subset" => Traversal::BetweennessSubset {
             direction: direction("direction"),
         },
@@ -2288,6 +2595,15 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
         "group_betweenness" => Traversal::GroupBetweenness {
             direction: direction("direction"),
             normalized: get("normalized") == Value::Bool(true),
+        },
+        "maximal_cliques" => Traversal::MaximalCliques {
+            min_size: count("min_size"),
+            max_cliques: count("max_cliques"),
+        },
+        "rewire" => Traversal::Rewire {
+            swaps: optional_count("swaps"),
+            directed: direction("direction") == Direction::Out,
+            seed: seed("seed").unwrap_or_else(super::generator::drawn_seed),
         },
         other => unreachable!("no traversal {other}"),
     })
@@ -2371,6 +2687,11 @@ pub(crate) fn batch_masked(
             kept.as_slice()
         }
         _ => nodes,
+    };
+    // How many nodes the graph has without the excluded ones.
+    let n_kept = || match left_out.and_then(|l| l.keep.as_ref()) {
+        Some(keep) => keep.iter().filter(|&&k| k).count(),
+        None => topology.n_nodes(),
     };
     // An id not in the graph reaches nothing (#225).
     let known = |i: usize| -> Vec<u32> { nodes[i].iter().flatten().copied().collect() };
@@ -2541,6 +2862,20 @@ pub(crate) fn batch_masked(
                 rows.len(),
                 vec![node(edges.src), node(edges.dst), int(rows)],
             )
+        }
+        Traversal::Rewire {
+            swaps,
+            directed,
+            seed,
+        } => {
+            let (src, dst) = rewire(topology, mask, directed, swaps.map(u64::from), seed).map_err(
+                |OutOfMemory(bytes)| {
+                    DataFusionError::ResourcesExhausted(format!(
+                        "rewire() needs {bytes} bytes of memory, which could not be had"
+                    ))
+                },
+            )?;
+            (src.len(), vec![node(src), node(dst)])
         }
         Traversal::PersonalizedPageRank {
             damping,
@@ -2946,6 +3281,109 @@ pub(crate) fn batch_masked(
                 ],
             )
         }
+        Traversal::MaximalCliques {
+            min_size,
+            max_cliques,
+        } => {
+            let found = maximal_cliques(
+                topology,
+                mask,
+                |v| left_out.is_none_or(|l| l.keeps(v)),
+                min_size as usize,
+                u64::from(max_cliques),
+            )
+            .map_err(|TooManyCliques| too_many_cliques_error(min_size, max_cliques))?;
+            let (mut clique, mut size) = (vec![], vec![]);
+            for i in 0..found.len() {
+                let members = found.clique(i).len();
+                clique.resize(clique.len() + members, i as i64);
+                size.resize(size.len() + members, members as i64);
+            }
+            (
+                clique.len(),
+                vec![int(clique), int(size), node(found.members)],
+            )
+        }
+        Traversal::NodeConnectivity { direction } | Traversal::MinNodeCut { direction } => {
+            // An id not in the graph has no path to or from it: no row.
+            let (sources, targets) = (known(0), known(1));
+            let cut = match sources.is_empty() || targets.is_empty() {
+                false => Some(
+                    min_node_cut(topology, mask, &sources, &targets, direction)
+                        .map_err(|e| node_cut_error(traversal.name(), ids, e))?,
+                ),
+                true => None,
+            };
+            match traversal {
+                Traversal::NodeConnectivity { .. } => {
+                    let size: Vec<i64> = cut.iter().map(|c| c.len() as i64).collect();
+                    (size.len(), vec![int(size)])
+                }
+                _ => {
+                    let cut = cut.unwrap_or_default();
+                    (cut.len(), vec![node(cut)])
+                }
+            }
+        }
+        Traversal::GlobalMinCut => {
+            finite_weights(traversal.name(), weights)?;
+            let keeps = |v: u32| left_out.is_none_or(|l| l.keeps(v));
+            let cut = global_min_cut(topology, mask, weights, keeps, GLOBAL_CUT_MAX_WORK)
+                .map_err(|e| {
+                    DataFusionError::Execution(format!(
+                        "{}(): the graph is too large and too evenly connected: stopped after \
+                         reading {} billion edge ends, with {} of its {} nodes left to merge. Leave part of \
+                         it out with exclude, or cut between two nodes with min_cut()",
+                        traversal.name(),
+                        GLOBAL_CUT_MAX_WORK / 1_000_000_000,
+                        e.left,
+                        e.nodes
+                    ))
+                })?;
+            // An excluded node is not in the graph: no row.
+            let (nodes, sides): (Vec<u32>, Vec<i64>) = (0..cut.side.len() as u32)
+                .map(|o| topology.node_of_original(o))
+                .filter(|&v| keeps(v))
+                .map(|v| (v, i64::from(cut.side[v as usize])))
+                .unzip();
+            let weight = vec![cut.weight; nodes.len()];
+            (
+                nodes.len(),
+                vec![
+                    node(nodes),
+                    int(sides),
+                    Box::new(move || Arc::new(Float64Array::from(weight))),
+                ],
+            )
+        }
+        Traversal::DyadCensus => {
+            let found = dyad_census(topology, mask, n_kept());
+            let pairs = [found.mutual, found.asymmetric, found.null];
+            (
+                pairs.len(),
+                vec![
+                    Box::new(|| Arc::new(StringArray::from(vec!["mutual", "asymmetric", "null"]))),
+                    int(pairs.iter().map(|&p| p as i64).collect()),
+                ],
+            )
+        }
+        Traversal::TriadCensus => {
+            let census = triad_census(topology, mask, n_kept());
+            let triads: Vec<Option<i64>> = census.iter().map(|&c| c.try_into().ok()).collect();
+            for (i, _) in triads.iter().enumerate().filter(|(_, t)| t.is_none()) {
+                caveats.push(Caveat::TriadsPastInt64 {
+                    triad: TRIADS[i],
+                    count: census[i],
+                });
+            }
+            (
+                TRIADS.len(),
+                vec![
+                    Box::new(|| Arc::new(StringArray::from(TRIADS.to_vec()))),
+                    Box::new(move || Arc::new(Int64Array::from(triads))),
+                ],
+            )
+        }
         Traversal::MaxFlowEdges {
             direction,
             max_hops,
@@ -3239,6 +3677,21 @@ fn cyclic_error(function: &str, what: &str, ids: &IdMap, e: Cyclic) -> DataFusio
     ))
 }
 
+/// "maximal_cliques() found more than 1000000 cliques of 3 nodes or more, its
+/// limit (max_cliques => 1000000); ...".
+fn too_many_cliques_error(min_size: u32, max_cliques: u32) -> DataFusionError {
+    let of = match min_size {
+        1 => String::new(),
+        n => format!(" of {n} nodes or more"),
+    };
+    DataFusionError::Execution(format!(
+        "maximal_cliques() found more than {max_cliques} cliques{of}, its limit (max_cliques => \
+         {max_cliques}); pass a larger min_size for fewer, such as min_size => {}, or a larger \
+         max_cliques for them all",
+        min_size.saturating_add(1)
+    ))
+}
+
 /// The error of a function that needs a bipartite graph, on one that is not:
 /// "bipartite_sets(): the graph is not bipartite: 'a' is on a cycle of an odd
 /// number of edges, so ...".
@@ -3247,6 +3700,21 @@ fn not_bipartite_error(function: &str, ids: &IdMap, e: NotBipartite) -> DataFusi
     DataFusionError::Execution(format!(
         "{function}(): the graph is not bipartite: {node} is on a cycle of an odd number of \
          edges, so the nodes do not split into two sides with every edge between them"
+    ))
+}
+
+/// A minimum node cut's error: a flow's, or "min_node_cut(): an edge joins
+/// source 0 and target 1, so ...".
+fn node_cut_error(function: &str, ids: &IdMap, e: FlowError) -> DataFusionError {
+    let FlowError::Adjacent { source, target } = e else {
+        return flow_error(function, e);
+    };
+    let id = |v| sql_text(&ids.gather_user(&[v]), 0).unwrap_or_else(|| "?".into());
+    DataFusionError::Execution(format!(
+        "{function}(): an edge joins source {} and target {}, so removing other nodes cannot \
+         separate them; leave such edges out with exclude_edges, or cut edges with min_cut()",
+        id(source),
+        id(target)
     ))
 }
 

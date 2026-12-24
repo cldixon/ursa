@@ -1412,7 +1412,11 @@ impl<O: Write, E: Write> Shell<O, E> {
                        WHERE name = {literal})"
             ))
             .await?;
-        text.push_str("\nParameters, after the graph, as name => value:\n");
+        // A generator makes a graph's edges, so it is given none.
+        text.push_str(match family.as_str() {
+            "generator" => "\nParameters, as name => value:\n",
+            _ => "\nParameters, after the graph, as name => value:\n",
+        });
         if parameters.is_empty() {
             text.push_str("  none\n");
         }

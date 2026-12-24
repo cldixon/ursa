@@ -28,6 +28,8 @@ pub enum OutputKind {
     /// A group the node is in: a community or a component. Its value is a
     /// name, not a quantity.
     Category,
+    /// A vector (an embedding): compared with another's, not read by itself.
+    Vector,
 }
 
 /// How many rows a function's outputs have.
@@ -60,6 +62,42 @@ pub enum Value {
     UInt(u64),
     Float(f64),
     Str(&'static str),
+    List(NumberList),
+}
+
+/// The most numbers a [`ParamType::NumberList`] takes: a [`Call`] is `Copy`,
+/// so it holds its numbers in place.
+pub const MAX_LIST: usize = 16;
+
+/// A short list of finite numbers, held in place: the value of a
+/// [`ParamType::NumberList`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NumberList {
+    len: usize,
+    /// The numbers, then zeros.
+    values: [f64; MAX_LIST],
+}
+
+impl NumberList {
+    /// The list of `numbers`: at most [`MAX_LIST`].
+    pub const fn new(numbers: &[f64]) -> NumberList {
+        assert!(numbers.len() <= MAX_LIST, "more numbers than a list takes");
+        let mut values = [0.0; MAX_LIST];
+        let mut i = 0;
+        while i < numbers.len() {
+            values[i] = numbers[i];
+            i += 1;
+        }
+        NumberList {
+            len: numbers.len(),
+            values,
+        }
+    }
+
+    /// The numbers.
+    pub fn as_slice(&self) -> &[f64] {
+        &self.values[..self.len]
+    }
 }
 
 /// The directions every directed function accepts.
@@ -89,6 +127,9 @@ pub enum ParamType {
     /// A boolean, or null for the function's own choice (`louvain`'s
     /// `parallel`, which follows the graph's size).
     OptionalBool,
+    /// A list of 1 to [`MAX_LIST`] finite numbers (`fastrp`'s
+    /// `iteration_weights`).
+    NumberList,
     /// One of these strings.
     Choice(&'static [&'static str]),
     /// A direction: one of these of `'out'`, `'in'` and `'both'`.
@@ -268,6 +309,10 @@ pub enum ColumnType {
     Int64,
     Float32,
     Float64,
+    /// A vector of this many `Float32`s (`fastrp`'s embedding), an Arrow
+    /// fixed-size list. A spec gives the length at the parameters' defaults,
+    /// [`Call::output_type`] a call's.
+    Vector(u32),
     /// A dense node number (`UInt32`), an end of a [`Shape::PerEdge`] row:
     /// a front end shows the node's id in its place.
     Node,
@@ -288,6 +333,11 @@ impl ColumnType {
             ColumnType::Int64 => DataType::Int64,
             ColumnType::Float32 => DataType::Float32,
             ColumnType::Float64 => DataType::Float64,
+            ColumnType::Vector(n) => DataType::new_fixed_size_list(
+                DataType::Float32,
+                i32::try_from(*n).expect("a vector's length is limited by its parameter"),
+                true,
+            ),
         }
     }
 }
@@ -350,9 +400,12 @@ impl FunctionSpec {
     pub fn output_kind(&self) -> Option<OutputKind> {
         match self.family {
             Family::Algorithm => Some(match self.name {
-                "connected_components" | "label_propagation" | "louvain" | "leiden" => {
-                    OutputKind::Category
-                }
+                "connected_components"
+                | "label_propagation"
+                | "louvain"
+                | "leiden"
+                | "biconnected_components" => OutputKind::Category,
+                "fastrp" => OutputKind::Vector,
                 _ => OutputKind::Metric,
             }),
             Family::Aggregation => Some(OutputKind::Metric),
@@ -865,6 +918,37 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         build: |_| Call::Bridges,
     },
     FunctionSpec {
+        name: "biconnected_components",
+        family: Family::Algorithm,
+        summary: "The biconnected component (block) of each edge, reading edges as undirected: \
+                  the largest parts of the graph that no single node's removal splits. Two \
+                  edges are in one block when a cycle that repeats no node runs through both; a \
+                  bridge is a block of its own. One (src, dst, edge, component) row per edge, \
+                  ordered by edge. component numbers the blocks from 0 in the order of their \
+                  first rows. All the rows between two nodes, either way, are in one block, and \
+                  a self-loop is in none: NULL. Edges are in one block each, nodes can be in \
+                  several: an articulation point is in one for each of its pieces. For the nodes \
+                  of the blocks, SELECT component, src AS id FROM ... UNION SELECT component, \
+                  dst FROM ....",
+        networkx: Some(
+            "nx.biconnected_component_edges(U) (which edges share a component; a self-loop is \
+             NULL)",
+        ),
+        params: &[],
+        outputs: &[
+            EDGE_KEYS[0],
+            EDGE_KEYS[1],
+            EDGE_KEYS[2],
+            OutputSpec {
+                name: "component",
+                ty: ColumnType::UInt32,
+                nullable: true,
+            },
+        ],
+        shape: Shape::PerEdge,
+        build: |_| Call::BiconnectedComponents,
+    },
+    FunctionSpec {
         name: "edge_betweenness",
         family: Family::Algorithm,
         summary: "Edge betweenness centrality (Brandes): for each edge, the pairs of \
@@ -961,6 +1045,75 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         outputs: &[out("core_number", ColumnType::UInt32)],
         shape: Shape::PerNode,
         build: |_| Call::CoreNumber,
+    },
+    FunctionSpec {
+        name: "edge_support",
+        family: Family::Algorithm,
+        summary: "The number of triangles each edge is in, the common neighbours of its two \
+                  ends, reading edges as undirected: one (src, dst, edge, support) row per pair \
+                  of nodes joined either way, edge the first row joining them, src and dst that \
+                  row's, as bridges names it, rows ordered by edge. Parallel rows are one edge, \
+                  and a self-loop has no row. An edge in no triangle has support 0: a tie \
+                  between two people with no friend in common. For the edges that hold together \
+                  in dense groups, use truss_number().",
+        networkx: Some("len(set(U[u]) & set(U[v])) for each edge (u, v), with self-loops removed"),
+        params: &[],
+        outputs: &[
+            EDGE_KEYS[0],
+            EDGE_KEYS[1],
+            EDGE_KEYS[2],
+            out("support", ColumnType::UInt32),
+        ],
+        shape: Shape::PerEdge,
+        build: |_| Call::EdgeSupport,
+    },
+    FunctionSpec {
+        name: "truss_number",
+        family: Family::Algorithm,
+        summary: "The largest k such that the edge is in the k-truss, the largest subgraph in \
+                  which every edge is in k - 2 triangles or more, reading edges as undirected: \
+                  one (src, dst, edge, truss_number) row per pair of nodes joined either way, \
+                  as edge_support gives them. WHERE truss_number >= k is the k-truss, as \
+                  core_number >= k is the k-core; a k-truss is inside the (k - 1)-core and is \
+                  a tighter group, as its ties are backed by common neighbours. An edge in no \
+                  triangle is 2.",
+        networkx: Some("the largest k with the edge in nx.k_truss(U, k), self-loops removed"),
+        params: &[],
+        outputs: &[
+            EDGE_KEYS[0],
+            EDGE_KEYS[1],
+            EDGE_KEYS[2],
+            out("truss_number", ColumnType::UInt32),
+        ],
+        shape: Shape::PerEdge,
+        build: |_| Call::TrussNumber,
+    },
+    FunctionSpec {
+        name: "local_bridges",
+        family: Family::Algorithm,
+        summary: "The edges whose two ends have no common neighbour, reading edges as \
+                  undirected, each with its span: the edges on a shortest path between its ends \
+                  without it, at least 3. One (src, dst, edge, span) row per such edge, named \
+                  and ordered as edge_support names it. The larger the span, the farther apart \
+                  the two sides are without this tie. span is NULL where no other path is left: \
+                  the edge is the only tie between two parts (parallel rows count as one edge, \
+                  where bridges() counts two). Each edge takes a search from both its ends, so \
+                  on a large graph with few triangles it is slow; edge_support() = 0 finds the \
+                  edges without their spans.",
+        networkx: Some("nx.local_bridges(U, with_span=True), its inf NULL"),
+        params: &[],
+        outputs: &[
+            EDGE_KEYS[0],
+            EDGE_KEYS[1],
+            EDGE_KEYS[2],
+            OutputSpec {
+                name: "span",
+                ty: ColumnType::UInt32,
+                nullable: true,
+            },
+        ],
+        shape: Shape::PerEdge,
+        build: |_| Call::LocalBridges,
     },
     FunctionSpec {
         name: "strength",
@@ -1182,6 +1335,178 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         shape: Shape::PerNode,
         build: |v| Call::Eccentricity {
             direction: v.direction("direction"),
+        },
+    },
+    FunctionSpec {
+        name: "node_reciprocity",
+        family: Family::Algorithm,
+        summary: "The share of a node's edges, in and out, that are reciprocated: twice the \
+                  neighbours it is linked with both ways, over its in-degree plus its \
+                  out-degree. 1 when every node it links to links back and no other does. NULL \
+                  for a node with no edge. Parallel rows are one edge, and self-loops are left \
+                  out. For the whole graph in one number, use reciprocity().",
+        networkx: Some("nx.reciprocity(G, G.nodes) without self-loops"),
+        params: &[],
+        outputs: &[OutputSpec {
+            name: "node_reciprocity",
+            ty: ColumnType::Float64,
+            nullable: true,
+        }],
+        shape: Shape::PerNode,
+        build: |_| Call::NodeReciprocity,
+    },
+    FunctionSpec {
+        name: "directed_triangles",
+        family: Family::Algorithm,
+        summary: "The directed triangles each node is in: cycles counts the 3-cycles (a to b to \
+                  c and back to a), feed_forward the transitive ones (a to b to c, and a to c \
+                  directly). A triangle is a set of three edges, one between each two of three \
+                  nodes, so two nodes linked both ways make two of every triangle they close: \
+                  three nodes all linked both ways are in 2 cycles and 6 feed-forward \
+                  triangles. Each counts once at each of its three nodes, so sum / 3 is the \
+                  number in the graph. Parallel rows are one edge, and self-loops are left out. \
+                  triangle_count() ignores direction.",
+        networkx: Some(
+            "cycles: the 3-node cycles of nx.simple_cycles(G, length_bound=3) at each node",
+        ),
+        params: &[],
+        outputs: &[
+            out("cycles", ColumnType::UInt64),
+            out("feed_forward", ColumnType::UInt64),
+        ],
+        shape: Shape::PerNode,
+        build: |_| Call::DirectedTriangles,
+    },
+    FunctionSpec {
+        name: "constraint",
+        family: Family::Algorithm,
+        summary: "Burt's constraint: how far a node's ties all lead back to one group. Low for a \
+                  broker, whose neighbours are not tied to each other; high for a node with few \
+                  neighbours, or whose neighbours are tied together. Each neighbour v adds (p_v \
+                  + the sum over their common neighbours q of p_q * q's share with v) squared, \
+                  p_v being the share of the node's ties that is with v. The tie between two \
+                  nodes is the rows each way added up: with a weight, their total weight; \
+                  without one, 1 for a pair joined one way and 2 for one joined both ways, \
+                  parallel rows counting once. Self-loops are left out. NULL for a node with no \
+                  tie.",
+        networkx: Some(
+            "nx.constraint(G, weight=w) without self-loops, each edge weighing its rows' total; \
+             its nan is NULL",
+        ),
+        params: &[WEIGHT],
+        outputs: &[OutputSpec {
+            name: "constraint",
+            ty: ColumnType::Float64,
+            nullable: true,
+        }],
+        shape: Shape::PerNode,
+        build: |_| Call::Constraint,
+    },
+    FunctionSpec {
+        name: "effective_size",
+        family: Family::Algorithm,
+        summary: "Burt's effective size of a node's network: its number of neighbours, less how \
+                  redundant they are, being tied to each other. With all ties equal it is n - \
+                  2t / n, for n neighbours with t ties between them: n for a broker between \
+                  strangers, 1 in a clique. efficiency is effective_size over n, the share of \
+                  the node's ties that are not redundant. Ties are weighed as constraint() \
+                  weighs them, and self-loops are left out. Both columns are NULL for a node \
+                  with no tie. For the whole graph's global efficiency, a different measure, use \
+                  efficiency().",
+        networkx: Some(
+            "nx.effective_size(G, nodes=G, weight=w) without self-loops, each edge weighing its \
+             rows' total; its nan is NULL",
+        ),
+        params: &[WEIGHT],
+        outputs: &[
+            OutputSpec {
+                name: "effective_size",
+                ty: ColumnType::Float64,
+                nullable: true,
+            },
+            OutputSpec {
+                name: "efficiency",
+                ty: ColumnType::Float64,
+                nullable: true,
+            },
+        ],
+        shape: Shape::PerNode,
+        build: |_| Call::EffectiveSize,
+    },
+    FunctionSpec {
+        name: "local_efficiency",
+        family: Family::Algorithm,
+        summary: "How well a node's neighbours reach each other without it, reading edges as \
+                  undirected: the mean of 1 / distance over the pairs of its neighbours, along \
+                  paths through its neighbours only, a pair with no such path counting 0. 1 \
+                  when they are all tied to each other, 0 when none are, and 0 for a node of \
+                  fewer than two neighbours. At least clustering_coefficient(), which counts \
+                  only the pairs at distance 1. avg() of it is the graph's local efficiency. \
+                  Each node takes a search from every neighbour over the edges between them, so \
+                  a graph with hubs of many thousand neighbours is slow.",
+        networkx: Some(
+            "nx.global_efficiency(U.subgraph(U[v])) at each node v; avg() is \
+             nx.local_efficiency(U)",
+        ),
+        params: &[],
+        outputs: &[out("local_efficiency", ColumnType::Float64)],
+        shape: Shape::PerNode,
+        build: |_| Call::LocalEfficiency,
+    },
+    FunctionSpec {
+        name: "fastrp",
+        family: Family::Algorithm,
+        summary: "Node embeddings by fast random projection (FastRP, Chen et al. 2019; the \
+                  algorithm of Neo4j GDS's gds.fastRP): a vector of `dimensions` floats per \
+                  node, close in cosine similarity for nodes with similar neighbourhoods. Each \
+                  node starts from a sparse random vector, and each iteration replaces it with \
+                  the average of its neighbours'; the embedding is the weighted sum of the \
+                  iterations, each scaled to length 1. A node with no neighbour in `direction` \
+                  gets zeros. Compare embeddings of one call only: another seed or graph gives \
+                  other axes.",
+        networkx: None,
+        params: &[
+            param(
+                "dimensions",
+                ParamType::Count,
+                Value::UInt(128),
+                "The length of each embedding. More keep the graph's structure more exactly, \
+                 and take proportionally more time and memory.",
+            )
+            .within(Range::between(1.0, 4096.0)),
+            param(
+                "iteration_weights",
+                ParamType::NumberList,
+                Value::List(NumberList::new(&[0.0, 1.0, 1.0])),
+                "One weight per iteration, 1 to 16 of them: the first is that of the average \
+                 over neighbours, the second over neighbours' neighbours, and so on; the list's \
+                 length is the number of iterations.",
+            ),
+            param(
+                "normalization_strength",
+                ParamType::Float,
+                Value::Float(0.0),
+                "Scales each node's random vector by its degree to this power: below 0, \
+                 high-degree neighbours count for less, above 0 for more.",
+            )
+            .within(Range::between(-5.0, 5.0)),
+            WEIGHT,
+            param(
+                "direction",
+                ParamType::Direction(ALL_DIRECTIONS),
+                Value::Str("both"),
+                "Average over out-neighbours, in-neighbours, or both (the undirected view).",
+            ),
+            SEED,
+        ],
+        outputs: &[out("embedding", ColumnType::Vector(128))],
+        shape: Shape::PerNode,
+        build: |v| Call::FastRp {
+            dimensions: v.count("dimensions"),
+            iteration_weights: v.list("iteration_weights"),
+            normalization_strength: v.float("normalization_strength"),
+            direction: v.direction("direction"),
+            seed: v.seed("seed"),
         },
     },
     FunctionSpec {
@@ -1484,6 +1809,24 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             sample: v.optional_float("sample"),
             direction: v.direction("direction"),
         },
+    },
+    FunctionSpec {
+        name: "reciprocity",
+        family: Family::Statistic,
+        summary: "The share of the edges whose reverse is an edge too: 1 when every link is \
+                  returned, 0 when none is. An edge and its reverse both count, so of three \
+                  edges with one pair among them it is 2/3. Parallel rows are one edge, and \
+                  self-loops are left out. NULL with no edge. For each node, use \
+                  node_reciprocity(); for the pairs behind the number, dyad_census().",
+        networkx: Some("nx.overall_reciprocity(G) without self-loops"),
+        params: &[],
+        outputs: &[OutputSpec {
+            name: "reciprocity",
+            ty: ColumnType::Float64,
+            nullable: true,
+        }],
+        shape: Shape::OneRow,
+        build: |_| Call::Reciprocity,
     },
     FunctionSpec {
         name: "describe",
