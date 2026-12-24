@@ -204,7 +204,8 @@ pub fn choose(
             break;
         }
         let wide = width(c.node);
-        if !(wide > 0.0) {
+        // Nothing to say, or not a number.
+        if wide.is_nan() || wide <= 0.0 {
             continue;
         }
         let off = c.radius + ask.gap;

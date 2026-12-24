@@ -201,6 +201,9 @@ const EDGE_REACH_PX = 4;
 /** The edges drawn by weight, lightest to heaviest, and an arrowhead's length, in CSS pixels. */
 const WEIGHT_PX = [0.75, 4];
 const ARROW_PX = 7;
+/** Past this many edges they are drawn finer, down to this share of that. */
+const FINER_FROM = 200;
+const FINEST = 0.5;
 /** The header names this many selected nodes, and counts the rest. */
 const MAX_KEYS_NAMED = 5;
 /** Fitting the selection (`f`, .find) moves the camera over this long, in ms. */
@@ -469,8 +472,10 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     // The edges' (URSA-27). A grouped drawing's edges stand for many each,
     // and are drawn by how many.
     if (graph.grouped) return;
-    view.weighBy(graph.weight, WEIGHT_PX[0] * dpr, WEIGHT_PX[1] * dpr);
-    view.setArrows(graph.directed ? ARROW_PX * dpr : 0);
+    // Many of them in the same room are drawn finer, or they are a blot.
+    const fine = Math.max(FINEST, Math.min(1, Math.sqrt(FINER_FROM / Math.max(1, graph.src.length))));
+    view.weighBy(graph.weight, WEIGHT_PX[0] * dpr, WEIGHT_PX[1] * fine * dpr);
+    view.setArrows(graph.directed ? ARROW_PX * (0.5 + 0.5 * fine) * dpr : 0);
   };
   style(degree);
   // A selection shows its nodes' edges too.
@@ -643,10 +648,12 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     if (nodes.length === 1) {
       const d = describe(nodes[0]);
       // SIZE BY degree is the degree already said.
-      const values = d.values.filter(([name, value]) => !(name === "degree" && value === short(d.degree)));
+      const name = nameOf(nodes[0]);
+      const named = name !== String(d.id);
+      const values = d.values.filter(([by, value]) => !(by === "degree" && value === short(d.degree)) && !(named && by === graph.labelBy && value === name));
       // The +N a badge would say: what a double-click starts to add.
       const parts = [d.label && `label ${d.label}`, `degree ${number(d.degree)}`, ...values.map(([name, value]) => `${name} ${value}`), d.notShown > 0 && `+${number(d.notShown)} not shown`];
-      return `Selected node ${d.id}: ${parts.filter(Boolean).join(", ")}`;
+      return `Selected node ${named ? `${name} (${d.id})` : d.id}: ${parts.filter(Boolean).join(", ")}`;
     }
     const keys = nodes.slice(0, MAX_KEYS_NAMED).map((i) => (graph.grouped ? idOf(graph.grouped, state.ids, i) : nameOf(i)));
     const more = nodes.length - keys.length;

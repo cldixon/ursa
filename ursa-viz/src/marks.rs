@@ -231,6 +231,7 @@ mod tests {
     }
 
     /// `m` edges from node 0 to nodes 1, 2, … along x, a unit apart.
+    #[allow(clippy::type_complexity)]
     fn star(m: usize) -> (Vec<u32>, Vec<u32>, Vec<f32>, Vec<f32>, Vec<f32>) {
         let x = (0..=m).map(|i| i as f32).collect();
         let dst = (1..=m as u32).collect();

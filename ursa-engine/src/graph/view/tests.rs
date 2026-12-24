@@ -816,7 +816,12 @@ fn a_drawing_becomes_a_graph_result() {
     assert_eq!(r.edge_labels(), [String::new()]);
     assert!(r.edge_rows().is_none());
     assert!(r.node_columns().is_empty() && r.graph().is_none());
-    assert_eq!(r.encodings(), &Default::default());
+    // Nothing sizes, names or weighs; the edges have a direction.
+    let plain = ursa_viz::model::Encodings {
+        directed: true,
+        ..Default::default()
+    };
+    assert_eq!(r.encodings(), &plain);
     assert_eq!(r.provenance(), &provenance());
     assert!(view.legend().is_none());
     // Over the wire and back, and the same bytes each time.
@@ -1432,7 +1437,7 @@ async fn a_graph_drawn_from_its_index_is_the_one_its_rows_give() {
         ),
     ] {
         let (ctx, graph) = edges_graph(&sql).await;
-        let rows = from_rows(&ctx, &graph, MAX_EDGES).await.unwrap();
+        let rows = from_rows(&ctx, &graph, None, MAX_EDGES).await.unwrap();
         let indexed = from_index(&ctx, &graph, MAX_EDGES).await;
         assert_eq!(indexed.as_ref(), Some(&rows), "{what}");
         // And it is what the command draws.
@@ -1469,7 +1474,7 @@ async fn a_graph_in_a_file_is_drawn_from_the_index_the_session_keeps() {
         path.display()
     );
     let (ctx, graph) = edges_graph(&sql).await;
-    let rows = from_rows(&ctx, &graph, MAX_EDGES).await.unwrap();
+    let rows = from_rows(&ctx, &graph, None, MAX_EDGES).await.unwrap();
     assert_eq!(rows.0.src.len(), 5_000);
     let builds = crate::graph::index_builds(&ctx);
     let first = from_index(&ctx, &graph, MAX_EDGES).await;
@@ -1512,7 +1517,10 @@ async fn a_graph_its_index_cannot_draw_is_drawn_from_its_rows() {
             .await;
     assert!(from_index(&ctx, &graph, 2).await.is_none());
     assert!(from_index(&ctx, &graph, 3).await.is_some());
-    let refused = from_rows(&ctx, &graph, 2).await.unwrap_err().to_string();
+    let refused = from_rows(&ctx, &graph, None, 2)
+        .await
+        .unwrap_err()
+        .to_string();
     assert!(refused.contains("ursa.graph_max_edges"), "{refused}");
 
     ctx.sql("CREATE TABLE people AS SELECT * FROM (VALUES (1), (2), (3), (4)) v(id)")
