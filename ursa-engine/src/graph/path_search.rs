@@ -943,13 +943,13 @@ fn kept(given: &Columns) -> PathColumns {
 
 /// The targets of a search: the dense nodes its paths may end at, each with
 /// a slot, and the target keys that are no node of the index.
-struct Goals {
-    slots: FxHashMap<u32, u32>,
-    unknown: HashSet<ScalarValue>,
+pub(super) struct Goals {
+    pub(super) slots: FxHashMap<u32, u32>,
+    pub(super) unknown: HashSet<ScalarValue>,
 }
 
 impl Goals {
-    fn new(ids: &IdMap, targets: &ArrayRef) -> Result<Self> {
+    pub(super) fn new(ids: &IdMap, targets: &ArrayRef) -> Result<Self> {
         let dense = ids
             .dense_from_array(targets.as_ref())
             .map_err(|e| DataFusionError::Execution(format!("in GRAPH_TABLE: {e}")))?;

@@ -55,7 +55,9 @@ mod subrounds;
 pub mod trace;
 pub use rng::sample_indices;
 mod triangle;
+pub mod triangle_match;
 mod undirected;
+pub mod walks;
 mod warm;
 
 pub use betweenness::{betweenness, betweenness_weighted};

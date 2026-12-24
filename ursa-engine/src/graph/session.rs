@@ -49,6 +49,12 @@ pub(crate) fn factorized_count_rule() -> Arc<dyn datafusion::optimizer::Optimize
     Arc::new(super::factorized::FactorizedCount)
 }
 
+/// The logical optimizer rule that counts a triangle's matches, and a path
+/// search's walks, without a row for each (URSA-80).
+pub(crate) fn match_count_rule() -> Arc<dyn datafusion::optimizer::OptimizerRule + Send + Sync> {
+    Arc::new(super::match_count::MatchCount)
+}
+
 /// The physical optimizer rule, run last, that stops drawing the inputs a
 /// path search over a held index does not read.
 pub(crate) fn collapse_held_rule() -> Arc<dyn PhysicalOptimizerRule + Send + Sync> {

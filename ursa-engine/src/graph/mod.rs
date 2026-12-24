@@ -70,6 +70,7 @@ mod in_order;
 mod index;
 mod kernels;
 mod late_ids;
+mod match_count;
 mod node;
 mod partition;
 pub mod path_search;
@@ -82,8 +83,10 @@ mod schema_metadata;
 mod session;
 mod tie_order;
 pub mod traversal;
+mod triangles;
 mod vertex_keys;
 pub mod view;
+mod walk_count;
 
 pub use catalog_table::UrsaFunctions;
 pub(crate) use exec::index_under;
@@ -97,7 +100,8 @@ pub use index::{
 pub use node::{GraphAlgorithmNode, GraphTraversalNode, Output};
 pub(crate) use session::{
     apply_rule, collapse_held_rule, edge_order_rule, factorized_count_rule, id_output_rule,
-    late_ids_rule, query_planner, register_functions, tie_order_rule, with_algorithms,
+    late_ids_rule, match_count_rule, query_planner, register_functions, tie_order_rule,
+    with_algorithms,
 };
 pub use vertex_keys::vertex_key_counts;
 

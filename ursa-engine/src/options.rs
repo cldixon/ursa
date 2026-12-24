@@ -495,6 +495,11 @@ extensions_options! {
         /// Utf8)` over every id; per-node results only). The values are the
         /// same; only the column type changes. Default utf8.
         pub id_output: IdOutput, default = IdOutput::Utf8
+        /// Internal, for diagnosis: false plans a GRAPH_TABLE triangle as
+        /// joins, and counts the walks of a quantified edge by listing them
+        /// (within ursa.max_paths), to compare with matching and counting
+        /// them on the graph index. The results are the same. Default true.
+        pub match_kernels: bool, default = true
     }
 }
 
@@ -554,6 +559,15 @@ pub fn index_layout(config: &SessionConfig) -> IndexLayout {
         .extensions
         .get::<UrsaOptions>()
         .map_or(IndexLayout::default(), |o| o.index_layout)
+}
+
+/// The session's `ursa.match_kernels`: whether a triangle is matched, and
+/// walks are counted, on the graph index (URSA-80).
+pub fn match_kernels(options: &datafusion::config::ConfigOptions) -> bool {
+    options
+        .extensions
+        .get::<UrsaOptions>()
+        .is_none_or(|o| o.match_kernels)
 }
 
 /// The session's `ursa.relabel`: whether a new graph index of enough edges
