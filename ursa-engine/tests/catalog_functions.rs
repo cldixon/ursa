@@ -625,6 +625,8 @@ bipartite_sets,traversal
 max_matching,traversal
 modularity,traversal
 community_stats,traversal
+mixing_matrix,traversal
+rich_club,traversal
 algorithms,combinator
 weakly_connected_component,algorithm
 strongly_connected_component,algorithm
@@ -681,7 +683,7 @@ algorithm,26
 combinator,1
 layout,2
 statistic,7
-traversal,20
+traversal,22
 "
     );
     assert_eq!(
@@ -817,6 +819,13 @@ community_stats,communities,query,required
 community_stats,weight,expression,NULL
 community_stats,exclude,node ids,NULL
 community_stats,exclude_edges,query,NULL
+mixing_matrix,values,query,NULL
+mixing_matrix,attribute,expression,NULL
+mixing_matrix,direction,string,'out'
+mixing_matrix,exclude,node ids,NULL
+mixing_matrix,exclude_edges,query,NULL
+rich_club,exclude,node ids,NULL
+rich_club,exclude_edges,query,NULL
 "
     );
     assert_eq!(
@@ -900,6 +909,14 @@ community_stats,size,Int64
 community_stats,internal_weight,Float64
 community_stats,cut_weight,Float64
 community_stats,conductance,Float64
+mixing_matrix,source_value,the values' type
+mixing_matrix,target_value,the values' type
+mixing_matrix,edges,Int64
+mixing_matrix,share,Float64
+rich_club,degree,Int64
+rich_club,nodes,Int64
+rich_club,edges,Int64
+rich_club,rich_club,Float64
 "
     );
     assert_eq!(
@@ -997,7 +1014,7 @@ async fn trivial_layouts_are_hidden() {
                induced_edges, max_flow, max_flow_edges, min_cut, personalized_pagerank, \
                topological_sort, find_cycle, longest_path, node_similarity, \
                k_shortest_paths, all_shortest_paths, bipartite_projection, bipartite_sets, \
-               max_matching, modularity, community_stats, algorithms";
+               max_matching, modularity, community_stats, mixing_matrix, rich_club, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
     let unknown_nested = |name: &str| {

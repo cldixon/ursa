@@ -9,9 +9,9 @@ description: Every graph function in Ursa SQL, its parameters and its output, ge
 
 Every graph function Ursa's SQL engine offers. The page is generated from `SELECT * FROM ursa_functions()`, so it matches the engine you run.
 
-An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. `bridges`, `edge_betweenness` and `spanning_tree` return one row per edge instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score, `spanning_tree`'s weight). A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a flow, the edges that carry it and the edges that limit it. `modularity` and `community_stats`, listed with them, score communities given as a query. `algorithms` runs several per-node functions in one call.
+An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`. `bridges`, `edge_betweenness` and `spanning_tree` return one row per edge instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score, `spanning_tree`'s weight). A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a flow, the edges that carry it and the edges that limit it. `modularity` and `community_stats`, listed with them, score communities given as a query, and `mixing_matrix` and `rich_club` describe the whole graph in several rows. `algorithms` runs several per-node functions in one call.
 
-A parameter's default is the SQL literal used when the parameter is left out. `required` means the call must give it. A `string` parameter with choices takes one of them, quoted: `direction => 'both'`. An `expression` parameter takes an expression over the edge table's columns: `weight => log10(1 + weight)`, or for `neighbors_agg`'s `attribute` over the node table's. A `query` parameter takes a subquery in parentheses.
+A parameter's default is the SQL literal used when the parameter is left out. `required` means the call must give it. A `string` parameter with choices takes one of them, quoted: `direction => 'both'`. An `expression` parameter takes an expression over the edge table's columns: `weight => log10(1 + weight)`, or for an `attribute` over the node table's. A `query` parameter takes a subquery in parentheses.
 
 A `node ids` or `node id` parameter takes integers or strings: a list, a query of one column, or one value. On a graph with integer ids, a string must be an integer, such as `'7'`; floats (even `2.0`), booleans and dates are refused. On a graph with string ids, an integer is taken as its string. A NULL, or an id not in the graph, matches no node.
 
@@ -666,15 +666,18 @@ transitivity(graph)
 
 ### assortativity
 
-Degree assortativity: the correlation of the degrees at the two ends of an edge, from -1 to 1. Positive when hubs link to hubs (social networks), negative when hubs link to small nodes (route and technological networks). 'out' pairs each row's source out-degree with its target in-degree; 'both' reads the graph as undirected. NULL when undefined: no edge, or every end of the same degree.
+Whether nodes link to nodes like themselves, from -1 to 1. On its own, by degree: the correlation of the degrees at the two ends of an edge. Positive when hubs link to hubs (social networks), negative when hubs link to small nodes (route and technological networks). Given a value per node (values or attribute), by that value: for numbers the correlation of the two ends' values, for categories (a country, a club) Newman's coefficient, 1 when every edge is inside a category and 0 when as many are as chance would put there. An edge with an end that has no value is left out, and a notice says how many were. 'out' pairs each row's source (its out-degree) with its target (its in-degree); 'both' reads the graph as undirected. NULL when undefined: no edge, or every end of the same degree or value.
 
 ```text
-assortativity(graph, direction => 'out')
+assortativity(graph, direction => 'out', kind => 'auto', values => NULL, attribute => NULL)
 ```
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
-| `direction` | string | `'out'` | `'out'`, `'both'` | 'out': source out-degree against target in-degree; 'both': the undirected view. |
+| `direction` | string | `'out'` | `'out'`, `'both'` | 'out': source out-degree (or value) against target in-degree (or value); 'both': the undirected view. |
+| `kind` | string | `'auto'` | `'auto'`, `'numeric'`, `'categorical'` | What the node values are: 'numeric', 'categorical', or 'auto', numeric for a column of numbers and categorical for any other. Numbers that name a category (a department code) need 'categorical'. |
+| `values` | query | `NULL` | – | A query of two columns, node ids then values: what to compare across each edge in place of the degrees, a number or a category (see kind). Give this or attribute. |
+| `attribute` | expression | `NULL` | – | An expression over the graph's node table, each node's value; as values. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 | `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
@@ -683,7 +686,7 @@ assortativity(graph, direction => 'out')
 
 **Returns:** One row: `assortativity` (Float64, may be NULL)
 
-**NetworkX:** `nx.degree_assortativity_coefficient(G) with no repeated row (both: nx.degree_assortativity_coefficient(U))`
+**NetworkX:** `nx.degree_assortativity_coefficient(G) with no repeated row (both: nx.degree_assortativity_coefficient(U)); with values, nx.numeric_assortativity_coefficient(G, attribute) or nx.attribute_assortativity_coefficient(G, attribute)`
 
 ### efficiency
 
@@ -807,7 +810,7 @@ layout_fr(graph, iterations => 300, k => 1.0, gravity => 0.02, seed => NULL)
 
 ## Traversals
 
-[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut) · [`personalized_pagerank`](#personalized_pagerank) · [`topological_sort`](#topological_sort) · [`find_cycle`](#find_cycle) · [`longest_path`](#longest_path) · [`node_similarity`](#node_similarity) · [`k_shortest_paths`](#k_shortest_paths) · [`all_shortest_paths`](#all_shortest_paths) · [`bipartite_projection`](#bipartite_projection) · [`bipartite_sets`](#bipartite_sets) · [`max_matching`](#max_matching) · [`modularity`](#modularity) · [`community_stats`](#community_stats)
+[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut) · [`personalized_pagerank`](#personalized_pagerank) · [`topological_sort`](#topological_sort) · [`find_cycle`](#find_cycle) · [`longest_path`](#longest_path) · [`node_similarity`](#node_similarity) · [`k_shortest_paths`](#k_shortest_paths) · [`all_shortest_paths`](#all_shortest_paths) · [`bipartite_projection`](#bipartite_projection) · [`bipartite_sets`](#bipartite_sets) · [`max_matching`](#max_matching) · [`modularity`](#modularity) · [`community_stats`](#community_stats) · [`mixing_matrix`](#mixing_matrix) · [`rich_club`](#rich_club)
 
 ### hop
 
@@ -1241,6 +1244,45 @@ community_stats(graph, communities => …, weight => NULL)
 **Returns:** `community` (the labels' type), `size` (Int64), `internal_weight` (Float64), `cut_weight` (Float64), `conductance` (Float64, may be NULL)
 
 **NetworkX:** `nx.conductance(nx.MultiGraph(rows), S, weight=...), nx.cut_size(..., S) and G.subgraph(S).size(weight=...) for each community S`
+
+### mixing_matrix
+
+Who links to whom, by a value of the nodes (a country, a club, an age band): one (source_value, target_value, edges, share) row per ordered pair of values that an edge joins, ordered by the two values. share is the pair's part of all the edges counted, and sums to 1. 'out' counts every edge row, from its source's value to its target's. 'both' reads the graph as undirected and each edge from both ends, so the matrix is symmetric and an edge between two nodes of one value counts twice, as in NetworkX. An edge with an end that has no value (not in the query, or NULL) is left out, and a notice says how many were. assortativity sums the matrix up in one number.
+
+```text
+mixing_matrix(graph, values => NULL, attribute => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `values` | query | `NULL` | – | A query of two columns, node ids then values of any type, at most one row per node: the value of each node. Give this or attribute. |
+| `attribute` | expression | `NULL` | – | An expression over the graph's node table, the value of each node. Give this or values. |
+| `direction` | string | `'out'` | `'out'`, `'both'` | 'out': each edge row, from source to target; 'both': the undirected view, each edge from both ends. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'both'`
+
+**Returns:** `source_value` (the values' type), `target_value` (the values' type), `edges` (Int64), `share` (Float64)
+
+**NetworkX:** `nx.attribute_mixing_matrix(G, attribute) (both: U); share: with normalized=True`
+
+### rich_club
+
+Whether the best-connected nodes are connected to each other: one (degree, nodes, edges, rich_club) row per degree from 0. nodes is how many nodes have more neighbours than degree, edges how many edges join two of them, and rich_club the share of their pairs that are joined, 2 * edges / (nodes * (nodes - 1)): 1 when they all know each other. The rows end where fewer than two nodes are left. Reads the graph as undirected: one edge per pair of nodes, self-loops dropped. Not normalized: it rises with degree in a random graph too, so compare it with a graph of the same degrees before calling it a club.
+
+```text
+rich_club(graph)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Returns:** `degree` (Int64), `nodes` (Int64), `edges` (Int64), `rich_club` (Float64)
+
+**NetworkX:** `nx.rich_club_coefficient(U, normalized=False)`
 
 ## Combining functions
 

@@ -45,7 +45,9 @@ pub struct Inputs<'a> {
     /// `None` is unweighted.
     pub weights: Option<&'a [f64]>,
     /// One value per node in dense order (`None`: no value), for a neighbour
-    /// aggregation.
+    /// aggregation, `robustness`' removal order or `assortativity`'s
+    /// attribute (where only which values are equal matters if its `kind` is
+    /// `'categorical'`).
     pub attribute: Option<&'a [Option<f64>]>,
 }
 
@@ -141,6 +143,13 @@ pub enum Caveat {
         max_paths: u32,
         total: Option<u64>,
     },
+    /// `left_out` of the graph's `edges` have an end without a node value,
+    /// so `assortativity` or `mixing_matrix` did not count them.
+    EdgesWithoutValue {
+        function: &'static str,
+        left_out: u64,
+        edges: u64,
+    },
 }
 
 impl fmt::Display for Caveat {
@@ -198,6 +207,14 @@ impl fmt::Display for Caveat {
                      larger max_paths for more"
                 )
             }
+            Caveat::EdgesWithoutValue {
+                function,
+                left_out,
+                edges,
+            } => write!(
+                f,
+                "{function}() left out {left_out} of {edges} edges, with an end that has no value"
+            ),
         }
     }
 }
@@ -321,6 +338,32 @@ impl<'a> Evaluator<'a> {
             }
             let curve = attack(self.topo, self.mask, AttackOrder::Scores(scores));
             return Ok(Arc::from(robustness_columns(curve)));
+        }
+        if let (Call::Assortativity { direction, kind }, Some(values)) = (call, inputs.attribute) {
+            // By an attribute, not by degree. Not stored, as robustness'.
+            if values.len() != self.topo.n_nodes() {
+                return Err(DispatchError::AttributeCount {
+                    expected: self.topo.n_nodes(),
+                    got: values.len(),
+                });
+            }
+            let categorical = *kind == "categorical";
+            let found = stats::attribute_assortativity(
+                self.topo,
+                self.mask,
+                values,
+                categorical,
+                *direction,
+            );
+            if found.left_out > 0 {
+                self.caveats.push(Caveat::EdgesWithoutValue {
+                    function: spec.name,
+                    left_out: found.left_out,
+                    edges: found.edges,
+                });
+            }
+            let column = Float64Array::from(vec![found.coefficient]);
+            return Ok(Arc::from([Arc::new(column) as ArrayRef]));
         }
         if inputs.attribute.is_some() {
             return Err(DispatchError::UnexpectedAttribute {
@@ -786,7 +829,7 @@ impl<'a> Evaluator<'a> {
                     Arc::new(Int64Array::from(vec![t.triangles])),
                 ]
             }
-            Call::Assortativity { direction } => {
+            Call::Assortativity { direction, .. } => {
                 one(Arc::new(Float64Array::from(vec![stats::assortativity(
                     topo, mask, direction,
                 )])))

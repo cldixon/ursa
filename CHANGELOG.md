@@ -80,6 +80,21 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   - Checked against NetworkX 3.7 and igraph 1.0.0
     (`ursa-engine/tests/round9_leiden.rs`).
 
+- **Homophily: do nodes link to nodes like themselves?** (URSA-190).
+  Checked against NetworkX 3.7 (`ursa-engine/tests/round10_homophily.rs`):
+  - `assortativity` takes a value per node, `attribute => club` or `values =>
+    (SELECT id, value FROM ...)`, and compares it across each edge in place of
+    the degrees: numbers by correlation, categories by Newman's coefficient.
+    `kind => 'categorical'` reads numbers as categories. Without a value per
+    node its results are as before.
+  - `mixing_matrix(g, attribute => ... | values => ..., direction)`: one
+    `(source_value, target_value, edges, share)` row per pair of values that
+    an edge joins.
+  - `rich_club(g)`: one `(degree, nodes, edges, rich_club)` row per degree,
+    the share of the pairs of nodes above it that are joined. Not normalized.
+  - Edges with an end that has no value are left out, and a notice says how
+    many.
+
 - **`spanning_tree`: the cheapest edges that keep a graph connected**
   (URSA-185). `spanning_tree(g, weight => ..., objective => 'min')` returns
   the minimum spanning tree as one `(src, dst, edge, weight)` row per edge

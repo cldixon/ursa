@@ -1332,22 +1332,41 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
     FunctionSpec {
         name: "assortativity",
         family: Family::Statistic,
-        summary: "Degree assortativity: the correlation of the degrees at the two ends of an \
-                  edge, from -1 to 1. Positive when hubs link to hubs (social networks), \
+        summary: "Whether nodes link to nodes like themselves, from -1 to 1. On its own, by \
+                  degree: the correlation of the degrees at the two ends of an \
+                  edge. Positive when hubs link to hubs (social networks), \
                   negative when hubs link to small nodes (route and technological networks). \
-                  'out' pairs each row's source out-degree with its target in-degree; 'both' \
-                  reads the graph as undirected. NULL when undefined: no edge, or every end of \
-                  the same degree.",
+                  Given a value per node (values or attribute), by that value: for numbers the \
+                  correlation of the two ends' values, for categories (a country, a club) \
+                  Newman's coefficient, 1 when every edge is inside a category and 0 when as \
+                  many are as chance would put there. An edge with an end that has no value is \
+                  left out, and a notice says how many were. \
+                  'out' pairs each row's source (its out-degree) with its target (its \
+                  in-degree); 'both' reads the graph as undirected. NULL when undefined: no \
+                  edge, or every end of the same degree or value.",
         networkx: Some(
             "nx.degree_assortativity_coefficient(G) with no repeated row (both: \
-             nx.degree_assortativity_coefficient(U))",
+             nx.degree_assortativity_coefficient(U)); with values, \
+             nx.numeric_assortativity_coefficient(G, attribute) or \
+             nx.attribute_assortativity_coefficient(G, attribute)",
         ),
-        params: &[param(
-            "direction",
-            ParamType::Direction(&["out", "both"]),
-            Value::Str("out"),
-            "'out': source out-degree against target in-degree; 'both': the undirected view.",
-        )],
+        params: &[
+            param(
+                "direction",
+                ParamType::Direction(&["out", "both"]),
+                Value::Str("out"),
+                "'out': source out-degree (or value) against target in-degree (or value); \
+                 'both': the undirected view.",
+            ),
+            param(
+                "kind",
+                ParamType::Choice(&["auto", "numeric", "categorical"]),
+                Value::Str("auto"),
+                "What the node values are: 'numeric', 'categorical', or 'auto', numeric for a \
+                 column of numbers and categorical for any other. Numbers that name a category \
+                 (a department code) need 'categorical'.",
+            ),
+        ],
         outputs: &[OutputSpec {
             name: "assortativity",
             ty: ColumnType::Float64,
@@ -1356,6 +1375,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         shape: Shape::OneRow,
         build: |v| Call::Assortativity {
             direction: v.direction("direction"),
+            kind: v.str("kind"),
         },
     },
     FunctionSpec {

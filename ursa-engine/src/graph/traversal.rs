@@ -2,8 +2,8 @@
 //! `induced_edges`, `max_flow`, `max_flow_edges`, `min_cut`,
 //! `personalized_pagerank`, `node_similarity`, `topological_sort`, `find_cycle`,
 //! `longest_path`, `k_shortest_paths`, `all_shortest_paths`,
-//! `bipartite_projection`, `bipartite_sets`, `max_matching`, `modularity` and
-//! `community_stats`.
+//! `bipartite_projection`, `bipartite_sets`, `max_matching`, `modularity`,
+//! `community_stats`, `mixing_matrix` and `rich_club`.
 //!
 //! A traversal returns rows of its own (reached pairs, path edges, walk
 //! steps), not one row per node, and some of its parameters are sets of node
@@ -51,6 +51,15 @@
 //! `modularity` and `community_stats` (URSA-182) read a label per node, a
 //! child plan of two columns whose second may be of any type
 //! ([`NodeLabels`]), and score that division of the graph.
+//!
+//! `mixing_matrix` and `rich_club` (URSA-190) are statistics of the whole
+//! graph with several rows, a shape the catalog does not have, and the first
+//! returns values of the type it was given. `mixing_matrix` reads a value per
+//! node as `modularity` reads its labels, from a query (`values`) or from an
+//! expression over the graph's node table (`attribute`), which the relation
+//! planner turns into that query. `assortativity`, one row of one number, stays
+//! in the catalog, whose functions can take node values already
+//! (`robustness`).
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -68,8 +77,8 @@ use ursa_core::algo::{
     all_shortest_paths, bipartite_projection, bipartite_sets, community_totals,
     distances_from_set_masked, find_cycle, induced_edges, k_hop_distances_masked,
     k_hop_from_set_masked, k_shortest_paths, longest_path, max_flow_between,
-    max_flow_edges_between, max_matching, nearest_seeds_masked, node_similarity, pair_similarity,
-    personalized_pagerank, random_walk_masked, shortest_path_masked,
+    max_flow_edges_between, max_matching, mixing_matrix, nearest_seeds_masked, node_similarity,
+    pair_similarity, personalized_pagerank, random_walk_masked, rich_club, shortest_path_masked,
     shortest_path_weighted_with_cost_masked, topological_sort, Cyclic, FlowError, NotBipartite,
     PageRankParams, ProjectionMetric, SimilarityLimits, SimilarityMetric, MAX_HOPS_SUPPORTED,
 };
@@ -82,7 +91,7 @@ use super::exclude::Masked;
 use super::exec::sql_text;
 use super::functions::{
     direction_arg, expected_text, plan, range_text, sql_value, takes, unknown_param_text, Given,
-    Literal,
+    Literal, VALUES_QUERY,
 };
 use super::projection::Columns;
 use super::provenance;
@@ -161,10 +170,35 @@ impl TraversalParam {
         self.ty == TraversalParamType::Param(ParamType::Weight)
     }
 
+    /// Whether the parameter is an expression over the graph's node table,
+    /// the other way to give a parameter of labels.
+    pub fn is_attribute(&self) -> bool {
+        self.ty == TraversalParamType::Param(ParamType::Attribute)
+    }
+
+    /// What messages call what a node is given by a
+    /// [`TraversalParamType::Labels`]: a label, or a value for `values`.
+    pub fn label_word(&self) -> &'static str {
+        match self.name {
+            "values" => "value",
+            _ => "label",
+        }
+    }
+
+    /// The form of a [`TraversalParamType::Labels`] argument, for messages.
+    pub fn labels_query(&self) -> &'static str {
+        match self.name {
+            "values" => VALUES_QUERY,
+            _ => LABELS_QUERY,
+        }
+    }
+
     /// The parameter as a signature shows it: its default, or a placeholder
     /// for a required one.
     pub fn shown_default(&self) -> String {
         match (self.default, self.ty) {
+            // `values`, which `attribute` can stand in for.
+            (_, TraversalParamType::Labels) => self.labels_query().to_string(),
             (Some(v), _) => sql_value(&v),
             // A flow's ends and a distance's source are one node, or several
             // (URSA-164, URSA-180).
@@ -174,7 +208,6 @@ impl TraversalParam {
             (None, TraversalParamType::Nodes) => "[<id>, ...]".to_string(),
             (None, TraversalParamType::Node) => "<id>".to_string(),
             (None, TraversalParamType::Pairs) => PAIRS_QUERY.to_string(),
-            (None, TraversalParamType::Labels) => LABELS_QUERY.to_string(),
             (None, TraversalParamType::Param(_)) => "<integer>".to_string(),
         }
     }
@@ -301,11 +334,13 @@ impl TraversalSpec {
 
     /// `hop(<graph>, seeds => [<id>, ...], steps => 1, direction => 'out',
     /// per_seed => true)`: the call with every parameter at its default, for messages.
+    /// `attribute`, the alternative to `values`, is left out.
     pub fn signature(&self) -> String {
         let mut parts = vec!["<graph>".to_string()];
         parts.extend(
             self.params
                 .iter()
+                .filter(|p| !p.is_attribute())
                 .map(|p| format!("{} => {}", p.name, p.shown_default())),
         );
         format!("{}({})", self.name, parts.join(", "))
@@ -1117,6 +1152,72 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
         ],
         strict_ids: true,
     },
+    TraversalSpec {
+        name: "mixing_matrix",
+        summary: "Who links to whom, by a value of the nodes (a country, a club, an age band): \
+                  one (source_value, target_value, edges, share) row per ordered pair of values \
+                  that an edge joins, ordered by the two values. share is the pair's part of all \
+                  the edges counted, and sums to 1. 'out' counts every edge row, from its \
+                  source's value to its target's. 'both' reads the graph as undirected and each \
+                  edge from both ends, so the matrix is symmetric and an edge between two nodes \
+                  of one value counts twice, as in NetworkX. An edge with an end that has no \
+                  value (not in the query, or NULL) is left out, and a notice says how many \
+                  were. assortativity sums the matrix up in one number.",
+        networkx: Some(
+            "nx.attribute_mixing_matrix(G, attribute) (both: U); share: with normalized=True",
+        ),
+        params: &[
+            param(
+                "values",
+                TraversalParamType::Labels,
+                Some(Value::Null),
+                "A query of two columns, node ids then values of any type, at most one row per \
+                 node: the value of each node. Give this or attribute.",
+            ),
+            param(
+                "attribute",
+                TraversalParamType::Param(ParamType::Attribute),
+                Some(Value::Null),
+                "An expression over the graph's node table, the value of each node. Give this or \
+                 values.",
+            ),
+            param(
+                "direction",
+                TraversalParamType::Param(ParamType::Direction(&["out", "both"])),
+                Some(Value::Str("out")),
+                "'out': each edge row, from source to target; 'both': the undirected view, each \
+                 edge from both ends.",
+            ),
+        ],
+        outputs: &[
+            out("source_value", OutputType::Label, None),
+            out("target_value", OutputType::Label, None),
+            out("edges", OutputType::Int64, None),
+            out("share", OutputType::Float64, None),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "rich_club",
+        summary: "Whether the best-connected nodes are connected to each other: one (degree, \
+                  nodes, edges, rich_club) row per degree from 0. nodes is how many nodes have \
+                  more neighbours than degree, edges how many edges join two of them, and \
+                  rich_club the share of their pairs that are joined, 2 * edges / (nodes * \
+                  (nodes - 1)): 1 when they all know each other. The rows end where fewer than \
+                  two nodes are left. Reads the graph as undirected: one edge per pair of \
+                  nodes, self-loops dropped. Not normalized: it rises with degree in a random \
+                  graph too, so compare it with a graph of the same degrees before calling it \
+                  a club.",
+        networkx: Some("nx.rich_club_coefficient(U, normalized=False)"),
+        params: &[],
+        outputs: &[
+            out("degree", OutputType::Int64, None),
+            out("nodes", OutputType::Int64, None),
+            out("edges", OutputType::Int64, None),
+            out("rich_club", OutputType::Float64, None),
+        ],
+        strict_ids: true,
+    },
 ];
 
 /// `k_shortest_paths`' and `all_shortest_paths`' columns: `shortest_path`'s,
@@ -1289,6 +1390,10 @@ pub enum Traversal {
         resolution: u64,
     },
     CommunityStats,
+    MixingMatrix {
+        direction: Direction,
+    },
+    RichClub,
 }
 
 /// Which pairs `node_similarity` scores, by the node parameters given.
@@ -1357,6 +1462,8 @@ impl Traversal {
             Traversal::MaxMatching => "max_matching",
             Traversal::Modularity { .. } => "modularity",
             Traversal::CommunityStats => "community_stats",
+            Traversal::MixingMatrix { .. } => "mixing_matrix",
+            Traversal::RichClub => "rich_club",
         };
         lookup(name).expect("every traversal has a spec")
     }
@@ -1384,7 +1491,8 @@ impl Traversal {
             | (Traversal::KShortestPaths { direction, .. }, "direction")
             | (Traversal::AllShortestPaths { direction, .. }, "direction")
             | (Traversal::NodeSimilarity { direction, .. }, "direction")
-            | (Traversal::BipartiteProjection { direction, .. }, "direction") => {
+            | (Traversal::BipartiteProjection { direction, .. }, "direction")
+            | (Traversal::MixingMatrix { direction }, "direction") => {
                 Value::Str(direction_name(*direction))
             }
             (Traversal::MaxFlow { max_hops, .. }, "max_steps")
@@ -1787,7 +1895,7 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
         let TraversalParamType::Param(ty) = p.ty else {
             continue;
         };
-        if ty == ParamType::Weight {
+        if ty.is_expression() {
             continue;
         }
         let value = match literals.iter().find(|(n, _)| n == p.name) {
@@ -1923,6 +2031,10 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             resolution: float("resolution").to_bits(),
         },
         "community_stats" => Traversal::CommunityStats,
+        "mixing_matrix" => Traversal::MixingMatrix {
+            direction: direction("direction"),
+        },
+        "rich_club" => Traversal::RichClub,
         other => unreachable!("no traversal {other}"),
     })
 }
@@ -2397,6 +2509,62 @@ pub(crate) fn batch_masked(
                 ],
             )
         }
+        Traversal::MixingMatrix { direction } => {
+            let labels = labels.ok_or_else(|| {
+                DataFusionError::Internal("mixing_matrix() was given no values".into())
+            })?;
+            // The labels numbered in their own order, which is the rows'.
+            let in_order = labels.in_order()?;
+            let mut rank = vec![0u32; in_order.len()];
+            for (r, &label) in in_order.iter().enumerate() {
+                rank[label as usize] = r as u32;
+            }
+            let of_node: Vec<Option<u32>> = labels
+                .of_node
+                .iter()
+                .map(|l| l.map(|l| rank[l as usize]))
+                .collect();
+            let found = mixing_matrix(topology, mask, &of_node, rank.len(), direction);
+            if found.left_out > 0 {
+                caveats.push(Caveat::EdgesWithoutValue {
+                    function: "mixing_matrix",
+                    left_out: found.left_out,
+                    edges: found.edges,
+                });
+            }
+            let total = found.count.iter().sum::<u64>() as f64;
+            let share: Vec<f64> = found.count.iter().map(|&c| c as f64 / total).collect();
+            let value = |ranks: Vec<u32>| -> Build {
+                let rows = ranks.iter().map(|&r| in_order[r as usize]);
+                let rows = UInt32Array::from_iter_values(rows);
+                Box::new(move || {
+                    take(&labels.values, &rows, None).expect("every label is one of the values")
+                })
+            };
+            (
+                found.count.len(),
+                vec![
+                    value(found.source),
+                    value(found.target),
+                    int(found.count.iter().map(|&c| c as i64).collect()),
+                    Box::new(move || Arc::new(Float64Array::from(share))),
+                ],
+            )
+        }
+        Traversal::RichClub => {
+            let found = rich_club(topology, mask);
+            let coefficient = found.coefficient;
+            let counts = |x: Vec<u64>| int(x.into_iter().map(|c| c as i64).collect());
+            (
+                coefficient.len(),
+                vec![
+                    int((0..coefficient.len() as i64).collect()),
+                    counts(found.nodes),
+                    counts(found.edges),
+                    Box::new(move || Arc::new(Float64Array::from(coefficient))),
+                ],
+            )
+        }
         Traversal::MaxFlowEdges {
             direction,
             max_hops,
@@ -2506,11 +2674,12 @@ impl From<ArrowError> for LabelError {
 
 impl LabelError {
     /// "modularity(communities =>) gives node 3 more than one label; give each
-    /// node one row", for the argument `argument`.
-    pub(crate) fn explained(self, argument: &str, ids: &IdMap) -> DataFusionError {
+    /// node one row", for the argument `argument`, whose labels messages call
+    /// `word` ([`TraversalParam::label_word`]).
+    pub(crate) fn explained(self, argument: &str, word: &str, ids: &IdMap) -> DataFusionError {
         DataFusionError::Execution(match self {
             LabelError::Twice(node) => format!(
-                "{argument} gives node {} more than one label; give each node one row",
+                "{argument} gives node {} more than one {word}; give each node one row",
                 sql_text(&ids.gather_user(&[node]), 0).unwrap_or_else(|| "?".into())
             ),
             LabelError::Arrow(e) => format!("{argument}: {e}"),
@@ -2558,6 +2727,15 @@ impl NodeLabels {
         }
         let values = take(&all, &UInt32Array::from(firsts), None)?;
         Ok(NodeLabels { of_node, values })
+    }
+
+    /// The labels (rows of `values`) in ascending order of their values.
+    fn in_order(&self) -> Result<Vec<u32>> {
+        let field = SortField::new(self.values.data_type().clone());
+        let rows = RowConverter::new(vec![field])?.convert_columns(&[Arc::clone(&self.values)])?;
+        let mut order: Vec<u32> = (0..self.values.len() as u32).collect();
+        order.sort_unstable_by(|&a, &b| rows.row(a as usize).cmp(&rows.row(b as usize)));
+        Ok(order)
     }
 }
 

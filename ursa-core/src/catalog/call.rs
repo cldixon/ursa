@@ -281,6 +281,10 @@ pub enum Call {
     Transitivity,
     Assortativity {
         direction: Direction,
+        /// What node values, when given, are: `'numeric'`, `'categorical'` or
+        /// `'auto'`, by their type, which a front end settles (the
+        /// evaluator, given only numbers, reads it as `'numeric'`).
+        kind: &'static str,
     },
     Hits {
         max_iter: u32,
@@ -385,7 +389,7 @@ impl Call {
                 | Call::Strength { direction }
                 | Call::Eigenvector { direction, .. }
                 | Call::Katz { direction, .. }
-                | Call::Assortativity { direction }
+                | Call::Assortativity { direction, .. }
                 | Call::AvgNeighborDegree { direction }
                 | Call::Efficiency { direction, .. }
                 | Call::Eccentricity { direction },
@@ -403,6 +407,7 @@ impl Call {
             | (Call::Hits { tol, .. }, "tol") => Value::Float(*tol),
             (Call::Katz { alpha, .. }, "alpha") => Value::Float(*alpha),
             (Call::Robustness { order, .. }, "order") => Value::Str(order),
+            (Call::Assortativity { kind, .. }, "kind") => Value::Str(kind),
             (Call::ConnectedComponents { strong }, "mode") => {
                 Value::Str(if *strong { "strong" } else { "weak" })
             }

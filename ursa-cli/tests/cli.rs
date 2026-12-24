@@ -1358,7 +1358,7 @@ density,statistic,4,out in both
 avg_path_length,statistic,5,out in both
 diameter,statistic,5,out in both
 transitivity,statistic,3,\"\"
-assortativity,statistic,4,out both
+assortativity,statistic,7,out both
 efficiency,statistic,5,out in both
 describe,statistic,6,out in both
 hop,traversal,6,out in both
@@ -1381,6 +1381,8 @@ bipartite_sets,traversal,2,\"\"
 max_matching,traversal,2,\"\"
 modularity,traversal,5,\"\"
 community_stats,traversal,4,\"\"
+mixing_matrix,traversal,5,out both
+rich_club,traversal,2,\"\"
 algorithms,combinator,3,\"\"
 weakly_connected_component,algorithm,3,\"\"
 strongly_connected_component,algorithm,3,\"\"

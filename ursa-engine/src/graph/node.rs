@@ -616,7 +616,7 @@ impl UserDefinedLogicalNodeCore for GraphAlgorithmNode {
 /// 3. for a graph with a vertex table, its keys, as a
 ///    [`GraphAlgorithmNode`]'s;
 /// 4. one plan per node-id parameter (`seeds`; `source` and `target`;
-///    `start`), each of one column (two for `pairs` and `communities`): a `VALUES` list for a
+///    `start`), each of one column (two for `pairs`, `communities` and `values`): a `VALUES` list for a
 ///    literal, or the planned subquery. They run when the node runs, never while the query is
 ///    planned, and their values are cast to the graph's id type then;
 /// 5. the nodes and the edges the call leaves out (`exclude =>`,
@@ -708,8 +708,8 @@ impl GraphTraversalNode {
                     _ => "two columns",
                 };
                 let of = match p.ty {
-                    TraversalParamType::Labels => "node ids then labels",
-                    _ => "node ids",
+                    TraversalParamType::Labels => format!("node ids then {}s", p.label_word()),
+                    _ => "node ids".to_string(),
                 };
                 return Err(plan(format!(
                     "{}({} =>) must be {expected} of {of}; the query returns {columns} \

@@ -43,6 +43,7 @@ What there is:
 - **Backbone:** `spanning_tree`, the lightest or heaviest edges that keep the graph connected (below).
 - **Weak points:** `articulation_points`, `bridges`, `core_number` and `robustness`, the network's attack curve (below).
 - **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter`, `efficiency`, `transitivity`, `assortativity` and `describe`. `describe` counts the components only with `full => true`; otherwise its `n_components` is NULL.
+- **Who links to whom:** `assortativity` by a value of the nodes, `mixing_matrix` and `rich_club` ([below](#do-nodes-link-to-nodes-like-themselves)).
 - **Neighbour aggregation:** `neighbors_agg`, a value of each node aggregated over its neighbours.
 - **Layouts:** `layout_fa2` and `layout_fr`, a position (`x`, `y`) for each node.
 - **Traversals:** `hop`, `random_walk`, `shortest_path`, `distances` and `induced_edges` (below).
@@ -70,7 +71,7 @@ ursa: diameter() followed out-edges, the default direction, and no edge of karat
 
 Pass `direction => 'out'` to keep the directed answer without the notice.
 
-Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `leiden`, `label_propagation`, `modularity`, `community_stats`, `articulation_points`, `bridges`, `spanning_tree`, `core_number` and `robustness` read the graph as undirected.
+Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `leiden`, `label_propagation`, `modularity`, `community_stats`, `articulation_points`, `bridges`, `spanning_tree`, `core_number`, `robustness` and `rich_club` read the graph as undirected.
 
 ## Weights
 
@@ -613,7 +614,7 @@ ORDER BY weighted DESC;
 
 ## The whole network: transitivity and assortativity
 
-Two statistics describe how a network is wired, one row each. `transitivity` is the share of connected triples (two edges at a node) that close into a triangle, `nx.transitivity`, and `triangles` the number of triangles, each counted once, reading edges as undirected. `assortativity` is the correlation of the degrees at the two ends of an edge (Newman's degree assortativity, `nx.degree_assortativity_coefficient`): positive when hubs link to hubs, as in most social networks, and negative when hubs link to small nodes, as in route and technological networks. `direction => 'both'` reads the graph as undirected; the default, `'out'`, pairs each edge's source out-degree with its target in-degree. It is NULL when undefined, as on a graph whose nodes all have the same degree.
+Two statistics describe how a network is wired, one row each. `transitivity` is the share of connected triples (two edges at a node) that close into a triangle, `nx.transitivity`, and `triangles` the number of triangles, each counted once, reading edges as undirected. `assortativity` is the correlation of the degrees at the two ends of an edge (Newman's degree assortativity, `nx.degree_assortativity_coefficient`): positive when hubs link to hubs, as in most social networks, and negative when hubs link to small nodes, as in route and technological networks. `direction => 'both'` reads the graph as undirected; the default, `'out'`, pairs each edge's source out-degree with its target in-degree. It is NULL when undefined, as on a graph whose nodes all have the same degree. Given a value for each node, it compares that instead of the degrees ([below](#do-nodes-link-to-nodes-like-themselves)).
 
 ```sql
 SELECT round(t.transitivity, 4) AS transitivity, t.triangles,
@@ -650,6 +651,78 @@ FROM efficiency(karate, direction => 'both') a,
 ```
 
 Like `avg_path_length`, it searches from every node; `sample => 0.1` estimates it from a tenth of them.
+
+## Do nodes link to nodes like themselves?
+
+Degree is one way for two nodes to be alike. Give `assortativity` a value for each node and it compares that instead: the same country, the same club, a similar size. The values come from a query, `values => (SELECT id, value FROM ...)`, or from an expression over the graph's node table, `attribute => club`. `mixing_matrix` takes the same two, and counts the edges between each pair of values:
+
+```sql
+SELECT source_value, target_value, edges, round(share, 3) AS share
+FROM mixing_matrix(karate, direction => 'both', values => (SELECT id, club FROM members));
+```
+
+```text
+┌──────────────┬──────────────┬───────┬─────────┐
+│ source_value │ target_value │ edges │  share  │
+│     Utf8     │     Utf8     │ Int64 │ Float64 │
+├──────────────┼──────────────┼───────┼─────────┤
+│ Mr. Hi       │ Mr. Hi       │    70 │   0.449 │
+│ Mr. Hi       │ Officer      │    11 │   0.071 │
+│ Officer      │ Mr. Hi       │    11 │   0.071 │
+│ Officer      │ Officer      │    64 │    0.41 │
+└──────────────┴──────────────┴───────┴─────────┘
+```
+
+```sql
+SELECT round(assortativity, 4) AS by_club
+FROM assortativity(karate, direction => 'both', values => (SELECT id, club FROM members));
+```
+
+```text
+┌─────────┐
+│ by_club │
+│ Float64 │
+├─────────┤
+│  0.7175 │
+└─────────┘
+```
+
+Few friendships cross between the sides the club split into, so the coefficient is high. What it means depends on the values:
+
+- **Categories** give Newman's coefficient, NetworkX's `attribute_assortativity_coefficient`: 1 when every edge stays inside a category, 0 when as many do as chance would put there, and negative when fewer do.
+- **Numbers** give the correlation of the values at the two ends of an edge, NetworkX's `numeric_assortativity_coefficient`: positive when large links to large.
+
+A column of numbers is read as numbers, and any other type (strings, booleans, dates) as categories. Numbers that only name a category, such as a department code, need `kind => 'categorical'`.
+
+What the two functions count:
+
+- **Direction.** `'out'`, the default, counts every edge row, from its source's value to its target's: parallel rows and self-loops too. `'both'` reads the graph as undirected, one edge for each pair of nodes and no self-loops, and each edge from both ends. The matrix is then symmetric, and an edge between two nodes of one value counts twice in `edges`, as in NetworkX's `attribute_mixing_matrix`: the 35 friendships inside Mr. Hi's side are 70 above. `share` sums to 1 either way.
+- **A node without a value**, missing from the query or with a NULL one: its edges are left out, and a notice says how many. NetworkX makes a category of the missing value instead; for that, give them one, `attribute => coalesce(club, 'none')`.
+- **Isolated nodes** have no edge, so they count for nothing, and a graph in several pieces is read as one.
+- **Undefined.** With no edge left, or with one value at every end, the coefficient is NULL. The matrix has no row for a pair of values that no edge joins, and none at all with no edge left.
+
+`rich_club` asks about degree in another way: are the best-connected nodes connected to each other? For each `degree`, `nodes` is how many nodes have more neighbours than that, `edges` how many edges join two of them, and `rich_club` the share of their pairs that are joined:
+
+```sql
+SELECT degree, nodes, edges, round(rich_club, 3) AS rich_club
+FROM rich_club(karate)
+WHERE degree IN (0, 2, 4, 8, 12);
+```
+
+```text
+┌────────┬───────┬───────┬───────────┐
+│ degree │ nodes │ edges │ rich_club │
+│ Int64  │ Int64 │ Int64 │  Float64  │
+├────────┼───────┼───────┼───────────┤
+│      0 │    34 │    78 │     0.139 │
+│      2 │    22 │    55 │     0.238 │
+│      4 │    10 │    22 │     0.489 │
+│      8 │     5 │     5 │       0.5 │
+│     12 │     2 │     0 │       0.0 │
+└────────┴───────┴───────┴───────────┘
+```
+
+The members with more than 8 friends are only partly friends with each other, and the two best connected, the instructor and the president, are not friends at all. It reads the graph as undirected, one edge for each pair of nodes and no self-loops, and equals `nx.rich_club_coefficient(U, normalized=False)`. There is a row for every degree from 0, whether or not a node has it, for as long as two nodes have more; an isolated node is in none. The coefficient is not normalized. Nodes of high degree are likelier to be joined in a random graph too, so a rise alone does not make a club: that takes a comparison with random graphs of the same degrees, which Ursa does not make yet.
 
 ## What if a node or an edge closed?
 

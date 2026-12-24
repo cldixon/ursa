@@ -271,6 +271,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
         for o in spec.outputs {
             let ty = match o.ty {
                 OutputType::Id => "Int64 or Utf8".to_string(),
+                OutputType::Label if spec.name == "mixing_matrix" => "the values' type".to_string(),
                 OutputType::Label => "the labels' type".to_string(),
                 other => other.data_type(&DataType::Null, None).to_string(),
             };

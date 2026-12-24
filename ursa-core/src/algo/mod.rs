@@ -42,6 +42,7 @@ mod leiden;
 mod levels;
 mod linked;
 mod louvain;
+mod mixing;
 mod multilevel;
 mod neighbor_agg;
 mod pagerank;
@@ -118,6 +119,8 @@ pub use layout::{
 pub use leiden::{leiden, LeidenObjective};
 pub use levels::{layout_layers, layout_rings, LayersParams, RingsParams, NO_LEVEL};
 pub use louvain::{louvain, louvain_parallel_by_default, louvain_weighted, PARALLEL_FROM_EDGES};
+pub(crate) use mixing::EdgeEnds;
+pub use mixing::{mixing_matrix, rich_club, Mixing, RichClub};
 pub use multilevel::{
     edge_of_key, edge_order_by_degree, edge_order_by_degree_keys, layout_fa2_multilevel,
     Fa2Multilevel, LevelEdges, MultilevelParams, OrderKeys, ReadEdges,

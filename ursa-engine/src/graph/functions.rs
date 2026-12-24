@@ -243,17 +243,21 @@ pub fn outputs(spec: &FunctionSpec) -> Vec<OutputSpec> {
 
 /// Whether `spec` may be given node values. Unlike a neighbour
 /// aggregation's, they are optional: `articulation_points`, whose
-/// `stranded_weight` weighs what a cut vertex strands (URSA-163), and
-/// `robustness`, whose removal order they set ([`orders_by_node_values`]).
+/// `stranded_weight` weighs what a cut vertex strands (URSA-163),
+/// `robustness`, whose removal order they set, and `assortativity`, which
+/// compares them across each edge (URSA-190).
 pub fn takes_node_weights(spec: &FunctionSpec) -> bool {
-    matches!(spec.name, "articulation_points" | "robustness")
+    matches!(
+        spec.name,
+        "articulation_points" | "robustness" | "assortativity"
+    )
 }
 
 /// Whether `spec`'s optional node values go to the catalog's kernel as its
-/// attribute (`robustness`: removal by score, highest first) rather than to
-/// a column of the engine's own.
-pub fn orders_by_node_values(spec: &FunctionSpec) -> bool {
-    spec.name == "robustness"
+/// attribute (`robustness`: removal by score, highest first;
+/// `assortativity`) rather than to a column of the engine's own.
+pub fn kernel_takes_node_values(spec: &FunctionSpec) -> bool {
+    matches!(spec.name, "robustness" | "assortativity")
 }
 
 /// Whether output `o` of `spec` is a column only when the call gives node
@@ -343,6 +347,26 @@ const NODE_SCORES: [ParamSpec; 2] = [
     },
 ];
 
+/// The node values `assortativity` may take (URSA-190).
+const NODE_ATTRIBUTES: [ParamSpec; 2] = [
+    ParamSpec {
+        name: "values",
+        ty: ParamType::Attribute,
+        default: Value::Null,
+        range: Range::ANY,
+        doc: "A query of two columns, node ids then values: what to compare across each edge \
+              in place of the degrees, a number or a category (see kind). Give this or \
+              attribute.",
+    },
+    ParamSpec {
+        name: "attribute",
+        ty: ParamType::Attribute,
+        default: Value::Null,
+        range: Range::ANY,
+        doc: "An expression over the graph's node table, each node's value; as values.",
+    },
+];
+
 /// `neighbors_agg`'s `agg` in SQL, where `min` and `max` also take strings,
 /// dates and times.
 const AGG_DOC: &str = "The aggregation; mean and sum need numbers, and min and max take numbers, \
@@ -356,6 +380,7 @@ pub fn sql_params(spec: &FunctionSpec) -> impl Iterator<Item = &'static ParamSpe
     let weights: &'static [ParamSpec] = match spec.name {
         "articulation_points" => &NODE_WEIGHTS,
         "robustness" => &NODE_SCORES,
+        "assortativity" => &NODE_ATTRIBUTES,
         _ => &[],
     };
     values
@@ -369,7 +394,9 @@ pub fn sql_doc(p: &ParamSpec) -> &'static str {
     match (p.ty, p.name) {
         // The catalog's own (neighbors_agg's), not articulation_points'.
         (ParamType::Attribute, "attribute")
-            if p.doc != NODE_WEIGHTS[1].doc && p.doc != NODE_SCORES[1].doc =>
+            if [&NODE_WEIGHTS, &NODE_SCORES, &NODE_ATTRIBUTES]
+                .iter()
+                .all(|own| p.doc != own[1].doc) =>
         {
             ATTRIBUTE_DOC
         }

@@ -455,13 +455,14 @@ fn reference(rows: &[serde_json::Value]) -> String {
          `spanning_tree`'s weight). \
          A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a \
          flow, the edges that carry it and the edges that limit it. `modularity` and \
-         `community_stats`, listed with them, score communities given as a query. \
+         `community_stats`, listed with them, score communities given as a query, and \
+         `mixing_matrix` and `rich_club` describe the whole graph in several rows. \
          `algorithms` runs several per-node functions in one call.\n\n\
          A parameter's default is the SQL literal used when the parameter is left out. \
          `required` means the call must give it. A `string` parameter with choices takes one \
          of them, quoted: `direction => 'both'`. An `expression` parameter takes an \
          expression over the edge table's columns: `weight => log10(1 + weight)`, or for \
-         `neighbors_agg`'s `attribute` over the node table's. A `query` parameter takes a \
+         an `attribute` over the node table's. A `query` parameter takes a \
          subquery in parentheses.\n\n\
          A `node ids` or `node id` parameter takes integers or strings: a list, a query of \
          one column, or one value. On a graph with integer ids, a string must be an integer, \

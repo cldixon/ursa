@@ -85,6 +85,18 @@ pub fn batch(
     let sub_values: Option<Vec<Option<f64>>> = sub
         .zip(values)
         .map(|(sub, v)| sub.nodes.iter().map(|&n| v.values[n as usize]).collect());
+    // A correlation of values that are not finite numbers is none.
+    let correlated = outputs.iter().any(|o| {
+        matches!(o.call, Call::Assortativity { .. })
+            && values.is_some_and(|v| v.values.iter().flatten().any(|x| !x.is_finite()))
+    });
+    if correlated {
+        return Err(DataFusionError::Execution(
+            "assortativity(): a node's value is NaN or an infinity; the values must be finite \
+             numbers, or NULL for a node without one"
+                .into(),
+        ));
+    }
     // The evaluator memoizes by weight address: the columns outlive it.
     let mut eval = Evaluator::new(topology, mask);
     let mut rows = per_node.then(|| topology.n_nodes());
@@ -118,7 +130,7 @@ pub fn batch(
             let inputs = Inputs {
                 weights,
                 attribute: (o.call.spec().reads_attribute()
-                    || super::functions::orders_by_node_values(o.call.spec()))
+                    || super::functions::kernel_takes_node_values(o.call.spec()))
                 .then_some(node_values)
                 .flatten(),
             };
@@ -417,13 +429,15 @@ pub fn is_string(t: &DataType) -> bool {
 /// without one, and numbers are read as `f64`. Strings, dates, times and
 /// timestamps (for `count`, `n_unique`, `min` and `max`, checked when the
 /// query is planned) are read by order: as the index of the value among the
-/// distinct values, sorted. The ids follow the node-id rule of the traversals (#271): integers,
+/// distinct values, sorted; so are values of any type with `categories`, for a
+/// function that only asks which are equal. The ids follow the node-id rule of the traversals (#271): integers,
 /// or strings that are exactly an integer on a graph with integer ids. A node given two rows is an error: which one
 /// counts would depend on row order.
 pub fn node_values(
     index: &GraphIndex,
     graph: &str,
     function: &str,
+    categories: bool,
     batches: Vec<Vec<ArrayRef>>,
 ) -> Result<NodeValues> {
     let id_type = index.ids.user_type();
@@ -439,9 +453,10 @@ pub fn node_values(
     };
     let mut out: Vec<Option<f64>> = vec![None; index.ids.len()];
     let mut given = vec![false; out.len()];
-    let by_order = batches
-        .first()
-        .is_some_and(|b| is_ordered(b[1].data_type()));
+    let by_order = batches.first().is_some_and(|b| {
+        let ty = b[1].data_type();
+        is_ordered(ty) || (categories && ty != &DataType::Null)
+    });
     let (mut codes, ordered) = if by_order {
         let columns: Vec<&ArrayRef> = batches.iter().map(|b| &b[1]).collect();
         let (codes, ordered) = order_codes(&columns)?;

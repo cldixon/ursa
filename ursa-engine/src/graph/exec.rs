@@ -106,6 +106,7 @@ use datafusion::physical_plan::{
 };
 use datafusion::physical_planner::{DefaultPhysicalPlanner, ExtensionPlanner, PhysicalPlanner};
 use futures::{FutureExt, TryStreamExt};
+use ursa_core::catalog::Call;
 use ursa_core::{EdgeInterner, IdError, IdMap, NodeOrder, RowSource, Topology};
 
 use super::in_order::{in_units, read_ahead, InOrder, UNIT_BYTES};
@@ -1082,10 +1083,20 @@ impl ExecutionPlan for GraphAlgorithmExec {
                 Some(plan) => {
                     let batches = drain(&plan, &[0, 1], &context).await?;
                     let function = shape.outputs.first().map_or("", |o| o.call.name());
+                    let categories = shape.outputs.iter().any(|o| {
+                        matches!(
+                            o.call,
+                            Call::Assortativity {
+                                kind: "categorical",
+                                ..
+                            }
+                        )
+                    });
                     Some(kernels::node_values(
                         &index,
                         &shape.edges.graph,
                         function,
+                        categories,
                         batches,
                     )?)
                 }
@@ -1413,7 +1424,8 @@ impl ExecutionPlan for GraphTraversalExec {
                     let ty = plan.schema().field(1).data_type().clone();
                     let given = NodeLabels::new(&ids, column(1), &ty, index.ids.len());
                     labels = Some(given.map_err(|e| {
-                        e.explained(&format!("{}({} =>)", spec.name, param.name), &index.ids)
+                        let argument = format!("{}({} =>)", spec.name, param.name);
+                        e.explained(&argument, param.label_word(), &index.ids)
                     })?);
                     continue;
                 }
