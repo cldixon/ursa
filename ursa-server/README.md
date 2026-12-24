@@ -77,6 +77,55 @@ bound.serve_with_shutdown(async { tokio::signal::ctrl_c().await.ok(); }).await?;
   running request, closes each WebSocket (code 1001, "the server stopped")
   and ends the sessions, waiting up to five seconds for them.
 
+## Connecting an agent
+
+An agent such as Claude Code joins the shared session, the Console's, over
+MCP at `/mcp` (`src/mcp.rs`). `ursa serve` prints the command, to run in
+another terminal:
+
+```sh
+claude --mcp-config /tmp/ursa-serve-…/mcp.json
+```
+
+The file is the user's alone to read, holds the address and the run's token,
+and goes when the server stops: each run has a token of its own, so there is
+no configuration to keep. It is the `mcpServers` JSON other clients read too.
+To add the server to Claude Code's own configuration instead, which puts the
+token on a command line and must be done again for each run (`claude mcp
+remove ursa` first):
+
+```sh
+claude mcp add --transport http ursa http://127.0.0.1:4280/mcp \
+  --header "Authorization: Bearer TOKEN"    # the token in the printed link
+```
+
+The agent is a client of kind `agent`, named as its MCP client names itself
+("Claude Code"), so its steps are in the Record and it is in the presence as
+any client is (§4.8). `--read-only` is worth giving when pairing: without it
+an agent's SQL can write files under the root and change the database.
+
+| tool | what it does |
+|---|---|
+| `query` | runs SQL: columns, row count, the first 20 rows, how it can be drawn |
+| `catalog`, `sources` | the tables and graphs; the files under the root |
+| `clients`, `graphs`, `selection` | who is here, the graph tabs, the nodes the human selected, by key |
+| `graph_open`, `graph_explore`, `graph_find`, `graph_close` | draws in tabs of the agent's own; marks nodes in any tab |
+| `note`, `finding`, `propose` | speaks, posts a claim with its evidence, proposes a step on the human's tab |
+| `record`, `wait_for_human` | what everyone ran and said; the human's next note or decision |
+
+- **The human in control:** the session refuses an agent's step on a tab it
+  does not own. Paused, an agent's calls wait ten seconds to be resumed, then
+  fail with `paused`, never having run. The human's Stop, MCP's
+  `notifications/cancelled` and a closed connection all cancel a query.
+- **Presence:** the server hears that an agent has gone by its event stream
+  (`GET /mcp`, which carries no events), and takes it out of the presence
+  five seconds later; a client that opened none, after 15 minutes without a
+  request. Its MCP session stays: its next call brings it back as the same
+  client, its tabs still its own. `DELETE` ends it.
+- **The protocol** is MCP's Streamable HTTP, revisions 2025-06-18 and
+  2025-11-25, answering in JSON. Revision 2026-07-28 has no sessions; its
+  clients that also speak an earlier one fall back to it.
+
 ## Security
 
 The native engine reads any file and any bucket the user's credentials
@@ -96,6 +145,11 @@ reach, so only the user's own browser tab may reach it (§5):
 - every request's `Host` must be one of the server's own names
   (`127.0.0.1:PORT`, `localhost:PORT`, `[::1]:PORT`), against DNS
   rebinding, and every WebSocket upgrade's `Origin` the server's own page;
+- `/mcp` takes the token as `Authorization: Bearer` only, never the cookie or
+  `?token=`. A browser sends neither that header nor a cross-origin request
+  with it unasked (the preflight is not answered), so a request with no
+  `Origin`, as programs send, is let in; one with an `Origin` that is not the
+  server's own is refused;
 - every response has the deploy's security headers (`src/headers.rs`, which
   a test checks against `web/src/headers.ts`).
 
@@ -149,7 +203,8 @@ reach, so only the user's own browser tab may reach it (§5):
 `cargo test -p ursa-server` runs the security tests (`tests/security.rs`: no
 token, a wrong token or cookie, a foreign `Origin`, a wrong `Host`, loopback
 only, `/data/`), the protocol's (`tests/protocol.rs`: the shell over a
-socket, sessions, `cancel`, stopping), and the sessions' (`tests/roots.rs`:
+socket, sessions, `cancel`, stopping), the agent's (`tests/mcp.rs`: `/mcp`
+over HTTP, beside a human on a WebSocket), and the sessions' (`tests/roots.rs`:
 the root, a database file, and each write `--read-only` refuses). In `web/`,
 `bun scripts/e2e-serve.ts PORT` runs the browser e2e suite against `ursa
 serve`, as CI does on every change to this crate
