@@ -2,6 +2,9 @@
 // (URSA-166; usecases/airlines/console-demo/README.md) over `ursa serve`, in
 // headless Chromium: a person at the console's own controls, and the scripted
 // agent (scripts/agent.ts running scripts/agent-airlines.json) in one session.
+// The story is driven twice, each on a server of its own: in the log layout
+// (`?layout=log`, dark: the README's), and in the workspace. DEMO_LAYOUT=log
+// (or workspace) drives one.
 //
 //   bun tests/console-demo-airlines.ts [port] [ursa binary] [screenshot dir]
 //   bun run test:console-demo-airlines -- 9161
@@ -15,19 +18,26 @@
 // it is also checked against the airlines study (18 towns for Denver). Build
 // the pages first (`bun run build`). It checks:
 //
-// - the README's query draws the backbone, and Denver is selected on it, by a
-//   click where it can be clicked, else with the graph's search;
-// - a note with no airport gets an answer that says how to ask;
+// - the README's query draws the backbone (in the log, at once: the canvas
+//   opens on the graph; in the workspace, at least 400 px tall with the layout
+//   as it comes), and Denver is selected on it, by a click where it can be
+//   clicked, else with the graph's search;
+// - a note that begins with an SQL word is posted, not run, and one with no
+//   airport gets an answer that says how to ask;
 // - "what if this closed?", with the selection attached, gets: a tab of the
 //   agent's, unread, the person's tab unchanged; a finding whose claim has the
 //   right towns and passengers, with its evidence; a proposal on their tab;
 // - the finding opens the agent's tab, with the towns as its selection;
-// - Preview draws the towns as ghosts and changes nothing; Apply adds them;
+// - Preview draws the towns as ghosts and changes nothing; Apply adds them,
+//   its step stands where the card was, and the tab's count follows;
+// - a note posted right after a click carries that selection, and names the
+//   node and the map;
 // - a second airport is added to the first: the finding is of both closed, and
 //   its proposal is applied too;
+// - after a reload the person's map is still there, and theirs;
 // - the agent's script ran with no failed step, and the page with no error.
 //
-// With a screenshot dir it saves each beat, beat-NN-*.png, at 1440x900 (twice
+// With a screenshot dir it saves each beat, LAYOUT-beat-NN-*.png, at 1440x900 (twice
 // the pixels), and prints how long each took. AGENT_STEP_MS paces the agent
 // (0 here; the demo's is 800).
 import { chromium } from "playwright";
@@ -41,14 +51,18 @@ const port = Number(Bun.argv[2] ?? 9161);
 const bin = resolve(Bun.argv[3] || process.env.URSA_BIN || join(cargoTargetDir(), "release", "ursa"));
 const shots = Bun.argv[4];
 const stepMs = Number(process.env.AGENT_STEP_MS ?? 0);
+type Layout = "log" | "workspace";
+const LAYOUTS: Layout[] = process.env.DEMO_LAYOUT ? [process.env.DEMO_LAYOUT as Layout] : ["log", "workspace"];
 const failures: string[] = [];
+let driven = "";
 const check = (ok: boolean, label: string, detail = "") => {
+  label = driven + label;
   detail = detail.replace(/\s+/g, " ");
   console.log(`${ok ? "ok  " : "FAIL"} ${label}${detail ? `: ${detail}` : ""}`);
   if (!ok) failures.push(`${label}${detail ? `: ${detail}` : ""}`);
 };
 
-// ---------------------------------------------------------------- the database and the server
+// ---------------------------------------------------------------- the database
 
 const DEMO = join(REPO, "usecases", "airlines", "console-demo");
 const given = process.env.DEMO_DB ? resolve(process.env.DEMO_DB) : undefined;
@@ -62,21 +76,6 @@ if (!given) {
   if (made.exitCode !== 0) throw new Error(`prepare.py failed:\n${made.stderr.toString()}`);
 }
 const database = join(root, given ? basename(given) : "airlines.ursa");
-const server = Bun.spawn([bin, "serve", database, "--port", String(port), "--no-open", "--assets", join(WEB, "dist-console"), "--assets", join(WEB, "dist")], { stdout: "pipe", stderr: "inherit" });
-process.on("exit", () => server.kill());
-let printed = "";
-let link: string | undefined;
-{
-  const reader = server.stdout.getReader();
-  while (!link || !/once the link has opened\.\n/.test(printed)) {
-    const { value, done } = await reader.read();
-    if (done) throw new Error(`ursa serve stopped:\n${printed}`);
-    printed += new TextDecoder().decode(value);
-    link = printed.match(/http:\/\/127\.0\.0\.1:\d+\/\S*\?token=[A-Za-z0-9_-]+/)?.[0];
-  }
-  reader.releaseLock();
-}
-console.log(printed.trim());
 
 // What to expect, read with the CLI, so that the Record shows only the demo.
 const FIRST = "DEN";
@@ -119,6 +118,27 @@ check(pairs.length > 10_000, "the database opens, with its routes", `${boarded.s
 if (!given) check(stranded([FIRST]).towns.length === 18, "the walk finds the study's 18 towns for Denver", stranded([FIRST]).towns.join(" "));
 console.log(`     expected: ${claimOf([FIRST])}; ${claimOf([FIRST, SECOND])}`);
 
+/** The demo, start to finish, in `layout`, on a server of its own. */
+async function story(layout: Layout) {
+driven = `${layout}: `;
+const log = layout === "log";
+console.log(`\n--- the ${layout} layout\n`);
+const server = Bun.spawn([bin, "serve", database, "--port", String(port), "--no-open", "--assets", join(WEB, "dist-console"), "--assets", join(WEB, "dist")], { stdout: "pipe", stderr: "inherit" });
+process.once("exit", () => server.kill());
+let printed = "";
+let link = "";
+{
+  const reader = server.stdout.getReader();
+  while (!link || !/once the link has opened\.\n/.test(printed)) {
+    const { value, done } = await reader.read();
+    if (done) throw new Error(`ursa serve stopped:\n${printed}`);
+    printed += new TextDecoder().decode(value);
+    link = printed.match(/http:\/\/127\.0\.0\.1:\d+\/\S*\?token=[A-Za-z0-9_-]+/)?.[0] ?? "";
+  }
+  reader.releaseLock();
+}
+console.log(printed.trim());
+
 // ---------------------------------------------------------------- the console
 
 const browser = await chromium.launch();
@@ -129,11 +149,10 @@ page.on("pageerror", (e) => errors.push(`page error: ${e.message}`));
 page.on("console", (m) => {
   if (m.type() === "error" && !/WebSocket|Failed to load resource/.test(m.text())) errors.push(`console error: ${m.text()}`);
 });
-// The README's layout: the left column closed, a low editor, a wide Record.
-await page.addInitScript(() => {
-  localStorage.setItem("ursa-console-layout", JSON.stringify({ open: { left: false, right: true }, right: 400, rows: { main: 0.18, right: 0.3 } }));
-});
-await page.goto(link);
+await page.addInitScript((theme) => localStorage.setItem("ursa-theme", theme), log ? "dark" : "light");
+const opened = new URL(link);
+if (log) opened.searchParams.set("layout", "log");
+await page.goto(opened.href);
 await page.waitForFunction(() => (window as any).ursaConsole?.session.state === "connected" && (window as any).ursaConsole?.paired.me, null, { timeout: 30_000 });
 
 const ev = <T, A = undefined>(fn: (arg: A) => T | Promise<T>, arg?: A): Promise<T> => page.evaluate(fn as any, arg);
@@ -156,8 +175,10 @@ async function beat(name: string) {
   console.log(`     beat ${n} ${name}: ${ms} ms`);
   if (shots) {
     mkdirSync(shots, { recursive: true });
-    await page.waitForTimeout(400);
-    await page.screenshot({ path: join(shots, `beat-${n}-${name}.png`) });
+    if (log) await page.locator("#history .hx-scroll").evaluate((s) => (s.scrollTop = s.scrollHeight));
+    await page.mouse.move(1010, 68);
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: join(shots, `${layout}-beat-${n}-${name}.png`) });
   }
   last = performance.now();
 }
@@ -169,19 +190,21 @@ const nodes = (g: string) => ev((g) => (window as any).ursaConsole.paired.graph(
  * Select an airport on the map: a click where it is drawn, or the graph's
  * search if another covers it there; how, or null if it is not the selection.
  */
-async function pick(code: string): Promise<string | null> {
+async function pick(code: string, { rest = true } = {}): Promise<string | null> {
   const at = await ev((code) => (window as any).ursaConsole.results.pane().view().expandable(1000).find((n: any) => n.id === code) ?? null, code);
   if (at) {
     const box = (await page.locator("#results-graph-stage canvas").boundingBox())!;
     await page.mouse.click(box.x + at.x, box.y + at.y);
   } else {
-    await page.locator("#results-graph-find").click();
+    await page.locator(log ? "#rail-search" : "#results-graph-find").click();
     // The plain text DEN finds every airport with it in any column.
     await page.keyboard.insertText(`WHERE code = '${code}'`);
     await page.keyboard.press("Enter");
   }
   // The page tells the session a moment after the view selects (it waits for
-  // a drag to end): the note's selection is the session's, so wait for that.
+  // a drag to end), and a note posted sooner takes the selection with it: so
+  // `rest: false` waits for the view alone.
+  if (!rest) return (await until((code) => (window as any).ursaConsole.results.pane().view().info().selection.map((n: any) => n.id).join() === code, code, 10_000)) ? "at once" : null;
   const ok = await until((code) => {
     const { paired, results } = (window as any).ursaConsole;
     const shown = results.pane().view().info().selection as { index: number; id: string }[];
@@ -193,7 +216,8 @@ async function pick(code: string): Promise<string | null> {
 }
 /** Zoom in on an airport, as the wheel does over it: its new towns are small beside it. */
 async function zoomTo(code: string) {
-  await showGraph(myTab);
+  if (log) await page.locator("#history .hx-query .hx-row").first().click();
+  else await showGraph(myTab);
   await until((g) => (window as any).ursaConsole.results.drawn()?.graphTab === g && (window as any).ursaConsole.results.pane()?.isOpen(), myTab);
   await settled();
   const at = await ev((code) => (window as any).ursaConsole.results.pane().view().expandable(1000).find((n: any) => n.id === code) ?? null, code);
@@ -228,10 +252,15 @@ await beat("console");
 // The README's query, typed and run; its Graph view.
 const readme = await Bun.file(join(DEMO, "README.md")).text();
 const MAP = readme.match(/<!-- the map -->\s*```sql\n([\s\S]*?)```/)![1].replace(/^ +/gm, "").trim();
-await page.locator(".cm-content").click();
-await page.keyboard.insertText(MAP);
-await page.keyboard.press("Control+Enter");
-await page.locator(".rs-view-tab", { hasText: "Graph" }).click({ timeout: 20_000 });
+if (log) {
+  await page.locator("#history .hx-input").fill(MAP);
+  await page.locator("#history .hx-input").press("Control+Enter");
+} else {
+  await page.locator(".cm-content").click();
+  await page.keyboard.insertText(MAP);
+  await page.keyboard.press("Control+Enter");
+  await page.locator(".rs-view-tab", { hasText: "Graph" }).click({ timeout: 20_000 });
+}
 const drawn = await until(() => {
   const { results, paired } = (window as any).ursaConsole;
   return results.pane()?.view()?.info()?.notShownKnown === true && paired.graph(results.drawn()?.graphTab);
@@ -240,6 +269,11 @@ await settled();
 const myTab = await mine();
 const before = await nodes(myTab);
 check(drawn && before > 100, "the README's query draws the network", `${before} airports in ${myTab}`);
+const canvas = (await page.locator("#results-graph-stage canvas").boundingBox())!;
+if (log) {
+  const shown = await ev(() => (window as any).ursaConsole.log.state());
+  check(shown.kind === "Query" && shown.view === "graph" && canvas.height > 700 && canvas.width > 800, "the canvas opens on it, whole", `${JSON.stringify(shown)} ${canvas.width}x${canvas.height}`);
+} else check(canvas.height >= 400, "with room, in the layout as it comes", `${canvas.width}x${canvas.height}`);
 await beat("network");
 
 // The agent joins, and waits.
@@ -249,7 +283,19 @@ const transcript: string[] = [];
 const running = run(agent, script, { stepMs, rounds: 3, events: false, log: (l) => transcript.push(l) });
 check(await until(() => (window as any).ursaConsole.presence.state().agents[0]?.name === "Claude"), "Claude is in the session");
 
-await postNote("hello, can you help with a question?", false);
+// Prose that begins with SQL's words is a note; the button says so.
+const composer = page.locator("#history .hx-input");
+const button = () => page.locator("#history .hx-send").innerText().then((t) => t.replace(/\s+/g, " "));
+const kinds: string[] = [];
+for (const text of ["with Denver closed, who is stranded?", "SELECT 1", "show me what breaks"]) {
+  await composer.fill(text);
+  kinds.push(await button());
+}
+await page.locator("#history .hx-kind").click();
+kinds.push(await button());
+await page.locator("#history .hx-kind").click();
+check(kinds.map((k) => k.split(" ")[0]).join() === "Post,Run,Post,Run", "a note that begins with an SQL word is posted; the switch makes it SQL", kinds.join(" | "));
+await postNote("show me what breaks", false);
 check(await until(() => (window as any).ursaConsole.record.entries().some((e: any) => e.op === "note" && e.client.kind === "agent" && /Which airport\?/.test(e.note.text))), "a note with no airport: the agent says how to ask");
 
 let how = await pick(FIRST);
@@ -259,6 +305,8 @@ const v0 = await version(myTab);
 await postNote("what if this closed?", true);
 const note = await until(() => (window as any).ursaConsole.record.entries().some((e: any) => e.op === "note" && e.client.kind === "human" && e.note.anchor?.selection?.nodes.length === 1));
 check(note, "the note carries the selection");
+const chipOf = () => page.locator("#history .hx-note .hx-on").last().innerText();
+check(/^(Denver|DEN).* · on your map$/.test(await chipOf()), "and says it in words: the airport, on your map", await chipOf());
 await beat("asked");
 
 // ---------------------------------------------------------------- the answer
@@ -304,6 +352,18 @@ async function previewAndApply(label: string, closed: string[]) {
   const state = (await proposals()).at(-1)?.state;
   check(applied && state === "applied", `${label}: Apply adds them to the person's tab`, `${at} + ${ghosts} → ${await nodes(myTab)}, ${state}`);
   await settled();
+  // Its step stands where the card was, in view; the tab counts what it shows now.
+  const step = page.locator("#history .hx-item.proposed").last();
+  const placed = await step.evaluate((li) => {
+    const box = li.getBoundingClientRect();
+    const view = li.closest(".hx-scroll")!.getBoundingClientRect();
+    return { after: (li.previousElementSibling as HTMLElement | null)?.dataset.op ?? null, seen: box.top >= view.top - 1 && box.bottom <= view.bottom + 1 };
+  });
+  check(placed.after === "finding" && placed.seen, `${label}: its step stands where the card was`, JSON.stringify(placed));
+  if (!log) {
+    const tab = await page.locator('.rs-tab[aria-selected="true"] .rs-tab-count').innerText();
+    check(tab === (at + ghosts).toLocaleString("en-US"), `${label}: the tab counts the nodes it shows now`, tab);
+  }
   await beat(`${label}-applied`);
   return ghosts;
 }
@@ -314,9 +374,12 @@ if (given) check(first === stranded([FIRST]).towns.length, "every stranded town 
 
 await page.locator("#results-graph-stage canvas").press("f");
 await settled();
-how = await pick(SECOND);
+how = await pick(SECOND, { rest: false });
 check(how !== null, `${SECOND} is selected`, String(how));
 await postNote("and this one too?", true);
+await until(() => (window as any).ursaConsole.record.entries().filter((e: any) => e.op === "note" && e.client.kind === "human").length === 3);
+const keys = (await entries()).findLast((e) => e.op === "note" && e.client.kind === "human")?.note.anchor?.selection?.keys;
+check(JSON.stringify(keys) === JSON.stringify([SECOND]), "a note posted right after the click carries that click's selection", JSON.stringify(keys));
 await beat("follow-up");
 check(await findingReady(2), "the agent posts a second finding");
 finding = (await entries()).findLast((e) => e.op === "finding")?.finding;
@@ -327,20 +390,40 @@ check(both.length > 0 && both.every((c) => finding.body.includes(c)), "it names 
 check(await waitProposal(2), "and proposes the next step");
 p = (await proposals()).at(-1);
 check(p?.command === `.expand ${SECOND}` && p.graph === myTab, `.expand ${SECOND}`, JSON.stringify(p));
-await showGraph(myTab);
+if (log) await page.locator("#history .hx-query .hx-row").first().click();
+else await showGraph(myTab);
 check(await until((n) => (window as any).ursaConsole.results.pane()?.otherSelectionBox()?.count === n, both.length, 10_000), "those towns are lit up on the person's map", String(await ev(() => (window as any).ursaConsole.results.overlay().looking)));
 await beat("both");
 await previewAndApply("second", [FIRST, SECOND]);
 
 const ran = await running;
 check(ran.failed.length === 0, "no step of the agent's failed", ran.failed.join("; "));
+
+// ---------------------------------------------------------------- a reload
+
+const had = await nodes(myTab);
+await page.reload();
+await page.waitForFunction(() => (window as any).ursaConsole?.session.state === "connected" && (window as any).ursaConsole?.paired.me, null, { timeout: 30_000 });
+const back = await until(([g, n]: any) => {
+  const { results } = (window as any).ursaConsole;
+  return results.drawn()?.graphTab === g && results.pane()?.view()?.info()?.nodes === n;
+}, [myTab, had] as const);
+const again = await ev((g) => {
+  const { results, paired } = (window as any).ursaConsole;
+  return { tabs: results.tabs().map((t: any) => `${t.graphTab} ${t.label}`), mine: paired.isMe(paired.graph(g)?.owner), others: [...document.querySelectorAll("#history .hx-client.other")].length };
+}, myTab);
+check(back && again.mine && again.others === 0, "after a reload, the person's map is shown again, and is theirs", JSON.stringify(again));
+
 check(errors.length === 0, "no page errors", errors.join(" | "));
-if (shots) await Bun.write(join(shots, "agent.log"), transcript.join("\n") + "\n");
+if (shots) await Bun.write(join(shots, `${layout}-agent.log`), transcript.join("\n") + "\n");
 agent.session.close();
 await browser.close();
 server.kill("SIGINT");
 const stopped = await Promise.race([server.exited, Bun.sleep(10_000).then(() => "timeout" as const)]);
 check(stopped === 0, "ursa serve stops gracefully", String(stopped));
+}
+
+for (const layout of LAYOUTS) await story(layout);
 if (failures.length) {
   console.log(`\n${failures.length} failed:\n  ${failures.join("\n  ")}`);
   process.exit(1);

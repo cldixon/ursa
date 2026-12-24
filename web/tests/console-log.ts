@@ -13,7 +13,8 @@
 //
 // - `?layout=log` opens the log, which is kept across a reload without it;
 //   the rail's Graph goes to the workspace and the header's button comes back;
-// - the composer runs SQL and dot-commands, and the canvas shows what ran:
+// - the composer tells a note from SQL, says which, and changes it at a click;
+// - it runs SQL and dot-commands, and the canvas shows what ran:
 //   a pattern's result drawn, rows as a table, a command's output as text; a
 //   failed statement stays in the composer, its error in the log;
 // - the question: kept across a reload; Copy as SQL;
@@ -41,6 +42,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cargoTargetDir, DATA_DIR, WEB } from "../scripts/common";
+import { intent } from "../console/intent.js";
 import { joinSession, readScript, run as runScript } from "../scripts/agent";
 
 const port = Number(Bun.argv[2] ?? 9171);
@@ -162,6 +164,46 @@ check(order === "rail,left,main,right|inspector,history", "with every panel back
 await page.locator("#to-log").click();
 check((await layout()) === "log", "and the header's button comes back to the log");
 
+// ---------------------------------------------------------------- what the composer takes text for
+
+// (intent.js decides from the text alone: read here as the page reads it.)
+const TAKEN: [string, string[]][] = [
+  [
+    "note",
+    [
+      "with Denver closed, who is stranded?", "with O'Hare closed, which towns don't have a way out?", "show me what breaks", "show Denver", "select the hubs from the map", "select all hubs near Denver", "select Denver",
+      "from Denver to Boston", "from Denver, where can I go?", "explain this finding", "describe the network", "create a view of the hubs", "drop Denver from the map", "update the map", "set Denver aside",
+      "use betweenness instead", "call it a day", "copy the towns to a list", "delete the last one", "values matter here", "insert Denver again", "what if this closed?", "...and then?", "# SELECT 1",
+    ],
+  ],
+  [
+    "sql",
+    [
+      "SELECT 1", "select *", "select a, b", "select now()", "select passengers / 2 from airports", "select x from t where name = 'who is this?'", "select a.this from t a", "select count(*) as more from t", "select x from t where y is null",
+      "select x from t where id = ?", "with t as (select 1) select * from t", "with recursive t(n) as (select 1) select n from t", "from airports", "from degree(karate)", "from a join b using (id)", "(select 1) union (select 2)", "values (1), (2)",
+      "show tables", "show columns from t", "describe airports", "explain analyze select * from t", "create or replace property graph g vertex tables (a)", "drop table t", "update t set x = 1", "delete from t where x = 1",
+      "insert into t values (1)", "copy (select 1) to 'x.csv'", "set datafusion.execution.batch_size = 10", "show me what breaks;",
+    ],
+  ],
+  ["command", [".tables", ".graph karate"]],
+  ["script", ["-- finding: it holds\nselect 1", ".graph karate\n.expand 1"]],
+];
+const wrong = TAKEN.flatMap(([kind, texts]) => texts.filter((t) => intent(t).kind !== kind).map((t) => `${JSON.stringify(t)} is ${intent(t).kind}, not ${kind}`));
+check(wrong.length === 0, `${TAKEN.flatMap(([, t]) => t).length} texts are taken for what they are: a note, SQL, a command or a script`, wrong.join("; "));
+await input.fill("show me what breaks");
+const sent = () => page.locator(".hx-send").innerText().then((t) => t.split(/\s/)[0]);
+const taken = [await sent(), await page.locator(".hx-kind").innerText()];
+await page.locator(".hx-kind").click();
+taken.push(await sent());
+await input.fill("");
+taken.push(String(await page.locator(".hx-kind").isVisible()));
+await input.fill("show me what breaks");
+taken.push(await sent());
+await input.fill("what breaks?");
+taken.push(String(await page.locator(".hx-kind").isVisible()));
+await input.fill("");
+check(taken.map((t) => t.replace(/\s+/g, " ")).join(" | ") === "Post | a note run as SQL | Run | false | Post | false", "the button says Post or Run, and where it could be either, the switch beside it changes it, for that text", taken.join(" | "));
+
 // ---------------------------------------------------------------- the composer and the canvas
 
 await page.locator(".hx-question").fill("Who ties the two sides together?");
@@ -210,12 +252,20 @@ const target = (await ev(() => (window as any).ursaConsole.results.pane().view()
 const stage = (await page.locator(".graph-stage canvas").boundingBox())!;
 await page.mouse.click(stage.x + target.x, stage.y + target.y);
 await page.locator(".hx-attach").waitFor({ state: "visible" });
-check(await until(() => (document.querySelector("#inspector") as HTMLElement).checkVisibility()), "a node selected shows the Inspector over the canvas");
+check(await until(() => /^node \d+\s*Details$/.test((document.querySelector(".canvas-about") as HTMLElement).innerText.replace(/\s+/g, " "))) && !(await seen("#inspector-body")), "a node selected is named in a line at the canvas's corner");
+await page.locator(".canvas-about").click();
+check((await seen("#inspector-body")) && /degree/.test(await page.locator("#inspector-body").innerText()), "which opens to the Inspector");
+await page.locator(".canvas-about").click();
+check(!(await seen("#inspector-body")), "and closes again");
+await page.locator(".graph-stage canvas").focus();
+await page.keyboard.press("i");
+check((await seen("#inspector-body")) && (await ev(() => Boolean(document.activeElement?.closest("#inspector")))), "i in the graph opens it, and goes there");
+await page.locator(".canvas-about").click();
 await page.locator(".hx-attach").click();
 await compose("# This one is in the middle of it. Who else ties the two sides together?");
 const note = page.locator("#history .hx-note").last();
 await note.waitFor();
-check(/on your selection · 1 node/.test(await note.innerText()), "a note carries the selection attached to it", await note.innerText());
+check(new RegExp(`node ${target.id} · on your map`).test(await note.innerText()), "a note carries the selection attached to it, and names it", await note.innerText());
 check((await canvas()).title === HOP, "posting a note leaves the canvas");
 
 // ---------------------------------------------------------------- the agent's demo
@@ -353,6 +403,8 @@ await page.reload();
 await connected();
 await page.locator("#history .hx-finding .hx-row").waitFor();
 check((await page.locator(".hx-question").inputValue()) === "Who ties the two sides together?", "the question is kept across a reload");
+check(await until(() => (window as any).ursaConsole.log.state().kind === "Finding" && (window as any).ursaConsole.log.state().view === "graph"), "and the canvas shows the entry it did", JSON.stringify(await canvas()));
+check((await page.locator("#history .hx-item.by-you").count()) > 5 && (await page.locator("#history .hx-item.by-other").count()) === 0, "what you ran before it is still yours");
 await page.locator("#history .hx-finding .hx-row").click();
 check(await until(() => (window as any).ursaConsole.results.drawn()?.owner?.kind === "agent" && (window as any).ursaConsole.log.state().view === "graph"), "after a reload, the finding still shows its graph", JSON.stringify(await canvas()));
 

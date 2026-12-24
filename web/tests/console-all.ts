@@ -22,7 +22,8 @@
 // - `log`: tests/console-log.ts (the log layout: the log, its composer and
 //   the canvas, with scripts/agent.ts's demo);
 // - `demo-airlines`: tests/console-demo-airlines.ts (the demo of
-//   usecases/airlines/console-demo, start to finish, on the in-repo sample;
+//   usecases/airlines/console-demo, start to finish, in the log layout and in
+//   the workspace, on the in-repo sample;
 //   it needs python3).
 //
 // Each starts `ursa serve` itself (eight of them on a root of their own), so

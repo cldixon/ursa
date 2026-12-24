@@ -17,6 +17,8 @@
 [data-layout="log"] .console-head-side:not(.right), [data-layout="log"] #toggle-right { display: none; }
 [data-layout="log"] .console-head-side.right { margin-left: auto; }
 [data-layout="log"] .console-head .label-rest { display: none; }
+/* (The header says what the session is of: the status bar need not.) */
+[data-layout="log"] .statusbar #root { display: none; }
 [data-layout="log"] .identity {
   display: flex;
   align-items: center;
@@ -170,7 +172,8 @@
   align-items: center;
   gap: 10px;
   min-height: 34px;
-  padding: 0 12px 0 10px;
+  padding: 6px 12px 6px 10px;
+  box-sizing: border-box;
   border: 1px solid var(--border);
   border-radius: 8px;
 }
@@ -179,7 +182,7 @@
 .hx-steps-item.running .hx-steps-line { border-style: dashed; border-color: var(--hx-agent-dash); }
 .hx-steps-line svg { flex: none; width: 12px; height: 12px; color: var(--muted); transition: transform 0.12s; }
 .hx-steps-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
-.hx-steps-names { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12.5px; }
+.hx-steps-names { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
 .hx-steps-totals { flex: none; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .hx-steps-failed { color: var(--error); }
 .hx-steps { margin: 0 8px 4px 44px; }
@@ -214,7 +217,7 @@
   background: none;
   color: inherit;
   font: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   text-align: left;
   cursor: pointer;
 }
@@ -254,7 +257,10 @@
 [data-layout="log"] .hx-field { display: contents; }
 [data-layout="log"] .hx-input { grid-area: text; padding: 0; font-size: 13px; }
 [data-layout="log"] .hx-input::placeholder { font-family: var(--mono); }
-[data-layout="log"] .hx-chips { display: flex !important; grid-area: chips; align-items: center; min-height: 28px; }
+[data-layout="log"] .hx-chips { display: flex !important; grid-area: chips; align-items: center; min-height: 28px; min-width: 0; }
+[data-layout="log"] .hx-chips { flex-wrap: nowrap; }
+[data-layout="log"] .hx-kind { flex: none; }
+[data-layout="log"] .hx-problem { display: none; }
 [data-layout="log"] .hx-send { grid-area: run; align-self: center; height: 28px; padding: 0 12px; border-radius: 7px; background: var(--ursa-primary); font-size: 13px; }
 
 /* ---------------------------------------------------------------- the canvas: its head */
@@ -322,7 +328,26 @@
 [data-layout="log"] .rs-preview-mark { display: none; }
 [data-layout="log"] .rs-preview-text, [data-layout="log"] .rs-preview-text b { color: var(--ursa-actor-agent); font-weight: 500; }
 [data-layout="log"] .rs-preview .rs-button { border-radius: 999px; }
-[data-layout="log"] .rs-legend { left: 16px; bottom: 14px; padding: 7px 12px; border-radius: 8px; font-size: 12.5px; }
+[data-layout="log"] .rs-legend { left: 16px; bottom: 14px; padding: 7px 12px; border-radius: 8px; background: var(--bg); font-size: 12.5px; }
+
+/* What sizes and colours mean: over the canvas at its corner, not a bar across it. */
+@media (min-width: 1024px) {
+  [data-layout="log"] .graph-legend:not([hidden]) {
+    position: absolute;
+    z-index: 1;
+    right: 12px;
+    bottom: 16px;
+    max-width: 55%;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--bg) 78%, transparent);
+    font-size: 11.5px;
+    pointer-events: none;
+  }
+  [data-layout="log"] .graph-pane { position: relative; }
+  [data-layout="log"] #main:has(.graph-legend:not([hidden])) #inspector { bottom: 52px !important; }
+}
 
 /* The Inspector: a card over the canvas, while something is selected. */
 [data-layout="log"] #inspector { display: none; }
@@ -332,7 +357,8 @@
   right: 16px;
   bottom: 16px;
   display: flex;
-  width: 280px;
+  width: auto;
+  max-width: min(400px, calc(100% - 32px));
   min-height: 0;
   max-height: min(46%, 380px);
   border: 1px solid var(--border);
@@ -340,8 +366,32 @@
   background: var(--bg);
   box-shadow: 0 8px 28px #0000003d;
 }
+[data-layout="log"] [data-canvas="graph"] #inspector.open:has(.ix[data-showing="graph"]) { width: 300px; }
 [data-layout="log"] #inspector .panel-head { display: none; }
-[data-layout="log"] #inspector .panel-body { padding-top: 8px; }
+/* What is selected, in a line; its details open under it. */
+.canvas-about { display: none; }
+[data-layout="log"] .canvas-about {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--fg);
+  font: 500 12.5px/1 var(--ursa-font-sans);
+  cursor: pointer;
+}
+.canvas-about-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; text-align: left; }
+.canvas-about-key { flex: none; margin-left: -6px; color: var(--muted); font-family: var(--mono); font-size: 12px; font-weight: 400; }
+.canvas-about-key:empty { display: none; }
+.canvas-about-more { flex: none; color: var(--muted); font-weight: 400; }
+.canvas-about:hover .canvas-about-more { color: var(--fg); }
+[data-layout="log"] #inspector:not(.open) > .panel-body { display: none; }
+[data-layout="log"] #inspector.open .canvas-about { border-bottom: 1px solid var(--border); border-radius: 10px 10px 0 0; }
+[data-layout="log"] #inspector .inspector-head { display: none; }
 
 /* ---------------------------------------------------------------- narrow */
 

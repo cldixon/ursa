@@ -340,6 +340,15 @@
 .hx-chip-x { display: grid; place-items: center; width: 16px; height: 16px; margin-right: -4px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
 .hx-chip-x svg { width: 10px; height: 10px; color: currentColor; }
 .hx-anchor-chip svg:first-child { color: var(--hx-agent); }
+/* What the text is taken for, where it could be a note or SQL: a click changes it. */
+.hx-kind { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border: 0; border-radius: 11px; background: color-mix(in srgb, var(--fg) 7%, transparent); color: var(--fg); font: inherit; font-size: 11.5px; white-space: nowrap; cursor: pointer; }
+.hx-kind[hidden] { display: none; }
+.hx-kind-other { color: var(--muted); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--muted) 50%, transparent); text-underline-offset: 2px; }
+.hx-kind:hover .hx-kind-other { color: var(--fg); }
+/* A command that did not run, and what one printed. */
+.hx-problem { margin: 0; color: var(--error); font: 11.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7.5em; overflow: auto; }
+.hx-problem[hidden] { display: none; }
+.hx-printed { margin: 0 10px 8px 22px; max-height: 14em; padding: 7px 10px; overflow: auto; border: 1px solid var(--border); border-radius: 7px; background: color-mix(in srgb, var(--fg) 3%, var(--bg)); color: var(--fg); font: 11.5px/1.5 var(--mono); white-space: pre; }
 .hx-field {
   display: flex;
   align-items: center;
@@ -370,6 +379,8 @@
 }
 .hx-send kbd { font: inherit; font-weight: 500; opacity: 0.75; }
 .hx-send:disabled { opacity: 0.45; cursor: default; }
+/* A note is posted, not run: the button is another one, not another word on the same. */
+.hx-compose[data-kind="note"] .hx-send { border: 1px solid var(--hx-you); background: color-mix(in srgb, var(--hx-you) 14%, var(--bg)); color: var(--fg); }
 .console-page .hx-send:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* ---------------------------------------------------------------- empty */

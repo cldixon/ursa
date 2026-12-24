@@ -31,14 +31,18 @@
 const KEY = "ursa-console-layout";
 const NARROW = matchMedia("(max-width: 1023px)");
 const LAYOUTS = ["workspace", "log"];
+// At 1440 by 900: an editor of about six lines, and the rest of the height
+// for the results (a graph of 440 px); a Record wide enough for its cards.
 const DEFAULTS = {
   layout: "workspace",
-  left: 272, // px
-  right: 300,
-  rows: { left: 0.5, main: 0.42, right: 0.5 }, // the first panel's share
+  left: 240, // px
+  right: 360,
+  rows: { left: 0.5, main: 0.24, right: 0.36 }, // the first panel's share
   open: { left: true, right: true },
   folded: {},
 };
+/** What the defaults were: a browser that kept them as they were gets today's. */
+const WERE = { left: 272, right: 300, rows: { left: 0.5, main: 0.42, right: 0.5 } };
 const WIDTH = { min: 200, max: 560, step: 16, bigStep: 64 };
 const SHARE = { min: 0.12, max: 0.88, step: 0.04, bigStep: 0.16 };
 /** Each column's panels, top first. */
@@ -49,8 +53,11 @@ const $ = (id) => document.getElementById(id);
 function load() {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    if (saved && typeof saved === "object")
+    if (saved && typeof saved === "object") {
+      for (const side of ["left", "right"]) if (saved[side] === WERE[side]) delete saved[side];
+      for (const [column, share] of Object.entries(saved.rows ?? {})) if (share === WERE.rows[column]) delete saved.rows[column];
       return { ...DEFAULTS, ...saved, rows: { ...DEFAULTS.rows, ...saved.rows }, open: { ...DEFAULTS.open, ...saved.open }, folded: { ...saved.folded } };
+    }
   } catch {}
   return structuredClone(DEFAULTS);
 }
