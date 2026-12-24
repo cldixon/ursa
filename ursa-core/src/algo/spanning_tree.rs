@@ -20,10 +20,26 @@
 //! NaN weight comes last either way: such a row is kept only where nothing
 //! else joins its ends.
 //!
-//! The sort is parallel and `O(m log m)`; the union-find pass is serial and
-//! stops at the last edge a tree over every node could need.
+//! **Most rows are never sorted** (filter-Kruskal: Osipov, Sanders and
+//! Singler, *The filter-Kruskal minimum spanning tree algorithm*, ALENEX
+//! 2009). The rows are taken in batches, the lightest [`FIRST_BATCH`] per
+//! node and then each [`GROWTH`] times the last, cut at weights read off a
+//! sample. A row whose ends the batches before it have joined is on no tree,
+//! which takes one look at each end's root, so it is left out before its
+//! batch is sorted; after the first batches those are nearly all. Finding a
+//! batch and sorting it are parallel; joining what is left of it is serial,
+//! and stops at the last edge a tree over every node could need. The order
+//! rows are joined in is the one above, so the batches do not show.
 
+use crate::blocks::{block_count, Blocks};
 use crate::topology::{EdgeMask, Topology};
+
+/// The rows per node of the first batch.
+const FIRST_BATCH: usize = 2;
+/// How many times larger each batch is than the one before.
+const GROWTH: usize = 3;
+/// The rows sampled for the weights that cut the batches.
+const SAMPLE: usize = if cfg!(test) { 64 } else { 1 << 14 };
 
 /// Which spanning tree [`spanning_tree`] finds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,14 +69,74 @@ fn rank(w: f64, objective: Objective) -> u64 {
     }
 }
 
-/// The root of `v`'s set, halving the path to it.
-fn find(parent: &mut [u32], mut v: u32) -> u32 {
-    while parent[v as usize] != v {
-        let up = parent[parent[v as usize] as usize];
-        parent[v as usize] = up;
-        v = up;
+/// Which nodes the edges kept so far join.
+struct Sets {
+    parent: Vec<u32>,
+    size: Vec<u32>,
+}
+
+impl Sets {
+    fn new(n: usize) -> Sets {
+        Sets {
+            parent: (0..n as u32).collect(),
+            size: vec![1; n],
+        }
     }
-    v
+
+    /// The root of `v`'s set, halving the path to it.
+    fn find(&mut self, mut v: u32) -> u32 {
+        let parent = &mut self.parent;
+        while parent[v as usize] != v {
+            let up = parent[parent[v as usize] as usize];
+            parent[v as usize] = up;
+            v = up;
+        }
+        v
+    }
+
+    /// Joins the sets of `a` and `b`; whether they were two.
+    fn join(&mut self, a: u32, b: u32) -> bool {
+        let (a, b) = (self.find(a), self.find(b));
+        if a == b {
+            return false;
+        }
+        let (small, large) = match self.size[a as usize] < self.size[b as usize] {
+            true => (a, b),
+            false => (b, a),
+        };
+        self.parent[small as usize] = large;
+        self.size[large as usize] += self.size[small as usize];
+        true
+    }
+
+    /// Every node's root, one read away until the next join.
+    fn roots(&mut self) -> &[u32] {
+        for v in 0..self.parent.len() as u32 {
+            self.parent[v as usize] = self.find(v);
+        }
+        &self.parent
+    }
+}
+
+/// What `f` gives for the rows `rows`, without the `None`s, in their order.
+fn gather<T: Send>(
+    rows: std::ops::Range<usize>,
+    f: impl Fn(u32) -> Option<T> + Sync + Send,
+) -> Vec<T> {
+    let (from, count) = (rows.start, rows.len());
+    let blocks = Blocks::with_count(count, block_count(count), |_| 0);
+    let mut parts = blocks.map(|r| {
+        // Room for them all: what is not filled is never touched.
+        let mut part = Vec::with_capacity(r.len());
+        part.extend(r.filter_map(|i| f((from + i) as u32)));
+        part
+    });
+    if parts.len() == 1 {
+        return parts.pop().expect("one part");
+    }
+    let mut all = Vec::with_capacity(parts.iter().map(Vec::len).sum());
+    parts.into_iter().for_each(|part| all.extend(part));
+    all
 }
 
 /// The edges of the minimum (or maximum) spanning tree of `topo` over the
@@ -79,38 +155,76 @@ pub fn spanning_tree(
 ) -> super::EdgeScores {
     let (n, m) = (topo.n_nodes(), topo.n_edges());
     let (src, dst) = topo.out().row_ends();
-    let candidates = (0..m as u32)
-        .filter(|&e| src[e as usize] != dst[e as usize] && mask.is_none_or(|k| k.keep(e)));
-
-    let mut parent: Vec<u32> = (0..n as u32).collect();
-    let mut size = vec![1u32; n];
-    let mut join = |e: u32| -> bool {
-        let a = find(&mut parent, src[e as usize]);
-        let b = find(&mut parent, dst[e as usize]);
-        if a == b {
-            return false;
-        }
-        let (small, large) = match size[a as usize] < size[b as usize] {
-            true => (a, b),
-            false => (b, a),
-        };
-        parent[small as usize] = large;
-        size[large as usize] += size[small as usize];
-        true
+    let ends = |e: u32| (src[e as usize], dst[e as usize]);
+    let open = |e: u32| {
+        let (a, b) = ends(e);
+        a != b && mask.is_none_or(|k| k.keep(e))
     };
+
     let most = n.saturating_sub(1);
-    let mut edge: Vec<u32> = match weights {
-        None => candidates.filter(|&e| join(e)).take(most).collect(),
+    let mut sets = Sets::new(n);
+    let mut edge: Vec<u32> = Vec::new();
+    let mut size = (FIRST_BATCH * n).max(1);
+    match weights {
+        // In edge order: a batch is a range of rows.
+        None => {
+            let mut from = 0;
+            while from < m && edge.len() < most {
+                let to = from.saturating_add(size).min(m);
+                let roots = sets.roots();
+                let batch = gather(from..to, |e| {
+                    let (a, b) = ends(e);
+                    (roots[a as usize] != roots[b as usize] && open(e)).then_some(e)
+                });
+                let joined = batch.into_iter().filter(|&e| {
+                    let (a, b) = ends(e);
+                    sets.join(a, b)
+                });
+                edge.extend(joined);
+                (from, size) = (to, size.saturating_mul(GROWTH));
+            }
+        }
         Some(w) => {
             assert_eq!(w.len(), m, "one weight per edge row");
-            let mut order: Vec<(u64, u32)> = candidates
-                .map(|e| (rank(w[e as usize], objective), e))
+            let key = |e: u32| (rank(w[e as usize], objective), e);
+            let mut sample: Vec<(u64, u32)> = (0..m as u32)
+                .step_by((m / SAMPLE).max(1))
+                .filter(|&e| open(e))
+                .map(key)
                 .collect();
-            sort(&mut order);
-            let taken = order.iter().map(|&(_, e)| e);
-            taken.filter(|&e| join(e)).take(most).collect()
+            sample.sort_unstable();
+            let rows = mask.map_or(m, |k| k.n_kept());
+            let mut from = (0, 0);
+            loop {
+                // Where the batch ends: past every row, once it would hold
+                // half of them.
+                let to = (size < rows / 2)
+                    .then(|| sample.get((size as u64 * sample.len() as u64 / rows as u64) as usize))
+                    .flatten();
+                let roots = sets.roots();
+                let mut batch = gather(0..m, |e| {
+                    let k = key(e);
+                    if k < from || to.is_some_and(|&to| k >= to) {
+                        return None;
+                    }
+                    let (a, b) = ends(e);
+                    (roots[a as usize] != roots[b as usize] && open(e)).then_some(k)
+                });
+                sort(&mut batch);
+                let left = most - edge.len();
+                let joined = batch.into_iter().map(|(_, e)| e).filter(|&e| {
+                    let (a, b) = ends(e);
+                    sets.join(a, b)
+                });
+                edge.extend(joined.take(left));
+                match to {
+                    Some(&to) if edge.len() < most => from = to,
+                    _ => break,
+                }
+                size = size.saturating_mul(1 + GROWTH);
+            }
         }
-    };
+    }
     edge.sort_unstable();
     super::EdgeScores {
         src: edge.iter().map(|&e| src[e as usize]).collect(),
@@ -277,6 +391,56 @@ mod tests {
                         Topology::build_ordered(n, src, dst, NodeOrder::InDegree).compressed(None);
                     let relabelled = spanning_tree(&other, Some(&w), mask, objective);
                     assert_eq!(relabelled.edge, got.edge, "case {case}");
+                }
+            }
+        }
+    }
+
+    /// Many batches leave out no row they should not: the tree is that of
+    /// Kruskal's algorithm as it is written, whatever the density, the ties
+    /// and the order of the weights.
+    #[test]
+    fn batches_do_not_show() {
+        let mut st = 13u64;
+        let n = 300u64;
+        for (case, m) in [100, 900, 3_000, 20_000, 20_000, 20_000].iter().enumerate() {
+            // The last nodes on few rows, so that some join late.
+            let mut node = || {
+                let r = next(&mut st);
+                (match r % 50 {
+                    0 => r / 50 % n,
+                    _ => r / 50 % (n / 2),
+                }) as u32
+            };
+            let rows: Vec<(u32, u32)> = (0..*m).map(|_| (node(), node())).collect();
+            let w: Vec<f64> = (0..*m)
+                .map(|e| match case {
+                    // Heaviest last, all tied, and any order with ties.
+                    3 => f64::from(e),
+                    4 => 1.0,
+                    _ => (next(&mut st) % 1000) as f64 - 500.0,
+                })
+                .collect();
+            let keep: Vec<bool> = (0..*m).map(|_| !next(&mut st).is_multiple_of(4)).collect();
+            let mask = EdgeMask::from_bools(&keep);
+            let t = topo(n as usize, &rows);
+            for objective in [Min, Max] {
+                for mask in [None, Some(&mask)] {
+                    for w in [None, Some(&w[..])] {
+                        let mut order: Vec<(u64, u32)> = (0..*m as u32)
+                            .filter(|&e| mask.is_none_or(|k| k.keep(e)))
+                            .map(|e| (w.map_or(0, |w| rank(w[e as usize], objective)), e))
+                            .collect();
+                        order.sort_unstable();
+                        let mut sets = Sets::new(n as usize);
+                        let mut want: Vec<u32> = order
+                            .into_iter()
+                            .map(|(_, e)| e)
+                            .filter(|&e| sets.join(rows[e as usize].0, rows[e as usize].1))
+                            .collect();
+                        want.sort_unstable();
+                        assert_eq!(spanning_tree(&t, w, mask, objective).edge, want, "{case}");
+                    }
                 }
             }
         }

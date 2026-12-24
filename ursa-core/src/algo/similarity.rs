@@ -36,9 +36,11 @@
 //! of the shared neighbour everywhere, so a pair has the same score, bit for
 //! bit, from either end and from every function here, on any thread count.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::sync::Mutex;
 
+use crate::blocks::Blocks;
 use crate::parallel::*;
 use crate::topology::{Direction, EdgeMask, Topology};
 
@@ -101,6 +103,14 @@ impl SimilarityMetric {
             "preferential_attachment" => SimilarityMetric::PreferentialAttachment,
             _ => return None,
         })
+    }
+
+    /// Whether a shared neighbour counts by how many nodes have it.
+    fn reads_degrees(self) -> bool {
+        matches!(
+            self,
+            SimilarityMetric::AdamicAdar | SimilarityMetric::ResourceAllocation
+        )
     }
 
     /// Whether the metric has a weighted form.
@@ -182,7 +192,7 @@ pub struct NeighborLists {
     holders: Option<Lists>,
 }
 
-/// How many nodes one task handles.
+/// How many nodes one task handles, at most.
 const CHUNK: usize = 64;
 
 /// Of two sorted lists, one at least this many times longer than the other
@@ -198,6 +208,20 @@ impl NeighborLists {
         weights: Option<&[f64]>,
         direction: Direction,
     ) -> NeighborLists {
+        let lists = Self::lists(topo, mask, weights, direction, None);
+        let holders = (direction != Direction::Both).then(|| lists.inverse());
+        NeighborLists { lists, holders }
+    }
+
+    /// Every node's list, or that of each node `only` has, by original id,
+    /// the others empty.
+    fn lists(
+        topo: &Topology,
+        mask: Option<&EdgeMask>,
+        weights: Option<&[f64]>,
+        direction: Direction,
+        only: Option<&[bool]>,
+    ) -> Lists {
         if let Some(w) = weights {
             assert_eq!(
                 w.len(),
@@ -230,6 +254,10 @@ impl NeighborLists {
                 let (mut lens, mut nodes, mut wts) = (Vec::new(), Vec::new(), Vec::new());
                 let mut found: Vec<(u32, u32)> = Vec::new();
                 for o in c * CHUNK..((c + 1) * CHUNK).min(n) {
+                    if only.is_some_and(|only| !only[o]) {
+                        lens.push(0);
+                        continue;
+                    }
                     let u = node_of.map_or(o as u32, |m| m[o]);
                     found.clear();
                     for adj in sides.into_iter().flatten() {
@@ -288,8 +316,7 @@ impl NeighborLists {
                 w.extend(wts);
             }
         }
-        let holders = (direction != Direction::Both).then(|| lists.inverse());
-        NeighborLists { lists, holders }
+        lists
     }
 
     pub fn n_nodes(&self) -> usize {
@@ -370,13 +397,146 @@ pub struct SharedPair {
     pub weight: f64,
 }
 
+/// What a node shares with one other, as it is added up.
+pub(super) trait Tally: Copy + Send {
+    const NONE: Self;
+    /// `n` entries of [`Self::NONE`], zeroed by the allocator.
+    fn none(n: usize) -> Vec<Self>;
+    /// One more shared neighbour, which adds `term()`.
+    fn add(&mut self, term: impl FnOnce() -> f64);
+    fn is_none(&self) -> bool;
+    fn shared(&self) -> u32;
+    /// Whether the order of the additions shows in the weight.
+    const ORDERED: bool;
+    /// One shared neighbour that adds nothing: not [`Self::NONE`].
+    const MARK: Self;
+    /// The sum of the terms.
+    fn weight(&self) -> f64;
+}
+
+/// The number of shared neighbours, which is the weight too: for terms that
+/// are all 1, or not read.
+impl Tally for u32 {
+    const NONE: u32 = 0;
+    const ORDERED: bool = false;
+    const MARK: u32 = 1;
+    fn none(n: usize) -> Vec<u32> {
+        vec![0; n]
+    }
+    #[inline(always)]
+    fn add(&mut self, _: impl FnOnce() -> f64) {
+        *self += 1;
+    }
+    #[inline(always)]
+    fn is_none(&self) -> bool {
+        *self == 0
+    }
+    #[inline(always)]
+    fn shared(&self) -> u32 {
+        *self
+    }
+    #[inline(always)]
+    fn weight(&self) -> f64 {
+        f64::from(*self)
+    }
+}
+
+/// The number of shared neighbours, then the sum of their terms: side by
+/// side, so that adding to both reads one place in memory.
+impl Tally for [f64; 2] {
+    const NONE: [f64; 2] = [0.0; 2];
+    const ORDERED: bool = true;
+    const MARK: [f64; 2] = [1.0, 0.0];
+    fn none(n: usize) -> Vec<[f64; 2]> {
+        vec![[0.0; 2]; n]
+    }
+    #[inline(always)]
+    fn add(&mut self, term: impl FnOnce() -> f64) {
+        *self = [self[0] + 1.0, self[1] + term()];
+    }
+    #[inline(always)]
+    fn is_none(&self) -> bool {
+        self[0] == 0.0
+    }
+    #[inline(always)]
+    fn shared(&self) -> u32 {
+        self[0] as u32
+    }
+    #[inline(always)]
+    fn weight(&self) -> f64 {
+        self[1]
+    }
+}
+
 /// A thread's working memory: what the current node shares with each other
-/// node, and which those are. All 0 between nodes.
-struct Scratch {
-    shared: Vec<u32>,
-    weight: Vec<f64>,
+/// node, and room for the list of those. All none between nodes.
+struct Scratch<C> {
+    tally: Vec<C>,
     touched: Vec<u32>,
-    pairs: Vec<SharedPair>,
+}
+
+/// A node that shares a neighbour with at least one in this many of the
+/// graph's nodes (counting one once for each neighbour shared) has its
+/// others found by a pass over every node's tally; one that shares with
+/// fewer keeps a list of them, and sorts it.
+const LISTED_BELOW: usize = 8;
+
+/// The steps of a merge of two lists that cost what adding a tally does,
+/// about: the merge's branches are hard to predict.
+const MERGE_STEP: u64 = 2;
+
+/// The pairs of one node, for [`Self::for_each`] to read.
+pub(super) struct PairsOf<'a, C, F> {
+    lists: &'a NeighborLists,
+    a: u32,
+    scratch: &'a mut Scratch<C>,
+    /// How many of `touched` are the others, if they were listed.
+    listed: Option<usize>,
+    /// Whether the tallies are not whole: what each pair shares is found by
+    /// intersecting its lists.
+    intersect: bool,
+    /// How many of a tally's shared neighbours are its mark.
+    marked: u32,
+    /// The first node a pair may be with.
+    from: usize,
+    term: &'a F,
+}
+
+impl<C: Tally, F: Fn(u32, f64, f64) -> f64> PairsOf<'_, C, F> {
+    /// Each pair to `f`, once and all of them (it clears the tallies), in ascending order of `other`.
+    #[inline]
+    pub(super) fn for_each(self, mut f: impl FnMut(SharedPair)) {
+        let Scratch { tally, touched } = self.scratch;
+        let mut take = |b: usize, t: &mut C| {
+            let other = b as u32;
+            let found = std::mem::replace(t, C::NONE);
+            if other == self.a {
+                return;
+            }
+            f(match self.intersect {
+                true => self.lists.shared(self.a, other, self.term),
+                false => SharedPair {
+                    other,
+                    shared: found.shared() - self.marked,
+                    weight: found.weight(),
+                },
+            });
+        };
+        match self.listed {
+            Some(len) => {
+                for &b in &touched[..len] {
+                    take(b as usize, &mut tally[b as usize]);
+                }
+            }
+            None => {
+                for (b, t) in tally.iter_mut().enumerate().skip(self.from) {
+                    if !t.is_none() {
+                        take(b, t);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Every pair of different nodes `(a, b)` that shares a neighbour, for each
@@ -396,8 +556,8 @@ struct Scratch {
 /// that shares only such neighbours is left out; one found through another
 /// neighbour still counts all it shares.
 ///
-/// Parallel over the nodes; the working memory is 12 bytes per node of the
-/// graph per thread.
+/// Parallel over the nodes; the working memory is at most 20 bytes per node
+/// of the graph per thread.
 pub fn pairs_sharing_a_neighbor<T: Send>(
     lists: &NeighborLists,
     nodes: Option<&[u32]>,
@@ -405,71 +565,171 @@ pub fn pairs_sharing_a_neighbor<T: Send>(
     term: impl Fn(u32, f64, f64) -> f64 + Sync,
     emit: impl Fn(u32, &mut Vec<SharedPair>, &mut Vec<T>) + Sync,
 ) -> Vec<T> {
+    pairs_of_each::<[f64; 2], T, _>(lists, nodes, degree_cutoff, false, term, |a, found, out| {
+        let mut pairs = Vec::new();
+        found.for_each(|p| pairs.push(p));
+        emit(a, &mut pairs, out);
+    })
+}
+
+/// [`pairs_sharing_a_neighbor`], what it adds up kept as a `C`, and the pairs
+/// given to `emit` one at a time. With `once`, only those with `other > a`:
+/// each pair once, for half the work.
+///
+/// **With a cut-off**, the pairs are those found through the neighbours it
+/// keeps, and then each needs all it shares. A node that passed a neighbour
+/// over goes on to whichever is less work: adding what the neighbours passed
+/// over have to the pairs found, or intersecting the two lists of each.
+pub(super) fn pairs_of_each<C: Tally, T: Send, F: Fn(u32, f64, f64) -> f64 + Sync>(
+    lists: &NeighborLists,
+    nodes: Option<&[u32]>,
+    degree_cutoff: Option<u32>,
+    once: bool,
+    term: F,
+    emit: impl Fn(u32, PairsOf<C, F>, &mut Vec<T>) + Sync,
+) -> Vec<T> {
     let n = lists.n_nodes();
     let count = nodes.map_or(n, <[u32]>::len);
     let held = lists.held();
     let cutoff = degree_cutoff.map_or(usize::MAX, |c| c as usize);
-    // One scratch per chunk being run, so at most one per thread.
-    let pool = Mutex::new(Vec::<Scratch>::new());
-    let rows: Vec<Vec<T>> = (0..count.div_ceil(CHUNK))
-        .into_par_iter()
-        .map(|c| {
-            let taken = pool.lock().unwrap().pop();
-            let mut s = taken.unwrap_or_else(|| Scratch {
-                shared: vec![0; n],
-                weight: vec![0.0; n],
-                touched: Vec::new(),
-                pairs: Vec::new(),
-            });
-            let mut out = Vec::new();
-            for i in c * CHUNK..((c + 1) * CHUNK).min(count) {
-                let a = nodes.map_or(i as u32, |v| v[i]);
-                let wa = lists.weights(a);
-                let mut skipped = false;
-                for (k, &z) in lists.neighbors(a).iter().enumerate() {
-                    let holders = held.of(z);
-                    if holders.len() > cutoff {
-                        skipped = true;
-                        continue;
-                    }
-                    let wz = held.weights_of(z);
-                    let wa = wa.get(k).copied().unwrap_or(1.0);
-                    for (j, &b) in holders.iter().enumerate() {
-                        if b == a {
-                            continue;
-                        }
-                        let at = b as usize;
-                        if s.shared[at] == 0 {
-                            s.touched.push(b);
-                        }
-                        s.shared[at] += 1;
-                        s.weight[at] += term(z, wa, wz.get(j).copied().unwrap_or(1.0));
-                    }
+    // Even blocks of few nodes, each a task of its own: the hubs are often
+    // together, and one costs as much as thousands of other nodes.
+    let block = (count / (16 * current_num_threads())).clamp(1, CHUNK);
+    let blocks = Blocks::with_count(count, count.div_ceil(block), |_| 0);
+    // One scratch per block being run, so at most one per thread.
+    let pool = Mutex::new(Vec::<Scratch<C>>::new());
+    let rows: Vec<Vec<T>> = blocks.map(|block| {
+        let taken = pool.lock().unwrap().pop();
+        let mut s = taken.unwrap_or_else(|| Scratch {
+            tally: C::none(n),
+            // One more than there can be, so that the next is always
+            // written.
+            touched: vec![0; n + 1],
+        });
+        let mut out = Vec::new();
+        for i in block {
+            let a = nodes.map_or(i as u32, |v| v[i]);
+            let wa = lists.weights(a);
+            let from = if once { a as usize + 1 } else { 0 };
+            // The holders of a's k-th neighbour, and their weights.
+            let of = |k: usize, z: u32| {
+                let (mut holders, mut wz) = (held.of(z), held.weights_of(z));
+                if once {
+                    let skip = holders.partition_point(|&b| b <= a);
+                    holders = &holders[skip..];
+                    wz = wz.get(skip..).unwrap_or(&[]);
                 }
-                s.touched.sort_unstable();
-                s.pairs.clear();
-                for &b in &s.touched {
-                    let at = b as usize;
-                    s.pairs.push(match skipped {
-                        // Count the neighbours passed over as well.
-                        true => lists.shared(a, b, &term),
-                        false => SharedPair {
-                            other: b,
-                            shared: s.shared[at],
-                            weight: s.weight[at],
-                        },
-                    });
-                    s.shared[at] = 0;
-                    s.weight[at] = 0.0;
+                (holders, wz, wa.get(k).copied().unwrap_or(1.0))
+            };
+            let near = lists.neighbors(a);
+            let kept = |z: u32| held.of(z).len() <= cutoff;
+            let (mut through, mut over) = (0, 0);
+            for &z in near {
+                match kept(z) {
+                    true => through += held.of(z).len(),
+                    false => over += held.of(z).len(),
                 }
-                s.touched.clear();
-                emit(a, &mut s.pairs, &mut out);
             }
-            pool.lock().unwrap().push(s);
-            out
-        })
-        .collect();
-    rows.into_iter().flatten().collect()
+            let Scratch { tally, touched } = &mut s;
+            let mut listed = (through < n / LISTED_BELOW).then_some(0);
+            for (k, &z) in near.iter().enumerate().filter(|&(_, &z)| kept(z)) {
+                let (holders, wz, wa) = of(k, z);
+                let at = |j: usize| wz.get(j).copied().unwrap_or(1.0);
+                match &mut listed {
+                    Some(len) => {
+                        for (j, &b) in holders.iter().enumerate() {
+                            let t = &mut tally[b as usize];
+                            touched[*len] = b;
+                            *len += usize::from(t.is_none());
+                            t.add(|| term(z, wa, at(j)));
+                        }
+                    }
+                    None => {
+                        for (j, &b) in holders.iter().enumerate() {
+                            tally[b as usize].add(|| term(z, wa, at(j)));
+                        }
+                    }
+                }
+            }
+            if let Some(len) = listed {
+                touched[..len].sort_unstable();
+            }
+            let (mut intersect, mut marked) = (false, 0);
+            if over > 0 {
+                // The work of each way, in tallies added.
+                let adding = match C::ORDERED {
+                    true => through + over,
+                    false => over,
+                } as u64;
+                let mut merging = 0;
+                let mut pair = |b: u32| {
+                    let (x, y) = (near.len() as u64, lists.neighbors(b).len() as u64);
+                    merging += match x.max(y) / x.min(y).max(1) >= SEARCH_RATIO as u64 {
+                        true => x.min(y) * u64::from(x.max(y).ilog2() + 1),
+                        false => x + y,
+                    } * MERGE_STEP;
+                };
+                match listed {
+                    Some(len) => touched[..len].iter().for_each(|&b| pair(b)),
+                    None => (from..n)
+                        .filter(|&b| !tally[b].is_none())
+                        .for_each(|b| pair(b as u32)),
+                }
+                intersect = merging < adding;
+                if !intersect && !C::ORDERED {
+                    for (k, &z) in near.iter().enumerate().filter(|&(_, &z)| !kept(z)) {
+                        for &b in of(k, z).0 {
+                            let t = &mut tally[b as usize];
+                            if !t.is_none() {
+                                t.add(|| 1.0);
+                            }
+                        }
+                    }
+                } else if !intersect {
+                    // Terms are summed in the order of the neighbours,
+                    // so from the start, for the nodes found.
+                    match listed {
+                        Some(len) => {
+                            for &b in &touched[..len] {
+                                tally[b as usize] = C::MARK;
+                            }
+                        }
+                        None => {
+                            for t in tally[from..].iter_mut().filter(|t| !t.is_none()) {
+                                *t = C::MARK;
+                            }
+                        }
+                    }
+                    marked = 1;
+                    for (k, &z) in near.iter().enumerate() {
+                        let (holders, wz, wa) = of(k, z);
+                        for (j, &b) in holders.iter().enumerate() {
+                            let t = &mut tally[b as usize];
+                            if !t.is_none() {
+                                t.add(|| term(z, wa, wz.get(j).copied().unwrap_or(1.0)));
+                            }
+                        }
+                    }
+                }
+            }
+            let found = PairsOf {
+                lists,
+                a,
+                scratch: &mut s,
+                listed,
+                intersect,
+                marked,
+                from,
+                term: &term,
+            };
+            emit(a, found, &mut out);
+        }
+        pool.lock().unwrap().push(s);
+        out
+    });
+    let mut all = Vec::with_capacity(rows.iter().map(Vec::len).sum());
+    rows.into_iter().for_each(|r| all.extend(r));
+    all
 }
 
 /// A [`SimilarityMetric`] over the lists, with what it reads of each node
@@ -485,7 +745,13 @@ struct Scorer<'a> {
 }
 
 impl<'a> Scorer<'a> {
-    fn new(lists: &'a NeighborLists, metric: SimilarityMetric) -> Scorer<'a> {
+    /// `degree(z)` is how many nodes have `z` as a neighbour, read only for
+    /// a metric that [weighs by it](SimilarityMetric::reads_degrees).
+    fn new(
+        lists: &'a NeighborLists,
+        metric: SimilarityMetric,
+        degree: impl Fn(u32) -> usize,
+    ) -> Scorer<'a> {
         let weighted = lists.lists.weights.is_some();
         assert!(
             !weighted || metric.takes_weights(),
@@ -493,7 +759,7 @@ impl<'a> Scorer<'a> {
             metric.name()
         );
         let nodes = 0..lists.n_nodes() as u32;
-        let degree = |z: u32| lists.holders(z).len() as f64;
+        let degree = |z: u32| degree(z) as f64;
         let adds = match metric {
             SimilarityMetric::AdamicAdar => nodes
                 .clone()
@@ -540,14 +806,20 @@ impl<'a> Scorer<'a> {
         }
     }
 
-    /// The score of `a` and `pair.other`: 0 where the metric divides by 0,
-    /// as for two nodes without neighbours.
-    fn score(&self, a: u32, pair: &SharedPair) -> f64 {
-        let size = |u: u32| match self.sizes.get(u as usize) {
+    /// The size of `u`'s list, as the metric reads it.
+    #[inline]
+    fn size(&self, u: u32) -> f64 {
+        match self.sizes.get(u as usize) {
             Some(&s) => s,
             None => self.lists.neighbors(u).len() as f64,
-        };
-        let (x, y) = (size(a), size(pair.other));
+        }
+    }
+
+    /// The score of a node of size `x` and `pair.other`: 0 where the metric divides by 0,
+    /// as for two nodes without neighbours.
+    #[inline]
+    fn score(&self, x: f64, pair: &SharedPair) -> f64 {
+        let y = self.size(pair.other);
         let share = |of: f64| match of > 0.0 {
             // At most 1, which rounding of the weights' sums could pass.
             true => (pair.weight / of).min(1.0),
@@ -628,7 +900,23 @@ pub fn node_similarity(
         return Similarities::default();
     }
     let lists = NeighborLists::build(topo, mask, weights, direction);
-    let scorer = Scorer::new(&lists, metric);
+    let scorer = Scorer::new(&lists, metric, |z| lists.holders(z).len());
+    // Without weights every other metric's weight is the count.
+    let counts = weights.is_none() && scorer.adds.is_empty();
+    let rows = match counts {
+        true => best_pairs::<u32>(&scorer, seeds.as_deref(), limits),
+        false => best_pairs::<[f64; 2]>(&scorer, seeds.as_deref(), limits),
+    };
+    Similarities::of(topo, rows)
+}
+
+/// [`node_similarity`]'s rows, `(node, pair)` with the pair's score for its
+/// weight, what is shared added up as a `C`.
+fn best_pairs<C: Tally>(
+    scorer: &Scorer,
+    seeds: Option<&[u32]>,
+    limits: SimilarityLimits,
+) -> Vec<(u32, SharedPair)> {
     let least = limits.min_similarity.unwrap_or(0.0);
     let k = limits.top_k.map_or(usize::MAX, |k| k as usize);
     let best_first = |p: &SharedPair, q: &SharedPair| {
@@ -636,28 +924,43 @@ pub fn node_similarity(
             .total_cmp(&p.weight)
             .then_with(|| p.other.cmp(&q.other))
     };
-    let rows = pairs_sharing_a_neighbor(
-        &lists,
-        seeds.as_deref(),
+    // How many pairs of a node are held before all but the best `k` go.
+    let room = k.saturating_mul(2).max(64);
+    pairs_of_each::<C, _, _>(
+        scorer.lists,
+        seeds,
         limits.degree_cutoff,
+        false,
         |z, wa, wb| scorer.term(z, wa, wb),
-        |a, pairs, out| {
-            // From here on a pair's weight is its score.
-            for p in pairs.iter_mut() {
-                p.weight = scorer.score(a, p);
-            }
-            pairs.retain(|p| p.weight > 0.0 && p.weight >= least);
-            if k < pairs.len() {
-                if k > 0 {
-                    pairs.select_nth_unstable_by(k - 1, best_first);
+        |a, found, out| {
+            let start = out.len();
+            let size = scorer.size(a);
+            // Below this a pair is not among the best `k`. (An equal one may
+            // be, by its other node.)
+            let mut bar = least;
+            found.for_each(|mut p| {
+                p.weight = scorer.score(size, &p);
+                if !(p.weight > 0.0 && p.weight >= bar) {
+                    return;
                 }
-                pairs.truncate(k);
+                out.push((a, p));
+                if k > 0 && out.len() - start >= room {
+                    let pairs = &mut out[start..];
+                    let (_, last, _) =
+                        pairs.select_nth_unstable_by(k - 1, |p, q| best_first(&p.1, &q.1));
+                    bar = last.1.weight;
+                    out.truncate(start + k);
+                }
+            });
+            let pairs = &mut out[start..];
+            if 0 < k && k < pairs.len() {
+                pairs.select_nth_unstable_by(k - 1, |p, q| best_first(&p.1, &q.1));
             }
-            pairs.sort_unstable_by(best_first);
-            out.extend(pairs.iter().map(|&p| (a, p)));
+            let kept = k.min(pairs.len());
+            pairs[..kept].sort_unstable_by(|p, q| best_first(&p.1, &q.1));
+            out.truncate(start + kept);
         },
-    );
-    Similarities::of(topo, rows)
+    )
 }
 
 /// The score of each of `pairs`, in their order, one entry per pair: 0 for
@@ -675,14 +978,65 @@ pub fn pair_similarity(
     if pairs.is_empty() {
         return Similarities::default();
     }
-    let lists = NeighborLists::build(topo, mask, weights, direction);
-    let scorer = Scorer::new(&lists, metric);
+    // The lists of the nodes in the pairs, not of the graph: a few pairs of a
+    // large one read little of it.
+    let mut only = vec![false; topo.n_nodes()];
+    for &(a, b) in pairs {
+        only[topo.original_id(a) as usize] = true;
+        only[topo.original_id(b) as usize] = true;
+    }
+    // How many nodes have a neighbour that a pair shares takes the lists the
+    // other way too. Where the pairs' nodes have a good part of the edges (in
+    // `Out`, as a guess for any direction), the graph's lists are less work.
+    let (out, m) = (topo.out(), topo.n_edges() as u64);
+    let slots = || -> u64 {
+        let nodes = (0..only.len() as u32).filter(|&o| only[o as usize]);
+        nodes
+            .map(|o| u64::from(out.degree(topo.node_of_original(o))))
+            .sum()
+    };
+    let degrees = metric.reads_degrees();
+    let every = degrees && slots() > m / 4;
+    let lists = match every {
+        true => NeighborLists::build(topo, mask, weights, direction),
+        false => NeighborLists {
+            lists: NeighborLists::lists(topo, mask, weights, direction, Some(&only)),
+            holders: None,
+        },
+    };
+    let holders = (degrees && !every).then(|| {
+        let shared: Vec<Vec<u32>> = pairs
+            .par_iter()
+            .map(|&(a, b)| {
+                let found = RefCell::new(Vec::new());
+                lists.shared(topo.original_id(a), topo.original_id(b), |z, _, _| {
+                    found.borrow_mut().push(z);
+                    0.0
+                });
+                found.into_inner()
+            })
+            .collect();
+        only.fill(false);
+        shared
+            .iter()
+            .flatten()
+            .for_each(|&z| only[z as usize] = true);
+        let back = match direction {
+            Direction::Out => Direction::In,
+            Direction::In => Direction::Out,
+            Direction::Both => Direction::Both,
+        };
+        NeighborLists::lists(topo, mask, None, back, Some(&only))
+    });
+    let scorer = Scorer::new(&lists, metric, |z| {
+        holders.as_ref().unwrap_or(lists.held()).of(z).len()
+    });
     let rows: Vec<(u32, SharedPair)> = pairs
         .par_iter()
         .map(|&(a, b)| {
             let (a, b) = (topo.original_id(a), topo.original_id(b));
             let mut p = lists.shared(a, b, |z, wa, wb| scorer.term(z, wa, wb));
-            p.weight = scorer.score(a, &p);
+            p.weight = scorer.score(scorer.size(a), &p);
             (a, p)
         })
         .collect();
@@ -975,5 +1329,82 @@ mod tests {
             assert_eq!(SimilarityMetric::parse(m.name()), Some(m));
         }
         assert_eq!(SimilarityMetric::parse("dice"), None);
+    }
+
+    /// Every way a node's pairs are added up (listed or not, whole or cut
+    /// off and then completed either way, as counts or as sums) gives what
+    /// intersecting the two lists of each pair does, bit for bit.
+    #[test]
+    fn every_way_of_adding_up_agrees() {
+        for (n, m) in [(40u32, 300u32), (200, 700), (200, 3000)] {
+            let (src, dst, w, _) = rows(n, m);
+            let t = Topology::build(n as usize, src, dst);
+            for direction in [Direction::Out, Direction::In, Direction::Both] {
+                for (metric, weights) in [
+                    (SimilarityMetric::Jaccard, None),
+                    (SimilarityMetric::AdamicAdar, None),
+                    (SimilarityMetric::Cosine, Some(&w[..])),
+                ] {
+                    let lists = NeighborLists::build(&t, None, weights, direction);
+                    for cutoff in [None, Some(3), Some(12), Some(40)] {
+                        // The pairs with a shared neighbour the cut-off keeps.
+                        let pairs: Vec<(u32, u32)> = (0..n)
+                            .flat_map(|a| (0..n).map(move |b| (a, b)))
+                            .filter(|&(a, b)| {
+                                a != b
+                                    && lists.neighbors(a).iter().any(|z| {
+                                        cutoff.is_none_or(|c| lists.holders(*z).len() <= c)
+                                            && lists.neighbors(b).binary_search(z).is_ok()
+                                    })
+                            })
+                            .collect();
+                        let each = pair_similarity(&t, None, weights, &pairs, metric, direction);
+                        // One pair reads the lists of its nodes alone.
+                        for i in (0..pairs.len()).step_by(pairs.len() / 4 + 1) {
+                            let one = pair_similarity(
+                                &t,
+                                None,
+                                weights,
+                                &pairs[i..=i],
+                                metric,
+                                direction,
+                            );
+                            assert_eq!(one.similarity[0].to_bits(), each.similarity[i].to_bits());
+                            assert_eq!(one.shared[0], each.shared[i]);
+                        }
+                        let mut want: Vec<(u32, u64, u32, u32)> = (0..pairs.len())
+                            .filter(|&i| each.similarity[i] > 0.0)
+                            .map(|i| {
+                                let best_first = !each.similarity[i].to_bits();
+                                (each.node[i], best_first, each.other[i], each.shared[i])
+                            })
+                            .collect();
+                        want.sort_unstable();
+                        for top_k in [None, Some(3)] {
+                            let limits = SimilarityLimits {
+                                top_k,
+                                min_similarity: None,
+                                degree_cutoff: cutoff.map(|c| c as u32),
+                            };
+                            let got =
+                                node_similarity(&t, None, weights, None, metric, limits, direction);
+                            let got: Vec<_> = (0..got.node.len())
+                                .map(|i| {
+                                    let bits = !got.similarity[i].to_bits();
+                                    (got.node[i], bits, got.other[i], got.shared[i])
+                                })
+                                .collect();
+                            let k = top_k.map_or(usize::MAX, |k| k as usize);
+                            let want: Vec<_> = want
+                                .chunk_by(|x, y| x.0 == y.0)
+                                .flat_map(|of| of.iter().take(k))
+                                .copied()
+                                .collect();
+                            assert_eq!(got, want, "{metric:?} {direction:?} {cutoff:?} {n} {m}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -1230,8 +1230,8 @@ pub(super) struct Graph {
     /// Symmetric adjacency: edge `{u, v}` of weight `w` appears as `(v, w)` in
     /// `u`'s segment and `(u, w)` in `v`'s. Segment `u` is
     /// `offsets[u]..offsets[u + 1]`, sorted by neighbour id with no duplicates.
-    offsets: Vec<usize>,
-    targets: Vec<u32>,
+    pub(super) offsets: Vec<usize>,
+    pub(super) targets: Vec<u32>,
     pub(super) weights: Weights,
     self_loop: Vec<f64>,
     /// Weighted degree: `Σ weights[segment i] + 2 · self_loop[i]`.
@@ -1312,7 +1312,7 @@ impl Weight for f64 {
 /// segment volume under `offsets` (length `n + 1`), returned as `parts + 1`
 /// boundaries. Only the work split depends on this; every node's result is
 /// computed independently, so output never depends on `parts`.
-fn node_blocks(offsets: &[usize], parts: usize) -> Vec<usize> {
+pub(super) fn node_blocks(offsets: &[usize], parts: usize) -> Vec<usize> {
     let n = offsets.len() - 1;
     let total = offsets[n];
     let mut bounds = vec![0usize];
@@ -1459,7 +1459,7 @@ fn fold_segments<W: Weight>(
 }
 
 /// Carve `buf` into the consecutive pieces `[bounds[i]..bounds[i + 1]]`.
-fn split_at_bounds<'a, T>(mut buf: &'a mut [T], bounds: &[usize]) -> Vec<&'a mut [T]> {
+pub(super) fn split_at_bounds<'a, T>(mut buf: &'a mut [T], bounds: &[usize]) -> Vec<&'a mut [T]> {
     let mut pieces = Vec::with_capacity(bounds.len() - 1);
     for w in bounds.windows(2) {
         let (head, rest) = buf.split_at_mut(w[1] - w[0]);

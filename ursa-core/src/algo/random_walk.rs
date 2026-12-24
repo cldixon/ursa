@@ -14,18 +14,29 @@
 //! default, so an unseeded run is reproducible too.
 //!
 //! A step in proportion to the weights reads each node's running total of them
-//! (built once per call) by binary search. node2vec's second-order bias is
-//! rejection sampling: a step drawn as if there were no bias is kept with
-//! probability in proportion to its bias, so no table per edge is needed. A
-//! step refused [`TRIES`] times is drawn from the node's exact distribution
-//! instead, which leaves the distribution as it is and bounds the time.
+//! by a search from where the draw would land were the weights alike.
+//! node2vec's second-order bias is rejection sampling: a step drawn as if there
+//! were no bias is kept with probability in proportion to its bias, so no table
+//! per edge is needed, and the step back, whose bias can be any number of times
+//! the others', is drawn apart ([`Choices::draw_biased`]).
+//!
+//! What a step reads beside the graph (the totals, the neighbours in ascending
+//! order, or decoded, or those a mask keeps) is gathered per node, the first
+//! time a walk needs it, and kept for the call (URSA-203, [`Side`]): a few
+//! walks on a large graph pay for the nodes they reach, and many decode or
+//! sort a hub once. An unweighted step in the plain layout is drawn from the
+//! node's own slots, which are sorted into a list only once they have been
+//! looked through often. The lists are dropped before the rows are built, so
+//! they rarely add to the call's peak memory.
+
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 use super::rng::DEFAULT_SEED;
 use crate::parallel::*;
-use crate::topology::{each_node, Adjacency, Direction, EdgeMask, Topology};
+use crate::topology::{Adjacency, Direction, EdgeMask, Topology};
 
 /// A flat column-oriented walk table; the three vectors are row-aligned. `node`
 /// holds dense `u32` indices — translation to user ids happens at the Arrow
@@ -105,11 +116,21 @@ impl Default for WalkOptions {
 }
 
 /// How many steps drawn without the second-order bias may be refused before
-/// one is drawn from the exact distribution, which reads every neighbour.
-const TRIES: usize = 32;
+/// one is drawn from the exact distribution, whose cost is a pass over the
+/// shorter of two nodes' lists, `shorter` long. A neighbour of the pass, which
+/// is looked up in the other list, costs about what a try does, so a step
+/// costs at most about twice the cheaper of the two ways.
+fn tries_before(shorter: usize) -> usize {
+    16 + shorter
+}
 
-/// The second-order bias of a step, by where it leads: each relative to the
-/// largest of the three, so a probability of keeping the step.
+/// A compressed segment this long is gathered into a list, if the walks take
+/// enough steps, where an unbiased step would decode it up to its pick.
+const LONG_SEGMENT: u32 = 64;
+
+/// The second-order bias of a step, by where it leads, each relative to the
+/// larger of `near` and `far`: so those two are probabilities of keeping a
+/// step, and `back` can be above 1.
 #[derive(Clone, Copy)]
 struct Bias {
     back: f64,
@@ -120,106 +141,457 @@ struct Bias {
 impl Bias {
     /// `None` for a first-order walk.
     fn of(p: f64, q: f64) -> Option<Bias> {
-        let least = p.min(q).min(1.0);
+        let least = q.min(1.0);
         (p != 1.0 || q != 1.0).then_some(Bias {
-            back: least / p,
+            // Finite, and so its product with any share of a node's weight.
+            back: (least / p).min(1e300),
             near: least,
             far: least / q,
         })
     }
 }
 
-/// One adjacency a walk steps along.
-struct Side<'a> {
-    adj: &'a Adjacency,
-    /// Per slot, the total weight of its node's slots up to and including it.
-    running: Option<Vec<f64>>,
-    /// The same neighbours in ascending order, if they were sorted for this
-    /// call.
-    sorted: Option<Adjacency>,
+/// An array that comes zeroed from the allocator, so that only the pages
+/// written take memory, and that threads write apart: see [`Side::list`].
+struct Slab<T>(*mut [T]);
+
+// SAFETY: a `Slab` owns its array; what threads do with it is up to the
+// callers of `get` and `write`.
+unsafe impl<T: Send> Send for Slab<T> {}
+// SAFETY: as above.
+unsafe impl<T: Send + Sync> Sync for Slab<T> {}
+
+impl<T: Copy> Slab<T> {
+    fn new(zeroed: Vec<T>) -> Self {
+        Slab(Box::into_raw(zeroed.into_boxed_slice()))
+    }
+
+    /// The items from `at` on, `len` of them.
+    ///
+    /// # Safety
+    ///
+    /// They are inside the array, and no thread writes them while the slice
+    /// is held.
+    #[inline(always)]
+    unsafe fn get(&self, at: usize, len: usize) -> &[T] {
+        debug_assert!(at + len <= self.0.len());
+        std::slice::from_raw_parts(self.0.cast::<T>().add(at), len)
+    }
+
+    /// Write `items` from `at` on.
+    ///
+    /// # Safety
+    ///
+    /// They fit inside the array, and no other thread reads or writes their
+    /// places meanwhile.
+    unsafe fn write(&self, at: usize, items: &[T]) {
+        debug_assert!(at + items.len() <= self.0.len());
+        std::ptr::copy_nonoverlapping(items.as_ptr(), self.0.cast::<T>().add(at), items.len());
+    }
 }
 
-impl<'a> Side<'a> {
-    fn new(adj: &'a Adjacency, weights: Option<&[f64]>, sort: bool) -> Side<'a> {
-        Side {
-            adj,
-            running: weights.map(|w| running_totals(adj, w)),
-            sorted: (sort && !adj.is_packed()).then(|| adj.sorted_targets()),
+impl<T> Drop for Slab<T> {
+    fn drop(&mut self) {
+        // SAFETY: from `Box::into_raw` in `new`, and freed only here.
+        drop(unsafe { Box::from_raw(self.0) });
+    }
+}
+
+/// The nodes one step from a node along one [`Side`], a node once per edge,
+/// with the running total of the edges' weights if the walks are weighted.
+#[derive(Clone, Copy, Default)]
+struct List<'a> {
+    nodes: &'a [u32],
+    running: Option<&'a [f64]>,
+}
+
+impl List<'_> {
+    /// The weight of the edges `lo..hi`, each 1 if they have none.
+    #[inline(always)]
+    fn weight(&self, lo: usize, hi: usize) -> f64 {
+        match self.running {
+            None => (hi - lo) as f64,
+            Some(_) if lo == hi => 0.0,
+            Some(r) => r[hi - 1] - if lo == 0 { 0.0 } else { r[lo - 1] },
         }
     }
 
-    /// The nodes one step from `u`, along the edges `mask` keeps.
     #[inline(always)]
-    fn neighbors<'b>(
-        &'b self,
-        u: u32,
-        mask: Option<&EdgeMask>,
-        buf: &'b mut Vec<u32>,
-    ) -> &'b [u32] {
-        let Some(m) = mask else {
-            return self.adj.neighbors_in(u, buf);
-        };
-        buf.clear();
-        self.adj.for_each_neighbor_row(u, |v, e| {
-            if m.keep(e) {
-                buf.push(v);
+    fn total(&self) -> f64 {
+        self.weight(0, self.nodes.len())
+    }
+
+    /// The edges to `v`, in a list in ascending order.
+    #[inline(always)]
+    fn edges_to(&self, v: u32) -> (usize, usize) {
+        let lo = self.nodes.partition_point(|&x| x < v);
+        let same = self.nodes[lo..].iter().take_while(|&&x| x == v).count();
+        (lo, lo + same)
+    }
+
+    /// The node a draw `x` in `[0, weight(lo, hi))` over the edges `lo..hi`
+    /// lands on. Their weight must be above 0.
+    fn at(&self, lo: usize, hi: usize, x: f64) -> u32 {
+        self.nodes[match self.running {
+            None => lo + (x as usize).min(hi - lo - 1),
+            Some(r) => {
+                let before = if lo == 0 { 0.0 } else { r[lo - 1] };
+                lo + slot_at(&r[lo..hi], before + x)
             }
-        });
-        buf
-    }
-
-    /// Whether [`Self::reached`] is in ascending order.
-    fn is_sorted(&self) -> bool {
-        self.sorted.is_some() || self.adj.is_packed()
-    }
-
-    /// The nodes one step from `u`, to look others up in.
-    fn reached<'b>(&'b self, u: u32, buf: &'b mut Vec<u32>) -> &'b [u32] {
-        self.sorted
-            .as_ref()
-            .unwrap_or(self.adj)
-            .neighbors_in(u, buf)
-    }
-
-    /// The running totals of `u`'s slots.
-    fn totals(&self, u: u32) -> &[f64] {
-        let (s, e) = (
-            self.adj.offsets[u as usize],
-            self.adj.offsets[u as usize + 1],
-        );
-        self.running
-            .as_ref()
-            .map_or(&[], |r| &r[s as usize..e as usize])
+        }]
     }
 }
 
-/// Per slot of `adj`, the total weight of its node's slots up to and including
-/// it. Weights so large that a node's total could overflow are scaled down
-/// together.
-fn running_totals(adj: &Adjacency, weights: &[f64]) -> Vec<f64> {
-    let max = weights.iter().copied().fold(0.0, f64::max);
-    let scale = match (max * 2.0 * weights.len() as f64).is_finite() {
+/// The nodes one step from a node, to look a node up in: in ascending order,
+/// or in slot order and without weights, to be read through.
+#[derive(Clone, Copy)]
+struct Look<'a> {
+    list: List<'a>,
+    sorted: bool,
+}
+
+impl Look<'_> {
+    const NOTHING: Look<'static> = Look {
+        list: List {
+            nodes: &[],
+            running: None,
+        },
+        sorted: true,
+    };
+
+    #[inline(always)]
+    fn has(&self, v: u32) -> bool {
+        match self.sorted {
+            true => self.list.nodes.binary_search(&v).is_ok(),
+            false => self.list.nodes.contains(&v),
+        }
+    }
+
+    /// The weight of the edges to `v`.
+    #[inline(always)]
+    fn weight_to(&self, v: u32) -> f64 {
+        if !self.sorted {
+            return self.list.nodes.iter().filter(|&&x| x == v).count() as f64;
+        }
+        let (lo, hi) = self.list.edges_to(v);
+        self.list.weight(lo, hi)
+    }
+}
+
+/// A worker's buffers for one [`List`] that is not kept.
+#[derive(Default)]
+struct Gathered {
+    nodes: Vec<u32>,
+    running: Vec<f64>,
+    /// Neighbours with their weights, to sort.
+    pairs: Vec<(u32, f64)>,
+}
+
+impl Gathered {
+    const fn new() -> Gathered {
+        Gathered {
+            nodes: Vec::new(),
+            running: Vec::new(),
+            pairs: Vec::new(),
+        }
+    }
+}
+
+/// One adjacency the walks step along, and the lists of the nodes they have
+/// reached: what is gathered for a call is gathered for those nodes alone, the
+/// first time a walk needs it (URSA-203).
+struct Side<'a> {
+    adj: &'a Adjacency,
+    mask: Option<&'a EdgeMask>,
+    /// Per edge row, and what to scale them by ([`scale_of`]).
+    weights: Option<(&'a [f64], f64)>,
+    /// Whether the lists are in ascending order; in slot order otherwise.
+    sorted: bool,
+    /// `None` when every list is the adjacency's own segment.
+    lists: Option<Lists>,
+    /// The lists in slot order, to draw a step from when these are in another:
+    /// with no mask and no weights that is the adjacency itself, so a step
+    /// needs no list, and with a mask the walks are still those of the graph
+    /// of the kept edges.
+    in_slots: Option<Box<Side<'a>>>,
+}
+
+/// The lists gathered, each in its node's slots.
+struct Lists {
+    /// Per node: [`Lists::NONE`], [`Lists::BUSY`], [`Lists::OWN`], the list's
+    /// length plus [`Lists::LEN`], or, with no list yet, the times the node's
+    /// slots were read through instead plus [`Lists::LOOKED`].
+    state: Vec<AtomicU32>,
+    nodes: Slab<u32>,
+    running: Slab<f64>,
+}
+
+impl Lists {
+    const NONE: u32 = 0;
+    /// A thread is writing the list.
+    const BUSY: u32 = 1;
+    /// The nodes are the adjacency's own segment; only the totals are here.
+    const OWN: u32 = 2;
+    const LEN: u32 = 3;
+    const LOOKED: u32 = u32::MAX - LOOKS;
+
+    /// Whether `state` is that of a list that can be read.
+    #[inline(always)]
+    fn is_kept(state: u32) -> bool {
+        (Self::OWN..Self::LOOKED).contains(&state)
+    }
+}
+
+/// A segment this short is read through to look a node up, in or out of order.
+const SHORT_SEGMENT: usize = 64;
+
+/// How many steps look nodes up in a longer segment that is out of order
+/// before it is sorted, which costs about as much as that many passes over it:
+/// a few walks then sort nothing (URSA-203).
+const LOOKS: u32 = 32;
+
+impl Lists {
+    /// Count one more look at `u`'s slots, `nodes`: `true` if they are still
+    /// to be read through, `false` if [`Side::list`] is to be used. Which of
+    /// the two depends on the other threads, and no walk on which.
+    #[inline(always)]
+    fn keep_reading(&self, u: u32, nodes: &[u32]) -> bool {
+        let state = &self.state[u as usize];
+        let seen = state.load(Ordering::Relaxed);
+        let next = match seen {
+            // In order already: `Side::list` finds so at once.
+            Self::NONE if nodes.is_sorted() => return false,
+            Self::NONE => Self::LOOKED,
+            Self::BUSY => return true,
+            u32::MAX => return false,
+            _ if Self::is_kept(seen) => return false,
+            _ => seen + 1,
+        };
+        // Lost to another thread's: a look not counted.
+        let relaxed = Ordering::Relaxed;
+        let _ = state.compare_exchange(seen, next, relaxed, relaxed);
+        true
+    }
+}
+
+impl<'a> Side<'a> {
+    fn new(
+        adj: &'a Adjacency,
+        mask: Option<&'a EdgeMask>,
+        weights: Option<(&'a [f64], f64)>,
+        sorted: bool,
+    ) -> Side<'a> {
+        // Lists are gathered by edge row: build the rows before the loop, not
+        // inside a worker.
+        if mask.is_some() || weights.is_some() {
+            let _ = &adj.edge_ids[..];
+        }
+        let slots = adj.n_slots();
+        let copies = sorted || mask.is_some() || adj.is_packed();
+        let lists = (copies || weights.is_some()).then(|| Lists {
+            state: zeroed_atomics(adj.offsets.len() - 1),
+            nodes: Slab::new(vec![0; if copies { slots } else { 0 }]),
+            running: Slab::new(vec![0.0; if weights.is_some() { slots } else { 0 }]),
+        });
+        Side {
+            adj,
+            mask,
+            weights,
+            sorted,
+            lists,
+            // A compressed segment is in ascending order as it is. A weighted
+            // step is drawn from the totals, which only one order has.
+            in_slots: (sorted && weights.is_none() && !adj.is_packed())
+                .then(|| Box::new(Side::new(adj, mask, None, false))),
+        }
+    }
+
+    /// The nodes one step from `u` along the edges the mask keeps, gathered
+    /// and kept if no walk has needed them before.
+    #[inline(always)]
+    fn list<'b>(&'b self, u: u32, buf: &'b mut Gathered) -> List<'b> {
+        let Some(lists) = &self.lists else {
+            return List {
+                nodes: self.adj.plain_neighbors(u),
+                running: None,
+            };
+        };
+        let state = lists.state[u as usize].load(Ordering::Acquire);
+        if !Lists::is_kept(state) {
+            return self.gather(lists, u, buf);
+        }
+        let at = self.adj.offsets[u as usize] as usize;
+        // SAFETY: the state was read with `Acquire` after the thread that
+        // wrote the list stored it with `Release`, and a list is written
+        // once, before its state; it lies in `u`'s slots, so no other list's
+        // writer touches it.
+        unsafe {
+            let nodes = match state {
+                Lists::OWN => self.adj.plain_neighbors(u),
+                _ => lists.nodes.get(at, (state - Lists::LEN) as usize),
+            };
+            List {
+                nodes,
+                running: self.weights.map(|_| lists.running.get(at, nodes.len())),
+            }
+        }
+    }
+
+    /// The nodes one step from `u`, to draw a step without a bias from.
+    #[inline(always)]
+    fn choices<'b>(&'b self, u: u32, buf: &'b mut Gathered) -> List<'b> {
+        self.in_slots.as_deref().unwrap_or(self).list(u, buf)
+    }
+
+    /// The nodes one step from `u`, to look nodes up in: [`Side::list`], or
+    /// `u`'s own slots while those are few or are not looked at often.
+    #[inline(always)]
+    fn look<'b>(&'b self, u: u32, buf: &'b mut Gathered) -> Look<'b> {
+        if let (None, Some(_), Some(lists)) = (self.mask, &self.in_slots, &self.lists) {
+            let nodes = self.adj.plain_neighbors(u);
+            if nodes.len() <= SHORT_SEGMENT || lists.keep_reading(u, nodes) {
+                let list = List {
+                    nodes,
+                    running: None,
+                };
+                return Look {
+                    list,
+                    sorted: false,
+                };
+            }
+        }
+        Look {
+            list: self.list(u, buf),
+            sorted: true,
+        }
+    }
+
+    /// Gather `u`'s list into `buf`, and keep it unless another thread is
+    /// keeping it: that one is not waited for.
+    #[inline(never)]
+    fn gather<'b>(&'b self, lists: &Lists, u: u32, buf: &'b mut Gathered) -> List<'b> {
+        let own = self.gather_into(u, buf);
+        let nodes = match own {
+            true => self.adj.plain_neighbors(u),
+            false => &buf.nodes[..],
+        };
+        let state = &lists.state[u as usize];
+        // A length that has no state is not kept (none has: a segment's slots
+        // are far fewer).
+        let done = match own {
+            true => Some(Lists::OWN),
+            false => u32::try_from(nodes.len())
+                .ok()
+                .and_then(|n| n.checked_add(Lists::LEN)),
+        };
+        let done = done.filter(|&s| Lists::is_kept(s));
+        let relaxed = Ordering::Relaxed;
+        let seen = state.load(relaxed);
+        let free = seen == Lists::NONE || seen >= Lists::LOOKED;
+        if let (Some(done), true) = (done, free) {
+            let taken = state.compare_exchange(seen, Lists::BUSY, relaxed, relaxed);
+            if taken.is_ok() {
+                let at = self.adj.offsets[u as usize] as usize;
+                // SAFETY: a list is no longer than its node's slots, which are
+                // inside the arrays; only the thread that took the state from
+                // no list to `BUSY` writes them, and none reads them before
+                // the state says they are done.
+                unsafe {
+                    if !own {
+                        lists.nodes.write(at, nodes);
+                    }
+                    if self.weights.is_some() {
+                        lists.running.write(at, &buf.running);
+                    }
+                }
+                state.store(done, Ordering::Release);
+            }
+        }
+        List {
+            nodes,
+            running: self.weights.map(|_| &buf.running[..]),
+        }
+    }
+
+    /// `u`'s list, in `buf`; `true` if its nodes are not, being the
+    /// adjacency's own segment.
+    fn gather_into(&self, u: u32, buf: &mut Gathered) -> bool {
+        let Gathered {
+            nodes,
+            running,
+            pairs,
+        } = buf;
+        nodes.clear();
+        running.clear();
+        let own = self.mask.is_none()
+            && !self.adj.is_packed()
+            && (!self.sorted || self.adj.plain_neighbors(u).is_sorted());
+        let keep = |e: u32| self.mask.is_none_or(|m| m.keep(e));
+        let Some((weights, scale)) = self.weights else {
+            if !own {
+                match self.mask {
+                    None => self.adj.for_each_neighbor(u, |v| nodes.push(v)),
+                    Some(m) => self.adj.for_each_neighbor_row(u, |v, e| {
+                        if m.keep(e) {
+                            nodes.push(v);
+                        }
+                    }),
+                }
+                if self.sorted && !nodes.is_sorted() {
+                    nodes.sort_unstable();
+                }
+            }
+            return own;
+        };
+        let mut total = 0.0;
+        let mut add = |w: f64| {
+            total += w * scale;
+            running.push(total);
+        };
+        if own {
+            for &e in self.adj.edge_ids(u) {
+                add(weights[e as usize]);
+            }
+            return true;
+        }
+        pairs.clear();
+        self.adj.for_each_neighbor_row(u, |v, e| {
+            if keep(e) {
+                pairs.push((v, weights[e as usize]));
+            }
+        });
+        if self.sorted {
+            // Stable: parallel edges stay in slot order.
+            pairs.sort_by_key(|&(v, _)| v);
+        }
+        for &(v, w) in pairs.iter() {
+            nodes.push(v);
+            add(w);
+        }
+        false
+    }
+}
+
+/// `n` zeros, which take memory once written, as [`Slab`]'s.
+fn zeroed_atomics(n: usize) -> Vec<AtomicU32> {
+    let mut zeros = std::mem::ManuallyDrop::new(vec![0u32; n]);
+    // SAFETY: an `AtomicU32` has the size, alignment and bit validity of a
+    // `u32`; the parts are those of a vector that is not used or dropped.
+    unsafe { Vec::from_raw_parts(zeros.as_mut_ptr().cast(), zeros.len(), zeros.capacity()) }
+}
+
+/// What to scale the weights by so that no node's total overflows: 1 unless
+/// they are very large.
+fn scale_of(weights: &[f64]) -> f64 {
+    let max: Vec<f64> = weights
+        .par_chunks(1 << 16)
+        .map(|c| c.iter().copied().fold(0.0, f64::max))
+        .collect();
+    let max = max.into_iter().fold(0.0, f64::max);
+    match (max * 2.0 * weights.len() as f64).is_finite() {
         true => 1.0,
         false => 1.0 / max,
-    };
-    // Built before the loop, not inside a worker.
-    let rows = &adj.edge_ids[..];
-    let mut running = vec![0.0f64; adj.n_slots()];
-    let addr = running.as_mut_ptr() as usize;
-    each_node(
-        &adj.offsets,
-        || (),
-        |_, u| {
-            let mut total = 0.0;
-            for k in adj.offsets[u] as usize..adj.offsets[u + 1] as usize {
-                total += weights[rows[k] as usize] * scale;
-                // SAFETY: node `u`'s slots are its own, inside `running`,
-                // which outlives the pass.
-                unsafe { *(addr as *mut f64).add(k) = total };
-            }
-        },
-    );
-    running
+    }
 }
 
 /// The slot a draw `x` in `[0, total)` lands on, given a node's running totals:
@@ -234,89 +606,283 @@ fn slot_at(running: &[f64], x: f64) -> usize {
     running.partition_point(|&t| t < total)
 }
 
-/// The steps a walk can take from one node: its neighbours, a list per
-/// [`Side`] (the second empty for one side), and their running totals if the
-/// walk is weighted.
-struct Choices<'a> {
-    nodes: [&'a [u32]; 2],
-    running: Option<[&'a [f64]; 2]>,
+/// [`slot_at`] in the running totals of a whole list, from where `x` would be
+/// if the weights were all alike: near it, in most lists, so few of a long
+/// list's totals are read.
+#[inline(always)]
+fn slot_near(running: &[f64], x: f64) -> usize {
+    let n = running.len();
+    let guess = ((x / running[n - 1] * n as f64) as usize).min(n - 1);
+    // The slot is in `lo..=hi`: the totals before `lo` are at most `x`, and
+    // that of `hi` is above it, if `hi` is a slot.
+    let (mut lo, mut hi) = (0, n);
+    let mut reach = 4;
+    if running[guess] > x {
+        hi = guess;
+        while hi > 0 {
+            let at = hi.saturating_sub(reach);
+            if running[at] <= x {
+                lo = at + 1;
+                break;
+            }
+            hi = at;
+            reach *= 4;
+        }
+    } else {
+        lo = guess + 1;
+        while lo < n {
+            let at = (lo + reach).min(n - 1);
+            if running[at] > x {
+                hi = at;
+                break;
+            }
+            lo = at + 1;
+            reach *= 4;
+        }
+    }
+    match lo + running[lo..hi].partition_point(|&t| t <= x) {
+        k if k < n => k,
+        _ => slot_at(running, x),
+    }
 }
 
-impl Choices<'_> {
+/// The steps a walk can take from one node: a list per [`Side`] (the second
+/// empty for one side).
+#[derive(Clone, Copy)]
+struct Choices<'a>([List<'a>; 2]);
+
+impl<'a> Choices<'a> {
     /// One step, by weight; `None` at a dead end.
+    #[inline(always)]
     fn draw(&self, rng: &mut ChaCha8Rng) -> Option<u32> {
-        let [a, b] = self.nodes;
-        let Some([ra, rb]) = self.running else {
-            let n = a.len() + b.len();
-            if n == 0 {
-                return None;
-            }
-            // Sampled as a u64, not a usize: `gen_range` over usize draws
-            // 64 bits on 64-bit targets and 32 on wasm32, so the same seed
-            // would walk differently in the browser.
-            let k = rng.gen_range(0..n as u64) as usize;
-            return Some(if k < a.len() { a[k] } else { b[k - a.len()] });
+        let [a, b] = &self.0;
+        let (Some(ra), rb) = (a.running, b.running.unwrap_or(&[])) else {
+            let (na, nb) = (a.nodes.len(), b.nodes.len());
+            let k = pick(rng, na + nb)?;
+            return Some(if k < na { a.nodes[k] } else { b.nodes[k - na] });
         };
-        let total = |r: &[f64]| r.last().copied().unwrap_or(0.0);
-        let (ta, tb) = (total(ra), total(rb));
+        let (ta, tb) = (a.total(), b.total());
         if ta + tb <= 0.0 {
             return None;
         }
         let x = rng.gen::<f64>() * (ta + tb);
         Some(if x < ta || tb == 0.0 {
-            a[slot_at(ra, x)]
+            a.nodes[slot_near(ra, x)]
         } else {
-            b[slot_at(rb, x - ta)]
+            b.nodes[slot_near(rb, x - ta)]
         })
     }
 
-    /// One step, by weight times `bias`, a number in `[0, 1]` that is at least
-    /// `least`; `None` at a dead end.
+    /// One step from a node the walk reached from `previous`, by weight times
+    /// `bias`; `None` at a dead end. `to_look` is this node's lists, and
+    /// `reached` those of the nodes one step from `previous`, to look nodes
+    /// up in; `exact` is [`Self::draw_exact`].
+    ///
+    /// The step back is drawn apart (KnightKing's outlier): it is one node,
+    /// so what its bias has above the others' is a share of the whole that is
+    /// known at once, however large, and is taken first. The rest is
+    /// rejection sampling below the larger of the other two biases, where
+    /// most steps are kept, unless that is a bias few steps have. So after
+    /// `tries` refusals one step is drawn exactly, which leaves the
+    /// distribution as it is and bounds the time.
+    #[allow(clippy::too_many_arguments)]
     fn draw_biased(
         &self,
         rng: &mut ChaCha8Rng,
-        least: f64,
-        bias: impl Fn(u32) -> f64,
+        bias: Bias,
+        previous: u32,
+        to_look: impl FnOnce() -> [Look<'a>; 2],
+        reached: [Look; 2],
+        tries: Option<usize>,
+        exact: impl FnOnce(&mut ChaCha8Rng) -> Option<u32>,
     ) -> Option<u32> {
-        for _ in 0..TRIES {
+        let is_near = |v: u32| reached.iter().any(|r| r.has(v));
+        let under = bias.back.min(1.0);
+        let least = under.min(bias.near).min(bias.far);
+        // What the step back weighs above the rest, over their weight.
+        let mut above = 0.0;
+        if bias.back > 1.0 {
+            let total: f64 = self.0.iter().map(List::total).sum();
+            if total > 0.0 {
+                let back: f64 = to_look().iter().map(|l| l.weight_to(previous)).sum();
+                above = back / total * (bias.back - 1.0);
+            }
+        }
+        let tries = tries.unwrap_or_else(|| {
+            let here = self.0[0].nodes.len() + self.0[1].nodes.len();
+            let there = reached[0].list.nodes.len() + reached[1].list.nodes.len();
+            tries_before(here.min(there))
+        });
+        for _ in 0..tries {
+            if above > 0.0 && rng.gen::<f64>() * (1.0 + above) < above {
+                return Some(previous);
+            }
             let v = self.draw(rng)?;
             let x = rng.gen::<f64>();
             // Below the least bias, no need to look up which it is.
-            if x < least || x < bias(v) {
+            let keep = x < least
+                || x < match () {
+                    _ if v == previous => under,
+                    _ if is_near(v) => bias.near,
+                    _ => bias.far,
+                };
+            if keep {
                 return Some(v);
             }
         }
-        let [a, b] = self.nodes;
-        let mut running = Vec::with_capacity(a.len() + b.len());
+        exact(rng)
+    }
+
+    /// [`Self::draw_biased`] in one draw, the lists and `reached` being in
+    /// ascending order. The nodes with another bias than
+    /// `far` cut each list into runs of edges of one bias; the draw falls in
+    /// a run, then on an edge of it. They are found from the shorter side: by
+    /// looking each neighbour up among `reached`, or each of those among the
+    /// neighbours.
+    #[inline(never)]
+    fn draw_exact(
+        &self,
+        rng: &mut ChaCha8Rng,
+        bias: Bias,
+        previous: u32,
+        reached: [&[u32]; 2],
+    ) -> Option<u32> {
+        let whole: f64 = self.0.iter().map(List::total).sum();
+        if whole <= 0.0 {
+            return None;
+        }
+        // Each run: its list, its edges, its bias; and their running total.
+        let mut runs: Vec<(&List, usize, usize, f64)> = Vec::new();
+        let mut running: Vec<f64> = Vec::new();
         let mut total = 0.0;
-        for (side, nodes) in self.nodes.iter().enumerate() {
-            let mut before = 0.0;
-            for (k, &v) in nodes.iter().enumerate() {
-                let weight = self.running.map_or(1.0, |r| {
-                    let upto = r[side][k];
-                    upto - std::mem::replace(&mut before, upto)
-                });
+        for list in &self.0 {
+            let mut add = |lo: usize, hi: usize, bias: f64| {
+                let weight = list.weight(lo, hi) / whole * bias;
                 if weight > 0.0 {
-                    total += weight * bias(v);
+                    total += weight;
+                    runs.push((list, lo, hi, bias));
+                    running.push(total);
                 }
-                running.push(total);
+            };
+            // The edges before `done` are in a run.
+            let mut done = 0;
+            let mut other = |lo: usize, hi: usize, v: u32| {
+                add(done, lo, bias.far);
+                let own = if v == previous { bias.back } else { bias.near };
+                add(lo, hi, own);
+                done = hi;
+            };
+            let nodes = list.nodes;
+            if nodes.len() <= reached[0].len() + reached[1].len() {
+                let (mut lo, mut at) = (0, [0; 2]);
+                while lo < nodes.len() {
+                    let v = nodes[lo];
+                    let hi = lo + nodes[lo..].iter().take_while(|&&x| x == v).count();
+                    let mut near = false;
+                    for (r, at) in reached.iter().zip(&mut at) {
+                        *at = seek(r, *at, v);
+                        near |= r.get(*at) == Some(&v);
+                    }
+                    if v == previous || near {
+                        other(lo, hi, v);
+                    }
+                    lo = hi;
+                }
+            } else {
+                // The three ascending lists of nodes that are not far, as one.
+                let mut rest = [reached[0], reached[1], &[previous][..]];
+                let mut from = 0;
+                while let Some(v) = rest.iter().filter_map(|r| r.first().copied()).min() {
+                    for r in rest.iter_mut() {
+                        *r = &r[r.iter().take_while(|&&x| x == v).count()..];
+                    }
+                    let lo = seek(nodes, from, v);
+                    let hi = lo + nodes[lo..].iter().take_while(|&&x| x == v).count();
+                    if lo < hi {
+                        other(lo, hi, v);
+                    }
+                    from = hi;
+                }
             }
+            add(done, nodes.len(), bias.far);
         }
         if total <= 0.0 {
             // Every step's bias is too small for a float beside the largest,
             // which only steps of one kind can have: they weigh the same.
             return self.draw(rng);
         }
-        let k = slot_at(&running, rng.gen::<f64>() * total);
-        Some(if k < a.len() { a[k] } else { b[k - a.len()] })
+        let x = rng.gen::<f64>() * total;
+        let k = slot_at(&running, x);
+        let (list, lo, hi, bias) = runs[k];
+        let before = if k == 0 { 0.0 } else { running[k - 1] };
+        Some(list.at(lo, hi, (x - before) / bias * whole))
     }
 }
 
-/// A worker's buffers, for the neighbours that have to be gathered.
+/// [`Side::look`] on each side.
+#[inline(always)]
+fn looks<'b>(
+    first: &'b Side,
+    second: Option<&'b Side>,
+    u: u32,
+    [a, b]: &'b mut [Gathered; 2],
+) -> [Look<'b>; 2] {
+    let b = second.map_or(Look::NOTHING, |s| s.look(u, b));
+    [first.look(u, a), b]
+}
+
+/// [`Choices::draw_exact`] at `u`, from the lists in ascending order.
+#[inline(never)]
+fn draw_exact(
+    rng: &mut ChaCha8Rng,
+    bias: Bias,
+    first: &Side,
+    second: Option<&Side>,
+    u: u32,
+    previous: u32,
+) -> Option<u32> {
+    // Nothing is allocated for lists that are kept.
+    let [mut a, mut b, mut c, mut d] = [const { Gathered::new() }; 4];
+    let here = [
+        first.list(u, &mut a),
+        second.map_or(List::default(), |s| s.list(u, &mut b)),
+    ];
+    let reached = [
+        first.list(previous, &mut c).nodes,
+        second.map_or(&[][..], |s| s.list(previous, &mut d).nodes),
+    ];
+    Choices(here).draw_exact(rng, bias, previous, reached)
+}
+
+/// The first place from `from` on in the ascending `list` whose value is at
+/// least `v`: near `from`, few values are read.
+#[inline]
+fn seek(list: &[u32], from: usize, v: u32) -> usize {
+    let rest = &list[from..];
+    let mut reach = 1;
+    while reach < rest.len() && rest[reach - 1] < v {
+        reach *= 2;
+    }
+    let lo = reach / 2;
+    let hi = reach.min(rest.len());
+    from + lo + rest[lo..hi].partition_point(|&x| x < v)
+}
+
+/// One of `n`, each as likely; `None` of none.
+#[inline(always)]
+fn pick(rng: &mut ChaCha8Rng, n: usize) -> Option<usize> {
+    // Sampled as a u64, not a usize: `gen_range` over usize draws 64 bits on
+    // 64-bit targets and 32 on wasm32, so the same seed would walk differently
+    // in the browser.
+    (n > 0).then(|| rng.gen_range(0..n as u64) as usize)
+}
+
+/// A worker's buffers, for the lists that have to be gathered.
 #[derive(Default)]
 struct Scratch {
-    here: [Vec<u32>; 2],
-    before: [Vec<u32>; 2],
+    here: [Gathered; 2],
+    look: [Gathered; 2],
+    before: [Gathered; 2],
 }
 
 /// [`random_walk_masked`], stepping as `options` says, and with `weights` (one
@@ -328,6 +894,10 @@ struct Scratch {
 /// A restart is a step like any other, whose node is the walk's start. It is
 /// drawn before an edge is, so a walk at a dead end stops there unless that
 /// step restarts.
+///
+/// # Panics
+///
+/// If `weights` is not one per edge.
 #[allow(clippy::too_many_arguments)]
 pub fn random_walk_with(
     topo: &Topology,
@@ -339,23 +909,36 @@ pub fn random_walk_with(
     seed: Option<u64>,
     options: WalkOptions,
 ) -> Walks {
-    let bias = Bias::of(options.return_factor, options.in_out_factor);
-    // Weights and neighbour lookups are read from the kept edges alone; a
-    // plain walk tests the mask as it goes, with nothing to build.
-    if let Some(m) = mask.filter(|_| weights.is_some() || bias.is_some()) {
-        let kept = topo.kept_edges(m);
-        let weights = weights.map(|w| kept.gather(w));
-        return random_walk_with(
-            &kept.topology,
-            None,
-            weights.as_deref(),
-            starts,
-            steps,
-            walks_per_node,
-            seed,
-            options,
-        );
+    walks_trying(
+        topo,
+        mask,
+        weights,
+        starts,
+        steps,
+        walks_per_node,
+        seed,
+        options,
+        None,
+    )
+}
+
+/// [`random_walk_with`]; the tests set `tries` ([`Choices::draw_biased`]).
+#[allow(clippy::too_many_arguments)]
+fn walks_trying(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    weights: Option<&[f64]>,
+    starts: &[u32],
+    steps: u32,
+    walks_per_node: u32,
+    seed: Option<u64>,
+    options: WalkOptions,
+    tries: Option<usize>,
+) -> Walks {
+    if let Some(w) = weights {
+        assert_eq!(w.len(), topo.n_edges(), "one weight per edge");
     }
+    let bias = Bias::of(options.return_factor, options.in_out_factor);
     let n = topo.n_nodes();
     let seed = seed.unwrap_or(DEFAULT_SEED);
     let starts: Vec<u32> = starts
@@ -365,26 +948,37 @@ pub fn random_walk_with(
         .collect();
     let per_start = walks_per_node as usize;
     let walks = starts.len() * per_start;
-    // Looking a node up among another's neighbours is a binary search once
-    // they are sorted, which reads every edge: worth it for as many steps as
-    // there are nodes, while a few walks on a large graph read the lists as
-    // they are.
-    let sort = bias.is_some() && walks.saturating_mul(steps as usize) >= n;
-    let side = |adj| Side::new(adj, weights, sort);
-    let sides: Vec<Side> = match options.direction {
-        Direction::Out => vec![side(topo.out())],
-        Direction::In => vec![side(topo.incoming())],
-        Direction::Both => vec![side(topo.out()), side(topo.incoming())],
-    };
-    // A masked walk reads edge rows: build them before the loop, not inside
-    // a worker.
-    if mask.is_some() {
-        for s in &sides {
-            let _ = &s.adj.edge_ids[..];
-        }
-    }
 
-    let (first, second) = (&sides[0], sides.get(1));
+    let weights = weights.map(|w| (w, scale_of(w)));
+    let side = |adj, sorted| Side::new(adj, mask, weights, sorted || bias.is_some());
+    // The order of a list is part of which walk a seed names. A weighted walk
+    // against the edges a mask keeps reads them as a transpose of those edges
+    // has them, in ascending order.
+    let sorted_in = mask.is_some() && weights.is_some();
+    let (first, second) = match options.direction {
+        Direction::Out => (side(topo.out(), false), None),
+        Direction::In => (side(topo.incoming(), sorted_in), None),
+        Direction::Both => (
+            side(topo.out(), false),
+            Some(side(topo.incoming(), sorted_in)),
+        ),
+    };
+    // A step along any edge at all needs no list: the neighbours are counted,
+    // and the pick alone is read. In a long compressed segment that is a
+    // decode up to it, so there a list is used after all when the lists of the
+    // whole graph (4 bytes a slot) would take no more memory than the walks'
+    // own rows (20 bytes a step).
+    let any_edge = mask.is_none() && weights.is_none();
+    let slots = first.adj.n_slots() + second.as_ref().map_or(0, |s| s.adj.n_slots());
+    let many = walks.saturating_mul(steps as usize).saturating_mul(5) >= slots;
+    let decode_up_to = match first.adj.is_packed() && many {
+        true => LONG_SEGMENT,
+        false => u32::MAX,
+    };
+    let nth = |s: &Side, u: u32, k: usize, buf: &mut Gathered| match s.adj.degree(u) {
+        d if d < decode_up_to => s.adj.nth_neighbor(u, k),
+        _ => s.list(u, buf).nodes.get(k).copied(),
+    };
 
     // The nodes of walk `id`, its start first, appended to `nodes`.
     let walk = |id: usize, nodes: &mut Vec<u32>, scratch: &mut Scratch| {
@@ -400,58 +994,36 @@ pub fn random_walk_with(
                 nodes.push(cur);
                 continue;
             }
-            // Any edge at all, as likely as another: the neighbours are counted,
-            // which takes no decode of a compressed segment, and only the pick
-            // is decoded up to.
-            if mask.is_none() && weights.is_none() && (bias.is_none() || previous.is_none()) {
-                let a = first.adj.degree(cur) as u64;
-                let b = second.map_or(0, |s| s.adj.degree(cur) as u64);
-                if a + b == 0 {
-                    break; // dead end — the walk stops here
-                }
-                let k = rng.gen_range(0..a + b);
-                let next = match second {
-                    Some(s) if k >= a => s.adj.nth_neighbor(cur, (k - a) as usize),
-                    _ => first.adj.nth_neighbor(cur, k as usize),
-                };
-                previous = Some(cur);
-                cur = next.expect("a slot of the segment");
-                nodes.push(cur);
-                continue;
-            }
             let [here, there] = &mut scratch.here;
-            let choices = Choices {
-                nodes: [
-                    first.neighbors(cur, mask, here),
-                    second.map_or(&[], |s| s.neighbors(cur, mask, there)),
-                ],
-                running: weights
-                    .map(|_| [first.totals(cur), second.map_or(&[][..], |s| s.totals(cur))]),
-            };
-            let next = match (bias, previous) {
-                (Some(b), Some(t)) => {
-                    let mut near: [&[u32]; 2] = [&[]; 2];
-                    for (i, (s, buf)) in sides.iter().zip(&mut scratch.before).enumerate() {
-                        near[i] = s.reached(t, buf);
+            let next = if any_edge && bias.is_none() {
+                let a = first.adj.degree(cur) as usize;
+                let b = second.as_ref().map_or(0, |s| s.adj.degree(cur) as usize);
+                pick(&mut rng, a + b).and_then(|k| match &second {
+                    Some(s) if k >= a => nth(s, cur, k - a, there),
+                    _ => nth(&first, cur, k, here),
+                })
+            } else {
+                let choices = Choices([
+                    first.choices(cur, here),
+                    second
+                        .as_ref()
+                        .map_or(List::default(), |s| s.choices(cur, there)),
+                ]);
+                match bias.zip(previous) {
+                    None => choices.draw(&mut rng),
+                    Some((bias, previous)) => {
+                        let second = second.as_ref();
+                        choices.draw_biased(
+                            &mut rng,
+                            bias,
+                            previous,
+                            || looks(&first, second, cur, &mut scratch.look),
+                            looks(&first, second, previous, &mut scratch.before),
+                            tries,
+                            |rng| draw_exact(rng, bias, &first, second, cur, previous),
+                        )
                     }
-                    let is_near = |v: u32| {
-                        sides.iter().zip(near).any(|(s, list)| match s.is_sorted() {
-                            true => list.binary_search(&v).is_ok(),
-                            false => list.contains(&v),
-                        })
-                    };
-                    let least = b.back.min(b.near).min(b.far);
-                    choices.draw_biased(&mut rng, least, |v| {
-                        if v == t {
-                            b.back
-                        } else if is_near(v) {
-                            b.near
-                        } else {
-                            b.far
-                        }
-                    })
                 }
-                _ => choices.draw(&mut rng),
             };
             let Some(next) = next else {
                 break; // dead end — the walk stops here
@@ -481,6 +1053,9 @@ pub fn random_walk_with(
             (nodes, lens)
         })
         .collect();
+
+    // The lists go before the rows come, so that the two never add up.
+    drop((first, second));
 
     let rows = runs.iter().map(|(nodes, _)| nodes.len()).sum();
     let mut walk_id = Vec::with_capacity(rows);
@@ -706,6 +1281,37 @@ mod tests {
             };
             let w = random_walk_with(&t, None, None, &[0], 4, 1, None, options);
             assert_eq!(w.node, vec![0, 1, 0, 1, 0]);
+        }
+    }
+
+    /// The two searches of the running totals agree on every draw: weights
+    /// alike, skewed, and mostly 0, in short and long lists.
+    #[test]
+    fn a_search_from_the_guess_finds_the_same_slot() {
+        for n in [1usize, 2, 15, 16, 17, 100, 5_000] {
+            let kinds: [&dyn Fn(usize) -> f64; 4] = [
+                &|i| 1.0 + (i % 3) as f64,
+                &|i| 1.5f64.powi((i * 7919 % n) as i32 % 60),
+                &|i| if i == n / 3 { 1e9 } else { 1e-3 },
+                &|i| if i % 97 == n % 97 || i == 0 { 1.0 } else { 0.0 },
+            ];
+            for (kind, weight) in kinds.iter().enumerate() {
+                let mut total = 0.0;
+                let running: Vec<f64> = (0..n)
+                    .map(|i| {
+                        total += weight(i);
+                        total
+                    })
+                    .collect();
+                let draws = (0..2_000).map(|i| total * i as f64 / 2_000.0);
+                // On and beside each total, and the total itself.
+                let edges = running.iter().flat_map(|&t| [t, t.next_down()]);
+                for x in draws.chain(edges) {
+                    let slot = slot_near(&running, x);
+                    assert_eq!(slot, slot_at(&running, x), "{n} {kind} {x}");
+                    assert!(weight(slot) > 0.0);
+                }
+            }
         }
     }
 

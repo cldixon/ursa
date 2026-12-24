@@ -7,7 +7,7 @@
 //! labels for the sides: where every edge runs from one side to the other,
 //! only the sources share out-neighbours and only the destinations share
 //! in-neighbours, so the direction chooses the side. The pairs come from
-//! [`pairs_sharing_a_neighbor`], and each is kept once.
+//! [`super::pairs_sharing_a_neighbor`]'s kernel, each from one of its ends.
 //!
 //! **The sides** are a two-colouring of the undirected view: the first node of
 //! each component in node order is on side 0, and every other node on the side
@@ -26,7 +26,7 @@
 //! nodes; the other two are serial, the sides in time proportional to the
 //! nodes and edges.
 
-use super::similarity::{pairs_sharing_a_neighbor, NeighborLists};
+use super::similarity::{pairs_of_each, NeighborLists, Tally};
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// What an edge of a projection weighs. `N(a)` is the set of nodes of the
@@ -85,7 +85,7 @@ pub struct Projection {
 ///
 /// Parallel edges count once and self-loops not at all. A neighbour joined to
 /// `d` nodes makes `d (d - 1) / 2` pairs. `degree_cutoff` is
-/// [`pairs_sharing_a_neighbor`]'s: a pair that shares only neighbours joined
+/// [`super::pairs_sharing_a_neighbor`]'s: a pair that shares only neighbours joined
 /// to more nodes than that is left out, and the others keep their full count
 /// and weight.
 pub fn bipartite_projection(
@@ -97,38 +97,57 @@ pub fn bipartite_projection(
     direction: Direction,
 ) -> Projection {
     let lists = NeighborLists::build(topo, mask, None, direction);
-    let size = |u: u32| lists.neighbors(u).len() as f64;
-    let rows = pairs_sharing_a_neighbor(
-        &lists,
-        None,
-        degree_cutoff,
-        |z, _, _| match metric {
-            // Two nodes share `z`, so it has at least two holders.
-            ProjectionMetric::Newman => 1.0 / (lists.holders(z).len() as f64 - 1.0),
-            _ => 0.0,
-        },
-        |a, pairs, out| {
-            for p in pairs.iter() {
-                if p.other <= a || p.shared < min_shared {
-                    continue;
-                }
-                let shared = f64::from(p.shared);
-                let weight = match metric {
-                    ProjectionMetric::Count => shared,
-                    ProjectionMetric::Jaccard => shared / (size(a) + size(p.other) - shared),
-                    ProjectionMetric::Overlap => shared / size(a).min(size(p.other)),
-                    ProjectionMetric::Newman => p.weight,
-                };
-                out.push((a, p.other, weight, p.shared));
-            }
-        },
-    );
+    let rows = match metric {
+        // The one whose weight is not made of counts.
+        ProjectionMetric::Newman => {
+            projected::<[f64; 2]>(&lists, metric, min_shared, degree_cutoff)
+        }
+        _ => projected::<u32>(&lists, metric, min_shared, degree_cutoff),
+    };
     Projection {
         src: rows.iter().map(|r| topo.node_of_original(r.0)).collect(),
         dst: rows.iter().map(|r| topo.node_of_original(r.1)).collect(),
         weight: rows.iter().map(|r| r.2).collect(),
         shared: rows.iter().map(|r| r.3).collect(),
     }
+}
+
+/// [`bipartite_projection`]'s rows `(src, dst, weight, shared)`, by original
+/// ids, what two nodes share added up as a `C`.
+fn projected<C: Tally>(
+    lists: &NeighborLists,
+    metric: ProjectionMetric,
+    min_shared: u32,
+    degree_cutoff: Option<u32>,
+) -> Vec<(u32, u32, f64, u32)> {
+    let size = |u: u32| lists.neighbors(u).len() as f64;
+    pairs_of_each::<C, _, _>(
+        lists,
+        None,
+        degree_cutoff,
+        true,
+        |z, _, _| match metric {
+            // Two nodes share `z`, so it has at least two holders.
+            ProjectionMetric::Newman => 1.0 / (lists.holders(z).len() as f64 - 1.0),
+            _ => 0.0,
+        },
+        |a, pairs, out| {
+            let mine = size(a);
+            pairs.for_each(|p| {
+                if p.shared < min_shared {
+                    return;
+                }
+                let shared = f64::from(p.shared);
+                let weight = match metric {
+                    ProjectionMetric::Count => shared,
+                    ProjectionMetric::Jaccard => shared / (mine + size(p.other) - shared),
+                    ProjectionMetric::Overlap => shared / mine.min(size(p.other)),
+                    ProjectionMetric::Newman => p.weight,
+                };
+                out.push((a, p.other, weight, p.shared));
+            });
+        },
+    )
 }
 
 /// The graph has a cycle of an odd number of edges, so its nodes do not split
