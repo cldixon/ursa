@@ -337,7 +337,7 @@ FROM GRAPH_TABLE (karate
 └───────┘
 ```
 
-`EXPLAIN` shows the plan: each edge followed on the index is a `PathSearchExec` of one edge (`-[]->{1,1}`), a search that stops at its last node says `, targets`, and `EXPLAIN ANALYZE` counts how many paths each one extended (`expanded=`). Edges are joined instead, as in a plain SQL join of the edge and vertex tables, when:
+`EXPLAIN` shows the plan: a chain of single edges from a bound node is one `PatternExpandExec` (`match=()-[]->()-[]->()`), which also reads the properties of the nodes it reaches and stops at a `LIMIT`; any other edge followed on the index is a `PathSearchExec` of one edge (`-[]->{1,1}`), a search that stops at its last node says `, targets`, and `EXPLAIN ANALYZE` counts how many paths each one extended (`expanded=`). Edges are joined instead, as in a plain SQL join of the edge and vertex tables, when:
 
 - no node of the path is bound (a condition such as `a.club = 'Officer'` keeps nodes, but does not name them);
 - the query reads an edge's columns (`e.since`): that edge, and the edges beyond it, are joined;

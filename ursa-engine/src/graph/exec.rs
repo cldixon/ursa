@@ -61,6 +61,7 @@
 //! In a database, they are stored with the index on disk too, so a weighted
 //! query over a stored index in a later process reads no edges either.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -72,7 +73,7 @@ use datafusion::arrow::compute::SortOptions;
 use datafusion::arrow::compute::{cast, cast_with_options, concat, CastOptions};
 use datafusion::arrow::compute::{filter, filter_record_batch};
 use datafusion::arrow::datatypes::DataType;
-use datafusion::arrow::record_batch::RecordBatch;
+use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use datafusion::catalog::Session;
 use datafusion::common::config::ConfigOptions;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
@@ -120,8 +121,10 @@ use super::node::{
     WEIGHTED_SOURCE,
 };
 use super::path_search::{self, PathSearchNode, Search};
+use super::pattern_expand::PatternExpandExec;
 use super::projection::{self, Columns};
 use super::schema_metadata::{SchemaMetadataExec, SchemaMetadataNode};
+use super::shared_search::SharedSearch;
 use super::subgraph::{self, Subgraph};
 use super::traversal::{self, NodeLabels, Traversal, TraversalParam, TraversalParamType};
 use super::triangles::{TriangleExec, TriangleNode};
@@ -129,9 +132,41 @@ use super::walk_count::{WalkCountExec, WalkCountNode};
 use crate::notices::{NoticeLevel, Notifier};
 use crate::options::IndexLayout;
 
-/// Plans Ursa's graph nodes.
-#[derive(Debug)]
-pub struct GraphPlanner;
+/// The fingerprints of an index's edges and of its vertex keys.
+type HeldKey = (String, Option<String>);
+
+/// Plans Ursa's graph nodes. One plans one query.
+#[derive(Debug, Default)]
+pub struct GraphPlanner {
+    /// Where the session keeps the index of each edge input asked about so
+    /// far, by its fingerprint and its vertex keys': the searches of a
+    /// pattern read one index, and each look asks a remote store for the
+    /// identity of every file (URSA-79).
+    held: tokio::sync::Mutex<HashMap<HeldKey, Option<IndexHeld>>>,
+}
+
+impl GraphPlanner {
+    /// [`held_index`], looked up once a planner for each index.
+    async fn held(
+        &self,
+        shape: &Edges,
+        input: &Arc<dyn ExecutionPlan>,
+        session: &dyn Session,
+    ) -> Option<IndexHeld> {
+        let edges = shape.fingerprint.clone()?;
+        let vertices = match &shape.vertices {
+            Some(v) => Some(v.fingerprint.clone()?),
+            None => None,
+        };
+        let mut held = self.held.lock().await;
+        if let Some(&held) = held.get(&(edges.clone(), vertices.clone())) {
+            return held;
+        }
+        let found = held_index(shape, input, session).await;
+        held.insert((edges, vertices), found);
+        found
+    }
+}
 
 #[async_trait]
 impl ExtensionPlanner for GraphPlanner {
@@ -173,14 +208,18 @@ impl ExtensionPlanner for GraphPlanner {
         if let Some(node) = node.as_any().downcast_ref::<PathSearchNode>() {
             let unique = unique(&node.graph, &node.source, &node.destination);
             let mut exec = plan_path_search(node, logical_inputs, physical_inputs, unique)?;
-            exec.held = held_index(&exec.shape.edges, &exec.input, session_state).await;
+            exec.held = self
+                .held(&exec.shape.edges, &exec.input, session_state)
+                .await;
             return Ok(Some(Arc::new(exec)));
         }
         if let Some(count) = node.as_any().downcast_ref::<WalkCountNode>() {
             let node = &count.search;
             let unique = unique(&node.graph, &node.source, &node.destination);
             let mut exec = plan_path_search(node, logical_inputs, physical_inputs, unique)?;
-            exec.held = held_index(&exec.shape.edges, &exec.input, session_state).await;
+            exec.held = self
+                .held(&exec.shape.edges, &exec.input, session_state)
+                .await;
             return Ok(Some(Arc::new(WalkCountExec::new(count, exec))));
         }
         if let Some(node) = node.as_any().downcast_ref::<TriangleNode>() {
@@ -472,6 +511,7 @@ fn plan_path_search(
             },
             search: node.search,
             known_only: node.known_only,
+            number: node.number,
             columns: Columns::all(Arc::new(node.schema().as_arrow().clone())),
         },
         Arc::clone(&physical_inputs[0]),
@@ -487,6 +527,8 @@ pub(super) struct PathShape {
     pub(super) edges: Edges,
     pub(super) search: Search,
     pub(super) known_only: bool,
+    /// Which search of the lowered pattern it is ([`PathSearchNode`]'s).
+    pub(super) number: u64,
     /// The columns of the result it gives (see [`super::projection`]).
     columns: Columns,
 }
@@ -512,6 +554,8 @@ pub struct PathSearchExec {
     /// Whether the edge and vertex inputs are left out of the children: set
     /// by [`CollapseHeldInputs`] when the index is `held`.
     collapsed: bool,
+    /// The result it shares with its copies in the plan (URSA-79).
+    shared: Option<Arc<SharedSearch>>,
     properties: Arc<PlanProperties>,
     metrics: ExecutionPlanMetricsSet,
 }
@@ -536,6 +580,7 @@ impl PathSearchExec {
             targets,
             held: None,
             collapsed: false,
+            shared: None,
             properties,
             metrics: ExecutionPlanMetricsSet::new(),
         }
@@ -550,8 +595,130 @@ impl PathSearchExec {
             self.targets.clone(),
         );
         exec.held = self.held;
+        exec.shared = self.shared.clone();
         exec.collapsed = true;
         exec
+    }
+
+    pub(super) fn graph(&self) -> &str {
+        &self.shape.edges.graph
+    }
+
+    pub(super) fn edges(&self) -> &Edges {
+        &self.shape.edges
+    }
+
+    pub(super) fn input(&self) -> &Arc<dyn ExecutionPlan> {
+        &self.input
+    }
+
+    pub(super) fn starts(&self) -> &Arc<dyn ExecutionPlan> {
+        &self.starts
+    }
+
+    pub(super) fn targets(&self) -> Option<&Arc<dyn ExecutionPlan>> {
+        self.targets.as_ref()
+    }
+
+    pub(super) fn search(&self) -> &Search {
+        &self.shape.search
+    }
+
+    pub(super) fn columns(&self) -> &Columns {
+        &self.shape.columns
+    }
+
+    /// Which search of the lowered pattern it is: its copies have the same
+    /// number, and give the same rows (URSA-79).
+    pub(super) fn number(&self) -> u64 {
+        self.shape.number
+    }
+
+    /// Whether it searches the index `other` does.
+    pub(super) fn same_index(&self, other: &Self) -> bool {
+        let (a, b) = (&self.shape.edges, &other.shape.edges);
+        let keys = |e: &Edges| e.vertices.as_ref().map(|v| v.fingerprint.clone());
+        a.graph == b.graph
+            && a.endpoints == b.endpoints
+            && a.fingerprint.is_some()
+            && a.fingerprint == b.fingerprint
+            && keys(a) == keys(b)
+            && keys(a) != Some(None)
+    }
+
+    /// The vertex table's keys its index's nodes are numbered by, when they
+    /// are one table's, each one row.
+    pub(super) fn numbering_keys(&self) -> Option<&Arc<dyn ExecutionPlan>> {
+        let vertices = self.shape.edges.vertices.as_ref()?;
+        vertices.unique.as_ref().map(|_| &vertices.plan)
+    }
+
+    /// This search, for an operator that runs it itself: its result is no
+    /// longer shared.
+    pub(super) fn alone(&self) -> Self {
+        let mut exec = self.copy(self.shape.clone());
+        exec.shared = None;
+        exec
+    }
+
+    /// This search with its result shared by `shared`.
+    pub(super) fn sharing(&self, shared: Arc<SharedSearch>) -> Self {
+        let mut exec = self.copy(self.shape.clone());
+        exec.shared = Some(shared);
+        exec
+    }
+
+    /// This search with `shape`, over the same inputs.
+    fn copy(&self, shape: PathShape) -> Self {
+        let mut exec = Self::new(
+            shape,
+            Arc::clone(&self.input),
+            Arc::clone(&self.starts),
+            self.targets.clone(),
+        );
+        exec.held = self.held;
+        exec.collapsed = self.collapsed;
+        exec.shared = self.shared.clone();
+        exec
+    }
+
+    /// `, index=stored, sources: 2 files, not read`, when the index was held
+    /// as the search was planned.
+    pub(super) fn fmt_held(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self.held {
+            Some(held) => write!(f, ", index={held}, sources: {}, not read", self.sources()),
+            None => Ok(()),
+        }
+    }
+
+    /// This search over `children`, as [`ExecutionPlan::children`] gives them.
+    pub(super) fn with_children(&self, children: Vec<Arc<dyn ExecutionPlan>>) -> Result<Self> {
+        let expected = self.children().len();
+        if children.len() != expected {
+            return Err(DataFusionError::Internal(format!(
+                "PathSearchExec has {expected} children; got {}",
+                children.len()
+            )));
+        }
+        let mut children = children.into_iter();
+        let mut shape = self.shape.clone();
+        let input = if self.collapsed {
+            Arc::clone(&self.input)
+        } else {
+            let input = children.next().expect("checked above");
+            shape.edges.vertices = shape.edges.vertices.map(|v| VertexInput {
+                plan: children.next().expect("checked above"),
+                ..v
+            });
+            input
+        };
+        let starts = children.next().expect("checked above");
+        let targets = self.targets.as_ref().and_then(|_| children.next());
+        let mut exec = Self::new(shape, input, starts, targets);
+        exec.held = self.held;
+        exec.collapsed = self.collapsed;
+        exec.shared = self.shared.clone();
+        Ok(exec)
     }
 
     /// What the index is built from, for `EXPLAIN`: `2 files`, `1 file and
@@ -603,10 +770,10 @@ impl DisplayAs for PathSearchExec {
             }
         )?;
         write!(f, "{}", self.shape.columns)?;
-        if let Some(held) = self.held {
-            write!(f, ", index={held}, sources: {}, not read", self.sources())?;
+        if self.shared.is_some() {
+            write!(f, ", shared")?;
         }
-        Ok(())
+        self.fmt_held(f)
     }
 }
 
@@ -649,31 +816,7 @@ impl ExecutionPlan for PathSearchExec {
         self: Arc<Self>,
         children: Vec<Arc<dyn ExecutionPlan>>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let expected = self.children().len();
-        if children.len() != expected {
-            return Err(DataFusionError::Internal(format!(
-                "PathSearchExec has {expected} children; got {}",
-                children.len()
-            )));
-        }
-        let mut children = children.into_iter();
-        let mut shape = self.shape.clone();
-        let input = if self.collapsed {
-            Arc::clone(&self.input)
-        } else {
-            let input = children.next().expect("checked above");
-            shape.edges.vertices = shape.edges.vertices.map(|v| VertexInput {
-                plan: children.next().expect("checked above"),
-                ..v
-            });
-            input
-        };
-        let starts = children.next().expect("checked above");
-        let targets = self.targets.as_ref().and_then(|_| children.next());
-        let mut exec = Self::new(shape, input, starts, targets);
-        exec.held = self.held;
-        exec.collapsed = self.collapsed;
-        Ok(Arc::new(exec))
+        Ok(Arc::new(self.with_children(children)?))
     }
 
     /// Only the columns the projection above reads are built (URSA-76; see
@@ -683,19 +826,10 @@ impl ExecutionPlan for PathSearchExec {
         projection: &ProjectionExec,
     ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
         projection::swap(projection, &self.shape.columns, |columns| {
-            let shape = PathShape {
+            Arc::new(self.copy(PathShape {
                 columns,
                 ..self.shape.clone()
-            };
-            let mut exec = Self::new(
-                shape,
-                Arc::clone(&self.input),
-                Arc::clone(&self.starts),
-                self.targets.clone(),
-            );
-            exec.held = self.held;
-            exec.collapsed = self.collapsed;
-            Arc::new(exec)
+            }))
         })
     }
 
@@ -709,24 +843,75 @@ impl ExecutionPlan for PathSearchExec {
                 "PathSearchExec has one partition; asked for {partition}"
             )));
         }
-        let shape = self.shape.clone();
+        let schema = Arc::clone(self.shape.columns.schema());
+        let batches = match &self.shared {
+            // One of its copies runs for them all.
+            Some(shared) => {
+                let given = &shared.columns;
+                let at =
+                    self.shape.columns.within(given).ok_or_else(|| {
+                        DataFusionError::Internal("a shared search's columns".into())
+                    })?;
+                let run = shared
+                    .run
+                    .of(&context, || self.run(given.clone(), &context).boxed());
+                let schema = Arc::clone(&schema);
+                async move {
+                    let batches = run.await.map_err(DataFusionError::Shared)?;
+                    batches
+                        .iter()
+                        .map(|batch| {
+                            Ok(RecordBatch::try_new_with_options(
+                                Arc::clone(&schema),
+                                at.iter().map(|&i| Arc::clone(batch.column(i))).collect(),
+                                &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+                            )?)
+                        })
+                        .collect::<Result<Vec<_>>>()
+                }
+                .boxed()
+            }
+            None => self.run(self.shape.columns.clone(), &context).boxed(),
+        };
+        let run = async move {
+            let batches = batches.await?;
+            Ok::<_, DataFusionError>(futures::stream::iter(batches.into_iter().map(Ok)))
+        };
+        Ok(Box::pin(RecordBatchStreamAdapter::new(
+            schema,
+            futures::stream::once(run).try_flatten(),
+        )))
+    }
+}
+
+impl PathSearchExec {
+    /// The search's rows, with the columns `columns` of its result.
+    fn run(
+        &self,
+        columns: Columns,
+        context: &Arc<TaskContext>,
+    ) -> impl std::future::Future<Output = Result<Vec<RecordBatch>>> + Send + 'static {
+        let shape = PathShape {
+            columns,
+            ..self.shape.clone()
+        };
         let input = Arc::clone(&self.input);
         let starts = Arc::clone(&self.starts);
         let targets = self.targets.clone();
-        let schema = Arc::clone(shape.columns.schema());
-        let expanded = MetricBuilder::new(&self.metrics).counter("expanded", partition);
+        let context = Arc::clone(context);
+        let expanded = MetricBuilder::new(&self.metrics).counter("expanded", 0);
         let max_paths = crate::options::max_paths(context.session_config());
         let notifier = crate::notices::Notifier::of(context.session_config());
-        let run = async move {
+        async move {
             let index = unweighted_index(&shape.edges, input, &context).await?;
             if let Some(notice) =
                 path_search::floor_notice(&shape.search, index.topology.n_nodes(), max_paths)
             {
                 notifier.say(crate::notices::NoticeLevel::On, || notice);
             }
-            let starts = search_keys(&starts, "start nodes", &shape, &context).await?;
+            let starts = search_keys(&starts, "start nodes", &shape.edges, &context).await?;
             let targets = match &targets {
-                Some(t) => Some(search_keys(t, "target nodes", &shape, &context).await?),
+                Some(t) => Some(search_keys(t, "target nodes", &shape.edges, &context).await?),
                 None => None,
             };
             let (batches, n) = crate::run_blocking(move || {
@@ -745,12 +930,8 @@ impl ExecutionPlan for PathSearchExec {
             .await
             .map_err(|e| DataFusionError::Execution(format!("a path search failed: {e}")))??;
             expanded.add(n);
-            Ok::<_, DataFusionError>(futures::stream::iter(batches.into_iter().map(Ok)))
-        };
-        Ok(Box::pin(RecordBatchStreamAdapter::new(
-            schema,
-            futures::stream::once(run).try_flatten(),
-        )))
+            Ok(batches)
+        }
     }
 }
 
@@ -759,18 +940,18 @@ impl ExecutionPlan for PathSearchExec {
 pub(super) async fn search_keys(
     plan: &Arc<dyn ExecutionPlan>,
     what: &str,
-    shape: &PathShape,
+    edges: &Edges,
     context: &Arc<TaskContext>,
 ) -> Result<ArrayRef> {
     let batches = drain(plan, &[0], context).await?;
-    let id_type = &shape.edges.id_type;
+    let id_type = &edges.id_type;
     let mut columns = Vec::with_capacity(batches.len());
     for batch in &batches {
         columns.push(cast(batch[0].as_ref(), id_type).map_err(|_| {
             DataFusionError::Plan(format!(
                 "in GRAPH_TABLE: the {what}' keys ({}) cannot be read as graph '{}''s node ids ({id_type})",
                 batch[0].data_type(),
-                shape.edges.graph
+                edges.graph
             ))
         })?);
     }
@@ -793,7 +974,7 @@ impl QueryPlanner for UrsaQueryPlanner {
         logical_plan: &LogicalPlan,
         session_state: &dyn Session,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        DefaultPhysicalPlanner::with_extension_planners(vec![Arc::new(GraphPlanner)])
+        DefaultPhysicalPlanner::with_extension_planners(vec![Arc::new(GraphPlanner::default())])
             .create_physical_plan(logical_plan, session_state)
             .await
     }
@@ -1738,17 +1919,26 @@ impl PhysicalOptimizerRule for CollapseHeldInputs {
         plan: Arc<dyn ExecutionPlan>,
         _config: &ConfigOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        plan.transform_up(|node| match path_search_of(&node) {
-            Some(exec) if exec.held.is_some() && !exec.collapsed => {
-                let collapsed: Arc<dyn ExecutionPlan> = Arc::new(exec.collapse());
-                Ok(Transformed::yes(
-                    match node.downcast_ref::<WalkCountExec>() {
-                        Some(count) => Arc::new(count.with_search(collapsed)),
-                        None => collapsed,
-                    },
-                ))
+        plan.transform_up(|node| {
+            if let Some(exec) = path_search_of(&node) {
+                if exec.held.is_some() && !exec.collapsed {
+                    let collapsed: Arc<dyn ExecutionPlan> = Arc::new(exec.collapse());
+                    return Ok(Transformed::yes(
+                        match node.downcast_ref::<WalkCountExec>() {
+                            Some(count) => Arc::new(count.with_search(collapsed)),
+                            None => collapsed,
+                        },
+                    ));
+                }
+            } else if let Some(exec) = node.downcast_ref::<PatternExpandExec>() {
+                let root = exec.root();
+                if root.held.is_some() && !root.collapsed {
+                    return Ok(Transformed::yes(
+                        Arc::new(exec.with_root(root.collapse())) as _
+                    ));
+                }
             }
-            _ => Ok(Transformed::no(node)),
+            Ok(Transformed::no(node))
         })
         .map(|t| t.data)
     }
@@ -1906,6 +2096,7 @@ pub(super) fn preserves_order(plan: &Arc<dyn ExecutionPlan>) -> bool {
         if node.downcast_ref::<GraphAlgorithmExec>().is_some()
             || node.downcast_ref::<GraphTraversalExec>().is_some()
             || node.downcast_ref::<PathSearchExec>().is_some()
+            || node.downcast_ref::<PatternExpandExec>().is_some()
         {
             return Ok(TreeNodeRecursion::Jump);
         }

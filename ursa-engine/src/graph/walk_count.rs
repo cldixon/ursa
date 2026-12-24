@@ -266,9 +266,9 @@ impl ExecutionPlan for WalkCountExec {
         let max_rows = crate::options::max_paths(context.session_config());
         let run = async move {
             let index = unweighted_index(&shape.edges, input, &context).await?;
-            let starts = search_keys(&starts, "start nodes", &shape, &context).await?;
+            let starts = search_keys(&starts, "start nodes", &shape.edges, &context).await?;
             let targets = match &targets {
-                Some(t) => Some(search_keys(t, "target nodes", &shape, &context).await?),
+                Some(t) => Some(search_keys(t, "target nodes", &shape.edges, &context).await?),
                 None => None,
             };
             let stop = StopOnDrop(Arc::default());

@@ -129,6 +129,27 @@ impl Columns {
         }
     }
 
+    /// Where each of these columns is among `other`'s, columns of the same
+    /// result; `None` if one is not.
+    pub(crate) fn within(&self, other: &Self) -> Option<Vec<usize>> {
+        self.indices()
+            .map(|c| other.indices().position(|o| o == c))
+            .collect()
+    }
+
+    /// These columns and `other`'s, of the same result.
+    pub(crate) fn union(&self, other: &Self) -> Result<Self> {
+        let all: Vec<usize> = (0..self.full.fields().len())
+            .filter(|&c| self.has(c) || other.has(c))
+            .collect();
+        Self::all(Arc::clone(&self.full)).narrowed(&all)
+    }
+
+    /// The columns given, as indexes into the whole result.
+    pub(crate) fn indices(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.full.fields().len()).filter(|&c| self.has(c))
+    }
+
     /// These columns, without those not in `used` (indexes into
     /// [`Self::schema`], ascending and distinct).
     pub(crate) fn narrowed(&self, used: &[usize]) -> Result<Self> {
