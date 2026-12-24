@@ -744,6 +744,71 @@ async fn notices_say_each_build_store_skip_and_eviction() {
     assert!(taken(&said).is_empty());
 }
 
+/// Where a point query spends its time, at 'all' only (URSA-100): the load's
+/// phases on its own line, then the call's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_point_query_says_its_phases_at_all() {
+    let fixture = Fixture::new(20_000).await;
+    let ctx = open(&fixture.db()).await;
+    ok(&ctx, "SELECT count(*) FROM degree(g)").await;
+    close(ctx);
+
+    let ctx = open(&fixture.db()).await;
+    let said = notices(&ctx, "on").await;
+    let hop = "SELECT count(*) FROM hop(g, seeds => [1], steps => 1)";
+    let quiet = ok(&ctx, hop).await;
+    assert!(taken(&said).is_empty());
+    close(ctx);
+
+    let ctx = open(&fixture.db()).await;
+    let said = notices(&ctx, "all").await;
+    assert_eq!(ok(&ctx, hop).await, quiet);
+    let lines = taken(&said);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    // Each of `parts`, in order.
+    let in_order = |line: &str, parts: &[&str]| {
+        let mut rest = line;
+        for part in parts {
+            let at = rest
+                .find(part)
+                .unwrap_or_else(|| panic!("no {part:?} in {line:?}"));
+            rest = &rest[at + part.len()..];
+        }
+    };
+    assert!(
+        lines[0].starts_with("loaded the index for g ("),
+        "{lines:?}"
+    );
+    in_order(
+        &lines[0],
+        &[
+            " in ",
+            ": opened in ",
+            ", checksums checked in ",
+            ", offsets and ids in ",
+        ],
+    );
+    assert!(lines[1].starts_with("hop on g took "), "{lines:?}");
+    in_order(
+        &lines[1],
+        &[": index ", ", id lookup ", ", search ", ", result rows "],
+    );
+    assert!(!lines[1].contains("exclusions"), "{lines:?}");
+
+    // With nothing to load, and with something left out.
+    ok(
+        &ctx,
+        "SELECT count(*) FROM hop(g, seeds => [1], steps => 1, exclude => [2])",
+    )
+    .await;
+    let lines = taken(&said);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    in_order(
+        &lines[0],
+        &["id lookup ", ", exclusions ", ", search ", ", result rows "],
+    );
+}
+
 /// N29: over a filter the statistics cannot settle, the build notice gives
 /// the rows it reads, not a guess at the edges (#351).
 #[tokio::test(flavor = "multi_thread")]

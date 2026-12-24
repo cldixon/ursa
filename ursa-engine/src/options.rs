@@ -294,7 +294,8 @@ pub enum NoticeLevel {
     /// failed write.
     #[default]
     On,
-    /// Every index build, load and store, however quick.
+    /// Every index build, load and store, however quick, and the phases of a
+    /// load and of a point query.
     All,
 }
 

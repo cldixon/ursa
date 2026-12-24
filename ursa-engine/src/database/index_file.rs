@@ -183,6 +183,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use datafusion::arrow::array::{Array, Int64Array, StringArray};
 use datafusion::arrow::buffer::{BooleanBuffer, Buffer, OffsetBuffer, ScalarBuffer};
@@ -1126,6 +1127,44 @@ pub fn thread_incoming_reads() -> u64 {
 /// used. The chunks are only listed; the in-adjacency's is read when the
 /// topology is first asked for it.
 pub fn read_file(path: &Path, key: &IndexKey) -> Result<Stored, DecodeError> {
+    read_file_timed(path, key, None)
+}
+
+/// Where loading an index file spent its time, for the load's notice at
+/// `ursa.notices = 'all'` (URSA-100).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LoadTimes {
+    /// Opening the file, reading and checking its header, key and section
+    /// table, listing its chunks and mapping it (or reading it whole).
+    pub open: Duration,
+    /// The checksums of the sections checked as it loads.
+    pub checksums: Duration,
+    /// Checking that the arrays are an index: offsets that rise, ids that are
+    /// valid strings, a count of kept rows that is the edges'.
+    pub arrays: Duration,
+}
+
+impl std::fmt::Display for LoadTimes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::notices::phase;
+        write!(
+            f,
+            "opened in {}, checksums checked in {}, offsets and ids in {}",
+            phase(self.open),
+            phase(self.checksums),
+            phase(self.arrays)
+        )
+    }
+}
+
+/// [`read_file`], saying in `times` where the time went; the clock is not read
+/// without it.
+pub fn read_file_timed(
+    path: &Path,
+    key: &IndexKey,
+    mut times: Option<&mut LoadTimes>,
+) -> Result<Stored, DecodeError> {
+    let started = times.is_some().then(Instant::now);
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let len = file.metadata().map_err(|e| e.to_string())?.len();
     let head = read_head(&mut file, len, key)?;
@@ -1135,7 +1174,10 @@ pub fn read_file(path: &Path, key: &IndexKey) -> Result<Stored, DecodeError> {
         true => super::mapped::map(&file, end)?,
         false => super::mapped::read_whole(&file, head.main_len)?,
     };
-    let (topology, ids, main, dropped, deferred) = parse(&head, &data, mapped)?;
+    if let (Some(times), Some(started)) = (times.as_deref_mut(), started) {
+        times.open = started.elapsed();
+    }
+    let (topology, ids, main, dropped, deferred) = parse(&head, &data, mapped, times)?;
     let unverified = mapped.then(|| Arc::new(Unverified::new(data.clone(), deferred)));
     // The in-adjacency's edge ids, stored once a query has derived them
     // (version 7 on, URSA-73).
@@ -1225,7 +1267,7 @@ fn decode_main(
         *word = u64::from_ne_bytes(le);
     }
     let data = Buffer::from_vec(words).slice_with_length(0, main.len());
-    parse(&head, &data, false)
+    parse(&head, &data, false, None)
         .map(|(topology, ids, main, dropped, _)| (topology, ids, main, dropped))
 }
 
@@ -1818,7 +1860,14 @@ type Parsed = (Topology, IdMap, MainPart, Dropped, Vec<Region>);
 /// The index in `data`, the main part `head` describes (and maybe more),
 /// borrowing its arrays. A `mapped` file's edge arrays are not read: their
 /// CRCs come back to be checked later. Every other checksum is checked here.
-fn parse(head: &Head, data: &Buffer, mapped: bool) -> Result<Parsed, DecodeError> {
+/// `times`, if given, is told how long the checks took.
+fn parse(
+    head: &Head,
+    data: &Buffer,
+    mapped: bool,
+    mut times: Option<&mut LoadTimes>,
+) -> Result<Parsed, DecodeError> {
+    let started = times.is_some().then(Instant::now);
     let main_len = head.main_len as usize;
     if data.len() < main_len {
         return Err("the file is truncated".into());
@@ -1858,6 +1907,9 @@ fn parse(head: &Head, data: &Buffer, mapped: bool) -> Result<Parsed, DecodeError
         if bytes[at..body].iter().any(|&b| b != 0) {
             return Err("the padding is not zero".into());
         }
+    }
+    if let (Some(times), Some(started)) = (times.as_deref_mut(), started) {
+        times.checksums = started.elapsed();
     }
 
     let (n_nodes, n_edges) = (head.n_nodes, head.n_edges);
@@ -1983,6 +2035,9 @@ fn parse(head: &Head, data: &Buffer, mapped: bool) -> Result<Parsed, DecodeError
         len: head.main_len,
         crc: head.crc,
     };
+    if let (Some(times), Some(started)) = (times, started) {
+        times.arrays = started.elapsed() - times.checksums;
+    }
     Ok((topology, ids, main, dropped, deferred))
 }
 

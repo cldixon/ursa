@@ -161,7 +161,7 @@ Which notices are printed is `ursa.notices`:
 | Value | Prints |
 |---|---|
 | `on` (the default) | an index build that takes more than a second (when it starts, and when it is done); every index that is not stored or is evicted; a reverse adjacency stored that brings the stored indexes to 90% of the limit or more; a failed write; a `SET` of the limit below what is stored; a limit saved by 0.8 or 0.9; an object of the catalog that is [unavailable](#when-a-file-is-missing) |
-| `all` | also every build, load and store, however quick, and every reverse adjacency stored |
+| `all` | also every build, load and store, however quick, and every reverse adjacency stored; how long a load took to open the file and to check it; and, for each `hop`, `shortest_path` or other traversal, the time in the index, the id lookup, the search and the result's rows |
 | `off` | nothing |
 
 `ursa --quiet` (`-q`) prints no notices; errors are still printed. `ursa.notices` lasts for the session and is not stored in the database.

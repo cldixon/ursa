@@ -291,18 +291,24 @@ fn reverse_accumulate(
 /// once: on graphs larger than cache, that is one memory access per visited edge
 /// instead of up to three.
 ///
-/// The depth is the hop distance plus one, `0.0` while the node is not reached
-/// (a depth is below 2^32, so an `f64` holds it exactly). So the clean state is
-/// all zero bits, and an array rather than a struct is what lets `vec!` take it
-/// zeroed from the allocator: a pass writes only the pages it reaches, where
+/// `SIGMA` and `DELTA` are the bits of an `f64`. `DEPTH` is the hop distance
+/// plus one, 0 while the node is not reached. So the clean state is all zero
+/// bits, and an array of integers rather than a struct is what lets `vec!` take
+/// it zeroed from the allocator: a pass writes only the pages it reaches, where
 /// filling the scratch wrote 24 bytes per node of the graph for each thread
 /// before the first source ran (URSA-100).
-type NodeState = [f64; 3];
+type NodeState = [u64; 3];
 const SIGMA: usize = 0;
 const DELTA: usize = 1;
 const DEPTH: usize = 2;
 
-const CLEAN: NodeState = [0.0; 3];
+const CLEAN: NodeState = [0; 3];
+
+/// Add `x` to the `f64` whose bits `word` holds.
+#[inline(always)]
+fn add_to(word: &mut u64, x: f64) {
+    *word = (f64::from_bits(*word) + x).to_bits();
+}
 
 /// Reusable per-source scratch for unweighted Brandes. Held clean between sources:
 /// every source resets exactly the nodes it visited (recorded in `order`, which
@@ -328,7 +334,7 @@ impl BrandesState for BrandesScratch {
         &self.order
     }
     fn delta(&self, w: u32) -> f64 {
-        self.node[w as usize][DELTA]
+        f64::from_bits(self.node[w as usize][DELTA])
     }
     fn reset(&mut self) {
         for &w in self.order.iter() {
@@ -545,8 +551,8 @@ fn brandes_from(
 ) {
     let BrandesScratch { node, order } = sc;
 
-    node[s as usize][DEPTH] = 1.0;
-    node[s as usize][SIGMA] = 1.0;
+    node[s as usize][DEPTH] = 1;
+    node[s as usize][SIGMA] = 1.0f64.to_bits();
     order.push(s);
 
     let mut head = 0;
@@ -554,18 +560,19 @@ fn brandes_from(
         let v = order[head];
         head += 1;
         let [sv, _, dv] = node[v as usize];
+        let sv = f64::from_bits(sv);
         // Visit each out-neighbour `w`; under a mask, masked-out rows are skipped
         // (the subgraph's shortest-path counts).
         topo.for_each_neighbor(v, Direction::Out, mask, |w| {
             let nw = &mut node[w as usize];
             // First time we reach w: set its depth and enqueue.
-            if nw[DEPTH] == 0.0 {
-                nw[DEPTH] = dv + 1.0;
+            if nw[DEPTH] == 0 {
+                nw[DEPTH] = dv + 1;
                 order.push(w);
             }
             // w is one hop further along a shortest path through v.
-            if nw[DEPTH] == dv + 1.0 {
-                nw[SIGMA] += sv;
+            if nw[DEPTH] == dv + 1 {
+                add_to(&mut nw[SIGMA], sv);
             }
         });
     }
@@ -575,13 +582,15 @@ fn brandes_from(
     // dependency of its own, so the walk stops before it.
     for &w in order[1..].iter().rev() {
         let [sw, dw, dpw] = node[w as usize];
+        let (sw, dw) = (f64::from_bits(sw), f64::from_bits(dw));
         let coeff = (1.0 + dw) / sw;
         topo.for_each_neighbor(w, Direction::In, mask, |v| {
             let nv = &mut node[v as usize];
             // `w` is not the source, so `dpw - 1` is at least 1: never the depth
             // of a node not reached.
-            if nv[DEPTH] == dpw - 1.0 {
-                nv[DELTA] += nv[SIGMA] * coeff;
+            if nv[DEPTH] == dpw - 1 {
+                let sigma = f64::from_bits(nv[SIGMA]);
+                add_to(&mut nv[DELTA], sigma * coeff);
             }
         });
         if let Some(bc) = bc.as_deref_mut() {
