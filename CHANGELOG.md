@@ -61,6 +61,23 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   - On a graph with a cycle, `topological_sort` and `longest_path` are an
     error that names a node on one and points to `find_cycle`.
 
+- **Node similarity and link prediction: `node_similarity`** (URSA-181).
+  Which nodes share the most neighbours, one `(id, other, similarity,
+  shared)` row per pair:
+  - `node_similarity(g, metric => 'jaccard', top_k => 10)` gives each node
+    its most similar others (GDS's `gds.nodeSimilarity`), or those of
+    `seeds`, or every pair from `min_similarity` up. A call with none of
+    these is an error, as it could return every pair of nodes.
+  - `pairs => (SELECT a, b FROM ...)` scores the pairs given, one row each,
+    as NetworkX's link prediction functions do.
+  - The metrics are `jaccard`, `overlap`, `cosine`, `common_neighbors`,
+    `adamic_adar`, `resource_allocation` and `preferential_attachment`; the
+    first three take a `weight`. `degree_cutoff` leaves out the pairs that
+    share only hubs.
+  - Checked against NetworkX 3.7, undirected and directed
+    (`ursa-engine/tests/round8_similarity.rs`).
+    `ursa_core::algo::pairs_sharing_a_neighbor` is the kernel.
+
 - **The open graph as tables: `explorer.nodes` and `explorer.edges`**
   (URSA-29). In the console (`ursa serve`), SQL can read what each graph
   tab shows: `explorer.nodes` has each shown node's `graph` (the tab),

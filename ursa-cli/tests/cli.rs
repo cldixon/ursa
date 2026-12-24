@@ -1372,6 +1372,7 @@ personalized_pagerank,traversal,8,out in both
 topological_sort,traversal,3,out in
 find_cycle,traversal,3,\"\"
 longest_path,traversal,4,out in
+node_similarity,traversal,10,out in both
 algorithms,combinator,3,\"\"
 weakly_connected_component,algorithm,3,\"\"
 strongly_connected_component,algorithm,3,\"\"

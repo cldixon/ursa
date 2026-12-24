@@ -50,6 +50,7 @@ pub mod quadtree;
 mod random_walk;
 mod rng;
 mod robustness;
+mod similarity;
 mod slot_weights;
 mod spanning_tree;
 mod subgraph;
@@ -117,6 +118,10 @@ pub use personalized::personalized_pagerank;
 pub use random_walk::{random_walk, random_walk_masked, Walks};
 pub use robustness::{attack, Attack, AttackOrder};
 pub use spanning_tree::{spanning_tree, Objective};
+pub use similarity::{
+    node_similarity, pair_similarity, pairs_sharing_a_neighbor, NeighborLists, SharedPair,
+    Similarities, SimilarityLimits, SimilarityMetric,
+};
 pub use subgraph::{without_nodes, Subgraph};
 pub use triangle::{
     per_node_triangles, triangle_count, triangles_and_degrees, triangles_only, undirected_view,

@@ -1,7 +1,7 @@
 //! The traversals in SQL: `hop`, `shortest_path`, `distances`, `random_walk`,
 //! `induced_edges`, `max_flow`, `max_flow_edges`, `min_cut`,
-//! `personalized_pagerank`, `topological_sort`, `find_cycle` and
-//! `longest_path`.
+//! `personalized_pagerank`, `node_similarity`, `topological_sort`, `find_cycle`
+//! and `longest_path`.
 //!
 //! A traversal returns rows of its own (reached pairs, path edges, walk
 //! steps), not one row per node, and some of its parameters are sets of node
@@ -36,6 +36,10 @@
 //! bound it, and `max_flow_edges` the flow on each edge. `topological_sort`,
 //! `find_cycle` and `longest_path` (URSA-183) are for dependency graphs: the
 //! first and last need a graph without cycles, and are an error on any other.
+//!
+//! `node_similarity`'s (URSA-181) node parameters are optional: one not given,
+//! or NULL, is a child plan of no rows, and [`Traversal::given`] tells the
+//! call which were, as an empty `seeds` is not the same as none.
 
 use std::sync::Arc;
 
@@ -47,9 +51,10 @@ use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::{
     distances_masked, find_cycle, induced_edges, k_hop_distances_masked, longest_path,
-    max_flow_between, max_flow_edges_between, personalized_pagerank, random_walk_masked,
-    shortest_path_masked, shortest_path_weighted_with_cost_masked, topological_sort, Cyclic,
-    FlowError, PageRankParams, MAX_HOPS_SUPPORTED,
+    max_flow_between, max_flow_edges_between, node_similarity, pair_similarity,
+    personalized_pagerank, random_walk_masked, shortest_path_masked,
+    shortest_path_weighted_with_cost_masked, topological_sort, Cyclic, FlowError, PageRankParams,
+    SimilarityLimits, SimilarityMetric, MAX_HOPS_SUPPORTED,
 };
 use ursa_core::catalog::{
     direction_name, parse_direction, Caveat, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
@@ -73,6 +78,9 @@ pub enum TraversalParamType {
     Nodes,
     /// One node id: a literal or a scalar subquery returning at most one row.
     Node,
+    /// Pairs of node ids: a subquery returning two columns
+    /// (`(SELECT a, b FROM ...)`).
+    Pairs,
     /// A literal or a weight expression, as a catalog function's parameter.
     Param(ParamType),
 }
@@ -98,12 +106,20 @@ impl TraversalParam {
         self
     }
 
-    /// Whether the parameter is a node id or a set of them.
+    /// Whether the parameter is a node id, or a set of them or of pairs of
+    /// them.
     pub fn takes_nodes(&self) -> bool {
-        matches!(
-            self.ty,
-            TraversalParamType::Nodes | TraversalParamType::Node
-        )
+        self.columns() > 0
+    }
+
+    /// How many columns of node ids the parameter's child plan has: 0 for a
+    /// parameter that takes none.
+    pub fn columns(&self) -> usize {
+        match self.ty {
+            TraversalParamType::Nodes | TraversalParamType::Node => 1,
+            TraversalParamType::Pairs => 2,
+            TraversalParamType::Param(_) => 0,
+        }
     }
 
     /// Whether the parameter can take an argument shaped `given`: node ids
@@ -114,6 +130,7 @@ impl TraversalParam {
             TraversalParamType::Node => {
                 !matches!(given, Given::Number | Given::Boolean | Given::List)
             }
+            TraversalParamType::Pairs => given == Given::Query,
             TraversalParamType::Param(ty) => takes(self.name, ty, given),
         }
     }
@@ -134,6 +151,7 @@ impl TraversalParam {
             }
             (None, TraversalParamType::Nodes) => "[<id>, ...]".to_string(),
             (None, TraversalParamType::Node) => "<id>".to_string(),
+            (None, TraversalParamType::Pairs) => PAIRS_QUERY.to_string(),
             (None, TraversalParamType::Param(_)) => "<integer>".to_string(),
         }
     }
@@ -302,6 +320,8 @@ const DAG_DIRECTION: TraversalParam = param(
     "'out': an edge's source comes before its destination (source is needed by destination). \
      'in': its destination comes first (source depends on destination).",
 );
+/// The form of a `pairs =>` argument, for messages.
+pub const PAIRS_QUERY: &str = "(SELECT a, b FROM ...)";
 
 /// Every traversal.
 pub static TRAVERSALS: &[TraversalSpec] = &[
@@ -716,6 +736,100 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
         ],
         strict_ids: true,
     },
+    TraversalSpec {
+        name: "node_similarity",
+        summary: "How alike two nodes are by the neighbours they share: one (id, other, \
+                  similarity, shared) row per pair, shared the number of neighbours in common. \
+                  For each node (or each of seeds) the others it shares a neighbour with, the \
+                  most similar first, ties in the graph's node order; or with pairs, one row \
+                  per pair given, whatever it scores. metric is the score: 'jaccard' (shared \
+                  over the neighbours of either), 'overlap' (over the fewer neighbours of the \
+                  two), 'cosine' (over the square root of the product of the two numbers of \
+                  neighbours), 'common_neighbors' (shared itself), 'adamic_adar' and \
+                  'resource_allocation' (the sum over the shared neighbours of 1 / ln(degree) \
+                  and of 1 / degree, the degree being the number of nodes that have it as a \
+                  neighbour), or 'preferential_attachment' (the product of the two numbers of \
+                  neighbours). Two nodes without neighbours score 0. A neighbour counts once \
+                  however many rows join it, and a self-loop is none. Every pair can be a row, \
+                  so a call needs top_k, a min_similarity above 0, seeds or pairs. A pair is a \
+                  row from each of its ends.",
+        networkx: Some(
+            "nx.jaccard_coefficient(U, pairs), nx.adamic_adar_index, \
+             nx.resource_allocation_index, nx.preferential_attachment and \
+             len(nx.common_neighbors(U, a, b)) (both; NetworkX has no directed form)",
+        ),
+        params: &[
+            param(
+                "seeds",
+                TraversalParamType::Nodes,
+                Some(Value::Null),
+                "The nodes to find similar nodes for: a list, a query of one column, or one id; \
+                 null is every node.",
+            ),
+            param(
+                "pairs",
+                TraversalParamType::Pairs,
+                Some(Value::Null),
+                "The pairs to score: a query of two columns of node ids. Not with seeds, top_k, \
+                 min_similarity or degree_cutoff.",
+            ),
+            param(
+                "metric",
+                TraversalParamType::Param(ParamType::Choice(SimilarityMetric::NAMES)),
+                Some(Value::Str("jaccard")),
+                "The score.",
+            ),
+            param(
+                "top_k",
+                TraversalParamType::Param(ParamType::OptionalCount),
+                Some(Value::Null),
+                "At most this many others per node, the most similar first; null is no limit.",
+            )
+            .within(Range::at_least(1.0)),
+            param(
+                "min_similarity",
+                TraversalParamType::Param(ParamType::OptionalFloat),
+                Some(Value::Null),
+                "Only pairs that score at least this; null is every pair that scores above 0.",
+            )
+            .within(Range::at_least(0.0)),
+            param(
+                "degree_cutoff",
+                TraversalParamType::Param(ParamType::OptionalCount),
+                Some(Value::Null),
+                "Leave out the pairs that share only hubs, neighbours that more than this many \
+                 nodes have, and save the time spent on them. The other pairs keep their full \
+                 score. Null cuts none.",
+            )
+            .within(Range::at_least(1.0)),
+            param(
+                "weight",
+                TraversalParamType::Param(ParamType::Weight),
+                Some(Value::Null),
+                "A non-negative weight per edge, for 'jaccard' (the lesser weights over the \
+                 greater), 'overlap' and 'cosine'; null counts each neighbour once. Parallel \
+                 rows add up; for 'both' the least of a pair's rows counts.",
+            ),
+            param(
+                "direction",
+                TraversalParamType::Param(ParamType::Direction(ALL_DIRECTIONS)),
+                Some(Value::Str("out")),
+                "Compare the nodes by the nodes they point to, by the nodes that point to them, \
+                 or by both (the undirected view).",
+            ),
+        ],
+        outputs: &[
+            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+            out("other", OutputType::Id, Some(provenance::ROLE_NODE)),
+            out(
+                "similarity",
+                OutputType::Float64,
+                Some(provenance::ROLE_METRIC),
+            ),
+            out("shared", OutputType::Int64, None),
+        ],
+        strict_ids: true,
+    },
 ];
 
 /// `max_flow`'s, `max_flow_edges`' and `min_cut`'s parameters.
@@ -809,6 +923,26 @@ pub enum Traversal {
     LongestPath {
         direction: Direction,
     },
+    /// `min_similarity` is kept as its bits, as `damping` is.
+    NodeSimilarity {
+        scope: SimilarityScope,
+        metric: SimilarityMetric,
+        top_k: Option<u32>,
+        min_similarity: Option<u64>,
+        degree_cutoff: Option<u32>,
+        direction: Direction,
+    },
+}
+
+/// Which pairs `node_similarity` scores, by the node parameters given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SimilarityScope {
+    /// Every node against the others.
+    All,
+    /// The nodes of `seeds` against the others.
+    Seeds,
+    /// The pairs of `pairs`.
+    Pairs,
 }
 
 /// `distances`' `max_distance`: a finite number, at least 0. Compared and
@@ -858,6 +992,7 @@ impl Traversal {
             Traversal::TopologicalSort { .. } => "topological_sort",
             Traversal::FindCycle { .. } => "find_cycle",
             Traversal::LongestPath { .. } => "longest_path",
+            Traversal::NodeSimilarity { .. } => "node_similarity",
         };
         lookup(name).expect("every traversal has a spec")
     }
@@ -880,7 +1015,8 @@ impl Traversal {
             | (Traversal::MinCut { direction, .. }, "direction")
             | (Traversal::PersonalizedPageRank { direction, .. }, "direction")
             | (Traversal::TopologicalSort { direction }, "direction")
-            | (Traversal::LongestPath { direction }, "direction") => {
+            | (Traversal::LongestPath { direction }, "direction")
+            | (Traversal::NodeSimilarity { direction, .. }, "direction") => {
                 Value::Str(direction_name(*direction))
             }
             (Traversal::MaxFlow { max_hops, .. }, "max_steps")
@@ -904,7 +1040,79 @@ impl Traversal {
             (Traversal::PersonalizedPageRank { max_iter, .. }, "max_iter") => {
                 Value::UInt(u64::from(*max_iter))
             }
+            (Traversal::NodeSimilarity { metric, .. }, "metric") => Value::Str(metric.name()),
+            (Traversal::NodeSimilarity { top_k: n, .. }, "top_k")
+            | (
+                Traversal::NodeSimilarity {
+                    degree_cutoff: n, ..
+                },
+                "degree_cutoff",
+            ) => n.map_or(Value::Null, |n| Value::UInt(u64::from(n))),
+            (Traversal::NodeSimilarity { min_similarity, .. }, "min_similarity") => {
+                min_similarity.map_or(Value::Null, |x| Value::Float(f64::from_bits(x)))
+            }
             _ => return None,
+        })
+    }
+
+    /// This call, told which of its node parameters were given (in the
+    /// spec's order) and whether it has a weight, which [`resolve`] does not
+    /// see. Only `node_similarity`'s are optional: which it was given says
+    /// what it compares, and what it then needs (URSA-181).
+    pub fn given(self, nodes: &[bool], weighted: bool) -> Result<Traversal> {
+        let Traversal::NodeSimilarity {
+            metric,
+            top_k,
+            min_similarity,
+            degree_cutoff,
+            direction,
+            ..
+        } = self
+        else {
+            return Ok(self);
+        };
+        let f = self.name();
+        if weighted && !metric.takes_weights() {
+            return Err(plan(format!(
+                "{f}(weight =>) needs metric => 'jaccard', 'overlap' or 'cosine'; '{}' has no \
+                 weighted form",
+                metric.name()
+            )));
+        }
+        let scope = match nodes {
+            [seeds, true] => {
+                let with = [
+                    ("seeds", *seeds),
+                    ("top_k", top_k.is_some()),
+                    ("min_similarity", min_similarity.is_some()),
+                    ("degree_cutoff", degree_cutoff.is_some()),
+                ];
+                if let Some((name, _)) = with.iter().find(|(_, given)| *given) {
+                    return Err(plan(format!(
+                        "{f}(pairs =>) returns a row for every pair given, so it takes no \
+                         '{name}'; filter its rows with WHERE instead"
+                    )));
+                }
+                SimilarityScope::Pairs
+            }
+            [true, _] => SimilarityScope::Seeds,
+            _ => SimilarityScope::All,
+        };
+        let bounded = top_k.is_some() || min_similarity.is_some_and(|x| f64::from_bits(x) > 0.0);
+        if scope == SimilarityScope::All && !bounded {
+            return Err(plan(format!(
+                "{f}() can return a row for every pair of nodes, so it needs a limit: top_k => \
+                 10 for each node's ten most similar, min_similarity => above 0, seeds => the \
+                 nodes to compare, or pairs => {PAIRS_QUERY}"
+            )));
+        }
+        Ok(Traversal::NodeSimilarity {
+            scope,
+            metric,
+            top_k,
+            min_similarity,
+            degree_cutoff,
+            direction,
         })
     }
 
@@ -1154,6 +1362,20 @@ fn check(spec: &TraversalSpec, param: &TraversalParam, literal: &Literal) -> Res
                 )))
             }
         },
+        ParamType::Choice(choices) => {
+            let chosen = match literal {
+                Literal::String(s) => choices.iter().find(|c| *c == s),
+                _ => None,
+            };
+            chosen.map(|c| Value::Str(c)).ok_or_else(|| {
+                let options: Vec<String> = choices.iter().map(|o| format!("'{o}'")).collect();
+                plan(format!(
+                    "{}({name} => {literal}) is not supported; use one of {}",
+                    spec.name,
+                    options.join(", ")
+                ))
+            })
+        }
         other => Err(DataFusionError::Internal(format!(
             "{}({name}): no check for a parameter of type {other:?}",
             spec.name
@@ -1198,6 +1420,10 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
         Value::Float(x) => x,
         Value::UInt(u) => u as f64,
         other => unreachable!("a number is checked: {other:?}"),
+    };
+    let optional_count = |name: &str| match get(name) {
+        Value::UInt(u) => Some(u as u32),
+        _ => None,
     };
     // A hop limit the flows support (URSA-164).
     let max_hops = || -> Result<Option<u32>> {
@@ -1263,12 +1489,28 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
         "longest_path" => Traversal::LongestPath {
             direction: direction("direction"),
         },
+        "node_similarity" => Traversal::NodeSimilarity {
+            // What was given sets it (`Traversal::given`).
+            scope: SimilarityScope::All,
+            metric: match get("metric") {
+                Value::Str(s) => SimilarityMetric::parse(s).expect("a choice is checked"),
+                other => unreachable!("a choice is checked: {other:?}"),
+            },
+            top_k: optional_count("top_k"),
+            min_similarity: match get("min_similarity") {
+                Value::Float(x) => Some(x.to_bits()),
+                _ => None,
+            },
+            degree_cutoff: optional_count("degree_cutoff"),
+            direction: direction("direction"),
+        },
         other => unreachable!("no traversal {other}"),
     })
 }
 
 /// Run `traversal` over a graph. `nodes` holds, per node parameter in order,
-/// its ids as dense indexes (`None` for an id not in the graph or a null);
+/// its ids as dense indexes (`None` for an id not in the graph or a null), one
+/// list per column for pairs;
 /// `weights` is one `f64` per edge row for a weighted shortest path or
 /// distances;
 /// `edge_row` gives the edge table's row of an edge of the index (see
@@ -1530,6 +1772,60 @@ pub(crate) fn batch_masked(
                     node(dst),
                     int(step),
                     Box::new(move || Arc::new(Float64Array::from(cost))),
+                ],
+            )
+        }
+        Traversal::NodeSimilarity {
+            scope,
+            metric,
+            top_k,
+            min_similarity,
+            degree_cutoff,
+            direction,
+        } => {
+            if weights.is_some_and(|w| w.iter().any(|x| !x.is_finite())) {
+                return Err(DataFusionError::Execution(format!(
+                    "{}(): weight expression produced NaN or an infinity; weights must be finite \
+                     numbers",
+                    traversal.name()
+                )));
+            }
+            let found = match scope {
+                SimilarityScope::Pairs => {
+                    // A pair with an end not in the graph has no row.
+                    let pairs: Vec<(u32, u32)> = nodes[1]
+                        .iter()
+                        .zip(&nodes[2])
+                        .filter_map(|(a, b)| Some(((*a)?, (*b)?)))
+                        .collect();
+                    pair_similarity(topology, mask, weights, &pairs, metric, direction)
+                }
+                _ => {
+                    let seeds = (scope == SimilarityScope::Seeds).then(|| known(0));
+                    let limits = SimilarityLimits {
+                        top_k,
+                        min_similarity: min_similarity.map(f64::from_bits),
+                        degree_cutoff,
+                    };
+                    node_similarity(
+                        topology,
+                        mask,
+                        weights,
+                        seeds.as_deref(),
+                        metric,
+                        limits,
+                        direction,
+                    )
+                }
+            };
+            let similarity = found.similarity;
+            (
+                similarity.len(),
+                vec![
+                    node(found.node),
+                    node(found.other),
+                    Box::new(move || Arc::new(Float64Array::from(similarity))),
+                    int(found.shared.into_iter().map(i64::from).collect()),
                 ],
             )
         }

@@ -469,7 +469,7 @@ async fn planning_errors() {
              avg_neighbor_degree, eccentricity, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
              diameter, transitivity, assortativity, efficiency, describe, hop, shortest_path, distances, random_walk, \
              induced_edges, max_flow, max_flow_edges, min_cut, personalized_pagerank, \
-             topological_sort, find_cycle, longest_path, algorithms",
+             topological_sort, find_cycle, longest_path, node_similarity, algorithms",
         ),
         (
             "SELECT * FROM dijkstra(karate)",

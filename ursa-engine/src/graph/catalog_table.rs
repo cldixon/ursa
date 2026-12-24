@@ -330,6 +330,7 @@ fn append_param(params: &mut StructBuilder, p: &TraversalParam) {
         TraversalParamType::Nodes if p.name == EXCLUDE_EDGES.name => ("query", &[]),
         TraversalParamType::Nodes => ("node ids", &[]),
         TraversalParamType::Node => ("node id", &[]),
+        TraversalParamType::Pairs => ("query", &[]),
         TraversalParamType::Param(ty) => (functions::sql_type(p.name, *ty), ty.choices()),
     };
     params

@@ -616,8 +616,8 @@ impl UserDefinedLogicalNodeCore for GraphAlgorithmNode {
 /// 3. for a graph with a vertex table, its keys, as a
 ///    [`GraphAlgorithmNode`]'s;
 /// 4. one plan per node-id parameter (`seeds`; `source` and `target`;
-///    `start`), each of one column: a `VALUES` list for a literal, or the
-///    planned subquery. They run when the node runs, never while the query is
+///    `start`), each of one column (two for `pairs`): a `VALUES` list for a
+///    literal, or the planned subquery. They run when the node runs, never while the query is
 ///    planned, and their values are cast to the graph's id type then;
 /// 5. the nodes and the edges the call leaves out (`exclude =>`,
 ///    `exclude_edges =>`, URSA-131), as a [`GraphAlgorithmNode`]'s last
@@ -702,9 +702,13 @@ impl GraphTraversalNode {
         }
         for (p, n) in spec.node_params().zip(&nodes) {
             let columns = n.schema().fields().len();
-            if columns != 1 {
+            if columns != p.columns() {
+                let expected = match p.columns() {
+                    1 => "one column",
+                    _ => "two columns",
+                };
                 return Err(plan(format!(
-                    "{}({} =>) must be one column of node ids; the query returns {columns} \
+                    "{}({} =>) must be {expected} of node ids; the query returns {columns} \
                      columns",
                     spec.name, p.name
                 )));
@@ -940,7 +944,7 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
     }
 
     /// Both endpoints of the first input, every column of the weighted input,
-    /// the vertex key, and the one column of each node-id input.
+    /// the vertex key, and the columns of each node-id input.
     fn necessary_children_exprs(&self, _output_columns: &[usize]) -> Option<Vec<Vec<usize>>> {
         let (source, destination) = self.endpoint_indices().ok()?;
         let mut needed = vec![source, destination];
@@ -953,7 +957,8 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
         if self.vertices.is_some() {
             children.push(vec![0]);
         }
-        children.extend(self.nodes.iter().map(|_| vec![0]));
+        let params = self.traversal.spec().node_params();
+        children.extend(params.map(|p| (0..p.columns()).collect()));
         if self.exclude.is_some() {
             children.push(vec![0]);
         }

@@ -616,6 +616,7 @@ personalized_pagerank,traversal
 topological_sort,traversal
 find_cycle,traversal
 longest_path,traversal
+node_similarity,traversal
 algorithms,combinator
 weakly_connected_component,algorithm
 strongly_connected_component,algorithm
@@ -672,7 +673,7 @@ algorithm,25
 combinator,1
 layout,2
 statistic,7
-traversal,12
+traversal,13
 "
     );
     assert_eq!(
@@ -683,11 +684,11 @@ traversal,12
         .await,
         "name\navg_neighbor_degree\navg_path_length\nbetweenness\ncloseness\ndegree\ndensity\n\
          describe\ndiameter\ndistances\neccentricity\nedge_betweenness\nefficiency\neigenvector\n\
-         harmonic\nhop\nkatz\nlongest_path\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\npagerank\n\
+         harmonic\nhop\nkatz\nlongest_path\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\nnode_similarity\npagerank\n\
          personalized_pagerank\nshortest_path\nstrength\n\
          topological_sort\n"
     );
-    // A traversal's node ids are required, but for find_cycle's; its outputs have the graph's id
+    // A traversal's node ids are required, but for find_cycle's and node_similarity's; its outputs have the graph's id
     // type.
     assert_eq!(
         csv(
@@ -764,6 +765,16 @@ longest_path,weight,expression,NULL
 longest_path,direction,string,'out'
 longest_path,exclude,node ids,NULL
 longest_path,exclude_edges,query,NULL
+node_similarity,seeds,node ids,NULL
+node_similarity,pairs,query,NULL
+node_similarity,metric,string,'jaccard'
+node_similarity,top_k,integer or NULL,NULL
+node_similarity,min_similarity,number or NULL,NULL
+node_similarity,degree_cutoff,integer or NULL,NULL
+node_similarity,weight,expression,NULL
+node_similarity,direction,string,'out'
+node_similarity,exclude,node ids,NULL
+node_similarity,exclude_edges,query,NULL
 "
     );
     assert_eq!(
@@ -816,6 +827,10 @@ longest_path,src,Int64 or Utf8
 longest_path,dst,Int64 or Utf8
 longest_path,step,Int64
 longest_path,cost,Float64
+node_similarity,id,Int64 or Utf8
+node_similarity,other,Int64 or Utf8
+node_similarity,similarity,Float64
+node_similarity,shared,Int64
 "
     );
     assert_eq!(
@@ -911,7 +926,7 @@ async fn trivial_layouts_are_hidden() {
                avg_neighbor_degree, eccentricity, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
                diameter, transitivity, assortativity, efficiency, describe, hop, shortest_path, distances, random_walk, \
                induced_edges, max_flow, max_flow_edges, min_cut, personalized_pagerank, \
-               topological_sort, find_cycle, longest_path, algorithms";
+               topological_sort, find_cycle, longest_path, node_similarity, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
     let unknown_nested = |name: &str| {

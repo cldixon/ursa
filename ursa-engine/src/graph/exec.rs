@@ -1402,12 +1402,15 @@ impl ExecutionPlan for GraphTraversalExec {
             let spec = shape.traversal.spec();
             let mut nodes = Vec::with_capacity(node_plans.len());
             for (i, (param, plan)) in spec.node_params().zip(&node_plans).enumerate() {
-                let batches = drain(plan, &[0], &context).await?;
+                let columns: Vec<usize> = (0..param.columns()).collect();
+                let batches = drain(plan, &columns, &context).await?;
                 let from_query = shape.from_query.get(i).copied().unwrap_or(true);
                 let notifier = Notifier::of(context.session_config());
-                nodes.push(node_ids(
-                    &shape, param, &index, batches, from_query, &notifier,
-                )?);
+                // One list of ids per column: two for pairs.
+                for c in columns {
+                    let ids = batches.iter().map(|b| Arc::clone(&b[c])).collect();
+                    nodes.push(node_ids(&shape, param, &index, ids, from_query, &notifier)?);
+                }
             }
             // What the call leaves out (URSA-131): a mask over the index's
             // own edges, and the nodes it keeps.
@@ -1472,7 +1475,7 @@ fn node_ids(
     shape: &TraversalShape,
     param: &TraversalParam,
     index: &GraphIndex,
-    batches: Vec<Vec<ArrayRef>>,
+    batches: Vec<ArrayRef>,
     from_query: bool,
     notifier: &Notifier,
 ) -> Result<Vec<Option<u32>>> {
@@ -1487,15 +1490,15 @@ fn node_ids(
         .map(|b| {
             // No float, boolean or date, and a string must be exactly an
             // integer on a graph with integer ids (#271).
-            if let Some(row) = traversal::first_refused_node_id(&b[0], &id_type) {
-                let got = sql_text(&b[0], row)
-                    .unwrap_or_else(|| format!("a value of type {}", b[0].data_type()));
+            if let Some(row) = traversal::first_refused_node_id(b, &id_type) {
+                let got = sql_text(b, row)
+                    .unwrap_or_else(|| format!("a value of type {}", b.data_type()));
                 return Err(DataFusionError::Execution(traversal::not_node_ids(
                     function, param, graph, &id_type, &got,
                 )));
             }
-            cast_with_options(&b[0], &id_type, &options).map_err(|e| {
-                let got = first_uncast(&b[0], &id_type).unwrap_or_else(|| {
+            cast_with_options(b, &id_type, &options).map_err(|e| {
+                let got = first_uncast(b, &id_type).unwrap_or_else(|| {
                     crate::user_message(&DataFusionError::ArrowError(Box::new(e), None))
                 });
                 DataFusionError::Execution(traversal::not_node_ids(
@@ -1669,7 +1672,8 @@ impl PhysicalOptimizerRule for KeepEdgeOrder {
                     let mut keys = vec![endpoint_keys(exec.shape.edges.endpoints)];
                     keys.extend(exec.weighted.as_ref().map(weighted_keys));
                     keys.extend(exec.shape.edges.vertices.as_ref().map(|_| vec![0]));
-                    keys.extend(exec.nodes.iter().map(|_| vec![0]));
+                    let params = exec.shape.traversal.spec().node_params();
+                    keys.extend(params.map(|p| (0..p.columns()).collect()));
                     keys.extend(exec.exclude.plans().map(|_| vec![]));
                     keys
                 } else if let Some(exec) = node.downcast_ref::<PathSearchExec>() {
