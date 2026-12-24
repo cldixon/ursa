@@ -1,0 +1,74 @@
+# Corporate ownership: ultimate parents, groups, cycles and sanctions exposure.
+# Every field is described in usecases/_template/usecase.toml.
+#
+# LICENCE WARNING: OpenSanctions is free for NON-COMMERCIAL use only.
+
+slug = "ownership"
+name = "Corporate ownership, ultimate parents and sanctions exposure"
+story = "Who really owns a company, which companies are one group, and how close each is to a sanctioned party."
+
+# The committed sample uses NONE of these files: it is built from fixture/,
+# which make_fixture.py invents. They are the sources for `mid`, which has not
+# been run. All are rebuilt daily, so fetch.py fills in {date} and records each
+# file's SHA-256; put the date and checksums here when the mid report is made.
+# The two GLEIF URLs were written from memory, with gleif.org out of reach:
+# check them first.
+[[sources]]
+name = "GLEIF golden copy, Level 1 (LEI-CDF, CSV)"
+url = "https://goldencopy.gleif.org/api/v2/golden-copies/publishes/lei2/{yyyymmdd}-0000.csv"
+licence = "CC0 1.0; https://www.gleif.org/en/meta/lei-data-terms-of-use/"
+snapshot = "not taken yet"
+sha256 = ""
+file = "lei2.csv.zip"
+manual = false
+
+[[sources]]
+name = "GLEIF golden copy, Level 2 relationship records (RR-CDF, CSV)"
+url = "https://goldencopy.gleif.org/api/v2/golden-copies/publishes/rr/{yyyymmdd}-0000.csv"
+licence = "CC0 1.0; https://www.gleif.org/en/meta/lei-data-terms-of-use/"
+snapshot = "not taken yet"
+sha256 = ""
+file = "rr.csv.zip"
+manual = false
+
+[[sources]]
+name = "Companies House, people with significant control snapshot (names people: never commit)"
+url = "https://download.companieshouse.gov.uk/psc-snapshot-{date}_{part}of{parts}.zip"
+licence = "Companies House public data, free to reuse; confirm the terms on the download page before the mid run: https://download.companieshouse.gov.uk/en_pscdata.html"
+snapshot = "not taken yet"
+sha256 = ""
+file = "psc/psc-snapshot_{part}of{parts}.zip"
+manual = false
+parts = true
+
+[[sources]]
+name = "OpenSanctions default dataset (FollowTheMoney entities)"
+url = "https://data.opensanctions.org/datasets/{yyyymmdd}/default/entities.ftm.json"
+licence = "CC BY-NC 4.0, NON-COMMERCIAL USE ONLY; commercial use needs a licence from OpenSanctions: https://www.opensanctions.org/licensing/"
+snapshot = "not taken yet"
+sha256 = ""
+file = "entities.ftm.json"
+manual = false
+
+[sizes.sample]
+what = "An invented fixture in the sources' formats, with planted answers. Not real data"
+data = "sample"
+machine = "any laptop, seconds; CI"
+
+[sizes.mid]
+what = "All of GLEIF (about 2.8M entities), the UK holders above them, and OpenSanctions. Not run yet"
+data = "<cache>/mid"
+machine = "a 32 GB laptop; time and memory not measured"
+
+[sizes.full]
+what = "None: mid is already every LEI"
+data = "<cache>/full"
+machine = "none"
+
+[engines]
+ursa = "0.17.0-dev"
+duckdb = "2.0.1"
+networkx = "3.7"
+
+[check]
+rel_tol = 1e-6

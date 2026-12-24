@@ -7,9 +7,16 @@ contract and agent playbook**; this page is the practical part.
 
 | Directory | What it is |
 |---|---|
+| [`ad-chains/`](ad-chains/) | FAA airworthiness directives: which are in force, where each came from, and what applies to one operator's fleet. Sample is an invented fixture; the real run waits on the plane-text data |
 | [`airlines/`](airlines/) | The world's airline routes (OpenFlights): hubs, bridges, shortest trips, and what breaks when Denver closes |
+| [`aml/`](aml/) | Laundering patterns in transfers (IBM AML, Elliptic): rings, fans and pass-through chains in time order, with precision and recall. Sample is generated with planted patterns; the real run waits on the Kaggle files |
+| [`co-purchase/`](co-purchase/) | Amazon co-purchase links (SNAP): recommendations by random walk, communities against store categories, bridge products, and a features file. Sample is generated; the real run waits on the SNAP files |
+| [`common-crawl/`](common-crawl/) | Common Crawl's web graph: PageRank and harmonic centrality checked against the published ranks, communities, reach and a map. Sample is generated; the real run waits on the download |
 | [`crates/`](crates/) | Every crate on crates.io and the RustSec advisories: how far a vulnerability really reaches once version requirements are resolved, and which crates the ecosystem leans on |
 | [`karate/`](karate/) | Zachary's karate club: the worked example, the template filled in with the 34-member club that ships in `datasets/` |
+| [`ldbc-snb/`](ldbc-snb/) | The LDBC Social Network Benchmark reads in SQL/PGQ, on LDBC's own test data set, with a coverage table of what runs, what needs a rewrite and what the syntax cannot say yet |
+| [`ownership/`](ownership/) | Corporate ownership (GLEIF, UK PSC, OpenSanctions): ultimate parents, ownership rings, sanctions exposure and hidden groups. Sample is an invented fixture; the real run waits on the downloads |
+| [`_engines/`](_engines/) | Shared comparison engines: NetworkX, igraph, rustworkx, NetworKit, DuckDB, DuckPGQ and GAP behind one adapter each, two clocks, answers checked against `ursa` |
 | [`_runner/`](_runner/) | The shared runner: one `ursa` process per step, timed and measured, answers checked |
 | [`_template/`](_template/) | Every file in the contract, to copy for a new use case |
 

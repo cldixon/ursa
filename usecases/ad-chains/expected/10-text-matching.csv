@@ -1,0 +1,9 @@
+source,rule,texts,uses,models
+ad,all models,3,30,3
+ad,exact,52,340,21
+ad,"family, a guess",6,21,3
+ad,no aircraft,2,2,2
+ad,series,10,54,5
+ad,unmatched,1,1,0
+aircraft,make in no AD,1,2,0
+aircraft,registry,41,276,21

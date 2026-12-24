@@ -1,0 +1,6 @@
+split,modularity,coverage,groups,largest,same_shelf
+Leiden,0.9422,0.9854,24,164,0.8158
+"Leiden, by density",0.9422,0.9854,24,164,0.8158
+Louvain,0.9421,0.9853,24,164,0.8162
+store shelf,0.6558,0.7125,22,291,1.0
+store department,0.3678,0.7793,4,1648,0.256

@@ -1,0 +1,10 @@
+{"id": "NK-FIXTURE-F0", "schema": "Company", "datasets": ["fixture"], "properties": {"leiCode": ["TEST00FIXTURE000F061"], "topics": ["sanction"]}}
+{"id": "NK-FIXTURE-K1", "schema": "Company", "datasets": ["fixture"], "properties": {"registrationNumber": ["ZZ000015"], "jurisdiction": ["gb"], "topics": ["sanction"]}}
+{"id": "NK-FIXTURE-P9", "schema": "Person", "datasets": ["fixture"], "properties": {"topics": ["sanction"]}}
+{"id": "NK-FIXTURE-P8", "schema": "Person", "datasets": ["fixture"], "properties": {"topics": ["role.pep"]}}
+{"id": "NK-FIXTURE-H1", "schema": "Company", "datasets": ["fixture"], "properties": {"leiCode": ["TEST00FIXTURE000H195"]}}
+{"id": "NK-FIXTURE-E0", "schema": "Company", "datasets": ["fixture"], "properties": {"leiCode": ["TEST00FIXTURE000E091"]}}
+{"id": "NK-FIXTURE-Z20", "schema": "Company", "datasets": ["fixture"], "properties": {"registrationNumber": ["ZZ000020"], "jurisdiction": ["gb"]}}
+{"id": "NK-FIXTURE-O1", "schema": "Ownership", "datasets": ["fixture"], "properties": {"owner": ["NK-FIXTURE-P9"], "asset": ["NK-FIXTURE-H1"], "percentage": ["60"]}}
+{"id": "NK-FIXTURE-O2", "schema": "Ownership", "datasets": ["fixture"], "properties": {"owner": ["NK-FIXTURE-P8"], "asset": ["NK-FIXTURE-E0"], "percentage": ["100"]}}
+{"id": "NK-FIXTURE-O3", "schema": "Ownership", "datasets": ["fixture"], "properties": {"owner": ["NK-FIXTURE-F0"], "asset": ["NK-FIXTURE-Z20"], "percentage": ["80"]}}

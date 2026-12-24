@@ -1,0 +1,80 @@
+# Product co-purchase: "customers who bought this also bought" as a graph.
+# Every field is described in usecases/_template/usecase.toml.
+
+slug = "co-purchase"
+name = "Product co-purchase, customers also bought"
+story = "The also-bought links a store already keeps in a table, turned into recommendations, communities, bundles and model features with SQL, and written back to Parquet."
+
+# The sample is GENERATED (generate.py, seed 122): no product in it is real.
+# The sources below are for mid. SNAP publishes no checksums and could not be
+# reached where this was written: fetch.py prints each file's SHA-256 on the
+# first download, to paste here.
+[[sources]]
+name = "Generated sample network"
+generated = true
+file = "generate.py"
+licence = "This repository's own"
+snapshot = "seed 122"
+
+[[sources]]
+name = "SNAP Amazon product metadata (amazon-meta)"
+url = "https://snap.stanford.edu/data/bigdata/amazon/amazon-meta.txt.gz"
+licence = "No licence stated on SNAP's pages as far as we could find; cite Leskovec and Krevl, SNAP Datasets (https://snap.stanford.edu/citing.html). Nothing from it is redistributed here"
+snapshot = "crawled in summer 2006"
+sha256 = ""
+file = "amazon-meta.txt.gz"
+
+[[sources]]
+name = "SNAP Amazon co-purchase network, 2003-03-02"
+url = "https://snap.stanford.edu/data/amazon0302.txt.gz"
+licence = "No licence stated on SNAP's pages as far as we could find; cite Leskovec and Krevl, SNAP Datasets (https://snap.stanford.edu/citing.html). Nothing from it is redistributed here"
+snapshot = "2003-03-02"
+sha256 = ""
+file = "amazon0302.txt.gz"
+
+[[sources]]
+name = "SNAP Amazon co-purchase network, 2003-03-12"
+url = "https://snap.stanford.edu/data/amazon0312.txt.gz"
+licence = "No licence stated on SNAP's pages as far as we could find; cite Leskovec and Krevl, SNAP Datasets (https://snap.stanford.edu/citing.html). Nothing from it is redistributed here"
+snapshot = "2003-03-12"
+sha256 = ""
+file = "amazon0312.txt.gz"
+
+[[sources]]
+name = "SNAP Amazon co-purchase network, 2003-05-05"
+url = "https://snap.stanford.edu/data/amazon0505.txt.gz"
+licence = "No licence stated on SNAP's pages as far as we could find; cite Leskovec and Krevl, SNAP Datasets (https://snap.stanford.edu/citing.html). Nothing from it is redistributed here"
+snapshot = "2003-05-05"
+sha256 = ""
+file = "amazon0505.txt.gz"
+
+[[sources]]
+name = "SNAP Amazon co-purchase network, 2003-06-01"
+url = "https://snap.stanford.edu/data/amazon0601.txt.gz"
+licence = "No licence stated on SNAP's pages as far as we could find; cite Leskovec and Krevl, SNAP Datasets (https://snap.stanford.edu/citing.html). Nothing from it is redistributed here"
+snapshot = "2003-06-01"
+sha256 = ""
+file = "amazon0601.txt.gz"
+
+[sizes.sample]
+what = "GENERATED: about 3,000 products with planted communities, bridges and changes"
+data = "sample"
+machine = "any laptop, seconds; CI"
+
+[sizes.mid]
+what = "SNAP's whole catalogue and its also-bought links, and the four 2003 snapshots"
+data = "<cache>/mid"
+machine = "a 16 GB laptop, minutes"
+
+[sizes.full]
+what = "None: mid is the whole dataset"
+data = "<cache>/full"
+machine = "none"
+
+[engines]
+ursa = "0.17.0-dev"
+networkx = "3.7"
+igraph = "1.0.0"
+
+[check]
+rel_tol = 1e-6

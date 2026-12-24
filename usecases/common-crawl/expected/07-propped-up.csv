@@ -1,0 +1,16 @@
+name,pagerank_position,harmonic_position,linked_by,trust_kept
+invalid.farm-target,1,3005,120,0.0
+test.chess-209,900,1615,12,0.0065
+example.maps-096,987,1757,10,0.008
+example.gardens-114,892,1566,13,0.0081
+test.chess-109,912,1342,12,0.0082
+example.gardens-025,783,1584,12,0.0091
+test.chess-250,846,1327,12,0.0108
+example.maps-171,853,1367,10,0.0108
+example.gardens-008,604,1574,14,0.0109
+example.gardens-052,461,1335,16,0.0116
+example.gardens-171,747,1360,11,0.012
+example.gardens-099,615,914,13,0.0123
+test.chess-249,694,1088,13,0.0123
+example.maps-220,858,1503,12,0.0125
+example.gardens-042,698,1408,11,0.0132
