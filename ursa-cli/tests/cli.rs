@@ -1336,8 +1336,8 @@ clustering_coefficient,algorithm,4,\"\"
 betweenness,algorithm,7,out in both
 closeness,algorithm,6,out in both
 harmonic,algorithm,5,out in both
-label_propagation,algorithm,6,\"\"
-louvain,algorithm,7,\"\"
+label_propagation,algorithm,9,\"\"
+louvain,algorithm,9,\"\"
 leiden,algorithm,7,\"\"
 articulation_points,algorithm,5,\"\"
 bridges,algorithm,3,\"\"

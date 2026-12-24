@@ -111,13 +111,18 @@ pub use hop::{
 pub use induced::{induced_edges, InducedEdges};
 pub use k_paths::{all_shortest_paths, k_shortest_paths, ShortestPaths, SimplePath};
 pub use kcore::{core_number, core_number_over};
-pub use label_prop::{label_propagation, Labels};
+pub use label_prop::{
+    label_propagation, label_propagation_from, label_propagation_weighted, Labels, NO_LABEL,
+};
 pub use layout::{
     fa2_seed_positions, layout_fa2, layout_fr, Fa2Params, Fa2State, LayoutParams, Positions,
 };
 pub use leiden::{leiden, LeidenObjective};
 pub use levels::{layout_layers, layout_rings, LayersParams, RingsParams, NO_LEVEL};
-pub use louvain::{louvain, louvain_parallel_by_default, louvain_weighted, PARALLEL_FROM_EDGES};
+pub use louvain::{
+    keep_community_numbers, louvain, louvain_levels, louvain_parallel_by_default, louvain_weighted,
+    LouvainLevels, PARALLEL_FROM_EDGES,
+};
 pub use multilevel::{
     edge_of_key, edge_order_by_degree, edge_order_by_degree_keys, layout_fa2_multilevel,
     Fa2Multilevel, LevelEdges, MultilevelParams, OrderKeys, ReadEdges,

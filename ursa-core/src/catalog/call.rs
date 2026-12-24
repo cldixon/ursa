@@ -194,6 +194,9 @@ pub enum Call {
         /// Sweeps in parallel sub-rounds (#453): deterministic, but not the
         /// serial run's labels.
         parallel: bool,
+        /// Whether a node keeps the label it was given, when the call is
+        /// given labels ([`Inputs::attribute`](super::Inputs)).
+        fixed: bool,
     },
     Louvain {
         resolution: f64,
@@ -202,6 +205,8 @@ pub enum Call {
         /// the serial run's communities. `None` is the kernel's own choice,
         /// by the graph's size ([`crate::algo::louvain_parallel_by_default`]).
         parallel: Option<bool>,
+        /// Which level of the hierarchy, 0 the finest; `None` is the last.
+        level: Option<u32>,
     },
     Leiden {
         resolution: f64,
@@ -433,7 +438,9 @@ impl Call {
             (Call::Louvain { parallel, .. }, "parallel") => {
                 parallel.map_or(Value::Null, Value::Bool)
             }
+            (Call::Louvain { level, .. }, "level") => opt_u64(level.map(u64::from)),
             (Call::LabelPropagation { parallel, .. }, "parallel") => Value::Bool(*parallel),
+            (Call::LabelPropagation { fixed, .. }, "fixed") => Value::Bool(*fixed),
             (Call::LayoutFr { iterations, .. }, "iterations") => {
                 Value::UInt(u64::from(*iterations))
             }

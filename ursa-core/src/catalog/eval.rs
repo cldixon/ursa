@@ -23,6 +23,10 @@ use crate::algo::{
 };
 use crate::algo::{attack, eigenvector, katz, strength, Attack, AttackOrder, PowerIteration};
 use crate::algo::{avg_neighbor_degree, hits, weighted_clustering};
+use crate::algo::{
+    keep_community_numbers, label_propagation_from, label_propagation_weighted, louvain_levels,
+    Labels, LouvainLevels, NO_LABEL,
+};
 use crate::algo::{leiden, LeidenObjective};
 use crate::algo::{spanning_tree, Objective};
 use crate::topology::{Direction, EdgeMask, Topology};
@@ -45,7 +49,10 @@ pub struct Inputs<'a> {
     /// `None` is unweighted.
     pub weights: Option<&'a [f64]>,
     /// One value per node in dense order (`None`: no value), for a neighbour
-    /// aggregation.
+    /// aggregation; or, where they are optional, what `robustness` removes
+    /// nodes by, `label_propagation`'s known labels and the communities
+    /// `louvain` starts from (whole numbers below 2^32, a label below
+    /// [`NO_LABEL`]).
     pub attribute: Option<&'a [Option<f64>]>,
 }
 
@@ -134,6 +141,13 @@ pub enum Caveat {
     /// `sources` of `candidates` BFS sources: the graph was too large for
     /// the exact value by default.
     DiameterLowerBound { sources: usize, candidates: usize },
+    /// `louvain` was asked for a level past its last, which it returned.
+    LevelPastLast {
+        function: &'static str,
+        level: u32,
+        /// How many levels there are.
+        levels: usize,
+    },
     /// `all_shortest_paths` stopped at its `max_paths` with paths left;
     /// `total` is how many there are, where known.
     PathsLeftOut {
@@ -183,6 +197,20 @@ impl fmt::Display for Caveat {
                 "diameter() is a lower bound, from {sources} of {candidates} nodes as sources; \
                  pass approximate => false for the exact diameter, which searches from every node"
             ),
+            Caveat::LevelPastLast {
+                function,
+                level,
+                levels,
+            } => {
+                let there_are = match levels {
+                    1 => "there is 1 level, 0".to_string(),
+                    n => format!("there are {n} levels, 0 to {}", n - 1),
+                };
+                write!(
+                    f,
+                    "{function}(level => {level}): {there_are}, so this is the last"
+                )
+            }
             Caveat::PathsLeftOut {
                 function,
                 max_paths,
@@ -238,6 +266,9 @@ pub struct Evaluator<'a> {
     /// The weighted symmetric views and their per-row weights, by the address of
     /// the weight column.
     symmetric_weighted: HashMap<usize, (Topology, Vec<f64>)>,
+    /// The levels of the `louvain` calls given a `level`, by the call without
+    /// it and the address of its weights.
+    pub(super) levels: HashMap<(Call, Option<usize>), LouvainLevels>,
     /// The reversed graph, the `direction='in'` input of `pagerank` and
     /// `betweenness` (#415), built on first use.
     transposed: Option<Topology>,
@@ -258,6 +289,7 @@ impl<'a> Evaluator<'a> {
             lowpoint: None,
             symmetric: None,
             symmetric_weighted: HashMap::new(),
+            levels: HashMap::new(),
             transposed: None,
             caveats: Vec::new(),
         }
@@ -321,6 +353,20 @@ impl<'a> Evaluator<'a> {
             }
             let curve = attack(self.topo, self.mask, AttackOrder::Scores(scores));
             return Ok(Arc::from(robustness_columns(curve)));
+        }
+        if let (Call::LabelPropagation { .. } | Call::Louvain { .. }, Some(given)) =
+            (call, inputs.attribute)
+        {
+            // Not stored, as for `robustness`.
+            if given.len() != self.topo.n_nodes() {
+                return Err(DispatchError::AttributeCount {
+                    expected: self.topo.n_nodes(),
+                    got: given.len(),
+                });
+            }
+            let given: Vec<Option<u32>> = given.iter().map(|x| x.map(|x| x as u32)).collect();
+            let column = self.communities_from(call, inputs.weights, &given);
+            return Ok(Arc::from([column]));
         }
         if inputs.attribute.is_some() {
             return Err(DispatchError::UnexpectedAttribute {
@@ -420,6 +466,71 @@ impl<'a> Evaluator<'a> {
     fn lowpoint(&mut self) -> &Lowpoint {
         let (topo, mask) = (self.topo, self.mask);
         self.lowpoint.get_or_insert_with(|| lowpoint(topo, mask))
+    }
+
+    /// `label_propagation` or `louvain` from the labels `given`.
+    fn communities_from(
+        &mut self,
+        call: &Call,
+        weights: Option<&[f64]>,
+        given: &[Option<u32>],
+    ) -> ArrayRef {
+        let (topo, mask) = (self.topo, self.mask);
+        match *call {
+            Call::LabelPropagation {
+                max_iter,
+                seed,
+                parallel,
+                fixed,
+            } => {
+                let run = label_propagation_from(
+                    topo, weights, mask, given, fixed, max_iter, seed, parallel,
+                );
+                self.say_labels_changing(&run);
+                let labels = run.labels.into_iter();
+                Arc::new(UInt32Array::from_iter(
+                    labels.map(|l| (l != NO_LABEL).then_some(l)),
+                ))
+            }
+            Call::Louvain {
+                resolution,
+                seed,
+                parallel,
+                level,
+            } => {
+                let parallel =
+                    parallel.unwrap_or_else(|| crate::algo::louvain_parallel_by_default(topo));
+                let levels =
+                    louvain_levels(topo, weights, mask, resolution, seed, parallel, Some(given));
+                let mut labels = self.level_of(&levels, level);
+                keep_community_numbers(&mut labels, given);
+                Arc::new(UInt32Array::from(labels))
+            }
+            _ => unreachable!("only the calls that take labels"),
+        }
+    }
+
+    /// The labels at `level` of `levels` (`None`: the last), saying so when
+    /// it is past the last.
+    fn level_of(&mut self, levels: &LouvainLevels, level: Option<u32>) -> Vec<u32> {
+        if let Some(level) = level.filter(|&l| l as usize >= levels.len()) {
+            self.caveats.push(Caveat::LevelPastLast {
+                function: "louvain",
+                level,
+                levels: levels.len(),
+            });
+        }
+        levels.labels(level.map_or(usize::MAX, |l| l as usize))
+    }
+
+    /// A caveat for a label propagation that stopped at its `max_iter`.
+    fn say_labels_changing(&mut self, run: &Labels) {
+        if !run.converged {
+            self.caveats.push(Caveat::NotConverged {
+                function: "label_propagation",
+                iterations: run.sweeps,
+            });
+        }
     }
 
     /// Run one call, returning every column it produces. `weights` is checked
@@ -665,24 +776,42 @@ impl<'a> Evaluator<'a> {
                 max_iter,
                 seed,
                 parallel,
+                // Without labels, nothing to fix.
+                fixed: _,
             } => {
-                let run = label_propagation(topo, mask, max_iter, seed, parallel);
-                if !run.converged {
-                    self.caveats.push(Caveat::NotConverged {
-                        function: "label_propagation",
-                        iterations: run.sweeps,
-                    });
-                }
+                let run = match weights {
+                    Some(w) => label_propagation_weighted(topo, w, mask, max_iter, seed, parallel),
+                    None => label_propagation(topo, mask, max_iter, seed, parallel),
+                };
+                self.say_labels_changing(&run);
                 one(Arc::new(UInt32Array::from(run.labels)))
             }
             Call::Louvain {
                 resolution,
                 seed,
                 parallel,
+                level,
             } => {
                 // Unsaid, a large graph's nodes move in parallel sub-rounds.
-                let parallel =
-                    parallel.unwrap_or_else(|| crate::algo::louvain_parallel_by_default(topo));
+                let run_parallel =
+                    || parallel.unwrap_or_else(|| crate::algo::louvain_parallel_by_default(topo));
+                // The levels asked of one run come from one run.
+                if level.is_some() {
+                    let run = Call::Louvain {
+                        resolution,
+                        seed,
+                        parallel,
+                        level: None,
+                    };
+                    let key = (run, weights.map(|w| w.as_ptr() as usize));
+                    let levels = self.levels.remove(&key).unwrap_or_else(|| {
+                        louvain_levels(topo, weights, mask, resolution, seed, run_parallel(), None)
+                    });
+                    let labels = self.level_of(&levels, level);
+                    self.levels.insert(key, levels);
+                    return one(Arc::new(UInt32Array::from(labels)));
+                }
+                let parallel = run_parallel();
                 let labels = match weights {
                     Some(w) => louvain_weighted(topo, w, mask, resolution, seed, parallel),
                     None => louvain(topo, mask, resolution, seed, parallel),

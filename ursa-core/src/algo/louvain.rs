@@ -23,7 +23,8 @@
 //! nodes decide in parallel, so it finds different communities from the serial
 //! default. They are still the same for a given seed on any thread count.
 
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
 
@@ -140,6 +141,175 @@ fn louvain_impl(
     louvain_over(topo, weights, mask, resolution, seed, linked, pace)
 }
 
+/// The communities of every level of a Louvain run, from the first and finest
+/// to the last (URSA-193): each level's are unions of the level's before.
+///
+/// Kept as the run made them, each level's communities numbered by those of
+/// the next, so a hierarchy takes little more memory than one labelling.
+#[derive(Debug, Clone)]
+pub struct LouvainLevels {
+    /// The nodes of the graph.
+    n: usize,
+    /// The nodes with an edge, when some have none: the ones level 0 maps.
+    linked: Option<Linked>,
+    /// For each level, the community each community of the level before (at
+    /// level 0, each node) is in.
+    into: Vec<Vec<u32>>,
+}
+
+impl LouvainLevels {
+    /// How many levels there are: at least one, which a run that merges
+    /// nothing leaves with every node alone.
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
+        self.into.len().max(1)
+    }
+
+    /// The labels at `level`, per node, contiguous `0..k` by first appearance;
+    /// at the last level or past it, [`louvain`]'s own.
+    pub fn labels(&self, level: usize) -> Vec<u32> {
+        let mut maps = self.into.iter().take(level.saturating_add(1));
+        let Some(first) = maps.next() else {
+            return (0..self.n as u32).collect();
+        };
+        let mut labels = first.clone();
+        for map in maps {
+            labels
+                .par_iter_mut()
+                .for_each(|label| *label = map[*label as usize]);
+        }
+        match &self.linked {
+            None => labels,
+            Some(l) => first_appearance(l, &labels),
+        }
+    }
+}
+
+/// Louvain with every level kept, and with `initial`, from a partition
+/// instead of single nodes. The other arguments are [`louvain_weighted`]'s
+/// (`weights` `None`: 1 each); without `initial` the last level is that
+/// run's result.
+///
+/// `initial` gives a community (any number) or `None`, alone, per node. The
+/// first level moves nodes from there: to a neighbouring community or, where
+/// it is better off, out on its own, each move raising modularity, so no
+/// level is below the partition given. It runs serially, also with
+/// `parallel`, which the levels above follow. A node without an edge is alone
+/// at every level, whatever community it is given.
+///
+/// # Panics
+///
+/// If `weights` is not one per edge, or `initial` not one per node.
+pub fn louvain_levels(
+    topo: &Topology,
+    weights: Option<&[f64]>,
+    mask: Option<&EdgeMask>,
+    resolution: f64,
+    seed: Option<u64>,
+    parallel: bool,
+    initial: Option<&[Option<u32>]>,
+) -> LouvainLevels {
+    let n = topo.n_nodes();
+    if let Some(w) = weights {
+        assert_eq!(w.len(), topo.n_edges(), "one weight per edge");
+    }
+    if let Some(initial) = initial {
+        assert_eq!(initial.len(), n, "one community or none per node");
+    }
+    let mut levels = LouvainLevels {
+        n,
+        linked: None,
+        into: Vec::new(),
+    };
+    let linked = Linked::of(topo, mask);
+    if linked.len() == 0 {
+        return levels;
+    }
+    levels.linked = (linked.n_isolated() > 0).then_some(linked);
+    let start = initial.map(|given| match &levels.linked {
+        None => start_of(given.iter().copied()),
+        Some(l) => start_of(l.nodes().iter().map(|&v| given[v as usize])),
+    });
+    let pace = Pace { parallel, ..PACE };
+    louvain_run(
+        topo,
+        weights,
+        mask,
+        resolution,
+        seed,
+        levels.linked.clone(),
+        pace,
+        start,
+        Some(&mut levels.into),
+    );
+    levels
+}
+
+/// The communities `given` puts the working nodes in, contiguous by first
+/// appearance, a node without one alone.
+fn start_of(given: impl Iterator<Item = Option<u32>>) -> Vec<u32> {
+    let mut number: HashMap<u32, u32> = HashMap::new();
+    let mut next = 0u32;
+    let mut fresh = || {
+        next += 1;
+        next - 1
+    };
+    given
+        .map(|c| match c {
+            Some(c) => *number.entry(c).or_insert_with(&mut fresh),
+            None => fresh(),
+        })
+        .collect()
+}
+
+/// Rename the communities `labels` (contiguous) after the ones `initial` put
+/// their nodes in, so that a community keeps its number from one run to the
+/// next.
+///
+/// Each initial number goes to one community at most, and each community
+/// takes one: the pairs that share most nodes first, then the smallest
+/// community, then the smallest number. A community left without one gets a
+/// number no node had: from one above the largest up, then from 0.
+pub fn keep_community_numbers(labels: &mut [u32], initial: &[Option<u32>]) {
+    assert_eq!(
+        labels.len(),
+        initial.len(),
+        "one community or none per node"
+    );
+    let k = labels.iter().max().map_or(0, |&m| m as usize + 1);
+    let mut shared: HashMap<(u32, u32), u32> = HashMap::new();
+    for (&c, i) in labels.iter().zip(initial) {
+        if let Some(i) = *i {
+            *shared.entry((c, i)).or_default() += 1;
+        }
+    }
+    let mut pairs: Vec<(Reverse<u32>, u32, u32)> = shared
+        .into_iter()
+        .map(|((c, i), nodes)| (Reverse(nodes), c, i))
+        .collect();
+    pairs.sort_unstable();
+    let mut name: Vec<Option<u32>> = vec![None; k];
+    let mut taken: HashSet<u32> = HashSet::new();
+    for &(_, c, i) in &pairs {
+        if name[c as usize].is_none() && taken.insert(i) {
+            name[c as usize] = Some(i);
+        }
+    }
+    let used: HashSet<u32> = initial.iter().flatten().copied().collect();
+    let above = used.iter().max().map_or(0, |&m| u64::from(m) + 1);
+    let mut free = (above..=u64::from(u32::MAX))
+        .chain(0..above)
+        .map(|x| x as u32)
+        .filter(|x| !used.contains(x));
+    let name: Vec<u32> = name
+        .into_iter()
+        .map(|x| x.unwrap_or_else(|| free.next().expect("fewer communities than numbers")))
+        .collect();
+    for label in labels {
+        *label = name[*label as usize];
+    }
+}
+
 /// Louvain over `topo`, compact over the linked nodes when `linked` is given
 /// (#326).
 ///
@@ -161,6 +331,28 @@ fn louvain_over(
     linked: Option<Linked>,
     pace: Pace,
 ) -> Vec<u32> {
+    louvain_run(
+        topo, weights, mask, resolution, seed, linked, pace, None, None,
+    )
+}
+
+/// [`louvain_over`], from the communities `start` (contiguous by first
+/// appearance over the working nodes; `None`: each alone), adding to `into`
+/// what each level that merges makes of the one before
+/// ([`LouvainLevels::into`]).
+#[allow(clippy::too_many_arguments)]
+fn louvain_run(
+    topo: &Topology,
+    weights: Option<&[f64]>,
+    mask: Option<&EdgeMask>,
+    resolution: f64,
+    seed: Option<u64>,
+    linked: Option<Linked>,
+    pace: Pace,
+    mut start: Option<Vec<u32>>,
+    mut into: Option<&mut Vec<Vec<u32>>>,
+) -> Vec<u32> {
+    let from_start = start.is_some();
     let seed = seed.unwrap_or(DEFAULT_SEED);
     // Per-level statistics, said only to a host that asks (`trace`).
     let tracing = trace::enabled();
@@ -199,8 +391,17 @@ fn louvain_over(
 
     loop {
         let moving_clock = Stopwatch::start();
-        let (comm, moving) = if pace.parallel {
-            let comm = one_level_parallel(&graph, resolution, seed, level.as_ref(), pace);
+        let (comm, moving) = if let Some(start) = start.take() {
+            (level_from(&graph, resolution, seed, start), None)
+        } else if pace.parallel {
+            let (comm, gain) =
+                one_level_parallel_gain(&graph, resolution, seed, level.as_ref(), pace);
+            // Nodes that decide together can lose modularity between them:
+            // never below the partition given.
+            let comm = match from_start && gain < 0.0 {
+                true => (0..graph.n() as u32).collect(),
+                false => comm,
+            };
             (comm, None)
         } else {
             let (comm, moving) = one_level_counted(&graph, resolution, seed, level.as_ref(), pace);
@@ -245,6 +446,9 @@ fn louvain_over(
         }
         let aggregation_clock = Stopwatch::start();
         graph = graph.aggregate_owned(&comm, c);
+        if let Some(into) = &mut into {
+            into.push(comm);
+        }
         if let Some(mut t) = traced {
             t.aggregation_secs = Some(aggregation_clock.secs());
             t.say();
@@ -269,6 +473,21 @@ fn louvain_over(
         None => node_comm,
         Some(l) => first_appearance(l, &node_comm),
     }
+}
+
+/// The first level of a run from the communities `start`: serial local moving
+/// over `graph` as Leiden's, which starts from a partition and lets a node
+/// leave for a community of its own. Contiguous labels, by first appearance.
+fn level_from(graph: &Graph, resolution: f64, seed: u64, start: Vec<u32>) -> Vec<u32> {
+    // Without edge weight no partition is better than another.
+    if graph.m2 <= 0.0 {
+        return start;
+    }
+    let scale = resolution / graph.m2;
+    by_weights!(&graph.weights, ws => {
+        super::leiden::move_nodes(graph, ws, &graph.k, scale, seed, start)
+    })
+    .0
 }
 
 /// One level of a traced run (see [`trace`]), said as one line.
@@ -705,6 +924,7 @@ pub(super) const PREFETCH: usize = 16;
 /// linked nodes that fall in it. An isolated node never moves and nothing moves
 /// to it, and compact ids keep the order of node ids, so the compact level
 /// makes the full level's moves, in the same order.
+#[cfg(test)]
 fn one_level_parallel(
     graph: &Graph,
     resolution: f64,
@@ -712,6 +932,17 @@ fn one_level_parallel(
     level: Option<&Linked>,
     pace: Pace,
 ) -> Vec<u32> {
+    one_level_parallel_gain(graph, resolution, seed, level, pace).0
+}
+
+/// [`one_level_parallel`], with the modularity it gained.
+fn one_level_parallel_gain(
+    graph: &Graph,
+    resolution: f64,
+    seed: u64,
+    level: Option<&Linked>,
+    pace: Pace,
+) -> (Vec<u32>, f64) {
     by_weights!(&graph.weights, ws => {
         one_level_parallel_in(graph, ws, resolution, seed, level, pace)
     })
@@ -726,7 +957,7 @@ fn one_level_parallel_in<W: Weight>(
     seed: u64,
     level: Option<&Linked>,
     pace: Pace,
-) -> Vec<u32> {
+) -> (Vec<u32>, f64) {
     let n = graph.n();
     let n_full = level.map_or(n, Linked::n);
     // The visit order of the working graph's nodes, where each run starts in
@@ -751,7 +982,7 @@ fn one_level_parallel_in<W: Weight>(
     let mut left: Vec<u32> = vec![EMPTY; longest];
     let (m2, res) = (graph.m2, resolution);
 
-    let mut sweeps = 0usize;
+    let (mut sweeps, mut gained) = (0usize, 0.0f64);
     loop {
         // The sweep's modularity gain, exactly (not the movers' estimates
         // against stale state): the change in intra-community weight, in
@@ -867,6 +1098,7 @@ fn one_level_parallel_in<W: Weight>(
         }
         sweeps += 1;
         let gain = intra / m2 - res * squares / (m2 * m2);
+        gained += gain;
         if moved == 0
             || gain < pace.threshold
             || sweeps >= pace.max_sweeps
@@ -875,7 +1107,7 @@ fn one_level_parallel_in<W: Weight>(
             break;
         }
     }
-    renumber(&comm)
+    (renumber(&comm), gained)
 }
 
 /// The best community for node `u` against `(comm, tot, size)` (its own when
@@ -2526,5 +2758,112 @@ mod tests {
             let seg = &g1.targets[g1.offsets[u as usize]..g1.offsets[u as usize + 1]];
             assert!(seg.windows(2).all(|p| p[0] < p[1]));
         }
+    }
+
+    /// The graphs of the level tests, each with a weight per edge.
+    fn level_cases(mut f: impl FnMut(&Topology, Option<&[f64]>, Option<&EdgeMask>, bool)) {
+        use crate::algo::linked::testing::{sparse, CASES};
+        for &(seed, n, m) in CASES {
+            let (t, mask) = sparse(seed, n, m);
+            let w: Vec<f64> = (0..t.n_edges()).map(|e| (e * 7 % 5) as f64).collect();
+            for weights in [None, Some(w.as_slice())] {
+                for mask in [None, Some(&mask)] {
+                    for parallel in [false, true] {
+                        f(&t, weights, mask, parallel);
+                    }
+                }
+            }
+        }
+    }
+
+    fn score(
+        t: &Topology,
+        weights: Option<&[f64]>,
+        mask: Option<&EdgeMask>,
+        labels: &[u32],
+    ) -> f64 {
+        let k = labels.iter().max().map_or(0, |&m| m as usize + 1);
+        crate::algo::community_totals(t, weights, mask, labels, k)
+            .modularity(1.0)
+            .unwrap_or(0.0)
+    }
+
+    /// The levels nest, score no lower from one to the next, and end at the
+    /// run's own labels.
+    #[test]
+    fn levels_end_at_the_result() {
+        let mut most = 0;
+        level_cases(|t, weights, mask, parallel| {
+            let levels = louvain_levels(t, weights, mask, 1.0, Some(5), parallel, None);
+            most = most.max(levels.len());
+            let last = louvain_impl(t, weights, mask, 1.0, Some(5), parallel);
+            assert_eq!(levels.labels(levels.len() - 1), last);
+            assert_eq!(levels.labels(usize::MAX), last);
+            for level in 1..levels.len() {
+                let (fine, coarse) = (levels.labels(level - 1), levels.labels(level));
+                assert_ne!(fine, coarse);
+                assert_eq!(renumber(&coarse), coarse);
+                let mut inside = HashMap::new();
+                for (f, c) in fine.iter().zip(&coarse) {
+                    assert_eq!(inside.entry(f).or_insert(c), &c);
+                }
+                if !parallel {
+                    let q = |l: &[u32]| score(t, weights, mask, l);
+                    assert!(q(&coarse) >= q(&fine) - 1e-12);
+                }
+            }
+        });
+        assert!(most >= 3, "{most} levels");
+    }
+
+    #[test]
+    fn a_run_from_a_partition_scores_no_lower() {
+        level_cases(|t, weights, mask, parallel| {
+            let n = t.n_nodes();
+            let own = louvain_impl(t, weights, mask, 1.0, Some(9), false);
+            let given: [Vec<Option<u32>>; 4] = [
+                own.iter().map(|&c| Some(c + 7)).collect(),
+                (0..n as u32).map(|v| Some(v % 10)).collect(),
+                (0..n as u32)
+                    .map(|v| (v % 3 > 0).then_some(v / 50))
+                    .collect(),
+                vec![None; n],
+            ];
+            for given in &given {
+                let run = |parallel| {
+                    louvain_levels(t, weights, mask, 1.0, Some(5), parallel, Some(given))
+                };
+                let levels = run(parallel);
+                let start = start_of(given.iter().copied());
+                let mut before = score(t, weights, mask, &start);
+                for level in 0..levels.len() {
+                    let labels = levels.labels(level);
+                    let q = score(t, weights, mask, &labels);
+                    assert!(q >= before - 1e-12, "level {level}: {before} to {q}");
+                    before = q;
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn communities_keep_their_numbers() {
+        let keep = |labels: &[u32], initial: &[Option<u32>]| {
+            let mut labels = labels.to_vec();
+            keep_community_numbers(&mut labels, initial);
+            labels
+        };
+        let (a, b) = (Some(8), Some(3));
+        // Two that split: the larger part keeps the number.
+        assert_eq!(keep(&[0, 1, 1, 2], &[a, a, a, b]), [9, 8, 8, 3]);
+        // Two that merge: the number of most of the nodes. A new node's
+        // community gets a new one.
+        assert_eq!(keep(&[0, 0, 0, 1], &[b, a, a, None]), [8, 8, 8, 9]);
+        // Each takes the one it shares most with, and a tie goes to the first.
+        assert_eq!(keep(&[0, 0, 1, 1], &[a, b, a, b]), [3, 3, 8, 8]);
+        assert_eq!(keep(&[0, 1, 2], &[None, None, None]), [0, 1, 2]);
+        let top = Some(u32::MAX);
+        assert_eq!(keep(&[0, 1, 2], &[Some(0), top, None]), [0, u32::MAX, 1]);
+        assert_eq!(keep(&[], &[]), Vec::<u32>::new());
     }
 }
