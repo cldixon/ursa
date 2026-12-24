@@ -72,10 +72,13 @@ pub fn batch(
     // Excluded edges are masked out of the index; excluded nodes leave it,
     // so the calls run over the compacted graph, its weights and values
     // gathered to its edges and nodes (URSA-131).
-    let (topology, mask, sub) = match exclusion {
-        None => (&*index.topology, None, None),
-        Some(Exclusion::Edges(mask)) => (&*index.topology, Some(mask), None),
-        Some(Exclusion::Nodes(sub)) => (&sub.topology, None, Some(sub)),
+    // A filtered subgraph's edges are masked out too, and its results then
+    // given as its own index would give them (URSA-46, `super::subgraph`).
+    let (topology, mask, sub, view) = match exclusion {
+        None => (&*index.topology, None, None, None),
+        Some(Exclusion::Edges(mask)) => (&*index.topology, Some(mask), None, None),
+        Some(Exclusion::Nodes(sub)) => (&sub.topology, None, Some(sub), None),
+        Some(Exclusion::Filtered(view)) => (&*index.topology, Some(&view.mask), None, Some(view)),
     };
     let sub_weights: Vec<Vec<f64>> = match sub {
         Some(sub) => weights
@@ -101,7 +104,7 @@ pub fn batch(
     }
     // The evaluator memoizes by weight address: the columns outlive it.
     let mut eval = Evaluator::new(topology, mask);
-    let mut rows = per_node.then(|| topology.n_nodes());
+    let mut rows = per_node.then(|| view.map_or(topology.n_nodes(), |v| v.n_nodes(index)));
     let mut computed = Vec::with_capacity(outputs.len());
     for (i, o) in outputs.iter().enumerate() {
         // An output of the SQL engine's own (`functions::outputs`).
@@ -118,7 +121,7 @@ pub fn batch(
                     let stranded = ursa_core::algo::stranded_weight(topology, mask, &values);
                     Arc::new(datafusion::arrow::array::Float64Array::from(stranded)) as ArrayRef
                 }
-                _ => engine_output(index, o)?,
+                _ => engine_output(view.map_or(index.n_dropped(), |v| v.n_dropped), o)?,
             }
         } else {
             let weights = o.weight.map(|i| match sub {
@@ -137,12 +140,17 @@ pub fn batch(
                 .then_some(node_values)
                 .flatten(),
             };
+            let (call, field) = match view {
+                Some(view) => view.call(&o.call, o.field),
+                None => (o.call, o.field),
+            };
             let column = eval
-                .column(&o.call, inputs, o.field, OutputDtype::F64)
+                .column(&call, inputs, field, OutputDtype::F64)
                 .map_err(|e| DataFusionError::Internal(format!("{}: {e}", o.call.name())))?;
-            match sub {
-                Some(sub) => in_parent(index, sub, o, column, values.is_some()),
-                None => column,
+            match (sub, view) {
+                (Some(sub), _) => in_parent(index, sub, o, column, values.is_some()),
+                (None, Some(view)) if per_node => view.per_node(index, &call, column)?,
+                _ => column,
             }
         };
         rows.get_or_insert(column.len());
@@ -154,24 +162,30 @@ pub fn batch(
     // A relabelled index (#172) gives its nodes' rows in original (first-seen)
     // order, as an index that was not relabelled gives them: its id column
     // and each kernel's column are gathered into that order.
-    // The compacted graph's nodes are in original order already.
+    // The compacted graph's nodes, and a filtered subgraph's, are in original
+    // order already: `nodes`, by the index's numbers.
+    let nodes = match (sub, view) {
+        (Some(sub), _) => Some(&sub.nodes),
+        (None, Some(view)) => view.nodes.as_ref(),
+        (None, None) => None,
+    };
     let order = index
         .topology
         .nodes_in_original_order()
-        .filter(|_| per_node && sub.is_none());
+        .filter(|_| per_node && nodes.is_none());
     let ordered = values.and_then(|v| v.ordered.as_ref());
     columns.batch(rows.unwrap_or(0), |i| {
         if i < first {
             // Each row's node number in place of its id, to be read back
             // after a limit (`super::late_ids`): row `r` is the node whose
             // original (first-seen) number is `r`.
-            if let Some(sub) = sub {
+            if let Some(nodes) = nodes {
                 // The kept nodes: their original numbers, or their ids.
                 if columns.node_numbers() {
-                    let numbers = sub.nodes.iter().map(|&v| index.topology.original_id(v));
+                    let numbers = nodes.iter().map(|&v| index.topology.original_id(v));
                     return Ok(Arc::new(UInt32Array::from_iter_values(numbers)));
                 }
-                let dense = UInt32Array::from(sub.nodes.clone());
+                let dense = UInt32Array::from(nodes.clone());
                 let ids = take(index.ids.user_id_array().as_ref(), &dense, None)?;
                 // Under `ursa.id_output` (URSA-78) the column is a view or a
                 // dictionary: these ids are a copy already, so cast them.
@@ -199,6 +213,10 @@ pub fn batch(
             Some(ColumnType::Node) => take(index.ids.user_id_array().as_ref(), &column, None)?,
             Some(ColumnType::Edge) => {
                 let edges = column.as_primitive::<UInt32Type>();
+                if let Some(view) = view {
+                    let rows = view.edge_rows(index, edges.values());
+                    return Ok(Arc::new(Int64Array::from(rows)));
+                }
                 let rows = edges.values().iter().map(|&e| index.edge_row(e) as i64);
                 Arc::new(Int64Array::from_iter_values(rows))
             }
@@ -226,6 +244,10 @@ pub enum Exclusion {
     /// Nodes, and with them every edge at one of them, and any edges
     /// excluded too: the calls run over the compacted graph.
     Nodes(Box<Subgraph>),
+    /// The edges a filtered subgraph drops, over the index of the graph it
+    /// filters: the calls run through the view's mask, and give the rows of
+    /// the subgraph's own nodes.
+    Filtered(Arc<super::subgraph::View>),
 }
 
 /// A column of output `o` computed over `sub` in its parent's terms: a
@@ -310,11 +332,11 @@ fn id_column(index: &GraphIndex, to: &DataType) -> Result<ArrayRef> {
 
 /// An output the SQL engine adds to a catalog function's
 /// (`functions::outputs`): `describe`'s `n_dropped_edges`.
-fn engine_output(index: &GraphIndex, o: &Output) -> Result<ArrayRef> {
+fn engine_output(n_dropped: u64, o: &Output) -> Result<ArrayRef> {
     let spec = o.call.spec();
     match super::functions::outputs(spec).get(o.field) {
         Some(out) if out.name == super::functions::N_DROPPED_EDGES.name => {
-            let n = i64::try_from(index.n_dropped()).unwrap_or(i64::MAX);
+            let n = i64::try_from(n_dropped).unwrap_or(i64::MAX);
             Ok(std::sync::Arc::new(Int64Array::from(vec![n])))
         }
         _ => Err(DataFusionError::Internal(format!(

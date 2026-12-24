@@ -88,11 +88,15 @@ pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
         .with_analyzer_rule(graph::apply_rule())
         // A count of a match's paths without listing them (URSA-146).
         .with_optimizer_rule(graph::factorized_count_rule())
+        // A count of a triangle's matches or of walks, by the index (URSA-80).
+        .with_optimizer_rule(graph::match_count_rule())
         .with_physical_optimizer_rule(graph::edge_order_rule())
         // Ties under a limit settled by the function's row order (URSA-108).
         .with_physical_optimizer_rule(graph::tie_order_rule())
         // Ids read only for the rows a limit keeps (URSA-98).
-        .with_physical_optimizer_rule(graph::late_ids_rule());
+        .with_physical_optimizer_rule(graph::late_ids_rule())
+        // A pattern's chain of edges as one operator (URSA-79).
+        .with_physical_optimizer_rule(graph::pattern_fuse_rule());
     // In the browser, after the graph rules: every plan runs on the task
     // that polls it.
     #[cfg(target_arch = "wasm32")]

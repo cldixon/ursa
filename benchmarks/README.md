@@ -19,7 +19,7 @@ The plan that ties these together (metrics, tiers, cadence, and the current base
 
 ## Kernel micro-benchmarks (criterion)
 
-To time the Rust kernels on their own, without the SQL engine around them, use the criterion benches in `ursa-core/benches/kernels.rs`.
+To time the Rust kernels on their own, without the SQL engine around them, use the criterion benches in `ursa-core/benches/kernels.rs`. `ursa-core/benches/codecs.rs` times decoders for the compressed adjacency side by side, Stream VByte (which no index uses) among them.
 They cover the CSR build, transpose and undirected views, `i64` id interning,
 and every kernel family on seeded Erdős–Rényi and R-MAT graphs of 10k to 1M edges.
 A full run takes about four minutes:

@@ -35,11 +35,15 @@ use datafusion::datasource::physical_plan::{
 };
 use datafusion::datasource::source::DataSourceExec;
 use datafusion::error::Result;
+use datafusion::execution::runtime_env::RuntimeEnv;
 use datafusion::parquet::arrow::arrow_reader::{ArrowReaderOptions, RowSelection};
 use datafusion::parquet::arrow::async_reader::AsyncFileReader;
 use datafusion::parquet::file::metadata::ParquetMetaData;
+use datafusion::physical_expr::expressions::{lit, DynamicFilterPhysicalExpr};
+use datafusion::physical_plan::filter::FilterExec;
 use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
 use datafusion::physical_plan::projection::ProjectionExec;
+use datafusion::physical_plan::repartition::RepartitionExec;
 use datafusion::physical_plan::{
     replace_children_if_necessary, ExecutionPlan, ExecutionPlanProperties,
 };
@@ -97,8 +101,21 @@ fn selected(
     plan: &Arc<dyn ExecutionPlan>,
     rows: &[u64],
 ) -> Option<Arc<dyn ExecutionPlan>> {
+    selected_in(ctx.state().config(), &ctx.runtime_env(), plan, rows, None)
+}
+
+/// [`selected`], in a session's config and runtime. The scan may read the
+/// file as several partitions, byte ranges that make up all of it: the
+/// selection reads it as one. With `total`, only a file of that many rows.
+pub(crate) fn selected_in(
+    session: &SessionConfig,
+    runtime: &Arc<RuntimeEnv>,
+    plan: &Arc<dyn ExecutionPlan>,
+    rows: &[u64],
+    total: Option<usize>,
+) -> Option<Arc<dyn ExecutionPlan>> {
     if let Some(projection) = plan.downcast_ref::<ProjectionExec>() {
-        let input = selected(ctx, projection.input(), rows)?;
+        let input = selected_in(session, runtime, projection.input(), rows, total)?;
         return replace_children_if_necessary(Arc::clone(plan), vec![input]).ok();
     }
     let config = plan
@@ -106,42 +123,38 @@ fn selected(
         .data_source()
         .downcast_ref::<FileScanConfig>()?;
     let source = config.file_source().downcast_ref::<ParquetSource>()?;
-    let [group] = config.file_groups.as_slice() else {
-        return None;
-    };
-    let [file] = group.files() else {
-        return None;
-    };
-    // The whole file, every row: no filter in the scan, no limit, and no
-    // range but the whole file (a scan of a file over HTTP, as the browser
-    // reads a dataset, names the whole file as its range).
-    let whole = file
-        .range
-        .as_ref()
-        .is_none_or(|r| r.start <= 0 && r.end >= file.object_meta.size as i64);
-    if config.limit.is_some() || !whole || source.filter().is_some() {
+    // The whole file, every row: no filter in the scan, no limit.
+    let file = whole_file(config)?;
+    if config.limit.is_some() || !unfiltered(source) {
         return None;
     }
-    let Precision::Exact(total) = file.statistics.as_ref()?.num_rows else {
+    // The rows are named: a join's dynamic filter is of no more use, and one
+    // whose join is gone would never be filled in.
+    let source = match source.filter() {
+        Some(_) => source.with_predicate(lit(true)),
+        None => source.clone(),
+    };
+    let Precision::Exact(n_rows) = file.statistics.as_ref()?.num_rows else {
         return None;
     };
-    if rows.last().is_none_or(|&last| last >= total as u64) {
+    if rows.last().is_none_or(|&last| last >= n_rows as u64)
+        || total.is_some_and(|total| total != n_rows)
+    {
         return None;
     }
+    let total = n_rows;
     let selection = RowSelection::from_consecutive_ranges(
         rows.iter().map(|&row| row as usize..row as usize + 1),
         total,
     );
-    let file = file
-        .clone()
-        .with_extension(ParquetRowSelection::new(selection));
+    let file = file.with_extension(ParquetRowSelection::new(selection));
     let mut builder = FileScanConfigBuilder::from(config.clone())
         .with_file_groups(vec![FileGroup::new(vec![file])]);
-    if let Some(cache) = ctx.state().config().get_extension::<ReadCache>() {
+    if let Some(cache) = session.get_extension::<ReadCache>() {
         let inner = match source.parquet_file_reader_factory() {
             Some(factory) => Arc::clone(factory),
             None => {
-                let store = ctx.runtime_env().object_store(&config.object_store_url);
+                let store = runtime.object_store(&config.object_store_url);
                 Arc::new(DefaultParquetFileReaderFactory::new(store.ok()?))
             }
         };
@@ -150,11 +163,101 @@ fn selected(
             cache,
             store: config.object_store_url.to_string(),
         });
-        builder = builder.with_source(Arc::new(
-            source.clone().with_parquet_file_reader_factory(readers),
-        ));
+        builder = builder.with_source(Arc::new(source.with_parquet_file_reader_factory(readers)));
+    } else {
+        builder = builder.with_source(Arc::new(source));
     }
     Some(DataSourceExec::from_data_source(builder.build()))
+}
+
+/// The one file `config` scans, if it scans all of one file: as it is, or
+/// in byte ranges one after another. (A scan of a file over HTTP, as the
+/// browser reads a dataset, names the whole file as its range.)
+fn whole_file(config: &FileScanConfig) -> Option<PartitionedFile> {
+    let mut files = config.file_groups.iter().flat_map(|g| g.files());
+    let first = files.next()?;
+    let size = first.object_meta.size as i64;
+    let end = |file: &PartitionedFile| file.range.as_ref().map_or(size, |r| r.end);
+    if first.range.as_ref().is_some_and(|r| r.start > 0) {
+        return None;
+    }
+    let mut read = end(first);
+    for file in files {
+        let next = file.range.as_ref()?;
+        if file.object_meta != first.object_meta || next.start != read {
+            return None;
+        }
+        read = next.end;
+    }
+    let mut file = first.clone();
+    file.range = None;
+    (read >= size).then_some(file)
+}
+
+/// The one file `plan`, a scan under nothing but projections, reads every row
+/// of, and its store: a filter of its own, but for one a join above fills in,
+/// means it does not.
+fn scanned_file(plan: &Arc<dyn ExecutionPlan>) -> Option<(String, PartitionedFile)> {
+    if let Some(projection) = plan.downcast_ref::<ProjectionExec>() {
+        return scanned_file(projection.input());
+    }
+    let config = plan
+        .downcast_ref::<DataSourceExec>()?
+        .data_source()
+        .downcast_ref::<FileScanConfig>()?;
+    let source = config.file_source().downcast_ref::<ParquetSource>()?;
+    if config.limit.is_some() || !unfiltered(source) {
+        return None;
+    }
+    Some((config.object_store_url.to_string(), whole_file(config)?))
+}
+
+/// Whether two plans are scans of every row of the same Parquet file.
+pub(crate) fn same_file(a: &Arc<dyn ExecutionPlan>, b: &Arc<dyn ExecutionPlan>) -> bool {
+    match (scanned_file(a), scanned_file(b)) {
+        (Some((a_store, a)), Some((b_store, b))) => {
+            a_store == b_store && a.object_meta == b.object_meta
+        }
+        _ => false,
+    }
+}
+
+/// Whether `plan` gives only rows of the one file that `whole` scans every
+/// row of ([`same_file`]), each at most once: it may leave some out.
+pub(crate) fn rows_of(plan: &Arc<dyn ExecutionPlan>, whole: &Arc<dyn ExecutionPlan>) -> bool {
+    let mut plan = plan;
+    while plan.downcast_ref::<ProjectionExec>().is_some()
+        || plan.downcast_ref::<FilterExec>().is_some()
+        || plan.downcast_ref::<RepartitionExec>().is_some()
+    {
+        plan = plan.children()[0];
+    }
+    let (Some((store, file)), Some(scan)) =
+        (scanned_file(whole), plan.downcast_ref::<DataSourceExec>())
+    else {
+        return false;
+    };
+    let Some(config) = scan.data_source().downcast_ref::<FileScanConfig>() else {
+        return false;
+    };
+    let size = file.object_meta.size as i64;
+    // Of a file listed twice, the ranges add up to more than the file.
+    let mut read = 0;
+    for part in config.file_groups.iter().flat_map(|g| g.files()) {
+        if part.object_meta != file.object_meta {
+            return false;
+        }
+        read += part.range.as_ref().map_or(size, |r| r.end - r.start);
+    }
+    config.object_store_url.to_string() == store && read <= size
+}
+
+/// Whether `source` filters no row itself: its predicate, if it has one, is
+/// a join's dynamic filter, which only leaves out rows the join would.
+fn unfiltered(source: &ParquetSource) -> bool {
+    source
+        .filter()
+        .is_none_or(|filter| filter.downcast_ref::<DynamicFilterPhysicalExpr>().is_some())
 }
 
 /// Install an empty [`ReadCache`] on `config`.

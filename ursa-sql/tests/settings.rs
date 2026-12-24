@@ -194,7 +194,7 @@ async fn unknown_ursa_settings_are_named() {
     );
     assert_eq!(
         error(&ctx, "SHOW ursa.colour").await,
-        "'ursa.colour' is not an Ursa setting. Ursa's settings are: ursa.index_storage_limit, ursa.notices, ursa.max_paths, ursa.build_read_ahead, ursa.graph_max_edges, ursa.index_layout, ursa.remote_cache, ursa.remote_cache_limit, ursa.remote_metadata_ttl, ursa.relabel, ursa.id_output"
+        "'ursa.colour' is not an Ursa setting. Ursa's settings are: ursa.index_storage_limit, ursa.notices, ursa.max_paths, ursa.build_read_ahead, ursa.graph_max_edges, ursa.index_layout, ursa.remote_cache, ursa.remote_cache_limit, ursa.remote_metadata_ttl, ursa.relabel, ursa.subgraph_mask, ursa.id_output, ursa.match_kernels, ursa.pattern_expand"
     );
     // DataFusion's own SHOW is unchanged.
     assert_eq!(

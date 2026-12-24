@@ -744,6 +744,71 @@ async fn notices_say_each_build_store_skip_and_eviction() {
     assert!(taken(&said).is_empty());
 }
 
+/// Where a point query spends its time, at 'all' only (URSA-100): the load's
+/// phases on its own line, then the call's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_point_query_says_its_phases_at_all() {
+    let fixture = Fixture::new(20_000).await;
+    let ctx = open(&fixture.db()).await;
+    ok(&ctx, "SELECT count(*) FROM degree(g)").await;
+    close(ctx);
+
+    let ctx = open(&fixture.db()).await;
+    let said = notices(&ctx, "on").await;
+    let hop = "SELECT count(*) FROM hop(g, seeds => [1], steps => 1)";
+    let quiet = ok(&ctx, hop).await;
+    assert!(taken(&said).is_empty());
+    close(ctx);
+
+    let ctx = open(&fixture.db()).await;
+    let said = notices(&ctx, "all").await;
+    assert_eq!(ok(&ctx, hop).await, quiet);
+    let lines = taken(&said);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    // Each of `parts`, in order.
+    let in_order = |line: &str, parts: &[&str]| {
+        let mut rest = line;
+        for part in parts {
+            let at = rest
+                .find(part)
+                .unwrap_or_else(|| panic!("no {part:?} in {line:?}"));
+            rest = &rest[at + part.len()..];
+        }
+    };
+    assert!(
+        lines[0].starts_with("loaded the index for g ("),
+        "{lines:?}"
+    );
+    in_order(
+        &lines[0],
+        &[
+            " in ",
+            ": opened in ",
+            ", checksums checked in ",
+            ", offsets and ids in ",
+        ],
+    );
+    assert!(lines[1].starts_with("hop on g took "), "{lines:?}");
+    in_order(
+        &lines[1],
+        &[": index ", ", id lookup ", ", search ", ", result rows "],
+    );
+    assert!(!lines[1].contains("exclusions"), "{lines:?}");
+
+    // With nothing to load, and with something left out.
+    ok(
+        &ctx,
+        "SELECT count(*) FROM hop(g, seeds => [1], steps => 1, exclude => [2])",
+    )
+    .await;
+    let lines = taken(&said);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    in_order(
+        &lines[0],
+        &["id lookup ", ", exclusions ", ", search ", ", result rows "],
+    );
+}
+
 /// N29: over a filter the statistics cannot settle, the build notice gives
 /// the rows it reads, not a guess at the edges (#351).
 #[tokio::test(flavor = "multi_thread")]
@@ -1728,10 +1793,11 @@ async fn path_searches_give_pinned_rows_from_a_built_and_a_stored_index() {
             12601560286801748730,
         ),
     ];
-    // Under a limit of 50: the walks are refused; ANY SHORTEST counts the
+    // Under a limit of 50: the walks are refused (a plain count of them
+    // would list none, URSA-80); ANY SHORTEST counts the
     // paths it keeps, never fewer than one per node, so its 592 are not.
     const LIMITED: &str = "SET ursa.max_paths = 50;
-        SELECT count(*) FROM GRAPH_TABLE (g
+        SELECT count(*), max(id) FROM GRAPH_TABLE (g
           MATCH p = (a WHERE a.id IN (0, 1, 2))-[e]->{1,3}(b) COLUMNS (b.id))";
     const KEPT: &str = "SELECT count(*) FROM GRAPH_TABLE (g
           MATCH p = ANY SHORTEST (a WHERE a.id IN (0, 1, 2))-[e]->{1,3}(b) COLUMNS (b.id))";
@@ -2025,4 +2091,59 @@ async fn a_session_dropped_without_a_flush_keeps_its_reverse_adjacency() {
         stored.chunks.iter().any(|c| c.kind == CHUNK_INCOMING),
         "the reverse adjacency was not appended"
     );
+}
+
+/// A graph over a filter of `ties` is answered from the stored index of the
+/// whole table through a mask of its edges, so a new session loads that one
+/// and builds none (URSA-46), with the rows its own index gives.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subgraph_masks_the_stored_index_of_the_whole_table() {
+    let fixture = Fixture::new(300_000).await;
+    let first = open(&fixture.db()).await;
+    ok(
+        &first,
+        "CREATE VIEW some AS SELECT * FROM ties WHERE src % 10 < 6 AND dst % 7 <> 1;
+         CREATE PROPERTY GRAPH part EDGE TABLES
+             (some SOURCE KEY (src) DESTINATION KEY (dst));",
+    )
+    .await;
+    ok(&first, "SELECT * FROM degree(g)").await;
+    assert_eq!(counts(&first), (1, 0));
+    close(first);
+
+    let queries = [
+        "SELECT * FROM degree(part)",
+        "SELECT * FROM core_number(part)",
+        "SELECT * FROM connected_components(part)",
+        "SELECT * FROM bridges(part)",
+        "SELECT * FROM describe(part)",
+    ];
+    let second = open(&fixture.db()).await;
+    let mut masked = Vec::new();
+    for sql in queries {
+        masked.push(ok(&second, sql).await);
+        assert_eq!(counts(&second), (0, 1), "{sql}");
+    }
+    close(second);
+    // Only the whole table's index is in the store, with what was built late.
+    let third = open(&fixture.db()).await;
+    ok(&third, "SET ursa.subgraph_mask = false").await;
+    for (sql, masked) in queries.iter().zip(&masked) {
+        assert_eq!(&ok(&third, sql).await, masked, "{sql}");
+    }
+    assert_eq!(counts(&third), (1, 0));
+    close(third);
+
+    // Few edges kept, and their reverse adjacency read: an index of their own
+    // is the faster way, and the whole table's is not loaded to find that out.
+    let fourth = open(&fixture.db()).await;
+    ok(
+        &fourth,
+        "CREATE VIEW few AS SELECT * FROM ties WHERE src % 10 = 6;
+         CREATE PROPERTY GRAPH tenth EDGE TABLES
+             (few SOURCE KEY (src) DESTINATION KEY (dst));",
+    )
+    .await;
+    ok(&fourth, "SELECT * FROM degree(tenth, direction => 'in')").await;
+    assert_eq!(counts(&fourth), (1, 0));
 }

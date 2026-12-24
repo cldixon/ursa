@@ -70,12 +70,15 @@
 //!
 //! The weighted kernels (URSA-41) read a weight per edge row, drawn from a
 //! seeded stream (`1.0` to `100.9`): `--kernel dijkstra` is
-//! `dijkstra_distances` from the same sources as `bfs`, `--kernel
+//! `dijkstra_distances` from the same sources as `bfs`, `--kernel distances`
+//! is `distances`, which gives the paths too, `--kernel
 //! path-weighted` is `shortest_path_weighted` from the hub to each other
 //! source, `--kernel closeness-weighted` is weighted closeness from every
 //! node, and `--kernel betweenness-weighted` is weighted Brandes from
 //! `--sources K` sampled sources; each follows `--direction` where it has
-//! one:
+//! one. The first three go on as delta-stepping once they have read enough
+//! edges; `--delta-after E` fixes after how many (URSA-105; a number above
+//! the edge count: never, the serial Dijkstra):
 //!
 //! ```text
 //! cargo run --release -p ursa-core --example rmat_kernel -- \
@@ -90,9 +93,9 @@ use std::time::Instant;
 
 use ursa_core::algo::{
     betweenness, betweenness_weighted, bfs_distances, closeness_directed,
-    closeness_weighted_directed, clustering_coefficient, dijkstra_distances, edge_support,
-    k_hop_distances_masked, label_propagation, louvain, maximal_cliques, shortest_path,
-    shortest_path_counted, shortest_path_weighted, triangle_count, truss_number,
+    closeness_weighted_directed, clustering_coefficient, dijkstra_distances, distances_masked,
+    edge_support, k_hop_distances_masked, label_propagation, louvain, maximal_cliques,
+    shortest_path, shortest_path_counted, shortest_path_weighted, triangle_count, truss_number,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, EdgeMask, Topology};
@@ -265,6 +268,9 @@ fn main() {
     let sources = number("--sources").unwrap_or(105);
     let parallel = args.iter().any(|a| a == "--parallel");
     let cold = args.iter().any(|a| a == "--cold");
+    if let Some(edges) = number("--delta-after") {
+        ursa_core::set_delta_stepping_min_edges(Some(edges as u64));
+    }
     if let Some(edges) = number("--top-down-min") {
         ursa_core::set_top_down_parallel_min_edges(Some(edges as u64));
     }
@@ -291,7 +297,7 @@ fn main() {
     // The weights of the weighted kernels, one per edge row.
     let weighted = matches!(
         kernel.as_str(),
-        "dijkstra" | "path-weighted" | "closeness-weighted" | "betweenness-weighted"
+        "dijkstra" | "distances" | "path-weighted" | "closeness-weighted" | "betweenness-weighted"
     );
     let w: Vec<f64> = if weighted {
         let mut st = 41u64;
@@ -490,6 +496,22 @@ fn main() {
                 let hash = fnv(dists.iter().flatten().map(|x| x.to_bits()));
                 format!("{dir:?}, {sources} sources, {reached} reached, result hash {hash:016x}")
             }
+            "distances" => {
+                let found: Vec<_> = picked
+                    .iter()
+                    .map(|&s| distances_masked(&t, mask, Some(&w), s, None, dir))
+                    .collect();
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let reached: usize = found.iter().map(|d| d.len()).sum();
+                let hash = fnv(found.iter().flat_map(|d| {
+                    (0..d.len()).flat_map(|i| {
+                        let before = d.predecessor[i].map_or(u64::MAX, u64::from);
+                        let step = u64::from(d.node[i]) << 32 | u64::from(d.hops[i]);
+                        [d.distance[i].to_bits(), step, before]
+                    })
+                }));
+                format!("{dir:?}, {sources} sources, {reached} reached, result hash {hash:016x}")
+            }
             "path-weighted" => {
                 let paths: Vec<Option<Vec<u32>>> = picked[1..]
                     .iter()
@@ -525,7 +547,7 @@ fn main() {
             other => {
                 panic!(
                     "--kernel is triangles, betweenness, label-propagation, louvain, closeness, \
-                 bfs, hop, apl, path, dijkstra, path-weighted, closeness-weighted, \
+                 bfs, hop, apl, path, dijkstra, distances, path-weighted, closeness-weighted, \
                  betweenness-weighted or none, not {other}"
                 )
             }

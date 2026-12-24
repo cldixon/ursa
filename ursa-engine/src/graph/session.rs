@@ -42,11 +42,23 @@ pub(crate) fn late_ids_rule() -> Arc<dyn PhysicalOptimizerRule + Send + Sync> {
     Arc::new(super::late_ids::LateIds)
 }
 
+/// The physical optimizer rule that runs a pattern's anchored chain of edges
+/// as one operator (URSA-79).
+pub(crate) fn pattern_fuse_rule() -> Arc<dyn PhysicalOptimizerRule + Send + Sync> {
+    Arc::new(super::pattern_fuse::PatternFuse)
+}
+
 /// The logical optimizer rule that counts a match's paths per key instead
 /// of listing them (URSA-146).
 pub(crate) fn factorized_count_rule() -> Arc<dyn datafusion::optimizer::OptimizerRule + Send + Sync>
 {
     Arc::new(super::factorized::FactorizedCount)
+}
+
+/// The logical optimizer rule that counts a triangle's matches, and a path
+/// search's walks, without a row for each (URSA-80).
+pub(crate) fn match_count_rule() -> Arc<dyn datafusion::optimizer::OptimizerRule + Send + Sync> {
+    Arc::new(super::match_count::MatchCount)
 }
 
 /// The physical optimizer rule, run last, that stops drawing the inputs a

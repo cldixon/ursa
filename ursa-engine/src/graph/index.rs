@@ -66,7 +66,7 @@ use datafusion::datasource::file_format::FileFormat as DataFusionFileFormat;
 use datafusion::datasource::listing::ListingTable;
 use datafusion::datasource::physical_plan::FileScanConfig;
 use datafusion::datasource::source::DataSourceExec;
-use datafusion::error::Result;
+use datafusion::error::{DataFusionError, Result};
 use datafusion::execution::TaskContext;
 use datafusion::logical_expr::LogicalPlan;
 use datafusion::physical_plan::ExecutionPlan;
@@ -75,6 +75,7 @@ use futures::future::BoxFuture;
 use object_store::ObjectStoreExt;
 use ursa_core::{IdMap, Topology};
 
+use super::subgraph::{bare, with_aliases_of};
 use crate::database::mapped::Unverified;
 use crate::database::{database_of_config, IndexKey, IndexStore};
 use crate::notices::{self, NoticeLevel, Notifier};
@@ -109,6 +110,8 @@ pub struct GraphIndex {
     /// Whether no edge was found stored both ways ([`Self::looks_one_way`]),
     /// once asked.
     one_way: OnceLock<bool>,
+    /// The filtered subgraphs answered from this index (`super::subgraph`).
+    pub(super) views: super::subgraph::Views,
 }
 
 /// How many edges [`GraphIndex::looks_one_way`] looks at, at most.
@@ -142,6 +145,7 @@ impl GraphIndex {
             stored: None,
             unverified: None,
             one_way: OnceLock::new(),
+            views: Default::default(),
         }
     }
 
@@ -314,7 +318,7 @@ const WEIGHT_CAPACITY: usize = 4;
 /// edge rows they were evaluated over. Keyed by the weighted edge plan's
 /// fingerprint and file identities (see `exec`), most recently used last.
 #[derive(Default)]
-struct WeightCache {
+pub(super) struct WeightCache {
     entries: Mutex<Vec<(String, Weights)>>,
 }
 
@@ -326,7 +330,7 @@ impl fmt::Debug for WeightCache {
 }
 
 impl WeightCache {
-    fn get(&self, key: &str) -> Option<Weights> {
+    pub(super) fn get(&self, key: &str) -> Option<Weights> {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let i = entries.iter().position(|(k, _)| k == key)?;
         let entry = entries.remove(i);
@@ -343,7 +347,7 @@ impl WeightCache {
             .collect()
     }
 
-    fn put(&self, key: String, weights: Weights) {
+    pub(super) fn put(&self, key: String, weights: Weights) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         entries.retain(|(k, _)| *k != key);
         if entries.len() >= WEIGHT_CAPACITY {
@@ -777,6 +781,83 @@ impl IndexCache {
             .then_some(IndexHeld::Stored)
     }
 
+    /// Whether an index of the edge plan `fingerprint` is kept, here or in
+    /// the session's database, whatever aliases the plan has
+    /// ([`super::subgraph::bare`]) and whatever else is in its key (its files,
+    /// its vertex keys, its layout): a check worth making before planning
+    /// what [`Self::held`] needs.
+    pub(super) fn holds_like(&self, config: &SessionConfig, fingerprint: &str) -> bool {
+        let like = bare(fingerprint);
+        let cached = {
+            let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            slots
+                .iter()
+                .any(|(k, s)| s.cell.get().is_some() && bare(k).starts_with(&like))
+        };
+        cached
+            || database_of_config(config).is_some_and(|db| {
+                let like = bare(&portable(fingerprint, db.dir()));
+                db.index_store()
+                    .entries()
+                    .iter()
+                    .any(|e| bare(&e.key.fingerprint).starts_with(&like))
+            })
+    }
+
+    /// The index for `key`, whatever aliases its edge plan has, if it is built
+    /// and cached here; the session's database is not looked in.
+    pub(super) fn held_here(&self, key: &(String, Vec<FileIdentity>)) -> Option<Arc<GraphIndex>> {
+        let like = bare(&key.0);
+        let fingerprint = {
+            let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            slots
+                .iter()
+                .find(|(k, s)| {
+                    s.files == key.1
+                        && s.cell.get().is_some_and(|i| !i.is_damaged())
+                        && bare(k) == like
+                })
+                .map(|(k, _)| k.clone())?
+        };
+        self.get(&(fingerprint, key.1.clone()))
+    }
+
+    /// The index for `key`, whatever aliases its edge plan has, if it is kept
+    /// here or in the session's database, from which it is loaded; nothing
+    /// is built.
+    pub(super) async fn held(
+        &self,
+        config: &SessionConfig,
+        key: &(String, Vec<FileIdentity>),
+        info: &BuildInfo,
+    ) -> Option<Arc<GraphIndex>> {
+        if let Some(index) = self.held_here(key) {
+            return Some(index);
+        }
+        let db = database_of_config(config)?;
+        let like = bare(&portable(&key.0, db.dir()));
+        let stored = db
+            .index_store()
+            .entries()
+            .into_iter()
+            .find(|e| e.key.files == key.1 && bare(&e.key.fingerprint) == like)?;
+        // Cached under the key its own graph's queries look for.
+        let key = (
+            with_aliases_of(&stored.key.fingerprint, &key.0),
+            key.1.clone(),
+        );
+        let missing = async {
+            // Listed, but its file does not read back.
+            self.builds.fetch_sub(1, Ordering::Relaxed);
+            Err(DataFusionError::Execution(
+                "a stored index is missing".to_string(),
+            ))
+        };
+        self.get_or_build_for(config, Some(key), info, Box::pin(missing))
+            .await
+            .ok()
+    }
+
     /// The index for `key` (a fingerprint and file identities), built by
     /// `build` if it is not cached. With no fingerprint, always built. The
     /// database's stored indexes are not consulted: see
@@ -888,21 +969,23 @@ impl IndexCache {
                 // Reading a file and checking it is blocking work.
                 let loaded = crate::run_blocking(move || {
                     let loaded = IndexStore::load(&store, &key, &reader);
-                    loaded.map(|(index, size)| (index, size, store))
+                    loaded.map(|(index, size, times)| (index, size, times, store))
                 })
                 .await
                 .ok()
                 .flatten();
-                if let Some((index, size, store)) = loaded {
+                if let Some((index, size, times, store)) = loaded {
                     loads.fetch_add(1, Ordering::Relaxed);
                     notifier.say(NoticeLevel::All, || {
                         format!(
-                            "loaded the index for {} ({} edges) from {} ({}){}",
+                            "loaded the index for {} ({} edges) from {} ({}){}{}",
                             info.graph(),
                             notices::count(index.topology.n_edges() as u64),
                             store.database(),
                             notices::size(size),
-                            took(started)
+                            took(started),
+                            // Where the load spent its time (URSA-100).
+                            times.map_or(String::new(), |t| format!(": {t}"))
                         )
                     });
                     return Ok(index);
