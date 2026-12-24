@@ -3,7 +3,7 @@
 //! after it.
 //!
 //! [`of_command`] reads `.graph`'s text, `[SOURCE] [ON graph] [AS …]
-//! [NODES (query)] [SIZE BY x] [COLOR BY y] [LAYOUT l] [POSITIONS (query)]`:
+//! [NODES (query)] [SIZE BY x] [COLOR BY y] [LABEL BY n] [WEIGHT BY w] [LAYOUT l] [POSITIONS (query)]`:
 //!
 //! 1. [`clauses`] splits the text into its source and its [`Style`].
 //! 2. A [`Source`] is found: the last result, a query's, a table's rows, or a
@@ -73,6 +73,7 @@ pub mod clauses;
 pub mod find;
 pub mod groups;
 pub mod inspect;
+mod marks;
 mod positions;
 pub mod rows;
 pub mod rules;
@@ -85,6 +86,7 @@ mod tests;
 use build::{build_within, EdgeList, NodeIndex};
 pub use clauses::{identifier, parse, As, Name, Style, USAGE};
 pub use groups::Grouping;
+pub use marks::LABEL_SUFFIX;
 pub use rules::Rule;
 use rules::{MatchEdge, Shape};
 pub use session::{Command, Outcome, Session, Step};
@@ -419,7 +421,13 @@ pub async fn draw(
                     on.shown, g.name, g.name, on.shown
                 ));
             }
-            let (edges, index) = property_graph_indexed(ctx, &g, max_edges).await?;
+            let weight = match style.group {
+                Some(_) => None,
+                None => marks::graph_weight(ctx, &g, style.weight.as_ref()).await?,
+            };
+            let asked = style.weight.is_some();
+            let (edges, index) =
+                property_graph_indexed(ctx, &g, weight.as_deref(), asked, max_edges).await?;
             (Drawing::of_graph(edges, index, g), None)
         }
         Source::Rows {
@@ -435,6 +443,7 @@ pub async fn draw(
         return group(ctx, sql, drawing, style, by, text).await;
     }
     apply_style(ctx, sql, &mut drawing, style).await?;
+    marks::weigh(ctx, &mut drawing, style.weight.as_ref()).await?;
     if let Some(layout) = style.layout {
         set_layout(&mut drawing, layout)?;
     }
@@ -481,6 +490,8 @@ async fn group(
     for (clause, given) in [
         ("SIZE BY", style.size.as_ref().map(|n| n.shown.clone())),
         ("COLOR BY", style.color.as_ref().map(|n| n.shown.clone())),
+        ("LABEL BY", style.label.as_ref().map(|n| n.shown.clone())),
+        ("WEIGHT BY", style.weight.as_ref().map(|n| n.shown.clone())),
         (
             "LAYOUT",
             style.layout.map(|layout| layout_name(layout).to_string()),
@@ -494,6 +505,8 @@ async fn group(
             let why = match clause {
                 "SIZE BY" => "a group's disc is sized by how many members it has",
                 "COLOR BY" => "a group's disc takes its group's colour",
+                "LABEL BY" => "a group's disc is labelled with its group",
+                "WEIGHT BY" => "an edge between groups weighs as many edges as it stands for",
                 _ => "the groups are laid out by the edges between them",
             };
             return plan_err(format!(
@@ -714,10 +727,30 @@ async fn read_rows(
     max_edges: usize,
 ) -> Result<Drawing> {
     // Rule 0: what `AS …` says; else the first rule that matches.
-    let reading = match &style.shape {
+    let mut reading = match &style.shape {
         Some(shape) => rules::read_as(&schema, shape, style.on.is_some())?,
         None => rules::read(&schema)?,
     };
+    // `WEIGHT BY` a column of the rows, which are edges.
+    if let (Some(weight), Shape::Edges { .. } | Shape::Steps { .. }) =
+        (&style.weight, &reading.shape)
+    {
+        let names = schema.fields().iter().map(|f| f.name().as_str());
+        if let Some(i) = style::find_name(names, &weight.ident) {
+            if !schema.field(i).data_type().is_numeric() {
+                return plan_err(format!(
+                    "WEIGHT BY {}: an edge's weight is a number, and {} is {}",
+                    weight.shown,
+                    schema.field(i).name(),
+                    schema.field(i).data_type()
+                ));
+            }
+            if !reading.attributes.contains(&i) {
+                reading.attributes.push(i);
+            }
+        }
+    }
+    let reading = reading;
     let mut notes = reading.notes.clone();
     let name = |column: usize| schema.field(column).name().as_str();
     // One batch, for the rules that read rows by position.
@@ -912,6 +945,7 @@ async fn read_rows(
             }
         }
     }
+    edges.undirected |= reading.undirected;
     Ok(Drawing {
         edges,
         index,
@@ -1022,7 +1056,8 @@ async fn apply_style(
     drawing: &mut Drawing,
     style: &Style,
 ) -> Result<()> {
-    if style.size.is_none() && style.color.is_none() && style.nodes.is_some() {
+    let styled = style.size.is_some() || style.color.is_some() || style.label.is_some();
+    if !styled && style.nodes.is_some() {
         return plan_err(
             "NODES (…) gives values for SIZE BY or COLOR BY to use; add one, as in \
              .graph … NODES (SELECT id, score FROM …) SIZE BY score",
@@ -1097,7 +1132,7 @@ async fn apply_style(
     if edges.color.is_none() {
         edges.color = default_color(edges);
     }
-    Ok(())
+    marks::label(ctx, sql, drawing, style, nodes.as_ref()).await
 }
 
 /// What colours the nodes when nothing else does: a hop's distances, or the
@@ -1149,16 +1184,28 @@ fn default_color(edges: &EdgeList) -> Option<ColorBy> {
 pub const LABEL: &str = "label";
 
 /// The edges of `graph`: every edge table's source and destination columns,
-/// and every vertex table's keys, so nodes with no edges are drawn too.
+/// and every vertex table's keys, so nodes with no edges are drawn too; and
+/// the edges' `weight`, a column of some edge table, if there is one.
 async fn property_graph_indexed(
     ctx: &SessionContext,
     graph: &PropertyGraph,
+    weight: Option<&str>,
+    asked: bool,
     max_edges: usize,
 ) -> Result<(EdgeList, NodeIndex)> {
-    if let Some(drawn) = from_index(ctx, graph, max_edges).await {
-        return Ok(drawn);
+    // The index has the ends and no other column.
+    if weight.is_none() {
+        if let Some(drawn) = from_index(ctx, graph, max_edges).await {
+            return Ok(drawn);
+        }
     }
-    from_rows(ctx, graph, max_edges).await
+    let (mut edges, index) = from_rows(ctx, graph, weight, max_edges).await?;
+    // Too many to weigh unless it was asked for.
+    if !asked && edges.src.len() > marks::MAX_DEFAULT_WEIGHTS {
+        edges.weight_by = None;
+        edges.edge_columns.clear();
+    }
+    Ok((edges, index))
 }
 
 /// [`property_graph_indexed`] from the rows of `graph`'s tables: every
@@ -1166,6 +1213,7 @@ async fn property_graph_indexed(
 async fn from_rows(
     ctx: &SessionContext,
     graph: &PropertyGraph,
+    weight: Option<&str>,
     max_edges: usize,
 ) -> Result<(EdgeList, NodeIndex)> {
     let state = ctx.state();
@@ -1175,6 +1223,7 @@ async fn from_rows(
         vertices.extend(batches.iter().map(|b| Arc::clone(b.column(0))));
     }
     let mut edges = Vec::new();
+    let mut weights: Vec<f32> = Vec::new();
     for e in &graph.edge_tables {
         let def = GraphDef {
             name: graph.name.clone(),
@@ -1182,10 +1231,29 @@ async fn from_rows(
             vertices: None,
         };
         let plan = edges_plan(&state, &def).await?;
-        let batches = DataFrame::new(state.clone(), plan)
-            .select_columns(&[e.source.as_str(), e.destination.as_str()])?
+        // The weight with the ends, in one scan: another's rows may come in
+        // another order.
+        let weight = weight.filter(|w| plan.schema().has_column_with_unqualified_name(w));
+        let mut columns = vec![e.source.as_str(), e.destination.as_str()];
+        columns.extend(weight);
+        let batches = DataFrame::new(state.clone(), plan.clone())
+            .select_columns(&columns)?
             .collect()
             .await?;
+        if weight.is_some() {
+            marks::weights_of_rows(&batches, &mut weights)?;
+        } else {
+            let kept = |b: &RecordBatch| {
+                (0..b.num_rows())
+                    .filter(|&i| b.column(0).is_valid(i) && b.column(1).is_valid(i))
+                    .count()
+            };
+            let more: usize = match graph.edge_tables.len() {
+                1 => 0,
+                _ => batches.iter().map(kept).sum(),
+            };
+            weights.resize(weights.len() + more, f32::NAN);
+        }
         edges.extend(
             batches
                 .iter()
@@ -1198,7 +1266,11 @@ async fn from_rows(
             graph.name
         ));
     }
-    build_within(&vertices, &edges, max_edges)
+    let (mut out, index) = build_within(&vertices, &edges, max_edges)?;
+    if let Some(name) = weight.filter(|_| weights.len() == out.src.len()) {
+        marks::add_weights(&mut out, name.to_string(), weights);
+    }
+    Ok((out, index))
 }
 
 /// [`property_graph_indexed`] from the session's index of `graph` (the
@@ -1334,6 +1406,9 @@ fn to_view(
         seeds,
         level,
         layout,
+        label,
+        weight_by,
+        undirected,
     } = edges;
     if labels.is_empty() {
         labels.push(String::new());
@@ -1370,6 +1445,8 @@ fn to_view(
 
     let mut encodings = Encodings {
         layout,
+        weight_by,
+        directed: !undirected,
         ..Encodings::default()
     };
     let mut columns: Vec<(Target, ModelColumn)> = Vec::new();
@@ -1411,6 +1488,20 @@ fn to_view(
                 },
             ),
         ));
+    }
+    match label {
+        Some(marks::LabelBy::Has(name)) => encodings.label_by = Some(name),
+        Some(marks::LabelBy::New { by, values }) => {
+            let name = if taken(&columns, &by) {
+                format!("{by}{LABEL_SUFFIX}")
+            } else {
+                by
+            };
+            encodings.label_by = Some(name.clone());
+            let column = ModelColumn::new(name, Some(Role::Property), values);
+            columns.push((Target::Nodes, column));
+        }
+        None => {}
     }
     for (target, column) in columns {
         let op = result.set_column_op(target, column);

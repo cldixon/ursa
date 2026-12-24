@@ -709,6 +709,69 @@ impl GraphView {
         Ok(())
     }
 
+    /// Edge widths and ink from a numeric column (URSA-27), one value an
+    /// edge (NaN for none): from `min_px` to `max_px` wide by the root of
+    /// the value, and fainter to stronger. `undefined` draws every edge
+    /// alike again. A graph of more than 5,000 edges has its 5,000 heaviest
+    /// drawn so, over the lines of the rest. Edges added since are drawn as
+    /// the lightest.
+    #[wasm_bindgen(js_name = weighBy)]
+    pub fn weigh_by(
+        &mut self,
+        values: Option<Vec<f32>>,
+        min_px: f32,
+        max_px: f32,
+    ) -> Result<(), JsValue> {
+        let edges = self.view.n_edges();
+        if let Some(got) = values.as_ref().map(Vec::len).filter(|&got| got != edges) {
+            return Err(js_err(format!("{got} weights for {edges} edges")));
+        }
+        self.view
+            .set_edge_weights(values.as_deref(), min_px, max_px);
+        Ok(())
+    }
+
+    /// Draw an arrowhead at each edge's destination, `length` pixels long
+    /// (0: none, as at first). A graph of more than 5,000 edges has them
+    /// once the view rests with at most that many edges that end in view;
+    /// an edge too short on the canvas has none.
+    #[wasm_bindgen(js_name = setArrows)]
+    pub fn set_arrows(&mut self, length: f32) {
+        self.view.set_arrows(length);
+    }
+
+    /// What marks the edges now: `[by weight, arrowheads, arrowheads on
+    /// highlighted edges]`, how many of each the last frame was given.
+    pub fn marks(&self) -> Vec<u32> {
+        let (weighted, arrows, wide) = self.view.marks();
+        vec![weighted, arrows, wide]
+    }
+
+    /// The labels to draw (URSA-26): at most `budget` of the nodes in view,
+    /// the hovered and the selected first and then the largest, as `[node,
+    /// x, y, width]` each, in canvas pixels, `x, y` the label's top left.
+    /// They do not overlap. A label is `height` high, `gap` from its disc,
+    /// and as wide as `width(node)` returns, which is asked of the nodes
+    /// tried alone; 0 is a node with nothing to say. Empty while a level or
+    /// a cut is drawn.
+    pub fn labels(
+        &mut self,
+        budget: u32,
+        height: f32,
+        gap: f32,
+        width: &js_sys::Function,
+    ) -> Vec<f32> {
+        let wide = |node: u32| {
+            let said = width.call1(&JsValue::NULL, &JsValue::from(node));
+            said.ok().and_then(|v| v.as_f64()).unwrap_or(0.0) as f32
+        };
+        self.view
+            .labels(budget as usize, height, gap, wide)
+            .iter()
+            .flat_map(|p| [p.node as f32, p.x, p.y, p.width])
+            .collect()
+    }
+
     /// The colours to draw with, as CSS hex colours (`#rrggbb`, `#rgb`,
     /// with alpha or not): `{background, edge, node, palette, highlight,
     /// selection, pin}`, each optional, a missing one kept. `edge` is the

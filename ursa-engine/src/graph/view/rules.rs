@@ -151,6 +151,9 @@ pub(crate) struct Reading {
     pub roles: Vec<(String, String)>,
     /// What the status line adds: what was left out, and other readings.
     pub notes: Vec<String>,
+    /// Whether an edge's direction is not known to be from `src` to `dst`:
+    /// a pattern's edge written with none, or read from its far end.
+    pub undirected: bool,
 }
 
 impl Reading {
@@ -167,6 +170,7 @@ impl Reading {
             color: None,
             roles: Vec::new(),
             notes: Vec::new(),
+            undirected: false,
         }
     }
 
@@ -713,13 +717,12 @@ fn read_marked(schema: &Schema, cols: &[Col]) -> Result<Option<Reading>> {
                 .filter(|i| !carried.contains(i))
                 .collect();
             let pattern = pattern_of(schema);
-            r.edge_label = pattern
-                .iter()
-                .find(|e| {
-                    let ends = (e.from.as_deref(), e.to.as_deref());
-                    a.var.is_some() && (ends == (a.var, b.var) || ends == (b.var, a.var))
-                })
-                .map(|e| e.label.clone());
+            let edge = pattern.iter().find(|e| {
+                let ends = (e.from.as_deref(), e.to.as_deref());
+                a.var.is_some() && (ends == (a.var, b.var) || ends == (b.var, a.var))
+            });
+            r.edge_label = edge.map(|e| e.label.clone());
+            r.undirected = edge.is_some_and(|e| !e.directed || e.from.as_deref() != a.var);
             done(r, &[a, b])
         }
         // Rule 4: three node variables or more.

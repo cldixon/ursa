@@ -817,6 +817,47 @@ does, in `render`): it counts the quiet frame and works out the nodes in
 view. `View::pick` and `View::pick_edge` take `&mut self` for the same
 count.
 
+## Names, arrowheads and weights
+
+What makes a drawing readable: which dot is Denver, which way a route goes
+and how heavy it is (URSA-26, URSA-27).
+
+**Names** (`src/labels.rs`, `GraphView.labels`). The core chooses and the
+front end draws. `labels(budget, height, gap, width)` gives at most `budget`
+nodes in view and each one's rectangle, in canvas pixels, and no two
+rectangles overlap. The hovered node comes first, then the selected, then
+what the drawing is about (a path, seeds, another client's selection, pins),
+then the largest discs; a node named the last time counts as a little larger,
+so names do not flicker between near equals as the camera moves. A name goes
+right of its disc, or left, above or below it, clear of the discs of its size
+and up; a node with no room has none. `width(node)` measures the text, which
+is asked of the nodes tried alone. The cost is one pass over the nodes in
+view (through the spatial grid, once positions rest) and a sort of the first
+few hundred.
+
+The page draws them as elements over the canvas
+(`web/public/graph-labels.js`), not in the render pass: a glyph atlas in
+WGSL would be a font renderer of our own, where the browser has the page's
+font, its shaping, its fallbacks for every script and its theme; and there
+are at most 150, moved by a transform. Up to 5,000 nodes the choice is made
+each frame. Past that, while the view moves, the names there are follow their
+nodes, and the choice is made again at rest.
+
+**Weights** (`src/marks.rs`, `GraphView.weighBy`). WebGPU lines are one pixel
+wide, so an edge with a weight is a quad, 32 bytes an edge, as wide as the
+square root of its weight's place in the column's range, and fainter to
+stronger. A graph of up to 5,000 edges is drawn so whole, in place of its
+lines; a larger one has its 5,000 heaviest edges so, over the lines of the
+rest.
+
+**Arrowheads** (`GraphView.setArrows`) end a directed graph's edges at the
+rim of the destination's disc. One fades in with the room its edge has on the
+canvas, so a drawing seen from afar is not a field of triangles. Up to 5,000
+edges each has one; a larger graph has them at rest, once at most 5,000
+edges end in view. Both are drawn between the lines and the discs, and are
+part of the refined picture, so a frame drawn in slices is still the frame
+drawn at once.
+
 ## Scenes that change in place
 
 A scene is a base result and the deltas applied to it (#441, the design's

@@ -3,7 +3,7 @@
 //! ```text
 //! [SOURCE] [ON graph]
 //!          [AS edges(src, dst [, weight]) | nodes(id) | path(nodes [, edges]) | hops(seed, id, distance)]
-//!          [NODES (query)] [SIZE BY x] [COLOR BY y] [GROUP BY z]
+//!          [NODES (query)] [SIZE BY x] [COLOR BY y] [LABEL BY n] [WEIGHT BY w] [GROUP BY z]
 //!          [LAYOUT force|rings|layers] [POSITIONS (query)]
 //! ```
 //!
@@ -22,6 +22,11 @@ pub struct Style {
     pub nodes: Option<String>,
     pub size: Option<Name>,
     pub color: Option<Name>,
+    /// `LABEL BY n`: what names the nodes on the canvas (URSA-26).
+    pub label: Option<Name>,
+    /// `WEIGHT BY w`: the edge column that says how heavy each edge is
+    /// drawn (URSA-27).
+    pub weight: Option<Name>,
     /// `AS …`: what the result's rows are and the columns to read. It is
     /// rule 0: with it, nothing is inferred.
     pub shape: Option<As>,
@@ -180,8 +185,8 @@ fn tokens(text: &str) -> Vec<(Tok, usize, usize)> {
 /// `.graph`'s clauses, as a message that goes wrong shows them.
 pub const USAGE: &str = ".graph [SOURCE] [ON graph] [AS edges(src, dst [, weight]) | nodes(id) | \
                          path(nodes [, edges]) | hops(seed, id, distance)] [NODES (SELECT id, … \
-                         FROM …)] [SIZE BY x] [COLOR BY y] [GROUP BY z] [LAYOUT \
-                         force|rings|layers] [POSITIONS (SELECT id, x, y FROM …)]";
+                         FROM …)] [SIZE BY x] [COLOR BY y] [LABEL BY n] [WEIGHT BY w] \
+                         [GROUP BY z] [LAYOUT force|rings|layers] [POSITIONS (SELECT id, x, y FROM …)]";
 
 /// The words a statement begins with: a source that begins with one is a
 /// query, not a name with clauses after it.
@@ -243,11 +248,12 @@ fn layout_of(word: &str) -> Option<Layout> {
 
 /// Split `.graph`'s text into its source (empty for the last result) and
 /// the clauses after it: `ON graph`, `AS shape(columns)`, `NODES (query)`,
-/// `SIZE BY x`, `COLOR BY y`, `GROUP BY z`, `LAYOUT l` and `POSITIONS
-/// (query)`, in any order, each at most once. The clauses start at the first of these outside parentheses,
+/// `SIZE BY x`, `COLOR BY y`, `LABEL BY n`, `WEIGHT BY w`, `GROUP BY z`,
+/// `LAYOUT l` and `POSITIONS (query)`, in any order, each at most once. The clauses start at the first of these outside parentheses,
 /// strings and comments:
 ///
-/// - `SIZE BY`, `COLOR BY` (or `COLOUR BY`), `NODES (`, `POSITIONS (`;
+/// - `SIZE BY`, `COLOR BY` (or `COLOUR BY`), `LABEL BY`, `WEIGHT BY`,
+///   `NODES (`, `POSITIONS (`;
 /// - `AS edges(`, `AS nodes(`, `AS path(` or `AS hops(`. (SQL's own
 ///   `FROM t AS edges(a, b)`, a table alias with column names, is read as the
 ///   clause: give such an alias another name.)
@@ -283,7 +289,9 @@ pub fn parse(text: &str) -> Result<(String, Style)> {
         n: usize,
     ) -> bool {
         match word(i).as_deref() {
-            Some("SIZE" | "COLOR" | "COLOUR" | "GROUP") => word(i + 1).as_deref() == Some("BY"),
+            Some("SIZE" | "COLOR" | "COLOUR" | "LABEL" | "WEIGHT" | "GROUP") => {
+                word(i + 1).as_deref() == Some("BY")
+            }
             Some("NODES" | "POSITIONS") => kind(i + 1) == Some(Tok::Open),
             Some("AS") => {
                 i == 0
@@ -438,24 +446,33 @@ pub fn parse(text: &str) -> Result<(String, Style)> {
                      (SELECT id, x, y FROM …), as POSITIONS (SELECT * FROM 'pos.parquet')",
                 );
             }
-            "SIZE" | "COLOR" | "COLOUR" if word(i + 1).as_deref() == Some("BY") => {
-                let clause = if keyword == "SIZE" {
-                    "SIZE BY"
-                } else {
-                    "COLOR BY"
+            "SIZE" | "COLOR" | "COLOUR" | "LABEL" | "WEIGHT"
+                if word(i + 1).as_deref() == Some("BY") =>
+            {
+                let (clause, slot, what) = match keyword.as_str() {
+                    "SIZE" => (
+                        "SIZE BY",
+                        &mut style.size,
+                        "a numeric column or an algorithm, as SIZE BY pagerank",
+                    ),
+                    "LABEL" => (
+                        "LABEL BY",
+                        &mut style.label,
+                        "a column that names the nodes, as LABEL BY name",
+                    ),
+                    "WEIGHT" => (
+                        "WEIGHT BY",
+                        &mut style.weight,
+                        "a numeric column of the edges, as WEIGHT BY weight",
+                    ),
+                    _ => (
+                        "COLOR BY",
+                        &mut style.color,
+                        "a column of categories or an algorithm, as COLOR BY louvain",
+                    ),
                 };
                 let Some(name) = name_of(text, toks.get(i + 2)) else {
-                    let what = if keyword == "SIZE" {
-                        "a numeric column or an algorithm, as SIZE BY pagerank"
-                    } else {
-                        "a column of categories or an algorithm, as COLOR BY louvain"
-                    };
                     return plan_err(format!("{clause} needs {what}"));
-                };
-                let slot = if keyword == "SIZE" {
-                    &mut style.size
-                } else {
-                    &mut style.color
                 };
                 if slot.is_some() {
                     return plan_err(format!("{clause} is given twice; give it once: {USAGE}"));
@@ -632,8 +649,8 @@ pub fn parse(text: &str) -> Result<(String, Style)> {
             _ => {
                 return plan_err(format!(
                     "unexpected '{shown}' after the graph's source; the clauses are ON graph, \
-                     AS …, NODES (…), SIZE BY x, COLOR BY y, GROUP BY z, LAYOUT l and POSITIONS (…): \
-                     {USAGE}"
+                     AS …, NODES (…), SIZE BY x, COLOR BY y, LABEL BY n, WEIGHT BY w, GROUP BY z, \
+                     LAYOUT l and POSITIONS (…): {USAGE}"
                 ));
             }
         }

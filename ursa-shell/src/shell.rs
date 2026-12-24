@@ -1753,8 +1753,12 @@ Then any of these clauses, in any order:
   AS path(nodes [, edges])       each row is a path: a list of ids, and one of edge rows
   AS hops(seed, id, distance)    each row is a node reached from a seed, some steps away
   ON graph                       the property graph the ids belong to
-  NODES (SELECT id, … FROM …)    values for the nodes, for SIZE BY and COLOR BY to use
+  NODES (SELECT id, … FROM …)    values for the nodes, for SIZE BY, COLOR BY and LABEL BY
   SIZE BY x  COLOR BY y          a column or an algorithm: SIZE BY pagerank COLOR BY louvain
+  LABEL BY n                     what names the nodes: LABEL BY code (else a name or label
+                                 column, or the id)
+  WEIGHT BY w                    how wide the edges are: WEIGHT BY passengers (else a weight
+                                 column, if there is one)
   GROUP BY z                     a disc for each group in place of its nodes, and the edges
                                  between groups, counted: a column or an algorithm
   LAYOUT force|rings|layers      the layout: by the edges' pull, or by distance or step

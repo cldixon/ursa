@@ -268,12 +268,16 @@ async fn styles_size_and_colour_nodes() {
     assert_eq!(g.legend().unwrap().labels, ["1", "2", "3", "4", "5", "6"]);
     // One name twice: a column each, and the legend by the name.
     let g = draw(&ctx, "club SIZE BY degree COLOR BY degree", None).await;
-    assert_eq!(g.result.node_columns().len(), 2);
+    assert_eq!(g.result.node_columns().len(), 3, "and the names");
     assert_eq!(g.legend().unwrap().by, "degree");
-    // Without a style, as before.
+    // Without a style: the names alone.
     let g = draw(&ctx, "club", None).await;
-    assert!(g.result.node_columns().is_empty());
-    assert_eq!(g.result.encodings(), &Default::default());
+    assert_eq!(g.result.node_columns().len(), 1);
+    let encodings = g.result.encodings();
+    assert_eq!(
+        (&encodings.size_by, &encodings.color_by, &encodings.group_by),
+        (&None, &None, &None)
+    );
 
     for (text, says) in [
         ("club SIZE BY nope", "SIZE BY nope: graph 'club' has no vertex column or algorithm named 'nope'. Its vertex columns are age, id, name, side; the algorithms are degree, pagerank"),
@@ -291,6 +295,190 @@ async fn styles_size_and_colour_nodes() {
         let message = refusal(&ctx, text, last.clone()).await;
         assert!(message.contains(says), "{text}: {message}");
     }
+}
+
+/// The nodes' names (URSA-26), `-` for a node with none.
+fn names(view: &GraphView) -> Vec<String> {
+    let by = view.result.encodings().label_by.as_deref().expect("named");
+    match &view
+        .result
+        .node_column(by)
+        .expect("the label column")
+        .values
+    {
+        Values::Dict { codes, values } => (codes.iter())
+            .map(|&c| {
+                if c == NULL {
+                    "-"
+                } else {
+                    values.get(c as usize)
+                }
+                .to_string()
+            })
+            .collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The edges' weights (URSA-27).
+fn weights(result: &GraphResult) -> Vec<f32> {
+    let by = result.encodings().weight_by.as_deref().expect("weighed");
+    let column = (result.edge_columns().iter()).find(|c| c.name == by);
+    match &column.expect("the weight column").values {
+        Values::F32(values) => values.clone(),
+        Values::U32(values) => values.iter().map(|&v| v as f32).collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `club` with a weight on each edge table row.
+async fn weighed() -> SessionContext {
+    let ctx = club().await;
+    run(&ctx, "CREATE VIEW trips AS SELECT * FROM (VALUES (1, 2, 5, 0.5), (2, 1, 7, 1.5), (2, 3, 1, 2.5), (4, 5, 2, 3.5)) AS t(src, dst, weight, km)").await;
+    create_graph(
+        &ctx,
+        def(
+            "trips_graph",
+            ("trips", "src", "dst"),
+            Some(("people", "id")),
+        ),
+        false,
+        false,
+    )
+    .await
+    .unwrap();
+    ctx
+}
+
+#[tokio::test]
+async fn nodes_are_named_by_the_column_asked_for_or_one_that_names_them() {
+    let ctx = club().await;
+    // `name` names them, and says so; ids and categories do not.
+    let g = draw(&ctx, "club", None).await;
+    assert_eq!(names(&g), ["a", "b", "c", "d", "e", "f"]);
+    assert!(g.result.encodings().directed);
+    // A short name before a long one: an airport's code.
+    run(&ctx, "CREATE VIEW fields AS SELECT * FROM (VALUES (1, 'Hartsfield Jackson Atlanta International', 'ATL'), (2, 'Denver International Airport', 'DEN')) AS t(id, name, code)").await;
+    run(&ctx, "CREATE VIEW hops AS SELECT 1 AS src, 2 AS dst").await;
+    create_graph(
+        &ctx,
+        def("routes", ("hops", "src", "dst"), Some(("fields", "id"))),
+        false,
+        false,
+    )
+    .await
+    .unwrap();
+    let g = draw(&ctx, "routes", None).await;
+    assert_eq!(names(&g), ["ATL", "DEN"]);
+    // Asked for, in any order among the clauses, and a number as text.
+    let g = draw(&ctx, "club LABEL BY side SIZE BY age", None).await;
+    assert_eq!(names(&g), ["red", "red", "red", "blue", "blue", "blue"]);
+    let g = draw(&ctx, "club SIZE BY age LABEL BY age", None).await;
+    assert!(g.result.encodings().label_by.is_some());
+    // Rows with nothing that names their nodes: by their ids.
+    let g = draw(&ctx, "SELECT src, dst FROM ties", None).await;
+    assert_eq!(g.result.encodings().label_by, None);
+    let g = draw(
+        &ctx,
+        "SELECT src, dst FROM ties NODES (SELECT id, name FROM people WHERE id < 6) LABEL BY name",
+        None,
+    )
+    .await;
+    let mut said = names(&g);
+    said.sort();
+    assert_eq!(said, ["-", "a", "b", "c", "d", "e"]);
+
+    for (text, says) in [
+        ("club LABEL BY nope", "LABEL BY nope"),
+        ("club LABEL BY", "LABEL BY needs"),
+        ("club LABEL BY name LABEL BY side", "LABEL BY"),
+    ] {
+        let message = refusal(&ctx, text, None).await;
+        assert!(message.contains(says), "{text}: {message}");
+    }
+}
+
+#[tokio::test]
+async fn edges_are_weighed_by_the_column_asked_for_or_by_weight() {
+    let ctx = weighed().await;
+    let g = draw(&ctx, "club", None).await;
+    assert_eq!(g.result.encodings().weight_by, None);
+    let g = draw(&ctx, "trips_graph", None).await;
+    assert_eq!(g.result.encodings().weight_by.as_deref(), Some("weight"));
+    assert_eq!(weights(&g.result), [5.0, 7.0, 1.0, 2.0]);
+    let g = draw(&ctx, "trips_graph WEIGHT BY km", None).await;
+    assert_eq!(g.result.encodings().weight_by.as_deref(), Some("km"));
+    assert_eq!(weights(&g.result), [0.5, 1.5, 2.5, 3.5]);
+    // Rows: their own columns.
+    let g = draw(
+        &ctx,
+        "SELECT src, dst, km FROM trips AS edges(src, dst, km)",
+        None,
+    )
+    .await;
+    assert_eq!(weights(&g.result), [0.5, 1.5, 2.5, 3.5]);
+    let g = draw(&ctx, "SELECT src, dst, km FROM trips WEIGHT BY km", None).await;
+    assert_eq!(weights(&g.result), [0.5, 1.5, 2.5, 3.5]);
+    // The nodes of a graph, with its edges among them: each its own row's.
+    let g = draw(
+        &ctx,
+        "SELECT id FROM people WHERE id < 4 AS nodes(id) ON trips_graph",
+        None,
+    )
+    .await;
+    let (src, dst) = ends(&g);
+    let keys = ids(&g);
+    let mut said: Vec<(&str, &str, f32)> = (src.iter().zip(dst))
+        .zip(weights(&g.result))
+        .map(|((&s, &d), w)| (keys[s as usize], keys[d as usize], w))
+        .collect();
+    said.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(said, [("1", "2", 5.0), ("2", "1", 7.0), ("2", "3", 1.0)]);
+
+    for (text, says) in [
+        ("trips_graph WEIGHT BY nope", "WEIGHT BY nope"),
+        ("club WEIGHT BY weight", "WEIGHT BY weight"),
+        (
+            "SELECT src, dst, 'x' AS w FROM trips WEIGHT BY w",
+            "WEIGHT BY w",
+        ),
+    ] {
+        let message = refusal(&ctx, text, None).await;
+        assert!(message.contains(says), "{text}: {message}");
+        println!("{text}: {message}");
+    }
+}
+
+/// `.expand` names the nodes it adds and weighs the edges, as those drawn.
+#[tokio::test]
+async fn an_expansion_brings_names_and_weights() {
+    use ursa_engine::graph::view::Session;
+
+    let ctx = weighed().await;
+    let g = draw(
+        &ctx,
+        "SELECT id FROM people WHERE id = 2 AS nodes(id) ON trips_graph LABEL BY name WEIGHT BY weight",
+        None,
+    )
+    .await;
+    assert_eq!((ids(&g), names(&g)), (vec!["2"], vec!["b".to_string()]));
+    let mut session = Session::new(g.result.clone());
+    session
+        .run(&ctx, &DataFusionSql, ".expand 2")
+        .await
+        .unwrap();
+    let result = session.result();
+    let by = result.encodings().label_by.as_deref().unwrap();
+    let Values::Dict { codes, values } = &result.node_column(by).unwrap().values else {
+        panic!("a dictionary column");
+    };
+    let said: Vec<(&str, &str)> = (result.node_keys().iter())
+        .zip(codes.iter().map(|&c| values.get(c as usize)))
+        .collect();
+    assert_eq!(said, [("2", "b"), ("1", "a"), ("3", "c")]);
+    let mut held = weights(result);
+    held.sort_by(f32::total_cmp);
+    assert_eq!(held, [1.0, 5.0, 7.0]);
 }
 
 // ---------------------------------------------------------------- fixtures
@@ -319,6 +507,15 @@ fn expect(view: &GraphView) -> Value {
         };
         let kind = serde_json::to_value(r.encodings().layout).unwrap();
         out["layout"] = json!({"kind": kind, "level": level});
+    }
+    out["directed"] = json!(r.encodings().directed);
+    if r.encodings().label_by.is_some() {
+        out["names"] = json!(names(view));
+    }
+    if r.encodings().weight_by.is_some() {
+        out["weightBy"] = json!(r.encodings().weight_by);
+        let bits = weights(r).iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        out["weight"] = json!(bits);
     }
     if r.encodings().size_by.is_some() {
         out["sizeBy"] = json!(r.encodings().size_by);
@@ -437,6 +634,17 @@ async fn views_encode_to_the_fixtures_the_page_reads() {
     .await;
     assert_eq!(view.drawn_as(), "2 paths (members)");
     check_fixture("graph_view_paths", &view);
+
+    // Names, one of them missing, and weights (URSA-26, URSA-27).
+    let view = draw(
+        &ctx,
+        "SELECT * FROM (VALUES ('den', 'ord', 6), ('ord', 'den', 5), ('den', 'ase', NULL)) AS t(a, b, airlines) \
+         AS edges(a, b) NODES (SELECT * FROM (VALUES ('den', 'Denver'), ('ord', 'Chicago')) AS c(id, city)) \
+         LABEL BY city WEIGHT BY airlines",
+        None,
+    )
+    .await;
+    check_fixture("graph_view_routes", &view);
 }
 
 /// A session with karate as a property graph.

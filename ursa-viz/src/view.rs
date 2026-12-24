@@ -35,6 +35,7 @@ use crate::scene::{bounds, Camera, Graph, Growth, LiveLayout, NodeStyle, Pairs, 
 use crate::spatial::{Discs, EdgeGrid, NodeGrid};
 
 mod level;
+mod marked;
 
 pub struct View {
     /// The graph, for a view made of one ([`View::new`]). A view made from
@@ -108,6 +109,11 @@ pub struct View {
     detail: Detail,
     /// A proposal's preview, drawn over the rest ([`View::set_ghost`]).
     ghost: Option<Ghost>,
+    /// The edges' weights and arrowheads ([`View::set_edge_weights`],
+    /// [`View::set_arrows`]).
+    marked: marked::Marked,
+    /// The nodes labelled last ([`View::labels`]), in index order.
+    labelled: Vec<u32>,
 }
 
 /// The detail texture's side of a view.
@@ -657,6 +663,8 @@ impl View {
             level: None,
             detail: Detail::default(),
             ghost: None,
+            marked: marked::Marked::default(),
+            labelled: Vec::new(),
         };
         view.spatial.max_radius = max_radius(&view.style.radius);
         if view.live.is_some() {
@@ -753,6 +761,7 @@ impl View {
             changes.positions = true;
         }
         let ((n0, n1), (m0, m1)) = (changes.nodes, changes.edges);
+        self.marked.stale = true;
         // Whatever changed, the detail texture does not have it.
         self.detail.wanted = false;
         self.detail.held = None;
@@ -876,6 +885,7 @@ impl View {
         let before = uploaded(&self.renderer);
         let dirty = self.highlight.take_dirty();
         self.renderer.set_flags(queue, &self.highlight, &dirty);
+        self.marked.stale = true;
         self.uncull();
         self.flags_changed(device, queue, &dirty);
         if layer || !dirty.is_empty() {
@@ -938,6 +948,7 @@ impl View {
     pub fn renderer_mut(&mut self) -> &mut Renderer {
         self.forget_detail();
         self.detail.stale = true;
+        self.marked.stale = true;
         &mut self.renderer
     }
 
@@ -1028,6 +1039,7 @@ impl View {
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.moved();
         self.forget_detail();
+        self.marked.stale = true;
         self.renderer.set_positions(queue, &self.x, &self.y);
         // Every node moved: no grid has them now.
         self.spatial.fresh = 0;
@@ -1066,6 +1078,10 @@ impl View {
         let edges_changed = next.edges() != self.highlight.edges()
             || next.selection_edges() != self.highlight.selection_edges()
             || flags_changed && (next.any_hidden() || self.highlight.any_hidden());
+        // An edge of a hidden node has no mark.
+        if flags_changed && (next.any_hidden() || self.highlight.any_hidden()) {
+            self.marked.stale = true;
+        }
         self.highlight = next;
         let dirty = self.highlight.take_dirty();
         self.renderer.set_flags(queue, &self.highlight, &dirty);
@@ -1091,6 +1107,7 @@ impl View {
         if edges && !(!self.highlight.any_wide_edges() && self.renderer.highlight_edges() == 0) {
             let ends = self.highlight_ends();
             self.renderer.set_highlight_edges(device, queue, &ends);
+            self.upload_highlight_marks(device, queue);
         }
         if front {
             // Positions, styles or flags changed: the nodes a moving frame
@@ -1262,6 +1279,7 @@ impl View {
         self.spatial.max_radius = max_radius(&style.radius);
         self.spatial.disc_area.set(None);
         self.style = style;
+        self.marked.stale = true;
         self.some = SomeNodes::default();
         self.uncull();
         self.forget_detail();
@@ -1633,6 +1651,7 @@ impl View {
             return self.prepare_level(device, queue);
         }
         self.rested();
+        self.refresh_marks(device, queue);
         if std::mem::replace(&mut self.spatial.culled, true) {
             return;
         }
@@ -2050,6 +2069,9 @@ impl View {
             let how = self.some_of(device, queue, nodes, edges, under);
             return Planned { frame, how };
         }
+        // At rest: the arrowheads of the edges in view, before anything
+        // that shows them is drawn.
+        self.arrows_in_view(device, queue);
         let fits = self.budget.prefix(total) >= total;
         if fits || self.detail.off {
             // Everything fits in a frame: no texture is kept for it.

@@ -85,6 +85,7 @@ import { createInspector } from "./graph-inspector.js";
 import { createLevels } from "./graph-levels.js";
 import { DISC_RADIUS, LABEL_RADIUS, MAX_LABELS, REST_MS, SEPARATION, aggregatedText, countLabel, createCuts } from "./graph-cut.js";
 import { MEMBER_RADIUS, discRadii, groupedText, heaviest, idOf, pack, place, sceneOf } from "./graph-groups.js";
+import { createNames } from "./graph-labels.js";
 import { readResult } from "./ugr.js";
 
 import * as timings from "./graph-timings.js";
@@ -197,6 +198,9 @@ const DOUBLE_TAP_PX = 30;
 const TAP_SLOP_PX = 8;
 /** An edge is picked by a click this near it, in CSS pixels, with no node under the pointer. */
 const EDGE_REACH_PX = 4;
+/** The edges drawn by weight, lightest to heaviest, and an arrowhead's length, in CSS pixels. */
+const WEIGHT_PX = [0.75, 4];
+const ARROW_PX = 7;
 /** The header names this many selected nodes, and counts the rest. */
 const MAX_KEYS_NAMED = 5;
 /** Fitting the selection (`f`, .find) moves the camera over this long, in ms. */
@@ -406,7 +410,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
   canvas.setAttribute("role", "application");
   canvas.setAttribute("aria-roledescription", "graph");
   const describeCanvas = (nodes, edges) => {
-    const styled = [graph.sizeBy && `sized by ${graph.sizeBy}`, graph.colorBy && `coloured by ${graph.colorBy}`].filter(Boolean).join(" and ");
+    const styled = [graph.sizeBy && `sized by ${graph.sizeBy}`, graph.colorBy && `coloured by ${graph.colorBy}`, graph.weightBy && `edges as wide as their ${graph.weightBy}`].filter(Boolean).join(" and ");
     canvas.setAttribute(
       "aria-label",
       `Graph of ${plural(nodes, "node")} and ${plural(edges, "edge")}${styled ? `, ${styled} (see the legend)` : ""}. ` +
@@ -462,6 +466,11 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     // members of an open one.
     if (graph.grouped) view.colorBy(graph.grouped.color);
     else if (graph.color) view.colorBy(graph.color);
+    // The edges' (URSA-27). A grouped drawing's edges stand for many each,
+    // and are drawn by how many.
+    if (graph.grouped) return;
+    view.weighBy(graph.weight, WEIGHT_PX[0] * dpr, WEIGHT_PX[1] * dpr);
+    view.setArrows(graph.directed ? ARROW_PX * dpr : 0);
   };
   style(degree);
   // A selection shows its nodes' edges too.
@@ -477,6 +486,9 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
   const padFit = () => graph.grouped && view.setFitPadding(0.12 * Math.min(canvas.width, canvas.height) + 8 * dpr, graph.grouped.groups);
   padFit();
   view.fit();
+
+  // What node `i` is called on the canvas: its name, or else its id.
+  const nameOf = (i) => graph.nameOf(i) ?? String(graph.ids.get(i));
 
   const state = {
     canvas,
@@ -571,6 +583,26 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     times,
     cleanup: [],
   };
+  // The nodes' names (URSA-26, graph-labels.js), once they are where they
+  // will stay: a layout that is running would shuffle them. A grouped
+  // drawing's discs, and a cut's, have labels of their own (placeLabels).
+  state.names = createNames({
+    stage,
+    canvas,
+    dpr,
+    view: () => view,
+    nodes: () => view.nodeCount,
+    text: nameOf,
+    marked: (i) => (state.selection.includes(i) ? "selected" : state.hovered === i ? "hovered" : null),
+    ready: () => current === state && !state.paused && !graph.grouped && state.positioned && (state.layoutDone || state.growing),
+  });
+  state.cleanup.push(() => state.names.remove());
+  // The page's font can come after the first names are measured.
+  document.fonts?.ready.then(() => {
+    if (current !== state) return;
+    state.names.measure();
+    state.redraw?.(false);
+  });
   current = state;
   // The `.graph` action, for graphTimings: shown by the first frame.
   {
@@ -589,7 +621,9 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     // A group, or a member of an open one: what the result says of it.
     if (graph.grouped) return { id: idOf(graph.grouped, state.ids, i), label: graph.grouped.isGroup(i) ? null : graph.labelOf(i), degree: state.degree[i], values: graph.valuesOf(i), notShown: 0, group: graph.grouped.isGroup(i) };
     const values = [];
-    if (graph.size) values.push([graph.sizeBy, Number.isNaN(graph.size[i]) ? "none" : short(graph.size[i])]);
+    const name = graph.nameOf(i);
+    if (name !== null && name !== String(state.ids.get(i))) values.push([graph.labelBy, name]);
+    if (graph.size && graph.sizeBy !== graph.labelBy) values.push([graph.sizeBy, Number.isNaN(graph.size[i]) ? "none" : short(graph.size[i])]);
     if (graph.color) values.push([graph.colorBy, categoryName(graph, graph.color[i], i)]);
     return { id: state.ids.get(i), label: graph.labelOf(i), degree: state.degree[i], values, notShown: state.notShown?.[i] ?? 0 };
   };
@@ -597,7 +631,11 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
   // nodes' keys when there are several.
   const selectionText = () => {
     const nodes = state.selection;
-    if (state.edge) return `Selected edge ${state.ids.get(state.edge.src)} → ${state.ids.get(state.edge.dst)}`;
+    if (state.edge) {
+      const { edge, src, dst } = state.edge;
+      const weight = graph.weight?.[edge];
+      return `Selected edge ${nameOf(src)} → ${nameOf(dst)}${Number.isFinite(weight) ? `: ${graph.weightBy} ${short(weight)}` : ""}`;
+    }
     if (nodes.length === 1 && graph.grouped) {
       const d = describe(nodes[0]);
       return `Selected ${d.group ? "" : "node "}${d.id}: ${d.values.map(([name, value]) => `${name} ${value}`).join(", ")}`;
@@ -610,7 +648,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
       const parts = [d.label && `label ${d.label}`, `degree ${number(d.degree)}`, ...values.map(([name, value]) => `${name} ${value}`), d.notShown > 0 && `+${number(d.notShown)} not shown`];
       return `Selected node ${d.id}: ${parts.filter(Boolean).join(", ")}`;
     }
-    const keys = nodes.slice(0, MAX_KEYS_NAMED).map((i) => (graph.grouped ? idOf(graph.grouped, state.ids, i) : state.ids.get(i)));
+    const keys = nodes.slice(0, MAX_KEYS_NAMED).map((i) => (graph.grouped ? idOf(graph.grouped, state.ids, i) : nameOf(i)));
     const more = nodes.length - keys.length;
     // A search that matched more than it selected says how many (.find's cap).
     const of = state.matched > nodes.length ? ` of ${number(state.matched)} matching` : "";
@@ -669,6 +707,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
   // every animation frame, so an idle view costs nothing.
   const draw = (frameTime) => {
     state.frame = 0;
+    let movingNow = false;
     if (current !== state || state.paused || !state.positioned) return;
     // The level drawn, its nodes on their way out from their parents or in
     // place (#497); or the graph's own, on their way out from level 1.
@@ -689,6 +728,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
       if (!state.layoutDone || state.kick) view.keepMoving();
       state.kick = false;
       const moving = view.renderFrame(frameTime);
+      movingNow = moving;
       const end = performance.now();
       timings.frameDrawn(start, end);
       state.frames++;
@@ -704,6 +744,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     placeBusy();
     cameraLooked();
     placeLabels();
+    state.names.frame(movingNow);
     state.cutUndrawn = false;
     for (const listener of state.frameListeners) {
       try {
@@ -973,6 +1014,8 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
       state.layoutDone = true;
       state.growing = false;
       header();
+      // The names come now.
+      redraw(false);
       // Laid out: aggregated from here, if it is large (#498).
       cutSoon(0);
     } else if (data.type === "error") {
@@ -1665,6 +1708,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     state.ids = graph.ids;
     state.degree = degreesOf(graph);
     style(state.degree);
+    state.names.clear();
     const shown = view.info();
     state.nodes = shown.nodes;
     state.edges = shown.edges;
@@ -1728,6 +1772,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     state.ids = graph.ids;
     state.degree = degreesOf(graph);
     style(state.degree);
+    state.names.clear();
     const shown = view.info();
     state.nodes = shown.nodes;
     state.edges = shown.edges;
@@ -2034,6 +2079,20 @@ function renderLegend(legend, graph) {
     key.children[1].setAttribute("aria-hidden", "true");
     const line = el("span", "size");
     line.append(key, " size: ", el("span", "key", graph.sizeBy), Number.isFinite(lo) ? ` ${short(lo)}–${short(hi)}` : "");
+    parts.push(line);
+  }
+  if (graph.weight && !graph.grouped) {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const v of graph.weight) {
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    const key = el("span", "weight-key");
+    key.setAttribute("aria-hidden", "true");
+    key.append(el("span", "line thin"), el("span", "line thick"));
+    const line = el("span", "weight");
+    line.append(key, " width: ", el("span", "key", graph.weightBy), Number.isFinite(lo) ? ` ${short(lo)}–${short(hi)}` : "");
     parts.push(line);
   }
   if (graph.grouped) {
@@ -2361,6 +2420,12 @@ export function info() {
     // the canvas.
     cut: current.view.cutInfo() ?? null,
     cuts: { on: current.cuts.on, large: current.cuts.large, detail: !current.cuts.wanted, waiting: current.cuts.waiting || current.cutRest !== 0 || current.cutUndrawn, ms: spread(current.cuts.took), last: current.cuts.took.at(-1) ?? null, prepared: current.cuts.prepared },
+    // The nodes' names on the canvas (URSA-26), each {node, text, mark, x,
+    // y, width, height} in CSS pixels, and the edges' marks (URSA-27): how
+    // many are drawn by weight and how many arrowheads there are, on the
+    // edges and on the highlighted ones.
+    names: current.names.shown(),
+    marks: Object.fromEntries(["weighted", "arrows", "highlighted"].map((k, i) => [k, current.view.marks()[i]])),
     groupLabels: current.labels.filter((l) => !l.hidden).map((l) => l.textContent),
     // A grouped drawing (#499): what it is grouped by, its groups and the
     // nodes they stand for, the open groups, each open group's radius in
