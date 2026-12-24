@@ -76,7 +76,8 @@ def main() -> int:
     counts = run(
         a.ursa,
         out,
-        "SELECT (SELECT count(*) FROM airports) AS airports, (SELECT count(*) FROM routes) AS routes,"
+        "SELECT (SELECT count(*) FROM airports) AS airports,"
+        " (SELECT count(*) FROM routes) AS routes,"
         " (SELECT sum(passengers) FROM routes) AS passengers",
         "airlines.ursa",
     )
