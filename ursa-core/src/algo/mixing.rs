@@ -7,7 +7,6 @@
 //! per distinct pair, self-loops dropped), each edge read from both ends.
 
 use super::triangle::{undirected_view, UndirectedView};
-use crate::parallel::*;
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// The two ends of every edge of a graph read in a direction.
@@ -113,7 +112,13 @@ pub fn mixing_matrix(
     } else {
         let mut all: Vec<u64> = Vec::new();
         pairs(&mut |pair| all.push(pair));
-        all.par_sort_unstable();
+        #[cfg(feature = "rayon")]
+        {
+            use crate::parallel::*;
+            all.par_sort_unstable();
+        }
+        #[cfg(not(feature = "rayon"))]
+        all.sort_unstable();
         for run in all.chunk_by(|a, b| a == b) {
             push(run[0], run.len() as u64);
         }
