@@ -797,12 +797,14 @@ impl ExecutionPlan for PathSearchExec {
         let batches = match &self.shared {
             // One of its copies runs for them all.
             Some(shared) => {
-                let given = shared.columns();
+                let given = &shared.columns;
                 let at =
                     self.shape.columns.within(given).ok_or_else(|| {
                         DataFusionError::Internal("a shared search's columns".into())
                     })?;
-                let run = shared.of(&context, || self.run(given.clone(), &context).boxed());
+                let run = shared
+                    .run
+                    .of(&context, || self.run(given.clone(), &context).boxed());
                 let schema = Arc::clone(&schema);
                 async move {
                     let batches = run.await.map_err(DataFusionError::Shared)?;

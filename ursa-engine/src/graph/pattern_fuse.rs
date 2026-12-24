@@ -60,7 +60,7 @@ use super::path_search::Search;
 use super::pattern_expand::{Chain, Leaf, NodeFilter, Output, PatternExpandExec, VertexLeaf};
 use super::projection::Columns;
 use super::schema_metadata::SchemaMetadataExec;
-use super::shared_search::SharedSearch;
+use super::shared_search::{SharedRun, SharedSearch};
 use super::view::rows::same_file;
 
 type Plan = Arc<dyn ExecutionPlan>;
@@ -100,7 +100,7 @@ enum Above {
     /// Nothing: one partition will do.
     Free,
     /// Nothing, but they do work on them that is worth more than one thread:
-    /// a partial aggregate.
+    /// a partial aggregate, a sort of all the rows.
     Parallel,
     /// The partitions the join has.
     Fixed,
@@ -108,16 +108,23 @@ enum Above {
 
 fn fuse(node: Plan, above: Above) -> Result<Plan> {
     if let Some(chain) = chain(&node) {
-        let chain: Plan = Arc::new(chain);
         let partitioning = node.output_partitioning();
         let n = partitioning.partition_count();
-        let partitioning = match above {
-            _ if n == 1 => return Ok(chain),
-            Above::Free => return Ok(chain),
-            Above::Parallel => Partitioning::RoundRobinBatch(n),
-            Above::Fixed => partitioning.clone(),
+        return match above {
+            _ if n == 1 => Ok(Arc::new(chain)),
+            Above::Free => Ok(Arc::new(chain)),
+            Above::Parallel => Ok(Arc::new(chain.with_partitions(n))),
+            Above::Fixed => {
+                let chain = Arc::new(chain.with_partitions(n));
+                match partitioning {
+                    Partitioning::Hash(..) => Ok(Arc::new(RepartitionExec::try_new(
+                        chain,
+                        partitioning.clone(),
+                    )?)),
+                    _ => Ok(chain),
+                }
+            }
         };
-        return Ok(Arc::new(RepartitionExec::try_new(chain, partitioning)?));
     }
     let below = if node.downcast_ref::<CoalescePartitionsExec>().is_some()
         || node.downcast_ref::<SortPreservingMergeExec>().is_some()
@@ -129,7 +136,6 @@ fn fuse(node: Plan, above: Above) -> Result<Plan> {
         Above::Free
     } else if node.downcast_ref::<ProjectionExec>().is_some()
         || node.downcast_ref::<FilterExec>().is_some()
-        || node.downcast_ref::<SortExec>().is_some()
         || node.downcast_ref::<LocalLimitExec>().is_some()
         || node.downcast_ref::<GlobalLimitExec>().is_some()
         || node.downcast_ref::<SchemaMetadataExec>().is_some()
@@ -141,6 +147,11 @@ fn fuse(node: Plan, above: Above) -> Result<Plan> {
         && above != Above::Fixed
     {
         Above::Parallel
+    } else if let Some(sort) = node.downcast_ref::<SortExec>() {
+        match (above, sort.fetch()) {
+            (Above::Free, None) => Above::Parallel,
+            _ => above,
+        }
     } else {
         Above::Fixed
     };
@@ -578,6 +589,7 @@ fn chain(node: &Plan) -> Option<PatternExpandExec> {
         },
         node.fetch(),
         node.schema(),
+        1,
     ))
 }
 
@@ -639,7 +651,15 @@ fn share(plan: Plan) -> Result<Plan> {
     let shared: HashMap<u64, Arc<SharedSearch>> = copies
         .into_iter()
         .filter(|(_, c)| c.n > 1 && c.same)
-        .map(|(number, c)| (number, Arc::new(SharedSearch::new(c.columns, c.n))))
+        .map(|(number, c)| {
+            (number, {
+                let run = SharedRun::new(c.n);
+                Arc::new(SharedSearch {
+                    columns: c.columns,
+                    run,
+                })
+            })
+        })
         .collect();
     if shared.is_empty() {
         return Ok(plan);

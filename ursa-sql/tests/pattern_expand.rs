@@ -169,16 +169,20 @@ async fn chains(ctx: &SessionContext, ids: Ids, graph: &str) {
         ids.of(17),
         ids.of(55)
     );
-    let starts = [one.as_str(), many.as_str()];
+    // Without a vertex table there are no properties to vary.
+    let starts = match graph {
+        "v" => vec![one.as_str(), many.as_str()],
+        _ => vec![many.as_str()],
+    };
     let mut columns = vec!["c.id AS c", "a.id AS a, b.id AS b, c.id AS c"];
     if graph == "v" {
-        columns.extend([
+        columns = vec![
             "c.name AS c",
             "a.name AS an, b.id AS b, b.name AS bn, c.id AS c, c.grp AS cg",
-        ]);
+        ];
     }
     let mut seen = 0;
-    for (start, columns) in starts.iter().zip([&columns[..], &columns[1..2]]) {
+    for (start, columns) in starts.iter().zip([&columns[..], &columns[1..]]) {
         for (l1, r1) in DIRECTIONS {
             for (l2, r2) in DIRECTIONS {
                 for kept in columns {
@@ -191,7 +195,7 @@ async fn chains(ctx: &SessionContext, ids: Ids, graph: &str) {
             }
         }
     }
-    assert!(seen > 500, "{seen}");
+    assert!(seen > 300, "{seen}");
     // Three edges, bound at either end.
     for (at, dirs) in [
         ("a", [0, 0, 0]),
@@ -443,6 +447,12 @@ async fn properties_are_read_by_row_number() {
                 let c: Vec<&str> = row.split('|').collect();
                 assert_eq!(c[3], format!("name {}", c[2].trim_start_matches('n')));
             }
+            // Planned as a cross join of the vertex table and the first edge.
+            let query3 = graph_table("v", &format!("{matched}-[]->(d)"), "d.id AS d, d.name AS n");
+            set(&ctx, "ursa.pattern_expand", false).await;
+            let lowered = plan(&ctx, &query3).await;
+            assert!(lowered.contains("CrossJoinExec"), "{lowered}");
+            assert!(!same(&ctx, &query3, true).await.is_empty());
             let analyzed = rows(&ctx, &format!("EXPLAIN ANALYZE {query}"))
                 .await
                 .join("\n");

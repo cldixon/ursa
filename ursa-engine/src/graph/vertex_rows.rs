@@ -17,7 +17,8 @@
 use std::sync::Arc;
 
 use datafusion::arrow::array::{RecordBatch, UInt32Array};
-use datafusion::arrow::compute::take_record_batch;
+use datafusion::arrow::compute::{concat_batches, take_record_batch};
+use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::execution::TaskContext;
 use datafusion::physical_plan::ExecutionPlan;
@@ -44,13 +45,15 @@ pub(super) async fn read(
     index: &Arc<GraphIndex>,
     context: &Arc<TaskContext>,
 ) -> Result<(VertexRows, usize)> {
+    let schema = leaf.plan.schema();
+    let rows = |found| VertexRows::new(found, &schema, &needed, index);
     if needed.list.is_empty() {
-        return Ok((VertexRows::new(Vec::new(), &needed, index), 0));
+        return Ok((rows(Vec::new())?, 0));
     }
     if leaf.numbered {
         if let Some(found) = by_number(leaf, &needed, index, context).await? {
             let read = needed.list.len();
-            return Ok((VertexRows::new(found, &needed, index), read));
+            return Ok((rows(found)?, read));
         }
     }
     let mut read = 0;
@@ -88,7 +91,7 @@ pub(super) async fn read(
             break;
         }
     }
-    Ok((VertexRows::new(found, &needed, index), read))
+    Ok((rows(found)?, read))
 }
 
 /// The rows of a batch whose keys are nodes that are needed, and the nodes.
@@ -172,29 +175,28 @@ async fn by_number(
 }
 
 impl VertexRows {
-    fn new(found: Vec<Kept>, needed: &Nodes, index: &GraphIndex) -> Self {
-        let mut rows = Self {
-            batches: Vec::with_capacity(found.len()),
-            nodes: Vec::new(),
-            at: Vec::new(),
-            first: NodeMap::new(needed.list.len(), index.ids.len()),
-            several: FxHashMap::default(),
-        };
-        for (b, kept) in found.into_iter().enumerate() {
-            for (r, node) in kept.nodes.into_iter().enumerate() {
-                let row = rows.nodes.len() as u32;
-                let (first, new) = rows.first.insert(node, row);
-                if !new {
-                    rows.several
-                        .entry(node)
-                        .or_insert_with(|| vec![first])
-                        .push(row);
-                }
-                rows.nodes.push(node);
-                rows.at.push((b as u32, r as u32));
+    fn new(
+        found: Vec<Kept>,
+        schema: &SchemaRef,
+        needed: &Nodes,
+        index: &GraphIndex,
+    ) -> Result<Self> {
+        let batch = concat_batches(schema, found.iter().map(|kept| &kept.batch))?;
+        let nodes: Vec<u32> = found.into_iter().flat_map(|kept| kept.nodes).collect();
+        let mut first = NodeMap::new(needed.list.len(), index.ids.len());
+        let mut several: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        for (row, &node) in nodes.iter().enumerate() {
+            let row = row as u32;
+            let (one, new) = first.insert(node, row);
+            if !new {
+                several.entry(node).or_insert_with(|| vec![one]).push(row);
             }
-            rows.batches.push(kept.batch);
         }
-        rows
+        Ok(Self {
+            batch,
+            nodes,
+            first,
+            several,
+        })
     }
 }

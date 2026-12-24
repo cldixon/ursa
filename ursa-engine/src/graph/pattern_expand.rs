@@ -22,7 +22,8 @@
 //! id), then by edge row; a vertex table orders by its rows. The operator
 //! walks the leaves in that order, each a loop inside the one before it
 //! ([`Access`]). Over several partitions the joins' rows come in no fixed
-//! order; the operator gives them in this one, whatever the thread count.
+//! order; where the rows are the query's, the operator gives them in this one,
+//! whatever the thread count.
 //!
 //! ## How
 //!
@@ -36,14 +37,19 @@
 //! 3. *Rows.* The outermost loop is cut into ranges, a window of which is
 //!    enumerated at a time, on every thread, each into batches it stops at;
 //!    batches are handed on in range order. What is above asks for the next
-//!    ones, so a `LIMIT` stops the rest from being found.
+//!    ones, so a `LIMIT` stops the rest from being found. Under an operator
+//!    that works on every partition at once and in no order (a partial
+//!    aggregate, a sort, a hash repartition), each partition takes the next
+//!    range none has and gives its rows ([`Share`]).
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
-use datafusion::arrow::array::{Array, ArrayRef, AsArray};
-use datafusion::arrow::compute::{cast, concat_batches, interleave};
+use datafusion::arrow::array::{Array, ArrayRef, AsArray, UInt32Array};
+use datafusion::arrow::compute::{cast, concat_batches, take};
 use datafusion::arrow::datatypes::{DataType, SchemaRef};
 use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use datafusion::common::cast::as_boolean_array;
@@ -60,14 +66,15 @@ use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
     SendableRecordBatchStream,
 };
-use futures::TryStreamExt;
+use futures::{FutureExt, StreamExt, TryStreamExt};
 use rustc_hash::FxHashMap;
-use ursa_core::{Adjacency, Topology};
+use ursa_core::Topology;
 
 use super::exec::{search_keys, unweighted_index, Edges, PathSearchExec};
 use super::index::GraphIndex;
 use super::path_search::{self, Search};
 use super::pattern::Direction;
+use super::shared_search::SharedRun;
 use super::vertex_rows;
 
 /// Rows per output batch.
@@ -132,6 +139,9 @@ pub struct PatternExpandExec {
     vertices: Vec<VertexLeaf>,
     chain: Chain,
     fetch: Option<usize>,
+    /// What its partitions share the matches of. One gives them in order;
+    /// several, each a part, in none.
+    shared: SharedRun<Prepared>,
     schema: SchemaRef,
     properties: Arc<PlanProperties>,
     metrics: ExecutionPlanMetricsSet,
@@ -144,10 +154,11 @@ impl PatternExpandExec {
         chain: Chain,
         fetch: Option<usize>,
         schema: SchemaRef,
+        partitions: usize,
     ) -> Self {
         let properties = Arc::new(PlanProperties::new(
             EquivalenceProperties::new(Arc::clone(&schema)),
-            Partitioning::UnknownPartitioning(1),
+            Partitioning::UnknownPartitioning(partitions),
             EmissionType::Incremental,
             Boundedness::Bounded,
         ));
@@ -156,6 +167,7 @@ impl PatternExpandExec {
             vertices,
             chain,
             fetch,
+            shared: SharedRun::new(partitions),
             schema,
             properties,
             metrics: ExecutionPlanMetricsSet::new(),
@@ -174,7 +186,24 @@ impl PatternExpandExec {
             self.chain.clone(),
             self.fetch,
             Arc::clone(&self.schema),
+            self.partitions(),
         )
+    }
+
+    /// This operator with its matches spread over `partitions`.
+    pub(super) fn with_partitions(&self, partitions: usize) -> Self {
+        Self::new(
+            Arc::clone(&self.root),
+            self.vertices.clone(),
+            self.chain.clone(),
+            self.fetch,
+            Arc::clone(&self.schema),
+            partitions,
+        )
+    }
+
+    fn partitions(&self) -> usize {
+        self.properties.partitioning.partition_count()
     }
 }
 
@@ -203,6 +232,9 @@ impl DisplayAs for PatternExpandExec {
         }
         if let Some(n) = self.fetch {
             write!(f, ", fetch={n}")?;
+        }
+        if self.partitions() > 1 {
+            write!(f, ", partitions={}", self.partitions())?;
         }
         self.root.fmt_held(f)
     }
@@ -274,6 +306,7 @@ impl ExecutionPlan for PatternExpandExec {
             self.chain.clone(),
             self.fetch,
             Arc::clone(&self.schema),
+            self.partitions(),
         )))
     }
 
@@ -282,25 +315,40 @@ impl ExecutionPlan for PatternExpandExec {
         partition: usize,
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
-        if partition != 0 {
+        let partitions = self.partitions();
+        if partition >= partitions {
             return Err(DataFusionError::Internal(format!(
-                "PatternExpandExec has one partition; asked for {partition}"
+                "PatternExpandExec has {partitions} partitions; asked for {partition}"
             )));
         }
-        let run = Run {
-            edges: self.root.edges().clone(),
-            input: Arc::clone(self.root.input()),
-            starts: Arc::clone(self.root.starts()),
-            vertices: self.vertices.clone(),
-            chain: self.chain.clone(),
-            schema: Arc::clone(&self.schema),
-            fetch: self.fetch,
-            expanded: MetricBuilder::new(&self.metrics).counter("expanded", partition),
-            vertex_rows: MetricBuilder::new(&self.metrics).counter("vertex_rows", partition),
-            context,
-        };
+        let fetch = self.fetch;
+        let prepared = self.shared.of(&context, || {
+            Run {
+                edges: self.root.edges().clone(),
+                input: Arc::clone(self.root.input()),
+                starts: Arc::clone(self.root.starts()),
+                vertices: self.vertices.clone(),
+                chain: self.chain.clone(),
+                schema: Arc::clone(&self.schema),
+                expanded: MetricBuilder::new(&self.metrics).counter("expanded", 0),
+                vertex_rows: MetricBuilder::new(&self.metrics).counter("vertex_rows", 0),
+                context: Arc::clone(&context),
+            }
+            .prepare()
+            .boxed()
+        });
         let baseline = BaselineMetrics::new(&self.metrics, partition);
-        let stream = futures::stream::once(run.start())
+        let matches = async move {
+            let prepared = prepared.await.map_err(DataFusionError::Shared)?;
+            Ok::<_, DataFusionError>(match partitions {
+                1 => in_order(Matches::new(prepared, fetch)).boxed(),
+                n => {
+                    let mut share = Share::new(prepared, n, fetch);
+                    futures::stream::poll_fn(move |cx| share.poll(cx)).boxed()
+                }
+            })
+        };
+        let stream = futures::stream::once(matches)
             .try_flatten()
             .inspect_ok(move |batch| {
                 baseline.record_output(batch.num_rows());
@@ -320,7 +368,6 @@ struct Run {
     vertices: Vec<VertexLeaf>,
     chain: Chain,
     schema: SchemaRef,
-    fetch: Option<usize>,
     expanded: Count,
     /// The rows read of the vertex tables: those needed, or the whole tables.
     vertex_rows: Count,
@@ -332,7 +379,8 @@ fn failed(e: crate::blocking::BlockingError) -> DataFusionError {
 }
 
 impl Run {
-    async fn start(self) -> Result<impl futures::Stream<Item = Result<RecordBatch>>> {
+    /// Steps 1 and 2 of the module docs.
+    async fn prepare(self) -> Result<Prepared> {
         let max_paths = crate::options::max_paths(self.context.session_config());
         let index = unweighted_index(&self.edges, self.input, &self.context).await?;
         let starts = search_keys(&self.starts, "start nodes", &self.edges, &self.context).await?;
@@ -354,29 +402,29 @@ impl Run {
             self.vertex_rows.add(read);
             rows.push((leaf.node, found));
         }
-        // 3. The rows.
-        let (chain, schema, fetch) = (self.chain, self.schema, self.fetch);
-        let matches =
-            crate::run_blocking(move || Matches::new(index, chain, reached, rows, schema, fetch))
-                .await
-                .map_err(failed)?;
-        Ok(
-            futures::stream::try_unfold(matches, |mut matches| async move {
-                let (matches, batches) = crate::run_blocking(move || {
-                    let batches = matches.next();
-                    (matches, batches)
-                })
-                .await
-                .map_err(failed)?;
-                let batches = batches?;
-                Ok::<_, DataFusionError>(
-                    (!batches.is_empty())
-                        .then(|| (futures::stream::iter(batches.into_iter().map(Ok)), matches)),
-                )
-            })
-            .try_flatten(),
-        )
+        let (chain, schema) = (self.chain, self.schema);
+        crate::run_blocking(move || Prepared::new(index, chain, reached, rows, schema))
+            .await
+            .map_err(failed)
     }
+}
+
+/// The batches of `matches`, found as they are asked for.
+fn in_order(matches: Matches) -> impl futures::Stream<Item = Result<RecordBatch>> + Send {
+    futures::stream::try_unfold(matches, |mut matches| async move {
+        let (matches, batches) = crate::run_blocking(move || {
+            let batches = matches.next();
+            (matches, batches)
+        })
+        .await
+        .map_err(failed)?;
+        let batches = batches?;
+        Ok::<_, DataFusionError>(
+            (!batches.is_empty())
+                .then(|| (futures::stream::iter(batches.into_iter().map(Ok)), matches)),
+        )
+    })
+    .try_flatten()
 }
 
 /// Numbers for some of a graph's nodes: a table over every node where many
@@ -475,65 +523,123 @@ impl Nodes {
     }
 }
 
-/// One hop's edges out of a node, in edge-row order.
-#[derive(Clone, Copy)]
-struct Hop<'a> {
-    topology: &'a Topology,
+/// One hop's steps from each of the nodes it can start at.
+#[derive(Debug)]
+struct Hop {
     direction: Direction,
+    /// The steps, where the index has no slices of them: both ways of an
+    /// undirected hop, or a compressed adjacency's.
+    decoded: Option<Decoded>,
 }
 
-impl<'a> Hop<'a> {
-    /// The adjacency whose slices are this hop's steps as they lie, if one
-    /// is.
-    fn plain(&self) -> Option<&'a Adjacency> {
-        let adjacency = match self.direction {
-            Direction::Right => self.topology.out(),
-            Direction::Left => self.topology.incoming(),
-            Direction::Any => return None,
+/// For each of some nodes, by its place among them, the nodes one step away.
+#[derive(Debug)]
+struct Decoded {
+    offsets: Vec<usize>,
+    to: Vec<u32>,
+}
+
+/// Nodes whose steps are decoded at a time, on every thread.
+const DECODE_CHUNK: usize = 256;
+
+impl Hop {
+    fn new(topology: &Topology, direction: Direction, from: &[u32]) -> Self {
+        let plain = match direction {
+            Direction::Right => !topology.out().is_packed(),
+            Direction::Left => from.is_empty() || !topology.incoming().is_packed(),
+            Direction::Any => from.is_empty(),
         };
-        (!adjacency.is_packed()).then_some(adjacency)
+        let decoded = (!plain).then(|| Decoded::new(topology, direction, from));
+        Self { direction, decoded }
     }
 
     /// The nodes one step from `u`, one per edge, in edge-row order: an
-    /// undirected self-loop once, as [`path_search`] follows it.
+    /// undirected self-loop once, as [`path_search`] follows it. `u` is one
+    /// of `from`, the nodes this hop was made for.
     #[inline]
-    fn steps<'b>(&self, u: u32, buffer: &'b mut Vec<u32>) -> &'b [u32]
-    where
-        'a: 'b,
-    {
-        if let Some(adjacency) = self.plain() {
-            return adjacency.neighbors(u);
+    fn steps<'a>(&'a self, topology: &'a Topology, from: &Nodes, u: u32) -> &'a [u32] {
+        match &self.decoded {
+            Some(decoded) => decoded.of(from.at.get(u).expect("a node the hop starts at")),
+            None => self.plain(topology, u),
         }
-        self.decode(u, buffer);
-        buffer
     }
 
-    fn decode(&self, u: u32, buffer: &mut Vec<u32>) {
-        let mut steps: Vec<(u32, u32)> = Vec::new();
-        if self.direction != Direction::Left {
-            self.topology
-                .out()
-                .for_each_neighbor_row(u, |v, e| steps.push((e, v)));
+    /// [`Self::steps`] from the `i`th of `from`.
+    #[inline]
+    fn steps_at<'a>(&'a self, topology: &'a Topology, from: &Nodes, i: usize) -> &'a [u32] {
+        match &self.decoded {
+            Some(decoded) => decoded.of(i as u32),
+            None => self.plain(topology, from.list[i]),
         }
-        if self.direction != Direction::Right {
-            let both = self.direction == Direction::Any;
-            self.topology.incoming().for_each_neighbor_row(u, |v, e| {
-                if !(both && v == u) {
-                    steps.push((e, v));
+    }
+
+    #[inline]
+    fn plain<'a>(&self, topology: &'a Topology, u: u32) -> &'a [u32] {
+        match self.direction {
+            Direction::Left => topology.incoming().neighbors(u),
+            _ => topology.out().neighbors(u),
+        }
+    }
+}
+
+impl Decoded {
+    fn new(topology: &Topology, direction: Direction, from: &[u32]) -> Self {
+        if direction != Direction::Right {
+            topology.incoming();
+        }
+        let decode = |nodes: &[u32]| {
+            let mut lengths = Vec::with_capacity(nodes.len());
+            let mut to = Vec::new();
+            let mut steps: Vec<(u32, u32)> = Vec::new();
+            for &u in nodes {
+                steps.clear();
+                if direction != Direction::Left {
+                    topology
+                        .out()
+                        .for_each_neighbor_row(u, |v, e| steps.push((e, v)));
                 }
-            });
+                if direction != Direction::Right {
+                    let both = direction == Direction::Any;
+                    topology.incoming().for_each_neighbor_row(u, |v, e| {
+                        if !(both && v == u) {
+                            steps.push((e, v));
+                        }
+                    });
+                }
+                // An edge is one step but for a self-loop, taken once above.
+                // A plain adjacency's are in order, each way: a stable sort
+                // merges the two.
+                steps.sort();
+                lengths.push(steps.len());
+                to.extend(steps.iter().map(|&(_, v)| v));
+            }
+            (lengths, to)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let parts: Vec<(Vec<usize>, Vec<u32>)> = {
+            use rayon::prelude::*;
+            from.par_chunks(DECODE_CHUNK).map(decode).collect()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let parts: Vec<(Vec<usize>, Vec<u32>)> = from.chunks(DECODE_CHUNK).map(decode).collect();
+        let mut offsets = Vec::with_capacity(from.len() + 1);
+        offsets.push(0);
+        let mut to = Vec::with_capacity(parts.iter().map(|(_, to)| to.len()).sum());
+        let mut total = 0;
+        for (lengths, part) in parts {
+            for n in lengths {
+                total += n;
+                offsets.push(total);
+            }
+            to.extend(part);
         }
-        // An edge is one step but for a self-loop, taken once above.
-        steps.sort_unstable();
-        buffer.clear();
-        buffer.extend(steps.into_iter().map(|(_, v)| v));
+        Self { offsets, to }
     }
 
-    fn degree(&self, u: u32, buffer: &mut Vec<u32>) -> usize {
-        match self.plain() {
-            Some(adjacency) => adjacency.degree(u) as usize,
-            None => self.steps(u, buffer).len(),
-        }
+    #[inline]
+    fn of(&self, i: u32) -> &[u32] {
+        let i = i as usize;
+        &self.to[self.offsets[i]..self.offsets[i + 1]]
     }
 }
 
@@ -542,6 +648,7 @@ struct Reached {
     /// Per node of the chain, the distinct nodes it can be, by the order a
     /// search from them takes; empty for the last where nothing needs it.
     nodes: Vec<Arc<Nodes>>,
+    hops: Vec<Hop>,
     /// Per hop walked backward, its edges by their end.
     backward: Vec<Option<ByEnd>>,
     /// Per node of the chain, whether each of `nodes` meets the conditions on
@@ -559,7 +666,7 @@ impl Reached {
         vertices: &[usize],
         max_paths: Option<usize>,
     ) -> Result<Self> {
-        let (hops, order) = (&chain.hops, &chain.order);
+        let order = &chain.order;
         let topology = &index.topology;
         let n_nodes = topology.n_nodes();
         let dense = index
@@ -569,19 +676,14 @@ impl Reached {
         let mut first = Nodes::new(dense.len(), n_nodes);
         dense.into_iter().flatten().for_each(|v| first.insert(v));
         let mut nodes = vec![Arc::new(first)];
-        let mut backward = Vec::with_capacity(hops.len());
+        let mut hops = Vec::with_capacity(chain.hops.len());
+        let mut backward = Vec::with_capacity(chain.hops.len());
         let mut expanded = 0;
-        let mut buffer = Vec::new();
-        for (i, &direction) in hops.iter().enumerate() {
+        for (i, &direction) in chain.hops.iter().enumerate() {
             let from = Arc::clone(&nodes[i]);
-            if direction != Direction::Right && !from.list.is_empty() {
-                topology.incoming();
-            }
-            let hop = Hop {
-                topology,
-                direction,
-            };
-            let edges: usize = from.list.iter().map(|&u| hop.degree(u, &mut buffer)).sum();
+            let hop = Hop::new(topology, direction, &from.list);
+            let steps = |j: usize| hop.steps_at(topology, &from, j);
+            let edges: usize = (0..from.list.len()).map(|j| steps(j).len()).sum();
             expanded += from.list.len();
             // As the hop's own search counts: the start it is at, the steps
             // from it, and every path before (`path_search`'s `extend_with`).
@@ -591,14 +693,12 @@ impl Reached {
                     return Err(path_search::too_many_paths(cap, &search, false));
                 }
             }
-            let last = i + 1 == hops.len();
+            let last = i + 1 == chain.hops.len();
             let mut to = Nodes::new(edges.min(n_nodes), n_nodes);
             let filtered = chain.filters.iter().any(|f| f.node == i + 1);
             if !last || filtered || vertices.contains(&(i + 1)) {
-                for &u in &from.list {
-                    for &v in hop.steps(u, &mut buffer) {
-                        to.insert(v);
-                    }
+                for j in 0..from.list.len() {
+                    steps(j).iter().for_each(|&v| to.insert(v));
                 }
             }
             // Only a hop that is not walked from its start has an order of
@@ -608,8 +708,9 @@ impl Reached {
             }
             backward.push(
                 (access(order, vertices, i) == Access::Backward)
-                    .then(|| ByEnd::new(&from, hop, edges, n_nodes)),
+                    .then(|| ByEnd::new(&from, steps, edges, n_nodes)),
             );
+            hops.push(hop);
             nodes.push(Arc::new(to));
         }
         let mut allowed = vec![None; nodes.len()];
@@ -628,10 +729,17 @@ impl Reached {
         }
         Ok(Self {
             nodes,
+            hops,
             backward,
             allowed,
             expanded,
         })
+    }
+
+    /// The steps of hop `h` from `u`.
+    #[inline]
+    fn steps<'a>(&'a self, topology: &'a Topology, h: usize, u: u32) -> &'a [u32] {
+        self.hops[h].steps(topology, &self.nodes[h], u)
     }
 }
 
@@ -676,12 +784,16 @@ struct ByEnd {
 }
 
 impl ByEnd {
-    fn new(from: &Nodes, hop: Hop, edges: usize, n_nodes: usize) -> Self {
+    fn new<'a>(
+        from: &Nodes,
+        steps: impl Fn(usize) -> &'a [u32],
+        edges: usize,
+        n_nodes: usize,
+    ) -> Self {
         let mut ends = NodeMap::new(edges.min(n_nodes), n_nodes);
         let mut counts: Vec<usize> = Vec::new();
-        let mut buffer = Vec::new();
-        for &u in &from.list {
-            for &v in hop.steps(u, &mut buffer) {
+        for j in 0..from.list.len() {
+            for &v in steps(j) {
                 let (slot, new) = ends.insert(v, counts.len() as u32);
                 if new {
                     counts.push(0);
@@ -698,8 +810,8 @@ impl ByEnd {
         offsets.push(total);
         let mut next = offsets.clone();
         let mut starts = vec![0; total];
-        for &u in &from.list {
-            for &v in hop.steps(u, &mut buffer) {
+        for (j, &u) in from.list.iter().enumerate() {
+            for &v in steps(j) {
                 let slot = ends.get(v).expect("numbered above") as usize;
                 starts[next[slot]] = u;
                 next[slot] += 1;
@@ -759,10 +871,10 @@ fn access(order: &[Leaf], joined: &[usize], hop: usize) -> Access {
 /// A vertex table's rows at the nodes a chain reaches.
 #[derive(Debug)]
 pub(super) struct VertexRows {
-    pub batches: Vec<RecordBatch>,
-    /// Per row kept, in the table's order: its node, and where it is.
+    /// The rows kept, in the table's order.
+    pub batch: RecordBatch,
+    /// Per row, its node.
     pub nodes: Vec<u32>,
-    pub at: Vec<(u32, u32)>,
     /// Per node with a row, its first.
     pub first: NodeMap,
     /// Per node with several rows, all of them. A vertex table's key
@@ -788,7 +900,6 @@ impl VertexRows {
 /// A chain ready to enumerate.
 struct Prepared {
     index: Arc<GraphIndex>,
-    hops: Vec<Direction>,
     reached: Reached,
     vertices: Vec<VertexRows>,
     /// Per vertex table, the node it is joined to.
@@ -805,14 +916,15 @@ struct Prepared {
     /// How many edges the outermost loop's starts before each have, when it
     /// is a hop.
     offsets: Vec<usize>,
+    /// How many of the outermost loop's rows [`Share`]s have taken.
+    taken: AtomicUsize,
 }
 
 impl Prepared {
-    fn hop(&self, hop: usize) -> Hop<'_> {
-        Hop {
-            topology: &self.index.topology,
-            direction: self.hops[hop],
-        }
+    /// The steps of hop `h` from `u`.
+    #[inline]
+    fn steps(&self, h: usize, u: u32) -> &[u32] {
+        self.reached.steps(&self.index.topology, h, u)
     }
 
     /// Whether `node` meets the conditions on node `i` of the chain, and
@@ -841,6 +953,7 @@ impl Prepared {
 
     /// The batch of `rows`.
     fn batch(&self, rows: Rows) -> Result<RecordBatch> {
+        let at: Vec<UInt32Array> = rows.rows.into_iter().map(UInt32Array::from).collect();
         let columns = self
             .output
             .iter()
@@ -849,20 +962,8 @@ impl Prepared {
                 match *output {
                     Output::Node(i) => ids(&rows.nodes[i], field.data_type(), &self.index),
                     Output::Vertex { leaf, column } => {
-                        let vertex = &self.vertices[leaf];
-                        let arrays: Vec<&dyn Array> = vertex
-                            .batches
-                            .iter()
-                            .map(|b| b.column(column).as_ref())
-                            .collect();
-                        let at: Vec<(usize, usize)> = rows.rows[leaf]
-                            .iter()
-                            .map(|&r| {
-                                let (batch, row) = vertex.at[r as usize];
-                                (batch as usize, row as usize)
-                            })
-                            .collect();
-                        as_type(interleave(&arrays, &at)?, field.data_type())
+                        let taken = take(self.vertices[leaf].batch.column(column), &at[leaf], None);
+                        as_type(taken?, field.data_type())
                     }
                 }
             })
@@ -887,10 +988,10 @@ struct Rows {
 /// One loop of the enumeration: what is left of the list it walks.
 #[derive(Default)]
 struct Cursor {
-    /// The node whose list it walks, for a list that is not in `buffer`.
+    /// For a hop, the node whose steps it walks.
     of: u32,
-    buffered: bool,
-    buffer: Vec<u32>,
+    /// For a vertex table, the rows it walks.
+    rows: Vec<u32>,
     next: usize,
     len: usize,
 }
@@ -922,7 +1023,7 @@ impl Walk {
             start,
             cursors: p.levels.iter().map(|_| Cursor::default()).collect(),
             depth: 0,
-            nodes: vec![0; p.hops.len() + 1],
+            nodes: vec![0; p.reached.nodes.len()],
             rows: vec![0; p.vertices.len()],
             ready: VecDeque::new(),
             done: false,
@@ -945,26 +1046,13 @@ impl Walk {
                     }
                 }
                 Leaf::Hop(h) => {
-                    let mut moved = !self.cursors[0].buffered && self.cursors[0].len == 0;
                     while p.offsets[self.start + 1] <= at {
                         self.start += 1;
-                        moved = true;
                     }
-                    let u = p.reached.nodes[h].list[self.start];
-                    let hop = p.hop(h);
-                    let cursor = &mut self.cursors[0];
-                    if moved {
-                        cursor.len = 1;
-                        cursor.buffered = hop.plain().is_none();
-                        if cursor.buffered {
-                            hop.decode(u, &mut cursor.buffer);
-                        }
-                    }
-                    let i = at - p.offsets[self.start];
-                    let v = match hop.plain() {
-                        Some(adjacency) => adjacency.neighbors(u)[i],
-                        None => cursor.buffer[i],
-                    };
+                    let from = &p.reached.nodes[h];
+                    let u = from.list[self.start];
+                    let steps = p.reached.hops[h].steps_at(&p.index.topology, from, self.start);
+                    let v = steps[at - p.offsets[self.start]];
                     (self.nodes[h], self.nodes[h + 1]) = (u, v);
                     if p.passes(h, u) && p.passes(h + 1, v) {
                         return true;
@@ -979,32 +1067,21 @@ impl Walk {
     fn open(&mut self, p: &Prepared, level: usize) {
         let cursor = &mut self.cursors[level];
         cursor.next = 0;
-        cursor.buffered = false;
         match p.levels[level] {
             (Leaf::Hop(h), Access::Forward) => {
-                let u = self.nodes[h];
-                cursor.of = u;
-                let hop = p.hop(h);
-                cursor.len = match hop.plain() {
-                    Some(adjacency) => adjacency.degree(u) as usize,
-                    None => {
-                        cursor.buffered = true;
-                        hop.decode(u, &mut cursor.buffer);
-                        cursor.buffer.len()
-                    }
-                };
+                cursor.of = self.nodes[h];
+                cursor.len = p.steps(h, cursor.of).len();
             }
             (Leaf::Hop(h), _) => {
                 cursor.of = self.nodes[h + 1];
                 cursor.len = p.by_end(h).starts_of(cursor.of).len();
             }
             (Leaf::Vertex(v), _) => {
-                cursor.buffered = true;
-                cursor.buffer.clear();
+                cursor.rows.clear();
                 cursor
-                    .buffer
+                    .rows
                     .extend(p.vertices[v].of(self.nodes[p.joined[v]]));
-                cursor.len = cursor.buffer.len();
+                cursor.len = cursor.rows.len();
             }
         }
     }
@@ -1015,7 +1092,7 @@ impl Walk {
         for _ in 0..batches {
             let mut out = Rows {
                 len: 0,
-                nodes: vec![Vec::new(); p.hops.len() + 1],
+                nodes: vec![Vec::new(); p.reached.nodes.len()],
                 rows: vec![Vec::new(); p.vertices.len()],
             };
             while out.len < BATCH_ROWS {
@@ -1064,17 +1141,13 @@ impl Walk {
         cursor.next += 1;
         match p.levels[level] {
             (Leaf::Vertex(v), _) => {
-                self.rows[v] = cursor.buffer[i];
+                self.rows[v] = cursor.rows[i];
                 true
             }
             (Leaf::Hop(h), access) => {
                 let (node, v) = match access {
                     Access::Backward => (h, p.by_end(h).starts_of(cursor.of)[i]),
-                    _ if cursor.buffered => (h + 1, cursor.buffer[i]),
-                    _ => (
-                        h + 1,
-                        p.hop(h).plain().expect("not buffered").neighbors(cursor.of)[i],
-                    ),
+                    _ => (h + 1, p.steps(h, cursor.of)[i]),
                 };
                 self.nodes[node] = v;
                 p.passes(node, v)
@@ -1098,11 +1171,7 @@ impl Walk {
         cursor.next += take;
         let (node, list) = match access {
             Access::Backward => (h, &p.by_end(h).starts_of(cursor.of)[range]),
-            _ if cursor.buffered => (h + 1, &cursor.buffer[range]),
-            _ => (
-                h + 1,
-                &p.hop(h).plain().expect("not buffered").neighbors(cursor.of)[range],
-            ),
+            _ => (h + 1, &p.steps(h, cursor.of)[range]),
         };
         let rows = if p.filters[node].is_empty() && p.reached.allowed[node].is_none() {
             if p.keep_node[node] {
@@ -1177,9 +1246,9 @@ impl Prepared {
 }
 
 /// The matches of a chain, in order, a few batches at a time (step 3 of the
-/// module docs).
+/// module docs): what the operator's one partition gives.
 struct Matches {
-    p: Prepared,
+    p: Arc<Prepared>,
     /// The ranges being enumerated, in order.
     walks: VecDeque<Walk>,
     next: usize,
@@ -1191,14 +1260,13 @@ struct Matches {
     left: usize,
 }
 
-impl Matches {
+impl Prepared {
     fn new(
         index: Arc<GraphIndex>,
         chain: Chain,
         reached: Reached,
         vertices: Vec<(usize, VertexRows)>,
         schema: SchemaRef,
-        fetch: Option<usize>,
     ) -> Self {
         let (joined, vertices): (Vec<usize>, Vec<VertexRows>) = vertices.into_iter().unzip();
         let n = chain.hops.len() + 1;
@@ -1229,7 +1297,6 @@ impl Matches {
         }
         let mut p = Prepared {
             index,
-            hops: chain.hops,
             reached,
             vertices,
             joined,
@@ -1240,18 +1307,23 @@ impl Matches {
             keep_row,
             schema,
             offsets: Vec::new(),
+            taken: AtomicUsize::new(0),
         };
         if let Leaf::Hop(h) = p.levels[0].0 {
-            let hop = p.hop(h);
-            let mut buffer = Vec::new();
-            let mut offsets = vec![0];
+            let (hop, from) = (&p.reached.hops[h], &p.reached.nodes[h]);
             let mut total = 0;
-            for &u in &p.reached.nodes[h].list {
-                total += hop.degree(u, &mut buffer);
-                offsets.push(total);
+            p.offsets.push(0);
+            for i in 0..from.list.len() {
+                total += hop.steps_at(&p.index.topology, from, i).len();
+                p.offsets.push(total);
             }
-            p.offsets = offsets;
         }
+        p
+    }
+}
+
+impl Matches {
+    fn new(p: Arc<Prepared>, fetch: Option<usize>) -> Self {
         let threads = threads();
         let chunk = (p.outer() / (threads * 16)).clamp(1, 4096);
         Self {
@@ -1278,7 +1350,7 @@ impl Matches {
             if self.walks.is_empty() {
                 break;
             }
-            let (p, round) = (&self.p, self.round);
+            let (p, round) = (&*self.p, self.round);
             let fill = |walk: &mut Walk| match walk.done || walk.ready.len() >= round {
                 true => Ok(()),
                 false => walk.fill(p, round - walk.ready.len()),
@@ -1312,6 +1384,81 @@ impl Matches {
             out = kept;
         }
         merged(out, &self.p.schema)
+    }
+}
+
+/// The outermost loop's rows a [`Share`] takes at a time, at most.
+const SHARE_ROWS: usize = 256;
+
+/// The ranges it looks through before it lets the thread do other work.
+const SHARE_RANGES: usize = 16;
+
+/// The matches of the ranges that one of several partitions takes, each the
+/// next that none has: for an operator above that works on every partition at
+/// once, and in no order.
+struct Share {
+    p: Arc<Prepared>,
+    walk: Option<Walk>,
+    chunk: usize,
+    left: usize,
+}
+
+impl Share {
+    fn new(p: Arc<Prepared>, partitions: usize, fetch: Option<usize>) -> Self {
+        let chunk = (p.outer() / (partitions * 16)).clamp(1, SHARE_ROWS);
+        Self {
+            p,
+            walk: None,
+            chunk,
+            left: fetch.unwrap_or(usize::MAX),
+        }
+    }
+
+    /// The next rows, about a batch of them; `Pending`, having asked to be
+    /// polled again, when it has looked for some time and found none.
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<RecordBatch>>> {
+        let (mut some, mut rows) = (Vec::new(), 0);
+        for _ in 0..SHARE_RANGES {
+            if rows >= BATCH_ROWS / 2 || self.left == 0 {
+                break;
+            }
+            let walk = match &mut self.walk {
+                Some(walk) => walk,
+                None => {
+                    let at = self.p.taken.fetch_add(self.chunk, Ordering::Relaxed);
+                    if at >= self.p.outer() {
+                        self.left = 0;
+                        break;
+                    }
+                    let end = (at + self.chunk).min(self.p.outer());
+                    self.walk.insert(Walk::new(&self.p, at, end))
+                }
+            };
+            if let Err(e) = walk.fill(&self.p, 1) {
+                self.left = 0;
+                return Poll::Ready(Some(Err(e)));
+            }
+            for batch in walk.ready.drain(..) {
+                let batch = batch.slice(0, batch.num_rows().min(self.left));
+                self.left -= batch.num_rows();
+                rows += batch.num_rows();
+                some.push(batch);
+            }
+            if walk.done {
+                self.walk = None;
+            }
+        }
+        match some.len() {
+            0 if self.left == 0 => Poll::Ready(None),
+            0 => {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+            1 => Poll::Ready(some.pop().map(Ok)),
+            _ => Poll::Ready(Some(
+                concat_batches(&self.p.schema, &some).map_err(Into::into),
+            )),
+        }
     }
 }
 

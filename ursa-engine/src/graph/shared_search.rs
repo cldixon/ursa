@@ -18,70 +18,73 @@ use futures::FutureExt;
 
 use super::projection::Columns;
 
-type Rows =
-    Shared<BoxFuture<'static, std::result::Result<Arc<Vec<RecordBatch>>, Arc<DataFusionError>>>>;
+/// What a [`SharedRun`] gives: one run's result.
+type Running<T> = Shared<BoxFuture<'static, std::result::Result<Arc<T>, Arc<DataFusionError>>>>;
 
-/// The rows of a search that several operators of a plan give.
-#[derive(Debug)]
-pub(super) struct SharedSearch {
-    /// Every column one of them gives.
-    columns: Columns,
+/// One run, in each execution of a plan, of work that several operators or
+/// partitions of it take the result of.
+pub(super) struct SharedRun<T> {
     /// How many they are.
     uses: usize,
-    current: Mutex<Option<Current>>,
+    current: Mutex<Option<Current<T>>>,
 }
 
-/// One execution's rows, kept until every operator has asked for them: what
-/// is left holds them only as long as it reads them.
-struct Current {
-    /// The execution: another one, of the same plan, runs the search again.
+/// One execution's result, kept until everything that uses it has asked for
+/// it: what is left holds it only as long as it reads it.
+struct Current<T> {
+    /// The execution: another one, of the same plan, runs the work again.
     context: Weak<TaskContext>,
-    rows: Rows,
+    running: Running<T>,
     left: usize,
 }
 
-impl std::fmt::Debug for Current {
+impl<T> std::fmt::Debug for SharedRun<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Current({} left)", self.left)
+        write!(f, "SharedRun({} uses)", self.uses)
     }
 }
 
-impl SharedSearch {
-    pub(super) fn new(columns: Columns, uses: usize) -> Self {
+impl<T: Send + Sync + 'static> SharedRun<T> {
+    pub(super) fn new(uses: usize) -> Self {
         Self {
-            columns,
             uses,
             current: Mutex::new(None),
         }
     }
 
-    pub(super) fn columns(&self) -> &Columns {
-        &self.columns
-    }
-
-    /// The rows for one of the operators in the execution `context`, which
+    /// The result for one of the uses in the execution `context`, which
     /// `run` finds if it is the first.
     pub(super) fn of(
         &self,
         context: &Arc<TaskContext>,
-        run: impl FnOnce() -> BoxFuture<'static, Result<Vec<RecordBatch>>>,
-    ) -> Rows {
+        run: impl FnOnce() -> BoxFuture<'static, Result<T>>,
+    ) -> Running<T> {
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
-        let (rows, left) = match current.take() {
+        let (running, left) = match current.take() {
             // The weak pointer keeps the address from being used again.
-            Some(c) if std::ptr::eq(c.context.as_ptr(), Arc::as_ptr(context)) => (c.rows, c.left),
+            Some(c) if std::ptr::eq(c.context.as_ptr(), Arc::as_ptr(context)) => {
+                (c.running, c.left)
+            }
             _ => {
-                let rows = run().map(|r| r.map(Arc::new).map_err(Arc::new)).boxed();
-                (rows.shared(), self.uses)
+                let run = run().map(|r| r.map(Arc::new).map_err(Arc::new)).boxed();
+                (run.shared(), self.uses)
             }
         };
         if left > 1 {
             *current = Some(Current {
                 context: Arc::downgrade(context),
-                rows: rows.clone(),
+                running: running.clone(),
                 left: left - 1,
             });
         }
-        rows
+        running
     }
+}
+
+/// The rows of a search that several operators of a plan give.
+#[derive(Debug)]
+pub(super) struct SharedSearch {
+    /// Every column one of them gives.
+    pub(super) columns: Columns,
+    pub(super) run: SharedRun<Vec<RecordBatch>>,
 }
