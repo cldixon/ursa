@@ -26,3 +26,10 @@ CREATE PROPERTY GRAPH backbone
   VERTEX TABLES (network KEY (code))
   EDGE TABLES (backbone_routes SOURCE KEY (src) REFERENCES network (code)
                                DESTINATION KEY (dst) REFERENCES network (code));
+-- The network month by month (demos 2 and 3): what each route carried in each
+-- month, passengers and pounds of freight; each airport's totals, and whether
+-- the month is its high season (prepare_months.sql); and where each airport is
+-- on a map of the US.
+CREATE VIEW routes_monthly AS SELECT * FROM 'routes_monthly.parquet';
+CREATE VIEW airports_monthly AS SELECT * FROM 'airports_monthly.parquet';
+CREATE VIEW places AS SELECT * FROM 'places.parquet';

@@ -9,6 +9,10 @@
 //   //  {from: 10, to: 17, text: ".tables", command: true},
 //   //  {from: 18, to: 30, text: "SELECT 'a;b'", command: false}]
 //
+// A statement under `-- @param` lines (params.js: query parameters) is one
+// with `params: true`, and its `text` has those lines too; a dot-command
+// there may run over several lines, to a `;` or a blank line.
+//
 // `from` is where the statement's first word is (comments before it are
 // left out), `to` is past its `;` when it has one; `text` is what runs,
 // without the `;`. A statement of comments alone is none.
@@ -37,6 +41,12 @@ export function statements(text) {
     // Comments: before a statement's first word they are not part of it.
     if (c === "-" && next === "-") {
       const eol = text.indexOf("\n", i);
+      if (start < 0 && PARAMS.test(text.slice(i, eol < 0 ? n : eol))) {
+        const to = paramsEnd(text, i);
+        out.push({ from: i, to, text: text.slice(i, to).replace(/;?\s*$/, ""), command: false, params: true });
+        i = to;
+        continue;
+      }
       i = eol < 0 ? n : eol;
       continue;
     }
@@ -85,6 +95,30 @@ export function statements(text) {
   // A statement's `to` without its `;` is its last character's end.
   for (const s of out) if (!s.command && text[s.to - 1] !== ";") s.to = s.from + s.text.length;
   return out;
+}
+
+/** A line that begins a statement with parameters. */
+const PARAMS = /^--\s*@(param|title)\b/;
+
+/** Where the statement whose `-- @param` lines start at `i` ends, past its `;`. */
+function paramsEnd(text, i) {
+  let at = i;
+  for (const line of text.slice(i).split("\n")) {
+    if (line.trim() && !/^\s*--/.test(line)) break;
+    at += line.length + 1;
+  }
+  at = Math.min(at, text.length);
+  const body = text.slice(at);
+  if (!/^\s*\./.test(body)) {
+    const first = statements(body)[0];
+    return first ? at + first.to : text.length;
+  }
+  // (Read as SQL, for its strings and its `;`: the dot starts no command there.)
+  const dot = body.indexOf(".");
+  const first = statements(`${body.slice(0, dot)} ${body.slice(dot + 1)}`)[0];
+  const blank = body.slice(dot).search(/\n[ \t]*\r?\n/);
+  const end = Math.min(first?.to ?? body.length, blank < 0 ? body.length : dot + blank);
+  return at + end;
 }
 
 function skipQuoted(text, i, quote, escapes) {
