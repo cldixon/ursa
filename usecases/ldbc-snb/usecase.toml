@@ -60,3 +60,8 @@ duckpgq = "not run"
 
 [check]
 rel_tol = 1e-6
+
+# The Ursa Shell (web/scripts/usecases.ts). Out of the Examples menu until its
+# 29 queries have been run in the browser; its link still works.
+[shell]
+menu = false

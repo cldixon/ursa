@@ -77,3 +77,10 @@ igraph = "1.0.0"
 
 [check]
 rel_tol = 1e-6
+
+# The Ursa Shell (web/scripts/usecases.ts). The committed sample is generated,
+# so it stays out of the Examples menu; its link still works.
+[shell]
+menu = false
+# 09-features writes features.parquet into {data}, which a browser only reads.
+skip = ["09-features"]

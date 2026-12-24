@@ -116,3 +116,8 @@ gap = "commit 941462c7c42e786e4e006a9211b0576ef78d23f7"
 
 [check]
 rel_tol = 1e-6
+
+# The Ursa Shell (web/scripts/usecases.ts). The committed sample is made up to
+# test the queries, so it stays out of the Examples menu; its link still works.
+[shell]
+menu = false
