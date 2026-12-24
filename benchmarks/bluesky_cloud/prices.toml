@@ -1,0 +1,20 @@
+# Hourly prices for `bench-cloud.sh estimate`: us-east-1, Linux, on demand.
+#
+# These are the two approximate figures README.md ("Sizes and costs") has
+# carried since 2026-12-11 (commit f173b44), copied, not looked up again. Check
+# them against AWS's pricing pages. An instance type that is not here has no
+# price in the estimate: add it with its own source and date, never a guess.
+# They leave out the EC2 volume (250 GB gp3), S3 and the image's storage.
+
+region = "us-east-1"
+
+[fargate]
+what = "16 vCPU / 120 GB, ARM (the stack's default task size)"
+usd_per_hour = 0.95
+source = "benchmarks/bluesky_cloud/README.md, commit f173b44"
+date = "2026-12-11"
+
+[ec2."r7g.4xlarge"]
+usd_per_hour = 0.86
+source = "benchmarks/bluesky_cloud/README.md, commit f173b44"
+date = "2026-12-11"

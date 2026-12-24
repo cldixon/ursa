@@ -1,0 +1,7 @@
+reason,entities,walked_tops,with_a_lapsed_lei,top_parent_has_no_lei,top_parent_not_public,top_says_it_is_the_top
+1 the record names a company part-way up the walk,25,7,24,0,0,25
+"2 the walked top records the same ultimate parent, but no direct one",129,9,3,125,4,0
+3 the walked top records another ultimate parent,1,1,0,1,0,0
+4 the recorded top is elsewhere under the walked top,3,3,3,0,0,3
+5 the recorded top has a parent of its own,3,3,3,0,1,2
+"6 the walked top records no parent, and the recorded one is in a separate group",36,8,25,0,8,28

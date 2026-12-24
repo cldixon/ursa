@@ -1,0 +1,2 @@
+name,directed,weighted,nodes,edges,most_out,most_in,nothing_out,isolated
+sample,true,true,1200,7391,87,245,60,40

@@ -1,0 +1,67 @@
+# LDBC Social Network Benchmark reads in SQL/PGQ. Every field is described in
+# usecases/_template/usecase.toml.
+
+slug = "ldbc-snb"
+name = "LDBC Social Network Benchmark reads"
+story = "The pattern queries graph databases are measured with, written in SQL/PGQ: which ones Ursa runs today, which need a workaround, and why."
+
+# The sample. The repository is LDBC's own; its test data is output of the
+# official datagen (250 persons, 1 year, CsvMergeForeign serializer).
+[[sources]]
+name = "LDBC SNB Interactive v1 implementations: postgres/test-data"
+git = "https://github.com/ldbc/ldbc_snb_interactive_v1_impls.git"
+commit = "11db98cc2ba14c33492f6c0c34e68c8be7e22e5f"
+licence = "Apache License 2.0; https://github.com/ldbc/ldbc_snb_interactive_v1_impls/blob/main/LICENSE.txt"
+snapshot = "commit of 2026-03-26"
+file = "ldbc_snb_interactive_v1_impls"
+
+# The larger sizes. Not downloaded yet: the host was not reachable from the
+# session that wrote this, so sha256 is empty. fetch.py checks LDBC's MD5 and
+# prints the SHA-256 to pin here.
+[[sources]]
+name = "LDBC SNB BI, scale factor 1, composite-merged-fk CSV"
+url = "https://datasets.ldbcouncil.org/bi-pre-audit/bi-sf1-composite-merged-fk.tar.zst"
+md5sums = "https://datasets.ldbcouncil.org/bi-pre-audit/bi-composite-merged-fk-md5sums.tar.zst"
+licence = "Apache License 2.0 for the generator (https://github.com/ldbc/ldbc_snb_datagen_spark); the data page states no separate licence that we could check"
+snapshot = "bi-pre-audit"
+sha256 = ""
+file = "bi-sf1"
+
+[[sources]]
+name = "LDBC SNB BI, scale factor 10, composite-merged-fk CSV"
+url = "https://datasets.ldbcouncil.org/bi-pre-audit/bi-sf10-composite-merged-fk.tar.zst"
+md5sums = "https://datasets.ldbcouncil.org/bi-pre-audit/bi-composite-merged-fk-md5sums.tar.zst"
+licence = "Apache License 2.0 for the generator (https://github.com/ldbc/ldbc_snb_datagen_spark); the data page states no separate licence that we could check"
+snapshot = "bi-pre-audit"
+sha256 = ""
+file = "bi-sf10"
+
+[sizes.sample]
+what = "LDBC's official test data set, whole: 222 persons, 8,142 messages"
+data = "sample"
+machine = "any laptop, seconds; CI"
+
+[sizes.mid]
+what = "Scale factor 10 (prep.py --sf 1 writes scale factor 1 to <cache>/sf1)"
+data = "<cache>/mid"
+machine = "a 32 GB laptop"
+
+[sizes.full]
+what = "Scale factor 100; not set up. Needs CL's approval and an AWS budget"
+data = "<cache>/full"
+machine = "to be decided after the scale factor 10 run"
+
+[engines]
+ursa = "0.17.0-dev"
+duckdb = "2.0.1"
+networkx = "3.7"
+# No version: the extension could not be installed where this was written.
+duckpgq = "not run"
+
+[check]
+rel_tol = 1e-6
+
+# The Ursa Shell (web/scripts/usecases.ts). Out of the Examples menu until its
+# 29 queries have been run in the browser; its link still works.
+[shell]
+menu = false

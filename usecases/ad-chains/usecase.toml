@@ -1,0 +1,83 @@
+# Airworthiness directives (ADs): which are in force, where each came from,
+# and which aircraft of a fleet they reach. Every field is described in
+# usecases/_template/usecase.toml.
+#
+# The committed sample is made up (fixture.py). The two sources below are for
+# `mid` and have not been read yet: the bucket is not reachable from the
+# session that wrote this. A field that is not known is empty or says so.
+
+slug = "ad-chains"
+name = "AD supersession chains and fleet exposure"
+story = "Which airworthiness directives are in force for the aircraft you operate, and where each one came from."
+
+# `path` is the object's path in the plane-text bucket. Replace <snapshot>
+# with the snapshot to use, and fill in snapshot and sha256; fetch.py stops
+# until the path is complete, and prints the SHA-256 it got.
+[[sources]]
+name = "plane-text: FAA airworthiness directives, final rules"
+path = "processed/faa-ads/<snapshot>/ad-final-rules.parquet"
+licence = "Built from Federal Register and FAA documents, US government works (public domain); check plane-text's own terms before committing any of it"
+snapshot = "not chosen yet"
+sha256 = ""
+file = "ad-final-rules.parquet"
+
+[[sources]]
+name = "plane-text: FAA aircraft registry (the pipeline of URSA-110)"
+path = "processed/faa-registry/<snapshot>/aircraft.parquet"
+licence = "Built from the FAA Releasable Aircraft Database, a US government work (public domain); check plane-text's own terms before committing any of it"
+snapshot = "not chosen yet"
+sha256 = ""
+file = "aircraft.parquet"
+
+# This use case's name for each column = the file's name for it. ASSUMED: the
+# issue names make, model, supersedes and superseded_by; every other name is a
+# guess. "" means the file has no such column.
+[columns.ads]
+ad_number = "ad_number"
+effective_date = "effective_date"
+subject = "subject"
+make = "make"
+model = "model"
+supersedes = "supersedes"
+superseded_by = "superseded_by"
+
+[columns.aircraft]
+n_number = "n_number"
+make = "make"
+model = "model"
+year = "year_manufactured"
+owner_type = "owner_type"
+owner_name = "owner_name"
+
+[columns]
+# The values of owner_type that are organizations, in any case. ASSUMED. An
+# owner of any other type is never written anywhere.
+organization_owner_types = ["Corporation", "LLC", "Government", "Non-Citizen Corporation"]
+
+[sizes.sample]
+what = "A made-up fixture: a few hundred invented ADs and aircraft with planted answers"
+data = "sample"
+machine = "any laptop, seconds; CI"
+
+[sizes.mid]
+what = "Every AD final rule in plane-text and the whole FAA registry. Not run yet"
+data = "<cache>/mid"
+machine = "a laptop; time and memory not measured yet"
+
+[sizes.full]
+what = "None: mid is all of it"
+data = "<cache>/full"
+machine = "none"
+
+[engines]
+ursa = "0.17.0-dev"
+duckdb = "2.0.1"
+networkx = "3.7"
+
+[check]
+rel_tol = 1e-6
+
+# The Ursa Shell (web/scripts/usecases.ts). The committed sample is made up to
+# test the queries, so it stays out of the Examples menu; its link still works.
+[shell]
+menu = false
