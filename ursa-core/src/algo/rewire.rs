@@ -4,6 +4,7 @@
 use super::generate::{room, OutOfMemory};
 use super::rng::SplitMix64;
 use super::triangle::undirected_view;
+use crate::prefetch::prefetch;
 use crate::topology::{EdgeMask, Topology};
 
 /// Attempted swaps per edge when a call does not say: python-igraph's
@@ -29,31 +30,68 @@ pub fn rewire(
     swaps: Option<u64>,
     seed: u64,
 ) -> Result<(Vec<u32>, Vec<u32>), OutOfMemory> {
-    let (mut src, mut dst) = match directed {
+    let mut ends = match directed {
         true => directed_edges(topo, mask),
         false => undirected_edges(topo, mask),
     };
-    let n = src.len() as u64;
+    let n = ends.len() as u64;
     if n < 2 {
-        return Ok((src, dst));
+        return Ok(ends.into_iter().unzip());
     }
-    let key = |a: u32, b: u32| match directed || a < b {
-        true => u64::from(a) << 32 | u64::from(b),
-        false => u64::from(b) << 32 | u64::from(a),
+    let key = |a: u32, b: u32| {
+        let (a, b) = if directed {
+            (a, b)
+        } else {
+            (a.min(b), a.max(b))
+        };
+        u64::from(a) << 32 | u64::from(b)
     };
     let mut edges = KeySet::with_room(n)?;
-    for (&a, &b) in src.iter().zip(&dst) {
+    for (i, &(a, b)) in ends.iter().enumerate() {
+        if let Some(&(a, b)) = ends.get(i + SOON) {
+            edges.prefetch(key(a, b));
+        }
         edges.insert(key(a, b));
     }
     let mut rng = SplitMix64::stream(seed, 0);
-    for _ in 0..swaps.unwrap_or(n * SWAPS_PER_EDGE) {
+    // Which edges an attempt picks does not depend on the ones before it, so
+    // the next ones are drawn ahead of time, and what they will read, all of it
+    // at random places, is on its way when they come to be made. Only the
+    // results of the attempts in between can change which places those are,
+    // and then a read is slower, no more.
+    let mut draw = || {
         let (i, j) = (rng.below_u64(n) as usize, rng.below_u64(n) as usize);
         let turn = !directed && rng.next_u64() >> 63 == 1;
-        let (a, b) = (src[i], dst[i]);
-        let (c, d) = match turn {
-            true => (dst[j], src[j]),
-            false => (src[j], dst[j]),
-        };
+        (i, j, turn)
+    };
+    let picked = |ends: &[(u32, u32)], (i, j, turn): (usize, usize, bool)| {
+        let (c, d) = ends[j];
+        (ends[i], if turn { (d, c) } else { (c, d) })
+    };
+    let swaps = swaps.unwrap_or(n * SWAPS_PER_EDGE);
+    let mut drawn = [(0, 0, false); LATER];
+    for swap in 0..swaps.saturating_add(LATER as u64) {
+        // The attempt whose turn it is was drawn `LATER` steps ago.
+        let at = (swap % LATER as u64) as usize;
+        let now = drawn[at];
+        if swap < swaps {
+            let next = draw();
+            prefetch(&ends, next.0);
+            prefetch(&ends, next.1);
+            drawn[at] = next;
+        }
+        let soon = drawn[(at + SOON) % LATER];
+        let ((a, b), (c, d)) = picked(&ends, soon);
+        if a != d && c != b {
+            for key in [key(a, d), key(c, b), key(a, b), key(c, d)] {
+                edges.prefetch(key);
+            }
+        }
+        if swap < LATER as u64 {
+            continue;
+        }
+        let (i, j, _) = now;
+        let ((a, b), (c, d)) = picked(&ends, now);
         // Swapping an edge with itself, or two that share an end, would make
         // an edge there is already or a self-loop, so it is refused here too.
         if a == d || c == b || edges.contains(key(a, d)) || edges.contains(key(c, b)) {
@@ -63,15 +101,21 @@ pub fn rewire(
         edges.remove(key(c, d));
         edges.insert(key(a, d));
         edges.insert(key(c, b));
-        (src[i], dst[i]) = (a, d);
-        (src[j], dst[j]) = (c, b);
+        ends[i] = (a, d);
+        ends[j] = (c, b);
     }
-    Ok((src, dst))
+    drop(edges);
+    Ok(ends.into_iter().unzip())
 }
 
+/// How many attempts ahead one is drawn and its edges asked for, and how many
+/// ahead those are read to ask for the places they have in the set.
+const LATER: usize = 32;
+const SOON: usize = 6;
+
 /// The distinct edges `u -> v`, `u != v`, by source then target.
-fn directed_edges(topo: &Topology, mask: Option<&EdgeMask>) -> (Vec<u32>, Vec<u32>) {
-    let (mut src, mut dst) = (Vec::new(), Vec::new());
+fn directed_edges(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<(u32, u32)> {
+    let mut edges = Vec::new();
     let mut targets = Vec::new();
     for u in 0..topo.n_nodes() as u32 {
         targets.clear();
@@ -82,43 +126,62 @@ fn directed_edges(topo: &Topology, mask: Option<&EdgeMask>) -> (Vec<u32>, Vec<u3
         });
         targets.sort_unstable();
         targets.dedup();
-        src.resize(src.len() + targets.len(), u);
-        dst.extend_from_slice(&targets);
+        edges.extend(targets.iter().map(|&v| (u, v)));
     }
-    (src, dst)
+    edges
 }
 
 /// The pairs `u < v` joined either way, by `u` then `v`.
-fn undirected_edges(topo: &Topology, mask: Option<&EdgeMask>) -> (Vec<u32>, Vec<u32>) {
+fn undirected_edges(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<(u32, u32)> {
     let view = undirected_view(topo, mask);
     let adj = view.get();
-    let (mut src, mut dst) = (Vec::new(), Vec::new());
+    let mut edges = Vec::with_capacity(adj.targets.len() / 2);
     for u in 0..topo.n_nodes() as u32 {
-        for &v in adj.neighbors(u).iter().filter(|v| **v > u) {
-            src.push(u);
-            dst.push(v);
-        }
+        let above = adj.neighbors(u).iter().filter(|v| **v > u);
+        edges.extend(above.map(|&v| (u, v)));
     }
-    (src, dst)
+    edges
 }
 
-/// A set of edges that takes and gives up members: open addressing with linear
-/// probing, at most half full. No edge is `u64::MAX`, which joins one node to
-/// itself.
+/// A set of edges that takes and gives up members: a hash table of buckets of a
+/// cache line each, at most four sevenths full on average. No edge is
+/// `u64::MAX`, which joins one node to itself.
+///
+/// Where in a bucket a key is, or whether it is there at all, is found with no
+/// branch on it: it is as good as random, and would be foretold wrongly about
+/// every time.
 struct KeySet {
-    slots: Vec<u64>,
+    buckets: Vec<Bucket>,
     shift: u32,
 }
 
+/// Up to [`KEYS`] keys, the other places `EMPTY`; and last, how many keys found
+/// this bucket full on the way to the one that holds them: while there are any,
+/// a search goes on to the next.
+#[derive(Clone, Copy)]
+#[repr(align(64))]
+struct Bucket([u64; KEYS + 1]);
+
+const KEYS: usize = 7;
 const EMPTY: u64 = u64::MAX;
+
+impl Bucket {
+    /// The places that hold `key`, a bit each.
+    fn holding(&self, key: u64) -> u32 {
+        let places = self.0[..KEYS].iter().enumerate();
+        places.fold(0, |found, (i, &k)| found | u32::from(k == key) << i)
+    }
+}
 
 impl KeySet {
     fn with_room(n: u64) -> Result<Self, OutOfMemory> {
-        let len = (2 * n).next_power_of_two();
-        let mut slots = room(len)?;
-        slots.resize(len as usize, EMPTY);
+        let len = (n.div_ceil(4)).next_power_of_two().max(2);
+        let mut buckets = room(len)?;
+        let mut empty = [EMPTY; KEYS + 1];
+        empty[KEYS] = 0;
+        buckets.resize(len as usize, Bucket(empty));
         Ok(KeySet {
-            slots,
+            buckets,
             shift: 64 - len.trailing_zeros(),
         })
     }
@@ -127,45 +190,55 @@ impl KeySet {
         (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> self.shift) as usize
     }
 
-    fn next(&self, slot: usize) -> usize {
-        (slot + 1) & (self.slots.len() - 1)
+    fn next(&self, bucket: usize) -> usize {
+        (bucket + 1) & (self.buckets.len() - 1)
     }
 
-    /// The slot that holds `key`, or the empty one where it would go.
-    fn find(&self, key: u64) -> usize {
-        let mut at = self.home(key);
-        while self.slots[at] != key && self.slots[at] != EMPTY {
-            at = self.next(at);
-        }
-        at
+    /// Asks for the bucket where the search for `key` begins.
+    fn prefetch(&self, key: u64) {
+        prefetch(&self.buckets, self.home(key));
     }
 
     fn contains(&self, key: u64) -> bool {
-        self.slots[self.find(key)] == key
-    }
-
-    fn insert(&mut self, key: u64) {
-        let at = self.find(key);
-        self.slots[at] = key;
-    }
-
-    /// Remove `key`, a member, moving back the keys after it that a probe
-    /// could then no longer reach.
-    fn remove(&mut self, key: u64) {
-        let mut hole = self.find(key);
-        debug_assert_eq!(self.slots[hole], key);
-        let mask = self.slots.len() - 1;
-        let mut at = self.next(hole);
-        while self.slots[at] != EMPTY {
-            // It may move if its home is not after the hole.
-            let from_home = at.wrapping_sub(self.home(self.slots[at])) & mask;
-            if from_home >= at.wrapping_sub(hole) & mask {
-                self.slots[hole] = self.slots[at];
-                hole = at;
+        let mut at = self.home(key);
+        loop {
+            let bucket = &self.buckets[at];
+            let here = bucket.holding(key) != 0;
+            if here || bucket.0[KEYS] == 0 {
+                return here;
             }
             at = self.next(at);
         }
-        self.slots[hole] = EMPTY;
+    }
+
+    /// Adds `key`, not a member.
+    fn insert(&mut self, key: u64) {
+        let mut at = self.home(key);
+        loop {
+            let bucket = &mut self.buckets[at];
+            let free = bucket.holding(EMPTY);
+            if free != 0 {
+                bucket.0[free.trailing_zeros() as usize] = key;
+                return;
+            }
+            bucket.0[KEYS] += 1;
+            at = self.next(at);
+        }
+    }
+
+    /// Removes `key`, a member.
+    fn remove(&mut self, key: u64) {
+        let mut at = self.home(key);
+        loop {
+            let bucket = &mut self.buckets[at];
+            let here = bucket.holding(key);
+            if here != 0 {
+                bucket.0[here.trailing_zeros() as usize] = EMPTY;
+                return;
+            }
+            bucket.0[KEYS] -= 1;
+            at = self.next(at);
+        }
     }
 }
 
@@ -190,6 +263,63 @@ mod tests {
             }
         }
         assert!((0..200).all(|k| set.contains(k) == want.contains(&k)));
+    }
+
+    /// The attempts as [`rewire`] describes them, one after another.
+    fn by_definition(
+        topo: &Topology,
+        mask: Option<&EdgeMask>,
+        directed: bool,
+        swaps: Option<u64>,
+        seed: u64,
+    ) -> (Vec<u32>, Vec<u32>) {
+        let mut ends = match directed {
+            true => directed_edges(topo, mask),
+            false => undirected_edges(topo, mask),
+        };
+        let same = |(a, b): (u32, u32)| match directed {
+            true => (a, b),
+            false => (a.min(b), a.max(b)),
+        };
+        let mut edges: HashSet<_> = ends.iter().map(|&e| same(e)).collect();
+        let n = ends.len() as u64;
+        let mut rng = SplitMix64::stream(seed, 0);
+        let attempts = if n < 2 { 0 } else { swaps.unwrap_or(10 * n) };
+        for _ in 0..attempts {
+            let (i, j) = (rng.below_u64(n) as usize, rng.below_u64(n) as usize);
+            let turn = !directed && rng.next_u64() >> 63 == 1;
+            let ((a, b), (c, d)) = (ends[i], ends[j]);
+            let (c, d) = if turn { (d, c) } else { (c, d) };
+            let new = [(a, d), (c, b)];
+            if new.iter().all(|&e| e.0 != e.1 && !edges.contains(&same(e))) {
+                edges.remove(&same((a, b)));
+                edges.remove(&same((c, d)));
+                edges.extend(new.map(same));
+                (ends[i], ends[j]) = (new[0], new[1]);
+            }
+        }
+        ends.into_iter().unzip()
+    }
+
+    /// Drawing the attempts ahead of time changes nothing: neither with few of
+    /// them, nor on graphs so small that they are mostly at the same edges.
+    #[test]
+    fn is_one_attempt_after_another() {
+        for (t, mask) in crate::topology::tests::undirected_cases() {
+            for (seed, swaps) in [None, Some(0), Some(1), Some(5), Some(33), Some(1000)]
+                .into_iter()
+                .enumerate()
+            {
+                for (mask, directed) in [(None, true), (Some(&mask), true), (None, false)] {
+                    assert_eq!(
+                        rewire(&t, mask, directed, swaps, seed as u64).unwrap(),
+                        by_definition(&t, mask, directed, swaps, seed as u64),
+                        "{} nodes, {swaps:?} swaps, directed {directed}",
+                        t.n_nodes()
+                    );
+                }
+            }
+        }
     }
 
     /// Every simple graph with the degrees comes out as often; which those are

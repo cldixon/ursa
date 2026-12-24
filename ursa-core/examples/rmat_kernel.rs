@@ -52,12 +52,34 @@
 //! ```
 //!
 //! `--kernel edge-support`, `truss` and `cliques` (URSA-187) are
-//! `edge_support`, `truss_number` and `maximal_cliques` (of 3 nodes or more),
-//! the last giving up past `--max-cliques C` (20 million).
+//! `edge_support`, `truss_number` and `maximal_cliques` (of `--min-size K`
+//! nodes or more, default 3), the last giving up past `--max-cliques C` (20
+//! million).
+//!
+//! `--kernel triads` is `triad_census` (URSA-189), its result the sixteen
+//! counts.
 //!
 //! `--kernel constraint`, `effective-size`, `local-efficiency` and
 //! `local-bridges` (URSA-191) are the functions of those names; `--weighted`
 //! gives the first two a weight per row.
+//!
+//! `--kernel min-node-cut` (URSA-207) is `min_node_cut` along `--direction`
+//! between `--pairs P` (default 1) random pairs of nodes with an edge that no
+//! edge joins, or with `--hubs` pairs of the nodes with the most edges;
+//! `--set K` takes `K` such nodes at each end instead of one.
+//! `--kernel global-min-cut` is the function of that name over the largest
+//! component, with `--weighted` a weight per row and with `--integer` a whole
+//! one, 1 to 10; `--core K` keeps the rows between nodes of core number `K`
+//! or more, so the least degree is no cut of a few edges. `--torus` draws, in
+//! place of R-MAT, a square grid that wraps round, `edges / 2` nodes, and
+//! `--seam S` two of half the size with `S` rows between them.
+//!
+//! `--kernel rewire` (URSA-194) makes `--swaps S` attempts (default 10 an
+//! edge) over the directed edges, or the pairs with `--undirected`. `--kernel
+//! fastrp` (URSA-196) embeds into `--dimensions D` (128) with the default
+//! iteration weights, or with `--all-iterations` with four that are not 0;
+//! `--weighted` gives it a weight per row, and `--direction both` the
+//! undirected view, built in the first of `--repeat R` runs.
 //!
 //! `--uniform` draws both ends of every edge uniformly, in place of R-MAT.
 //!
@@ -122,11 +144,12 @@ use std::time::Instant;
 
 use ursa_core::algo::{
     betweenness, betweenness_weighted, bfs_distances, closeness_directed,
-    closeness_weighted_directed, clustering_coefficient, constraint, dijkstra_distances,
-    distances_masked, edge_support, effective_size, k_hop_distances_masked, label_propagation,
-    label_propagation_weighted, leiden, local_bridges, local_efficiency, louvain, maximal_cliques,
-    random_walk_with, shortest_path, shortest_path_counted, shortest_path_weighted, trace,
-    triangle_count, truss_number, LeidenObjective, Rmat, WalkOptions,
+    closeness_weighted_directed, clustering_coefficient, connected_components_weak, constraint,
+    core_number, dijkstra_distances, distances_masked, edge_support, effective_size, fastrp,
+    global_min_cut, k_hop_distances_masked, label_propagation, label_propagation_weighted, leiden,
+    local_bridges, local_efficiency, louvain, maximal_cliques, min_node_cut, random_walk_with,
+    rewire, shortest_path, shortest_path_counted, shortest_path_weighted, trace, triad_census,
+    triangle_count, truss_number, FastRpParams, LeidenObjective, Rmat, WalkOptions,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, EdgeMask, Topology};
@@ -337,6 +360,27 @@ fn main() {
 
     let (vertices, src, dst) = if let Some(percent) = number("--planted") {
         planted(edges, percent)
+    } else if args.iter().any(|a| a == "--torus") {
+        let seam = number("--seam").unwrap_or(0);
+        let grids = 1 + usize::from(seam > 0);
+        let side = ((edges / 2 / grids) as f64).sqrt() as u32;
+        let cells = (0..side).flat_map(|r| (0..side).map(move |c| (r, c)));
+        let at = |r: u32, c: u32| (r % side) * side + c % side;
+        let (mut src, mut dst): (Vec<u32>, Vec<u32>) = cells
+            .flat_map(|(r, c)| [(at(r, c), at(r, c + 1)), (at(r, c), at(r + 1, c))])
+            .unzip();
+        let n = side * side;
+        if seam > 0 {
+            for e in 0..src.len() {
+                src.push(src[e] + n);
+                dst.push(dst[e] + n);
+            }
+            for s in 0..seam as u32 {
+                src.push(s * (n / seam as u32));
+                dst.push(n + s * (n / seam as u32) + 1);
+            }
+        }
+        (n as usize * grids, src, dst)
     } else if flag("--uniform") {
         let mut st = 42u64;
         let mut end = |_| (next(&mut st) % vertices as u64) as u32;
@@ -376,6 +420,10 @@ fn main() {
             .collect()
     } else {
         Vec::new()
+    };
+    let w: Vec<f64> = match args.iter().any(|a| a == "--integer") {
+        true => w.iter().map(|x| (x / 10.0).floor().max(1.0)).collect(),
+        false => w,
     };
     // `--keep P`: a filtered graph, P% of the edge rows kept (seeded), for
     // the centrality kernels (URSA-101).
@@ -419,6 +467,55 @@ fn main() {
             }
         }
     }
+    // The sources and targets of `min-node-cut`.
+    let mut ends: Vec<(Vec<u32>, Vec<u32>)> = Vec::new();
+    if kernel == "min-node-cut" {
+        let n = t.n_nodes() as u32;
+        let size = number("--set").unwrap_or(1);
+        let degree = |u: u32| t.out().degree(u) + t.incoming().degree(u);
+        let mut top: Vec<u32> = (0..n).collect();
+        top.sort_by_key(|&u| std::cmp::Reverse(degree(u)));
+        let mut hub = 0;
+        let mut st = 207u64;
+        let hubs = args.iter().any(|a| a == "--hubs");
+        while ends.len() < number("--pairs").unwrap_or(1) {
+            let mut one = |other: &[u32]| loop {
+                let u = if hubs {
+                    hub += 1;
+                    top[hub - 1]
+                } else {
+                    (next(&mut st) % u64::from(n)) as u32
+                };
+                let joined = |v: &u32| {
+                    *v == u
+                        || t.out().neighbors(u).contains(v)
+                        || t.incoming().neighbors(u).contains(v)
+                };
+                if degree(u) > 0 && !other.iter().any(joined) {
+                    break u;
+                }
+            };
+            let from: Vec<u32> = (0..size).map(|_| one(&[])).collect();
+            let to = (0..size).map(|_| one(&from)).collect();
+            ends.push((from, to));
+        }
+    }
+    // The rows and nodes of `global-min-cut`.
+    let mut part = (None, Vec::new());
+    if kernel == "global-min-cut" {
+        let core = number("--core").unwrap_or(0) as u32;
+        let cores = core_number(&t, None);
+        let deep: Vec<bool> = cores.iter().map(|&c| c >= core).collect();
+        let rows = EdgeMask::induced(&t, &deep, mask);
+        let labels = connected_components_weak(&t, Some(&rows));
+        let mut size = vec![0usize; vertices];
+        labels.iter().for_each(|&l| size[l as usize] += 1);
+        let largest = (0..vertices).max_by_key(|&l| size[l]).unwrap_or(0);
+        let keep: Vec<bool> = labels.iter().map(|&l| l as usize == largest).collect();
+        let rows = EdgeMask::induced(&t, &keep, Some(&rows));
+        println!("{} nodes, {} rows kept", size[largest], rows.n_kept());
+        part = (Some(rows), keep);
+    }
     if let Some((src, dst)) = again {
         // The same graph with no transpose built.
         t = Topology::build(vertices, src, dst);
@@ -444,7 +541,9 @@ fn main() {
                     _ => edge_support(&t, mask),
                 };
                 let most = rows.count.iter().max().copied().unwrap_or(0);
-                let hash = fnv(rows.count.iter().map(|&c| u64::from(c)));
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let columns = [&rows.count, &rows.edge, &rows.src, &rows.dst];
+                let hash = fnv(columns.into_iter().flatten().map(|&c| u64::from(c)));
                 let m = rows.edge.len();
                 format!("{m} edges, the largest {most}, result hash {hash:016x}")
             }
@@ -452,8 +551,12 @@ fn main() {
                 let w = weighted.then_some(&w[..]);
                 let scores = match kernel.as_str() {
                     "constraint" => constraint(&t, w, mask),
-                    _ => effective_size(&t, w, mask).size,
+                    _ => {
+                        let both = effective_size(&t, w, mask);
+                        [both.size, both.efficiency].concat()
+                    }
                 };
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
                 let hash = fnv(scores.iter().map(|x| x.map_or(0, f64::to_bits)));
                 let sum: f64 = scores.iter().flatten().sum();
                 format!("sum {sum}, result hash {hash:016x}")
@@ -466,21 +569,89 @@ fn main() {
             }
             "local-bridges" => {
                 let rows = local_bridges(&t, mask);
-                let hash = fnv(rows.span.iter().map(|s| u64::from(s.unwrap_or(0))));
+                let spans = rows.span.iter().map(|s| u64::from(s.unwrap_or(0)));
+                let ids = [&rows.src, &rows.dst, &rows.edge].into_iter().flatten();
+                let hash = fnv(spans.chain(ids.map(|&v| u64::from(v))));
                 let most = rows.span.iter().flatten().max().copied().unwrap_or(0);
                 let only = rows.span.iter().filter(|s| s.is_none()).count();
                 let m = rows.edge.len();
                 format!("{m} edges, {only} bridges, span up to {most}, result hash {hash:016x}")
             }
+            "rewire" => {
+                let undirected = args.iter().any(|a| a == "--undirected");
+                let swaps = number("--swaps").map(|s| s as u64);
+                let (src, dst) = rewire(&t, mask, !undirected, swaps, 42).expect("memory");
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let hash = fnv(src.iter().chain(&dst).map(|&v| u64::from(v)));
+                format!("{} edges, result hash {hash:016x}", src.len())
+            }
+            "fastrp" => {
+                let params = FastRpParams {
+                    dimensions: number("--dimensions").unwrap_or(128),
+                    iteration_weights: match args.iter().any(|a| a == "--all-iterations") {
+                        true => &[0.5, 1.0, 1.0, 1.0],
+                        false => &[0.0, 1.0, 1.0],
+                    },
+                    normalization_strength: 0.0,
+                    seed: Some(42),
+                };
+                let w = weighted.then_some(&w[..]);
+                let graph = match dir {
+                    Direction::Out => &t,
+                    Direction::In => panic!("--direction is out or both for fastrp"),
+                    // Its undirected view, built here the first time.
+                    Direction::Both => t.symmetric(),
+                };
+                let rows = fastrp(graph, w, mask, params);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let hash = fnv(rows.iter().map(|x| u64::from(x.to_bits())));
+                format!("result hash {hash:016x}")
+            }
             "cliques" => {
+                let least = number("--min-size").unwrap_or(3);
                 let cap = number("--max-cliques").unwrap_or(20_000_000) as u64;
-                match maximal_cliques(&t, mask, |_| true, 3, cap) {
+                match maximal_cliques(&t, mask, |_| true, least, cap) {
                     Ok(found) => {
-                        let hash = fnv(found.members.iter().map(|&v| u64::from(v)));
+                        stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                        let ends = found.offsets.iter().map(|&o| o as u64);
+                        let hash = fnv(ends.chain(found.members.iter().map(|&v| u64::from(v))));
                         let (n, rows) = (found.len(), found.members.len());
-                        format!("{n} cliques of 3 or more, {rows} rows, result hash {hash:016x}")
+                        format!(
+                            "{n} cliques of {least} or more, {rows} rows, result hash {hash:016x}"
+                        )
                     }
-                    Err(_) => format!("more than {cap} cliques of 3 or more"),
+                    Err(_) => format!("more than {cap} cliques of {least} or more"),
+                }
+            }
+            "triads" => {
+                let census = triad_census(&t, mask, vertices);
+                let hash = fnv(census.iter().flat_map(|&c| [c as u64, (c >> 64) as u64]));
+                format!("{census:?}, result hash {hash:016x}")
+            }
+            "min-node-cut" => {
+                let cuts: Vec<Vec<u32>> = (ends.iter())
+                    .map(|(s, d)| min_node_cut(&t, mask, s, d, dir).expect("no edge between"))
+                    .collect();
+                let sizes: Vec<usize> = cuts.iter().map(Vec::len).collect();
+                let hash = fnv(cuts.iter().flat_map(|c| {
+                    let nodes = c.iter().map(|&v| u64::from(v));
+                    nodes.chain([u64::MAX])
+                }));
+                let shown = &sizes[..sizes.len().min(8)];
+                format!("{dir:?}, cuts of {shown:?}, result hash {hash:016x}")
+            }
+            "global-min-cut" => {
+                let w = weighted.then_some(&w[..]);
+                let keep = |v: u32| part.1[v as usize];
+                match global_min_cut(&t, part.0.as_ref(), w, keep, 10_000_000_000) {
+                    Ok(cut) => {
+                        let weight = cut.weight.unwrap_or(-1.0);
+                        let words = cut.side.iter().map(|&s| u64::from(s));
+                        let hash = fnv(words.chain([weight.to_bits()]));
+                        let other: usize = cut.side.iter().map(|&s| s as usize).sum();
+                        format!("weight {weight}, {other} on side 1, result hash {hash:016x}")
+                    }
+                    Err(e) => format!("too much work: {e:?}"),
                 }
             }
             "clustering" => {

@@ -31,6 +31,8 @@
 //! written, while at most two of the weights are not 0 (as by default); a
 //! third holds the running sum otherwise.
 
+use std::borrow::Cow;
+
 use super::rng::{SplitMix64, DEFAULT_SEED};
 use crate::parallel::*;
 use crate::prefetch::prefetch;
@@ -140,18 +142,29 @@ fn random_rows(topo: &Topology, rows: &Rows, params: FastRpParams<'_>) -> Vec<f3
 
 /// Each node's neighbours, in the order of their original numbers, so that a
 /// sum over them does not depend on the topology's layout; and, with weights,
-/// each edge's as a share of its row's largest. A copy, but a small one: a
-/// neighbour is 4 bytes beside the `8 d` of a node's vectors.
-struct Rows {
-    offsets: Vec<usize>,
-    neighbors: Vec<u32>,
+/// each edge's as a share of its row's largest. A copy, unless the topology has
+/// them so, as the undirected view of nodes not relabelled does.
+struct Rows<'a> {
+    offsets: Cow<'a, [u64]>,
+    neighbors: Cow<'a, [u32]>,
     /// With weights: one per neighbour, and each row's sum.
     shares: Option<(Vec<f32>, Vec<f32>)>,
 }
 
-impl Rows {
-    fn new(topo: &Topology, weights: Option<&[f64]>, mask: Option<&EdgeMask>) -> Rows {
+impl<'a> Rows<'a> {
+    fn new(topo: &'a Topology, weights: Option<&[f64]>, mask: Option<&EdgeMask>) -> Rows<'a> {
         let (n, out) = (topo.n_nodes(), topo.out());
+        let as_stored = weights.is_none() && mask.is_none();
+        if as_stored && topo.original_ids().is_none() && out.packed.is_none() {
+            let row = |v: usize| &out.targets[out.offsets[v] as usize..out.offsets[v + 1] as usize];
+            if (0..n).into_par_iter().all(|v| row(v).is_sorted()) {
+                return Rows {
+                    offsets: Cow::Borrowed(&out.offsets),
+                    neighbors: Cow::Borrowed(&out.targets),
+                    shares: None,
+                };
+            }
+        }
         // Built before the parallel loop, not lazily inside it.
         if weights.is_some() || mask.is_some() {
             out.edge_ids.get();
@@ -198,11 +211,11 @@ impl Rows {
         offsets.push(0);
         let mut end = 0;
         for len in parts.iter().flat_map(|p| &p.0) {
-            end += len;
+            end += *len as u64;
             offsets.push(end);
         }
-        let mut neighbors = Vec::with_capacity(end);
-        let mut shares = Vec::with_capacity(if weights.is_some() { end } else { 0 });
+        let mut neighbors = Vec::with_capacity(end as usize);
+        let mut shares = Vec::with_capacity(if weights.is_some() { end as usize } else { 0 });
         let mut sums = Vec::new();
         for (_, near, share, sum) in parts {
             neighbors.extend(near);
@@ -210,15 +223,15 @@ impl Rows {
             sums.extend(sum);
         }
         Rows {
-            offsets,
-            neighbors,
+            offsets: Cow::Owned(offsets),
+            neighbors: Cow::Owned(neighbors),
             shares: weights.map(|_| (shares, sums)),
         }
     }
 
     /// How many edges node `v` has.
     fn degree(&self, v: usize) -> usize {
-        self.offsets[v + 1] - self.offsets[v]
+        (self.offsets[v + 1] - self.offsets[v]) as usize
     }
 
     /// The mean of the rows `from` of `v`'s neighbours, into `out`.
@@ -228,7 +241,7 @@ impl Rows {
         /// The floats in a cache line.
         const LINE: usize = 16;
         let d = out.len();
-        let span = self.offsets[v]..self.offsets[v + 1];
+        let span = self.offsets[v] as usize..self.offsets[v + 1] as usize;
         let near = &self.neighbors[span.clone()];
         let row = |i: usize| {
             if let Some(&u) = near.get(i + AHEAD) {
@@ -461,6 +474,27 @@ mod tests {
         assert_eq!(
             fastrp(&topo, Some(&huge), None, p),
             fastrp(&topo, Some(&w), None, p)
+        );
+    }
+
+    /// Neighbours that are in order already are read where they are, to the
+    /// same embedding as a copy of them.
+    #[test]
+    fn rows_in_order_are_not_copied() {
+        let (src, dst, _) = graph();
+        let topo = Topology::build(60, src, dst);
+        let both = topo.symmetric();
+        let borrowed = |t: &Topology| {
+            let rows = Rows::new(t, None, None);
+            matches!(rows.neighbors, Cow::Borrowed(_))
+        };
+        assert!(borrowed(both));
+        assert!(!borrowed(&topo));
+        let ones = vec![1.0; both.n_edges()];
+        let p = params(&[0.5, 1.0, 1.0]);
+        assert_eq!(
+            fastrp(both, None, None, p),
+            fastrp(both, Some(&ones), None, p)
         );
     }
 
