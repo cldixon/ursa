@@ -69,20 +69,9 @@ impl Packed {
     }
 
     /// Node `u`'s `k`-th neighbour, or `None` if it has no more than `k`: the
-    /// segment is decoded up to it only.
+    /// segment is decoded up to it only. A byte at a time: blocks were no
+    /// faster at a hub and slower on short segments (URSA-83).
     pub fn nth(&self, u: u32, mut k: usize) -> Option<u32> {
-        #[cfg(target_arch = "x86_64")]
-        if let Some(mut blocks) = simd::Blocks::new(self, u) {
-            let mut buf = [const { MaybeUninit::uninit() }; simd::BLOCK];
-            while !blocks.is_done() {
-                let block = blocks.next_into(&mut buf);
-                if let Some(&v) = block.get(k) {
-                    return Some(v);
-                }
-                k -= block.len();
-            }
-            return None;
-        }
         let mut found = None;
         any(self.segment(u), |v| {
             found = (k == 0).then_some(v);

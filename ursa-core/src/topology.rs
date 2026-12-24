@@ -1369,7 +1369,7 @@ pub(crate) fn transpose_packed_parts(
     let hist = |&(lo, hi): &(usize, usize)| {
         let mut h = vec![0u32; n];
         for u in lo..hi {
-            p.for_each(u as u32, |v| h[v as usize] += 1);
+            crate::packed::for_each(p.segment(u as u32), |v| h[v as usize] += 1);
         }
         h
     };
@@ -1392,7 +1392,7 @@ pub(crate) fn transpose_packed_parts(
         let (lo, hi) = ranges[c];
         for u in lo..hi {
             let mut k = out.offsets[u] as usize;
-            p.for_each(u as u32, |v| {
+            crate::packed::for_each(p.segment(u as u32), |v| {
                 let pos = base[v as usize] as usize;
                 base[v as usize] += 1;
                 // SAFETY: `pos < m`, claimed by exactly one (chunk, slot).
