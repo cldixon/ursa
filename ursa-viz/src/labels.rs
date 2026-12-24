@@ -5,9 +5,10 @@
 //! rectangle beside its disc, until a budget of them is placed:
 //!
 //! 1. the hovered node, then the selected ones;
-//! 2. what the drawing is about: a path's nodes, its ends and seeds, another
+//! 2. the nodes the last step added;
+//! 3. what the drawing is about: a path's nodes, its ends and seeds, another
 //!    client's selection, and the pinned nodes;
-//! 3. the rest, by their radius as drawn, largest first. A node that had a
+//! 4. the rest, by their radius as drawn, largest first. A node that had a
 //!    label the last time counts as a little larger than it is, so that two
 //!    near equals do not take turns as the camera moves.
 //!
@@ -118,17 +119,22 @@ impl Cells {
     }
 }
 
-/// How early a node of these flags is placed.
-fn tier(flags: u8) -> u8 {
+/// The tier of the nodes the last step added ([`tier`]).
+const NEW: u8 = 2;
+
+/// How early a node of these flags is placed, `fresh` if it is new.
+fn tier(flags: u8, fresh: bool) -> u8 {
     const ABOUT: u8 = flag::HIGHLIGHTED | flag::SEED | flag::OTHER | flag::PINNED;
     if flags & flag::HOVERED != 0 {
         0
     } else if flags & flag::SELECTED != 0 {
         1
+    } else if fresh {
+        NEW
     } else if flags & ABOUT != 0 {
-        2
-    } else {
         3
+    } else {
+        4
     }
 }
 
@@ -136,6 +142,8 @@ struct Candidate {
     node: u32,
     x: f32,
     y: f32,
+    /// How far from its centre its disc reaches, or its ring if it has one
+    /// to keep clear of.
     radius: f32,
     tier: u8,
     /// What it is ranked by within its tier.
@@ -144,12 +152,14 @@ struct Candidate {
 
 /// The labels of `nodes` (those that may be in view, each once), in the
 /// order they were placed. `shown` says whether a node had a label the last
-/// time, and `width` how wide its text is, or 0 for one with nothing to say.
+/// time, `ring` how far from its centre a node's ring reaches if its label
+/// is to start outside one, in pixels, and whether it is new, and `width` how wide its text is, or 0 for one with nothing to say.
 pub fn choose(
     discs: &Discs<'_>,
     nodes: impl Iterator<Item = u32>,
     ask: &Ask,
     shown: impl Fn(u32) -> bool,
+    ring: impl Fn(u32, f32) -> (f32, bool),
     mut width: impl FnMut(u32) -> f32,
 ) -> Vec<Placed> {
     let (w, h) = discs.camera.viewport;
@@ -168,14 +178,15 @@ pub fn choose(
             if !inside {
                 return None;
             }
-            let radius = discs.drawn_radius(i);
+            let drawn = discs.drawn_radius(i);
+            let (ring, fresh) = ring(node, drawn);
             Some(Candidate {
                 node,
                 x,
                 y,
-                radius,
-                tier: tier(flags),
-                size: radius * if shown(node) { KEEP } else { 1.0 },
+                radius: drawn.max(ring),
+                tier: tier(flags, fresh),
+                size: drawn * if shown(node) { KEEP } else { 1.0 },
             })
         })
         .collect();
@@ -196,7 +207,10 @@ pub fn choose(
     let obstacles = found.iter().take(OBSTACLES);
     for c in obstacles.filter(|c| c.radius >= LEAST_OBSTACLE) {
         let r = c.radius;
-        cells.add([c.x - r, c.y - r, c.x + r, c.y + r], r, c.node);
+        // A new node's ring is what the step is seen by: only what was
+        // pointed at is named over one.
+        let weight = if c.tier == NEW { f32::MAX } else { r };
+        cells.add([c.x - r, c.y - r, c.x + r, c.y + r], weight, c.node);
     }
     let mut placed = Vec::new();
     for c in found.iter().take(TRIES * ask.budget) {
@@ -225,8 +239,12 @@ pub fn choose(
             })
         };
         // Clear of every disc there is, or else of those as large; what was
-        // pointed at, of the other labels alone.
-        let last = if c.tier < 2 { f32::MAX } else { c.radius };
+        // pointed at, or is new, of the other labels alone.
+        let last = match c.tier {
+            NEW => f32::MAX,
+            tier if tier < NEW => f32::INFINITY,
+            _ => c.radius,
+        };
         let Some((x, y)) = fits(0.0).or_else(|| fits(last)) else {
             continue;
         };
@@ -297,6 +315,10 @@ mod tests {
         }
 
         fn choose(&self, ask: &Ask, shown: &[u32]) -> Vec<Placed> {
+            self.choose_with(ask, shown, &[])
+        }
+
+        fn choose_with(&self, ask: &Ask, shown: &[u32], fresh: &[u32]) -> Vec<Placed> {
             let discs = Discs {
                 x: &self.x,
                 y: &self.y,
@@ -311,6 +333,10 @@ mod tests {
                 0..n,
                 ask,
                 |v| shown.contains(&v),
+                |v, r| match fresh.contains(&v) {
+                    true => (r + 8.0, true),
+                    false => (0.0, false),
+                },
                 |v| 20.0 + (v % 50) as f32,
             )
         }
@@ -360,6 +386,21 @@ mod tests {
         let placed = s.choose(&Ask { budget: 3, ..ASK }, &[]);
         let nodes: Vec<usize> = placed.iter().map(|p| p.node as usize).collect();
         assert_eq!(nodes, [near[2], near[1], near[0]]);
+        // What a step added comes between what was pointed at and the rest.
+        let small = near[0] as u32 + 1;
+        let placed = s.choose_with(&Ask { budget: 3, ..ASK }, &[], &[small]);
+        let nodes: Vec<u32> = placed.iter().map(|p| p.node).collect();
+        assert_eq!(nodes[..2], [near[2] as u32, near[1] as u32]);
+        assert!(nodes[2] == small || nodes[2] == near[0] as u32, "{nodes:?}");
+        // Its label starts outside its ring, and no other is over that.
+        let placed = s.choose_with(&ASK, &[], &[small]);
+        let (x, y) = s.camera.to_pixel(s.x[small as usize], s.y[small as usize]);
+        let r = s.radius[small as usize] + 8.0 - 0.01;
+        for p in placed.iter().filter(|p| s.flags[p.node as usize] == 0) {
+            let clear =
+                x + r <= p.x || x - r >= p.x + p.width || y + r <= p.y || y - r >= p.y + ASK.height;
+            assert!(clear, "node {}'s label is over the new node's ring", p.node);
+        }
         // Hidden, a node has no label, selected or not.
         s.flags[near[1]] |= flag::HIDDEN;
         let placed = s.choose(&ASK, &[]);
@@ -413,8 +454,24 @@ mod tests {
             camera: &s.camera,
             scale: 1.0,
         };
-        assert!(choose(&discs, 0..500, &ASK, |_| false, |_| 0.0).is_empty());
-        assert!(choose(&discs, 0..500, &ASK, |_| false, |_| f32::NAN).is_empty());
+        assert!(choose(
+            &discs,
+            0..500,
+            &ASK,
+            |_| false,
+            |_, _| (0.0, false),
+            |_| 0.0
+        )
+        .is_empty());
+        assert!(choose(
+            &discs,
+            0..500,
+            &ASK,
+            |_| false,
+            |_, _| (0.0, false),
+            |_| f32::NAN
+        )
+        .is_empty());
     }
 
     #[test]

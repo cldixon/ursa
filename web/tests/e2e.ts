@@ -2171,7 +2171,7 @@ for (const scheme of ["dark"] as const) {
       if (hit) await s.mouse.move(box.x + hit.x, box.y + hit.y);
       await s.waitForFunction(() => document.querySelector<HTMLElement>("#graph-stage .graph-tip")?.hidden === false, null, { timeout: 5_000 }).catch(() => {});
       const tip = await s.evaluate(() => Array.from(document.querySelector("#graph-stage .graph-tip")?.children ?? [], (c) => c.textContent).join(" | "));
-      check(/^node \d+ \| (label \S+ \| )?degree \d+ \| club (Mr\. Hi|Officer) \| degree \d+$/.test(tip), "the tooltip has the node's key, SIZE BY and COLOR BY values and degree", tip);
+      check(/^node \d+ \| (label \S+ \| )?club (Mr\. Hi|Officer) \| degree \d+$/.test(tip), "the tooltip has the node's key, COLOR BY value and degree, once", tip);
     }
     await s.click("#terminal");
 

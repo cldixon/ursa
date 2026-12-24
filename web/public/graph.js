@@ -81,11 +81,12 @@
 // read again from the view's result after each delta.
 
 import { drawingOf } from "./graph-data.js";
-import { createInspector } from "./graph-inspector.js";
+import { calledOf, createInspector, degreeOf } from "./graph-inspector.js";
 import { createLevels } from "./graph-levels.js";
 import { DISC_RADIUS, LABEL_RADIUS, MAX_LABELS, REST_MS, SEPARATION, aggregatedText, countLabel, createCuts } from "./graph-cut.js";
 import { MEMBER_RADIUS, discRadii, groupedText, heaviest, idOf, pack, place, sceneOf } from "./graph-groups.js";
-import { createNames } from "./graph-labels.js";
+import { besideBox, createNames, plainNames, shorten } from "./graph-labels.js";
+import { exactMatches } from "./graph-search.js";
 import { readResult } from "./ugr.js";
 
 import * as timings from "./graph-timings.js";
@@ -227,6 +228,24 @@ const COUNT_SPAN = 60;
 /** It zooms in by no more than this at once, and leaves this share of the canvas around the selection. */
 const MAX_FIT_ZOOM = 8;
 const FIT_MARGIN = 0.8;
+/**
+ * Up to this many nodes a step adds are marked as new, and stay where the
+ * preview drew them. A step nobody previewed is laid out, unless it is at
+ * most STAY_NODES nodes and one for each STAY_SHARE there were: then the
+ * drawing is what it was, and they are beside the node they hang from.
+ */
+const MAX_FRESH = 500;
+const STAY_NODES = 64;
+const STAY_SHARE = 4;
+/** The camera brings a preview's ghosts, or a step's new nodes, into view over this long, in ms. */
+const BRING_MS = 350;
+/** They are kept this far from the canvas's edges, in CSS pixels: room for their names. */
+const BRING_PAD = 36;
+/** Ghosts that take less of the canvas than BRING_LEAST are zoomed to, until they take BRING_SHARE of it. */
+const BRING_LEAST = 0.5;
+const BRING_SHARE = 0.7;
+/** A key this short is said beside the name of what was pointed at. */
+const SHORT_KEY = 6;
 
 /**
  * What two pointers ask of the view when they move from `a0`, `b0` to `a1`,
@@ -458,6 +477,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     throw new Error("replaced by a newer drawing");
   }
   view.setTheme(theme());
+  view.setPixelRatio(dpr);
   // The nodes' sizes and colours are this page's, not the view's own reading
   // of the result: SIZE BY's values, or else degree, so hubs read as hubs
   // (radius in CSS pixels), and COLOR BY's eight categories, then "other".
@@ -494,6 +514,17 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
 
   // What node `i` is called on the canvas: its name, or else its id.
   const nameOf = (i) => graph.nameOf(i) ?? String(graph.ids.get(i));
+  // And what its label there says: of long names, the part that tells them
+  // apart; and of the node pointed at, its short key too, which is what one
+  // types to find it.
+  let plain = null;
+  const labelOf = (i) => {
+    plain ??= plainNames(graph.n, graph.nameOf);
+    const key = String(graph.ids.get(i));
+    const name = plain(i) ?? key;
+    const pointedAt = state.hovered === i || state.selection.includes(i);
+    return pointedAt && name !== key && key.length <= SHORT_KEY && !graph.grouped ? `${shorten(name)} · ${key}` : shorten(name);
+  };
 
   const state = {
     canvas,
@@ -566,6 +597,10 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     fitting: false,
     // The selected edge, {edge, src, dst} (its index and its ends'), or null.
     edge: null,
+    // The nodes the last step added, marked until the next step or a click
+    // elsewhere, and whether another client's step did (a proposal applied).
+    fresh: new Set(),
+    freshTheirs: false,
     hovered: null,
     hoverPicks: 0,
     tip,
@@ -597,8 +632,9 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     dpr,
     view: () => view,
     nodes: () => view.nodeCount,
-    text: nameOf,
-    marked: (i) => (state.selection.includes(i) ? "selected" : state.hovered === i ? "hovered" : null),
+    text: labelOf,
+    marked: (i) => (state.selection.includes(i) ? "selected" : state.hovered === i ? "hovered" : state.fresh.has(i) ? "fresh" : null),
+    theirs: () => state.freshTheirs,
     ready: () => current === state && !state.paused && !graph.grouped && state.positioned && (state.layoutDone || state.growing),
   });
   state.cleanup.push(() => state.names.remove());
@@ -650,10 +686,11 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
       // SIZE BY degree is the degree already said.
       const name = nameOf(nodes[0]);
       const named = name !== String(d.id);
-      const values = d.values.filter(([by, value]) => !(by === "degree" && value === short(d.degree)) && !(named && by === graph.labelBy && value === name));
+      const { value: own, others } = degreeOf(d.values, d.degree);
+      const values = others.filter(([by, value]) => !(named && by === graph.labelBy && value === name));
       // The +N a badge would say: what a double-click starts to add.
-      const parts = [d.label && `label ${d.label}`, `degree ${number(d.degree)}`, ...values.map(([name, value]) => `${name} ${value}`), d.notShown > 0 && `+${number(d.notShown)} not shown`];
-      return `Selected node ${named ? `${name} (${d.id})` : d.id}: ${parts.filter(Boolean).join(", ")}`;
+      const parts = [d.label && `label ${d.label}`, own === null ? `degree ${number(d.degree)}` : `degree ${own} (${number(d.degree)} drawn)`, ...values.map(([name, value]) => `${name} ${value}`), d.notShown > 0 && `+${number(d.notShown)} not shown`];
+      return `Selected node ${calledOf({ key: String(d.id), name })}: ${parts.filter(Boolean).join(", ")}`;
     }
     const keys = nodes.slice(0, MAX_KEYS_NAMED).map((i) => (graph.grouped ? idOf(graph.grouped, state.ids, i) : nameOf(i)));
     const more = nodes.length - keys.length;
@@ -1023,6 +1060,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
       header();
       // The names come now.
       redraw(false);
+      bringFresh();
       // Laid out: aggregated from here, if it is large (#498).
       cutSoon(0);
     } else if (data.type === "error") {
@@ -1177,12 +1215,13 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
       line.append(key, " ", String(value));
       return line;
     };
+    // (A group's degree is among the groups: its edges say more.)
+    const { value: own, others } = graph.grouped ? { value: null, others: d.values } : degreeOf(d.values, d.degree);
     tip.replaceChildren(
       d.group ? row("group", d.id.slice(d.id.indexOf(":") + 1), "id") : row("node", d.id, "id"),
       ...(d.label ? [row("label", d.label)] : []),
-      ...d.values.map(([name, value]) => row(name, value)),
-      // (A group's degree is among the groups: its edges say more.)
-      ...(graph.grouped ? [] : [row("degree", number(d.degree))]),
+      ...others.map(([name, value]) => row(name, value)),
+      ...(graph.grouped ? [] : [row("degree", own === null ? number(d.degree) : `${own} (${number(d.degree)} drawn)`)]),
       // The +N a badge would say: its edges in the graph that lead to something not shown.
       ...(d.notShown > 0 ? [row("not shown", `+${number(d.notShown)}`, "more")] : []),
     );
@@ -1467,6 +1506,8 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
       return changed;
     }
     const node = view.pick(x, y);
+    // A click elsewhere: what the last step added is new no longer.
+    if (!state.fresh.has(node)) markFresh([]);
     // With no node there, the edge within 4 px (a plain click only: Shift
     // builds a selection of nodes).
     const edge = node === undefined && !extend ? view.pickEdge(x, y, EDGE_REACH_PX * dpr) : undefined;
@@ -1483,9 +1524,12 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
   // there at the zoom the view has. Returns whether there was a selection
   // to fit.
   let fitFrame = 0;
+  // What ends flyTo's move (below), while one is under way.
+  let landing = null;
   const cancelFit = () => {
     if (fitFrame) cancelAnimationFrame(fitFrame);
     fitFrame = 0;
+    landing = null;
     state.fitting = false;
   };
   state.cleanup.push(cancelFit);
@@ -1547,6 +1591,115 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     fitFrame = requestAnimationFrame(tick);
     return true;
   };
+  // Where the camera is, and moving it there over BRING_MS: about the point
+  // that both cameras show in one place, so that a zoom is one movement and
+  // not a swerve. `then` is run once it is there.
+  const flyTo = (to, then = () => {}) => {
+    cancelFit();
+    const [x0, y0, k0] = view.camera();
+    const [x1, y1, k1] = to;
+    const land = () => {
+      landing = null;
+      view.setCamera(x1, y1, k1);
+      then();
+      redraw(false);
+      if (pointerAt) hoverSoon();
+    };
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return land();
+    const start = performance.now();
+    state.fitting = true;
+    landing = land;
+    const tick = (now) => {
+      fitFrame = 0;
+      if (current !== state) return;
+      if (state.paused) return void (fitFrame = requestAnimationFrame(tick));
+      const t = Math.min(1, Math.max(0, (now - start) / BRING_MS));
+      if (t === 1) {
+        state.fitting = false;
+        return land();
+      }
+      const p = 1 - (1 - t) ** 3;
+      const k = k0 * (k1 / k0) ** p;
+      // The share of the way the centre has gone at this zoom.
+      const q = Math.abs(k1 / k0 - 1) < 1e-3 ? p : (1 / k - 1 / k0) / (1 / k1 - 1 / k0);
+      view.setCamera(x0 + (x1 - x0) * q, y0 + (y1 - y0) * q, k);
+      redraw(false);
+      fitFrame = requestAnimationFrame(tick);
+    };
+    fitFrame = requestAnimationFrame(tick);
+  };
+  /** A move under way ends now, where it was going: for who reads the camera. */
+  const landNow = () => {
+    if (!state.fitting || !landing) return;
+    const land = landing;
+    cancelFit();
+    land();
+  };
+
+  // What covers the canvas at its top and bottom, in CSS pixels, as the host
+  // last said (preview): a banner, a legend.
+  let covered = { top: 0, bottom: 0 };
+  /**
+   * The camera for which `box` ([left, top, right, bottom] in canvas pixels,
+   * as the camera is now) is in view, clear of what covers the canvas:
+   * [x, y, pixels per unit], or null where it is in view already. The least
+   * move there is, and a zoom out if it does not fit; with `closer`, a zoom
+   * in too, where the box would be a small thing in a large map.
+   */
+  const cameraOn = (box, { closer = false } = {}) => {
+    roomNow();
+    const [l, t, r, b] = state.room;
+    const pad = BRING_PAD * dpr;
+    const area = [l + pad, t + covered.top * dpr + pad, canvas.width - r - pad, canvas.height - b - covered.bottom * dpr - pad];
+    const [w, h] = [area[2] - area[0], area[3] - area[1]];
+    if (w < 40 * dpr || h < 40 * dpr || !box.every(Number.isFinite)) return null;
+    const share = Math.max((box[2] - box[0]) / w, (box[3] - box[1]) / h);
+    let factor = 1;
+    if (share > 1) factor = 1 / share;
+    else if (closer && share > 0 && share < BRING_LEAST) factor = Math.min(MAX_FIT_ZOOM, BRING_SHARE / share);
+    const inside = box[0] >= area[0] && box[1] >= area[1] && box[2] <= area[2] && box[3] <= area[3];
+    if (factor === 1 && inside) return null;
+    // Where the box's middle goes: the middle of the area where the zoom
+    // changes, else as little aside as brings the box in.
+    const [mx, my] = [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
+    const into = (lo, hi, from, to) => (lo < from ? from - lo : hi > to ? to - hi : 0);
+    const [tx, ty] = factor === 1 ? [mx + into(box[0], box[2], area[0], area[2]), my + into(box[1], box[3], area[1], area[3])] : [(area[0] + area[2]) / 2, (area[1] + area[3]) / 2];
+    const [x, y, k] = view.camera();
+    // The box's middle in the layout, and the centre that puts it there.
+    const [ux, uy] = [x + (mx - canvas.width / 2) / k, y - (my - canvas.height / 2) / k];
+    const to = k * factor;
+    return [ux - (tx - canvas.width / 2) / to, uy + (ty - canvas.height / 2) / to, to];
+  };
+
+  // Mark `nodes` as what the last step added, `theirs` whether another
+  // client's step did; none ends it.
+  const markFresh = (nodes, theirs = false) => {
+    if (!nodes.length && !state.fresh.size) return;
+    state.fresh = new Set(nodes);
+    state.freshTheirs = theirs;
+    view.setFresh(Uint32Array.from(nodes), theirs);
+    redraw(false);
+  };
+  // The camera makes sure of the new nodes once they have their places:
+  // {closer}, or null when it has.
+  let bringing = null;
+  const bringFresh = () => {
+    const how = bringing;
+    bringing = null;
+    if (!how || !state.fresh.size || !state.positioned || pointers.size) return;
+    takePending(state);
+    const box = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const i of state.fresh) {
+      const [x, y] = view.nodePixel(i);
+      box[0] = Math.min(box[0], x);
+      box[1] = Math.min(box[1], y);
+      box[2] = Math.max(box[2], x);
+      box[3] = Math.max(box[3], y);
+    }
+    const to = cameraOn(box, how);
+    if (to) flyTo(to);
+  };
+
   // A hand on the view takes the camera back.
   on(canvas, "pointerdown", cancelFit);
   on(canvas, "wheel", cancelFit, { passive: true });
@@ -1670,7 +1823,8 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
   // or "step" (anything else), `command` the line that made it, `at` when it
   // began and `engine` its ms in the engine, for graphTimings. Throws, with
   // nothing changed, if the delta does not fit what is drawn.
-  state.apply = (bytes, { kind = "step", command = kind, at: began = performance.now(), engine = null } = {}) => {
+  // `theirs` says another client's step it is (a proposal the user applied).
+  state.apply = (bytes, { kind = "step", command = kind, at: began = performance.now(), engine = null, theirs = false } = {}) => {
     const start = performance.now();
     if (graph.grouped) return applyGrouped(bytes, { command, began, engine, start });
     // A step while a coarse level is drawn (#497): the graph is drawn from
@@ -1691,6 +1845,11 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     }
     const before = view.positions();
     const n0 = view.nodeCount;
+    const [shownBefore, previewed] = [state.nodes, preview !== null || accepted];
+    preview = null;
+    accepted = false;
+    // (The view forgets what was new, and so does this.)
+    state.fresh = new Set();
     // An undo, or a redo, puts every node back where it was.
     let restored = kind === "undo" ? saved.undo.pop() : kind === "redo" ? saved.redo.pop() : undefined;
     let stats;
@@ -1714,6 +1873,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     state.graph = graph;
     state.ids = graph.ids;
     state.degree = degreesOf(graph);
+    plain = null;
     style(state.degree);
     state.names.clear();
     const shown = view.info();
@@ -1730,7 +1890,15 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     // view is, with nothing to run. Nodes added: it grows, the new nodes
     // from beside their neighbours. Else (hidden, shown) it goes on.
     const n1 = view.nodeCount;
-    if (restored || n1 < n0) {
+    const added = n1 - n0;
+    if (added > 0 && added <= MAX_FRESH && kind !== "undo") {
+      markFresh(Array.from({ length: added }, (_, i) => n0 + i), theirs);
+      bringing = { closer: theirs };
+    }
+    // A few nodes stay where they start, which is where a preview had them:
+    // the layout would pull them in among their neighbour's others.
+    const stay = added > 0 && state.layoutDone && (previewed ? added <= MAX_FRESH : added <= STAY_NODES && STAY_SHARE * added <= shownBefore);
+    if (restored || n1 < n0 || stay) {
       const { src, dst } = shownEdges(graph);
       const xy = view.positions();
       state.epoch++;
@@ -1752,6 +1920,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     if (pointerAt) hoverSoon();
     else showTip();
     header();
+    if (state.layoutDone) bringFresh();
 
     // Its action is shown by the frame asked for here.
     const i = actions.findIndex((a) => a.command === command);
@@ -1840,20 +2009,54 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     const [left, top, right, bottom] = Array.from(box.slice(0, 4), (v) => v / r);
     return { left, top, right, bottom, width: right - left, height: bottom - top, x: (left + right) / 2, y: (top + bottom) / 2, count: box[4] };
   };
-  state.preview = (bytes) => {
+  // Where a label of `width` by `height` goes beside that selection, or null
+  // where it is the legend's to say (besideBox).
+  state.otherLabelSpot = (size, taken = {}) => {
+    const box = state.otherSelectionBox();
+    return box && besideBox(box, size, { w: canvas.clientWidth, h: canvas.clientHeight, ...taken });
+  };
+  // The preview shown: the camera before it, and the one it moved to (null:
+  // it did not move); and whether the last one ended with its delta
+  // accepted, which the next apply() draws.
+  let preview = null;
+  let accepted = false;
+  state.preview = (bytes, { covers = {} } = {}) => {
+    landNow();
     // The layout's newest positions first: the ghosts hang from them.
     takePending(state);
     const counts = view.setGhost(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+    accepted = false;
     redraw(false);
     // Not drawn while a coarse level or an aggregated cut is (#497, #498).
-    return { ...counts, shown: state.groups === null && !state.cuts.shown };
+    const shown = state.groups === null && !state.cuts.shown;
+    covered = { top: 0, bottom: 0, ...covers };
+    // One preview after another goes back to where the first began.
+    preview ??= { from: Array.from(view.camera()), following: view.following(), to: null };
+    const box = shown && !graph.grouped && state.positioned ? view.ghostBox() : null;
+    const to = box && cameraOn(Array.from(box), { closer: true });
+    if (to) {
+      preview.to = to;
+      flyTo(to, () => preview && (preview.to = Array.from(view.camera())));
+    }
+    return { ...counts, shown };
   };
-  state.exitPreview = () => {
+  // The camera goes back to where it was, unless the user has moved it since;
+  // `accept` says the delta is about to be applied, and it stays.
+  state.exitPreview = ({ accept = false } = {}) => {
     const was = view.clearGhost();
-    if (was) redraw(false);
-    return was;
+    if (!was) return false;
+    const { from, following, to } = preview ?? {};
+    preview = null;
+    accepted = accept;
+    redraw(false);
+    if (!to || accept) return true;
+    const now = view.camera();
+    const left = landing === null && to.some((v, i) => v !== now[i]);
+    if (!left) flyTo(from, () => following && view.fit());
+    return true;
   };
   state.snapshot = ({ result = false } = {}) => {
+    landNow();
     takePending(state);
     const camera = Float32Array.from(view.camera());
     return {
@@ -1863,6 +2066,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
       following: view.following(),
       selection: Uint32Array.from(view.selection()),
       other: Uint32Array.from(view.otherSelection()),
+      fresh: { nodes: [...state.fresh], theirs: state.freshTheirs },
       result: result ? view.resultBytes() : null,
     };
   };
@@ -1884,6 +2088,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     else view.setCamera(saved.camera[0], saved.camera[1], saved.camera[2]);
     view.setSelection(saved.selection);
     view.setOtherSelection(saved.other);
+    markFresh(saved.fresh?.nodes ?? [], saved.fresh?.theirs);
     selectionChanged();
     redraw(false);
     return true;
@@ -1971,7 +2176,7 @@ function mountInspector(state, stage, { run, inspect, selectionChanged, redraw, 
   // A column of a node's row can size or colour the nodes where the drawing
   // is the graph itself: there SIZE BY and COLOR BY read the vertex tables.
   const styled = name !== null && graph.provenance?.rule === "graph";
-  const node = (i) => ({ index: i, key: key(i), id: idFor(i), keyType: state.graph.keyTypeOf(i) });
+  const node = (i) => ({ index: i, key: key(i), name: state.graph.grouped ? null : state.graph.nameOf(i), id: idFor(i), keyType: state.graph.keyTypeOf(i) });
   // In a grouped drawing: an open or a closed group, or a member.
   const groupKind = (i) => {
     const g = state.graph.grouped;
@@ -2175,6 +2380,19 @@ export function selectFound(nodes, matched = nodes.length) {
   return true;
 }
 
+/** The nodes shown whose key, or else whose name, is `typed` (graph-search.js's exactMatches). */
+export function exactly(typed) {
+  if (!current) return [];
+  const { graph, ids } = current;
+  if (graph.grouped) return [];
+  return exactMatches(typed, current.view.nodeCount, { key: (i) => String(ids.get(i)), name: graph.nameOf, shown: (i) => !(graph.removed[i] & 1) });
+}
+
+/** What node `i` is called: "Denver International Airport (DEN)". */
+export function called(i) {
+  return calledOf({ key: String(current.ids.get(i)), name: current.graph.nameOf(i) });
+}
+
 // Whether full detail is forced (`a`, `.graph detail on`): kept from one
 // drawing to the next.
 let fullDetail = false;
@@ -2203,8 +2421,10 @@ export function fitSelection() {
 /**
  * Apply an explore command's delta (UGR bytes, as the engine gave them) to
  * what is drawn: `kind` is "undo", "redo" or "step", `command` the line that
- * made it, `at` when it began (performance.now()) and `engine` its ms in the
- * engine. Returns {nodes, edges, slots, bytesUploaded, restored} (what is
+ * made it, `at` when it began (performance.now()), `engine` its ms in the
+ * engine and `theirs` whether another client's step it is (a proposal
+ * applied): what it adds is marked in that client's colour, else the user's,
+ * until the next delta or a click elsewhere. Returns {nodes, edges, slots, bytesUploaded, restored} (what is
  * shown now, and whether saved positions were put back), or null with
  * nothing drawn. Throws if the delta does not fit what is drawn.
  */
@@ -2244,26 +2464,44 @@ export function otherSelectionBox() {
 }
 
 /**
+ * Where a label of `size` ({width, height}) goes beside another client's
+ * selection, on a canvas whose first `taken.top` and last `taken.bottom`
+ * pixels are covered: {x, y} in CSS pixels, or null where it has no place
+ * that says which nodes are meant (they are far apart, or out of view), or
+ * there is no such selection: the host's legend says it then.
+ */
+export function otherLabelSpot(size, taken) {
+  return current?.otherLabelSpot?.(size, taken) ?? null;
+}
+
+/**
  * Preview a proposal: `bytes` is the UGR delta `graph.explore` would return
  * for it. What it would add (and show again) is drawn as ghosts, hollow
  * dashed nodes and dashed edges in --graph-ghost, and the nodes it would
  * hide are struck through, over the view; a new node is drawn where applying
  * the delta would start it (beside the node a new edge joins it to). Nothing
- * is written to the drawing (positions, selection, undo, camera), so
- * exitPreview() leaves it exactly as it was. One preview at a time: this
+ * is written to the drawing (positions, selection, undo), so exitPreview()
+ * leaves it exactly as it was. The camera brings the ghosts into view if they
+ * are not, clear of what the host says covers the canvas (`options.covers`:
+ * {top, bottom}, in CSS pixels), and exitPreview() puts it back. One preview at a time: this
  * replaces the last, and applying a delta ends it. Returns {nodes, edges,
  * removedNodes, removedEdges, shown}: what would appear and go (removed edges
  * are counted, not drawn), and whether the ghosts are drawn now (not while a
  * coarse level or an aggregated cut is), or null with nothing drawn. Throws
  * if the delta names a node or an edge the drawing has not got.
  */
-export function preview(bytes) {
-  return current?.preview?.(bytes) ?? null;
+export function preview(bytes, options) {
+  return current?.preview?.(bytes, options) ?? null;
 }
 
-/** End the preview. Returns whether there was one. */
-export function exitPreview() {
-  return current?.exitPreview?.() ?? false;
+/**
+ * End the preview, and put the camera back if the preview moved it and
+ * nobody has since. With `{accept: true}` its delta is about to be applied:
+ * the camera stays, and the new nodes will be where their ghosts were.
+ * Returns whether there was one.
+ */
+export function exitPreview(options) {
+  return current?.exitPreview?.(options) ?? false;
 }
 
 /** What the preview shows ({nodes, edges, removedNodes, removedEdges}), or null with none. */
@@ -2432,6 +2670,8 @@ export function info() {
     // many are drawn by weight and how many arrowheads there are, on the
     // edges and on the highlighted ones.
     names: current.names.shown(),
+    // What the last step added, marked as new, and whether another client's did.
+    fresh: { nodes: [...current.fresh].map(node), theirs: current.freshTheirs },
     marks: Object.fromEntries(["weighted", "arrows", "highlighted"].map((k, i) => [k, current.view.marks()[i]])),
     groupLabels: current.labels.filter((l) => !l.hidden).map((l) => l.textContent),
     // A grouped drawing (#499): what it is grouped by, its groups and the
@@ -2647,6 +2887,26 @@ export function expandable(limit = 10) {
     out.push({ index, id: state.ids.get(index), notShown: state.notShown[index], x, y });
   }
   return out;
+}
+
+/**
+ * For tests: where the preview's ghosts are with the nodes they hang from
+ * ([left, top, right, bottom], or null with none), and each node the last
+ * step added, {id, x, y}. In CSS pixels from the canvas's top left.
+ */
+export function newPlaces() {
+  const state = current;
+  if (!state) return null;
+  atNewest(state);
+  const ratio = state.canvas.width / state.canvas.clientWidth;
+  const box = state.view.ghostBox();
+  return {
+    ghosts: box ? Array.from(box, (v) => v / ratio) : null,
+    nodes: Array.from(state.fresh, (i) => {
+      const [x, y] = state.view.nodePixel(i);
+      return { id: state.ids.get(i), x: x / ratio, y: y / ratio };
+    }),
+  };
 }
 
 /**

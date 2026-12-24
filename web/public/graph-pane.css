@@ -216,6 +216,9 @@
   background: var(--graph-bg);
   text-shadow: none;
 }
+/* What the last step added, in the colour of who took it, as its ring is. */
+.graph-name.fresh { color: var(--graph-selection); font-weight: 600; }
+.graph-name.fresh.theirs { color: var(--graph-agent, var(--graph-selection)); }
 .graph-name.selected { border-color: var(--graph-selection); }
 /* A group's label in the aggregated view: how many nodes its disc stands for. */
 .graph-group {

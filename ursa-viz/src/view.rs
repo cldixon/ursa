@@ -21,7 +21,7 @@ use ursa_core::topology::UndirectedCsr;
 
 use crate::budget::{split, total_units, Frame, FrameBudget};
 use crate::ghost::{Ghost, GhostCounts};
-use crate::highlight::{flag, BadHighlight, HighlightState, MARK_REACH, OTHER_REACH};
+use crate::highlight::{flag, other_reach, BadHighlight, HighlightState, MARK_REACH};
 use crate::interact::nearest_edge;
 use crate::live::{Changes, Drawn, Info, LiveResult, Parts};
 use crate::model::{GraphDelta, GraphResult, ModelError, Op, Room, Source, UgrError};
@@ -109,6 +109,9 @@ pub struct View {
     detail: Detail,
     /// A proposal's preview, drawn over the rest ([`View::set_ghost`]).
     ghost: Option<Ghost>,
+    /// The nodes the last step added, in index order, and whether another
+    /// client's step did ([`View::set_fresh`]).
+    fresh: (Vec<u32>, bool),
     /// The edges' weights and arrowheads ([`View::set_edge_weights`],
     /// [`View::set_arrows`]).
     marked: marked::Marked,
@@ -663,6 +666,7 @@ impl View {
             level: None,
             detail: Detail::default(),
             ghost: None,
+            fresh: (Vec::new(), false),
             marked: marked::Marked::default(),
             labelled: Vec::new(),
         };
@@ -754,6 +758,10 @@ impl View {
         // A preview was read against the result as it was.
         if self.ghost.take().is_some() {
             self.renderer.set_ghost(device, queue, &[], &[]);
+        }
+        // What the step before this one added is new no longer.
+        if !std::mem::take(&mut self.fresh.0).is_empty() {
+            self.renderer.set_fresh(device, queue, &[]);
         }
         if let Some((x, y)) = positions {
             self.x.copy_from_slice(x);
@@ -1135,6 +1143,72 @@ impl View {
         if front && self.ghost.is_some() {
             self.upload_ghost(device, queue);
         }
+        if front && !self.fresh.0.is_empty() {
+            self.upload_fresh(device, queue);
+        }
+    }
+
+    /// Mark `nodes` as new: a solid ring round each, in the agent's colour
+    /// (`theirs`) or the selection's, and the first names after what was
+    /// pointed at. Exactly these: none is `&[]`. They stay until the next
+    /// delta is applied.
+    pub fn set_fresh(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        nodes: &[u32],
+        theirs: bool,
+    ) {
+        let n = self.x.len();
+        let mut nodes: Vec<u32> = (nodes.iter().copied())
+            .filter(|&v| (v as usize) < n)
+            .collect();
+        nodes.sort_unstable();
+        nodes.dedup();
+        self.fresh = (nodes, theirs);
+        self.upload_fresh(device, queue);
+    }
+
+    /// The nodes marked as new, in index order ([`View::set_fresh`]).
+    pub fn fresh(&self) -> &[u32] {
+        &self.fresh.0
+    }
+
+    fn upload_fresh(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let flags = self.highlight.flags();
+        let (nodes, theirs) = &self.fresh;
+        let nodes: Vec<FrontNode> = nodes
+            .iter()
+            .map(|&v| v as usize)
+            .filter(|&i| flags[i] & flag::HIDDEN == 0)
+            .map(|i| {
+                let (radius, color) = (self.style.radius[i], self.style.color[i]);
+                FrontNode::fresh(self.x[i], self.y[i], radius, color, *theirs)
+            })
+            .collect();
+        self.renderer.set_fresh(device, queue, &nodes);
+        self.detail.stale = true;
+    }
+
+    /// The box around what a preview would add, or, with nothing to add,
+    /// take away ([`View::set_ghost`]), and the nodes it hangs from:
+    /// `(left, top, right, bottom)` in canvas pixels, by the nodes'
+    /// centres. `None` with no preview, or one with no node.
+    pub fn ghost_box(&self) -> Option<(f32, f32, f32, f32)> {
+        let ghost = self.ghost.as_ref()?;
+        let flags = self.highlight.flags();
+        let hidden = |v: u32| flags[v as usize] & flag::HIDDEN != 0;
+        let (nodes, edges) = ghost.instances(&self.x, &self.y, &self.style.radius, hidden);
+        let coming = nodes.iter().any(|n| !n.going);
+        if nodes.is_empty() {
+            return None;
+        }
+        let nodes = nodes.iter().filter(|n| n.going != coming);
+        let ends = edges.iter().flat_map(|e| [(e[0], e[1]), (e[2], e[3])]);
+        let (x, y): (Vec<f32>, Vec<f32>) = nodes.map(|n| (n.x, n.y)).chain(ends).unzip();
+        let (x0, y0, x1, y1) = bounds(&x, &y)?;
+        let (a, b) = (self.camera.to_pixel(x0, y0), self.camera.to_pixel(x1, y1));
+        Some((a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)))
     }
 
     /// Preview `delta` (paired mode's proposal): draw what it would add and
@@ -1214,8 +1288,8 @@ impl View {
             if !(px.is_finite() && py.is_finite()) {
                 continue;
             }
-            let reach = (self.style.radius[i] * scale).max(crate::highlight::MIN_FRONT_RADIUS)
-                + OTHER_REACH;
+            let radius = (self.style.radius[i] * scale).max(crate::highlight::MIN_FRONT_RADIUS);
+            let reach = other_reach(radius, self.renderer.pixel_ratio);
             b = (
                 b.0.min(px - reach),
                 b.1.min(py - reach),

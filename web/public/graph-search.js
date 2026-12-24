@@ -26,6 +26,28 @@ export function findCommand(typed) {
 }
 
 /**
+ * The nodes `typed` names exactly, among `n` nodes: those whose key it is, or
+ * else (whatever the case) whose key or whose name it is. `key(i)` and
+ * `name(i)` (or null) are node i's, and `shown(i)` whether it is drawn. None
+ * for a condition (`WHERE …`). DEN is Denver, and not the nine airports with
+ * those letters somewhere in their names.
+ */
+export function exactMatches(typed, n, { key, name = () => null, shown = () => true }) {
+  const text = typed.trim();
+  if (!text || /^where\b/i.test(text)) return [];
+  const low = text.toLowerCase();
+  const [same, folded, named] = [[], [], []];
+  for (let i = 0; i < n; i++) {
+    if (!shown(i)) continue;
+    const k = key(i);
+    if (k === text) same.push(i);
+    else if (k.toLowerCase() === low) folded.push(i);
+    else if (name(i)?.toLowerCase() === low) named.push(i);
+  }
+  return [same, folded, named].find((found) => found.length) ?? [];
+}
+
+/**
  * Wire the search: `form` and its `input` (the box), `button` (which opens
  * it, for a pointer), `list` (the matches not shown) and `status` (the
  * header's line, which the box covers while it is open). `run(command)` sends

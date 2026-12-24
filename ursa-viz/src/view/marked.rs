@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use crate::highlight::MARK_REACH;
+use crate::highlight::{flag, fresh_reach, other_reach, MARK_REACH};
 use crate::labels::{choose, Ask, Placed};
 use crate::marks::{EdgeMark, Edges, Weights, ARROW_PER_WIDTH, MOST_WIDE};
 use crate::scene::Camera;
@@ -184,6 +184,24 @@ impl View {
             inset: self.fit_inset,
         };
         let shown = |node: u32| self.labelled.binary_search(&node).is_ok();
+        let (flags, ratio) = (self.highlight.flags(), self.renderer.pixel_ratio);
+        let ring = |node: u32, radius: f32| {
+            let new = self.fresh.0.binary_search(&node).is_ok();
+            let other = flags[node as usize] & flag::OTHER != 0;
+            let ring = if other {
+                other_reach(radius, ratio)
+            } else {
+                0.0
+            };
+            (
+                if new {
+                    ring.max(fresh_reach(radius, ratio))
+                } else {
+                    ring
+                },
+                new,
+            )
+        };
         let discs = self.discs();
         let (w, h) = self.camera.viewport;
         let (w, h, reach) = (f64::from(w), f64::from(h), f64::from(MARK_REACH));
@@ -197,10 +215,11 @@ impl View {
                     grid.runs(cells).flatten().copied(),
                     &ask,
                     shown,
+                    ring,
                     width,
                 )
             }
-            None => choose(&discs, 0..self.x.len() as u32, &ask, shown, width),
+            None => choose(&discs, 0..self.x.len() as u32, &ask, shown, ring, width),
         };
         self.labelled = placed.iter().map(|p| p.node).collect();
         self.labelled.sort_unstable();
