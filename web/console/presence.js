@@ -43,6 +43,7 @@ export function doing(p) {
   if (p.state === "paused") return p.waiting ? `paused · ${p.waiting} ${p.waiting === 1 ? "proposal" : "proposals"} waiting` : "paused";
   if (p.state === "running") return `running ${p.doing ?? "a step"}`;
   if (p.state === "waiting" || p.waiting) return `waiting on you · ${p.waiting} ${p.waiting === 1 ? "proposal" : "proposals"}`;
+  if (p.state === "listening" || p.listening) return "listening for your note";
   return "idle";
 }
 

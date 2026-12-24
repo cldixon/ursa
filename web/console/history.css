@@ -315,7 +315,8 @@
 .hx-proposal.state-stale { border-color: color-mix(in srgb, var(--hx-warn) 60%, var(--border)); }
 .hx-warn { color: var(--hx-warn); font-size: 11.5px; font-weight: 600; }
 .muted { color: var(--muted) !important; }
-.hx-proposal.state-applied, .hx-proposal.state-declined { border-style: solid; }
+.hx-proposal.state-applied, .hx-proposal.state-declined, .hx-proposal.state-withdrawn { border-style: solid; }
+.hx-proposal.state-withdrawn > .hx-row { gap: 8px; align-items: baseline; }
 
 /* An applied proposal's step: Claude proposed (mint), you applied (violet). */
 .hx-item.proposed .hx-meta .hx-client:first-child { color: var(--hx-agent); }

@@ -28,7 +28,8 @@
 //   `finding`, `proposal`), shown as cards. A finding and a proposal change
 //   in place, on the `finding` and `proposal` events (paired.js keeps them):
 //     finding:  drafting → new → opened → kept or dismissed (Undo: new);
-//     proposal: pending ⇄ previewing → applied, declined (Undo), or stale.
+//     proposal: pending ⇄ previewing → applied, declined (Undo), stale, or
+//     withdrawn by its author.
 //   Opening a finding shows its graph; Preview, Apply and Dismiss act on a
 //   proposal (through the Results panel's previewProposal, applyProposal and
 //   exitPreview where it has them, else paired.js directly); an applied
@@ -1045,6 +1046,17 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
         button.append(text("span", "hx-struck", p.summary || e.summary));
         li.append(button, actions);
         actions.append(actionButton("Undo", "hx-link", () => act(() => paired.restore(p.id), "Undone: the proposal is back")));
+        return li;
+      }
+      case "withdrawn": {
+        // Its author took it back: one line, and nothing to press.
+        li.classList.add("hx-line");
+        const line = el("span", "hx-meta");
+        const by = author(e.client);
+        by.textContent = `${authorName} withdrew`;
+        line.append(by);
+        button.append(line, text("span", "hx-struck", p.summary || e.summary));
+        li.append(button);
         return li;
       }
       case "applied": {
