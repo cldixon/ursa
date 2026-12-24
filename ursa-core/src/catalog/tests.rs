@@ -95,6 +95,7 @@ fn the_catalog_lists_every_function() {
             "closeness",
             "clustering_coefficient",
             "connected_components",
+            "constraint",
             "core_number",
             "degree",
             "density",
@@ -104,8 +105,10 @@ fn the_catalog_lists_every_function() {
             "eccentricity",
             "edge_betweenness",
             "edge_support",
+            "effective_size",
             "efficiency",
             "eigenvector",
+            "fastrp",
             "harmonic",
             "hits",
             "katz",
@@ -113,6 +116,8 @@ fn the_catalog_lists_every_function() {
             "layout_fa2",
             "layout_fr",
             "leiden",
+            "local_bridges",
+            "local_efficiency",
             "louvain",
             "neighbors_agg",
             "node_reciprocity",
@@ -251,8 +256,11 @@ fn weights_directions_and_dtypes_are_where_listed() {
             "betweenness",
             "closeness",
             "clustering_coefficient",
+            "constraint",
             "edge_betweenness",
+            "effective_size",
             "eigenvector",
+            "fastrp",
             "harmonic",
             "hits",
             "katz",
@@ -295,6 +303,7 @@ fn weights_directions_and_dtypes_are_where_listed() {
         "avg_neighbor_degree",
         "efficiency",
         "eccentricity",
+        "fastrp",
     ] {
         assert_eq!(lookup(name).unwrap().directions(), ALL_DIRECTIONS, "{name}");
     }
@@ -313,6 +322,10 @@ fn weights_directions_and_dtypes_are_where_listed() {
         "reciprocity",
         "node_reciprocity",
         "directed_triangles",
+        "constraint",
+        "effective_size",
+        "local_efficiency",
+        "local_bridges",
     ] {
         assert!(lookup(name).unwrap().directions().is_empty(), "{name}");
     }
@@ -323,7 +336,7 @@ fn weights_directions_and_dtypes_are_where_listed() {
 /// its kind is a decision and not the default.
 #[test]
 fn every_per_node_value_is_a_metric_or_a_category() {
-    use super::OutputKind::{Category, Metric};
+    use super::OutputKind::{Category, Metric, Vector};
     let kinds: Vec<(&str, Option<super::OutputKind>)> = FUNCTIONS
         .iter()
         .map(|s| (s.name, s.output_kind()))
@@ -356,6 +369,7 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             // As edge_betweenness: the keys, then a count per edge.
             ("edge_support", Some(Metric)),
             ("truss_number", Some(Metric)),
+            ("local_bridges", Some(Metric)),
             ("strength", Some(Metric)),
             ("eigenvector", Some(Metric)),
             ("katz", Some(Metric)),
@@ -366,6 +380,10 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             ("eccentricity", Some(Metric)),
             ("node_reciprocity", Some(Metric)),
             ("directed_triangles", Some(Metric)),
+            ("constraint", Some(Metric)),
+            ("effective_size", Some(Metric)),
+            ("local_efficiency", Some(Metric)),
+            ("fastrp", Some(Vector)),
             ("layout_fa2", None),
             ("layout_fr", None),
             ("neighbors_agg", Some(Metric)),
@@ -389,8 +407,9 @@ fn outputs_and_their_types() {
             assert_eq!(spec.outputs.len(), 1, "{}", spec.name);
             assert_eq!(spec.outputs[0].ty, ColumnType::Float64, "{}", spec.name);
         }
-        // A single-output function's column is named after it.
-        if spec.outputs.len() == 1 {
+        // A single-output function's column is named after it; `fastrp` is
+        // the name of a method, not of what it gives.
+        if spec.outputs.len() == 1 && spec.name != "fastrp" {
             assert_eq!(spec.outputs[0].name, spec.name);
         }
         // Statistics are one row; everything else is per node.
@@ -425,6 +444,19 @@ fn outputs_and_their_types() {
         types("layout_fr"),
         [("x", DataType::Float32), ("y", DataType::Float32)]
     );
+    assert_eq!(
+        types("fastrp"),
+        [(
+            "embedding",
+            DataType::new_fixed_size_list(DataType::Float32, 128, true)
+        )]
+    );
+    // As long as the call says.
+    let short = lookup("fastrp")
+        .unwrap()
+        .resolve([("dimensions", Arg::Int(3))])
+        .unwrap();
+    assert_eq!(short.call.output_type(0), Some(ColumnType::Vector(3)));
     assert_eq!(types("diameter"), [("diameter", DataType::Int64)]);
     assert_eq!(
         types("articulation_points"),
@@ -545,12 +577,45 @@ fn values_round_trip_through_resolve() {
                     Value::UInt(u) => Arg::Int(u.into()),
                     Value::Float(f) => Arg::Float(f),
                     Value::Str(s) => Arg::Str(s.into()),
+                    Value::List(l) => {
+                        Arg::List(l.as_slice().iter().map(|&x| Arg::Float(x)).collect())
+                    }
                 };
                 (p.name, arg)
             })
             .collect();
         assert_eq!(spec.resolve(args).unwrap().call, call, "{}", spec.name);
     }
+}
+
+/// A list of numbers is checked for its length and what is in it, and tells
+/// calls apart.
+#[test]
+fn checks_lists() {
+    let weights = |items: Vec<Arg>| call("fastrp", &[("iteration_weights", Arg::List(items))]);
+    for bad in [
+        vec![],
+        vec![Arg::Int(1); 17],
+        vec![Arg::Int(1), Arg::Null],
+        vec![Arg::Float(f64::NAN)],
+    ] {
+        assert!(
+            matches!(
+                weights(bad.clone()),
+                Err(ParamError {
+                    kind: ParamErrorKind::Expected(Expected::NumberList),
+                    ..
+                })
+            ),
+            "{bad:?}"
+        );
+    }
+    assert!(weights(vec![Arg::Int(1); 16]).is_ok());
+    let default = call("fastrp", &[]).unwrap();
+    let same = weights(vec![Arg::Int(0), Arg::Float(1.0), Arg::Int(1)]);
+    assert_eq!(same.unwrap(), default);
+    let longer = weights(vec![Arg::Int(0), Arg::Int(1), Arg::Int(1), Arg::Int(0)]);
+    assert_ne!(longer.unwrap(), default);
 }
 
 /// A number outside a parameter's range is refused, with the range (#416);

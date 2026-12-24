@@ -20,6 +20,7 @@ mod betweenness;
 mod bfs;
 mod biconnected;
 mod bipartite;
+mod brokerage;
 mod centrality;
 mod cliques;
 mod closeness;
@@ -32,8 +33,10 @@ mod degree;
 pub(crate) mod delta_stepping;
 mod distances;
 mod edge_betweenness;
+mod fastrp;
 mod flow;
 pub(crate) mod frontier;
+mod generate;
 mod global_cut;
 mod group_betweenness;
 mod hits;
@@ -60,6 +63,7 @@ mod propagation;
 /// separately from the traversal, which is how we know which half to optimize.
 pub mod quadtree;
 mod random_walk;
+mod rewire;
 mod rng;
 mod robustness;
 mod similarity;
@@ -92,6 +96,10 @@ pub use bipartite::{
     bipartite_projection, bipartite_sets, max_matching, Matching, NotBipartite, Projection,
     ProjectionMetric,
 };
+pub use brokerage::{
+    constraint, effective_size, local_bridges, local_bridges_from, local_efficiency, EffectiveSize,
+    LocalBridges,
+};
 pub use centrality::{
     eigenvector, katz, strength, PowerIteration, RISING_ROUNDS as KATZ_RISING_ROUNDS,
 };
@@ -115,10 +123,12 @@ pub use edge_betweenness::{
     edge_betweenness, edge_betweenness_subset, edge_betweenness_weighted, edge_rows,
     undirected_edge_rows, EdgeScores,
 };
+pub use fastrp::{fastrp, FastRpParams};
 pub use flow::{
     max_flow, max_flow_between, max_flow_edges, max_flow_edges_between, EdgeFlows, FlowError,
     MaxFlow, MAX_HOPS_SUPPORTED,
 };
+pub use generate::{pairs, EdgeBlocks, EdgeModel, OutOfMemory, Rmat};
 pub use global_cut::{global_min_cut, GlobalMinCut, TooMuchWork, GLOBAL_CUT_MAX_WORK};
 pub use group_betweenness::group_betweenness;
 pub use hits::{avg_neighbor_degree, hits, Hits};
@@ -158,6 +168,7 @@ pub use pagerank::{pagerank, pagerank_weighted, PageRank, PageRankParams};
 pub use pagerank::{pagerank_pull, pagerank_with_budget};
 pub use personalized::personalized_pagerank;
 pub use random_walk::{random_walk, random_walk_masked, random_walk_with, WalkOptions, Walks};
+pub use rewire::rewire;
 pub use robustness::{attack, Attack, AttackOrder};
 pub use similarity::{
     node_similarity, pair_similarity, pairs_sharing_a_neighbor, NeighborLists, SharedPair,

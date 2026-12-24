@@ -6,7 +6,7 @@
 //! `bipartite_projection`, `bipartite_sets`, `max_matching`, `modularity`,
 //! `community_stats`, `mixing_matrix`, `rich_club`, `dyad_census`,
 //! `triad_census`, `betweenness_subset`, `edge_betweenness_subset`,
-//! `group_betweenness` and `maximal_cliques`.
+//! `group_betweenness`, `maximal_cliques` and `rewire`.
 //!
 //! A traversal returns rows of its own (reached pairs, path edges, walk
 //! steps), not one row per node, and some of its parameters are sets of node
@@ -84,6 +84,11 @@
 //! per node nor per edge, so it is here too. Past its `max_cliques` it is an
 //! error, not a part of the answer with a notice: which cliques a part holds
 //! would mean nothing, and the largest could be missing.
+//!
+//! `rewire` (URSA-194) returns the edges of another graph: this one's with
+//! their ends swapped at random. A call without a seed draws one when it is
+//! planned, as the generators do ([`super::generator`]), so the plan names the
+//! one graph it stands for.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -104,10 +109,11 @@ use ursa_core::algo::{
     k_hop_from_set_masked, k_shortest_paths, longest_path, max_flow_between,
     max_flow_edges_between, max_matching, maximal_cliques, min_node_cut, mixing_matrix,
     nearest_seeds_masked, node_similarity, pair_similarity, personalized_pagerank,
-    random_walk_with, rich_club, shortest_path_masked, shortest_path_weighted_with_cost_masked,
-    symmetric_view, symmetric_view_weighted, topological_sort, triad_census, undirected_edge_rows,
-    Cyclic, FlowError, NotBipartite, PageRankParams, ProjectionMetric, SimilarityLimits,
-    SimilarityMetric, TooManyCliques, WalkOptions, GLOBAL_CUT_MAX_WORK, MAX_HOPS_SUPPORTED, TRIADS,
+    random_walk_with, rewire, rich_club, shortest_path_masked,
+    shortest_path_weighted_with_cost_masked, symmetric_view, symmetric_view_weighted,
+    topological_sort, triad_census, undirected_edge_rows, Cyclic, FlowError, NotBipartite,
+    OutOfMemory, PageRankParams, ProjectionMetric, SimilarityLimits, SimilarityMetric,
+    TooManyCliques, WalkOptions, GLOBAL_CUT_MAX_WORK, MAX_HOPS_SUPPORTED, TRIADS,
 };
 use ursa_core::catalog::{
     direction_name, parse_direction, Caveat, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
@@ -141,6 +147,9 @@ pub enum TraversalParamType {
     /// A label for each node: a subquery returning two columns, node ids then
     /// labels of any type (`(SELECT id, louvain FROM louvain(g))`).
     Labels,
+    /// A list of non-negative integers, `[100, 50]` (a generator's block
+    /// sizes).
+    Integers,
     /// A literal or a weight expression, as a catalog function's parameter.
     Param(ParamType),
 }
@@ -161,7 +170,7 @@ pub struct TraversalParam {
 
 impl TraversalParam {
     /// The parameter, accepting only numbers in `range`.
-    const fn within(mut self, range: Range) -> TraversalParam {
+    pub(super) const fn within(mut self, range: Range) -> TraversalParam {
         self.range = range;
         self
     }
@@ -182,7 +191,7 @@ impl TraversalParam {
             | TraversalParamType::WeightedNodes
             | TraversalParamType::Node => 1,
             TraversalParamType::Pairs | TraversalParamType::Labels => 2,
-            TraversalParamType::Param(_) => 0,
+            TraversalParamType::Integers | TraversalParamType::Param(_) => 0,
         }
     }
 
@@ -207,6 +216,7 @@ impl TraversalParam {
                 !matches!(given, Given::Number | Given::Boolean | Given::List)
             }
             TraversalParamType::Pairs | TraversalParamType::Labels => given == Given::Query,
+            TraversalParamType::Integers => given == Given::List,
             TraversalParamType::Param(ty) => takes(self.name, ty, given),
         }
     }
@@ -256,6 +266,8 @@ impl TraversalParam {
             }
             (None, TraversalParamType::Node) => "<id>".to_string(),
             (None, TraversalParamType::Pairs) => PAIRS_QUERY.to_string(),
+            (None, TraversalParamType::Integers) => "[<integer>, ...]".to_string(),
+            (None, TraversalParamType::Param(ParamType::Float)) => "<number>".to_string(),
             (None, TraversalParamType::Param(_)) => "<integer>".to_string(),
         }
     }
@@ -385,9 +397,13 @@ impl TraversalSpec {
 
     /// `hop(<graph>, seeds => [<id>, ...], steps => 1, direction => 'out',
     /// per_seed => true)`: the call with every parameter at its default, for messages.
-    /// `attribute`, the alternative to `values`, is left out.
+    /// `attribute`, the alternative to `values`, is left out. A generator has
+    /// no graph.
     pub fn signature(&self) -> String {
-        let mut parts = vec!["<graph>".to_string()];
+        let mut parts = match super::generator::lookup(self.name) {
+            Some(_) => vec![],
+            None => vec!["<graph>".to_string()],
+        };
         parts.extend(
             self.params
                 .iter()
@@ -398,7 +414,7 @@ impl TraversalSpec {
     }
 }
 
-const fn param(
+pub(super) const fn param(
     name: &'static str,
     ty: TraversalParamType,
     default: Option<Value>,
@@ -413,7 +429,11 @@ const fn param(
     }
 }
 
-const fn out(name: &'static str, ty: OutputType, role: Option<&'static str>) -> TraversalOutput {
+pub(super) const fn out(
+    name: &'static str,
+    ty: OutputType,
+    role: Option<&'static str>,
+) -> TraversalOutput {
     TraversalOutput {
         name,
         ty,
@@ -1557,6 +1577,52 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
         ],
         strict_ids: true,
     },
+    TraversalSpec {
+        name: "rewire",
+        summary: "The graph's edges with their ends swapped at random, every node keeping its \
+                  degree: a null model, to ask whether a statistic is more than the degrees \
+                  alone would give. One (src, dst) row per edge of the new graph. Each attempt \
+                  picks two edges a - b and c - d and makes them a - d and c - b, unless that \
+                  would make a self-loop or an edge there is already. It starts from the simple \
+                  graph: parallel rows are one edge and self-loops are left out, so the result \
+                  has neither. Nodes with no edge have no row; define the new graph over the \
+                  same vertex table to keep them.",
+        networkx: Some(
+            "nx.directed_edge_swap(G, nswap) (both: nx.double_edge_swap(U, nswap)), which count \
+             the swaps made, not tried, and make other draws; igraph's Graph.rewire(n) counts \
+             as Ursa does",
+        ),
+        params: &[
+            param(
+                "swaps",
+                TraversalParamType::Param(ParamType::OptionalCount),
+                Some(Value::Null),
+                "How many swaps to try; null is 10 for each edge, igraph's default. 0 changes \
+                 nothing.",
+            ),
+            param(
+                "direction",
+                TraversalParamType::Param(ParamType::Direction(&["out", "both"])),
+                Some(Value::Str("out")),
+                "'out': edges are directed, and each node keeps its out-degree and its \
+                 in-degree. 'both': edges are undirected, one for each pair of nodes joined \
+                 either way, and each node keeps its number of neighbours.",
+            ),
+            param(
+                "seed",
+                TraversalParamType::Param(ParamType::Seed),
+                Some(Value::Null),
+                "Seed of the random draws: one seed gives the same edges on any number of \
+                 threads. Null draws a new seed each time the statement is planned, which \
+                 EXPLAIN shows.",
+            ),
+        ],
+        outputs: &[
+            out("src", OutputType::Id, Some(provenance::ROLE_SRC)),
+            out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
+        ],
+        strict_ids: true,
+    },
 ];
 
 /// The two sets of `betweenness_subset` and `edge_betweenness_subset`.
@@ -1801,6 +1867,12 @@ pub enum Traversal {
         min_size: u32,
         max_cliques: u32,
     },
+    Rewire {
+        swaps: Option<u32>,
+        directed: bool,
+        /// The one given, or drawn.
+        seed: u64,
+    },
 }
 
 /// Which pairs `node_similarity` scores, by the node parameters given.
@@ -1880,6 +1952,7 @@ impl Traversal {
             Traversal::EdgeBetweennessSubset { .. } => "edge_betweenness_subset",
             Traversal::GroupBetweenness { .. } => "group_betweenness",
             Traversal::MaximalCliques { .. } => "maximal_cliques",
+            Traversal::Rewire { .. } => "rewire",
         };
         lookup(name).expect("every traversal has a spec")
     }
@@ -1985,6 +2058,13 @@ impl Traversal {
             (Traversal::BipartiteProjection { min_shared, .. }, "min_shared") => {
                 Value::UInt(u64::from(*min_shared))
             }
+            (Traversal::Rewire { swaps, .. }, "swaps") => {
+                swaps.map_or(Value::Null, |n| Value::UInt(u64::from(n)))
+            }
+            (Traversal::Rewire { directed, .. }, "direction") => {
+                Value::Str(if *directed { "out" } else { "both" })
+            }
+            (Traversal::Rewire { seed, .. }, "seed") => Value::UInt(*seed),
             (Traversal::Modularity { resolution }, "resolution") => {
                 Value::Float(f64::from_bits(*resolution))
             }
@@ -2207,7 +2287,11 @@ pub fn first_refused_node_id(values: &ArrayRef, id_type: &DataType) -> Option<us
 }
 
 /// Check one literal against a parameter, by the catalog's rules.
-fn check(spec: &TraversalSpec, param: &TraversalParam, literal: &Literal) -> Result<Value> {
+pub(super) fn check(
+    spec: &TraversalSpec,
+    param: &TraversalParam,
+    literal: &Literal,
+) -> Result<Value> {
     let name = param.name;
     let TraversalParamType::Param(ty) = param.ty else {
         return Err(DataFusionError::Internal(format!(
@@ -2516,6 +2600,11 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             min_size: count("min_size"),
             max_cliques: count("max_cliques"),
         },
+        "rewire" => Traversal::Rewire {
+            swaps: optional_count("swaps"),
+            directed: direction("direction") == Direction::Out,
+            seed: seed("seed").unwrap_or_else(super::generator::drawn_seed),
+        },
         other => unreachable!("no traversal {other}"),
     })
 }
@@ -2773,6 +2862,20 @@ pub(crate) fn batch_masked(
                 rows.len(),
                 vec![node(edges.src), node(edges.dst), int(rows)],
             )
+        }
+        Traversal::Rewire {
+            swaps,
+            directed,
+            seed,
+        } => {
+            let (src, dst) = rewire(topology, mask, directed, swaps.map(u64::from), seed).map_err(
+                |OutOfMemory(bytes)| {
+                    DataFusionError::ResourcesExhausted(format!(
+                        "rewire() needs {bytes} bytes of memory, which could not be had"
+                    ))
+                },
+            )?;
+            (src.len(), vec![node(src), node(dst)])
         }
         Traversal::PersonalizedPageRank {
             damping,
