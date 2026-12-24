@@ -31,6 +31,7 @@ mod distances;
 mod edge_betweenness;
 mod flow;
 pub(crate) mod frontier;
+mod group_betweenness;
 mod hits;
 mod hop;
 mod induced;
@@ -42,6 +43,7 @@ mod leiden;
 mod levels;
 mod linked;
 mod louvain;
+mod mixing;
 mod multilevel;
 mod neighbor_agg;
 mod pagerank;
@@ -65,7 +67,9 @@ mod triangle;
 mod undirected;
 mod warm;
 
-pub use betweenness::{betweenness, betweenness_weighted};
+pub use betweenness::{
+    betweenness, betweenness_subset, betweenness_weighted, betweenness_with_endpoints,
+};
 pub use bfs::{
     bfs_distances, dijkstra_distances, shortest_path, shortest_path_counted, shortest_path_masked,
     shortest_path_weighted, shortest_path_weighted_with_cost,
@@ -97,12 +101,14 @@ pub use dag::{
 pub use degree::degree;
 pub use distances::{distances, distances_from_set_masked, distances_masked, Distances};
 pub use edge_betweenness::{
-    edge_betweenness, edge_betweenness_weighted, edge_rows, undirected_edge_rows, EdgeScores,
+    edge_betweenness, edge_betweenness_subset, edge_betweenness_weighted, edge_rows,
+    undirected_edge_rows, EdgeScores,
 };
 pub use flow::{
     max_flow, max_flow_between, max_flow_edges, max_flow_edges_between, EdgeFlows, FlowError,
     MaxFlow, MAX_HOPS_SUPPORTED,
 };
+pub use group_betweenness::group_betweenness;
 pub use hits::{avg_neighbor_degree, hits, Hits};
 pub use hop::{
     k_hop, k_hop_distances_masked, k_hop_from_set_masked, k_hop_masked, k_hop_reached_masked,
@@ -111,13 +117,20 @@ pub use hop::{
 pub use induced::{induced_edges, InducedEdges};
 pub use k_paths::{all_shortest_paths, k_shortest_paths, ShortestPaths, SimplePath};
 pub use kcore::{core_number, core_number_over};
-pub use label_prop::{label_propagation, Labels};
+pub use label_prop::{
+    label_propagation, label_propagation_from, label_propagation_weighted, Labels, NO_LABEL,
+};
 pub use layout::{
     fa2_seed_positions, layout_fa2, layout_fr, Fa2Params, Fa2State, LayoutParams, Positions,
 };
 pub use leiden::{leiden, LeidenObjective};
 pub use levels::{layout_layers, layout_rings, LayersParams, RingsParams, NO_LEVEL};
-pub use louvain::{louvain, louvain_parallel_by_default, louvain_weighted, PARALLEL_FROM_EDGES};
+pub use louvain::{
+    keep_community_numbers, louvain, louvain_levels, louvain_parallel_by_default, louvain_weighted,
+    LouvainLevels, PARALLEL_FROM_EDGES,
+};
+pub(crate) use mixing::EdgeEnds;
+pub use mixing::{mixing_matrix, rich_club, Mixing, RichClub};
 pub use multilevel::{
     edge_of_key, edge_order_by_degree, edge_order_by_degree_keys, layout_fa2_multilevel,
     Fa2Multilevel, LevelEdges, MultilevelParams, OrderKeys, ReadEdges,
@@ -127,7 +140,7 @@ pub use pagerank::{pagerank, pagerank_weighted, PageRank, PageRankParams};
 #[doc(hidden)]
 pub use pagerank::{pagerank_pull, pagerank_with_budget};
 pub use personalized::personalized_pagerank;
-pub use random_walk::{random_walk, random_walk_masked, Walks};
+pub use random_walk::{random_walk, random_walk_masked, random_walk_with, WalkOptions, Walks};
 pub use robustness::{attack, Attack, AttackOrder};
 pub use similarity::{
     node_similarity, pair_similarity, pairs_sharing_a_neighbor, NeighborLists, SharedPair,

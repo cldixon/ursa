@@ -195,7 +195,7 @@ impl Tally {
 /// Louvain's queue and stops (see `louvain::one_level`), with two
 /// differences: it starts from a partition, not from single nodes, and a node
 /// better off alone moves to an empty community.
-fn move_nodes<W: Weight>(
+pub(super) fn move_nodes<W: Weight>(
     graph: &Graph,
     ws: &[W],
     mass: &[f64],

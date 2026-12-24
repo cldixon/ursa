@@ -16,7 +16,12 @@
 //! [`label_propagation_parallel`]), the frame of Louvain's parallel local
 //! moving (#387): deterministic on any thread count, but not the serial run's
 //! labels.
+//!
+//! A vote can count its edge's weight ([`label_propagation_weighted`]), and a
+//! run can start from the labels known for some nodes instead of one of its
+//! own per node ([`label_propagation_from`], URSA-193).
 
+use std::ops::AddAssign;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
 
@@ -39,6 +44,17 @@ pub struct Labels {
     /// at `max_iter` with labels still changing. An empty graph has
     /// converged.
     pub converged: bool,
+}
+
+impl Labels {
+    /// The run over no nodes.
+    fn empty() -> Labels {
+        Labels {
+            labels: Vec::new(),
+            sweeps: 0,
+            converged: true,
+        }
+    }
 }
 
 /// Community label per node. Communities are treated as undirected (a node votes
@@ -70,31 +86,400 @@ pub fn label_propagation(
     parallel: bool,
 ) -> Labels {
     if topo.n_nodes() == 0 {
-        return Labels {
-            labels: Vec::new(),
-            sweeps: 0,
-            converged: true,
-        };
+        return Labels::empty();
     }
     // Read for this call only, so a stored index is not grown by an
     // in-adjacency (URSA-158).
     let inc = topo.incoming_for_call();
-    let linked = match mask {
+    let linked = linked_nodes(topo, &inc, mask);
+    let linked = linked.worth_it().then_some(&linked);
+    let run = if parallel {
+        label_propagation_parallel(topo, &inc, mask, max_iter, seed, linked)
+    } else {
+        label_propagation_over(topo, &inc, mask, max_iter, seed, linked)
+    };
+    drop(inc);
+    in_original_ids(topo, run)
+}
+
+/// [`label_propagation`] with each neighbour's vote counting the weight of
+/// its edge: `weights`, per edge row, non-negative. An edge of weight 0 casts
+/// no vote. With every weight 1 the labels are the unweighted run's.
+///
+/// # Panics
+///
+/// If `weights` is not one per edge.
+pub fn label_propagation_weighted(
+    topo: &Topology,
+    weights: &[f64],
+    mask: Option<&EdgeMask>,
+    max_iter: u32,
+    seed: Option<u64>,
+    parallel: bool,
+) -> Labels {
+    assert_eq!(weights.len(), topo.n_edges(), "one weight per edge");
+    if topo.n_nodes() == 0 {
+        return Labels::empty();
+    }
+    let inc = topo.incoming_for_call();
+    let linked = linked_nodes(topo, &inc, mask);
+    let linked = linked.worth_it().then_some(&linked);
+    let edges = Weighted::new(topo, &inc, mask, weights);
+    let start = Start::own(linked.map_or(topo.n_nodes(), Linked::len));
+    let run = sweeps(
+        &edges,
+        topo.n_nodes(),
+        start,
+        max_iter,
+        seed,
+        linked,
+        parallel,
+    );
+    drop(inc);
+    in_original_ids(topo, run)
+}
+
+/// The label of a node no label reaches, in [`label_propagation_from`].
+pub const NO_LABEL: u32 = u32::MAX;
+
+/// Label propagation from the labels known for some nodes (URSA-193): semi-
+/// supervised, where [`label_propagation`] finds groups of its own.
+///
+/// `known` gives a label (any number below [`NO_LABEL`]) or `None` per node.
+/// With `fixed` a node keeps its known label; without, it votes on it like
+/// any other. `weights` as in [`label_propagation_weighted`].
+///
+/// 1. **Spread.** The labels move out one edge at a time: in each round,
+///    every node without a label that has a neighbour with one takes the
+///    label most of those neighbours hold (the smallest of those tied), all
+///    at once. So a node starts from the nearest known labels, whatever the
+///    visit order.
+/// 2. **Sweep**, as [`label_propagation`] does, until a sweep changes
+///    nothing, except that a node whose own label is among the most voted
+///    keeps it. (The smallest label of a tie is an arbitrary choice between
+///    labels that name nodes; here it would favour one of the caller's.)
+///
+/// A node that no label reaches, for want of a path of edges the mask keeps
+/// (of weight above 0) from a labelled node, gets [`NO_LABEL`]: it never
+/// votes. Labels in the result are the caller's, not node ids. Deterministic
+/// for a seed on any thread count.
+///
+/// # Panics
+///
+/// If `known` is not one per node, or `weights` not one per edge.
+#[allow(clippy::too_many_arguments)]
+pub fn label_propagation_from(
+    topo: &Topology,
+    weights: Option<&[f64]>,
+    mask: Option<&EdgeMask>,
+    known: &[Option<u32>],
+    fixed: bool,
+    max_iter: u32,
+    seed: Option<u64>,
+    parallel: bool,
+) -> Labels {
+    let n = topo.n_nodes();
+    assert_eq!(known.len(), n, "one label or none per node");
+    if n == 0 {
+        return Labels::empty();
+    }
+    let inc = topo.incoming_for_call();
+    let linked = linked_nodes(topo, &inc, mask);
+    let linked = linked.worth_it().then_some(&linked);
+    let known = Known {
+        labels: known,
+        fixed,
+    };
+    match weights {
+        None => {
+            let edges = OneEach::new(topo, &inc, mask);
+            from_known(&edges, known, max_iter, seed, linked, parallel)
+        }
+        Some(w) => {
+            assert_eq!(w.len(), topo.n_edges(), "one weight per edge");
+            let edges = Weighted::new(topo, &inc, mask, w);
+            from_known(&edges, known, max_iter, seed, linked, parallel)
+        }
+    }
+}
+
+/// How a node's neighbours vote: an edge at a time, in both adjacencies,
+/// each edge with what its vote counts for (above 0).
+trait Ballots: Sync {
+    type Count: Copy + Default + PartialOrd + AddAssign + Send;
+
+    /// The most neighbours node `u` can have votes from.
+    fn degree(&self, u: u32) -> usize;
+
+    /// `f(v, c)` for each neighbour `v` of `u` whose vote counts `c`.
+    fn each(&self, u: u32, f: impl FnMut(u32, Self::Count));
+}
+
+/// The two adjacencies and the edges read of them.
+#[derive(Clone, Copy)]
+struct OneEach<'a> {
+    out: &'a Adjacency,
+    inc: &'a Adjacency,
+    mask: Option<&'a EdgeMask>,
+}
+
+impl<'a> OneEach<'a> {
+    fn new(topo: &'a Topology, inc: &'a Adjacency, mask: Option<&'a EdgeMask>) -> Self {
+        OneEach {
+            out: topo.out(),
+            inc,
+            mask,
+        }
+    }
+}
+
+/// Every edge counts 1.
+impl Ballots for OneEach<'_> {
+    type Count = u32;
+
+    #[inline(always)]
+    fn degree(&self, u: u32) -> usize {
+        self.out.degree(u) as usize + self.inc.degree(u) as usize
+    }
+
+    #[inline(always)]
+    fn each(&self, u: u32, mut f: impl FnMut(u32, u32)) {
+        each_kept(self.out, u, self.mask, |v| f(v, 1));
+        each_kept(self.inc, u, self.mask, |v| f(v, 1));
+    }
+}
+
+/// An edge counts its weight; one of weight 0 is not read.
+struct Weighted<'a> {
+    edges: OneEach<'a>,
+    /// Per edge row.
+    weights: &'a [f64],
+}
+
+impl<'a> Weighted<'a> {
+    fn new(
+        topo: &'a Topology,
+        inc: &'a Adjacency,
+        mask: Option<&'a EdgeMask>,
+        weights: &'a [f64],
+    ) -> Self {
+        Weighted {
+            edges: OneEach::new(topo, inc, mask),
+            weights,
+        }
+    }
+}
+
+impl Ballots for Weighted<'_> {
+    type Count = f64;
+
+    #[inline(always)]
+    fn degree(&self, u: u32) -> usize {
+        self.edges.degree(u)
+    }
+
+    #[inline(always)]
+    fn each(&self, u: u32, mut f: impl FnMut(u32, f64)) {
+        for adj in [self.edges.out, self.edges.inc] {
+            adj.for_each_neighbor_row(u, |v, e| {
+                let w = self.weights[e as usize];
+                if w > 0.0 && self.edges.mask.is_none_or(|m| m.keep(e)) {
+                    f(v, w);
+                }
+            });
+        }
+    }
+}
+
+/// The labels a run is given.
+#[derive(Clone, Copy)]
+struct Known<'a> {
+    /// Per node.
+    labels: &'a [Option<u32>],
+    fixed: bool,
+}
+
+/// The state the sweeps start from, over their working nodes.
+struct Start {
+    /// Labels, each below `n_labels`, or [`NO_LABEL`] for a node that has
+    /// none and no neighbour with one: it takes no part.
+    label: Vec<u32>,
+    n_labels: usize,
+    /// The nodes that never change their label.
+    fixed: Option<Vec<bool>>,
+    /// Whether a node keeps its label when it is among the most voted; it
+    /// takes the smallest of them otherwise.
+    keep: bool,
+}
+
+impl Start {
+    /// Every node of `width` with a label of its own.
+    fn own(width: usize) -> Start {
+        Start {
+            label: (0..width as u32).collect(),
+            n_labels: width,
+            fixed: None,
+            keep: false,
+        }
+    }
+
+    /// Whether node `u` never changes its label.
+    #[inline(always)]
+    fn is_fixed(&self, u: u32) -> bool {
+        self.fixed.as_ref().is_some_and(|f| f[u as usize])
+    }
+
+    /// Whether node `u` votes on its label.
+    fn votes(&self, u: u32) -> bool {
+        self.label[u as usize] != NO_LABEL && !self.is_fixed(u)
+    }
+}
+
+/// Whether label `l` with `c` votes beats `best` with `most`, for a node that
+/// holds `cur`: more votes, or on a tie the node's own label (with `keep`),
+/// then the smallest.
+#[inline(always)]
+fn beats<C: PartialOrd>((l, c): (u32, C), (best, most): (u32, C), cur: u32, keep: bool) -> bool {
+    c > most || (c == most && ((l < best && !(keep && best == cur)) || (keep && l == cur)))
+}
+
+/// [`label_propagation_from`] over `edges`.
+fn from_known<B: Ballots>(
+    edges: &B,
+    known: Known,
+    max_iter: u32,
+    seed: Option<u64>,
+    linked: Option<&Linked>,
+    parallel: bool,
+) -> Labels {
+    let n = known.labels.len();
+    // The labels given, numbered in order, so that ties fall as they would
+    // between the labels.
+    let mut given: Vec<u32> = known.labels.iter().flatten().copied().collect();
+    given.sort_unstable();
+    given.dedup();
+    let number = |l: u32| given.partition_point(|&g| g < l) as u32;
+    let mut label: Vec<u32> = known
+        .labels
+        .iter()
+        .map(|l| l.map_or(NO_LABEL, number))
+        .collect();
+    spread(edges, &mut label, given.len());
+
+    let fixed = |v: u32| known.labels[v as usize].is_some();
+    let start = match linked {
+        None => Start {
+            fixed: known.fixed.then(|| (0..n as u32).map(fixed).collect()),
+            label: label.clone(),
+            n_labels: given.len(),
+            keep: true,
+        },
+        Some(l) => Start {
+            fixed: known
+                .fixed
+                .then(|| l.nodes().iter().map(|&v| fixed(v)).collect()),
+            label: l.nodes().iter().map(|&v| label[v as usize]).collect(),
+            n_labels: given.len(),
+            keep: true,
+        },
+    };
+    let mut run = sweeps_of(edges, n, start, max_iter, seed, linked, parallel);
+    if let Some(l) = linked {
+        run.labels = l.expand(&run.labels, |v| label[v as usize]);
+    }
+    for l in run.labels.iter_mut().filter(|l| **l != NO_LABEL) {
+        *l = given[*l as usize];
+    }
+    run
+}
+
+/// Give every node a path joins to a labelled one a label, outward one edge
+/// at a time: a round labels the unlabelled neighbours of the nodes the last
+/// one labelled, each by the votes of all its neighbours with a label before
+/// the round. `label` holds a label below `n_labels` or [`NO_LABEL`].
+fn spread<B: Ballots>(edges: &B, label: &mut [u32], n_labels: usize) {
+    let mut last: Vec<u32> = (0..label.len() as u32)
+        .filter(|&u| label[u as usize] != NO_LABEL)
+        .collect();
+    let mut met = vec![false; label.len()];
+    let mut votes = Votes::default();
+    while !last.is_empty() {
+        let mut next: Vec<u32> = Vec::new();
+        for &u in &last {
+            edges.each(u, |v, _| {
+                if label[v as usize] == NO_LABEL && !std::mem::replace(&mut met[v as usize], true) {
+                    next.push(v);
+                }
+            });
+        }
+        let taken: Vec<u32> = next
+            .iter()
+            .map(|&u| {
+                votes.begin(edges.degree(u), n_labels);
+                edges.each(u, |v, c| {
+                    if label[v as usize] != NO_LABEL {
+                        votes.add(label[v as usize], c);
+                    }
+                });
+                votes.take_best(NO_LABEL, false).unwrap_or(NO_LABEL)
+            })
+            .collect();
+        for (&u, l) in next.iter().zip(taken) {
+            label[u as usize] = l;
+        }
+        last = next;
+    }
+}
+
+/// The sweeps from `start`, serial or in parallel, with the labels, each a
+/// working node, as node ids over every node.
+fn sweeps<B: Ballots>(
+    edges: &B,
+    n: usize,
+    start: Start,
+    max_iter: u32,
+    seed: Option<u64>,
+    linked: Option<&Linked>,
+    parallel: bool,
+) -> Labels {
+    let mut run = sweeps_of(edges, n, start, max_iter, seed, linked, parallel);
+    if let Some(l) = linked {
+        run.labels = l.expand_labels(&run.labels);
+    }
+    run
+}
+
+/// The sweeps from `start`: labels over the working nodes, as `start` numbers
+/// them.
+fn sweeps_of<B: Ballots>(
+    edges: &B,
+    n: usize,
+    start: Start,
+    max_iter: u32,
+    seed: Option<u64>,
+    linked: Option<&Linked>,
+    parallel: bool,
+) -> Labels {
+    match parallel {
+        true => sweeps_parallel(edges, n, start, max_iter, seed, linked),
+        false => sweeps_serial(edges, n, start, max_iter, seed, linked),
+    }
+}
+
+/// The nodes with an edge `mask` keeps.
+fn linked_nodes(topo: &Topology, inc: &Adjacency, mask: Option<&EdgeMask>) -> Linked {
+    match mask {
         // Unmasked, the two adjacencies' offsets say which nodes have edges.
         None => {
             let out = topo.out();
             Linked::from_fn(topo.n_nodes(), |u| out.degree(u) > 0 || inc.degree(u) > 0)
         }
         Some(_) => Linked::of(topo, mask),
-    };
-    let linked = linked.worth_it().then_some(&linked);
-    let mut run = if parallel {
-        label_propagation_parallel(topo, &inc, mask, max_iter, seed, linked)
-    } else {
-        label_propagation_over(topo, &inc, mask, max_iter, seed, linked)
-    };
-    drop(inc);
-    // A label names a node: name it by its original id (#172).
+    }
+}
+
+/// `run` with each label, a node, named by its original id (#172).
+fn in_original_ids(topo: &Topology, mut run: Labels) -> Labels {
     if topo.original_ids().is_some() {
         for l in run.labels.iter_mut() {
             *l = topo.original_id(*l);
@@ -117,44 +502,44 @@ fn label_propagation_over(
     seed: Option<u64>,
     linked: Option<&Linked>,
 ) -> Labels {
-    let n = topo.n_nodes();
+    let start = Start::own(linked.map_or(topo.n_nodes(), Linked::len));
+    let edges = OneEach::new(topo, inc, mask);
+    sweeps(&edges, topo.n_nodes(), start, max_iter, seed, linked, false)
+}
+
+/// The serial sweeps of [`label_propagation_over`], from `start`, over the
+/// `n` nodes whose votes `edges` gives.
+fn sweeps_serial<B: Ballots>(
+    edges: &B,
+    n: usize,
+    mut start: Start,
+    max_iter: u32,
+    seed: Option<u64>,
+    linked: Option<&Linked>,
+) -> Labels {
     let width = linked.map_or(n, Linked::len);
     // The node of compact node `u`, and the compact node of node `v`.
     let node = |u: u32| linked.map_or(u, |l| l.nodes()[u as usize]);
     let at = |v: u32| linked.map_or(v, |l| l.compact(v));
-    let mut label: Vec<u32> = (0..width as u32).collect();
-    let out = topo.out();
+    // Whether a neighbour's label has changed since the node last voted (every
+    // node before its first vote). A vote depends only on the neighbours'
+    // labels, and a node holds the label it last voted for, so a node whose
+    // neighbours have not changed would vote for the label it holds: it is
+    // skipped, with the same labels. A fixed node, or one no label reaches,
+    // never votes.
+    let mut stale: Vec<bool> = (0..width as u32).map(|u| start.votes(u)).collect();
+    let mut label = std::mem::take(&mut start.label);
     let order = shuffled_order(n, seed.unwrap_or(DEFAULT_SEED));
     let order = match linked {
         None => order,
         Some(l) => l.compact_order(&order).0,
     };
-    // Vote tally, dense over label ids (labels are node ids, so `< n`), plus the
+    // Vote tally, dense over label ids (labels are below `n_labels`), plus the
     // labels touched for the current node. Counting into an array and resetting
     // only the touched slots replaces a hash map probe per neighbour; the winner
     // depends only on the counts, never on the order labels were seen.
-    let mut counts = vec![0u32; width];
+    let mut counts = vec![B::Count::default(); start.n_labels];
     let mut touched: Vec<u32> = Vec::new();
-
-    // Tally each kept-edge neighbour's label for node `u` in one adjacency.
-    let tally =
-        |adj: &Adjacency, u: u32, label: &[u32], counts: &mut [u32], touched: &mut Vec<u32>| {
-            each_kept(adj, node(u), mask, |v| {
-                let lab = label[at(v) as usize];
-                let c = &mut counts[lab as usize];
-                if *c == 0 {
-                    touched.push(lab);
-                }
-                *c += 1;
-            });
-        };
-
-    // Whether a neighbour's label has changed since the node last voted (every
-    // node before its first vote). A vote depends only on the neighbours'
-    // labels, and a node holds the label it last voted for, so a node whose
-    // neighbours have not changed would vote for the label it holds: it is
-    // skipped, with the same labels.
-    let mut stale = vec![true; width];
 
     let (mut sweeps, mut converged) = (0u32, false);
     for _ in 0..max_iter {
@@ -164,8 +549,15 @@ fn label_propagation_over(
             if !std::mem::replace(&mut stale[u as usize], false) {
                 continue;
             }
-            tally(out, u, &label, &mut counts, &mut touched);
-            tally(inc, u, &label, &mut counts, &mut touched);
+            // Tally each neighbour's label.
+            edges.each(node(u), |v, c| {
+                let lab = label[at(v) as usize];
+                let count = &mut counts[lab as usize];
+                if *count == B::Count::default() {
+                    touched.push(lab);
+                }
+                *count += c;
+            });
             if touched.is_empty() {
                 continue; // isolated node keeps its own label
             }
@@ -173,10 +565,10 @@ fn label_propagation_over(
             // choice does not depend on the order labels were tallied.
             let cur = label[u as usize];
             let mut best_label = cur;
-            let mut best_count = 0u32;
+            let mut best_count = B::Count::default();
             for &lab in &touched {
                 let c = std::mem::take(&mut counts[lab as usize]);
-                if c > best_count || (c == best_count && lab < best_label) {
+                if beats((lab, c), (best_label, best_count), cur, start.keep) {
                     best_count = c;
                     best_label = lab;
                 }
@@ -187,15 +579,12 @@ fn label_propagation_over(
                 changed = true;
                 // A neighbour that holds the new label still votes for it: it
                 // gains a vote and its winner does not change.
-                let x = node(u);
-                let mut touch = |v: u32| {
-                    let v = at(v) as usize;
-                    if label[v] != best_label {
-                        stale[v] = true;
+                edges.each(node(u), |v, _| {
+                    let v = at(v);
+                    if label[v as usize] != best_label && !start.is_fixed(v) {
+                        stale[v as usize] = true;
                     }
-                };
-                each_kept(out, x, mask, &mut touch);
-                each_kept(inc, x, mask, &mut touch);
+                });
             }
         }
         if !changed {
@@ -203,12 +592,8 @@ fn label_propagation_over(
             break;
         }
     }
-    let labels = match linked {
-        None => label,
-        Some(l) => l.expand_labels(&label),
-    };
     Labels {
-        labels,
+        labels: label,
         sweeps,
         converged,
     }
@@ -283,11 +668,24 @@ fn label_propagation_parallel(
     seed: Option<u64>,
     linked: Option<&Linked>,
 ) -> Labels {
-    let n = topo.n_nodes();
+    let start = Start::own(linked.map_or(topo.n_nodes(), Linked::len));
+    let edges = OneEach::new(topo, inc, mask);
+    sweeps(&edges, topo.n_nodes(), start, max_iter, seed, linked, true)
+}
+
+/// The parallel sweeps of [`label_propagation_parallel`], from `start`, over
+/// the `n` nodes whose votes `edges` gives.
+fn sweeps_parallel<B: Ballots>(
+    edges: &B,
+    n: usize,
+    mut start: Start,
+    max_iter: u32,
+    seed: Option<u64>,
+    linked: Option<&Linked>,
+) -> Labels {
     let width = linked.map_or(n, Linked::len);
     let node = |u: u32| linked.map_or(u, |l| l.nodes()[u as usize]);
     let at = |v: u32| linked.map_or(v, |l| l.compact(v));
-    let out = topo.out();
 
     let (order, bounds) = sub_rounds(n, seed.unwrap_or(DEFAULT_SEED), linked, RUNS);
     let place = places(&order);
@@ -298,12 +696,15 @@ fn label_propagation_parallel(
             run[u as usize] = r as u8;
         }
     }
-    let mut label: Vec<u32> = (0..width as u32).collect();
-    let active: Vec<AtomicBool> = (0..width).map(|_| AtomicBool::new(true)).collect();
+    let active: Vec<AtomicBool> = (0..width as u32)
+        .map(|u| AtomicBool::new(start.votes(u)))
+        .collect();
+    let mut label = std::mem::take(&mut start.label);
+    let start = &start;
     // The places (in `order`) of the nodes activated in each run since it last
     // ran.
     let mut listed: Vec<Vec<u32>> = vec![Vec::new(); RUNS];
-    let votes: Vec<Mutex<Votes>> = (0..current_num_threads().max(1))
+    let votes: Vec<Mutex<Votes<B::Count>>> = (0..current_num_threads().max(1))
         .map(|_| Mutex::new(Votes::default()))
         .collect();
 
@@ -350,19 +751,20 @@ fn label_propagation_parallel(
                             flag.store(false, Relaxed);
                             let cur = label[u as usize];
                             let x = node(u);
-                            votes.begin(out.degree(x) as usize + inc.degree(x) as usize, width);
-                            let mut vote = |v: u32| {
-                                let v = at(v) as usize;
-                                let lv = label[v];
+                            votes.begin(edges.degree(x), start.n_labels);
+                            edges.each(x, |v, c| {
+                                let v = at(v);
+                                let lv = label[v as usize];
                                 // The guard: a higher label of a node of this
-                                // run is not read.
-                                if lv <= cur || usize::from(run[v]) != r {
-                                    votes.add(lv);
+                                // run is not read, unless it cannot change.
+                                if lv <= cur
+                                    || usize::from(run[v as usize]) != r
+                                    || start.is_fixed(v)
+                                {
+                                    votes.add(lv, c);
                                 }
-                            };
-                            each_kept(out, x, mask, &mut vote);
-                            each_kept(inc, x, mask, &mut vote);
-                            let best = votes.take_best().unwrap_or(cur);
+                            });
+                            let best = votes.take_best(cur, start.keep).unwrap_or(cur);
                             if best == cur {
                                 continue;
                             }
@@ -377,14 +779,14 @@ fn label_propagation_parallel(
                             // its winner does not change); one of this run
                             // may change its label in this run, so it is woken
                             // whatever it holds now.
-                            let mut touch = |v: u32| {
+                            edges.each(x, |v, _| {
                                 let v = at(v);
-                                if label[v as usize] != best || usize::from(run[v as usize]) == r {
+                                if (label[v as usize] != best || usize::from(run[v as usize]) == r)
+                                    && !start.is_fixed(v)
+                                {
                                     wake.push(v);
                                 }
-                            };
-                            each_kept(out, x, mask, &mut touch);
-                            each_kept(inc, x, mask, &mut touch);
+                            });
                         }
                         (movers, wake)
                     })
@@ -425,12 +827,8 @@ fn label_propagation_parallel(
             break;
         }
     }
-    let labels = match linked {
-        None => label,
-        Some(l) => l.expand_labels(&label),
-    };
     Labels {
-        labels,
+        labels: label,
         sweeps,
         converged,
     }
@@ -461,17 +859,17 @@ const EMPTY: u32 = u32::MAX;
 /// a node touched are reset after it, so a worker holds the table of the
 /// largest degree it has met, not 8 bytes for every node of the graph.
 #[derive(Default)]
-struct Votes {
+struct Votes<C> {
     /// The label in each slot (`EMPTY` when free).
     keys: Vec<u32>,
-    counts: Vec<u32>,
+    counts: Vec<C>,
     /// The slots used, in the order met.
     touched: Vec<u32>,
     /// `64 - log2(capacity)` of the table; 0 when dense.
     shift: u32,
 }
 
-impl Votes {
+impl<C: Copy + Default + PartialOrd + AddAssign> Votes<C> {
     /// Ready the table for a node of `degree` neighbours among `n` labels.
     fn begin(&mut self, degree: usize, n: usize) {
         let cap = (2 * degree).next_power_of_two().max(16);
@@ -482,14 +880,14 @@ impl Votes {
         };
         if self.keys.len() < len {
             self.keys.resize(len, EMPTY);
-            self.counts.resize(len, 0);
+            self.counts.resize(len, C::default());
         }
         self.shift = shift;
     }
 
-    /// Count one vote for label `l`.
+    /// Count a vote of `c` for label `l`.
     #[inline]
-    fn add(&mut self, l: u32) {
+    fn add(&mut self, l: u32, c: C) {
         let slot = if self.shift == 0 {
             l as usize
         } else {
@@ -502,22 +900,23 @@ impl Votes {
         };
         if self.keys[slot] == EMPTY {
             self.keys[slot] = l;
-            self.counts[slot] = 1;
+            self.counts[slot] = c;
             self.touched.push(slot as u32);
         } else {
-            self.counts[slot] += 1;
+            self.counts[slot] += c;
         }
     }
 
-    /// The most frequent label, the smallest of those tied (the serial rule,
-    /// which does not depend on the order the votes were counted in), or
-    /// `None` without votes; and free the slots.
-    fn take_best(&mut self) -> Option<u32> {
-        let mut best: Option<(u32, u32)> = None;
+    /// The label of most votes for a node that holds `cur`, by the serial
+    /// rule ([`beats`]: the smallest of those tied, or with `keep` first
+    /// `cur`), which does not depend on the order the votes were counted in;
+    /// or `None` without votes; and free the slots.
+    fn take_best(&mut self, cur: u32, keep: bool) -> Option<u32> {
+        let mut best: Option<(u32, C)> = None;
         for &slot in &self.touched {
             let (l, c) = (self.keys[slot as usize], self.counts[slot as usize]);
             self.keys[slot as usize] = EMPTY;
-            if best.is_none_or(|(bl, bc)| c > bc || (c == bc && l < bl)) {
+            if best.is_none_or(|best| beats((l, c), best, cur, keep)) {
                 best = Some((l, c));
             }
         }
@@ -744,6 +1143,151 @@ mod tests {
                             mask.is_some()
                         );
                     }
+                }
+            }
+        }
+    }
+
+    /// Every way to run: unweighted or weighted, masked or not, serial or in
+    /// parallel, over graphs with and without isolated nodes.
+    fn each_case(mut f: impl FnMut(&Topology, Option<&[f64]>, Option<&EdgeMask>, bool)) {
+        use crate::algo::linked::testing::{sparse, CASES};
+        for &(seed, n, m) in CASES {
+            let (t, mask) = sparse(seed, n, m);
+            let w: Vec<f64> = (0..t.n_edges()).map(|e| (e * 7 % 5) as f64).collect();
+            for weights in [None, Some(w.as_slice())] {
+                for mask in [None, Some(&mask)] {
+                    for parallel in [false, true] {
+                        f(&t, weights, mask, parallel);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unit_weights_change_no_label() {
+        each_case(|t, weights, mask, parallel| {
+            if weights.is_some() {
+                return;
+            }
+            for w in [1.0, 2.5] {
+                let w = vec![w; t.n_edges()];
+                assert_eq!(
+                    label_propagation_weighted(t, &w, mask, 30, Some(5), parallel),
+                    label_propagation(t, mask, 30, Some(5), parallel)
+                );
+            }
+        });
+    }
+
+    /// An edge of weight 0 casts no vote: the run is the one without it.
+    #[test]
+    fn a_weight_of_zero_is_no_edge() {
+        each_case(|t, weights, mask, parallel| {
+            let (Some(w), None) = (weights, mask) else {
+                return;
+            };
+            let kept = EdgeMask::from_bools(&w.iter().map(|&w| w > 0.0).collect::<Vec<_>>());
+            assert_eq!(
+                label_propagation_weighted(t, w, None, 30, Some(5), parallel).labels,
+                label_propagation_weighted(t, w, Some(&kept), 30, Some(5), parallel).labels
+            );
+        });
+    }
+
+    /// What the result of a run from known labels must be, whatever the
+    /// order: fixed labels stay, a node has a label exactly when a path joins
+    /// it to a known one, every label is a given one, and once converged (in
+    /// the serial run) no node that may change has a neighbouring label with
+    /// more votes than its own.
+    #[test]
+    fn known_labels_spread_as_far_as_they_reach() {
+        each_case(|t, weights, mask, parallel| {
+            let n = t.n_nodes();
+            for every in [1, 7, 50, n + 1] {
+                let known: Vec<Option<u32>> = (0..n)
+                    .map(|v| (v % every == every / 2).then_some((v * 13 % 5) as u32 * 1_000_000))
+                    .collect();
+                for fixed in [true, false] {
+                    let from = |known: &[Option<u32>]| {
+                        label_propagation_from(
+                            t,
+                            weights,
+                            mask,
+                            known,
+                            fixed,
+                            50,
+                            Some(3),
+                            parallel,
+                        )
+                    };
+                    let run = from(&known);
+                    let kept = |e: usize| {
+                        mask.is_none_or(|m| m.keep(e as u32)) && weights.is_none_or(|w| w[e] > 0.0)
+                    };
+                    let keep: Vec<bool> = (0..t.n_edges()).map(kept).collect();
+                    let keep = EdgeMask::from_bools(&keep);
+                    let component = crate::algo::connected_components_weak(t, Some(&keep));
+                    let mut reached = std::collections::HashSet::new();
+                    for (v, l) in known.iter().enumerate() {
+                        if l.is_some() {
+                            reached.insert(component[v]);
+                        }
+                    }
+                    for v in 0..n {
+                        let l = run.labels[v];
+                        assert_eq!(l != NO_LABEL, reached.contains(&component[v]));
+                        assert!(l == NO_LABEL || known.contains(&Some(l)));
+                        if fixed && known[v].is_some() {
+                            assert_eq!(Some(l), known[v]);
+                        }
+                    }
+                    if parallel || !run.converged {
+                        continue;
+                    }
+                    let inc = t.incoming();
+                    for u in (0..n as u32).filter(|&u| !fixed || known[u as usize].is_none()) {
+                        let mut votes = std::collections::HashMap::<u32, f64>::new();
+                        let mut add =
+                            |v: u32, w: f64| *votes.entry(run.labels[v as usize]).or_default() += w;
+                        match weights {
+                            None => OneEach::new(t, inc, mask).each(u, |v, _| add(v, 1.0)),
+                            Some(w) => Weighted::new(t, inc, mask, w).each(u, &mut add),
+                        }
+                        let own = votes.get(&run.labels[u as usize]).copied();
+                        let most = votes.values().copied().reduce(f64::max);
+                        assert_eq!(own, most, "node {u}");
+                    }
+                }
+            }
+        });
+    }
+
+    /// Two cliques with a known node in each: the bridge's end has as many
+    /// votes for the other side's label when a sweep first meets it, and a
+    /// run that swept from the start could give it, and its clique, away.
+    #[test]
+    fn a_label_fills_its_own_clique() {
+        let t = two_cliques();
+        let mut known = vec![None; 8];
+        known[0] = Some(40);
+        known[7] = Some(9);
+        for fixed in [true, false] {
+            for parallel in [false, true] {
+                for seed in 0..50 {
+                    let run = label_propagation_from(
+                        &t,
+                        None,
+                        None,
+                        &known,
+                        fixed,
+                        20,
+                        Some(seed),
+                        parallel,
+                    );
+                    assert!(run.converged);
+                    assert_eq!(run.labels, [40, 40, 40, 40, 9, 9, 9, 9], "seed {seed}");
                 }
             }
         }

@@ -224,7 +224,7 @@ async fn algorithms_errors() {
         (
             "SELECT * FROM algorithms(karate, degree(karate))",
             "algorithms(): degree() takes its parameters by name, as name => value; got karate. \
-             The graph is algorithms()'s first argument only: write degree(direction => 'out')",
+             The graph is algorithms()'s first argument only: write degree(direction => 'out', normalized => false)",
         ),
         (
             "SELECT * FROM algorithms(karate, pagerank(dampng => 0.9))",
@@ -489,7 +489,7 @@ async fn weight_errors() {
         ),
         (
             "SELECT * FROM degree(lesmis, weight => weight)",
-            "degree() has no parameter 'weight'. Its parameters are: direction",
+            "degree() has no parameter 'weight'. Its parameters are: direction, normalized",
         ),
         (
             "SELECT * FROM pagerank(karate, weight => weight)",
@@ -625,6 +625,11 @@ bipartite_sets,traversal
 max_matching,traversal
 modularity,traversal
 community_stats,traversal
+mixing_matrix,traversal
+rich_club,traversal
+betweenness_subset,traversal
+edge_betweenness_subset,traversal
+group_betweenness,traversal
 algorithms,combinator
 weakly_connected_component,algorithm
 strongly_connected_component,algorithm
@@ -681,7 +686,7 @@ algorithm,26
 combinator,1
 layout,2
 statistic,7
-traversal,20
+traversal,25
 "
     );
     assert_eq!(
@@ -690,10 +695,10 @@ traversal,20
             "SELECT name FROM ursa_functions() WHERE array_has(directions, 'in') ORDER BY name"
         )
         .await,
-        "name\nall_shortest_paths\navg_neighbor_degree\navg_path_length\nbetweenness\nbipartite_projection\ncloseness\ndegree\ndensity\n\
-         describe\ndiameter\ndistances\neccentricity\nedge_betweenness\nefficiency\neigenvector\n\
-         harmonic\nhop\nk_shortest_paths\nkatz\nlongest_path\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\nnode_similarity\npagerank\n\
-         personalized_pagerank\nshortest_path\nstrength\n\
+        "name\nall_shortest_paths\navg_neighbor_degree\navg_path_length\nbetweenness\nbetweenness_subset\nbipartite_projection\ncloseness\ndegree\ndensity\n\
+         describe\ndiameter\ndistances\neccentricity\nedge_betweenness\nedge_betweenness_subset\nefficiency\neigenvector\n\
+         group_betweenness\nharmonic\nhop\nk_shortest_paths\nkatz\nlongest_path\nmax_flow\nmax_flow_edges\nmin_cut\nneighbors_agg\nnode_similarity\npagerank\n\
+         personalized_pagerank\nrandom_walk\nshortest_path\nstrength\n\
          topological_sort\n"
     );
     // A traversal's node ids are required, but for find_cycle's and node_similarity's; its outputs have the graph's id
@@ -730,6 +735,11 @@ random_walk,seeds,node ids,required
 random_walk,steps,integer,required
 random_walk,walks_per_node,integer,1
 random_walk,random_seed,integer or NULL,NULL
+random_walk,weight,expression,NULL
+random_walk,direction,string,'out'
+random_walk,return_factor,number,1.0
+random_walk,in_out_factor,number,1.0
+random_walk,restart,number,0.0
 random_walk,exclude,node ids,NULL
 random_walk,exclude_edges,query,NULL
 induced_edges,nodes,node ids,required
@@ -817,6 +827,31 @@ community_stats,communities,query,required
 community_stats,weight,expression,NULL
 community_stats,exclude,node ids,NULL
 community_stats,exclude_edges,query,NULL
+mixing_matrix,values,query,NULL
+mixing_matrix,attribute,expression,NULL
+mixing_matrix,direction,string,'out'
+mixing_matrix,exclude,node ids,NULL
+mixing_matrix,exclude_edges,query,NULL
+rich_club,exclude,node ids,NULL
+rich_club,exclude_edges,query,NULL
+betweenness_subset,source,node ids,required
+betweenness_subset,target,node ids,required
+betweenness_subset,weight,expression,NULL
+betweenness_subset,direction,string,'out'
+betweenness_subset,exclude,node ids,NULL
+betweenness_subset,exclude_edges,query,NULL
+edge_betweenness_subset,source,node ids,required
+edge_betweenness_subset,target,node ids,required
+edge_betweenness_subset,weight,expression,NULL
+edge_betweenness_subset,direction,string,'out'
+edge_betweenness_subset,exclude,node ids,NULL
+edge_betweenness_subset,exclude_edges,query,NULL
+group_betweenness,nodes,node ids,required
+group_betweenness,weight,expression,NULL
+group_betweenness,direction,string,'out'
+group_betweenness,normalized,boolean,false
+group_betweenness,exclude,node ids,NULL
+group_betweenness,exclude_edges,query,NULL
 "
     );
     assert_eq!(
@@ -900,6 +935,21 @@ community_stats,size,Int64
 community_stats,internal_weight,Float64
 community_stats,cut_weight,Float64
 community_stats,conductance,Float64
+mixing_matrix,source_value,the values' type
+mixing_matrix,target_value,the values' type
+mixing_matrix,edges,Int64
+mixing_matrix,share,Float64
+rich_club,degree,Int64
+rich_club,nodes,Int64
+rich_club,edges,Int64
+rich_club,rich_club,Float64
+betweenness_subset,id,Int64 or Utf8
+betweenness_subset,betweenness_subset,Float64
+edge_betweenness_subset,src,Int64 or Utf8
+edge_betweenness_subset,dst,Int64 or Utf8
+edge_betweenness_subset,edge,Int64
+edge_betweenness_subset,edge_betweenness_subset,Float64
+group_betweenness,group_betweenness,Float64
 "
     );
     assert_eq!(
@@ -997,7 +1047,8 @@ async fn trivial_layouts_are_hidden() {
                induced_edges, max_flow, max_flow_edges, min_cut, personalized_pagerank, \
                topological_sort, find_cycle, longest_path, node_similarity, \
                k_shortest_paths, all_shortest_paths, bipartite_projection, bipartite_sets, \
-               max_matching, modularity, community_stats, algorithms";
+               max_matching, modularity, community_stats, mixing_matrix, rich_club, \
+               betweenness_subset, edge_betweenness_subset, group_betweenness, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
     let unknown_nested = |name: &str| {

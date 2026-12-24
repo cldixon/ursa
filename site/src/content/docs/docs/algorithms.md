@@ -37,12 +37,13 @@ Parameters are named, and every one has a default: `pagerank(karate, damping => 
 
 What there is:
 
-- **Centrality:** `pagerank`, `degree`, `strength` (weighted degree), `betweenness`, `closeness`, `harmonic`, `eigenvector`, `katz`, `hits` (hubs and authorities), and `edge_betweenness` for edges (below).
+- **Centrality:** `pagerank`, `degree`, `strength` (weighted degree), `betweenness`, `closeness`, `harmonic`, `eigenvector`, `katz`, `hits` (hubs and authorities), and `edge_betweenness` for edges (below). `betweenness_subset` and `edge_betweenness_subset` count only the paths between two sets of nodes, and `group_betweenness` scores a set as one ([below](#betweenness-between-two-sets)). [Normalized scores](#normalized-scores) compare across graphs.
 - **Communities and components:** `leiden`, `louvain`, `label_propagation` and `connected_components`, and two that score communities from anywhere, `modularity` and `community_stats` ([below](#communities)).
 - **Structure:** `triangle_count`, `clustering_coefficient` (weighted too) and `avg_neighbor_degree`.
 - **Backbone:** `spanning_tree`, the lightest or heaviest edges that keep the graph connected (below).
 - **Weak points:** `articulation_points`, `bridges`, `core_number` and `robustness`, the network's attack curve (below).
 - **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter`, `efficiency`, `transitivity`, `assortativity` and `describe`. `describe` counts the components only with `full => true`; otherwise its `n_components` is NULL.
+- **Who links to whom:** `assortativity` by a value of the nodes, `mixing_matrix` and `rich_club` ([below](#do-nodes-link-to-nodes-like-themselves)).
 - **Neighbour aggregation:** `neighbors_agg`, a value of each node aggregated over its neighbours.
 - **Layouts:** `layout_fa2` and `layout_fr`, a position (`x`, `y`) for each node.
 - **Traversals:** `hop`, `random_walk`, `shortest_path`, `distances` and `induced_edges` (below).
@@ -70,7 +71,7 @@ ursa: diameter() followed out-edges, the default direction, and no edge of karat
 
 Pass `direction => 'out'` to keep the directed answer without the notice.
 
-Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `leiden`, `label_propagation`, `modularity`, `community_stats`, `articulation_points`, `bridges`, `spanning_tree`, `core_number` and `robustness` read the graph as undirected.
+Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `leiden`, `label_propagation`, `modularity`, `community_stats`, `articulation_points`, `bridges`, `spanning_tree`, `core_number`, `robustness` and `rich_club` read the graph as undirected.
 
 ## Weights
 
@@ -100,7 +101,7 @@ LIMIT 3;
 
 The weight can be any expression over the edge columns, such as `weight => log10(1 + weight)`. Weights must be non-negative and not null. The graph index does not depend on the weight, so trying several weightings reuses one index.
 
-What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz`, `louvain`, `leiden`, `modularity` and `community_stats` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `closeness`, `harmonic`, `shortest_path`, `k_shortest_paths`, `all_shortest_paths` and `distances`. `spanning_tree` adds its edges' weights up: a cost to keep low, or with `objective => 'max'` a strength to keep high. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
+What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz`, `louvain`, `leiden`, `label_propagation`, `modularity` and `community_stats` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `betweenness_subset`, `edge_betweenness_subset`, `group_betweenness`, `closeness`, `harmonic`, `shortest_path`, `k_shortest_paths`, `all_shortest_paths` and `distances`. `spanning_tree` adds its edges' weights up: a cost to keep low, or with `objective => 'max'` a strength to keep high. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
 
 ```sql
 SELECT id, round(betweenness, 1) AS betweenness
@@ -204,7 +205,72 @@ ORDER BY conductance;
 └───────────┴───────┴─────────────────┴────────────┴─────────────┘
 ```
 
-What to expect at the edges:
+### Start from labels you know
+
+Often some nodes are known already: these accounts are fraud, those are fine, and the question is what the network says about the rest. `label_propagation` takes the known ones as `labels`, a query of each node's id and its label. Here only the two leaders of the karate club have a side, and the ties give one to everyone else:
+
+```sql
+SELECT club, label_propagation AS side, count(*) AS members
+FROM label_propagation(karate, labels => (SELECT id, club FROM members WHERE id IN (0, 33)), seed => 1)
+JOIN members USING (id)
+GROUP BY club, side
+ORDER BY club, side;
+```
+
+```text
+┌─────────┬─────────┬─────────┐
+│  club   │  side   │ members │
+│  Utf8   │  Utf8   │  Int64  │
+├─────────┼─────────┼─────────┤
+│ Mr. Hi  │ Mr. Hi  │      16 │
+│ Mr. Hi  │ Officer │       1 │
+│ Officer │ Mr. Hi  │       4 │
+│ Officer │ Officer │      13 │
+└─────────┴─────────┴─────────┘
+```
+
+The column holds your labels, in their own type: strings, numbers, booleans, dates or times. First the labels spread outward one edge at a time, so a node starts from the known nodes nearest to it. Then the nodes vote in sweeps, as without `labels`: each takes the label most of its neighbours hold, until a sweep changes nothing. Where labels tie, a node keeps the one it has, and a node with none yet takes the first in sorted order.
+
+- **Known labels stay.** A node keeps the label you gave it. With `fixed => false` its neighbours can outvote it, for labels that may be wrong.
+- **A node no label reaches is NULL.** That is a node with no edge, or on a component where nothing is known. (igraph gives such nodes new labels of their own.)
+- **`weight`** makes a neighbour's vote count the weight of its edge, with or without `labels`. An edge of weight 0 casts no vote. Parallel edges vote once each, and a self-loop is two votes for the node's own label.
+
+### Finer communities, and yesterday's
+
+`louvain` works in levels: it groups the nodes, then groups the groups, until nothing gains. It returns the last level. `level => 0` returns the first and finest, `level => 1` the next, and each level's communities are unions of the one before's, so together they are a hierarchy:
+
+```sql
+SELECT count(DISTINCT fine) AS fine, count(DISTINCT final) AS final
+FROM algorithms(karate, fine => louvain(level => 0, seed => 1), final => louvain(seed => 1));
+```
+
+```text
+┌───────┬───────┐
+│ fine  │ final │
+│ Int64 │ Int64 │
+├───────┼───────┤
+│     8 │     4 │
+└───────┴───────┘
+```
+
+A level past the last returns the last, with a notice that says how many there are. So `level => 99` is the way to ask:
+
+```text
+ursa: louvain(level => 99): there are 2 levels, 0 to 1, so this is the last
+```
+
+Run on a graph that changes a little every day, `louvain` can group it quite differently each time, and it numbers the communities afresh. `initial` starts from a partition instead of single nodes, such as yesterday's result:
+
+<!-- skip -->
+```sql
+SELECT id, louvain FROM louvain(today, initial => (SELECT id, louvain FROM yesterday));
+```
+
+Nodes move from there only where that raises modularity, so the result scores no lower than the partition you gave. A community keeps the number most of its nodes came with. If one splits, the larger part keeps it, and new communities get numbers above the largest you gave. A node missing from the query, or with a NULL, starts alone. The numbers must be integers from 0, below 2^32, as `louvain`'s own are. Nodes leave a community one at a time, so a start that lumps much of the graph together may stay lumped: run without `initial` from time to time, and compare the two with `modularity`.
+
+`labels` and `initial` belong to one call, so neither goes inside `algorithms()`.
+
+### What to expect at the edges
 
 - **A graph in several pieces.** No community of `leiden` spans two connected components, whatever the resolution, and a node with no edge is a community of its own. Count those with more than one member with `GROUP BY leiden HAVING count(*) > 1`.
 - **A node without a label**, missing from the query or with a NULL one, is a community of its own to `modularity`, counted in `n_communities`. In `community_stats` it has no row, and its edges to a community count as leaving it. So one set of nodes, all with one label, gives that set's conductance against the rest.
@@ -285,6 +351,40 @@ LIMIT 4;
 
 Both stop as `pagerank` does (see below). `katz` converges only when `alpha` (0.1 by default) is below 1 over the largest eigenvalue of the adjacency; with a larger one the scores grow without bound, and the call stops after a few rounds with a notice that says so.
 
+## Normalized scores
+
+A raw betweenness or degree grows with the graph, so scores of two graphs do not compare. `normalized => true` divides by the most the score could be among as many nodes, with NetworkX's factors, for a graph of `n` nodes:
+
+| Function | Divided by | With `direction => 'both'` |
+| --- | --- | --- |
+| `degree` | `n - 1` | `n - 1` |
+| `betweenness` | `(n - 1)(n - 2)` | `(n - 1)(n - 2) / 2` |
+| `betweenness`, `endpoints => true` | `n(n - 1)` | `n(n - 1) / 2` |
+| `edge_betweenness` | `n(n - 1)` | `n(n - 1) / 2` |
+
+Every node of the graph counts in `n`, isolated ones and other components too; a node left out with `exclude` does not. `degree(g, normalized => true)` is degree centrality, a `DOUBLE` rather than an integer. Parallel edges and self-loops each count in a degree, so they can take it past 1. The default is `normalized => false`.
+
+`endpoints => true` counts the two ends of each shortest path as on it, so a node of `betweenness` also scores the pairs it is one of: one for each node it reaches and each node that reaches it (half that with `'both'`, where the two are the same pairs). An isolated node still scores 0.
+
+```sql
+SELECT id, degree, round(betweenness, 3) AS betweenness
+FROM degree(karate, direction => 'both', normalized => true)
+JOIN betweenness(karate, direction => 'both', normalized => true) USING (id)
+ORDER BY betweenness DESC
+LIMIT 3;
+```
+
+```text
+┌───────┬─────────────────────┬─────────────┐
+│  id   │       degree        │ betweenness │
+│ Int64 │       Float64       │   Float64   │
+├───────┼─────────────────────┼─────────────┤
+│     0 │ 0.48484848484848486 │       0.438 │
+│    33 │  0.5151515151515151 │       0.304 │
+│    32 │ 0.36363636363636365 │       0.145 │
+└───────┴─────────────────────┴─────────────┘
+```
+
 ## Eccentricity, radius and centre
 
 `eccentricity` gives each node the most edges on a shortest path from it to any node it reaches: how far it is from the farthest part of the network. The largest is the diameter, the smallest the radius, and the nodes at the radius are the centre, the places from which everywhere is quickest to reach:
@@ -361,7 +461,7 @@ A function whose default gives an answer that is not final says so in a notice: 
 - **`personalized_pagerank`** stops as `pagerank` does, with the same notice.
 - **`hits`** stops once a round changes the hub scores by less than `tol` (1e-8) in total, NetworkX's own stop, or at `max_iter => 100` rounds, with the same notice.
 - **`eigenvector`** and **`katz`** stop as `pagerank` does, once a round changes the scores by less than `tol` (1e-6) in total, or at `max_iter => 1000` rounds, with the same notice. NetworkX's stop is again node count × `tol`.
-- **`label_propagation`** sweeps until a sweep changes no label, or `max_iter => 100` sweeps, with the same notice if labels are still changing.
+- **`label_propagation`** sweeps until a sweep changes no label, or `max_iter => 100` sweeps, with the same notice if labels are still changing. The first spread of known `labels` is not a sweep, and always finishes.
 - **`diameter`** is exact by default when a breadth-first search from every node takes at most 2^30 node and edge visits (every graph of up to 4,096 nodes and 258,000 edges, more nodes on sparser graphs). On a larger graph it is a lower bound from 128 sources, with a notice that says so; `approximate => false` gives the exact diameter on any graph, and `approximate => true` always gives the bound, without a notice.
 
 An answer that is approximate because you asked for it, such as `betweenness(sample => 0.1)` or `avg_path_length(sample => 0.1)`, has no notice.
@@ -537,6 +637,52 @@ LIMIT 3;
 
 Like `bridges`, it runs on its own, not inside `algorithms`.
 
+### Betweenness between two sets
+
+`betweenness` counts the paths between every pair of nodes. `betweenness_subset` counts only those that start in one set, `source`, and end in another, `target`: which airports sit between Europe and South America, which services lie between the public ones and a database. Each set is a list, a query of one column or one id, a repeated id counts once, and a node may be in both. It searches once per source, so a few sources on a large graph cost a small part of what `betweenness` does. Between four members near the instructor and four near the president of the karate club:
+
+```sql
+SELECT id, round(betweenness_subset, 2) AS betweenness_subset
+FROM betweenness_subset(karate, source => [4, 5, 6, 16], target => [23, 24, 25, 27],
+                        direction => 'both')
+ORDER BY betweenness_subset DESC, id
+LIMIT 4;
+```
+
+```text
+┌───────┬────────────────────┐
+│  id   │ betweenness_subset │
+│ Int64 │      Float64       │
+├───────┼────────────────────┤
+│     0 │                8.0 │
+│    31 │               4.67 │
+│     2 │               2.44 │
+│     5 │                1.0 │
+└───────┴────────────────────┘
+```
+
+A row comes back for every node, 0 for one on no such path. A path's own ends do not count, but a source or a target on another pair's path does. A pair with no path between them, in different components, adds nothing, and self-loops are on no shortest path. Parallel edges are distinct paths, as in `betweenness`. The scores are NetworkX's `betweenness_centrality_subset(G, sources, targets)`, and with `direction => 'both'` they are halved as NetworkX halves them, so that every node in both sets gives `betweenness`. When the two sets share no node, double the score for the number of pairs. There is no `sample`: give fewer sources.
+
+`edge_betweenness_subset` is the same for edges, in `edge_betweenness`'s rows. A pair is split evenly over its shortest paths. NetworkX's `edge_betweenness_centrality_subset` gives the same values except past a node whose incoming edges carry different numbers of shortest paths: there it splits what goes on evenly over the edges.
+
+`group_betweenness` takes a set of `nodes` as one and returns one row: the pairs of other nodes whose shortest paths run through any node of the set, a pair counting the share of its paths that do. A path through two of the set counts once, so the score is not the sum of their betweenness. `normalized => true` gives it as a share of all the pairs of nodes outside the set, connected or not. The club's two leaders:
+
+```sql
+SELECT round(group_betweenness, 3) AS share
+FROM group_betweenness(karate, nodes => [0, 33], direction => 'both', normalized => true);
+```
+
+```text
+┌─────────┐
+│  share  │
+│ Float64 │
+├─────────┤
+│   0.685 │
+└─────────┘
+```
+
+It is NetworkX's `group_betweenness_centrality`, and searches once from every node outside the set. All three take `weight`, read as a distance, and `direction`.
+
 ## Spanning trees
 
 Which links are enough to keep everything connected? `spanning_tree` returns the minimum spanning tree: the edges of least total weight that leave every node connected to all it was connected to, reading the edges as undirected. With `objective => 'max'` it is the maximum spanning tree, of greatest total weight: the backbone of a dense network, which draws legibly where the whole does not. It returns one row per edge chosen, `src`, `dst` and `edge` as `bridges` does, then its `weight`, in edge-table order. The cast of Les Misérables has 254 ties, and 76 hold its 77 characters together. The strongest three:
@@ -613,7 +759,7 @@ ORDER BY weighted DESC;
 
 ## The whole network: transitivity and assortativity
 
-Two statistics describe how a network is wired, one row each. `transitivity` is the share of connected triples (two edges at a node) that close into a triangle, `nx.transitivity`, and `triangles` the number of triangles, each counted once, reading edges as undirected. `assortativity` is the correlation of the degrees at the two ends of an edge (Newman's degree assortativity, `nx.degree_assortativity_coefficient`): positive when hubs link to hubs, as in most social networks, and negative when hubs link to small nodes, as in route and technological networks. `direction => 'both'` reads the graph as undirected; the default, `'out'`, pairs each edge's source out-degree with its target in-degree. It is NULL when undefined, as on a graph whose nodes all have the same degree.
+Two statistics describe how a network is wired, one row each. `transitivity` is the share of connected triples (two edges at a node) that close into a triangle, `nx.transitivity`, and `triangles` the number of triangles, each counted once, reading edges as undirected. `assortativity` is the correlation of the degrees at the two ends of an edge (Newman's degree assortativity, `nx.degree_assortativity_coefficient`): positive when hubs link to hubs, as in most social networks, and negative when hubs link to small nodes, as in route and technological networks. `direction => 'both'` reads the graph as undirected; the default, `'out'`, pairs each edge's source out-degree with its target in-degree. It is NULL when undefined, as on a graph whose nodes all have the same degree. Given a value for each node, it compares that instead of the degrees ([below](#do-nodes-link-to-nodes-like-themselves)).
 
 ```sql
 SELECT round(t.transitivity, 4) AS transitivity, t.triangles,
@@ -650,6 +796,78 @@ FROM efficiency(karate, direction => 'both') a,
 ```
 
 Like `avg_path_length`, it searches from every node; `sample => 0.1` estimates it from a tenth of them.
+
+## Do nodes link to nodes like themselves?
+
+Degree is one way for two nodes to be alike. Give `assortativity` a value for each node and it compares that instead: the same country, the same club, a similar size. The values come from a query, `values => (SELECT id, value FROM ...)`, or from an expression over the graph's node table, `attribute => club`. `mixing_matrix` takes the same two, and counts the edges between each pair of values:
+
+```sql
+SELECT source_value, target_value, edges, round(share, 3) AS share
+FROM mixing_matrix(karate, direction => 'both', values => (SELECT id, club FROM members));
+```
+
+```text
+┌──────────────┬──────────────┬───────┬─────────┐
+│ source_value │ target_value │ edges │  share  │
+│     Utf8     │     Utf8     │ Int64 │ Float64 │
+├──────────────┼──────────────┼───────┼─────────┤
+│ Mr. Hi       │ Mr. Hi       │    70 │   0.449 │
+│ Mr. Hi       │ Officer      │    11 │   0.071 │
+│ Officer      │ Mr. Hi       │    11 │   0.071 │
+│ Officer      │ Officer      │    64 │    0.41 │
+└──────────────┴──────────────┴───────┴─────────┘
+```
+
+```sql
+SELECT round(assortativity, 4) AS by_club
+FROM assortativity(karate, direction => 'both', values => (SELECT id, club FROM members));
+```
+
+```text
+┌─────────┐
+│ by_club │
+│ Float64 │
+├─────────┤
+│  0.7175 │
+└─────────┘
+```
+
+Few friendships cross between the sides the club split into, so the coefficient is high. What it means depends on the values:
+
+- **Categories** give Newman's coefficient, NetworkX's `attribute_assortativity_coefficient`: 1 when every edge stays inside a category, 0 when as many do as chance would put there, and negative when fewer do.
+- **Numbers** give the correlation of the values at the two ends of an edge, NetworkX's `numeric_assortativity_coefficient`: positive when large links to large.
+
+A column of numbers is read as numbers, and any other type (strings, booleans, dates) as categories. Numbers that only name a category, such as a department code, need `kind => 'categorical'`.
+
+What the two functions count:
+
+- **Direction.** `'out'`, the default, counts every edge row, from its source's value to its target's: parallel rows and self-loops too. `'both'` reads the graph as undirected, one edge for each pair of nodes and no self-loops, and each edge from both ends. The matrix is then symmetric, and an edge between two nodes of one value counts twice in `edges`, as in NetworkX's `attribute_mixing_matrix`: the 35 friendships inside Mr. Hi's side are 70 above. `share` sums to 1 either way.
+- **A node without a value**, missing from the query or with a NULL one: its edges are left out, and a notice says how many. NetworkX makes a category of the missing value instead; for that, give them one, `attribute => coalesce(club, 'none')`.
+- **Isolated nodes** have no edge, so they count for nothing, and a graph in several pieces is read as one.
+- **Undefined.** With no edge left, or with one value at every end, the coefficient is NULL. The matrix has no row for a pair of values that no edge joins, and none at all with no edge left.
+
+`rich_club` asks about degree in another way: are the best-connected nodes connected to each other? For each `degree`, `nodes` is how many nodes have more neighbours than that, `edges` how many edges join two of them, and `rich_club` the share of their pairs that are joined:
+
+```sql
+SELECT degree, nodes, edges, round(rich_club, 3) AS rich_club
+FROM rich_club(karate)
+WHERE degree IN (0, 2, 4, 8, 12);
+```
+
+```text
+┌────────┬───────┬───────┬───────────┐
+│ degree │ nodes │ edges │ rich_club │
+│ Int64  │ Int64 │ Int64 │  Float64  │
+├────────┼───────┼───────┼───────────┤
+│      0 │    34 │    78 │     0.139 │
+│      2 │    22 │    55 │     0.238 │
+│      4 │    10 │    22 │     0.489 │
+│      8 │     5 │     5 │       0.5 │
+│     12 │     2 │     0 │       0.0 │
+└────────┴───────┴───────┴───────────┘
+```
+
+The members with more than 8 friends are only partly friends with each other, and the two best connected, the instructor and the president, are not friends at all. It reads the graph as undirected, one edge for each pair of nodes and no self-loops, and equals `nx.rich_club_coefficient(U, normalized=False)`. There is a row for every degree from 0, whether or not a node has it, for as long as two nodes have more; an isolated node is in none. The coefficient is not normalized. Nodes of high degree are likelier to be joined in a random graph too, so a rise alone does not make a club: that takes a comparison with random graphs of the same degrees, which Ursa does not make yet.
 
 ## What if a node or an edge closed?
 
@@ -1018,7 +1236,7 @@ ORDER BY distance;
 
 ### personalized_pagerank
 
-`personalized_pagerank` is PageRank whose random jumps all land on a set of seed nodes, instead of anywhere in the graph. A node's score is then how much of a walk that keeps restarting from the seeds ends up at it: a ranking of the whole network by how close each node is to the seeds, counting every route and not just the shortest. It answers "which airports are most within reach of Gunnison", or "which accounts sit nearest these known ones". It takes `seeds` as `hop` does (an id, a list or a query) and returns one `(id, personalized_pagerank)` row per node, the scores summing to 1; each seed weighs the same. On the routes above, from Gunnison:
+`personalized_pagerank` is PageRank whose random jumps all land on a set of seed nodes, instead of anywhere in the graph. A node's score is then how much of a walk that keeps restarting from the seeds ends up at it: a ranking of the whole network by how close each node is to the seeds, counting every route and not just the shortest. It answers "which airports are most within reach of Gunnison", or "which accounts sit nearest these known ones". It takes `seeds` as `hop` does (an id, a list or a query) and returns one `(id, personalized_pagerank)` row per node, the scores summing to 1. Each seed weighs the same, however often it is listed, unless `seeds` is a query of two columns, ids then weights. On the routes above, from Gunnison:
 
 ```sql
 SELECT id, round(personalized_pagerank, 3) AS score
@@ -1042,6 +1260,27 @@ ORDER BY score DESC;
 ```
 
 Denver comes first: Gunnison's only route goes there, so every walk from Gunnison passes through it, and Denver's traffic is the heaviest. O'Hare, Denver's busiest link, is next, ahead of Gunnison itself, which keeps what the jumps bring back to it. The rest follow by how much traffic reaches them from Denver. Plain `pagerank` would rank the network as a whole; this ranks it as seen from Gunnison. `damping` (0.85), `max_iter` (100), `tol` (1e-6) and `weight` are `pagerank`'s, and so is the stop, with a notice if `max_iter` comes first. A dangling node's score goes back to the seeds, as NetworkX's `pagerank(G, personalization=...)` sends it. With `direction => 'both'` the graph is read as undirected.
+
+A walk that should start at some seeds more often than at others takes their weights as a second column: `seeds => (SELECT id, weight FROM ...)`. The jumps, and the score of a dangling node, land on each seed in proportion to its weight, as NetworkX's `personalization={id: weight}`. Weights are any non-negative numbers, not only shares. A repeated seed's weights add up, a seed of weight 0 is none, and the weight of an id that is not in the graph is left out of the total, with a notice. A negative or NULL weight is an error, and so are weights that are all 0. From Gunnison three times as often as from Palm Beach:
+
+```sql
+SELECT id, round(personalized_pagerank, 3) AS score
+FROM personalized_pagerank(flights, weight => passengers,
+                           seeds => (SELECT * FROM (VALUES ('GUC', 3), ('PBI', 1)) AS s(id, weight)))
+ORDER BY score DESC
+LIMIT 3;
+```
+
+```text
+┌──────┬─────────┐
+│  id  │  score  │
+│ Utf8 │ Float64 │
+├──────┼─────────┤
+│ DEN  │   0.269 │
+│ ORD  │   0.216 │
+│ JFK  │   0.161 │
+└──────┴─────────┘
+```
 
 ### node_similarity
 
@@ -1420,6 +1659,62 @@ SELECT * FROM max_matching(papers);
 ```sql
 SELECT * FROM random_walk(karate, seeds => [0, 1], steps => 4, walks_per_node => 2, random_seed => 7);
 ```
+
+Step 0 is the seed. By default a step takes any out-edge of the node it is at, all as likely. The options change that:
+
+| Option | What it does |
+| --- | --- |
+| `weight => …` | Takes an edge with probability in proportion to its weight. An edge of weight 0 is never taken. |
+| `direction => …` | Follows out-edges (`'out'`, the default), in-edges (`'in'`), or both (`'both'`). |
+| `restart => …` | Jumps back to the walk's seed with this probability at each step, instead of following an edge: a random walk with restart. |
+| `return_factor => …` | node2vec's *p*. Above 1, a walk steps straight back to the node it came from less often; below 1, more often. |
+| `in_out_factor => …` | node2vec's *q*. Above 1, a walk stays near the node it came from; below 1, it moves outward more often. |
+
+How often walks with restart visit each node says how close it is to the seed, counting every route. The characters nearest Marius, by how often they share a scene:
+
+```sql
+SELECT id, count(*) AS visits
+FROM random_walk(lesmis, seeds => ['Marius'], steps => 20, walks_per_node => 1000,
+                 weight => weight, direction => 'both', restart => 0.15, random_seed => 7)
+WHERE id <> 'Marius'
+GROUP BY id ORDER BY visits DESC, id LIMIT 5;
+```
+
+```text
+┌──────────────┬────────┐
+│      id      │ visits │
+│     Utf8     │ Int64  │
+├──────────────┼────────┤
+│ Valjean      │   2072 │
+│ Cosette      │   1463 │
+│ Courfeyrac   │   1051 │
+│ Enjolras     │   1026 │
+│ Gillenormand │    846 │
+└──────────────┴────────┘
+```
+
+`personalized_pagerank` computes the same kind of score exactly, without sampling; use the walks when you want the routes themselves. A restart is a step like any other: its row's `id` is the seed, and it counts towards `steps`.
+
+`return_factor` and `in_out_factor` make each step depend on the one before, as in node2vec. At node `v`, having come from `t`, an edge to `x` counts for its weight (1 without a weight) times
+
+- 1 / `return_factor` if `x` is `t`;
+- 1 if `x` is a neighbour of `t`: a node the walk could have stepped to from `t`. That is an edge from `t` to `x` with `'out'`, from `x` to `t` with `'in'`, and either with `'both'`. An edge of weight 0 is enough here;
+- 1 / `in_out_factor` for any other `x`.
+
+The first step, and the step after a restart, have no node before them and ignore both factors. To train node embeddings, write the walks to a Parquet file, one row per walk: the list of ids is the sentence a word2vec trainer takes.
+
+```sql
+COPY (
+  SELECT walk_id, array_agg(id ORDER BY step) AS walk
+  FROM random_walk(karate, seeds => (SELECT id FROM karate.nodes), steps => 80, walks_per_node => 10,
+                   direction => 'both', return_factor => 0.5, in_out_factor => 2, random_seed => 42)
+  GROUP BY walk_id
+) TO 'walks.parquet';
+```
+
+A walk stops early at a node with no edge to follow: no out-edges with `'out'`, an isolated node, or edges that all weigh 0. With `restart`, it stops there too, unless that step is a restart. A walk never leaves its seed's component. Parallel edges are each a way to go, so they add up. With `'both'`, two nodes joined both ways are joined by two edges, and a self-loop, which leads back to its own node, counts twice. The same `random_seed` gives the same walks on any number of threads.
+
+The options are those of GDS's `gds.randomWalk` (`returnFactor`, `inOutFactor`, `relationshipWeightProperty`), igraph's `random_walk(weights=, mode=)` and node2vec; NetworkX has no random walks.
 
 ### induced_edges
 

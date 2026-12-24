@@ -20,7 +20,8 @@
 //! [`GraphAlgorithmNode`]), planned as a derived table and run when the node
 //! runs, as a traversal's node ids are. Its column types are checked here: the
 //! ids integers or strings, the values numbers, or strings, dates or times for
-//! `count`, `n_unique`, `min` and `max`.
+//! `count`, `n_unique`, `min` and `max`. The labels of `label_propagation`
+//! (`labels =>`) and `louvain` (`initial =>`) are such a query too.
 //!
 //! ## Node ids as child plans
 //!
@@ -317,7 +318,8 @@ impl RelationPlanner for GraphFunctions {
             // optional ones (URSA-163).
             Target::Function(spec)
                 if spec.reads_attribute()
-                    || (functions::takes_node_weights(spec) && gives_values(&rest, context)) =>
+                    || (functions::takes_node_weights(spec)
+                        && gives_values(spec, &rest, context)) =>
             {
                 let nodes = |c: &dyn RelationPlannerContext| {
                     self.table_source(&TableReference::partial(graph.name.as_str(), "nodes"), c)
@@ -332,11 +334,21 @@ impl RelationPlanner for GraphFunctions {
             Target::Function(spec) => {
                 // Node values given as NULL are none.
                 let rest = match functions::takes_node_weights(spec) {
-                    true => without_values(rest, context),
+                    true => without_values(spec, rest, context),
                     false => rest,
                 };
                 let (call, weight, assumed_direction) =
                     resolve_call(spec, rest, context, &mut weights, "")?;
+                if let Call::Assortativity { kind, .. } = call {
+                    if kind != "auto" {
+                        return Err(plan(format!(
+                            "{f}(kind => '{kind}') says what the node values are, and there are \
+                             none: give values => {VALUES_QUERY} or attribute => <expr>. Without \
+                             them {f}() compares degrees",
+                            f = spec.name
+                        )));
+                    }
+                }
                 let outputs = functions::outputs(spec)
                     .iter()
                     .enumerate()
@@ -377,7 +389,10 @@ impl RelationPlanner for GraphFunctions {
             }
             Target::Algorithms => (algorithms(rest, context, &mut weights)?, true),
             Target::Traversal(spec) => {
-                let node = traversal_node(spec, &graph, edges, vertices, rest, context)?;
+                let nodes = |c: &dyn RelationPlannerContext| {
+                    self.table_source(&TableReference::partial(graph.name.as_str(), "nodes"), c)
+                };
+                let node = traversal_node(spec, &graph, edges, vertices, rest, context, &nodes)?;
                 let node = match exclusions.plans(&node.graph, &node.id_type, spec.name, context)? {
                     Some((nodes, edges, excluded)) => {
                         node.with_exclusions(nodes, edges, excluded)?
@@ -423,7 +438,7 @@ fn planned(
 type NodeTable<'a> = dyn Fn(&dyn RelationPlannerContext) -> Result<Arc<dyn TableSource>> + 'a;
 
 /// The node for a call to `spec`, a function that reads node values
-/// (`neighbors_agg`), over the edge table `edges` of `graph`, with the
+/// (`neighbors_agg`) or labels (`label_propagation`), over the edge table `edges` of `graph`, with the
 /// arguments after the graph (see the module docs).
 #[allow(clippy::too_many_arguments)]
 fn values_node(
@@ -436,6 +451,11 @@ fn values_node(
     nodes: &NodeTable,
 ) -> Result<GraphAlgorithmNode> {
     let f = spec.name;
+    // The query's parameter: `values`, or the labels the function takes.
+    let labels = functions::node_labels(spec).map(|p| p.name);
+    let query_param = labels.unwrap_or("values");
+    let query_form = labels.map_or(VALUES_QUERY, |_| LABELS_QUERY);
+    let second = labels.map_or("values", |_| "labels");
     // `values =>` and `attribute =>` are plans; the rest are literals.
     let mut values: Option<ast::Expr> = None;
     let mut attribute: Option<ast::Expr> = None;
@@ -449,8 +469,8 @@ fn values_node(
         {
             let name = context.normalize_ident(name.clone());
             let slot = match name.as_str() {
-                "values" => &mut values,
-                "attribute" => &mut attribute,
+                n if n == query_param => &mut values,
+                "attribute" if labels.is_none() => &mut attribute,
                 _ => {
                     literals.push(arg);
                     continue;
@@ -464,9 +484,10 @@ fn values_node(
         literals.push(arg);
     }
     let mut weights = WeightSet::new(edges.schema().as_ref().clone());
-    let (call, _, assumed_direction) = resolve_call(spec, literals, context, &mut weights, "")?;
+    let (mut call, weight, assumed_direction) =
+        resolve_call(spec, literals, context, &mut weights, "")?;
     // Node weights, as articulation_points takes them: numbers only.
-    let weighs = !spec.reads_attribute();
+    let weighs = !spec.reads_attribute() && labels.is_none();
     // Strings, dates and times are compared, not added.
     let by_order = matches!(
         call,
@@ -486,21 +507,8 @@ fn values_node(
         }
     };
     let (param, values) = match (values, attribute) {
-        (Some(_), Some(_)) => {
-            return Err(plan(format!(
-                "{f}() takes 'values' or 'attribute', not both: values => {VALUES_QUERY} is a \
-                 query of node ids and values, attribute => <expr> an expression over the \
-                 graph's node table"
-            )))
-        }
-        (None, None) => {
-            return Err(plan(format!(
-                "{f}() needs the value of each node: values => {VALUES_QUERY}, a query of node \
-                 ids and values, or attribute => <expr>, an expression over the graph's node \
-                 table. Write {}",
-                signature(spec)
-            )))
-        }
+        (Some(_), Some(_)) => return Err(values_and_attribute(f)),
+        (None, None) => return Err(no_values(f, &signature(spec))),
         (Some(ast::Expr::Subquery(query)), None) => {
             let values = context
                 .plan(TableFactor::Derived {
@@ -509,31 +517,18 @@ fn values_node(
                     alias: None,
                     sample: None,
                 })
-                .map_err(in_param("values"))?;
-            ("values", values)
+                .map_err(in_param(query_param))?;
+            (query_param, values)
         }
         (Some(other), None) => {
             return Err(plan(format!(
-                "{f}(values =>) must be a query of two columns, node ids then values, as \
-                 values => {VALUES_QUERY}; got {other}"
+                "{f}({query_param} =>) must be a query of two columns, node ids then {second}, \
+                 as {query_param} => {query_form}; got {other}"
             )))
         }
-        // `SELECT id, <expr> FROM <graph>.nodes`, planned here: the node
-        // table is not among the tables the statement names, which are all a
-        // subquery could read.
         (None, Some(expr)) => {
-            let table = TableReference::partial(graph.name.as_str(), "nodes");
-            let scan = LogicalPlanBuilder::scan(table.clone(), nodes(&*context)?, None)?.build()?;
-            let value = context
-                .sql_to_expr(expr, scan.schema())
-                .map_err(in_param("attribute"))?;
-            let values = LogicalPlanBuilder::from(scan)
-                .project(vec![
-                    Expr::Column(Column::new(Some(table), "id")),
-                    value.alias("value"),
-                ])
-                .and_then(LogicalPlanBuilder::build)
-                .map_err(in_param("attribute"))?;
+            let values =
+                attribute_values(graph, expr, context, nodes)?.map_err(in_param("attribute"))?;
             ("attribute", values)
         }
     };
@@ -541,7 +536,7 @@ fn values_node(
     let columns = schema.fields().len();
     if columns != 2 {
         return Err(plan(format!(
-            "{f}({param} =>) must be a query of two columns, node ids then values; it returns \
+            "{f}({param} =>) must be a query of two columns, node ids then {second}; it returns \
              {columns} columns"
         )));
     }
@@ -557,18 +552,48 @@ fn values_node(
             graph.name
         )));
     }
-    if weighs && !(value == &DataType::Null || can_cast_types(value, &DataType::Float64))
+    // An attribute to compare across edges: numbers or categories, by its
+    // type unless the call says which.
+    if let Call::Assortativity { kind, .. } = &mut call {
+        let ordered = kernels::is_ordered(value);
+        let numbers = value == &DataType::Null || can_cast_types(value, &DataType::Float64);
+        if !ordered && !numbers {
+            return Err(plan(format!(
+                "{f}({param} =>): the node values must be numbers or categories (strings, \
+                 booleans, dates or times); got a column of type {value}"
+            )));
+        }
+        if *kind == "numeric" && ordered {
+            return Err(plan(format!(
+                "{f}(kind => 'numeric') needs numbers, and the values are of type {value}; use \
+                 kind => 'categorical'"
+            )));
+        }
+        if *kind == "auto" {
+            *kind = match value {
+                DataType::Null => "numeric",
+                t if is_numeric(t) => "numeric",
+                DataType::Dictionary(_, t) if is_numeric(t) => "numeric",
+                _ => "categorical",
+            };
+        }
+    } else if weighs && !(value == &DataType::Null || can_cast_types(value, &DataType::Float64))
         || weighs && kernels::is_ordered(value)
     {
         return Err(plan(format!(
             "{f}({param} =>): the node {} must be numbers; got a column of type {value}",
-            match functions::orders_by_node_values(spec) {
+            match functions::kernel_takes_node_values(spec) {
                 true => "scores",
                 false => "weights",
             }
         )));
-    }
-    if kernels::is_ordered(value) {
+    } else if labels.is_some() {
+        if let Some(want) = kernels::refused_labels(&call, value) {
+            return Err(plan(format!(
+                "{f}({param} =>): the labels must be {want}; got a column of type {value}"
+            )));
+        }
+    } else if kernels::is_ordered(value) {
         if !by_order {
             let agg = call
                 .values()
@@ -599,27 +624,67 @@ fn values_node(
             name: o.name.to_string(),
             call,
             field,
-            weight: None,
+            weight,
             assumed_direction,
         })
         .collect();
     GraphAlgorithmNode::try_new(
         graph.name.clone(),
         Arc::new(edges.input),
-        None,
+        edges.weighted,
         edges.vertices,
         Some(Arc::new(values)),
         edges.source,
         edges.destination,
         edges.weights,
         outputs,
-        true,
+        is_per_node(spec),
         vertex_label(graph),
     )
 }
 
+/// The error of a call to `f` given both forms of node values.
+fn values_and_attribute(f: &str) -> DataFusionError {
+    plan(format!(
+        "{f}() takes 'values' or 'attribute', not both: values => {VALUES_QUERY} is a query of \
+         node ids and values, attribute => <expr> an expression over the graph's node table"
+    ))
+}
+
+/// The error of a call to `f` that needs node values and was given none.
+fn no_values(f: &str, signature: &str) -> DataFusionError {
+    plan(format!(
+        "{f}() needs the value of each node: values => {VALUES_QUERY}, a query of node ids and \
+         values, or attribute => <expr>, an expression over the graph's node table. Write \
+         {signature}"
+    ))
+}
+
+/// `attribute => <expr>` as the node values it stands for: `SELECT id, <expr>
+/// FROM <graph>.nodes`, planned here: the node table is not among the tables
+/// the statement names, which are all a subquery could read. The inner error
+/// is the expression's.
+fn attribute_values(
+    graph: &GraphDef,
+    expr: ast::Expr,
+    context: &mut dyn RelationPlannerContext,
+    nodes: &NodeTable,
+) -> Result<Result<LogicalPlan>> {
+    let table = TableReference::partial(graph.name.as_str(), "nodes");
+    let scan = LogicalPlanBuilder::scan(table.clone(), nodes(&*context)?, None)?.build()?;
+    Ok(context.sql_to_expr(expr, scan.schema()).and_then(|value| {
+        LogicalPlanBuilder::from(scan)
+            .project(vec![
+                Expr::Column(Column::new(Some(table), "id")),
+                value.alias("value"),
+            ])?
+            .build()
+    }))
+}
+
 /// The node for a call to the traversal `spec` over the edge table `edges` of
-/// `graph`, with the arguments after the graph.
+/// `graph`, with the arguments after the graph; `nodes` is the graph's node
+/// table, for an `attribute =>`.
 fn traversal_node(
     spec: &'static TraversalSpec,
     graph: &GraphDef,
@@ -627,8 +692,10 @@ fn traversal_node(
     vertices: Option<LogicalPlan>,
     args: Vec<FunctionArg>,
     context: &mut dyn RelationPlannerContext,
+    node_table: &NodeTable,
 ) -> Result<GraphTraversalNode> {
     let f = spec.name;
+    let mut attribute: Option<ast::Expr> = None;
     let mut weights = WeightSet::new(edges.schema().as_ref().clone());
     let mut literals = Vec::new();
     let node_params: Vec<&TraversalParam> = spec.node_params().collect();
@@ -664,6 +731,8 @@ fn traversal_node(
                 .position(|p| p.name == param.name)
                 .expect("a node parameter");
             nodes[i] = Some(expr);
+        } else if param.is_attribute() {
+            attribute = Some(expr).filter(|e| !is_null(e));
         } else if param.is_weight() {
             weights.add(f, expr, context)?;
         } else {
@@ -686,6 +755,18 @@ fn traversal_node(
             (n, _) => Ok(n),
         })
         .collect::<Result<Vec<_>>>()?;
+    // Node values are given one way or the other (`mixing_matrix`).
+    if spec.params.iter().any(TraversalParam::is_attribute) {
+        let values = node_params
+            .iter()
+            .zip(&nodes)
+            .any(|(p, n)| p.ty == TraversalParamType::Labels && n.is_some());
+        match (values, &attribute) {
+            (true, Some(_)) => return Err(values_and_attribute(f)),
+            (false, None) => return Err(no_values(f, &spec.signature())),
+            _ => {}
+        }
+    }
     let edges = edge_inputs(graph, edges, vertices, weights)?;
     let given_nodes: Vec<bool> = nodes.iter().map(Option::is_some).collect();
     let mut traversal =
@@ -706,6 +787,25 @@ fn traversal_node(
     let mut written = Vec::with_capacity(nodes.len());
     let mut from_query = Vec::with_capacity(nodes.len());
     for (p, expr) in node_params.iter().zip(nodes) {
+        let attribute = match p.ty {
+            TraversalParamType::Labels => attribute.take(),
+            _ => None,
+        };
+        if let Some(attribute) = attribute {
+            written.push(format!(
+                "(SELECT id, {attribute} FROM {}.nodes)",
+                graph.name
+            ));
+            from_query.push(true);
+            let values = attribute_values(graph, attribute, context, node_table)?;
+            inputs.push(Arc::new(values.map_err(|e| {
+                plan(format!(
+                    "{f}(attribute =>): {}",
+                    crate::user_message(&e).replace('\n', " ")
+                ))
+            })?));
+            continue;
+        }
         let Some(expr) = expr else {
             written.push("NULL".to_string());
             from_query.push(false);
@@ -900,8 +1000,10 @@ impl NodeIds<'_> {
                 self.pairs(param, query, context)
             }
             other if param.ty == TraversalParamType::Labels => Err(plan(format!(
-                "{f}({p} =>) must be a query of two columns, node ids then labels, as {p} => \
-                 {LABELS_QUERY}; got {other}"
+                "{f}({p} =>) must be a query of two columns, node ids then {}s, as {p} => {}; \
+                 got {other}",
+                param.label_word(),
+                param.labels_query()
             ))),
             ast::Expr::Subquery(query) => {
                 let subquery = context
@@ -918,7 +1020,22 @@ impl NodeIds<'_> {
                         ))
                     })?;
                 let columns = subquery.schema().fields().len();
-                if columns != 1 {
+                let weighted = param.ty == TraversalParamType::WeightedNodes;
+                if weighted && columns == 2 {
+                    let ty = subquery.schema().field(1).data_type();
+                    if !ty.is_numeric() && ty != &DataType::Null {
+                        return Err(plan(format!(
+                            "{f}({p} =>): the second column, the weight of each node, must be a \
+                             number; got a column of type {ty}"
+                        )));
+                    }
+                } else if weighted && columns != 1 {
+                    return Err(plan(format!(
+                        "{f}({p} =>) must be a query of one column of node ids, or of two, node \
+                         ids then weights, as {p} => {}; it returns {columns} columns",
+                        traversal::WEIGHTED_NODES_QUERY
+                    )));
+                } else if columns != 1 {
                     return Err(plan(format!(
                         "{f}({p} =>) must be a query of one column of node ids; it returns \
                          {columns} columns"
@@ -1120,9 +1237,15 @@ impl NodeIds<'_> {
     ) -> Result<LogicalPlan> {
         let (f, p) = (self.function, param.name);
         let (columns_of, example) = match param.ty {
-            TraversalParamType::Pairs => (" of node ids", PAIRS_QUERY),
-            TraversalParamType::Labels => (", node ids then labels", LABELS_QUERY),
-            _ => (", the source and destination ids of each edge", EDGES_QUERY),
+            TraversalParamType::Pairs => (" of node ids".to_string(), PAIRS_QUERY),
+            TraversalParamType::Labels => (
+                format!(", node ids then {}s", param.label_word()),
+                param.labels_query(),
+            ),
+            _ => (
+                ", the source and destination ids of each edge".to_string(),
+                EDGES_QUERY,
+            ),
         };
         let pairs = context
             .plan(TableFactor::Derived {
@@ -1507,6 +1630,15 @@ fn algorithms(
                 .map_err(|e| plan(format!("{prefix}{}", crate::user_message(&e))))?,
             None => nested_args,
         };
+        // The optional node values are one call's.
+        if functions::takes_node_weights(spec) && gives_values(spec, &nested_args, context) {
+            return Err(plan(format!(
+                "{prefix}{name}() given node values runs on its own: SELECT * FROM {}; join its \
+                 result on id",
+                signature(spec)
+            )));
+        }
+        let nested_args = without_values(spec, nested_args, context);
         let (call, weight, assumed_direction) =
             resolve_call(spec, nested_args, context, weights, &prefix)?;
         // DuckPGQ's names take 'out' as written, with no notice.
@@ -2739,35 +2871,38 @@ fn named_args(args: Vec<FunctionArg>) -> Vec<FunctionArg> {
         .collect()
 }
 
-/// `args` without `values =>` and `attribute =>`.
+/// `args` without `spec`'s optional node values (`values =>`, `attribute =>`,
+/// `labels =>`).
 fn without_values(
+    spec: &FunctionSpec,
     args: Vec<FunctionArg>,
     context: &dyn RelationPlannerContext,
 ) -> Vec<FunctionArg> {
     args.into_iter()
         .filter(|arg| match arg {
-            FunctionArg::Named { name, .. } => !matches!(
-                context.normalize_ident(name.clone()).as_str(),
-                "values" | "attribute"
-            ),
+            FunctionArg::Named { name, .. } => {
+                !functions::is_node_values(spec, &context.normalize_ident(name.clone()))
+            }
             _ => true,
         })
         .collect()
 }
 
-/// Whether `args` give node values: `values =>` or `attribute =>`, not
-/// NULL.
-fn gives_values(args: &[FunctionArg], context: &dyn RelationPlannerContext) -> bool {
+/// Whether `args` give `spec` node values: `values =>`, `attribute =>` or
+/// `labels =>`, not NULL.
+fn gives_values(
+    spec: &FunctionSpec,
+    args: &[FunctionArg],
+    context: &dyn RelationPlannerContext,
+) -> bool {
     args.iter().any(|arg| match arg {
         FunctionArg::Named {
             name,
             arg: FunctionArgExpr::Expr(expr),
             operator: FunctionArgOperator::RightArrow,
         } => {
-            matches!(
-                context.normalize_ident(name.clone()).as_str(),
-                "values" | "attribute"
-            ) && !matches!(expr, ast::Expr::Value(v) if v.value == Value::Null)
+            functions::is_node_values(spec, &context.normalize_ident(name.clone()))
+                && !matches!(expr, ast::Expr::Value(v) if v.value == Value::Null)
         }
         _ => false,
     })

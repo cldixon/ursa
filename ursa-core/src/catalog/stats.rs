@@ -12,8 +12,11 @@
 //! ([`Topology::undirected`]: one edge per distinct unordered pair, self-loops
 //! dropped) — which is what NetworkX reports for `G.to_undirected()`.
 
+use std::collections::HashMap;
+
 use crate::algo::connected_components_weak;
 use crate::algo::frontier::{Frontier, FrontierPool};
+use crate::algo::EdgeEnds;
 use crate::parallel::*;
 use crate::topology::{Direction, EdgeMask, Topology};
 
@@ -519,9 +522,6 @@ pub fn transitivity_from(triangles: &[u64], degree: &[u32]) -> Transitivity {
     }
 }
 
-/// Calls its argument with the degrees at the two ends of each edge.
-type EdgeEnds<'a> = Box<dyn Fn(&mut dyn FnMut(f64, f64)) + 'a>;
-
 /// Degree assortativity: the Pearson correlation of the degrees at the two
 /// ends of an edge (Newman 2002), `nx.degree_assortativity_coefficient`.
 /// Positive when hubs join hubs; negative when hubs join small nodes, as on
@@ -538,16 +538,12 @@ type EdgeEnds<'a> = Box<dyn Fn(&mut dyn FnMut(f64, f64)) + 'a>;
 /// graph's pairs are these swapped, and a correlation is symmetric, so `In`
 /// is `Out`; the spec takes only `'out'` and `'both'`.)
 pub fn assortativity(topo: &Topology, mask: Option<&EdgeMask>, dir: Direction) -> Option<f64> {
-    let n = topo.n_nodes();
-    // Calls `f(x, y)` with the degrees at the ends of each edge, in node
-    // order: twice, for the means and then the centred sums, so nothing is
-    // stored per edge.
-    let pairs: EdgeEnds<'_> = match dir {
+    match dir {
         Direction::Both => {
             let view = crate::algo::undirected_view(topo, mask);
-            Box::new(move |f: &mut dyn FnMut(f64, f64)| {
-                let adj = view.get();
-                for u in 0..n as u32 {
+            let adj = view.get();
+            pearson(|f| {
+                for u in 0..topo.n_nodes() as u32 {
                     let du = adj.degree(u) as f64;
                     for &v in adj.neighbors(u) {
                         f(du, adj.degree(v) as f64);
@@ -558,24 +554,34 @@ pub fn assortativity(topo: &Topology, mask: Option<&EdgeMask>, dir: Direction) -
         Direction::Out | Direction::In => {
             let out = crate::algo::degree(topo, mask, Direction::Out);
             let inc = crate::algo::degree(topo, mask, Direction::In);
-            Box::new(move |f: &mut dyn FnMut(f64, f64)| {
-                for u in 0..n as u32 {
-                    let du = f64::from(out[u as usize]);
-                    topo.for_each_neighbor(u, Direction::Out, mask, |v| {
-                        f(du, f64::from(inc[v as usize]));
-                    });
-                }
+            let ends = EdgeEnds::new(topo, mask, Direction::Out);
+            pearson(|f| {
+                ends.for_each(|u, v| f(f64::from(out[u as usize]), f64::from(inc[v as usize])))
             })
         }
-    };
-    // Two passes, means first, for accuracy; each sums in order.
+    }
+}
+
+/// The Pearson correlation of the pairs `(x, y)` that `pairs` calls its
+/// argument with, the same ones each time. `None` when it is undefined: no
+/// pair, or every `x` or every `y` the same.
+fn pearson(pairs: impl Fn(&mut dyn FnMut(f64, f64))) -> Option<f64> {
+    // Two passes, means first, for accuracy; each sums in order, and nothing
+    // is stored per pair.
     let (mut k, mut sx, mut sy) = (0u64, 0.0, 0.0);
+    // Whether the values vary is asked of them, not of their spread: the
+    // mean of equal values can differ from them by a rounding.
+    let mut first = None;
+    let (mut x_varies, mut y_varies) = (false, false);
     pairs(&mut |x, y| {
+        let (x0, y0) = *first.get_or_insert((x, y));
+        x_varies |= x != x0;
+        y_varies |= y != y0;
         k += 1;
         sx += x;
         sy += y;
     });
-    if k == 0 {
+    if !(x_varies && y_varies) {
         return None;
     }
     let (mx, my) = (sx / k as f64, sy / k as f64);
@@ -590,4 +596,140 @@ pub fn assortativity(topo: &Topology, mask: Option<&EdgeMask>, dir: Direction) -
         return None;
     }
     Some(sxy / (sxx * syy).sqrt())
+}
+
+/// [`attribute_assortativity`]'s result.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AttributeAssortativity {
+    /// From -1 to 1; `None` when it is undefined.
+    pub coefficient: Option<f64>,
+    /// The edges with an end that has no value, which are not counted.
+    pub left_out: u64,
+    /// The edges, those left out included.
+    pub edges: u64,
+}
+
+/// Assortativity by an attribute of the nodes (URSA-190), `values` one per
+/// node or `None`: whether an edge's two ends are alike in it.
+///
+/// Numbers: the Pearson correlation of the values at an edge's two ends,
+/// `nx.numeric_assortativity_coefficient`. `categorical`: Newman's
+/// coefficient, `(tr(e) - Σ a_i b_i) / (1 - Σ a_i b_i)`, with `e` the share
+/// of the edges between each two categories, `a` and `b` its row and column
+/// sums, `nx.attribute_assortativity_coefficient`; a value is then only the
+/// name of its category. An edge with an end that has no value is left out.
+/// Undefined with no edge left, or every end of the same value (every
+/// source or every target, for numbers), where NetworkX gives NaN.
+///
+/// The edges are those of [`assortativity`]: `Out` each kept row, source
+/// against target, and `Both` the simple undirected view, each edge once
+/// each way.
+pub fn attribute_assortativity(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    values: &[Option<f64>],
+    categorical: bool,
+    dir: Direction,
+) -> AttributeAssortativity {
+    assert_eq!(values.len(), topo.n_nodes(), "one value per node");
+    let ends = EdgeEnds::new(topo, mask, dir);
+    let (mut calls, mut left_out) = (0u64, 0u64);
+    ends.for_each(|u, v| {
+        calls += 1;
+        let known = values[u as usize].is_some() && values[v as usize].is_some();
+        left_out += u64::from(!known);
+    });
+    let coefficient = if categorical {
+        newman(&ends, values)
+    } else {
+        pearson(|f| {
+            ends.for_each(|u, v| {
+                if let (Some(x), Some(y)) = (values[u as usize], values[v as usize]) {
+                    f(x, y);
+                }
+            })
+        })
+    };
+    AttributeAssortativity {
+        coefficient,
+        left_out: ends.edges(left_out),
+        edges: ends.edges(calls),
+    }
+}
+
+/// Newman's assortativity coefficient of the categories `values` names, over
+/// `ends`. Counted in integers, so exact until the one division.
+fn newman(ends: &EdgeEnds, values: &[Option<f64>]) -> Option<f64> {
+    let mut codes: HashMap<u64, u32> = HashMap::new();
+    let category: Vec<Option<u32>> = values
+        .iter()
+        .map(|v| {
+            v.map(|x| {
+                let next = codes.len() as u32;
+                *codes.entry(x.to_bits()).or_insert(next)
+            })
+        })
+        .collect();
+    let (mut from, mut to) = (vec![0u64; codes.len()], vec![0u64; codes.len()]);
+    let (mut same, mut total) = (0u64, 0u64);
+    ends.for_each(|u, v| {
+        if let (Some(a), Some(b)) = (category[u as usize], category[v as usize]) {
+            from[a as usize] += 1;
+            to[b as usize] += 1;
+            same += u64::from(a == b);
+            total += 1;
+        }
+    });
+    // Both sides of the fraction, times total².
+    let total = i128::from(total);
+    let by_chance: i128 = from
+        .iter()
+        .zip(&to)
+        .map(|(&a, &b)| i128::from(a) * i128::from(b))
+        .sum();
+    let most = total * total - by_chance;
+    (most != 0).then(|| (i128::from(same) * total - by_chance) as f64 / most as f64)
+}
+
+#[cfg(test)]
+mod attribute_tests {
+    use super::*;
+
+    /// A category for every node on a path of 4 (0 - 1 - 2 - 3), and one
+    /// node without.
+    #[test]
+    fn categories_by_hand() {
+        let t = Topology::build(5, vec![0, 1, 2, 3], vec![1, 2, 3, 4]);
+        let club = [Some(7.0), Some(7.0), Some(1.0), Some(1.0), None];
+        // Out: e = [[1, 1], [0, 1]] / 3, a = (2, 1) / 3, b = (1, 2) / 3:
+        // (2/3 - 4/9) / (1 - 4/9) = 2/5.
+        let out = attribute_assortativity(&t, None, &club, true, Direction::Out);
+        assert_eq!(
+            out,
+            AttributeAssortativity {
+                coefficient: Some(0.4),
+                left_out: 1,
+                edges: 4
+            }
+        );
+        // Both: tr = 4/6, a = b = (1/2, 1/2): (2/3 - 1/2) / (1/2) = 1/3.
+        let both = attribute_assortativity(&t, None, &club, true, Direction::Both);
+        assert_eq!(both.coefficient, Some(1.0 / 3.0));
+        assert_eq!((both.left_out, both.edges), (1, 4));
+    }
+
+    /// The mean of three 0.1s is not 0.1, which must not look like a spread.
+    #[test]
+    fn one_value_is_undefined() {
+        let t = Topology::build(4, vec![0, 1, 2], vec![1, 2, 3]);
+        for value in [0.1, 1e300, 3.0] {
+            let values = vec![Some(value); 4];
+            for categorical in [false, true] {
+                for dir in [Direction::Out, Direction::Both] {
+                    let r = attribute_assortativity(&t, None, &values, categorical, dir);
+                    assert_eq!(r.coefficient, None, "{value} {categorical} {dir:?}");
+                }
+            }
+        }
+    }
 }
