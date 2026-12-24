@@ -506,6 +506,12 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
     ("source", &["src", "start_node", "from"]),
     ("target", &["dst", "end_node", "to"]),
     ("walks_per_node", &["walks", "num_walks", "n_walks"]),
+    ("return_factor", &["p", "returnfactor", "return_param"]),
+    ("in_out_factor", &["q", "inoutfactor", "in_out_param"]),
+    (
+        "restart",
+        &["restart_probability", "restart_prob", "teleport"],
+    ),
     ("damping", &["alpha", "damping_factor"]),
     ("direction", &["dir", "orientation"]),
     ("weight", &["weights", "weight_column"]),

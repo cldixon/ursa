@@ -130,7 +130,7 @@ pub use pagerank::{pagerank, pagerank_weighted, PageRank, PageRankParams};
 #[doc(hidden)]
 pub use pagerank::{pagerank_pull, pagerank_with_budget};
 pub use personalized::personalized_pagerank;
-pub use random_walk::{random_walk, random_walk_masked, Walks};
+pub use random_walk::{random_walk, random_walk_masked, random_walk_with, WalkOptions, Walks};
 pub use robustness::{attack, Attack, AttackOrder};
 pub use similarity::{
     node_similarity, pair_similarity, pairs_sharing_a_neighbor, NeighborLists, SharedPair,

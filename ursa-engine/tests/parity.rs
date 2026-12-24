@@ -267,6 +267,17 @@ fn traversal_parameters_match_the_fixture() {
             // `hop`'s `per_seed` (URSA-180) is SQL's own: the fixture was
             // recorded before it, and its default is the fixture's behaviour.
             .filter(|p| !(spec.name == "hop" && p.name == "per_seed"))
+            // As are the ways a walk can step (URSA-195).
+            .filter(|p| {
+                let ways = [
+                    "weight",
+                    "direction",
+                    "return_factor",
+                    "in_out_factor",
+                    "restart",
+                ];
+                !(spec.name == "random_walk" && ways.contains(&p.name))
+            })
             .map(|p| {
                 let default = match p.default {
                     None => Value::from("<required>"),

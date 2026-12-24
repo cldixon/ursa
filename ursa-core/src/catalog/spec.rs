@@ -175,6 +175,14 @@ impl Range {
         }
     }
 
+    /// `min <= x < max`.
+    pub const fn at_least_below(min: f64, max: f64) -> Range {
+        Range {
+            min: bound(min, true),
+            max: bound(max, false),
+        }
+    }
+
     /// `min < x`.
     pub const fn above(min: f64) -> Range {
         Range {
