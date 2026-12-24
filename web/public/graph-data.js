@@ -21,6 +21,17 @@ const NULL = 0xffffffff;
  * COLOR_SUFFIX): a result's columns have distinct names.
  */
 const COLOR_SUFFIX = " (colour)";
+/** The same of the label column (graph::view's LABEL_SUFFIX). */
+const LABEL_SUFFIX = " (label)";
+
+/**
+ * The name a column was asked for by: `name`, less the `suffix` it has when
+ * another of `columns` has that name.
+ */
+function askedName(columns, name, suffix) {
+  const asked = name.endsWith(suffix) ? name.slice(0, -suffix.length) : null;
+  return asked !== null && columns.some((c) => c.name === asked) ? asked : name;
+}
 
 /** An edge with no known row in its table (UGR's `edges.rows`). */
 const NO_ROW = 0xffffffffffffffffn;
@@ -28,12 +39,13 @@ const NO_ROW = 0xffffffffffffffffn;
 /**
  * Row `i`'s value in each of `columns` (a result's node or edge columns), as
  * [name, text] pairs; a row with no value in a column is left out of it. The
- * colour column's " (colour)" twin of another column is left out too.
+ * colour column's " (colour)" twin of another column is left out too, and so
+ * is the label column's " (label)" one.
  */
 function valuesOf(columns, i) {
   const out = [];
   for (const c of columns) {
-    if (c.name.endsWith(COLOR_SUFFIX) && columns.some((o) => o.name === c.name.slice(0, -COLOR_SUFFIX.length))) continue;
+    if ([COLOR_SUFFIX, LABEL_SUFFIX].some((suffix) => askedName(columns, c.name, suffix) !== c.name)) continue;
     const v = c.values[i];
     if (c.type === "dict") {
       if (v !== NULL) out.push([c.name, c.dict.get(v)]);
@@ -86,6 +98,12 @@ function valuesOf(columns, i) {
  *                  the legend: the coloured categories and how many nodes each
  *                  has, the nodes in other categories, and those with no value
  *                  (of the nodes shown)
+ *   nameOf(i)      node i's name (LABEL BY, or the column the engine chose),
+ *                  or null for none: the front end shows its id
+ *   labelBy        the name of the column the names are from, or undefined
+ *   directed       whether the edges have a direction to show
+ *   weight, weightBy with WEIGHT BY (or a column the engine chose): each
+ *                  edge's value (NaN: none), and its name
  *
  * The arrays are views of the buffer `result` was read from, except `color`.
  */
@@ -121,6 +139,8 @@ export function drawingOf(result, skipped = 0) {
       };
     },
     drawnAs: drawnAs(result),
+    directed: encodings.directed === true,
+    nameOf: () => null,
   };
   const column = (name) => {
     const found = nodes.columns.find((c) => c.name === name);
@@ -138,6 +158,23 @@ export function drawingOf(result, skipped = 0) {
     if (c.type === "dict") throw new Error(`the node column '${c.name}' is text, and sizes are numbers`);
     graph.sizeBy = c.name;
     graph.size = c.type === "f32" ? c.values : Float32Array.from(c.values, (v) => (v === NULL ? NaN : v));
+  }
+  if (encodings.label_by != null) {
+    const c = column(encodings.label_by);
+    graph.labelBy = askedName(nodes.columns, c.name, LABEL_SUFFIX);
+    graph.nameOf = (i) => {
+      const v = c.values[i];
+      if (c.type === "dict") return v === NULL || v === undefined ? null : c.dict.get(v) || null;
+      if (c.type === "f32") return Number.isFinite(v) ? String(Number(v.toPrecision(6))) : null;
+      return v === NULL || v === undefined ? null : String(v);
+    };
+  }
+  if (encodings.weight_by != null) {
+    const c = edges.columns.find((o) => o.name === encodings.weight_by);
+    if (!c) throw new Error(`the graph has no edge column '${encodings.weight_by}' to weigh by`);
+    if (c.type === "dict") throw new Error(`the edge column '${c.name}' is text, and weights are numbers`);
+    graph.weightBy = c.name;
+    graph.weight = c.type === "f32" ? c.values : Float32Array.from(c.values, (v) => (v === NULL ? NaN : v));
   }
   if (encodings.color_by != null) {
     const c = column(encodings.color_by);
@@ -162,10 +199,9 @@ export function drawingOf(result, skipped = 0) {
         else other++;
       }
     }
-    const typed = c.name.endsWith(COLOR_SUFFIX) ? c.name.slice(0, -COLOR_SUFFIX.length) : null;
     // The suffix is there when another column has the name: SIZE BY's, or
     // the rule's (a hop's distance).
-    graph.colorBy = typed !== null && nodes.columns.some((o) => o.name === typed) ? typed : c.name;
+    graph.colorBy = askedName(nodes.columns, c.name, COLOR_SUFFIX);
     graph.color = color;
     graph.colorLabels = Array.from({ length: top }, (_, i) => c.dict.get(i));
     graph.colorCounts = counts;

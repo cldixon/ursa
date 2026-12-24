@@ -71,6 +71,10 @@
 .graph-legend .dot { display: inline-block; border-radius: 50%; background: var(--graph-node); }
 .graph-legend .dot.small { width: 4px; height: 4px; }
 .graph-legend .dot.large { width: 11px; height: 11px; }
+.graph-legend .weight-key { display: inline-flex; flex-direction: column; justify-content: center; gap: 3px; width: 14px; vertical-align: middle; }
+.graph-legend .line { display: block; background: var(--graph-edge); border-radius: 2px; }
+.graph-legend .line.thin { height: 1px; opacity: 0.6; }
+.graph-legend .line.thick { height: 4px; }
 .swatch.c0 { background: var(--graph-c0); }
 .swatch.c1 { background: var(--graph-c1); }
 .swatch.c2 { background: var(--graph-c2); }
@@ -175,6 +179,44 @@
 .graph-tip div { overflow: hidden; text-overflow: ellipsis; }
 .graph-tip .key { color: var(--muted); }
 .graph-tip .id { font-weight: 600; }
+/* The nodes' names (graph-labels.js), each beside its disc. The outline in
+   the background's colour keeps one readable over the edges under it. */
+.graph-names {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  color: var(--fg);
+  font-family: var(--ursa-font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.graph-name {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 16px;
+  text-shadow:
+    1px 0 1px var(--graph-bg), -1px 0 1px var(--graph-bg), 0 1px 1px var(--graph-bg), 0 -1px 1px var(--graph-bg),
+    0 0 3px var(--graph-bg), 0 0 4px var(--graph-bg);
+}
+.graph-name[hidden] { display: none; }
+/* What was pointed at: a chip, in front of the rest. */
+.graph-name.selected, .graph-name.hovered {
+  z-index: 1;
+  box-sizing: border-box;
+  height: 18px;
+  margin-top: -1px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--graph-bg);
+  text-shadow: none;
+}
+.graph-name.selected { border-color: var(--graph-selection); }
 /* A group's label in the aggregated view: how many nodes its disc stands for. */
 .graph-group {
   position: absolute;

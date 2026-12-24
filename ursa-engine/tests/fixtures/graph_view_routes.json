@@ -1,0 +1,47 @@
+{
+  "directed": true,
+  "drawnAs": "edges (a, b)",
+  "dst": [
+    1,
+    0,
+    2
+  ],
+  "graph": null,
+  "ids": [
+    "den",
+    "ord",
+    "ase"
+  ],
+  "n": 3,
+  "names": [
+    "Denver",
+    "Chicago",
+    "-"
+  ],
+  "provenance": {
+    "roles": [
+      {
+        "column": "a",
+        "role": "src"
+      },
+      {
+        "column": "b",
+        "role": "dst"
+      }
+    ],
+    "rule": "edges",
+    "sql": "SELECT * FROM (VALUES ('den', 'ord', 6), ('ord', 'den', 5), ('den', 'ase', NULL)) AS t(a, b, airlines)"
+  },
+  "skipped": 0,
+  "src": [
+    0,
+    1,
+    0
+  ],
+  "weight": [
+    1086324736,
+    1084227584,
+    2143289344
+  ],
+  "weightBy": "airlines"
+}

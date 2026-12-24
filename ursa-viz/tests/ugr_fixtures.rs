@@ -230,6 +230,7 @@ fn town() -> GraphResult {
             color_by: Some("club".into()),
             group_by: None,
             layout: Layout::Rings,
+            ..Encodings::default()
         })
     });
     r
@@ -268,6 +269,7 @@ fn expand() -> (GraphDelta, Value) {
             color_by: Some("hops".into()),
             group_by: None,
             layout: Layout::Force,
+            ..Encodings::default()
         }),
     ])
     .with_provenance(Provenance {

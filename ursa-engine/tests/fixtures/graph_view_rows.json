@@ -49,6 +49,7 @@
   ],
   "colorMissing": 1,
   "colorOther": 4,
+  "directed": true,
   "drawnAs": "edges (src, dst)",
   "dst": [
     1,

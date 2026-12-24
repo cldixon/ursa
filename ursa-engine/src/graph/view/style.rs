@@ -114,7 +114,10 @@ fn per_node_algorithms() -> Vec<&'static str> {
 }
 
 /// `names[i]` that is `ident`: exactly, or else in any case.
-fn find_name<'a>(names: impl Iterator<Item = &'a str> + Clone, ident: &str) -> Option<usize> {
+pub(crate) fn find_name<'a>(
+    names: impl Iterator<Item = &'a str> + Clone,
+    ident: &str,
+) -> Option<usize> {
     names
         .clone()
         .position(|n| n == ident)
@@ -341,6 +344,15 @@ impl NodeValues {
         fields
             .filter(|(i, _)| *i != self.id)
             .map(|(_, f)| f.name().clone())
+            .collect()
+    }
+
+    /// The columns other than the ids: their names and types.
+    pub(crate) fn value_columns(&self) -> Vec<(String, DataType)> {
+        let fields = self.schema.fields().iter().enumerate();
+        fields
+            .filter(|(i, _)| *i != self.id)
+            .map(|(_, f)| (f.name().clone(), f.data_type().clone()))
             .collect()
     }
 
