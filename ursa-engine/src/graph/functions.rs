@@ -487,9 +487,13 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
         &["cutoff", "max_dist", "max_cost", "radius"],
     ),
     ("top_k", &["topk", "top_n"]),
+    ("k", &["n_paths", "num_paths"]),
+    ("max_paths", &["path_limit", "max_results"]),
     ("min_similarity", &["similarity_cutoff", "min_score"]),
     ("pairs", &["ebunch", "node_pairs"]),
     ("metric", &["similarity_metric", "measure"]),
+    ("communities", &["labels", "membership", "clusters"]),
+    ("resolution", &["gamma", "resolution_parameter"]),
 ];
 
 /// The name to suggest for the unknown parameter `name` of a function whose
@@ -1158,7 +1162,7 @@ mod tests {
                 let k = match p.ty {
                     TraversalParamType::Nodes => "node ids",
                     TraversalParamType::Node => "node id",
-                    TraversalParamType::Pairs => "query",
+                    TraversalParamType::Pairs | TraversalParamType::Labels => "query",
                     TraversalParamType::Param(ty) => kind(p.name, ty),
                 };
                 params.push((spec.name, p.name, k));
@@ -1170,11 +1174,19 @@ mod tests {
         // `katz(alpha =>)` is the attenuation of a walk per step, the name
         // NetworkX and igraph give it there, and not PageRank's damping,
         // which NetworkX also calls alpha.
-        const SPLIT: &[(&str, &str)] = &[("seed", "random_seed"), ("alpha", "damping")];
+        // `k_shortest_paths(k =>)` is the k of its name, a number of paths;
+        // the `k` that others write for `steps` is k-hop's.
+        const SPLIT: &[(&str, &str)] = &[
+            ("seed", "random_seed"),
+            ("alpha", "damping"),
+            ("k", "steps"),
+        ];
         // `describe(nodes => 'touched')` chooses which nodes to describe;
         // `induced_edges(nodes => [...])` is the node set. Both are the nodes
         // the call is about, given two ways.
-        const TWO_KINDS: &[&str] = &["nodes"];
+        // `k` is the letter each algorithm is known by: the k of the k
+        // shortest paths, and the repulsion of a force layout.
+        const TWO_KINDS: &[&str] = &["nodes", "k"];
         // A path runs from one node to another; a flow runs from a set of
         // sources to a set of targets, one id being a set of one.
         const ONE_OR_MORE: &[&str] = &["source", "target"];

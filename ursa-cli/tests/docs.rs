@@ -454,7 +454,8 @@ fn reference(rows: &[serde_json::Value]) -> String {
          and its row in the edge table, `edge`, then any value (`edge_betweenness`'s score, \
          `spanning_tree`'s weight). \
          A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a \
-         flow, the edges that carry it and the edges that limit it. \
+         flow, the edges that carry it and the edges that limit it. `modularity` and \
+         `community_stats`, listed with them, score communities given as a query. \
          `algorithms` runs several per-node functions in one call.\n\n\
          A parameter's default is the SQL literal used when the parameter is left out. \
          `required` means the call must give it. A `string` parameter with choices takes one \

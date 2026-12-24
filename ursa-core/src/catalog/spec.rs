@@ -342,7 +342,9 @@ impl FunctionSpec {
     pub fn output_kind(&self) -> Option<OutputKind> {
         match self.family {
             Family::Algorithm => Some(match self.name {
-                "connected_components" | "label_propagation" | "louvain" => OutputKind::Category,
+                "connected_components" | "label_propagation" | "louvain" | "leiden" => {
+                    OutputKind::Category
+                }
                 _ => OutputKind::Metric,
             }),
             Family::Aggregation => Some(OutputKind::Metric),
@@ -703,6 +705,46 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             resolution: v.float("resolution"),
             seed: v.seed("seed"),
             parallel: v.opt_bool("parallel"),
+        },
+    },
+    FunctionSpec {
+        name: "leiden",
+        family: Family::Algorithm,
+        summary: "Community labels by the Leiden algorithm: Louvain with a refinement phase, so \
+                  every community is connected, where Louvain can leave one in pieces, and \
+                  modularity is usually higher. Reads edges as undirected. A node with no edges \
+                  is a community of its own, and no community spans two connected components. \
+                  Score the result with modularity().",
+        networkx: Some(
+            "nx.community.leiden_communities(U, metric='modularity') (igraph: \
+             U.community_leiden(objective_function='modularity'); GDS: gds.leiden)",
+        ),
+        params: &[
+            WEIGHT,
+            param(
+                "resolution",
+                ParamType::Float,
+                Value::Float(1.0),
+                "Larger gives smaller communities. For objective 'cpm', the edge density a \
+                 community must exceed.",
+            )
+            .within(Range::above(0.0)),
+            SEED,
+            param(
+                "objective",
+                ParamType::Choice(&["modularity", "cpm"]),
+                Value::Str("modularity"),
+                "What to maximize: 'modularity', or 'cpm', the constant Potts model, which \
+                 finds small communities however large the graph; it needs a resolution of its \
+                 own, such as 0.05.",
+            ),
+        ],
+        outputs: &[out("leiden", ColumnType::UInt32)],
+        shape: Shape::PerNode,
+        build: |v| Call::Leiden {
+            resolution: v.float("resolution"),
+            seed: v.seed("seed"),
+            cpm: v.str("objective") == "cpm",
         },
     },
     FunctionSpec {

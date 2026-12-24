@@ -38,7 +38,7 @@ Parameters are named, and every one has a default: `pagerank(karate, damping => 
 What there is:
 
 - **Centrality:** `pagerank`, `degree`, `strength` (weighted degree), `betweenness`, `closeness`, `harmonic`, `eigenvector`, `katz`, `hits` (hubs and authorities), and `edge_betweenness` for edges (below).
-- **Communities and components:** `louvain`, `label_propagation`, `connected_components`.
+- **Communities and components:** `leiden`, `louvain`, `label_propagation` and `connected_components`, and two that score communities from anywhere, `modularity` and `community_stats` ([below](#communities)).
 - **Structure:** `triangle_count`, `clustering_coefficient` (weighted too) and `avg_neighbor_degree`.
 - **Backbone:** `spanning_tree`, the lightest or heaviest edges that keep the graph connected (below).
 - **Weak points:** `articulation_points`, `bridges`, `core_number` and `robustness`, the network's attack curve (below).
@@ -47,6 +47,7 @@ What there is:
 - **Layouts:** `layout_fa2` and `layout_fr`, a position (`x`, `y`) for each node.
 - **Traversals:** `hop`, `random_walk`, `shortest_path`, `distances` and `induced_edges` (below).
 - **Similarity:** `node_similarity`, the nodes that share the most neighbours, and the score of any pair (below).
+- **Two-mode graphs:** `bipartite_projection`, `bipartite_sets` and `max_matching`, for authors and papers or customers and products (below).
 - **Flow:** `max_flow`, `max_flow_edges` and `min_cut`, how much can get from one node to another, which edges carry it, and which limit it (below).
 
 Every algorithm and statistic can leave nodes or edges out of the graph for one call, `exclude => …` and `exclude_edges => …` ([below](#what-if-a-node-or-an-edge-closed)), and run once per value of an edge column, such as a month, with `partition => …` ([below](#one-run-per-month-partition)).
@@ -69,7 +70,7 @@ ursa: diameter() followed out-edges, the default direction, and no edge of karat
 
 Pass `direction => 'out'` to keep the directed answer without the notice.
 
-Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `label_propagation`, `articulation_points`, `bridges`, `spanning_tree`, `core_number` and `robustness` read the graph as undirected.
+Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `leiden`, `label_propagation`, `modularity`, `community_stats`, `articulation_points`, `bridges`, `spanning_tree`, `core_number` and `robustness` read the graph as undirected.
 
 ## Weights
 
@@ -99,7 +100,7 @@ LIMIT 3;
 
 The weight can be any expression over the edge columns, such as `weight => log10(1 + weight)`. Weights must be non-negative and not null. The graph index does not depend on the weight, so trying several weightings reuses one index.
 
-What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz` and `louvain` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `closeness`, `harmonic`, `shortest_path` and `distances`. `spanning_tree` adds its edges' weights up: a cost to keep low, or with `objective => 'max'` a strength to keep high. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
+What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz`, `louvain`, `leiden`, `modularity` and `community_stats` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `closeness`, `harmonic`, `shortest_path`, `k_shortest_paths`, `all_shortest_paths` and `distances`. `spanning_tree` adds its edges' weights up: a cost to keep low, or with `objective => 'max'` a strength to keep high. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
 
 ```sql
 SELECT id, round(betweenness, 1) AS betweenness
@@ -153,6 +154,62 @@ ORDER BY degree DESC;
 ```
 
 All three run over one index of the graph. The query takes the five rows it wants first, and joins the club to those five: on a graph of millions of nodes, that carries far less through the sort than joining every node first.
+
+## Communities
+
+A community is a group of nodes with more edges among themselves than to the rest. `louvain`, `leiden` and `label_propagation` each return one label per node, reading edges as undirected. Reach for `leiden` first. It is Louvain with one more phase, so every community it returns is connected, where Louvain can leave one label on two groups with no edge between them, and its communities usually score higher. `label_propagation` is the fastest and the roughest. `leiden` moves its nodes on one core, and takes about three times as long as `louvain`: 13 s against 5 on a graph of 10 million edges. From that size up `louvain` runs in parallel, so with many cores the gap is wider.
+
+`modularity` says how good the communities are, from any of them or from a column of your own. Its `communities` is a query of each node's id and its label, of any type. Here are the two sides the karate club split into, against the four groups Leiden finds from the ties alone:
+
+```sql
+SELECT 'club' AS split, round(modularity, 4) AS modularity, n_communities, round(coverage, 4) AS coverage
+FROM modularity(karate, communities => (SELECT id, club FROM members))
+UNION ALL
+SELECT 'leiden', round(modularity, 4), n_communities, round(coverage, 4)
+FROM modularity(karate, communities => (SELECT id, leiden FROM leiden(karate, seed => 1)))
+ORDER BY modularity;
+```
+
+```text
+┌────────┬────────────┬───────────────┬──────────┐
+│ split  │ modularity │ n_communities │ coverage │
+│  Utf8  │  Float64   │     Int64     │ Float64  │
+├────────┼────────────┼───────────────┼──────────┤
+│ club   │     0.3582 │             2 │    0.859 │
+│ leiden │     0.4198 │             4 │   0.7308 │
+└────────┴────────────┴───────────────┴──────────┘
+```
+
+`coverage` is the share of the edges that are inside a community. One community of everything has it all, so on its own it says little. Modularity takes off the share that would fall inside if the same degrees were joined at random: 0 is no better than chance. It is NetworkX's `modularity`, on a graph where every row is an edge, and takes the same `weight` and `resolution`. Give it those the communities were found with, to score what the algorithm maximized.
+
+A larger `resolution` gives smaller communities. Modularity cannot see small communities in a large graph, whatever their shape: it merges neighbouring ones once each is a small enough share of the edges. `leiden(g, objective => 'cpm', resolution => 0.05)` maximizes the constant Potts model instead, which has no such limit: its `resolution` is a density, the share of a community's pairs of nodes that must be joined. The default of 1.0 would keep only cliques together, so always set it.
+
+`community_stats` returns one row per community: its size, the weight of the edges inside it and across its border, and its conductance, the share of its edge ends that leave (of the rest of the graph's, if the rest has fewer). Low is well separated:
+
+```sql
+SELECT community, size, internal_weight, cut_weight, round(conductance, 3) AS conductance
+FROM community_stats(karate, communities => (SELECT id, leiden FROM leiden(karate, seed => 1)))
+ORDER BY conductance;
+```
+
+```text
+┌───────────┬───────┬─────────────────┬────────────┬─────────────┐
+│ community │ size  │ internal_weight │ cut_weight │ conductance │
+│  UInt32   │ Int64 │     Float64     │  Float64   │   Float64   │
+├───────────┼───────┼─────────────────┼────────────┼─────────────┤
+│         0 │    11 │            23.0 │       14.0 │       0.233 │
+│         1 │     5 │             6.0 │        4.0 │        0.25 │
+│         2 │    12 │            21.0 │       14.0 │        0.25 │
+│         3 │     6 │             7.0 │       10.0 │       0.417 │
+└───────────┴───────┴─────────────────┴────────────┴─────────────┘
+```
+
+What to expect at the edges:
+
+- **A graph in several pieces.** No community of `leiden` spans two connected components, whatever the resolution, and a node with no edge is a community of its own. Count those with more than one member with `GROUP BY leiden HAVING count(*) > 1`.
+- **A node without a label**, missing from the query or with a NULL one, is a community of its own to `modularity`, counted in `n_communities`. In `community_stats` it has no row, and its edges to a community count as leaving it. So one set of nodes, all with one label, gives that set's conductance against the rest.
+- **A label for an id not in the graph** is skipped, with a notice. A node with two rows is an error.
+- **No edge weight at all** leaves modularity and coverage NULL. Conductance is NULL for a community without edges, or with nothing outside it.
 
 ## Closeness on a graph that is not connected
 
@@ -810,7 +867,88 @@ FROM shortest_path(karate, source => 16, target => 33, direction => 'both');
 └───────────────────┴────────────┘
 ```
 
-`shortest_path` needs a `target`. For the distance from one node to every other, use `distances`.
+`shortest_path` needs a `target`. For the distance from one node to every other, use `distances`; for more than one path, `k_shortest_paths` or `all_shortest_paths`.
+
+### k_shortest_paths and all_shortest_paths
+
+`shortest_path` returns one path. `k_shortest_paths` returns the best `k` (3 by default): the shortest, then the next best, and so on, none passing through a node twice. The rows are `shortest_path`'s with `path` in front, the path's rank from 0. Here each row is a flight and its hours, and the question is the three best ways from Denver to Lisbon:
+
+```sql
+CREATE VIEW legs AS SELECT * FROM (VALUES
+  ('DEN', 'ORD', 2.5), ('DEN', 'JFK', 3.5), ('DEN', 'LHR', 9.0), ('ORD', 'JFK', 2.0),
+  ('ORD', 'LIS', 8.0), ('JFK', 'LIS', 7.0), ('LHR', 'LIS', 2.5)
+) AS t(origin, dest, hours);
+CREATE PROPERTY GRAPH air
+  EDGE TABLES (legs SOURCE KEY (origin) DESTINATION KEY (dest));
+
+SELECT * FROM k_shortest_paths(air, source => 'DEN', target => 'LIS', k => 3, weight => hours);
+```
+
+```text
+┌───────┬───────┬──────┬──────┬─────────┐
+│ path  │ step  │ src  │ dst  │  cost   │
+│ Int64 │ Int64 │ Utf8 │ Utf8 │ Float64 │
+├───────┼───────┼──────┼──────┼─────────┤
+│     0 │     0 │ DEN  │ ORD  │     2.5 │
+│     0 │     1 │ ORD  │ LIS  │    10.5 │
+│     1 │     0 │ DEN  │ JFK  │     3.5 │
+│     1 │     1 │ JFK  │ LIS  │    10.5 │
+│     2 │     0 │ DEN  │ LHR  │     9.0 │
+│     2 │     1 │ LHR  │ LIS  │    11.5 │
+└───────┴───────┴──────┴──────┴─────────┘
+```
+
+One row per path, with its stops, is the same aggregate as for `shortest_path`, grouped by `path`:
+
+```sql
+SELECT path, array_prepend(arg_min(src, step), array_agg(dst ORDER BY step)) AS stops,
+       max(cost) AS hours
+FROM k_shortest_paths(air, source => 'DEN', target => 'LIS', k => 5, weight => hours)
+GROUP BY path
+ORDER BY path;
+```
+
+```text
+┌───────┬──────────────────────┬─────────┐
+│ path  │        stops         │  hours  │
+│ Int64 │      List(Utf8)      │ Float64 │
+├───────┼──────────────────────┼─────────┤
+│     0 │ [DEN, ORD, LIS]      │    10.5 │
+│     1 │ [DEN, JFK, LIS]      │    10.5 │
+│     2 │ [DEN, LHR, LIS]      │    11.5 │
+│     3 │ [DEN, ORD, JFK, LIS] │    11.5 │
+└───────┴──────────────────────┴─────────┘
+```
+
+There are only four ways, so `k => 5` returns four. Of paths that cost the same, the one of fewest edges comes first, and then the one whose nodes come first in the graph's node order (the vertex table's order, or else the order the ids first appear in the edge table), compared from the source on. So the rows are the same every time. A path is its sequence of nodes: two rows joining the same nodes are one step, at the lighter weight, not two paths. The paths are the first `k` of NetworkX's `shortest_simple_paths` (igraph's `get_k_shortest_paths`, GDS's `gds.shortestPath.yens`), though each may order equal ones differently. A large `k` costs time: each path found takes about one search for every step on it.
+
+`all_shortest_paths` returns every path as short as the shortest, in the same rows and order, as NetworkX's `all_shortest_paths` and igraph's `get_all_shortest_paths` do. How many equally short routes are there between members 16 and 26, and who is on all of them?
+
+```sql
+WITH paths AS (
+  SELECT * FROM all_shortest_paths(karate, source => 16, target => 26, direction => 'both')
+)
+SELECT dst AS member, (SELECT count(DISTINCT path) FROM paths) AS paths
+FROM paths
+WHERE dst <> 26
+GROUP BY dst
+HAVING count(*) = (SELECT count(DISTINCT path) FROM paths)
+ORDER BY member;
+```
+
+```text
+┌────────┬───────┐
+│ member │ paths │
+│ Int64  │ Int64 │
+├────────┼───────┤
+│      0 │     8 │
+│     33 │     8 │
+└────────┴───────┘
+```
+
+The number of shortest paths can grow exponentially with the size of the graph, so `all_shortest_paths` stops at `max_paths`, 1,000 unless you say otherwise, and a notice says how many there are in all. With a `weight`, two paths are equally short when their sums, added up from the source, are exactly equal; weights such as 0.1 that binary floating point rounds can make sums differ in their last digit, so for ties that matter use whole numbers (cents, not dollars).
+
+Both take `exclude` and `exclude_edges`, for the best ways round a closed airport. As with `shortest_path`, there are no rows when there is no path, or when the source is the target.
 
 ### distances
 
@@ -1153,6 +1291,127 @@ SELECT * FROM find_cycle(tangle) ORDER BY step;
 ```
 
 On a graph without cycles it returns no rows, so `SELECT count(*) = 0 AS is_dag FROM find_cycle(packages)` answers whether a graph is acyclic. A self-loop is a cycle of one edge, and two nodes joined both ways are a cycle of two. A tangled graph can have a great many cycles; this is one, the same every run, and the shortest through the node it starts at. With `source => 'app'` it looks only at what `app` reaches, and takes a cycle through `app` if there is one. To order the rest of a graph that has cycles, leave the edges of the cycles out with [`exclude_edges`](#what-if-a-node-or-an-edge-closed).
+
+### bipartite_projection, bipartite_sets and max_matching
+
+A lot of tables join two kinds of thing: authors and papers, customers and products, crates and owners. Such a graph is two-mode, or bipartite: every edge runs between the two sides, and none within one. These three functions are for it. Here, who wrote what:
+
+```sql
+CREATE VIEW wrote AS SELECT * FROM (VALUES
+  ('Ada', 'graphs'), ('Ben', 'graphs'), ('Cleo', 'graphs'),
+  ('Ada', 'trees'), ('Ben', 'trees'), ('Cleo', 'flows'), ('Dan', 'flows'), ('Dan', 'cuts')
+) AS t(author, paper);
+CREATE PROPERTY GRAPH papers
+  EDGE TABLES (wrote SOURCE KEY (author) DESTINATION KEY (paper));
+
+SELECT * FROM bipartite_projection(papers, metric => 'newman');
+```
+
+```text
+┌──────┬──────┬─────────┬────────┐
+│ src  │ dst  │ weight  │ shared │
+│ Utf8 │ Utf8 │ Float64 │ Int64  │
+├──────┼──────┼─────────┼────────┤
+│ Ada  │ Ben  │     1.5 │      2 │
+│ Ada  │ Cleo │     0.5 │      1 │
+│ Ben  │ Cleo │     0.5 │      1 │
+│ Cleo │ Dan  │     1.0 │      1 │
+└──────┴──────┴─────────┴────────┘
+```
+
+`bipartite_projection` is the graph of one side: two authors are joined when they share a paper. It returns one `(src, dst, weight, shared)` row per pair, `shared` being how many neighbours the two have in common.
+
+No side needs a label, because `direction` picks one. With edges stored from left to right, `'out'`, the default, joins the sources that point to the same destination (here the authors), and `'in'` joins the destinations that one source points to (the papers with an author in common). If your edges are stored in both directions, either value gives both sides at once.
+
+`metric` is the weight:
+
+| `metric`                | Weight of a pair                                                                                     | NetworkX (`nx.bipartite`)                              |
+| ----------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `'count'` (the default) | shared neighbours                                                                                    | `weighted_projected_graph`                             |
+| `'jaccard'`             | shared neighbours over the neighbours of either                                                      | `overlap_weighted_projected_graph`                     |
+| `'overlap'`             | shared neighbours over the neighbours of the one that has fewer                                      | `overlap_weighted_projected_graph` with `jaccard=False` |
+| `'newman'`              | the sum over the shared neighbours of 1 / (degree - 1): a paper by many authors ties each pair less  | `collaboration_weighted_projected_graph`               |
+
+Each pair is one row, so the result is the edge table of an undirected graph. Put it in a view, create a graph over the view, and run any algorithm on it with `direction => 'both'`:
+
+```sql
+CREATE VIEW coauthors AS SELECT * FROM bipartite_projection(papers, metric => 'newman');
+CREATE PROPERTY GRAPH coauthorship
+  EDGE TABLES (coauthors SOURCE KEY (src) DESTINATION KEY (dst));
+
+SELECT id, strength
+FROM strength(coauthorship, weight => weight, direction => 'both')
+ORDER BY strength DESC, id;
+```
+
+```text
+┌──────┬──────────┐
+│  id  │ strength │
+│ Utf8 │ Float64  │
+├──────┼──────────┤
+│ Ada  │      2.0 │
+│ Ben  │      2.0 │
+│ Cleo │      2.0 │
+│ Dan  │      1.0 │
+└──────┴──────────┘
+```
+
+A node that shares nothing is in no row, so it is not in the new graph. Newman's weight adds up to something plain: an author's strength is the number of their papers that have a co-author.
+
+A projection can be far larger than the graph it comes from: a product bought by 10,000 customers joins 50 million pairs of them. Two parameters bound it. `min_shared => 2` returns only the pairs that share at least two neighbours. `degree_cutoff => 1000` leaves out the pairs that share only neighbours joined to more than 1,000 nodes, and saves the time spent on them; the pairs left keep their full weight. For each node's few closest others instead of every pair, use [`node_similarity`](#node_similarity).
+
+`bipartite_sets` finds the two sides, one `(id, side)` row per node, reading the edges as undirected:
+
+```sql
+SELECT side, string_agg(id, ', ' ORDER BY id) AS nodes
+FROM bipartite_sets(papers)
+GROUP BY side
+ORDER BY side;
+```
+
+```text
+┌───────┬────────────────────────────┐
+│ side  │           nodes            │
+│ Int64 │         LargeUtf8          │
+├───────┼────────────────────────────┤
+│     0 │ Ada, Ben, Cleo, Dan        │
+│     1 │ cuts, flows, graphs, trees │
+└───────┴────────────────────────────┘
+```
+
+Side 0 is the side of the first node, in the graph's node order. In a graph of several components each one starts again with its own first node, so side 0 of one component and side 0 of another need not be the same kind of thing: join the ids to your tables if you need to know which is which. A node without edges is on side 0. (NetworkX's `bipartite.color` does the same up to which side is 0; its `bipartite.sets` refuses a graph that is not connected.)
+
+A graph has two sides exactly when none of its cycles has an odd number of edges. The karate club has triangles, so it has none, and that is an error:
+
+```sql
+SELECT * FROM bipartite_sets(karate);
+```
+
+```text
+Error: bipartite_sets(): the graph is not bipartite: 1 is on a cycle of an odd number of edges, so the nodes do not split into two sides with every edge between them
+```
+
+A self-loop is a cycle of one edge. On a graph you expected to be two-mode, the usual cause is ids that mean two things, such as customer 7 and product 7: a graph has one set of node ids, so the two become one node. Make them different in the view the graph reads, for example `'c' || customer_id` and `'p' || product_id`. `bipartite_projection` never checks for this, as it needs no sides.
+
+`max_matching` pairs the sides off: as many edges as possible, no two of which share a node (Hopcroft and Karp's algorithm). Each paper needs a speaker, and nobody can give two talks:
+
+```sql
+SELECT * FROM max_matching(papers);
+```
+
+```text
+┌──────┬────────┬───────┐
+│ src  │  dst   │ edge  │
+│ Utf8 │  Utf8  │ Int64 │
+├──────┼────────┼───────┤
+│ Ada  │ graphs │     0 │
+│ Ben  │ trees  │     4 │
+│ Cleo │ flows  │     5 │
+│ Dan  │ cuts   │     7 │
+└──────┴────────┴───────┘
+```
+
+`edge` is the edge's row in the edge table, and rows are in its order. The number of rows is the size of NetworkX's `bipartite.hopcroft_karp_matching`. Many matchings can be that large; this is one, the same every run. A node that is in no row could not be paired without leaving out another. It works on several components at once, and a graph that is not bipartite is an error, as above. Every edge counts the same: the assignment problem, the matching of least or greatest total weight, is not supported.
 
 ### random_walk
 

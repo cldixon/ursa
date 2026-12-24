@@ -122,7 +122,7 @@ use super::node::{
 use super::path_search::{self, PathSearchNode, Search};
 use super::projection::{self, Columns};
 use super::schema_metadata::{SchemaMetadataExec, SchemaMetadataNode};
-use super::traversal::{self, Traversal, TraversalParam, TraversalParamType};
+use super::traversal::{self, NodeLabels, Traversal, TraversalParam, TraversalParamType};
 use crate::notices::{NoticeLevel, Notifier};
 use crate::options::IndexLayout;
 
@@ -1401,11 +1401,22 @@ impl ExecutionPlan for GraphTraversalExec {
             };
             let spec = shape.traversal.spec();
             let mut nodes = Vec::with_capacity(node_plans.len());
+            let mut labels = None;
             for (i, (param, plan)) in spec.node_params().zip(&node_plans).enumerate() {
                 let columns: Vec<usize> = (0..param.columns()).collect();
                 let batches = drain(plan, &columns, &context).await?;
                 let from_query = shape.from_query.get(i).copied().unwrap_or(true);
                 let notifier = Notifier::of(context.session_config());
+                if param.ty == TraversalParamType::Labels {
+                    let column = |c: usize| batches.iter().map(|b| Arc::clone(&b[c])).collect();
+                    let ids = node_ids(&shape, param, &index, column(0), from_query, &notifier)?;
+                    let ty = plan.schema().field(1).data_type().clone();
+                    let given = NodeLabels::new(&ids, column(1), &ty, index.ids.len());
+                    labels = Some(given.map_err(|e| {
+                        e.explained(&format!("{}({} =>)", spec.name, param.name), &index.ids)
+                    })?);
+                    continue;
+                }
                 // One list of ids per column: two for pairs.
                 for c in columns {
                     let ids = batches.iter().map(|b| Arc::clone(&b[c])).collect();
@@ -1441,6 +1452,7 @@ impl ExecutionPlan for GraphTraversalExec {
                     &index.ids,
                     &shape.traversal,
                     &nodes,
+                    labels.as_ref(),
                     weights,
                     &|e| index.edge_row(e),
                     &shape.columns,

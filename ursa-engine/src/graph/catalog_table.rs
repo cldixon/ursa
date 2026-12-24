@@ -271,7 +271,8 @@ pub fn functions_batch() -> Result<RecordBatch> {
         for o in spec.outputs {
             let ty = match o.ty {
                 OutputType::Id => "Int64 or Utf8".to_string(),
-                other => other.data_type(&DataType::Null).to_string(),
+                OutputType::Label => "the labels' type".to_string(),
+                other => other.data_type(&DataType::Null, None).to_string(),
             };
             outs.field_builder::<StringBuilder>(0)
                 .expect("name")
@@ -330,7 +331,7 @@ fn append_param(params: &mut StructBuilder, p: &TraversalParam) {
         TraversalParamType::Nodes if p.name == EXCLUDE_EDGES.name => ("query", &[]),
         TraversalParamType::Nodes => ("node ids", &[]),
         TraversalParamType::Node => ("node id", &[]),
-        TraversalParamType::Pairs => ("query", &[]),
+        TraversalParamType::Pairs | TraversalParamType::Labels => ("query", &[]),
         TraversalParamType::Param(ty) => (functions::sql_type(p.name, *ty), ty.choices()),
     };
     params

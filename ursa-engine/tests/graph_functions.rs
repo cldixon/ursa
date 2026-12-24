@@ -464,12 +464,14 @@ async fn planning_errors() {
             "SELECT * FROM bellman_ford(karate)",
             "there is no graph function 'bellman_ford'. The graph functions are: degree, \
              pagerank, connected_components, triangle_count, clustering_coefficient, \
-             betweenness, closeness, harmonic, label_propagation, louvain, articulation_points, bridges, \
+             betweenness, closeness, harmonic, label_propagation, louvain, leiden, articulation_points, bridges, \
              edge_betweenness, spanning_tree, core_number, strength, eigenvector, katz, robustness, hits, \
              avg_neighbor_degree, eccentricity, layout_fa2, layout_fr, neighbors_agg, density, avg_path_length, \
              diameter, transitivity, assortativity, efficiency, describe, hop, shortest_path, distances, random_walk, \
              induced_edges, max_flow, max_flow_edges, min_cut, personalized_pagerank, \
-             topological_sort, find_cycle, longest_path, node_similarity, algorithms",
+             topological_sort, find_cycle, longest_path, node_similarity, \
+             k_shortest_paths, all_shortest_paths, bipartite_projection, bipartite_sets, \
+             max_matching, modularity, community_stats, algorithms",
         ),
         (
             "SELECT * FROM dijkstra(karate)",

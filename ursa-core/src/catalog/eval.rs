@@ -23,6 +23,7 @@ use crate::algo::{
 };
 use crate::algo::{attack, eigenvector, katz, strength, Attack, AttackOrder, PowerIteration};
 use crate::algo::{avg_neighbor_degree, hits, weighted_clustering};
+use crate::algo::{leiden, LeidenObjective};
 use crate::algo::{spanning_tree, Objective};
 use crate::topology::{Direction, EdgeMask, Topology};
 
@@ -133,6 +134,13 @@ pub enum Caveat {
     /// `sources` of `candidates` BFS sources: the graph was too large for
     /// the exact value by default.
     DiameterLowerBound { sources: usize, candidates: usize },
+    /// `all_shortest_paths` stopped at its `max_paths` with paths left;
+    /// `total` is how many there are, where known.
+    PathsLeftOut {
+        function: &'static str,
+        max_paths: u32,
+        total: Option<u64>,
+    },
 }
 
 impl fmt::Display for Caveat {
@@ -175,6 +183,21 @@ impl fmt::Display for Caveat {
                 "diameter() is a lower bound, from {sources} of {candidates} nodes as sources; \
                  pass approximate => false for the exact diameter, which searches from every node"
             ),
+            Caveat::PathsLeftOut {
+                function,
+                max_paths,
+                total,
+            } => {
+                let of = match total {
+                    Some(n) => format!("{max_paths} of {n} shortest paths"),
+                    None => format!("{max_paths} shortest paths of more"),
+                };
+                write!(
+                    f,
+                    "{function}() returned {of}, its limit (max_paths => {max_paths}); pass a \
+                     larger max_paths for more"
+                )
+            }
         }
     }
 }
@@ -665,6 +688,19 @@ impl<'a> Evaluator<'a> {
                     None => louvain(topo, mask, resolution, seed, parallel),
                 };
                 one(Arc::new(UInt32Array::from(labels)))
+            }
+            Call::Leiden {
+                resolution,
+                seed,
+                cpm,
+            } => {
+                let objective = match cpm {
+                    true => LeidenObjective::Cpm,
+                    false => LeidenObjective::Modularity,
+                };
+                one(Arc::new(UInt32Array::from(leiden(
+                    topo, weights, mask, objective, resolution, seed,
+                ))))
             }
             Call::NeighborAgg { .. } => unreachable!("evaluated without the memo"),
             Call::Density { direction } => one(Arc::new(Float64Array::from(vec![stats::density(

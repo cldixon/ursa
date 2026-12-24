@@ -50,7 +50,7 @@ use ursa_core::catalog::{Call, ColumnType, FunctionSpec, OutputKind};
 
 use super::functions::{display_call, plan};
 use super::provenance;
-use super::traversal::Traversal;
+use super::traversal::{Traversal, TraversalParamType};
 use crate::options::IdOutput;
 
 /// The source column of a node's weighted edge plan.
@@ -616,7 +616,7 @@ impl UserDefinedLogicalNodeCore for GraphAlgorithmNode {
 /// 3. for a graph with a vertex table, its keys, as a
 ///    [`GraphAlgorithmNode`]'s;
 /// 4. one plan per node-id parameter (`seeds`; `source` and `target`;
-///    `start`), each of one column (two for `pairs`): a `VALUES` list for a
+///    `start`), each of one column (two for `pairs` and `communities`): a `VALUES` list for a
 ///    literal, or the planned subquery. They run when the node runs, never while the query is
 ///    planned, and their values are cast to the graph's id type then;
 /// 5. the nodes and the edges the call leaves out (`exclude =>`,
@@ -707,18 +707,28 @@ impl GraphTraversalNode {
                     1 => "one column",
                     _ => "two columns",
                 };
+                let of = match p.ty {
+                    TraversalParamType::Labels => "node ids then labels",
+                    _ => "node ids",
+                };
                 return Err(plan(format!(
-                    "{}({} =>) must be {expected} of node ids; the query returns {columns} \
+                    "{}({} =>) must be {expected} of {of}; the query returns {columns} \
                      columns",
                     spec.name, p.name
                 )));
             }
         }
+        let label_type = spec
+            .node_params()
+            .zip(&nodes)
+            .find(|(p, _)| p.ty == TraversalParamType::Labels)
+            .map(|(_, n)| n.schema().field(1).data_type().clone());
         let schema = Arc::new(DFSchema::try_from(spec.schema(
             &graph,
             vertex_label.as_deref(),
             &edge_label,
             &id_type,
+            label_type.as_ref(),
         ))?);
         Ok(Self {
             graph,
