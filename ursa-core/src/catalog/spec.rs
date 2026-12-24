@@ -28,6 +28,8 @@ pub enum OutputKind {
     /// A group the node is in: a community or a component. Its value is a
     /// name, not a quantity.
     Category,
+    /// A vector (an embedding): compared with another's, not read by itself.
+    Vector,
 }
 
 /// How many rows a function's outputs have.
@@ -60,6 +62,42 @@ pub enum Value {
     UInt(u64),
     Float(f64),
     Str(&'static str),
+    List(NumberList),
+}
+
+/// The most numbers a [`ParamType::NumberList`] takes: a [`Call`] is `Copy`,
+/// so it holds its numbers in place.
+pub const MAX_LIST: usize = 16;
+
+/// A short list of finite numbers, held in place: the value of a
+/// [`ParamType::NumberList`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NumberList {
+    len: usize,
+    /// The numbers, then zeros.
+    values: [f64; MAX_LIST],
+}
+
+impl NumberList {
+    /// The list of `numbers`: at most [`MAX_LIST`].
+    pub const fn new(numbers: &[f64]) -> NumberList {
+        assert!(numbers.len() <= MAX_LIST, "more numbers than a list takes");
+        let mut values = [0.0; MAX_LIST];
+        let mut i = 0;
+        while i < numbers.len() {
+            values[i] = numbers[i];
+            i += 1;
+        }
+        NumberList {
+            len: numbers.len(),
+            values,
+        }
+    }
+
+    /// The numbers.
+    pub fn as_slice(&self) -> &[f64] {
+        &self.values[..self.len]
+    }
 }
 
 /// The directions every directed function accepts.
@@ -89,6 +127,9 @@ pub enum ParamType {
     /// A boolean, or null for the function's own choice (`louvain`'s
     /// `parallel`, which follows the graph's size).
     OptionalBool,
+    /// A list of 1 to [`MAX_LIST`] finite numbers (`fastrp`'s
+    /// `iteration_weights`).
+    NumberList,
     /// One of these strings.
     Choice(&'static [&'static str]),
     /// A direction: one of these of `'out'`, `'in'` and `'both'`.
@@ -268,6 +309,10 @@ pub enum ColumnType {
     Int64,
     Float32,
     Float64,
+    /// A vector of this many `Float32`s (`fastrp`'s embedding), an Arrow
+    /// fixed-size list. A spec gives the length at the parameters' defaults,
+    /// [`Call::output_type`] a call's.
+    Vector(u32),
     /// A dense node number (`UInt32`), an end of a [`Shape::PerEdge`] row:
     /// a front end shows the node's id in its place.
     Node,
@@ -288,6 +333,11 @@ impl ColumnType {
             ColumnType::Int64 => DataType::Int64,
             ColumnType::Float32 => DataType::Float32,
             ColumnType::Float64 => DataType::Float64,
+            ColumnType::Vector(n) => DataType::new_fixed_size_list(
+                DataType::Float32,
+                i32::try_from(*n).expect("a vector's length is limited by its parameter"),
+                true,
+            ),
         }
     }
 }
@@ -355,6 +405,7 @@ impl FunctionSpec {
                 | "louvain"
                 | "leiden"
                 | "biconnected_components" => OutputKind::Category,
+                "fastrp" => OutputKind::Vector,
                 _ => OutputKind::Metric,
             }),
             Family::Aggregation => Some(OutputKind::Metric),
@@ -1038,6 +1089,33 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         build: |_| Call::TrussNumber,
     },
     FunctionSpec {
+        name: "local_bridges",
+        family: Family::Algorithm,
+        summary: "The edges whose two ends have no common neighbour, reading edges as \
+                  undirected, each with its span: the edges on a shortest path between its ends \
+                  without it, at least 3. One (src, dst, edge, span) row per such edge, named \
+                  and ordered as edge_support names it. The larger the span, the farther apart \
+                  the two sides are without this tie. span is NULL where no other path is left: \
+                  the edge is the only tie between two parts (parallel rows count as one edge, \
+                  where bridges() counts two). Each edge takes a search from both its ends, so \
+                  on a large graph with few triangles it is slow; edge_support() = 0 finds the \
+                  edges without their spans.",
+        networkx: Some("nx.local_bridges(U, with_span=True), its inf NULL"),
+        params: &[],
+        outputs: &[
+            EDGE_KEYS[0],
+            EDGE_KEYS[1],
+            EDGE_KEYS[2],
+            OutputSpec {
+                name: "span",
+                ty: ColumnType::UInt32,
+                nullable: true,
+            },
+        ],
+        shape: Shape::PerEdge,
+        build: |_| Call::LocalBridges,
+    },
+    FunctionSpec {
         name: "strength",
         family: Family::Algorithm,
         summary: "Per-node strength, the weighted degree: the total weight of the node's edge \
@@ -1298,6 +1376,138 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         ],
         shape: Shape::PerNode,
         build: |_| Call::DirectedTriangles,
+    },
+    FunctionSpec {
+        name: "constraint",
+        family: Family::Algorithm,
+        summary: "Burt's constraint: how far a node's ties all lead back to one group. Low for a \
+                  broker, whose neighbours are not tied to each other; high for a node with few \
+                  neighbours, or whose neighbours are tied together. Each neighbour v adds (p_v \
+                  + the sum over their common neighbours q of p_q * q's share with v) squared, \
+                  p_v being the share of the node's ties that is with v. The tie between two \
+                  nodes is the rows each way added up: with a weight, their total weight; \
+                  without one, 1 for a pair joined one way and 2 for one joined both ways, \
+                  parallel rows counting once. Self-loops are left out. NULL for a node with no \
+                  tie.",
+        networkx: Some(
+            "nx.constraint(G, weight=w) without self-loops, each edge weighing its rows' total; \
+             its nan is NULL",
+        ),
+        params: &[WEIGHT],
+        outputs: &[OutputSpec {
+            name: "constraint",
+            ty: ColumnType::Float64,
+            nullable: true,
+        }],
+        shape: Shape::PerNode,
+        build: |_| Call::Constraint,
+    },
+    FunctionSpec {
+        name: "effective_size",
+        family: Family::Algorithm,
+        summary: "Burt's effective size of a node's network: its number of neighbours, less how \
+                  redundant they are, being tied to each other. With all ties equal it is n - \
+                  2t / n, for n neighbours with t ties between them: n for a broker between \
+                  strangers, 1 in a clique. efficiency is effective_size over n, the share of \
+                  the node's ties that are not redundant. Ties are weighed as constraint() \
+                  weighs them, and self-loops are left out. Both columns are NULL for a node \
+                  with no tie. For the whole graph's global efficiency, a different measure, use \
+                  efficiency().",
+        networkx: Some(
+            "nx.effective_size(G, nodes=G, weight=w) without self-loops, each edge weighing its \
+             rows' total; its nan is NULL",
+        ),
+        params: &[WEIGHT],
+        outputs: &[
+            OutputSpec {
+                name: "effective_size",
+                ty: ColumnType::Float64,
+                nullable: true,
+            },
+            OutputSpec {
+                name: "efficiency",
+                ty: ColumnType::Float64,
+                nullable: true,
+            },
+        ],
+        shape: Shape::PerNode,
+        build: |_| Call::EffectiveSize,
+    },
+    FunctionSpec {
+        name: "local_efficiency",
+        family: Family::Algorithm,
+        summary: "How well a node's neighbours reach each other without it, reading edges as \
+                  undirected: the mean of 1 / distance over the pairs of its neighbours, along \
+                  paths through its neighbours only, a pair with no such path counting 0. 1 \
+                  when they are all tied to each other, 0 when none are, and 0 for a node of \
+                  fewer than two neighbours. At least clustering_coefficient(), which counts \
+                  only the pairs at distance 1. avg() of it is the graph's local efficiency. \
+                  Each node takes a search from every neighbour over the edges between them, so \
+                  a graph with hubs of many thousand neighbours is slow.",
+        networkx: Some(
+            "nx.global_efficiency(U.subgraph(U[v])) at each node v; avg() is \
+             nx.local_efficiency(U)",
+        ),
+        params: &[],
+        outputs: &[out("local_efficiency", ColumnType::Float64)],
+        shape: Shape::PerNode,
+        build: |_| Call::LocalEfficiency,
+    },
+    FunctionSpec {
+        name: "fastrp",
+        family: Family::Algorithm,
+        summary: "Node embeddings by fast random projection (FastRP, Chen et al. 2019; the \
+                  algorithm of Neo4j GDS's gds.fastRP): a vector of `dimensions` floats per \
+                  node, close in cosine similarity for nodes with similar neighbourhoods. Each \
+                  node starts from a sparse random vector, and each iteration replaces it with \
+                  the average of its neighbours'; the embedding is the weighted sum of the \
+                  iterations, each scaled to length 1. A node with no neighbour in `direction` \
+                  gets zeros. Compare embeddings of one call only: another seed or graph gives \
+                  other axes.",
+        networkx: None,
+        params: &[
+            param(
+                "dimensions",
+                ParamType::Count,
+                Value::UInt(128),
+                "The length of each embedding. More keep the graph's structure more exactly, \
+                 and take proportionally more time and memory.",
+            )
+            .within(Range::between(1.0, 4096.0)),
+            param(
+                "iteration_weights",
+                ParamType::NumberList,
+                Value::List(NumberList::new(&[0.0, 1.0, 1.0])),
+                "One weight per iteration, 1 to 16 of them: the first is that of the average \
+                 over neighbours, the second over neighbours' neighbours, and so on; the list's \
+                 length is the number of iterations.",
+            ),
+            param(
+                "normalization_strength",
+                ParamType::Float,
+                Value::Float(0.0),
+                "Scales each node's random vector by its degree to this power: below 0, \
+                 high-degree neighbours count for less, above 0 for more.",
+            )
+            .within(Range::between(-5.0, 5.0)),
+            WEIGHT,
+            param(
+                "direction",
+                ParamType::Direction(ALL_DIRECTIONS),
+                Value::Str("both"),
+                "Average over out-neighbours, in-neighbours, or both (the undirected view).",
+            ),
+            SEED,
+        ],
+        outputs: &[out("embedding", ColumnType::Vector(128))],
+        shape: Shape::PerNode,
+        build: |v| Call::FastRp {
+            dimensions: v.count("dimensions"),
+            iteration_weights: v.list("iteration_weights"),
+            normalization_strength: v.float("normalization_strength"),
+            direction: v.direction("direction"),
+            seed: v.seed("seed"),
+        },
     },
     FunctionSpec {
         name: "layout_fa2",

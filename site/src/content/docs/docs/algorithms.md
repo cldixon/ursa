@@ -41,6 +41,7 @@ What there is:
 - **Communities and components:** `leiden`, `louvain`, `label_propagation` and `connected_components`, and two that score communities from anywhere, `modularity` and `community_stats` ([below](#communities)).
 - **Structure:** `triangle_count`, `clustering_coefficient` (weighted too) and `avg_neighbor_degree`.
 - **Dense groups:** `edge_support` and `truss_number` for edges, `core_number` for nodes, and `maximal_cliques` ([below](#dense-groups)).
+- **Brokers and gaps:** `constraint`, `effective_size` and `local_efficiency` for nodes, and `local_bridges` for edges ([below](#structural-holes-and-local-bridges)).
 - **Backbone:** `spanning_tree`, the lightest or heaviest edges that keep the graph connected (below).
 - **Weak points:** `articulation_points`, `bridges`, `biconnected_components` (the parts no single node can split), `core_number`, `robustness`, the network's attack curve, and `global_min_cut`, the lightest set of edges that holds the whole graph together (below).
 - **Statistics** of the whole graph, one row: `density`, `avg_path_length`, `diameter`, `efficiency`, `transitivity`, `assortativity` and `describe`. `describe` counts the components only with `full => true`; otherwise its `n_components` is NULL.
@@ -50,8 +51,10 @@ What there is:
 - **Layouts:** `layout_fa2` and `layout_fr`, a position (`x`, `y`) for each node.
 - **Traversals:** `hop`, `random_walk`, `shortest_path`, `distances` and `induced_edges` (below).
 - **Similarity:** `node_similarity`, the nodes that share the most neighbours, and the score of any pair (below).
+- **Embeddings:** `fastrp`, a vector for each node, near in cosine similarity for nodes with similar neighbourhoods ([below](#node-embeddings)).
 - **Two-mode graphs:** `bipartite_projection`, `bipartite_sets` and `max_matching`, for authors and papers or customers and products (below).
 - **Flow:** `max_flow`, `max_flow_edges` and `min_cut`, how much can get from one node to another, which edges carry it, and which limit it; `node_connectivity` and `min_node_cut`, how many nodes must go to separate the two, and which (below).
+- **Random graphs:** `erdos_renyi`, `barabasi_albert`, `watts_strogatz`, `rmat` and `stochastic_block_model` make one from nothing, and `rewire` makes one with the degrees of yours ([below](#random-graphs-and-null-models)).
 
 Every algorithm and statistic can leave nodes or edges out of the graph for one call, `exclude => …` and `exclude_edges => …` ([below](#what-if-a-node-or-an-edge-closed)), and run once per value of an edge column, such as a month, with `partition => …` ([below](#one-run-per-month-partition)).
 
@@ -65,7 +68,7 @@ Every edge is stored from `src` to `dst`. Algorithms that walk edges take a `dir
 | `'in'`                | edges into a node         |
 | `'both'`              | edges in either direction |
 
-The karate edges are stored once per friendship, so `direction => 'both'` gives the undirected answer. Leave the direction out and you get the directed one: the default is `'out'` for every function that takes a direction, the statistics `density`, `avg_path_length`, `diameter`, `assortativity` and `describe` included. On the karate club, `diameter(karate)` is 3 and `diameter(karate, direction => 'both')` is 5. When a call leaves its direction out and no edge of the graph is stored both ways, as here, Ursa says so on stderr:
+The karate edges are stored once per friendship, so `direction => 'both'` gives the undirected answer. Leave the direction out and you get the directed one: the default is `'out'` for every function that takes a direction but `fastrp`, the statistics `density`, `avg_path_length`, `diameter`, `assortativity` and `describe` included. On the karate club, `diameter(karate)` is 3 and `diameter(karate, direction => 'both')` is 5. When a call leaves its direction out and no edge of the graph is stored both ways, as here, Ursa says so on stderr:
 
 ```text
 ursa: diameter() followed out-edges, the default direction, and no edge of karate is stored both ways; if its edges are undirected, pass direction => 'both'
@@ -73,7 +76,7 @@ ursa: diameter() followed out-edges, the default direction, and no edge of karat
 
 Pass `direction => 'out'` to keep the directed answer without the notice.
 
-Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `leiden`, `label_propagation`, `modularity`, `community_stats`, `articulation_points`, `bridges`, `biconnected_components`, `global_min_cut`, `spanning_tree`, `core_number`, `edge_support`, `truss_number`, `maximal_cliques`, `robustness` and `rich_club` read the graph as undirected. `hits`, `reciprocity`, `node_reciprocity`, `directed_triangles`, `dyad_census` and `triad_census` read each edge the way it is stored.
+Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `leiden`, `label_propagation`, `modularity`, `community_stats`, `articulation_points`, `bridges`, `biconnected_components`, `global_min_cut`, `spanning_tree`, `core_number`, `edge_support`, `truss_number`, `maximal_cliques`, `constraint`, `effective_size`, `local_efficiency`, `local_bridges`, `robustness` and `rich_club` read the graph as undirected. `hits`, `reciprocity`, `node_reciprocity`, `directed_triangles`, `dyad_census` and `triad_census` read each edge the way it is stored.
 
 ## Weights
 
@@ -103,7 +106,7 @@ LIMIT 3;
 
 The weight can be any expression over the edge columns, such as `weight => log10(1 + weight)`. Weights must be non-negative and not null. The graph index does not depend on the weight, so trying several weightings reuses one index.
 
-What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz`, `louvain`, `leiden`, `label_propagation`, `modularity` and `community_stats` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `betweenness_subset`, `edge_betweenness_subset`, `group_betweenness`, `closeness`, `harmonic`, `shortest_path`, `k_shortest_paths`, `all_shortest_paths` and `distances`. `spanning_tree` adds its edges' weights up: a cost to keep low, or with `objective => 'max'` a strength to keep high. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
+What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz`, `louvain`, `leiden`, `label_propagation`, `constraint`, `effective_size`, `modularity`, `community_stats` and `fastrp` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `betweenness_subset`, `edge_betweenness_subset`, `group_betweenness`, `closeness`, `harmonic`, `shortest_path`, `k_shortest_paths`, `all_shortest_paths` and `distances`. `spanning_tree` adds its edges' weights up: a cost to keep low, or with `objective => 'max'` a strength to keep high. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
 
 ```sql
 SELECT id, round(betweenness, 1) AS betweenness
@@ -573,6 +576,76 @@ The cliques are numbered in the graph's node order (the node table's, or without
 A dense graph can have exponentially many maximal cliques. `max_cliques`, 1,000,000 by default, is the most the call returns; if there are more it stops with an error and returns none of them, as a part of the list could miss the largest. Raise `min_size` for fewer, or `max_cliques` for them all. Where groups are dense but not complete, `truss_number` finds them at a predictable cost.
 
 NetworkX has these as `nx.k_truss(U, k)`, one `k` at a time, and `nx.find_cliques(U)`. The first two run on their own, not inside `algorithms`, as their rows are edges.
+
+## Structural holes and local bridges
+
+Who stands between groups that are not joined otherwise? A gap between two groups is a structural hole (Burt 1992), and a node with ties on both sides of one is a broker: what one group knows reaches the other through it. Three functions score the nodes, and one finds the edges that span the gaps.
+
+`constraint` says how far a node's ties all lead back to the same people. It is low for a broker, whose neighbours are strangers to each other, and high for a node with few ties or whose neighbours are tied together. `effective_size` is the number of a node's neighbours less how redundant they are, being tied to each other: 10 for a node with 10 neighbours who are strangers, 1 for a member of a clique of any size. Its second column, `efficiency`, is `effective_size` over the number of neighbours. The club's least constrained members are its brokers:
+
+```sql
+SELECT c.id, round(c.constraint, 3) AS constraint, round(e.effective_size, 2) AS effective_size,
+       round(e.efficiency, 2) AS efficiency
+FROM constraint(karate) c
+JOIN effective_size(karate) e USING (id)
+ORDER BY c.constraint
+LIMIT 4;
+```
+
+```text
+┌───────┬────────────┬────────────────┬────────────┐
+│  id   │ constraint │ effective_size │ efficiency │
+│ Int64 │  Float64   │    Float64     │  Float64   │
+├───────┼────────────┼────────────────┼────────────┤
+│     0 │      0.155 │          13.75 │       0.86 │
+│    33 │      0.156 │          15.24 │        0.9 │
+│     2 │      0.185 │            7.8 │       0.78 │
+│    31 │      0.245 │            5.0 │       0.83 │
+└───────┴────────────┴────────────────┴────────────┘
+```
+
+Both weigh a tie by the rows between its two nodes, whichever way they run. Without a weight, a pair joined one way is a tie of 1 and a pair joined both ways a tie of 2, however many rows run each way; so store an undirected edge once, or every edge both ways, but do not mix the two. With `weight => ...`, a strength, a tie is the total weight of its rows, and a total of 0 is no tie. Self-loops are left out. A node with no tie has NULL in every column.
+
+They are NetworkX's `constraint(G, weight=...)` and `effective_size(G, nodes=G, weight=...)`, on a graph without self-loops whose edges weigh their rows' total. Pass NetworkX the `nodes`: without them, NetworkX 3.7 with a recent SciPy divides each tie by the strongest tie of the wrong node, and its effective sizes are off wherever ties differ in weight.
+
+`local_efficiency` asks how well a node's neighbours would reach each other if it were gone: the mean, over the pairs of its neighbours, of 1 over the distance between them along paths through its neighbours only (Latora and Marchiori 2001). It is 1 when they are all tied to each other and 0 when none are, and is never below `clustering_coefficient`, which counts only the pairs tied directly. A node of fewer than two neighbours, an isolated one included, has 0. The mean over the nodes is the graph's local efficiency, NetworkX's `local_efficiency(U)`:
+
+```sql
+SELECT round(avg(local_efficiency), 3) AS local_efficiency
+FROM local_efficiency(karate);
+```
+
+```text
+┌──────────────────┐
+│ local_efficiency │
+│     Float64      │
+├──────────────────┤
+│            0.645 │
+└──────────────────┘
+```
+
+`local_bridges` returns the edges whose two ends have no neighbour in common, one row per edge in `edge_support`'s rows, each with its `span`: how many steps apart the ends would be without the edge, at least 3. A tie of long span is a shortcut between distant parts of the graph (Granovetter's weak tie). Where no other path is left `span` is NULL (NetworkX's infinity): the edge is the only tie between two parts. In the club all but one are short detours:
+
+```sql
+SELECT span, count(*) AS edges
+FROM local_bridges(karate)
+GROUP BY span
+ORDER BY span;
+```
+
+```text
+┌────────┬───────┐
+│  span  │ edges │
+│ UInt32 │ Int64 │
+├────────┼───────┤
+│      3 │    10 │
+│   NULL │     1 │
+└────────┴───────┘
+```
+
+`local_efficiency` and `local_bridges` read the graph as undirected and simple: one edge for each pair of nodes, however many rows join them, and no self-loops. So two rows the same way between two parts are one local bridge of NULL span, where `bridges` counts two edges and neither a bridge. Every measure looks only around a node or an edge, so a graph in several components needs no care: each gets the values it would have alone.
+
+`constraint`, `effective_size` and `local_efficiency` run inside `algorithms`; `local_bridges`, whose rows are edges, runs on its own. The first two read every triangle from each of its corners, both ways round, so on a large graph with big hubs they take many times as long as `triangle_count`. `local_efficiency` searches among the neighbours of every node, which is slow at a hub of many thousands, and `local_bridges` searches the graph around every edge it returns, which is slow on a large graph with few triangles; `edge_support(g)` with `WHERE support = 0` gives the same edges without their spans.
 
 ## Weak points
 
@@ -1152,6 +1225,74 @@ What all of them count:
 - **Very large graphs.** The `003` count grows with the cube of the nodes, and from about 3.8 million nodes it is more than an `Int64` holds. It is then NULL, and a notice says the number. The other types are counted as ever.
 
 `triad_census` does more work at nodes with many links than the triangle counts do, so on a large graph with big hubs it is much the slower. For the cycles and feed-forward triangles alone, use `directed_triangles`.
+
+## Node embeddings
+
+`fastrp` gives every node a vector, its embedding, such that nodes with similar neighbourhoods have vectors that point the same way. The vectors are features for a model outside the database, or a quick way to ask which nodes are alike, over more than the direct neighbours that [`node_similarity`](#node_similarity) compares.
+
+It is fast random projection (FastRP, [Chen et al. 2019](https://arxiv.org/abs/1908.11512)), the algorithm of Neo4j GDS's `gds.fastRP`. There is no training. Each node starts from a random vector, and each iteration replaces it with the average of its neighbours' vectors. The embedding is the weighted sum of the iterations' vectors, each scaled to length 1.
+
+Most uses read the embeddings more than once, so write them to a Parquet file, and read that:
+
+```sql
+COPY (SELECT * FROM fastrp(karate, dimensions => 128, seed => 42) ORDER BY id) TO 'embeddings.parquet';
+
+SELECT count(*) AS nodes, min(array_length(embedding)) AS dimensions FROM 'embeddings.parquet';
+```
+
+```text
+┌────────┐
+│ count  │
+│ UInt64 │
+├────────┤
+│     34 │
+└────────┘
+┌───────┬────────────┐
+│ nodes │ dimensions │
+│ Int64 │   UInt64   │
+├───────┼────────────┤
+│    34 │        128 │
+└───────┴────────────┘
+```
+
+The members nearest to member 0, by cosine similarity:
+
+```sql
+SELECT b.id, n.club, round(1 - cosine_distance(a.embedding, b.embedding), 3) AS similarity
+FROM 'embeddings.parquet' a
+JOIN 'embeddings.parquet' b ON b.id <> a.id
+JOIN karate.nodes n ON n.id = b.id
+WHERE a.id = 0
+ORDER BY similarity DESC, b.id
+LIMIT 5;
+```
+
+```text
+┌───────┬────────┬────────────┐
+│  id   │  club  │ similarity │
+│ Int64 │  Utf8  │  Float64   │
+├───────┼────────┼────────────┤
+│    11 │ Mr. Hi │      0.959 │
+│    17 │ Mr. Hi │      0.949 │
+│    21 │ Mr. Hi │      0.949 │
+│     1 │ Mr. Hi │      0.938 │
+│    12 │ Mr. Hi │      0.937 │
+└───────┴────────┴────────────┘
+```
+
+For one node this reads each embedding once. For every node's nearest it compares all pairs, which is slow from some tens of thousands of nodes: load the file into a vector index for that. Outside a `.ursa` file, `CREATE TABLE embeddings AS SELECT * FROM fastrp(...)` keeps the embeddings in memory instead.
+
+The `embedding` column is a fixed-length list of 32-bit floats (Arrow's `FixedSizeList`), which Parquet keeps as a list. `embedding[1]` is its first number, `array_length(embedding)` its length, `unnest(embedding)` a row per number, and `cosine_distance`, `array_distance` and `inner_product` compare two.
+
+- `dimensions` is the length of each vector, from 1 to 4096; the default is 128. More keep the graph's structure more exactly, and take proportionally more time and memory: a million nodes at 128 dimensions are 512 MB, and the call needs up to three times that at its peak, beside the graph's index.
+- `iteration_weights` is a list of 1 to 16 numbers, `[0.0, 1.0, 1.0]` by default. Its length is the number of iterations. The first number weighs the average over a node's neighbours, the second that over its neighbours' neighbours, and so on. GDS's `iterationWeights` reads the same.
+- `normalization_strength` scales each node's starting vector by its degree to this power, from -5 to 5; 0, the default, treats all alike. Below 0, neighbours with many edges count for less, which often helps on graphs with big hubs.
+- `weight` averages the neighbours in proportion to a weight. `direction` says which neighbours: `'both'` here by default, since a node with no neighbour in the direction followed has nothing to average.
+- `seed` picks the random vectors. The same seed on the same graph gives the same embeddings to the last bit, on any number of threads. Another seed, or a graph with other nodes, gives other axes: compare only embeddings from one call.
+
+**Edges of the graph.** With `'both'`, all the rows between two nodes are one edge, weighing the lightest of them, and self-loops are left out, as for `pagerank`. With `'out'` or `'in'`, every row counts, and a self-loop makes a node its own neighbour. An isolated node, or one whose edges all weigh 0, gets a vector of zeros. With `'out'` or `'in'` so does a node from which no path is as long as the iterations that count: by default, 2 edges. The cosine similarity of zeros to anything is not a number: leave such nodes out before you sort. Nodes in different components are unrelated, so their similarity is close to 0, but not exactly: the random vectors of 128 dimensions are only nearly at right angles.
+
+GDS starts from other random vectors, so the numbers differ from its own while the similarities agree up to that randomness. With a weight there is one more difference: GDS divides the weighted sum by the number of edges, Ursa by the sum of their weights, as the paper does. GDS's `propertyRatio` and `nodeSelfInfluence` have no counterpart. NetworkX has no embeddings.
 
 ## What if a node or an edge closed?
 
@@ -2062,3 +2203,118 @@ FROM induced_edges(karate, nodes => (
 ```
 
 The [function reference](/docs/reference/functions/#traversals) lists every traversal's parameters.
+
+## Random graphs and null models
+
+A generator is a table function that takes no graph: it returns the edges of a random one, as `(src, dst)` rows over nodes numbered from 0. Name the call as a view, with a `seed`, and define a graph over it, as over any other edges.
+
+| Generator | The graph |
+| --- | --- |
+| `erdos_renyi(n, p)` or `erdos_renyi(n, m)` | Every pair of the `n` nodes is as likely to be joined: each with probability `p`, or exactly `m` of them. `directed => true` draws from the ordered pairs. |
+| `barabasi_albert(n, m)` | A few hubs and many small nodes. It starts as a star, node 0 joined to nodes 1 to `m`; then each new node joins `m` different earlier ones, in proportion to their degree. `m * (n - m)` edges. |
+| `watts_strogatz(n, k, p)` | A small world: a ring where each node is joined to its `k` nearest (`k - 1` if `k` is odd), then the far end of each edge is moved to a random node with probability `p`. `n * floor(k / 2)` edges. |
+| `stochastic_block_model(sizes, p_in, p_out)` | Known communities: blocks of nodes of the given sizes, each pair joined with probability `p_in` inside a block and `p_out` between two. |
+| `rmat(scale, edge_factor)` | Graph500's benchmark graph: `2^scale` nodes, `edge_factor * 2^scale` directed edges (16 per node by default) and very uneven degrees. |
+
+All but `rmat` give simple graphs: no self-loops and no pair of nodes joined twice. `rmat` keeps the repeated edges and self-loops it draws, as Graph500 does. Except for `rmat` and `erdos_renyi(..., directed => true)` the graphs are undirected, with one row per edge, so run algorithms on them with `direction => 'both'`.
+
+A node with no edge is in no row. To have it in the graph, list the nodes too. Two hundred people in two groups of 120 and 80, and whether Louvain finds the groups:
+
+```sql
+CREATE VIEW people AS SELECT value AS id FROM range(0, 200);
+CREATE VIEW knows AS
+  SELECT * FROM stochastic_block_model(sizes => [120, 80], p_in => 0.2, p_out => 0.01, seed => 1);
+CREATE PROPERTY GRAPH town
+  VERTEX TABLES (people KEY (id))
+  EDGE TABLES (
+    knows SOURCE KEY (src) REFERENCES people (id)
+          DESTINATION KEY (dst) REFERENCES people (id)
+  );
+SELECT CASE WHEN id < 120 THEN 0 ELSE 1 END AS block, louvain, count(*) AS people
+FROM louvain(town, seed => 1)
+GROUP BY block, louvain ORDER BY block, louvain;
+```
+
+```text
+┌───────┬─────────┬────────┐
+│ block │ louvain │ people │
+│ Int64 │ UInt32  │ Int64  │
+├───────┼─────────┼────────┤
+│     0 │       0 │    120 │
+│     1 │       1 │     80 │
+└───────┴─────────┴────────┘
+```
+
+Ids go block by block, in the order of `sizes`, so a node's block follows from its id: here the first 120 are block 0. With blocks of one size, it is `id / size`.
+
+`seed` makes a graph you can have again: one seed gives the same rows in the same order, on any number of threads. The draws are Ursa's own, so NetworkX gives another graph of the same model for the same seed. Without a seed, one is drawn each time the statement is planned, and `EXPLAIN` shows it. So a view without a seed is one graph for as long as the session lasts, and another when its database file is next opened. In a session without a database file, `CREATE TABLE knows AS SELECT ...` works too, and saves making the rows again for each query that reads them; `COPY (SELECT ...) TO 'knows.parquet'` keeps them for good.
+
+The parameters are literals, not queries. `erdos_renyi` with `p`, `rmat` and `stochastic_block_model` make their rows as they are read and hold none of them in memory. The others hold 4 to 8 bytes per edge, counted against the memory limit.
+
+### rewire: is it more than the degrees?
+
+Any network with hubs has some triangles by chance. To know whether yours has more than that, compare it with random graphs whose nodes have the same degrees. `rewire` returns the edges of one: it picks two edges `a - b` and `c - d` at random and makes them `a - d` and `c - b`, over and over, and refuses a swap that would make a self-loop or an edge that is there already. Every node keeps exactly its degree.
+
+One random graph is one draw, so take several, number them, and measure them all with [`partition`](#one-run-per-month-partition). The novel's characters against five rewired casts:
+
+```sql
+CREATE VIEW lesmis_random AS
+  SELECT 1 AS copy, * FROM rewire(lesmis, direction => 'both', seed => 1) UNION ALL
+  SELECT 2 AS copy, * FROM rewire(lesmis, direction => 'both', seed => 2) UNION ALL
+  SELECT 3 AS copy, * FROM rewire(lesmis, direction => 'both', seed => 3) UNION ALL
+  SELECT 4 AS copy, * FROM rewire(lesmis, direction => 'both', seed => 4) UNION ALL
+  SELECT 5 AS copy, * FROM rewire(lesmis, direction => 'both', seed => 5);
+CREATE PROPERTY GRAPH lesmis_null
+  EDGE TABLES (lesmis_random SOURCE KEY (src) DESTINATION KEY (dst));
+SELECT 'the novel' AS cast, triangles, round(transitivity, 3) AS transitivity
+FROM transitivity(lesmis)
+UNION ALL
+SELECT 'rewired ' || copy, triangles, round(transitivity, 3)
+FROM transitivity(lesmis_null, partition => copy)
+ORDER BY cast;
+```
+
+```text
+┌───────────┬───────────┬──────────────┐
+│   cast    │ triangles │ transitivity │
+│   Utf8    │   Int64   │   Float64    │
+├───────────┼───────────┼──────────────┤
+│ rewired 1 │       203 │        0.217 │
+│ rewired 2 │       195 │        0.208 │
+│ rewired 3 │       188 │        0.201 │
+│ rewired 4 │       200 │        0.214 │
+│ rewired 5 │       225 │         0.24 │
+│ the novel │       467 │        0.499 │
+└───────────┴───────────┴──────────────┘
+```
+
+The degrees alone account for fewer than half of the triangles. The rest is that characters meet in scenes, whole groups at once.
+
+`direction => 'both'` reads the graph as undirected, and each node keeps its number of neighbours. The default, `'out'`, keeps the edges directed, and each node keeps its out-degree and its in-degree. Either way `rewire` starts from the simple graph: parallel rows are one edge, and self-loops are left out. Weights and other edge columns are not carried over. The result can be in more pieces than the graph was, and a node with no edge has no row. `swaps` is how many swaps are tried, refused ones included; the default is 10 for each edge, as python-igraph's `Graph.rewire`. NetworkX's `double_edge_swap` counts only the swaps made. The swaps run one after another on one thread: ten million edges take under a minute.
+
+### Is it a small world?
+
+A small world is as clustered as a lattice and has the short paths of a random graph. Humphries and Gurney's sigma puts the two in one number, as `nx.sigma` does: the graph's transitivity over that of its random graphs, divided by the same ratio of the average path lengths. Well above 1 is a small world. With the graph and its rewired copies from above:
+
+```sql
+SELECT round(c.real / c.random, 2) AS clustering_ratio,
+       round(l.real / l.random, 2) AS path_ratio,
+       round((c.real / c.random) / (l.real / l.random), 2) AS sigma
+FROM (SELECT (SELECT transitivity FROM transitivity(lesmis)) AS real,
+             avg(transitivity) AS random
+      FROM transitivity(lesmis_null, partition => copy)) c,
+     (SELECT (SELECT avg_path_length FROM avg_path_length(lesmis, direction => 'both')) AS real,
+             avg(avg_path_length) AS random
+      FROM avg_path_length(lesmis_null, direction => 'both', partition => copy)) l;
+```
+
+```text
+┌──────────────────┬────────────┬─────────┐
+│ clustering_ratio │ path_ratio │  sigma  │
+│     Float64      │  Float64   │ Float64 │
+├──────────────────┼────────────┼─────────┤
+│             2.31 │       1.04 │    2.21 │
+└──────────────────┴────────────┴─────────┘
+```
+
+`avg_path_length` averages over the pairs that can reach each other, so a rewired copy in several pieces still has one, where `nx.sigma` keeps its random graphs connected. It searches from every node; on a large graph, `sample => 0.01` estimates it. Sigma grows with the size of the graph, so compare it only between graphs of about one size.

@@ -335,7 +335,7 @@ fn output_role(spec: &FunctionSpec, ty: &DataType) -> Option<&'static str> {
     match spec.output_kind()? {
         OutputKind::Category => Some(provenance::ROLE_CATEGORY),
         OutputKind::Metric if ty.is_numeric() => Some(provenance::ROLE_METRIC),
-        OutputKind::Metric => None,
+        OutputKind::Metric | OutputKind::Vector => None,
     }
 }
 

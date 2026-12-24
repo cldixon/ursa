@@ -58,9 +58,15 @@ pub fn specs() -> impl Iterator<Item = &'static FunctionSpec> {
     catalog::FUNCTIONS.iter()
 }
 
-/// The names of the graph table functions: the catalog's, the traversals,
-/// then `algorithms`.
+/// The names of the graph table functions: those of a graph
+/// ([`names_over_a_graph`]), then the generators.
 pub fn names() -> impl Iterator<Item = &'static str> {
+    names_over_a_graph().chain(super::generator::GENERATORS.iter().map(|g| g.name))
+}
+
+/// The names of the table functions that take a graph: the catalog's, the
+/// traversals, then `algorithms`.
+pub fn names_over_a_graph() -> impl Iterator<Item = &'static str> {
     specs()
         .map(|s| s.name)
         .chain(super::traversal::TRAVERSALS.iter().map(|t| t.name))
@@ -463,6 +469,7 @@ pub fn sql_type(name: &str, ty: ParamType) -> &'static str {
         ParamType::Seed => "integer or NULL",
         ParamType::Bool => "boolean",
         ParamType::OptionalBool => "boolean or NULL",
+        ParamType::NumberList => "list of numbers",
         ParamType::Choice(_) | ParamType::Direction(_) | ParamType::Dtype => "string",
         ParamType::Attribute if QUERIES.contains(&name) => "query",
         ParamType::Weight | ParamType::Attribute => "expression",
@@ -497,6 +504,7 @@ impl Given {
             Literal::String(_) => Given::String,
             Literal::Boolean(_) => Given::Boolean,
             Literal::Null => Given::Null,
+            Literal::List(_) => Given::List,
         }
     }
 }
@@ -512,6 +520,7 @@ pub fn takes(name: &str, ty: ParamType, given: Given) -> bool {
         ParamType::OptionalCount | ParamType::Seed => matches!(given, Integer | Null),
         ParamType::Bool => given == Boolean,
         ParamType::OptionalBool => matches!(given, Boolean | Null),
+        ParamType::NumberList => given == List,
         ParamType::Choice(_) | ParamType::Direction(_) | ParamType::Dtype => given == String,
         ParamType::Attribute if QUERIES.contains(&name) => given == Query,
         ParamType::Weight => matches!(given, Integer | Number | Null | Expression),
@@ -581,6 +590,12 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
         "initial",
         &["initial_membership", "initial_communities", "init"],
     ),
+    (
+        "dimensions",
+        &["embedding_dimension", "embeddingdimension", "dim", "dims"],
+    ),
+    ("iteration_weights", &["iterationweights"]),
+    ("normalization_strength", &["normalizationstrength", "beta"]),
 ];
 
 /// The name to suggest for the unknown parameter `name` of a function whose
@@ -644,7 +659,7 @@ pub fn direction_arg(function: &str, param: &str, text: &str) -> Result<String> 
 }
 
 /// A literal argument as written: a (possibly signed) number, a string, a
-/// boolean or `NULL`.
+/// boolean, `NULL` or a list of these.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Literal {
     /// The number's text, sign included, so it parses exactly as written.
@@ -652,6 +667,9 @@ pub enum Literal {
     String(String),
     Boolean(bool),
     Null,
+    /// A list of literals, `[0.0, 1.0]`: only for a parameter that takes one
+    /// ([`ParamType::NumberList`]).
+    List(Vec<Literal>),
 }
 
 impl fmt::Display for Literal {
@@ -661,6 +679,10 @@ impl fmt::Display for Literal {
             Literal::String(s) => write!(f, "'{}'", s.replace('\'', "''")),
             Literal::Boolean(b) => write!(f, "{b}"),
             Literal::Null => write!(f, "NULL"),
+            Literal::List(items) => {
+                let items: Vec<String> = items.iter().map(Literal::to_string).collect();
+                write!(f, "[{}]", items.join(", "))
+            }
         }
     }
 }
@@ -678,6 +700,7 @@ impl Literal {
             Literal::String(s) => Arg::Str(s.clone()),
             Literal::Boolean(b) => Arg::Bool(*b),
             Literal::Null => Arg::Null,
+            Literal::List(items) => Arg::List(items.iter().map(Literal::to_arg).collect()),
         }
     }
 }
@@ -792,6 +815,7 @@ pub(crate) fn expected_text(want: Expected) -> &'static str {
         Expected::NumberOrNull => "a number or NULL",
         Expected::Bool => "a boolean",
         Expected::BoolOrNull => "a boolean or NULL",
+        Expected::NumberList => "a list of 1 to 16 numbers, such as [0.0, 1.0, 1.0]",
     }
 }
 
@@ -864,6 +888,11 @@ pub fn sql_value(value: &Value) -> String {
         Value::UInt(u) => u.to_string(),
         Value::Float(f) => format!("{f:?}"),
         Value::Str(s) => format!("'{s}'"),
+        Value::List(list) => {
+            let numbers = list.as_slice().iter();
+            let numbers: Vec<String> = numbers.map(|x| format!("{x:?}")).collect();
+            format!("[{}]", numbers.join(", "))
+        }
     }
 }
 
@@ -1256,6 +1285,7 @@ mod tests {
     /// `max_hops`, or uses a name for two kinds of value, fails here.
     #[test]
     fn one_name_per_role() {
+        use super::super::generator::GENERATORS;
         use super::super::traversal::{TraversalParamType, TRAVERSALS};
         // What a value of each parameter is, NULL aside.
         let kind = |name: &str, ty: ParamType| sql_type(name, ty).trim_end_matches(" or NULL");
@@ -1265,12 +1295,13 @@ mod tests {
                 params.push((spec.name, p.name, kind(p.name, p.ty)));
             }
         }
-        for spec in TRAVERSALS {
+        for spec in TRAVERSALS.iter().chain(GENERATORS) {
             for p in spec.params {
                 let k = match p.ty {
                     TraversalParamType::Nodes | TraversalParamType::WeightedNodes => "node ids",
                     TraversalParamType::Node => "node id",
                     TraversalParamType::Pairs | TraversalParamType::Labels => "query",
+                    TraversalParamType::Integers => "list of integers",
                     TraversalParamType::Param(ty) => kind(p.name, ty),
                 };
                 params.push((spec.name, p.name, k));
@@ -1291,6 +1322,11 @@ mod tests {
             // `label_propagation(labels =>)` is the labels known for some
             // nodes, and `modularity(communities =>)` a division of them all.
             ("labels", "communities"),
+            // The generators' `n`, `m`, `k` and `p` are the letters their
+            // models are written with, G(n, p); `p` is also what others call
+            // node2vec's return factor, and `n` a number of steps.
+            ("n", "steps"),
+            ("p", "return_factor"),
         ];
         // `describe(nodes => 'touched')` chooses which nodes to describe;
         // `induced_edges(nodes => [...])` is the node set. Both are the nodes
