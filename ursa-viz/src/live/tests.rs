@@ -733,3 +733,55 @@ fn any_run_of_steps_and_undos_draws_what_a_new_view_would() {
         "every step undone is the first frame's data"
     );
 }
+
+/// A hub at the origin with neighbours packed about it, as a laid-out
+/// drawing has them: new nodes beside it take the places left between and
+/// outside those, never one on another.
+#[test]
+fn new_nodes_beside_a_hub_pass_over_the_places_taken() {
+    // The hub, 12 neighbours on the first places of the spiral, and nodes
+    // far out that say how large the drawing is.
+    let (mut x, mut y) = (vec![0.0f32], vec![0.0f32]);
+    let far = [(-50.0, -50.0), (50.0, 50.0), (-50.0, 50.0), (50.0, -50.0)];
+    x.extend(far.map(|p| p.0));
+    y.extend(far.map(|p| p.1));
+    // (17 nodes over 100 x 100: a step is half of a node's share.)
+    let step = 0.5 * (100.0f32 * 100.0 / 17.0).sqrt();
+    for k in 0..12 {
+        let (angle, r) = (k as f32 * GOLDEN_ANGLE, step * ((k + 1) as f32).sqrt());
+        x.push(r * angle.cos());
+        y.push(r * angle.sin());
+    }
+    let n = x.len();
+    assert_eq!(n, 17);
+    let (mut nx, mut ny) = (vec![f32::NAN; 6], vec![f32::NAN; 6]);
+    let src = [0u32; 6];
+    let dst: Vec<u32> = (n as u32..n as u32 + 6).collect();
+    place_beside(&x, &y, &mut nx, &mut ny, &src, &dst);
+    let all: Vec<(f32, f32)> = (x.iter().zip(&y).chain(nx.iter().zip(&ny)))
+        .map(|(&x, &y)| (x, y))
+        .collect();
+    for (i, a) in all.iter().enumerate().skip(n) {
+        for b in &all[..i] {
+            let d = (a.0 - b.0).hypot(a.1 - b.1);
+            assert!(
+                d >= 0.6 * step,
+                "{a:?} is {d} from {b:?}, of a step of {step}"
+            );
+        }
+        assert!(a.0.hypot(a.1) < 7.0 * step, "{a:?} is far from its hub");
+    }
+}
+
+/// With no free place in reach, a node is placed all the same.
+#[test]
+fn a_crowded_hub_still_has_a_place_for_a_new_node() {
+    let side = 60;
+    let x: Vec<f32> = (0..side * side).map(|i| (i % side) as f32).collect();
+    let y: Vec<f32> = (0..side * side).map(|i| (i / side) as f32).collect();
+    let hub = (side * side / 2 + side / 2) as u32;
+    let (mut nx, mut ny) = (vec![f32::NAN; 3], vec![f32::NAN; 3]);
+    let n = x.len() as u32;
+    place_beside(&x, &y, &mut nx, &mut ny, &[hub; 3], &[n, n + 1, n + 2]);
+    assert!(nx.iter().chain(&ny).all(|v| v.is_finite()), "{nx:?} {ny:?}");
+}

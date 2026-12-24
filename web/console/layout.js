@@ -15,17 +15,34 @@
 //   links to the editor, the results, the sources, the inspector and the
 //   status bar, opening a closed column first.
 //
-// The sizes and what is folded are kept in this browser (localStorage).
+// The console has two layouts (URSA-95). The above is the workspace. The log
+// (design board H2) puts the same Record, as a log with its composer, beside
+// the Results panel as one large canvas, with a rail at the left (Log, Graph,
+// Files, Search: log.js); the Sources and Catalog are a drawer there. It is
+// the same page, session and panels: only where they stand changes, so what
+// is open, drawn or selected stays. The rail's Graph goes to the workspace,
+// and the workspace's header has a button for the log; `?layout=log` (or
+// `workspace`) opens straight into one. F6 there moves between the rail, the
+// log, the composer and the canvas.
+//
+// The layout, the sizes and what is folded are kept in this browser
+// (localStorage).
 
 const KEY = "ursa-console-layout";
 const NARROW = matchMedia("(max-width: 1023px)");
+const LAYOUTS = ["workspace", "log"];
+// At 1440 by 900: an editor of about six lines, and the rest of the height
+// for the results (a graph of 440 px); a Record wide enough for its cards.
 const DEFAULTS = {
-  left: 272, // px
-  right: 300,
-  rows: { left: 0.5, main: 0.42, right: 0.5 }, // the first panel's share
+  layout: "workspace",
+  left: 240, // px
+  right: 360,
+  rows: { left: 0.5, main: 0.24, right: 0.36 }, // the first panel's share
   open: { left: true, right: true },
   folded: {},
 };
+/** What the defaults were: a browser that kept them as they were gets today's. */
+const WERE = { left: 272, right: 300, rows: { left: 0.5, main: 0.42, right: 0.5 } };
 const WIDTH = { min: 200, max: 560, step: 16, bigStep: 64 };
 const SHARE = { min: 0.12, max: 0.88, step: 0.04, bigStep: 0.16 };
 /** Each column's panels, top first. */
@@ -36,10 +53,19 @@ const $ = (id) => document.getElementById(id);
 function load() {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    if (saved && typeof saved === "object")
+    if (saved && typeof saved === "object") {
+      for (const side of ["left", "right"]) if (saved[side] === WERE[side]) delete saved[side];
+      for (const [column, share] of Object.entries(saved.rows ?? {})) if (share === WERE.rows[column]) delete saved.rows[column];
       return { ...DEFAULTS, ...saved, rows: { ...DEFAULTS.rows, ...saved.rows }, open: { ...DEFAULTS.open, ...saved.open }, folded: { ...saved.folded } };
+    }
   } catch {}
   return structuredClone(DEFAULTS);
+}
+
+/** The layout the page's address asks for (`?layout=log`), or null. */
+function asked() {
+  const name = new URLSearchParams(location.search).get("layout");
+  return LAYOUTS.includes(name) ? name : null;
 }
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -47,7 +73,12 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 export function setupLayout() {
   const root = $("console");
   const state = load();
-  // On a narrow window, the drawer that is open ("left", "right" or null).
+  if (!LAYOUTS.includes(state.layout)) state.layout = DEFAULTS.layout;
+  state.layout = asked() ?? state.layout;
+  /** Whether the log layout is shown, and who hears it change. */
+  const log = () => state.layout === "log";
+  const listeners = new Set();
+  // On a narrow window (and in the log, for the left column), the drawer that is open ("left", "right" or null).
   let drawer = null;
 
   const save = () => {
@@ -58,11 +89,43 @@ export function setupLayout() {
   /** A side column's widest: under half the window, with room for the editor. */
   const maxWidth = () => clamp(Math.min(WIDTH.max, root.clientWidth * 0.4), WIDTH.min, WIDTH.max);
   /** Whether a side column shows: open on a wide window, its drawer on a narrow one. */
-  const shown = (side) => (NARROW.matches ? drawer === side : state.open[side]);
+  const shown = (side) => (log() ? side === "right" || drawer === side : NARROW.matches ? drawer === side : state.open[side]);
+
+  /**
+   * Put the panels where the layout has them, in the order they are read:
+   * in the log, the Record's column before the canvas, and the Inspector over
+   * the canvas. The canvas itself is never moved: its drawing stays.
+   */
+  function arrange() {
+    const main = $("main");
+    const right = $("right");
+    if (log() === (main.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_PRECEDING) > 0) return;
+    if (log()) {
+      root.insertBefore(right, main);
+      main.append($("inspector"));
+    } else {
+      root.querySelector('[data-split="right-width"]').after(right);
+      right.prepend($("inspector"));
+    }
+  }
 
   function apply() {
     const narrow = NARROW.matches;
     root.dataset.narrow = narrow ? "true" : "false";
+    document.documentElement.dataset.layout = state.layout;
+    arrange();
+    // Regions of the log, for F6; the workspace has its panels.
+    if (log()) $("main").tabIndex = -1;
+    else $("main").removeAttribute("tabindex");
+    $("main").setAttribute("aria-label", log() ? "Canvas" : "Query");
+    $("right").setAttribute("aria-label", log() ? "Log" : "Inspector and history");
+    $("rail-files").setAttribute("aria-expanded", String(log() && drawer === "left"));
+    for (const link of document.querySelectorAll(".skip-links a")) {
+      const name = link.getAttribute("href").slice(1);
+      link.hidden = log() && ["editor", "inspector"].includes(name);
+      if (name === "history") link.textContent = log() ? "Skip to the log" : "Skip to the Record";
+      if (name === "results") link.textContent = log() ? "Skip to the canvas" : "Skip to the results";
+    }
     for (const side of ["left", "right"]) {
       const column = $(side);
       const visible = shown(side);
@@ -70,18 +133,20 @@ export function setupLayout() {
       root.style.setProperty(`--${side}-width`, `${clamp(state[side], WIDTH.min, maxWidth())}px`);
       $(`toggle-${side}`).setAttribute("aria-expanded", String(visible));
       const splitter = root.querySelector(`[data-split="${side}-width"]`);
-      splitter.hidden = narrow || !visible;
+      splitter.hidden = narrow || !visible || log();
       const width = Math.round(clamp(state[side], WIDTH.min, maxWidth()));
       splitter.setAttribute("aria-valuemin", String(WIDTH.min));
       splitter.setAttribute("aria-valuemax", String(Math.round(maxWidth())));
       splitter.setAttribute("aria-valuenow", String(width));
       splitter.setAttribute("aria-valuetext", `${width} pixels wide`);
     }
-    root.querySelector(".scrim").hidden = !(narrow && drawer);
+    root.querySelector(".scrim").hidden = !((narrow || log()) && drawer);
     for (const [column, [first, second]] of Object.entries(COLUMNS)) {
       const share = clamp(state.rows[column], SHARE.min, SHARE.max);
-      const a = state.folded[first];
-      const b = state.folded[second];
+      // In the log, only the drawer's panels fold.
+      const folds = !log() || column === "left";
+      const a = folds && state.folded[first];
+      const b = folds && state.folded[second];
       for (const [name, folded, grow] of [
         [first, a, share],
         [second, b, 1 - share],
@@ -89,12 +154,12 @@ export function setupLayout() {
         const panel = $(name);
         panel.classList.toggle("folded", Boolean(folded));
         // Both folded: the second keeps the room, its body still folded.
-        panel.style.flexGrow = folded ? "0" : a || b ? "1" : String(grow);
+        panel.style.flexGrow = folded ? "0" : a || b || !folds ? "1" : String(grow);
         $(`${name}-title`).setAttribute("aria-expanded", String(!folded));
         $(`${name}-body`).hidden = Boolean(folded);
       }
       const splitter = root.querySelector(`[data-split="${column}"]`);
-      splitter.hidden = Boolean(a || b);
+      splitter.hidden = Boolean(a || b) || !folds;
       const percent = Math.round(share * 100);
       splitter.setAttribute("aria-valuemin", String(Math.round(SHARE.min * 100)));
       splitter.setAttribute("aria-valuemax", String(Math.round(SHARE.max * 100)));
@@ -102,11 +167,27 @@ export function setupLayout() {
       splitter.setAttribute("aria-valuetext", `${label(first)} ${percent}%, ${label(second)} ${100 - percent}%`);
     }
   }
+  /** Change to `layout` ("workspace" or "log"), and keep it. */
+  function setLayout(layout) {
+    if (!LAYOUTS.includes(layout) || layout === state.layout) return;
+    state.layout = layout;
+    drawer = null;
+    save();
+    // The address no longer says otherwise on a reload.
+    if (asked()) {
+      const url = new URL(location.href);
+      url.searchParams.delete("layout");
+      history.replaceState(history.state, "", url);
+    }
+    apply();
+    for (const fn of listeners) fn(layout);
+  }
+
   const label = (name) => $(`${name}-title`).textContent.trim();
 
   /** Show or hide a side column (a drawer on a narrow window). */
   function toggle(side, open = !shown(side)) {
-    if (NARROW.matches) drawer = open ? side : drawer === side ? null : drawer;
+    if (NARROW.matches || log()) drawer = open ? side : drawer === side ? null : drawer;
     else state.open[side] = open;
     save();
     apply();
@@ -125,11 +206,11 @@ export function setupLayout() {
     apply();
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && NARROW.matches && drawer && !e.defaultPrevented) {
+    if (e.key === "Escape" && (NARROW.matches || log()) && drawer && !e.defaultPrevented) {
       const side = drawer;
       drawer = null;
       apply();
-      $(`toggle-${side}`).focus();
+      (log() ? $("rail-files") : $(`toggle-${side}`)).focus();
     }
     if (e.key === "F6") {
       e.preventDefault();
@@ -212,6 +293,7 @@ export function setupLayout() {
 
   /** Bring `name`'s panel into view: its column shown, the panel unfolded. */
   function reveal(name) {
+    if (log() && !["sources", "catalog"].includes(name)) return;
     const side = Object.entries(COLUMNS).find(([, names]) => names.includes(name))?.[0];
     if (side && side !== "main" && !shown(side)) toggle(side, true);
     if (state.folded[name]) {
@@ -223,10 +305,20 @@ export function setupLayout() {
 
   /** F6: the next panel shown (or the status bar), from the one with the keyboard. */
   function cycle(direction) {
+    if (log()) return cycleLog(direction);
     const order = [...COLUMNS.left, ...COLUMNS.main, ...COLUMNS.right, "status"].filter((name) => $(name).offsetParent !== null);
     const at = order.findIndex((name) => $(name).contains(document.activeElement));
     const next = order[(at + direction + order.length) % order.length] ?? order[0];
     $(next).focus();
+  }
+
+  /** F6 in the log: the rail, the open drawer, the log, the composer and the canvas. */
+  function cycleLog(direction) {
+    const composer = document.querySelector("#history .hx-input");
+    const stops = [$("rail"), drawer && $(COLUMNS.left[0]), $("history"), composer, $("main")].filter(Boolean);
+    const active = document.activeElement;
+    const at = composer?.closest("form").contains(active) ? stops.indexOf(composer) : drawer && $("left").contains(active) ? 1 : stops.findIndex((stop) => stop.contains(active));
+    stops[at < 0 ? (direction > 0 ? 0 : stops.length - 1) : (at + direction + stops.length) % stops.length].focus();
   }
 
   for (const link of document.querySelectorAll(".skip-links a")) {
@@ -234,13 +326,21 @@ export function setupLayout() {
       const name = link.getAttribute("href").slice(1);
       e.preventDefault();
       reveal(name);
-      $(name).focus();
+      (log() && name === "results" ? $("main") : $(name)).focus();
     });
   }
 
   apply();
+  save();
 
   return {
+    /** The layout shown: "workspace" or "log". */
+    layout: () => state.layout,
+    setLayout,
+    /** Hear the layout change, fn(layout); returns how to stop. */
+    onLayout: (fn) => (listeners.add(fn), () => listeners.delete(fn)),
+    /** Whether the left column (the Files drawer, in the log) is shown. */
+    shown,
     /** Each panel's mount point: its body, where its issue puts its UI. */
     panels: Object.fromEntries(Object.values(COLUMNS).flat().map((name) => [name, $(`${name}-body`)])),
     reveal,

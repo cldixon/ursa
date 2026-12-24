@@ -27,6 +27,9 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "sync", "macros", "fs", "io-util", "time"] }
 futures = "0.3"
 serde_json = "1"
+# Reads the rows of a query's reply for an agent (`src/mcp/tools.rs`). In the
+# tree already, through ursa-shell.
+arrow = { workspace = true, features = ["ipc"] }
 # The per-run token: 32 bytes from the operating system, base64url.
 getrandom = "0.3"
 base64 = "0.22"

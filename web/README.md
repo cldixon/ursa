@@ -246,7 +246,7 @@ static assets and an R2 bucket.
   - **Saying what a result is** (#434): `.graph [SOURCE] [ON graph] [AS
     edges(src, dst [, weight]) | nodes(id) | path(nodes [, edges]) |
     hops(seed, id, distance)] [NODES (query)] [SIZE BY x] [COLOR BY y]
-    [GROUP BY z] [LAYOUT force|rings|layers] [POSITIONS (query)]`, the
+    [LABEL BY n] [WEIGHT BY w] [GROUP BY z] [LAYOUT force|rings|layers] [POSITIONS (query)]`, the
     clauses in any order after the source.
     - **`AS …` is rule 0**: it says what the rows are and names the columns,
       and nothing is inferred, so a result whose columns have any names is
@@ -389,6 +389,18 @@ static assets and an R2 bucket.
       in the temporary directory, deleted at the end), draws it live and
       from saved positions, and prints the times and the memory;
       `ursa-viz/BENCH.md` has its numbers.
+  - **Names, arrows and weights** (URSA-26, URSA-27): `LABEL BY n` names the
+    nodes on the canvas by a column (of `NODES`, the vertex tables or the
+    rule), and `WEIGHT BY w` draws the edges as wide as a numeric column of
+    the rows or the edge tables. Without `LABEL BY`, a text column that names
+    things does (`label`, `name`, `title` and so on, or the first whose values
+    mostly differ), and a node with no name shows its id; without `WEIGHT BY`,
+    `AS edges(…, w)`'s third column or a `weight` column does. ursa-viz
+    chooses which names fit: the hovered and the selected node's always, then
+    the largest nodes', none over another (`graph-labels.js` measures and
+    places them, as elements over the canvas). A directed graph's edges end in
+    an arrowhead, where the edge is long enough on the canvas to carry one.
+    `.graph flights LABEL BY code WEIGHT BY airlines` shows all three.
   - **Sizes, colours and the legend** (#389): `.graph [SOURCE] [NODES
     (query)] [SIZE BY x] [COLOR BY y]`, the clauses in any order after the
     source. `.graph karate SIZE BY pagerank COLOR BY louvain` sizes Karate's

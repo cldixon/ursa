@@ -40,6 +40,7 @@
   ],
   "colorMissing": 0,
   "colorOther": 0,
+  "directed": true,
   "drawnAs": "rings on karate (seed, id, distance)",
   "dst": [
     1,

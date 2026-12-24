@@ -101,6 +101,7 @@ fn sample() -> GraphResult {
             color_by: Some("club".into()),
             group_by: None,
             layout: Layout::Rings,
+            ..Encodings::default()
         }),
     ];
     r.apply(&delta(ops)).unwrap();
@@ -570,6 +571,7 @@ fn steps(r: &GraphResult) -> Vec<(&'static str, GraphDelta)> {
                 color_by: None,
                 group_by: Some("club".into()),
                 layout: Layout::Layers,
+                ..Encodings::default()
             })]),
         ),
         (

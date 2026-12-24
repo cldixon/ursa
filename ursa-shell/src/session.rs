@@ -312,10 +312,12 @@ pub const OPS: &[Op] = &[
     Op {
         name: "clients",
         args: "—",
-        result: "`{clients: [{id, name, kind, state, doing?, since?, graph?, waiting?}]}`",
+        result: "`{clients: [{id, name, kind, state, doing?, since?, graph?, waiting?, listening?}]}`",
         about: "Who is attached to the session and what each is doing, as the `presence` \
-                event says it. `state` is `idle`, `running`, `paused` or `waiting` (an agent \
-                whose proposals wait on a human)",
+                event says it. `state` is `idle`, `running`, `paused`, `waiting` (an agent \
+                whose proposals wait on a human) or `listening` (an agent with none, that waits \
+                to hear from the human). `listening` is true for an agent that waits so, \
+                whatever its `state`",
     },
     Op {
         name: "agent.pause",
@@ -355,27 +357,29 @@ pub const OPS: &[Op] = &[
     Op {
         name: "selections",
         args: "`graph?`",
-        result: "`{graph, selections: [{client, nodes}]}`",
-        about: "Every client's selection in a graph tab",
+        result: "`{graph, selections: [{client, nodes, keys}]}`",
+        about: "Every client's selection in a graph tab: its node slots, and those nodes' keys \
+                as text",
     },
     Op {
         name: "note.post",
         args: "`text`, `anchor?`",
         result: "`{id}`",
         about: "Adds a note to the Record: an entry with `op: \"note\"`. `anchor` says what it \
-                is about (`{selection: {graph, nodes}}`, `{result}`, `{finding}`, `{proposal}`)",
+                is about (`{selection: {graph, nodes}}`, `{result}`, `{finding}`, `{proposal}`); \
+                the entry's `selection` has its nodes' `keys` too",
     },
     Op {
         name: "finding.post",
         args: "`claim`, `body?`, `steps?`, `graph?`, `state?`",
         result: "`{id, entry}`",
         about: "Adds a finding to the Record: a claim, the entries that support it (`steps`, \
-                their ids) and the graph tab that shows it. `state` is `new` (the default) or \
-                `drafting`",
+                their ids: queries and graph steps) and the graph tab that shows it. `state` is \
+                `new` (the default) or `drafting`",
     },
     Op {
         name: "finding.set",
-        args: "`id`, `state?`, `claim?`, `body?`, `steps?`, `note?`",
+        args: "`id`, `state?`, `claim?`, `body?`, `steps?`, `graph?`, `note?`",
         result: "`{finding}`",
         about: "Changes a finding and sends a `finding` event. Its author changes what it says, \
                 and moves it from `drafting` to `new`; a human sets `opened`, `kept`, \
@@ -416,6 +420,13 @@ pub const OPS: &[Op] = &[
         result: "`{proposal}`",
         about: "A human takes back declining a proposal (Undo): pending again, or stale if its \
                 tab changed meanwhile",
+    },
+    Op {
+        name: "proposal.withdraw",
+        args: "`id`",
+        result: "`{proposal}`",
+        about: "The proposal's author takes it back (`withdrawn`), if no human has applied or \
+                declined it",
     },
 ];
 
@@ -465,10 +476,12 @@ pub const EVENTS: &[EventSpec] = &[
     },
     EventSpec {
         name: "presence",
-        fields: "`clients: [{id, name, kind, state, doing?, since?, graph?, waiting?}]`",
+        fields:
+            "`clients: [{id, name, kind, state, doing?, since?, graph?, waiting?, listening?}]`",
         when: "Whenever who is attached or what they do changes: a client joins or leaves, a \
                request starts or ends, the agents are paused, a client shows another graph \
-               tab, an agent's proposals start or stop waiting",
+               tab, an agent's proposals start or stop waiting, an agent starts or stops \
+               listening for the human",
     },
     EventSpec {
         name: "graphs",
@@ -496,8 +509,8 @@ pub const EVENTS: &[EventSpec] = &[
     EventSpec {
         name: "proposal",
         fields: "`proposal: {id, summary, command, graph, version, state, by, decided_by?, note?}`",
-        when: "A proposal changed state: previewed, applied, declined, restored, or made stale \
-               by a change to its tab",
+        when: "A proposal changed state: previewed, applied, declined, restored, withdrawn, \
+               or made stale by a change to its tab",
     },
 ];
 

@@ -28,16 +28,22 @@
 //   `finding`, `proposal`), shown as cards. A finding and a proposal change
 //   in place, on the `finding` and `proposal` events (paired.js keeps them):
 //     finding:  drafting → new → opened → kept or dismissed (Undo: new);
-//     proposal: pending ⇄ previewing → applied, declined (Undo), or stale.
+//     proposal: pending ⇄ previewing → applied, declined (Undo), stale, or
+//     withdrawn by its author.
 //   Opening a finding shows its graph; Preview, Apply and Dismiss act on a
 //   proposal (through the Results panel's previewProposal, applyProposal and
 //   exitPreview where it has them, else paired.js directly); an applied
 //   step's entry credits both ("Claude proposed · you applied").
 // - The filters (All, You, the agent, Findings) are kept in the browser.
-// - The composer under the list takes a note (`# …`, or any text that is not
-//   SQL or a dot-command), SQL (run as the editor runs it) or a dot-command
-//   (`feed`). A note can be anchored to the human's selection on the graph
-//   they show (attach selection), or to the finding or proposal it replies to.
+// - The composer under the list takes a note, SQL (run as the editor runs it)
+//   or a dot-command (a graph's is run in the graph pane, another through
+//   `feed`, which prints under its entry, or in the log's canvas). intent.js
+//   tells them apart: text that begins with an SQL word but reads as prose is
+//   a note. The button says Post or Run, and where it could be either, a
+//   switch beside it says which it was taken for and changes it; `#` in front
+//   makes a note, `;` at the end makes SQL. A note can be anchored to the
+//   human's selection on the graph they show (attach selection), or to the
+//   finding or proposal it replies to.
 // - Choosing an entry (click, Enter) shows its result's tab if the page
 //   still has it (a drawing's or a step's: its Graph view); else it offers
 //   to run it again, or to put it in the editor.
@@ -56,7 +62,16 @@
 //   from a card reaches its buttons, Escape closes an offer or ends a
 //   preview. New entries are announced politely, and an agent's findings
 //   and proposals by what they say ("Claude found: …").
+// - The log layout (URSA-95, log.js) is this Record drawn another way
+//   (setLayout("log")), with the same entries, cards and composer: your
+//   queries as code with their counts, what an agent ran in a row as one line
+//   ("ties · .expand · betweenness, 3 steps · 6.1 s") that opens to its
+//   entries, and a finding after the steps it rests on. An entry chosen there
+//   is focused: `onFocus` (log.js's canvas) shows what it points at, and
+//   nothing else moves the canvas.
 import { shorten } from "./results.js";
+import { statements } from "./statements.js";
+import { intent } from "./intent.js";
 import { paired as sessionPaired } from "./paired.js";
 
 /** Commands that only look: Copy as SQL leaves them out, as the shell's Share does (app.js's LOOKS). */
@@ -69,8 +84,10 @@ const VIA = { view: "from the graph", inspector: "from the inspector", search: "
 const ITEMS = new Set(["note", "finding", "proposal"]);
 /** Where the filter is kept. */
 const FILTER_KEY = "ursa-console-record-filter";
-/** What the composer runs as SQL rather than posting as a note. */
-const SQL_START = /^\s*(select|with|create|drop|insert|update|delete|explain|describe|show|set|attach|detach|copy|values|from|alter|use|pragma|call|load|install|summarize|pivot|unpivot)\b/i;
+/** Where the entry the log's canvas shows is kept, across a reload: its id and when it ran. */
+const SHOWN_KEY = "ursa-console-shown";
+/** Where the log's question is kept: the session's id and its text. */
+const QUESTION_KEY = "ursa-console-question";
 /** What Ask Claude to redo says. */
 const REDO = "Please redo this on the graph as it is now";
 
@@ -84,6 +101,7 @@ const ICON = {
   edit: svg('<g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M3 13l.6-2.6L10.4 3.6a1.3 1.3 0 0 1 1.9 0l.1.1a1.3 1.3 0 0 1 0 1.9L5.6 12.4Z"/></g>'),
   ring: svg('<circle cx="8" cy="8" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/>'),
   dot: svg('<circle cx="8" cy="8" r="4.5" fill="currentColor"/>'),
+  chevron: svg('<path d="m6 4.5 3.5 3.5L6 11.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'),
   close: svg('<path d="m4.5 4.5 7 7m0-7-7 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>'),
 };
 
@@ -196,6 +214,43 @@ export function scriptOf(entries) {
   return { script: commands.length ? `${commands.join("\n")}\n` : "", commands };
 }
 
+/** Where a table function is called in `sql`, from `after` on: {name, call (with its arguments)}, or null. */
+function callIn(sql) {
+  const m = sql.match(/\b(?:from|join|lateral)\s+((?!select\b|values\b|unnest\b)[a-z_]\w*)\s*\(/i) ?? sql.match(/,\s*lateral\s+([a-z_]\w*)\s*\(/i);
+  if (!m) return null;
+  // To the bracket that closes it, over strings and brackets inside.
+  const open = m.index + m[0].length - 1;
+  let depth = 0;
+  for (let i = open; i < sql.length; i++) {
+    if (sql[i] === "'") i = sql.indexOf("'", i + 1) < 0 ? sql.length : sql.indexOf("'", i + 1);
+    else if (sql[i] === "(") depth++;
+    else if (sql[i] === ")" && --depth === 0) return { name: m[1], call: `${m[1]}${sql.slice(open, i + 1).replace(/\s+/g, " ")}` };
+  }
+  return { name: m[1], call: `${m[1]}${sql.slice(open).replace(/\s+/g, " ")}` };
+}
+
+/** Whether `e` read what is selected in the session (the `explorer.selection` table). */
+const readsSelection = (e) => e.op === "query" && /\bexplorer\.selection\b/i.test(e.summary ?? "");
+
+/** A step in a word or two, for an agent's collapsed line: betweenness, .expand 32, ties. */
+export function stepName(e) {
+  const summary = (e.summary ?? "").trim();
+  const command = summary.match(/^\.\w+/)?.[0];
+  // What it computes says more than the table it reads.
+  const from = (sql) => {
+    if (/\bgraph_table\s*\(/i.test(sql)) return "match";
+    return callIn(sql)?.name ?? sql.match(/\b(?:from|join)\s+([a-z_][\w.]*)/i)?.[1] ?? null;
+  };
+  if (command) return summary.length <= 14 ? summary : command;
+  return from(summary) ?? summary.split(/\s+/)[0].toLowerCase();
+}
+
+/** A step a finding rests on, in a line: the call it makes, where it makes one, else its statement. */
+function evidenceOf(e) {
+  const summary = (e.summary ?? "").replace(/\s+/g, " ").trim();
+  return (e.op === "query" && callIn(e.summary ?? "")?.call) || summary;
+}
+
 /** Two letters for a client's disc: "Claude" C, "Chris Lee" CL. */
 function initials(name) {
   const words = String(name ?? "?").trim().split(/\s+/).filter(Boolean);
@@ -204,7 +259,7 @@ function initials(name) {
 }
 
 /** The Record in `mount`: see the top of this file. */
-export function mountRecord(mount, { session, results = null, paired = sessionPaired } = {}) {
+export function mountRecord(mount, { session, results = null, paired = sessionPaired, onFocus = null } = {}) {
   mount.replaceChildren();
   mount.classList.add("history-panel", "record-panel");
 
@@ -225,7 +280,12 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   }
   const copyButton = el("button", "tool-button hx-copy", { type: "button", title: "Copy the Record as a script the shell replays: its statements and graph steps, in order" });
   copyButton.innerHTML = `${ICON.copy}<span>Copy as SQL</span>`;
-  tools.append(filters, copyButton);
+  // The log's head: the session's question, and how much is in it.
+  const title = el("div", "hx-title");
+  const question = el("input", "hx-question", { type: "text", placeholder: "What is the question?", "aria-label": "The session's question", autocomplete: "off", spellcheck: "false", maxlength: "160" });
+  const extent = el("span", "hx-extent");
+  title.append(question, extent);
+  tools.append(title, filters, copyButton);
 
   const list = el("ol", "hx-list", { "aria-label": "Record: queries, graph steps, notes, findings and proposals, oldest first" });
   const empty = el("div", "hx-empty");
@@ -238,10 +298,12 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   const chips = el("div", "hx-chips");
   const anchorChip = el("span", "hx-chip hx-anchor-chip");
   const attachChip = el("button", "hx-chip hx-attach", { type: "button", "aria-pressed": "false" });
-  chips.append(anchorChip, attachChip);
+  // Where the text could be a note or SQL: which it is taken for.
+  const kindSwitch = el("button", "hx-kind", { type: "button", hidden: "" });
+  chips.append(anchorChip, attachChip, kindSwitch);
   const field = el("div", "hx-field");
-  const input = el("input", "hx-input", {
-    type: "text",
+  const input = el("textarea", "hx-input", {
+    rows: "1",
     placeholder: "SQL, a .command, or # a note",
     "aria-label": "A note, SQL or a dot-command: Enter posts or runs it",
     autocomplete: "off",
@@ -249,7 +311,9 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   });
   const send = el("button", "hx-send", { type: "submit" });
   field.append(input, send);
-  composer.append(chips, field);
+  /** Why what was sent did not run (the workspace: the log's canvas says it there). */
+  const problem = el("p", "hx-problem", { role: "alert", hidden: "" });
+  composer.append(chips, field, problem);
   mount.append(tools, scroller, composer, live);
 
   /** Every entry, by id. */
@@ -269,6 +333,16 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   let replyTo = null;
   /** Whether the next note carries the selection. */
   let attach = false;
+  /** What the composer's author chose its text to be ("note" or "sql"), or null: intent.js says. */
+  let forced = null;
+  /** What this page's dot-commands printed, by their entry's id: the session's entries do not carry it. */
+  const printed = new Map();
+  /** Which layout the Record is drawn for: "workspace" or "log". */
+  let layout = "workspace";
+  const inLog = () => layout === "log";
+  /** The entry the canvas shows (the log's), by id, and the agents' runs of steps opened. */
+  let focusedId = null;
+  const opened = new Set();
   /** The filter: all, you, agent or findings. */
   let filter = "all";
   try {
@@ -369,10 +443,12 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
 
   async function load(hello) {
     const id = hello?.session?.id ?? null;
+    const first = sessionId === undefined;
     if (id !== sessionId) {
       // Another session (the server restarted): its own Record.
       sessionId = id;
       entries.clear();
+      printed.clear();
       highest = 0;
       schedule();
     }
@@ -387,6 +463,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     // A worker started afresh counts from 1 again.
     if (got.length && got.at(-1).id < highest) {
       entries.clear();
+      printed.clear();
       highest = 0;
     }
     for (const entry of got) {
@@ -395,7 +472,25 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
       add(entry);
     }
     schedule();
+    if (first) showAgain();
   }
+  /** After a reload, the log's canvas shows what it did. */
+  async function showAgain() {
+    let kept = null;
+    try {
+      kept = JSON.parse(sessionStorage.getItem(SHOWN_KEY) ?? "null");
+    } catch {}
+    const e = kept && entries.get(kept.id);
+    // (A session started again has other entries by the same ids.)
+    if (!e || e.at !== kept.at) return;
+    if (!paired.graphs.length) await new Promise((done) => setTimeout(done, 300));
+    if (inLog() && focusedId === null) focusEntry(e);
+  }
+  const keepShown = (e) => {
+    try {
+      if (e?.id) sessionStorage.setItem(SHOWN_KEY, JSON.stringify({ id: e.id, at: e.at }));
+    } catch {}
+  };
   session.on("connect", load);
   if (session.client && session.hello) load(session.hello);
 
@@ -405,6 +500,12 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   function appliedStep(p) {
     for (const e of entries.values()) if (e.proposed?.id === p.id) return e;
     return null;
+  }
+
+  /** `list`, with each applied proposal's step where its card was: applying it moves nothing. */
+  function inPlace(list) {
+    const place = (e) => (e.proposed && itemEntry("proposal", e.proposed.id)?.id) || e.id;
+    return list.some((e) => e.proposed) ? [...list].sort((a, b) => place(a) - place(b) || a.id - b.id) : list;
   }
 
   /** Whether the filter shows `e`. */
@@ -434,8 +535,11 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     const drawings = new Map();
     const top = [];
     const node = (entry) => ({ entry, children: [] });
-    for (const e of all) {
-      if (e.op === "graph.open") {
+    for (const e of inPlace(all)) {
+      if (e.proposed) {
+        // It stands where its proposal's card did, not among its drawing's steps.
+        top.push(node(e));
+      } else if (e.op === "graph.open") {
         const n = node(e);
         if (e.drawing) drawings.set(e.drawing, n);
         const parent = e.result ? byResult.get(e.result) : null;
@@ -455,11 +559,26 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   // ---------------------------------------------------------------- rendering
 
   let frame = 0;
+  // Drawing the list replaces its buttons, and a click is lost if its button
+  // goes between the press and the release: while an agent works, that is
+  // often. What comes meanwhile is drawn once the pointer is up.
+  let pressed = false;
+  let waiting = false;
+  const release = () => {
+    pressed = false;
+    // After the click, which follows the release.
+    if (waiting) setTimeout(schedule);
+    waiting = false;
+  };
+  list.addEventListener("pointerdown", () => (pressed = true));
+  addEventListener("pointerup", release, true);
+  addEventListener("pointercancel", release, true);
   function schedule() {
     if (frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
-      render();
+      if (pressed) waiting = true;
+      else render();
     });
   }
 
@@ -568,6 +687,8 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     if (e.error && e.error !== "cancelled") body.append(text("span", "hx-error", e.error));
     button.append(body);
     li.append(button);
+    // What a command printed (the log's canvas shows it there).
+    if (!inLog() && printed.has(e.id)) li.append(text("pre", "hx-printed", printed.get(e.id), { tabindex: "0", "aria-label": `What ${shorten(e.summary ?? "", 40)} printed` }));
     if (e.state === "running" && cancellable(e)) {
       const cancel = text("button", "hx-link hx-cancel", "Cancel", { type: "button", tabindex: "-1", "aria-label": `Cancel ${shorten(e.summary ?? "", 40)}, run by ${who(e.client)}` });
       cancel.addEventListener("click", () => cancelEntry(e, cancel));
@@ -578,6 +699,149 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     if (offering === key) li.append(offer(e));
     return li;
   }
+
+  // ---------------------------------------------------------------- the log's entries
+
+  /** Something an agent ran, on its own account: what its collapsed line gathers. */
+  const agentStep = (e) => !ITEMS.has(e.op) && e.client?.kind === "agent" && !mine(e.client);
+
+  /**
+   * The log's items, oldest first: {entry}, {entry, drawing} (a query of a
+   * person's, with the drawing of its result), or {steps} (what an agent ran
+   * with nothing between). A finding comes after the last step it rests on,
+   * wherever its draft was posted, and a draft last: it is still being written.
+   */
+  function logItems() {
+    const place = (e) => {
+      if (e.proposed) return itemEntry("proposal", e.proposed.id)?.id ?? e.id;
+      if (e.op !== "finding") return e.id;
+      if (e.finding?.state === "drafting") return Infinity;
+      return Math.max(e.id, ...(e.finding?.steps ?? []).filter((id) => entries.has(id)).map((id) => id + 0.5));
+    };
+    const all = ordered().filter((e) => !(e.op === "proposal" && e.proposal?.state === "applied" && appliedStep(e.proposal)));
+    all.sort((a, b) => place(a) - place(b) || a.id - b.id);
+    const items = [];
+    const queries = new Map();
+    for (const e of all) {
+      const last = items.at(-1);
+      if (agentStep(e)) {
+        if (last?.steps && last.steps[0].client.id === e.client.id) last.steps.push(e);
+        else items.push({ steps: [e] });
+        continue;
+      }
+      const query = e.op === "graph.open" && e.result ? queries.get(e.result) : null;
+      if (query && !e.error) {
+        // Drawing a result is part of what was asked, not a step of its own.
+        query.drawing = e;
+        continue;
+      }
+      const item = { entry: e };
+      if (e.op === "query" && e.result) queries.set(e.result, item);
+      items.push(item);
+    }
+    return items;
+  }
+
+  function logItem(item) {
+    if (item.steps) return stepsLine(item.steps);
+    const e = item.entry;
+    const li = e.op === "note" ? noteCard(e) : e.op === "finding" ? findingCard(e) : e.op === "proposal" ? proposalCard(e) : e.op === "query" && (e.result || e.error || e.state === "running") ? queryCard(e, item.drawing) : row(e, 0);
+    if (e.op === "proposal" && li.querySelector(".hx-act")) {
+      // What it runs, and its buttons, on one line.
+      const command = li.querySelector(".hx-command-line") ?? li.querySelector(".hx-command");
+      if (command) li.querySelector(":scope > .hx-actions").prepend(command);
+    }
+    if (li.classList.contains("hx-card") && !li.classList.contains("hx-line")) li.prepend(text("span", "hx-disc hx-card-disc", initials(e.client?.name), { "aria-hidden": "true" }));
+    return li;
+  }
+
+  /** A query, as the log shows it: who and when, its code, and what it gave. */
+  function queryCard(e, drawing) {
+    const li = row(e, 0);
+    li.classList.add("hx-query");
+    const button = li.querySelector(".hx-row");
+    const body = el("span", "hx-body");
+    const head = el("span", "hx-meta");
+    head.append(author(e.client), sep(), time(e.at), sep(), text("span", "", "query"));
+    const code = text("code", "hx-code", (e.summary ?? "").trim());
+    body.append(head, code);
+    if (e.state === "running") body.append(text("span", "hx-counts hx-elapsed", `running ${elapsed(Date.now() - e.at)}`, { "data-at": String(e.at) }));
+    else {
+      const drawn = drawing && typeof drawing.nodes === "number" ? `drawn as ${count(drawing.nodes, "node")}` : null;
+      body.append(text("span", "hx-counts", [outcome(e), drawn, duration(e.ms)].filter(Boolean).join(" · ")));
+    }
+    if (e.error && e.error !== "cancelled") body.append(text("span", "hx-error", e.error));
+    button.replaceChildren(text("span", "hx-disc", initials(e.client?.name), { "aria-hidden": "true" }), body);
+    return li;
+  }
+
+  /** What an agent ran in a row, as one line that opens to its entries. */
+  function stepsLine(steps) {
+    const first = steps[0];
+    const key = `steps-${first.id}`;
+    const isOpen = opened.has(key);
+    const running = steps.findLast((e) => e.state === "running");
+    const failed = steps.filter((e) => e.error).length;
+    const ms = steps.reduce((sum, e) => sum + (e.ms ?? 0), 0);
+    const li = el("li", `hx-item depth-0 hx-steps-item by-${actor(first.client)}`, { "data-id": key, "data-op": "steps" });
+    if (running) li.classList.add("running");
+    if (steps.at(-1).id > shownUpTo && shownUpTo > 0) li.classList.add("new");
+    // Reading the selection is where its answer starts: said beside its name.
+    const read = steps.some(readsSelection);
+    const told = steps.filter((e) => !readsSelection(e));
+    // What it computed and drew; the tables it looked things up in are in the steps.
+    const made = told.filter((e) => /^\s*\./.test(e.summary ?? "") || e.op !== "query" || callIn(e.summary ?? "") || /\bgraph_table\s*\(/i.test(e.summary ?? ""));
+    const names = (made.length ? made : told.length ? told : steps).map(stepName).filter((name, i, all) => all.indexOf(name) === i);
+    const head = el("span", "hx-meta");
+    head.append(author(first.client), sep(), time(first.at));
+    if (read) head.append(sep(), text("span", "", "read your selection"));
+    const button = el("button", "hx-row hx-steps-toggle", { type: "button", tabindex: "-1", "data-key": key, "aria-expanded": String(isOpen), "aria-controls": isOpen ? `hx-${key}` : null });
+    const line = el("span", "hx-steps-line");
+    line.innerHTML = ICON.chevron;
+    const totals = el("span", "hx-steps-totals");
+    totals.append(count(steps.length, "step"), " · ");
+    if (running) totals.append(text("span", "hx-elapsed", `running ${elapsed(Date.now() - running.at)}`, { "data-at": String(running.at) }));
+    else totals.append(duration(ms));
+    if (failed) totals.append(" · ", text("span", "hx-steps-failed", `${failed} failed`));
+    line.append(text("code", "hx-steps-names", names.join(" · ")), totals);
+    button.setAttribute("aria-label", `${who(first.client)} ran ${count(steps.length, "step")}: ${names.join(", ")}${running ? ", running" : `, in ${duration(ms)}`}${failed ? `, ${failed} failed` : ""}, at ${clockFull(first.at)}`);
+    button.title = isOpen ? "Close the steps" : "Show each step";
+    const body = el("span", "hx-body");
+    body.append(head, line);
+    button.append(text("span", "hx-disc", initials(first.client?.name), { "aria-hidden": "true" }), body);
+    li.append(button);
+    if (running && !isOpen && cancellable(running)) {
+      const cancel = text("button", "hx-link hx-cancel", "Cancel", { type: "button", tabindex: "-1", "aria-label": `Cancel ${shorten(running.summary ?? "", 40)}, run by ${who(running.client)}` });
+      cancel.addEventListener("click", () => cancelEntry(running, cancel));
+      const actions = el("div", "hx-actions hx-run-actions");
+      actions.append(cancel);
+      li.append(actions);
+    }
+    if (isOpen) {
+      const sub = el("ol", "hx-children hx-steps", { id: `hx-${key}`, "aria-label": `${who(first.client)}'s steps` });
+      sub.append(...steps.map((e) => row(e, 1)));
+      li.append(sub);
+    }
+    return li;
+  }
+
+  /** In the log, focus `e`: it is marked, and the canvas shows what it points at. The human's act only. */
+  function focusEntry(e, view = null) {
+    focusedId = e?.id ?? null;
+    keepShown(e);
+    render();
+    return e ? onFocus?.(e, view) : undefined;
+  }
+  /** Name `e` as what the canvas shows, which it does already (a preview, an applied step). */
+  function markFocus(e, view = "graph") {
+    if (!e) return;
+    focusedId = e.id;
+    keepShown(e);
+    schedule();
+    onFocus?.(e, view, { shown: true });
+  }
+  /** The latest entry of this page's own that `fits`. */
+  const myLast = (fits) => ordered().findLast((e) => mine(e.client) && fits(e));
 
   /** Whether this page may stop a running entry: its own, or an agent's (§4.8: a human stops an agent's). */
   function cancellable(e) {
@@ -620,13 +884,9 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     return li;
   }
 
-  /** What a note is about, in words: on your selection · 4 nodes. */
+  /** What a note is about, in words: Denver International Airport · on your map. */
   function anchorWords(anchor, client = paired.me) {
-    if (anchor.selection) {
-      const n = anchor.selection.nodes?.length ?? 0;
-      const whose = mine(client) ? "your" : `${who(client)}'s`;
-      return `on ${whose} selection · ${count(n, "node")} in ${anchor.selection.graph}`;
-    }
+    if (anchor.selection) return `${selectedWords(anchor.selection)} · ${graphWords(anchor.selection.graph, client)}`;
     if (anchor.finding) {
       const f = itemEntry("finding", anchor.finding)?.finding;
       return `on the finding${f?.claim ? ` · ${shorten(f.claim, 48)}` : ""}`;
@@ -639,6 +899,23 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     return "on something";
   }
 
+  /** A selection ({graph, nodes, keys?}) in words: its node's name (else its key), or how many. */
+  function selectedWords({ graph, nodes = [], keys }) {
+    if (nodes.length === 1) {
+      const name = results?.nodeName?.(graph, nodes[0]) ?? keys?.[0];
+      // (A number alone would not say what it is.)
+      return name === undefined ? count(1, "node") : /^\d+$/.test(name) ? `node ${name}` : name;
+    }
+    return count(nodes.length, "node");
+  }
+  /** Where a graph tab is, in words: "on your map", or in the tab by its title. */
+  function graphWords(id, client) {
+    const g = paired.graph(id);
+    if (!g) return `on ${mine(client) ? "your" : `${who(client)}'s`} selection`;
+    if (g.owner && mine(g.owner) && paired.graphs.filter((x) => mine(x.owner)).length === 1) return "on your map";
+    return `in “${shorten(results?.titleOf?.(id) ?? g.title ?? id, 32)}”`;
+  }
+
   /** A card's head: a small-caps label, and who and when on the right. */
   function cardHead(label, right) {
     const head = el("span", "hx-card-head");
@@ -649,6 +926,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   const whoWhen = (e) => {
     const span = el("span", "hx-who-when");
     span.append(author(e.client), sep(), time(e.at));
+    if (inLog() && focusedId === e.id) span.append(sep(), text("span", "", "shown in canvas"));
     return span;
   };
   const actionButton = (label, className, fn, attrs = {}) => {
@@ -708,7 +986,14 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
           for (const id of steps) {
             const s = entries.get(id);
             const item = el("li", "");
-            item.append(text("code", "", s?.summary ?? `entry ${id}`), text("span", "hx-figure", s ? [outcome(s), duration(s.ms)].filter(Boolean).join(" · ") : "gone from the Record"));
+            const parts = [text("code", "", !s ? `entry ${id}` : inLog() ? evidenceOf(s) : s.summary), text("span", "hx-figure", !s ? "gone from the Record" : inLog() ? outcome(s) : [outcome(s), duration(s.ms)].filter(Boolean).join(" · "))];
+            if (inLog() && s) {
+              // In the log, each step it rests on opens in the canvas.
+              const show = el("button", "hx-evidence-step", { type: "button", tabindex: "-1", title: `Show in the canvas (${[outcome(s), duration(s.ms)].filter(Boolean).join(", ")}):\n${s.summary ?? ""}`, "aria-current": focusedId === s.id ? "true" : null });
+              show.append(...parts);
+              show.addEventListener("click", () => focusEntry(s));
+              item.append(show);
+            } else item.append(...parts);
             evidence.append(item);
           }
           more.append(evidence);
@@ -717,8 +1002,8 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
         actions.append(
           actionButton("Keep", "solid", () => act(() => paired.setFinding(f.id, { state: "kept" }), `Kept: ${f.claim}`)),
           actionButton("Dismiss", "", () => act(() => paired.setFinding(f.id, { state: "dismissed" }), "Dismissed the finding")),
-          actionButton("Replay", "", () => replay(f), { title: "Put its steps in the editor, to run them again" }),
-          actionButton("Copy as SQL", "", () => copy(stepsOf(f), f)),
+          actionButton("Replay", "", () => replay(f), { title: `Put its steps in the ${inLog() ? "composer" : "editor"}, to run them again` }),
+          actionButton("Copy as SQL", "", () => copy(reproduces(f), f)),
           actionButton("Reply with a note", "hx-link", () => reply({ finding: f.id })),
         );
         return li;
@@ -763,6 +1048,17 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
         actions.append(actionButton("Undo", "hx-link", () => act(() => paired.restore(p.id), "Undone: the proposal is back")));
         return li;
       }
+      case "withdrawn": {
+        // Its author took it back: one line, and nothing to press.
+        li.classList.add("hx-line");
+        const line = el("span", "hx-meta");
+        const by = author(e.client);
+        by.textContent = `${authorName} withdrew`;
+        line.append(by);
+        button.append(line, text("span", "hx-struck", p.summary || e.summary));
+        li.append(button);
+        return li;
+      }
       case "applied": {
         // Its step's entry is not here (the Record dropped it): a line says what became of it.
         li.classList.add("hx-line");
@@ -797,7 +1093,8 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
         actions.append(
           actionButton("Apply", "solid agent", () => apply(p)),
           actionButton("Dismiss", "", () => decline(p)),
-          actionButton("End preview", "hx-link", () => endPreview(p), { title: "End the preview (Esc)" }),
+          // In the log, the canvas beside it has the banner's Exit preview.
+          ...(inLog() ? [] : [actionButton("End preview", "hx-link", () => endPreview(p), { title: "End the preview (Esc)" })]),
         );
         return li;
       }
@@ -838,16 +1135,33 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
 
   function openFinding(f) {
     act(() => paired.setFinding(f.id, { state: "opened" }), `Opened the finding: ${f.claim}`);
+    if (inLog()) return void focusEntry(itemEntry("finding", f.id));
     showGraph(f.graph);
   }
 
   /** The entries a finding's steps are, oldest first. */
   const stepsOf = (f) => (f.steps ?? []).map((id) => entries.get(id)).filter(Boolean);
 
+  /**
+   * What reproduces a finding's steps: the steps, and for a graph step, its
+   * drawing and the steps before it there, without which it cannot run.
+   */
+  function reproduces(f) {
+    const need = new Set(stepsOf(f));
+    for (const s of [...need])
+      if (s.op === "graph.explore" && s.drawing) for (const e of entries.values()) if (e.drawing === s.drawing && e.id < s.id && (e.op === "graph.open" || e.op === "graph.explore")) need.add(e);
+    // A bare `.graph` draws a result: its query comes with it.
+    for (const e of [...need]) if (e.op === "graph.open" && queryOf(e)) need.add(queryOf(e));
+    return [...need].sort((a, b) => a.id - b.id);
+  }
+
   function replay(f) {
-    const { script } = scriptOf(stepsOf(f));
+    const { script } = scriptOf(reproduces(f));
     if (!script) return say("Nothing to replay: its steps have gone from the Record");
-    if (window.ursaConsole?.editor?.insert) {
+    if (inLog()) {
+      compose(script.trimEnd());
+      say("Its steps are in the composer");
+    } else if (window.ursaConsole?.editor?.insert) {
       window.ursaConsole.editor.insert(script.trimEnd(), {});
       say("Its steps are in the editor");
     } else {
@@ -863,7 +1177,9 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
       else counts = await paired.preview(p.id);
       previewing = p.id;
       if (counts && typeof counts.nodes === "number") previews.set(p.id, { nodes: counts.nodes, edges: counts.edges });
-      if (p.graph) showGraph(p.graph);
+      if (inLog()) markFocus(itemEntry("proposal", p.id));
+      // (A `.graph` proposal's preview is in a tab of its own, shown already.)
+      else if (p.graph && !/^\s*\.graph\b/i.test(p.command ?? "")) showGraph(p.graph);
       say(`Previewing: ${p.summary}${counts ? `, ${signed(counts.nodes)} nodes and ${signed(counts.edges)} edges` : ""}. Esc ends it`);
       schedule();
     } catch (e) {
@@ -889,6 +1205,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
       if (typeof results?.applyProposal === "function") await results.applyProposal(p);
       else await paired.apply(p.id);
       previewing = null;
+      if (inLog()) markFocus(appliedStep(p));
       say(`Applied: ${p.summary}`);
     } catch (e) {
       say(`Could not apply: ${e.message}`);
@@ -977,6 +1294,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     const target = runnable(e);
     close();
     if (!target) return;
+    if (inLog()) return void (await execute(target.text).catch((err) => say(`Could not: ${err.message}`)));
     const t = target.text.trim();
     if (t.startsWith(".")) {
       await session.run("feed", { line: t }, { label: shorten(t, 40) }).catch(() => {});
@@ -1006,7 +1324,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     const focusWasRow = focused?.classList.contains("hx-row");
     const focusLabel = focused && !focusWasRow ? focused.textContent : null;
     const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24;
-    const top = tree();
+    const top = inLog() ? [] : tree();
     const build = (nodes, depth, into) => {
       for (const n of nodes) {
         const e = n.entry;
@@ -1021,8 +1339,15 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
       }
     };
     const fresh = document.createDocumentFragment();
-    build(top, 0, fresh);
+    if (inLog()) {
+      // An applied proposal is its step from now on, in the canvas too.
+      const was = entries.get(focusedId);
+      const step = was?.proposal?.state === "applied" ? appliedStep(was.proposal) : null;
+      if (step) markFocus(step);
+      fresh.append(...logItems().map(logItem));
+    } else build(top, 0, fresh);
     list.replaceChildren(fresh);
+    if (inLog() && focusedId !== null) list.querySelector(`.hx-row[data-key="${focusedId}"]`)?.setAttribute("aria-current", "true");
     const n = entries.size;
     const shown = list.querySelectorAll(".hx-item").length;
     empty.hidden = shown > 0;
@@ -1033,6 +1358,9 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
          <p class="hx-empty-what">Nothing has run yet</p>
          <p>Queries, graph steps and notes in this session show here as they happen, with who made them: you, another tab, or an agent.</p>`;
     copyButton.disabled = n === 0;
+    const from = n ? ordered()[0].at : Date.now();
+    const day = new Date(from).toDateString() === new Date().toDateString() ? "today" : new Date(from).toLocaleDateString([], { day: "numeric", month: "short" });
+    extent.textContent = n ? `${day} · ${count(n, "entry", "entries")}` : "";
     // The filters: the agent's by its name.
     const agentTab = filters.querySelector('[data-filter="agent"]');
     agentTab.textContent = agentName();
@@ -1044,15 +1372,25 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     setCurrent(keep ?? null);
     if (focusKey) {
       const item = list.querySelector(`.hx-item[data-id="${focusKey}"]`);
-      const sameButton = focusLabel ? [...(item?.querySelectorAll(":scope > .hx-actions button, :scope > .hx-offer button") ?? [])].find((b) => b.textContent === focusLabel) : null;
+      const sameButton = focusLabel ? [...(item?.querySelectorAll(":scope > .hx-actions button, :scope > .hx-offer button, :scope > .hx-card-more button") ?? [])].find((b) => b.textContent === focusLabel) : null;
       const target = focusWasRow ? item?.querySelector(".hx-row") : (sameButton ?? item?.querySelector(".hx-offer button") ?? item?.querySelector(".hx-row"));
       target?.focus({ preventScroll: true });
     }
     if (atBottom) scroller.scrollTop = scroller.scrollHeight;
+    faded();
     shownUpTo = Math.max(shownUpTo, highest);
     renderComposer();
     tick();
   }
+  /** The log fades at its top while there is more above. */
+  const faded = () => scroller.classList.toggle("more-above", scroller.scrollTop > 4);
+  scroller.addEventListener("scroll", faded, { passive: true });
+  // The log stays at its end when its room changes (the composer grows, the window does).
+  let ended = true;
+  scroller.addEventListener("scroll", () => (ended = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24), { passive: true });
+  new ResizeObserver(() => {
+    if (inLog() && ended) scroller.scrollTop = scroller.scrollHeight;
+  }).observe(scroller);
   let current = null;
   /** The highest id drawn so far: newer entries flash once. */
   let shownUpTo = 0;
@@ -1089,6 +1427,13 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
 
   function choose(e) {
     const key = String(e.id);
+    if (inLog()) {
+      if (e.op === "finding" && e.finding?.state === "new") return openFinding(e.finding);
+      if (e.op === "finding" && e.finding?.state === "drafting") return;
+      if (e.op === "proposal" && e.proposal?.state === "previewing") return markFocus(e);
+      if (e.state !== "running") focusEntry(e);
+      return;
+    }
     if (e.op === "finding") {
       const f = e.finding ?? {};
       if (f.state === "new") openFinding(f);
@@ -1132,6 +1477,16 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   list.addEventListener("click", (ev) => {
     const button = ev.target.closest(".hx-row");
     if (!button) return;
+    if (button.classList.contains("hx-steps-toggle")) {
+      const { key } = button.dataset;
+      if (!opened.delete(key)) opened.add(key);
+      setCurrent(button);
+      // Opened where it stands, not scrolled to the log's end.
+      const top = scroller.scrollTop;
+      render();
+      scroller.scrollTop = top;
+      return;
+    }
     const e = entries.get(Number(button.dataset.key));
     if (!e) return;
     setCurrent(button);
@@ -1148,7 +1503,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   function setCurrent(button) {
     for (const r of list.querySelectorAll(".hx-row")) r.tabIndex = r === button ? 0 : -1;
     const item = button?.closest(".hx-item");
-    for (const b of list.querySelectorAll(".hx-actions button")) b.tabIndex = b.closest(".hx-item") === item ? 0 : -1;
+    for (const b of list.querySelectorAll(".hx-actions button, .hx-evidence-step")) b.tabIndex = b.closest(".hx-item") === item ? 0 : -1;
     current = button;
   }
 
@@ -1191,23 +1546,44 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     return nodes.length ? { graph, nodes: [...nodes] } : null;
   }
 
-  /** What the composer's text is: {kind: note|sql|command, text}. */
-  function intent(raw) {
-    const t = raw.trim();
-    if (t.startsWith("#")) return { kind: "note", text: t.replace(/^#\s*/, "") };
-    if (t.startsWith(".")) return { kind: "command", text: t };
-    if (SQL_START.test(t)) return { kind: "sql", text: t };
-    return { kind: "note", text: t };
+  /** The composer is as tall as its text, up to a limit (the CSS's). */
+  function grow() {
+    input.style.height = "auto";
+    if (input.value) input.style.height = `${input.scrollHeight}px`;
+    else input.style.removeProperty("height");
   }
 
+  /** Put `nodes` in `at`, unless they say what it says already: a button drawn again under the pointer loses its click. */
+  function fill(at, ...nodes) {
+    const next = el("span");
+    next.append(...nodes);
+    if (at.innerHTML !== next.innerHTML) at.replaceChildren(...next.childNodes);
+  }
+  const icon = (name) => {
+    const t = document.createElement("template");
+    t.innerHTML = ICON[name];
+    return t.content;
+  };
+
   function renderComposer() {
+    grow();
     const can = paired.capable("record");
-    const what = intent(input.value);
-    send.innerHTML = "";
-    send.append(text("span", "", what.kind === "note" && input.value.trim() ? "Post" : "Run"), text("kbd", "", what.kind === "note" && input.value.trim() ? "↵" : "⌘↵"));
-    send.setAttribute("aria-label", what.kind === "note" && input.value.trim() ? "Post the note" : "Run it");
-    send.disabled = !input.value.trim() || (what.kind === "note" && !can);
+    const typed = Boolean(input.value.trim());
+    if (!typed) forced = null;
+    const what = intent(input.value, forced);
+    const note = typed && what.kind === "note";
+    composer.dataset.kind = typed ? what.kind : "empty";
+    fill(send, text("span", "", note ? "Post" : "Run"), text("kbd", "", note ? "↵" : "⌘↵"));
+    send.setAttribute("aria-label", note ? "Post the note" : "Run it");
+    send.disabled = !typed || (note && !can);
     input.placeholder = can ? "SQL, a .command, or # a note" : "SQL or a .command";
+    // Which it is taken for, where it could be either.
+    kindSwitch.hidden = !(typed && can && what.ambiguous);
+    if (!kindSwitch.hidden) {
+      fill(kindSwitch, text("span", "", note ? "a note" : "SQL"), text("span", "hx-kind-other", note ? "run as SQL" : "post as a note"));
+      kindSwitch.title = note ? "It reads as a note. Click to run it as SQL (or end it with ;)" : "It reads as SQL. Click to post it as a note (or start it with #)";
+      kindSwitch.setAttribute("aria-label", note ? "Taken for a note: run it as SQL instead" : "Taken for SQL: post it as a note instead");
+    }
     // What the note replies to.
     anchorChip.hidden = !replyTo;
     if (replyTo) {
@@ -1227,25 +1603,36 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     const sel = can && !replyTo ? mySelection() : null;
     attachChip.hidden = !sel;
     if (!sel) attach = false;
+    // On a query or a command, the selection has nothing to be attached to.
+    attachChip.disabled = typed && !note;
     if (sel) {
-      attachChip.innerHTML = attach ? ICON.dot : ICON.ring;
-      attachChip.append(text("span", "", `attach selection · ${count(sel.nodes.length, "node")}`));
+      fill(attachChip, icon(attach ? "dot" : "ring"), text("span", "", `attach selection · ${selectedWords(sel)}`));
       attachChip.setAttribute("aria-pressed", String(attach));
       attachChip.title = attach ? "The note will carry your selection: click to leave it off" : "Attach your selection to the note";
     }
-    chips.hidden = anchorChip.hidden && attachChip.hidden;
+    chips.hidden = anchorChip.hidden && attachChip.hidden && kindSwitch.hidden;
   }
   attachChip.addEventListener("click", () => {
     attach = !attach;
     renderComposer();
   });
-  input.addEventListener("input", renderComposer);
+  kindSwitch.addEventListener("click", () => {
+    forced = intent(input.value, forced).kind === "note" ? "sql" : "note";
+    renderComposer();
+    input.focus();
+  });
+  input.addEventListener("input", () => {
+    problem.hidden = true;
+    renderComposer();
+  });
   input.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" && !ev.isComposing) {
+    // Shift+Enter is a new line; Enter, with ⌘ or Ctrl or alone, runs or posts it.
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
       ev.preventDefault();
       submit();
     } else if (ev.key === "Escape" && replyTo) {
       ev.preventDefault();
+      ev.stopPropagation();
       replyTo = null;
       renderComposer();
     }
@@ -1262,32 +1649,132 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     input.focus();
   }
 
+  /** Put `text` in the composer, to run or edit; with `run`, run it. */
+  async function compose(value, { run = false } = {}) {
+    input.value = value;
+    renderComposer();
+    input.focus();
+    if (run) await submit();
+  }
+
+  /**
+   * Run `value`'s statements, one after another, until one fails: SQL into a
+   * result (as the editor runs it), a graph command in the graph pane, another
+   * dot-command through `feed`. In the log, the canvas shows the last of them,
+   * as running it was the human's act; in the workspace, what a command
+   * printed is under its entry. Rejects with the first error.
+   */
+  async function execute(value) {
+    let show = null;
+    const all = statements(value);
+    for (const s of all) {
+      const before = highest;
+      /** What it printed, for its entry (which may come after its reply), and the canvas. */
+      const keep = (out, fits, id = null) => {
+        const e = out ? (entries.get(id) ?? myLast((x) => x.id > before && fits(x))) : null;
+        if (!e) return;
+        printed.set(e.id, out);
+        schedule();
+      };
+      if (!s.command) {
+        // The log's canvas opens on the graph, where the result is one.
+        const r = await window.ursaConsole.run(s.text, inLog() ? { errorShownBy: "log", view: s === all.at(-1) ? "graph" : "table" } : {});
+        if (r?.error) throw Object.assign(new Error(r.error.message), { shown: true });
+        const id = r?.tab?.id;
+        const e = id && myLast((x) => x.result === id && x.op === "query");
+        if (e) show = () => focusEntry(e);
+      } else if (results?.isGraphCommand?.(s.text)) {
+        const { out } = await results.command(s.text);
+        keep(out, (x) => x.op.startsWith("graph."));
+        const e = myLast((x) => x.id > before && x.op.startsWith("graph."));
+        if (e) show = () => markFocus(e);
+        else if (out) show = () => onFocus?.({ op: "feed", summary: s.text, client: paired.me, output: out }, "sql");
+      } else {
+        const r = await session.run("feed", { line: s.text }, { label: shorten(s.text, 40) });
+        const plain = (words) => String(words ?? "").replace(/\x1b\[[0-9;]*m/g, "").replace(/\r/g, "").trimEnd();
+        if (plain(r.err)) throw new Error(plain(r.err).replace(/^Error:\s*/, ""));
+        // What it printed has no other place to show.
+        const out = plain(r.out);
+        keep(out, (x) => x.op === "feed", r.entry);
+        show = () => {
+          focusedId = null;
+          schedule();
+          return onFocus?.({ op: "feed", summary: s.text, client: paired.me, output: out }, "sql");
+        };
+      }
+    }
+    if (inLog()) await show?.();
+  }
+
   async function submit() {
-    const what = intent(input.value);
+    const what = intent(input.value, forced);
     if (!what.text) return;
     const before = input.value;
+    const was = forced;
     input.value = "";
+    problem.hidden = true;
     renderComposer();
+    // What you post or run is read at the log's end.
+    if (inLog()) scroller.scrollTop = scroller.scrollHeight;
     try {
       if (what.kind === "note") {
-        const anchor = replyTo ?? (attach && mySelection() ? { selection: mySelection() } : undefined);
+        const selection = attach && !replyTo ? mySelection() : null;
+        const anchor = replyTo ?? (selection ? { selection } : undefined);
+        // The session has the selection before the note: whoever reads the note may ask for it.
+        paired.settleSelection();
         await paired.note(what.text, anchor);
         replyTo = null;
         attach = false;
         say("Posted the note");
-      } else if (what.kind === "command") {
-        await session.run("feed", { line: what.text }, { label: shorten(what.text, 40) });
-      } else if (typeof window.ursaConsole?.run === "function") {
-        await window.ursaConsole.run(what.text);
       } else {
-        await session.run("query", { sql: what.text, rows: 0 }, { label: shorten(what.text, 40) });
+        await execute(what.text);
       }
     } catch (e) {
-      input.value = before;
+      if (!input.value) {
+        input.value = before;
+        forced = was;
+      }
       say(`Could not: ${e.message}`);
+      // A query that failed says so in its entry; a command that never ran has none.
+      if (!e.shown && inLog()) onFocus?.({ op: "feed", summary: before.trim(), client: paired.me, output: e.message, error: e.message }, "sql");
+      else if (!e.shown) {
+        problem.textContent = e.message;
+        problem.hidden = false;
+      }
     }
     renderComposer();
   }
+
+  // ---------------------------------------------------------------- the log's question
+
+  // The session has no title of its own (the protocol carries none): kept in
+  // this browser, for the session it was asked of.
+  function showQuestion() {
+    if (document.activeElement === question) return;
+    let kept = null;
+    try {
+      kept = JSON.parse(localStorage.getItem(QUESTION_KEY) ?? "null");
+    } catch {}
+    question.value = kept && kept.session === sessionId ? kept.text : "";
+    sizeQuestion();
+  }
+  /** The field is as wide as its text, so that what is in the log follows it. */
+  const sizeQuestion = () => {
+    // Where the browser fits a field to its text (field-sizing), CSS does.
+    if (!CSS.supports("field-sizing", "content")) question.style.width = `${(question.value || question.placeholder).length + 1}ch`;
+  };
+  question.addEventListener("input", () => {
+    sizeQuestion();
+    try {
+      localStorage.setItem(QUESTION_KEY, JSON.stringify({ session: sessionId, text: question.value.trim() }));
+    } catch {}
+  });
+  question.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter" && ev.key !== "Escape") return;
+    ev.preventDefault();
+    input.focus();
+  });
+  session.on("connect", showQuestion);
 
   // ---------------------------------------------------------------- copy as SQL
 
@@ -1366,6 +1853,18 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     requestAnimationFrame(() => (live.textContent = words));
   }
 
+  /** Draw the Record for `next`: "workspace" (the panel) or "log" (the log beside the canvas). */
+  function setLayout(next) {
+    if (next === layout) return;
+    layout = next;
+    offering = null;
+    list.setAttribute("aria-label", inLog() ? "Log: queries, agents' steps, notes, findings and proposals, oldest first" : "Record: queries, graph steps, notes, findings and proposals, oldest first");
+    showQuestion();
+    render();
+    // It opens at its end, as it is read.
+    scroller.scrollTop = scroller.scrollHeight;
+  }
+
   // The Results panel's preview, where it has one: a preview it ends, ends here.
   try {
     results?.on?.("preview", (proposal) => {
@@ -1385,6 +1884,19 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     /** The script Copy as SQL copies: {script, commands}. */
     script: () => scriptOf(ordered()),
     copy: () => copy(),
+    /** An entry's own script, or a finding's: {script, commands}. */
+    scriptOf: (e) => scriptOf(e.op === "finding" ? reproduces(e.finding ?? {}) : [e]),
+    get: (id) => entries.get(id) ?? null,
+    /** The query a drawing or step drew from, or null. */
+    queryOf,
+    runAgain,
+    setLayout,
+    /** Focus an entry the canvas shows already, as `view`. */
+    focusShown: markFocus,
+    /** Put text in the composer (and run it): the log's editor.insert. */
+    compose,
+    /** The entry the log's canvas shows, or null. */
+    focused: () => entries.get(focusedId) ?? null,
     /** Choose the entry `id`, as a click does. */
     choose: (id) => {
       const e = entries.get(id);

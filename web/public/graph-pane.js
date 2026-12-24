@@ -66,7 +66,7 @@
 // draws a tab again from what it kept with showSent({ugr, positions}, saved)
 // (no engine call), applies a proposal's delta with applyExplored(reply), and
 // hears the user's selection with the `selection(slots)` option.
-import { setup as setupSearch } from "./graph-search.js";
+import { exactMatches, setup as setupSearch } from "./graph-search.js";
 
 /** The commands exec() runs, by their first word. */
 export const PANE_COMMANDS = [".graph", ".find", ".expand", ".path", ".collapse", ".hide", ".show", ".undo", ".redo"];
@@ -311,14 +311,15 @@ export function createPane({ container, engine, commands, status: report, focus 
   /**
    * Apply a change the page did not ask for through exec(): an explore
    * reply ({delta, out, err}, as graph.explore gives it) the session sent
-   * for a step run another way (a proposal applied). False if nothing is
-   * drawn.
+   * for a step run another way (a proposal applied). `theirs` says another
+   * client's step it is: what it adds is marked in that client's colour.
+   * False if nothing is drawn.
    */
-  async function applyExplored(r, command = "") {
+  async function applyExplored(r, command = "", { theirs = false } = {}) {
     if (!r?.delta || !isOpen()) return false;
     const at = performance.now();
     try {
-      (await load()).applyDelta(r.delta, { kind: "step", command, at, engine: 0 });
+      (await load()).applyDelta(r.delta, { kind: "step", command, at, engine: 0, theirs });
     } catch (e) {
       close();
       return false;
@@ -390,14 +391,27 @@ export function createPane({ container, engine, commands, status: report, focus 
    * `.find TEXT` or `.find WHERE condition`: the engine says which nodes of
    * the graph drawn match (ursa-engine's graph::view::find), the view
    * selects them and fits them (graph.js's selectFound), and the pane lists
-   * the matches that are not shown. A search that matches nothing in the
-   * view leaves the selection as it was.
+   * the matches that are not shown. Where the text is a drawn node's key, or
+   * its name, that node is the answer: the rest only have those letters in
+   * them, and are counted. A search that matches nothing in the view leaves
+   * the selection as it was.
    */
   async function find(line) {
     const start = performance.now();
     const r = await call("graph.find", { command: line });
     found = { command: line, ms: performance.now() - start, matched: r.matches, selected: r.selected.length, notShown: r.notShown, notShownTotal: r.notShownTotal };
     if (r.err) return result({ ok: false, out: r.out, err: r.err });
+    const typed = line.trim().replace(/;+$/, "").replace(/^\.find\s*/, "");
+    const exact = r.selected.length && !/(^|\s)--sql\b/.test(typed) ? (view?.exactly(typed) ?? []) : [];
+    // (A key the engine did not match is not of its graph: a change to come.)
+    if (exact.length && exact.length < r.matches) {
+      found.selected = exact.length;
+      view.selectFound(exact);
+      search.clear();
+      const others = r.matches - exact.length;
+      const only = exact.length === 1 ? `node ${view.called(exact[0])}` : `${exact.length.toLocaleString("en-US")} nodes`;
+      return result({ out: `Selected ${only}, the exact match; ${others.toLocaleString("en-US")} other${others === 1 ? " has" : "s have"} "${typed}" in the key or a label\n` });
+    }
     if (r.selected.length) view?.selectFound(r.selected, r.matches);
     search.show(r.notShown, r.notShownTotal);
     return result({ out: r.out, err: r.err });
@@ -461,10 +475,12 @@ export function createPane({ container, engine, commands, status: report, focus 
     clearOtherSelection: () => (isOpen() ? (view?.clearOtherSelection() ?? false) : false),
     /** Where the agent's selection is drawn, in CSS pixels of the canvas, {left, top, right, bottom, width, height, x, y, count}, or null. */
     otherSelectionBox: () => (isOpen() ? (view?.otherSelectionBox() ?? null) : null),
+    /** Where a label ({width, height}) goes beside it, clear of `taken` ({top, bottom}): {x, y}, or null for the legend. */
+    otherLabelSpot: (size, taken) => (isOpen() ? (view?.otherLabelSpot(size, taken) ?? null) : null),
     /** Preview a proposal's delta (UGR bytes) as ghosts: {nodes, edges, removedNodes, removedEdges, shown}, or null. */
-    preview: (deltaBytes) => (isOpen() ? (view?.preview(deltaBytes) ?? null) : null),
-    /** End the preview: whether there was one. */
-    exitPreview: () => view?.exitPreview() ?? false,
+    preview: (deltaBytes, options) => (isOpen() ? (view?.preview(deltaBytes, options) ?? null) : null),
+    /** End the preview: whether there was one. {accept: true}: its delta is applied next. */
+    exitPreview: (options) => view?.exitPreview(options) ?? false,
     previewCounts: () => view?.previewCounts() ?? null,
     /** The drawing's positions, camera and selections ({result: true}: its UGR too), or null. */
     snapshotState: (options) => (isOpen() ? (view?.snapshotState(options) ?? null) : null),

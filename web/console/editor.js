@@ -522,13 +522,23 @@ function label(text) {
 }
 
 /**
- * Run one statement: a dot-command through `feed`, SQL through the Results
+ * Run one statement: a graph command in the Results panel (its graph tabs),
+ * another dot-command through `feed`, SQL through the Results
  * panel's `ursaConsole.run` when it has one, else the session's `query`.
  * Rejects with the protocol's error.
  */
 async function runOne(s) {
   const results = window.ursaConsole?.run;
   if (s.command) {
+    // A graph command is the page's to run: `feed` only hands it back.
+    const panel = window.ursaConsole?.results;
+    if (panel?.isGraphCommand?.(s.text)) {
+      const reply = await panel.command(s.text).catch((e) => {
+        throw { kind: "sql", ...e, message: e.message };
+      });
+      output({ kind: "command", text: s.text, out: reply.out, err: "", reply });
+      return reply;
+    }
     const reply = await session.run("feed", { line: s.text }, { label: label(s.text) });
     const err = stripAnsi(reply.err ?? "").trim();
     output({ kind: "command", text: s.text, out: reply.out ?? "", err: reply.err ?? "", reply });

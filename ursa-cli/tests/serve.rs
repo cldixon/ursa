@@ -201,6 +201,21 @@ fn serve_prints_its_link_serves_the_pages_and_stops_on_ctrl_c() {
         shell,
         format!("The Web Shell is at http://127.0.0.1:{port}/ once the link has opened.")
     );
+    // The command that pairs an agent: the token is in the file it names,
+    // not in it.
+    let pair = serving.line();
+    let (_, config) = pair.split_once("claude --mcp-config ").expect(&pair);
+    assert!(!pair.contains(token), "{pair}");
+    let config = std::path::PathBuf::from(config.trim_matches('\''));
+    let said: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    let server = &said["mcpServers"]["ursa"];
+    assert_eq!(server["type"], "http", "{said}");
+    assert_eq!(server["url"], format!("http://127.0.0.1:{port}/mcp"));
+    assert_eq!(
+        server["headers"]["Authorization"],
+        format!("Bearer {token}")
+    );
     // The pages, marked for the socket.
     for (path, title) in [("/console/", "c"), ("/", "t")] {
         let mut stream = TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap())).unwrap();
@@ -217,7 +232,10 @@ fn serve_prints_its_link_serves_the_pages_and_stops_on_ctrl_c() {
     }
     // Ctrl+C: it stops, gracefully.
     #[cfg(unix)]
-    serving.interrupt().assert_clean();
+    {
+        serving.interrupt().assert_clean();
+        assert!(!config.exists(), "{}", config.display());
+    }
 }
 
 /// How many times the Ctrl+C tests below stop a server: the race they

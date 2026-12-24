@@ -22,7 +22,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 use ursa_shell::session::{Error, Options, Reply, Root, Session};
@@ -94,9 +94,11 @@ pub(crate) struct SessionHandle {
 type Current = Arc<Mutex<Option<(Value, watch::Sender<bool>)>>>;
 
 /// The ops a host sends its session for a connection, not for a client:
-/// joining and leaving (§4.8's presence).
+/// joining and leaving (§4.8's presence), and an agent's starting (`true`)
+/// or ending to listen for the human.
 pub(crate) const JOIN: &str = "~join";
 pub(crate) const LEAVE: &str = "~leave";
+pub(crate) const LISTENING: &str = "~listening";
 
 /// The connections attached to a session, as their writers' queues: weak,
 /// so that a closed connection's writer still ends.
@@ -129,8 +131,30 @@ impl SessionHandle {
         }
     }
 
+    /// Say `hello` as `client`, `{id, name, kind}`: the session's first is
+    /// waited for, and a later one only joins it, as [`crate::wire`] does.
+    pub(crate) async fn greet(&self, client: &Value) -> Result<(), Error> {
+        if self.hello.get().is_some() {
+            crate::wire::notify_session(self, client, JOIN, client.clone());
+            return Ok(());
+        }
+        let (_cancel, cancelled) = watch::channel(false);
+        let (reply, answer) = oneshot::channel();
+        self.send(Job {
+            client: Some(client.clone()),
+            op: "hello".into(),
+            args: json!({"protocol": 1, "session": "shared", "client": client}),
+            parts: Vec::new(),
+            cancel: cancelled,
+            reply,
+        });
+        let hello = answer.await.unwrap_or_else(|_| Err(crash()))?;
+        self.hello.get_or_init(|| hello.result);
+        Ok(())
+    }
+
     /// The session has stopped.
-    fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         self.jobs.is_closed()
     }
 }
@@ -285,8 +309,10 @@ impl Actor {
                                 }
                             }
                         };
-                        // Joining, leaving and saying hello are never held.
-                        let holdable = !matches!(job.op.as_str(), LEAVE | JOIN | "hello");
+                        // Joining, leaving, listening and saying hello are
+                        // never held.
+                        let holdable =
+                            !matches!(job.op.as_str(), LEAVE | JOIN | LISTENING | "hello");
                         if session.agents_paused() && is_agent(&job) && holdable {
                             held.push_back(job);
                             continue;
@@ -301,6 +327,11 @@ impl Actor {
                             }
                             LEAVE => {
                                 session.leave(job.args.as_str().unwrap_or(""));
+                                Ok(Reply::default())
+                            }
+                            LISTENING => {
+                                let id = job.client.as_ref().and_then(|c| c["id"].as_str());
+                                session.listening(id.unwrap_or(""), job.args == true);
                                 Ok(Reply::default())
                             }
                             _ => {

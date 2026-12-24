@@ -98,7 +98,7 @@ sections):
 | `nodes.columns`, `edges.columns` | each column's `name`, `type` (`"f32"`, `"u32"` or `"dict"`) and `role` (`null`, or the engine's `ursa.role`: `node`, `src`, `dst`, `seed`, `distance`, `path_nodes`, `path_edges`, `path_elements`, `metric`, `category`, `property`) |
 | `nodes.positions` | whether the nodes have positions |
 | `highlights` | how many `paths` and `seeds`, and `distance`: the name of the `u32` node column holding each node's distance from the seeds, or `null` |
-| `encodings` | the node columns that size, colour and group (`null`: none), and `layout`: `"force"`, `"rings"` or `"layers"` |
+| `encodings` | the node columns that size, colour and group (`null`: none), and `layout`: `"force"`, `"rings"` or `"layers"`. Each left out when there is none: `label_by`, the node column that names the nodes; `weight_by`, the numeric edge column that says how heavy each edge is; and `directed`, `true` when the edges have a direction to show |
 | `provenance` | the `sql` that made the result and the result → graph `rule` that fired, each or `null`; and, each left out when empty, `roles` (the columns of the SQL's result the rule read, as `{"column", "role"}`, the role being the engine's `ursa.role`) and `notes` (what a status line adds: what was left out, what else the result could be drawn as) |
 
 A reader ignores a field it does not know. A field or a value this version

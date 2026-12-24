@@ -14,6 +14,7 @@ use datafusion::error::{DataFusionError, Result};
 
 use ursa_viz::model::{Column as ModelColumn, Layout, Path, Role, Values, NO_ROW, NULL};
 
+use super::marks::LabelBy;
 #[cfg(test)]
 use super::rules::Shape;
 use super::rules::{MatchEdge, Reading};
@@ -59,6 +60,12 @@ pub(crate) struct EdgeList {
     pub level: Option<String>,
     /// The layout the rule asks for.
     pub layout: Layout,
+    /// What names the nodes (`LABEL BY`), if anything but their keys.
+    pub label: Option<LabelBy>,
+    /// The column of `edge_columns` that weighs the edges (`WEIGHT BY`).
+    pub weight_by: Option<String>,
+    /// The edges have no direction to draw: a pattern's `(a)-[e]-(b)`.
+    pub undirected: bool,
 }
 
 /// The drawing of a result's rows (`batches`), read as `shape` says.
@@ -864,6 +871,7 @@ pub(crate) fn matches_of(
             out.edge_labels.push(e.label.clone());
         }
     }
+    out.undirected = edges.iter().any(|e| !e.directed);
     let mut seen: HashMap<(u16, u32, u32), ()> = HashMap::new();
     #[allow(clippy::needless_range_loop)]
     for row in 0..batch.num_rows() {
