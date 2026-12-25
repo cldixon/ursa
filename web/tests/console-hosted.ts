@@ -45,11 +45,14 @@ async function visit(name: string, query: string, drive: (page: Page) => Promise
   const wrong: string[] = [];
   page.on("pageerror", (e) => wrong.push(`page error: ${e.message}`));
   page.on("console", (m) => m.type() === "error" && wrong.push(`console error: ${m.text()}`));
-// The engine asks a file's size with HEAD and lets go of the response once it
-  // has the headers, which the browser may report as an aborted request. One
-  // that was answered 200 is not a failure; any other is, a GET included.
+  // The engine's HTTP client (reqwest) aborts a request whenever it lets go of
+  // its response, read to the end or not, and the browser may report that as
+  // a failure, by its own timing. So a request that was answered and then
+  // aborted by the page is not one. A refusal, by the server or the policy, or
+  // a lost connection has another reason, and a file that did not arrive shows
+  // in what each visit checks: the drawing, the answer and the Record's errors.
   const answered = new Set<unknown>();
-  page.on("response", (r) => r.status() === 200 && r.request().method() === "HEAD" && answered.add(r.request()));
+  page.on("response", (r) => r.ok() && answered.add(r.request()));
   page.on("requestfailed", (r) => {
     const why = r.failure()?.errorText;
     if (!(answered.has(r) && why === "net::ERR_ABORTED")) wrong.push(`failed: ${r.method()} ${why} ${r.url()}`);
