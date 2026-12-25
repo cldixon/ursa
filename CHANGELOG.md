@@ -14,6 +14,13 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **The Console in the browser: https://console.ursagraph.dev.** `ursa
+  serve`'s page over the WebAssembly engine, opened on a year of US air
+  traffic with a question ready: what if this airport closed? A scripted agent
+  (a script, not a model) works beside you in the same session, with Pause,
+  findings and proposals. There are two more stories (a month slider, and
+  passengers or freight), and the Shell's examples. Nothing you type leaves the
+  page. The site's nav links it beside the Shell.
 - **The Console: rank a graph by a metric, in the Inspector** (URSA-30).
   With nothing selected, pick degree, PageRank, betweenness, closeness, core
   number, communities or components and run it on the graph of the tab shown.

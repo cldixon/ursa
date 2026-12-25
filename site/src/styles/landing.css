@@ -364,10 +364,17 @@ pre {
 	.bar nav {
 		gap: var(--ursa-space-4);
 	}
-	/* With Blog there are four items, which fit beside the wordmark only as
-	   words. */
-	.bar nav:has(a[href="/blog/"]) svg {
+	/* With Blog there are five items, which fit beside the wordmark only as
+	   words, and GitHub as its mark. */
+	.bar nav:has(a[href="/blog/"]) a:not([href*="github.com"]) svg {
 		display: none;
+	}
+	.bar nav a[href*="github.com"] .word {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
 	}
 	.lead {
 		padding-block: var(--ursa-space-4) var(--ursa-space-6);
@@ -402,6 +409,13 @@ pre {
 }
 /* The smallest phones (320px): the buttons do not fit side by side. */
 @media (max-width: 24rem) {
+	.bar {
+		gap: 10px;
+	}
+	.bar nav {
+		gap: 10px;
+		font-size: 13px;
+	}
 	.actions {
 		flex-wrap: wrap;
 	}

@@ -917,6 +917,16 @@ static assets and an R2 bucket.
   script and one stylesheet under `/assets/`): the shell's theme is its
   `<html data-theme="dark">`, and the console's is set before the first paint
   by `public/theme.js`.
+- `demo/`: the hosted Console, https://console.ursagraph.dev, which this Worker
+  serves too (`/` on that host, `/console/` on a preview or `bun run preview`).
+  It is `console/`'s page over the wasm engine, with a bar of stories
+  (`demo.ts`, `stories.ts`) and `hub.ts`, which has the person and a scripted
+  agent share the tab's one session, as `ursa serve` does for its clients.
+  `scripts/demo.ts` builds it into `dist/console/`; `ursa serve`'s own page has
+  none of it. The data is `usecases/airlines/console-demo/year/` (0.9 MB). There
+  is no Cancel (the engine is one thread): **Start over** loads the page again.
+  `bun test tests/hub.test.ts tests/demo.test.ts`, and, with `bun run preview`
+  up, `bun run test:console-hosted http://localhost:8788/console/ [shots]`.
 - `console/`: the Ursa Console (`design/console.md` §6), `ursa serve`'s
   page at `/console/` (the shell stays at `/`). Plain modules, no framework:
   `console.html` (the page), `layout.js` (three columns of panels, the
@@ -971,7 +981,7 @@ static assets and an R2 bucket.
   `vendor/arrow.mjs` and CodeMirror (MIT, pinned in `package.json`, from
   `scripts/codemirror.ts`) as `vendor/codemirror.mjs`, their licences
   beside them, into
-  `dist-console/console/`: never into `dist/`, which is deployed. `bun run
+  `dist-console/console/`; what is deployed is `dist/console/`, the hosted one. `bun run
   preview` serves it too, over the wasm engine (no Cancel there).
 - `scripts/`: building the engine, assembling `dist/`, and uploading to R2.
   `build.ts` first builds the page with Vite (`vite.config.ts`), which

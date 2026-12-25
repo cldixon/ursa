@@ -144,8 +144,16 @@ export function connect(transport, client = { name: "shell", kind: "human" }, { 
   };
 }
 
+let hosted = null;
+
+/** Have defaultTransport() give what `make()` does: a page that brings its own (the hosted Console's, web/demo/). */
+export function setDefaultTransport(make) {
+  hosted = make;
+}
+
 /** The transport this page was served for. */
 export function defaultTransport() {
+  if (hosted) return hosted();
   return servedOverSocket() ? new SocketTransport() : new WorkerTransport();
 }
 

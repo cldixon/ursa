@@ -2,6 +2,8 @@
 export const SHELL_URL = "https://shell.ursagraph.dev";
 /** The shell's guided tour: four steps on the karate club. */
 export const TOUR_URL = `${SHELL_URL}/?example=tour`;
+/** The hosted Console: `ursa serve`'s page over the engine in the browser, on example data (web/demo/). */
+export const CONSOLE_URL = "https://console.ursagraph.dev";
 export const GITHUB_URL = "https://github.com/cldixon/ursa";
 /** The author, on Bluesky: the landing page's "Made by" credit. */
 export const AUTHOR = { handle: "@cldixon.com", url: "https://bsky.app/profile/cldixon.com" };

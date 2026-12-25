@@ -458,7 +458,7 @@ The shell stays the demo of the CLI: a real engine in a tab, with the tour, shar
 
 - **Its graph view is frozen.** It keeps working and keeps its e2e tests, but new exploration features go into the console.
 - **It moves onto `engine-client.js` in C1,** so it runs over either transport. That is also how the spike tests the protocol: today's e2e suite, unchanged, run against `ursa serve`.
-- **Once the console runs in the browser demo (C4),** the demo site serves both. Then we decide whether the shell's graph view stays, as the quick look, or goes, leaving the shell a pure CLI demo.
+- **The console runs in the browser at console.ursagraph.dev (C4; `web/demo/`),** served by the shell's Worker, with a scripted agent in the page. Then we decide whether the shell's graph view stays, as the quick look, or goes, leaving the shell a pure CLI demo.
 
 Removing it sooner would lose the only place the graph view is deployed and tested, before its replacement exists.
 

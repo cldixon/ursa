@@ -44,6 +44,7 @@
     "test:console-log": "bun tests/console-log.ts",
     "test:console-demo-airlines": "bun tests/console-demo-airlines.ts",
     "test:console-demo-airlines-params": "bun tests/console-demo-airlines-params.ts",
+    "test:console-hosted": "bun tests/console-hosted.ts",
     "test:console-all": "bun tests/console-all.ts",
     "preview": "bun scripts/preview.ts"
   }

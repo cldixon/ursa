@@ -18,9 +18,10 @@ export default defineConfig({
 			// Page loads, counted by the Worker (src/analytics.ts).
 			ANALYTICS: bindings.analyticsEngineDataset({ name: "ursa_shell_views" }),
 		},
-		// For now the shell lives on the account's workers.dev URL; a domain comes
-		// later (#279). Uploaded versions also get preview URLs.
-		domains: ["shell.ursagraph.dev"],
+		// The shell, and the hosted Console (demo/): one Worker, which answers `/`
+		// by the host asked for (src/index.ts). Uploaded versions also get preview
+		// URLs, where the Console is at /console/.
+		domains: ["shell.ursagraph.dev", "console.ursagraph.dev"],
 		workersDev: true,
 		previewUrls: true,
 	},

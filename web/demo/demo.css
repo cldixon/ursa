@@ -1,0 +1,60 @@
+/* The hosted Console's bar (demo.ts), under the Console's header: the stories,
+   what to do next and a button that does it, and the way to one's own data. */
+.demo {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--ursa-surface);
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+.demo-stories { flex: none; display: flex; align-items: center; gap: 2px; }
+.demo-story, .demo-examples {
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.demo-examples { max-width: 132px; cursor: pointer; }
+.demo-examples option, .demo-examples optgroup { background: var(--bg); color: var(--fg); }
+.demo-story:hover, .demo-examples:hover { color: var(--fg); }
+.demo-story[aria-current] { background: color-mix(in srgb, var(--fg) 9%, transparent); color: var(--fg); font-weight: 500; }
+.demo-step { flex: 1; min-width: 0; margin: 0; color: var(--fg); text-wrap: pretty; }
+.demo-act, .demo-again {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.demo-act { border-color: transparent; background: var(--ursa-primary); color: var(--ursa-on-primary); font-weight: 500; }
+.demo-act:disabled { opacity: 0.6; cursor: default; }
+.demo-act[hidden] { display: none; }
+.demo-install { flex: none; color: var(--accent); white-space: nowrap; }
+
+/* Too narrow for one row: what to do next has the second to itself. */
+@media (max-width: 1240px) {
+  .demo { flex-wrap: wrap; }
+  .demo-stories { flex: 1 1 auto; }
+  .demo-step { order: 1; flex: 1 1 60%; }
+  .demo-act { order: 2; }
+}
+@media (max-width: 640px) {
+  .demo { padding: 6px 10px; }
+  .demo-stories { flex: 1 1 100%; overflow-x: auto; }
+  .demo-step { flex-basis: 100%; }
+  .demo-install { margin-left: auto; order: 3; }
+  .demo-again { order: 3; }
+}

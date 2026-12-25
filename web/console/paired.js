@@ -17,7 +17,7 @@
 // (sessionStorage), so that what it opened and ran before a reload is still
 // its own (`isMe`).
 //
-// A session without the capabilities (the wasm engine's, an older server)
+// A session without the capabilities (an older server)
 // has one client and no agents: `paired.capable("clients")` is false, the
 // lists stay empty, and nothing here sends a request.
 import { session } from "./session.js";

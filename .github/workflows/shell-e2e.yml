@@ -50,6 +50,7 @@ on:
       - "usecases/*/setup.sql"
       - "usecases/*/queries/**"
       - "usecases/*/sample/**"
+      - "usecases/airlines/console-demo/**"
       - "usecases/*/expected/**"
       - "benchmarks/sql_scale/gen.py"
       - ".github/workflows/shell-e2e.yml"
@@ -75,6 +76,7 @@ on:
       - "usecases/*/setup.sql"
       - "usecases/*/queries/**"
       - "usecases/*/sample/**"
+      - "usecases/airlines/console-demo/**"
       - "usecases/*/expected/**"
       - "benchmarks/sql_scale/gen.py"
       - ".github/workflows/shell-e2e.yml"
@@ -231,6 +233,18 @@ jobs:
       - name: Run the e2e suite
         if: matrix.transport == 'worker'
         run: bun run test:e2e "http://localhost:$PORT" e2e-out 2>&1 | tee e2e-out/e2e.log
+
+      # The hosted Console (web/demo/), which the same Worker serves: its parts,
+      # then its page, start to finish.
+      - name: The hosted Console's unit tests
+        if: matrix.transport == 'worker'
+        run: bun test tests/hub.test.ts tests/demo.test.ts tests/analytics.test.ts
+
+      - name: Run the hosted Console's suite
+        if: matrix.transport == 'worker' && !cancelled()
+        run: |
+          mkdir -p e2e-out/hosted
+          bun run test:console-hosted "http://localhost:$PORT/console/" e2e-out/hosted 2>&1 | tee e2e-out/hosted.log
 
       # The native server: `ursa serve` with the page's files from dist/.
       # A debug build: with cargo's dependencies cached, the workspace's crates

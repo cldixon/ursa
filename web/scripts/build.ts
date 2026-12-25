@@ -6,7 +6,8 @@
 // system's tokens and fonts (ursa-design: tokens.css, fonts.css and Geist and
 // Geist Mono, SIL OFL 1.1), and the use cases as examples (scripts/usecases.ts). xterm.js (MIT), the terminal, is in the page's
 // bundle. Then the
-// console, `ursa serve`'s page, into dist-console/ (scripts/console.ts).
+// console, `ursa serve`'s page, into dist-console/ (scripts/console.ts), and
+// the hosted Console into dist/console/ (scripts/demo.ts).
 //
 //   bun scripts/build.ts [--no-engine]
 //
@@ -18,6 +19,7 @@ import { join } from "node:path";
 import { build } from "vite";
 import { ENGINE_DIR, REPO, VIZ_DIR, WEB } from "./common";
 import { buildConsole } from "./console";
+import { buildDemo } from "./demo";
 import { buildUseCases } from "./usecases";
 import { buildViz } from "./viz";
 
@@ -65,6 +67,7 @@ cpSync(join(WEB, "node_modules", "@lucide", "svelte", "LICENSE"), join(dist, "ve
 cpSync(join(WEB, "node_modules", "simple-icons", "LICENSE.md"), join(dist, "vendor", "LICENSE-simple-icons.txt"));
 console.log(withEngine ? "built dist/" : "built dist/, without the wasm engine (for ursa serve)");
 
-// The console (`ursa serve`'s page), in dist-console/: never in dist/, which
-// is deployed.
+// The console (`ursa serve`'s page), in dist-console/; and in dist/console/,
+// which is deployed, the hosted one: the same with the demo's stories.
 await buildConsole();
+if (withEngine) await buildDemo();
