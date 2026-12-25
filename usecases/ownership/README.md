@@ -200,7 +200,29 @@ real cut: a person and an agent ask who controls a company, and what hangs on it
   publishing.
 - **Companies House PSC snapshot**: public data that names people, with their
   month and year of birth.
-- **OpenSanctions**: CC BY-NC 4.0, non-commercial use only.
+- **OpenSanctions**: CC BY-NC 4.0, non-commercial use only. Anything published
+  from it must credit it: "Data from OpenSanctions.org, CC BY-NC 4.0", with a
+  link to <https://www.opensanctions.org/>. Their
+  [free use page](https://www.opensanctions.org/docs/commercial/exemption/)
+  says the exemption covers no use inside a for-profit business. These terms
+  were read from search extracts, as the site was out of reach from where this
+  was built: read the pages before publishing.
+
+### Taking OpenSanctions out
+
+It is an optional source, so the rest of the study does not depend on it.
+Nothing from it is committed: `fetch.py` downloads it only with
+`--accept-non-commercial`, and it stays in the cache. If the terms stop
+fitting, for example because Ursa is used commercially, remove:
+
+1. the cache's `raw/entities.ftm.json` and any `mid` built with them (build
+   `mid` again without the flag);
+2. queries 07 to 10 and their `expected/` files, the `opensanctions` source and
+   its `[needs]` lines in `usecase.toml`, and the flag in `fetch.py`;
+3. any report under `reports/`, and any part of `post.md` or of a published
+   post, that was made from a run with OpenSanctions.
+
+The invented sample only copies the format, and holds no OpenSanctions row.
 
 No person's name from the UK register or OpenSanctions is written to any output.
 `prep.py` keeps a keyed hash in its place; for `mid` the key is random and stays
