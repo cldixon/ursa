@@ -12,6 +12,8 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-12-25
+
 ### Added
 
 - **The Console: a query can carry a slider or a toggle** (URSA-166). A
