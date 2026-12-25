@@ -314,6 +314,42 @@ LIMIT 3;
 
 Unscaled, every member that reaches only its own contacts (all at distance 1) scores 1, whether it reaches three members or one; scaled, each scores by how much of the club it reaches.
 
+## Closeness on a large graph
+
+`closeness` searches from every node, which on a graph of millions of nodes takes hours. `sample => 0.001` searches from one node in a thousand instead, and estimates every node's score from its distances to those. `sample` and `seed` are as in `betweenness`: a fraction above 0 and at most 1, and the same `seed` picks the same nodes. Here is the estimate from half of the characters of Les Misérables beside the exact score:
+
+```sql
+SELECT e.id, round(e.closeness, 3) AS exact, round(s.closeness, 3) AS estimate
+FROM closeness(lesmis, direction => 'both') AS e
+JOIN closeness(lesmis, direction => 'both', sample => 0.5, seed => 1) AS s ON s.id = e.id
+ORDER BY exact DESC, e.id
+LIMIT 4;
+```
+
+```text
+┌────────────┬─────────┬──────────┐
+│     id     │  exact  │ estimate │
+│    Utf8    │ Float64 │ Float64  │
+├────────────┼─────────┼──────────┤
+│ Valjean    │   0.644 │    0.667 │
+│ Marius     │   0.531 │    0.521 │
+│ Javert     │   0.517 │    0.534 │
+│ Thenardier │   0.517 │    0.514 │
+└────────────┴─────────┴──────────┘
+```
+
+A notice states the error:
+
+```text
+ursa: closeness() is an estimate from 39 of 77 nodes: at 95% confidence, a node that reaches all 39 has its average distance within 1.69 of the exact one (33.9% of 5, the longest distance found), one that reaches a quarter of them within twice that, and the share of the nodes each reaches is within 33.9 points; a larger sample is closer
+```
+
+- **The error follows the number of nodes sampled**, hardly the size of the graph, so a larger graph needs a smaller fraction: of 300 million nodes, `sample => 0.000003` is 900. Four times the sample halves the error. The bound covers every node at once and most are much closer (Hoeffding's inequality, as in Eppstein and Wang, *Fast Approximation of Centrality*, 2004). It takes the longest distance found for the longest in the graph.
+- **On a graph that is not connected**, or along the direction of its edges, a node may reach only some of the sampled nodes. Its score then rests on fewer distances, and a node that reaches only a handful of the graph can be far off: 0 if none of them was sampled, many times too high if one was. Its score is low either way, far below the most central.
+- **Close scores can swap places.** On a network where most of the leading scores are within a percent or two of each other, a sample of 1,000 finds about two thirds of the exact top 100. To rank the most central nodes, take more candidates from the estimate than you need.
+
+`sample => 1.0` is the exact score, without a notice.
+
 ### The most central nodes of a large graph
 
 `closeness` searches the graph from every node, which on millions of nodes takes hours. Often only the top of the list matters. `closeness_top_k` returns the `k` nodes of highest closeness with their exact scores, and gives up on a node as soon as its score cannot be among the `k` best:
@@ -339,7 +375,7 @@ ORDER BY rank;
 
 These are the rows of `closeness(karate, direction => 'both')` ordered by score, down to the last bit of each. A tie goes to the first in the graph's node order, so the rows are the same on every run and any number of threads. `harmonic_top_k` does the same for `harmonic`. Both take their function's `weight`, `direction` and, for closeness, `wf_improved`.
 
-- **When to use which.** For the most central nodes, use `closeness_top_k`: it is exact. For a score for every node of a large graph, to join, average or plot, use `closeness`, which scores every node and so takes far longer on a large graph. On a graph of up to some ten thousand nodes, plain `closeness` is quick enough for both.
+- **When to use which.** For the most central nodes, use `closeness_top_k`: it is exact. For a score for every node of a large graph, to join, average or plot, use `closeness(g, sample => ...)` (above): it is an estimate, and near the top, where scores are close together, its order can be wrong. On a graph of up to some ten thousand nodes, plain `closeness` is quick enough for both.
 - **How much it saves** depends on the graph. Where a few nodes stand out, as in most social and web networks, nearly every node is ruled out by its neighbourhood alone: on a random graph with hubs (R-MAT, 1 million nodes, 10 million edges, read both ways) the top 10 take 15 seconds on 4 cores and the top 100 take 16, where `closeness` takes 47 minutes. Where most nodes score about the same, much less is ruled out, and it can take minutes or, at worst, about as long as `closeness`: a grid, a road network, or a large directed graph with edges placed evenly at random. With a `weight` less is ruled out too.
 - **A disconnected graph:** the scores are `closeness`' own, so with the default scaling a node of a small component ranks low. With `wf_improved => false` it can come first.
 - **Isolated nodes** score 0 and come last: they appear only when `k` is larger than the number of nodes that reach another. With `k` at the number of nodes or above, every node has a row.
@@ -508,7 +544,7 @@ A function whose default gives an answer that is not final says so in a notice: 
 - **`diameter`** is exact by default when a breadth-first search from every node takes at most 2^30 node and edge visits (every graph of up to 4,096 nodes and 258,000 edges, more nodes on sparser graphs). On a larger graph it is a lower bound from 128 sources, with a notice that says so; `approximate => false` gives the exact diameter on any graph, and `approximate => true` always gives the bound, without a notice.
 - **`reaching_centrality`** and **`global_reaching_centrality`** are exact by default unless that could take more than 2^36 node and edge visits; then they are an estimate from 4,096 nodes, with a notice. `sample => 1.0` is always exact.
 
-An answer that is approximate because you asked for it, such as `betweenness(sample => 0.1)` or `avg_path_length(sample => 0.1)`, has no notice.
+An answer that is approximate because you asked for it, such as `betweenness(sample => 0.1)` or `avg_path_length(sample => 0.1)`, has no notice. `closeness(sample => 0.1)` is the exception: its notice states [how far off it may be](#closeness-on-a-large-graph).
 
 ## Aggregate over neighbours
 

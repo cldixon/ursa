@@ -209,6 +209,9 @@ pub enum Call {
         /// Scale by the share of the other nodes reached (Wasserman and
         /// Faust), as NetworkX does by default.
         wf_improved: bool,
+        /// The fraction of the nodes to estimate from; `None` is exact.
+        sample: Option<f64>,
+        seed: Option<u64>,
     },
     Harmonic {
         /// As [`Call::Closeness`]'s.
@@ -565,6 +568,7 @@ impl Call {
             }
             (Call::Betweenness { sample, .. }, "sample")
             | (Call::EdgeBetweenness { sample, .. }, "sample")
+            | (Call::Closeness { sample, .. }, "sample")
             | (Call::AvgPathLength { sample, .. }, "sample")
             | (
                 Call::ReachingCentrality { sample, .. }
@@ -575,6 +579,7 @@ impl Call {
             (
                 Call::Betweenness { seed, .. }
                 | Call::EdgeBetweenness { seed, .. }
+                | Call::Closeness { seed, .. }
                 | Call::LabelPropagation { seed, .. }
                 | Call::Louvain { seed, .. }
                 | Call::Leiden { seed, .. }

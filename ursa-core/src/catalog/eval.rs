@@ -13,17 +13,18 @@ use arrow::datatypes::{DataType, Float64Type};
 use super::call::Call;
 use super::spec::ColumnType;
 use super::stats;
+use crate::algo::ClosenessSample;
 use crate::algo::{algebraic_connectivity, fiedler, SpectralParams};
 use crate::algo::{
     articulation_points_from, betweenness, betweenness_weighted, betweenness_with_endpoints,
-    biconnected_components_from, bridges_from, closeness_directed, closeness_weighted_directed,
-    clustering_from_degrees, connected_components_strong, connected_components_weak, core_number,
-    degree, edge_betweenness, edge_betweenness_weighted, edge_rows, harmonic, harmonic_weighted,
-    label_propagation, layout_fa2, layout_fa2_multilevel, layout_fr, louvain, louvain_weighted,
-    lowpoint, neighbor_aggregate, pagerank, pagerank_weighted, symmetric_view,
-    symmetric_view_weighted, triangles_and_degrees, triangles_only, undirected_edge_rows,
-    undirected_view, Fa2Multilevel, Fa2Params, LayoutParams, Lowpoint, MultilevelParams,
-    PageRankParams,
+    biconnected_components_from, bridges_from, closeness_directed, closeness_sampled,
+    closeness_weighted_directed, clustering_from_degrees, connected_components_strong,
+    connected_components_weak, core_number, degree, edge_betweenness, edge_betweenness_weighted,
+    edge_rows, harmonic, harmonic_weighted, label_propagation, layout_fa2, layout_fa2_multilevel,
+    layout_fr, louvain, louvain_weighted, lowpoint, neighbor_aggregate, pagerank,
+    pagerank_weighted, symmetric_view, symmetric_view_weighted, triangles_and_degrees,
+    triangles_only, undirected_edge_rows, undirected_view, Fa2Multilevel, Fa2Params, LayoutParams,
+    Lowpoint, MultilevelParams, PageRankParams,
 };
 use crate::algo::{attack, eigenvector, katz, strength, Attack, AttackOrder, PowerIteration};
 use crate::algo::{avg_neighbor_degree, hits, weighted_clustering};
@@ -133,7 +134,7 @@ impl std::error::Error for DispatchError {}
 /// it converged, by a default rather than by the caller's asking. A front
 /// end says it beside the result (the SQL engine as a notice); its
 /// [`Display`](fmt::Display) is the line to say.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Caveat {
     /// An iterative function reached its `max_iter` before its convergence
     /// test passed: `pagerank` (the L1 change under `tol`) or
@@ -154,6 +155,16 @@ pub enum Caveat {
     /// `sources` of `candidates` BFS sources: the graph was too large for
     /// the exact value by default.
     DiameterLowerBound { sources: usize, candidates: usize },
+    /// `closeness` was asked to estimate from a `sample` of `sources` of the
+    /// graph's `nodes`, the longest distance to any of which is `longest`.
+    /// Said although it was asked for: the line states the error.
+    ClosenessEstimate {
+        sources: usize,
+        nodes: usize,
+        /// The sampled nodes that others can reach, which the scores rest on.
+        reachable: usize,
+        longest: f64,
+    },
     /// `louvain` was asked for a level past its last, which it returned.
     LevelPastLast {
         function: &'static str,
@@ -245,6 +256,44 @@ impl fmt::Display for Caveat {
                 "diameter() is a lower bound, from {sources} of {candidates} nodes as sources; \
                  pass approximate => false for the exact diameter, which searches from every node"
             ),
+            Caveat::ClosenessEstimate {
+                sources,
+                nodes,
+                reachable,
+                longest,
+            } => {
+                let of = format!("closeness() is an estimate from {sources} of {nodes} nodes");
+                let error = ClosenessSample::error(*reachable, *nodes);
+                if *longest == 0.0 {
+                    return write!(
+                        f,
+                        "{of}, and none of them is at a distance from another node, so every \
+                         score is 0; pass a larger sample"
+                    );
+                }
+                if error >= 1.0 {
+                    return write!(
+                        f,
+                        "{of}, too few to bound its error; pass a larger sample, or leave sample \
+                         out for the exact scores"
+                    );
+                }
+                let isolated = match reachable == sources {
+                    true => String::new(),
+                    false => format!(" ({reachable} that any node reaches)"),
+                };
+                write!(
+                    f,
+                    "{of}{isolated}: at 95% confidence, a node that reaches all {reachable} has \
+                     its average distance within {} of the exact one ({percent:.1}% of {}, the \
+                     longest distance found), one that reaches a quarter of them within twice \
+                     that, and the share of the nodes each reaches is within {percent:.1} points; \
+                     a larger sample is closer",
+                    figure(error * longest),
+                    figure(*longest),
+                    percent = error * 100.0,
+                )
+            }
             Caveat::LevelPastLast {
                 function,
                 level,
@@ -330,6 +379,21 @@ impl fmt::Display for Caveat {
                  so their count is NULL"
             ),
         }
+    }
+}
+
+/// `x` for a person to read: three significant digits, a whole number whole.
+fn figure(x: f64) -> String {
+    if x.fract() == 0.0 && x < 1e15 {
+        return format!("{x}");
+    }
+    let digits = 2 - x.abs().log10().floor() as i32;
+    if (0..=8).contains(&digits) {
+        format!("{x:.*}", digits as usize)
+    } else if digits < 0 && x < 1e15 {
+        format!("{x:.0}")
+    } else {
+        format!("{x:.2e}")
     }
 }
 
@@ -882,6 +946,27 @@ impl<'a> Evaluator<'a> {
             Call::Closeness {
                 direction,
                 wf_improved,
+                sample: Some(sample),
+                seed,
+            } => {
+                let found =
+                    closeness_sampled(topo, weights, mask, direction, wf_improved, sample, seed);
+                // With every node sampled the scores are exact.
+                if !found.is_exact() {
+                    self.caveats.push(Caveat::ClosenessEstimate {
+                        sources: found.sources,
+                        nodes: topo.n_nodes(),
+                        reachable: found.reachable,
+                        longest: found.longest,
+                    });
+                }
+                one(Arc::new(Float64Array::from(found.scores)))
+            }
+            Call::Closeness {
+                direction,
+                wf_improved,
+                sample: None,
+                ..
             } => {
                 let scores = match weights {
                     Some(w) => closeness_weighted_directed(topo, w, mask, direction, wf_improved),

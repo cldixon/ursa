@@ -767,12 +767,23 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                 "Scale by the share of the other nodes reached; false gives reachable / sum \
                  of distances, under which a node that reaches one neighbour scores 1.",
             ),
+            param(
+                "sample",
+                ParamType::OptionalFloat,
+                Value::Null,
+                "Estimate from the distances to this fraction of the nodes, for a graph too \
+                 large to search from every node; a notice states the error. null is exact.",
+            )
+            .within(Range::above_up_to(0.0, 1.0)),
+            SEED,
         ],
         outputs: &[out("closeness", ColumnType::Float64)],
         shape: Shape::PerNode,
         build: |v| Call::Closeness {
             direction: v.direction("direction"),
             wf_improved: v.bool("wf_improved"),
+            sample: v.optional_float("sample"),
+            seed: v.seed("seed"),
         },
     },
     FunctionSpec {

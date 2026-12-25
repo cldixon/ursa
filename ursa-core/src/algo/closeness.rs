@@ -101,6 +101,11 @@ impl<T> ScratchPool<T> {
         self.0.lock().unwrap().push(scratch);
         result
     }
+
+    /// Every scratch made, once none is in use.
+    pub(super) fn into_inner(self) -> Vec<T> {
+        self.0.into_inner().unwrap()
+    }
 }
 
 /// The graph the unweighted passes walk: nodes named by scratch slot.
@@ -290,8 +295,8 @@ impl Fold {
 
 /// Closeness centrality per node, following out-edges, with the
 /// Wasserman–Faust scaling: [`closeness_directed`] with `Direction::Out` and
-/// `wf_improved`. `O(n · (n + m))` — document the cost; use `sample`-based
-/// stats for very large graphs.
+/// `wf_improved`. `O(n · (n + m))`; [`super::closeness_sampled`] estimates it on
+/// a graph too large for that.
 pub fn closeness(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<f64> {
     closeness_directed(topo, mask, Direction::Out, true)
 }

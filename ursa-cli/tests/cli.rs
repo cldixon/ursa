@@ -1335,7 +1335,7 @@ connected_components,algorithm,4,\"\"
 triangle_count,algorithm,3,\"\"
 clustering_coefficient,algorithm,4,\"\"
 betweenness,algorithm,9,out in both
-closeness,algorithm,6,out in both
+closeness,algorithm,8,out in both
 harmonic,algorithm,5,out in both
 label_propagation,algorithm,9,\"\"
 louvain,algorithm,9,\"\"

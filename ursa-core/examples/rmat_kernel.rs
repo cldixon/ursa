@@ -71,12 +71,16 @@
 //! (URSA-199) are `trophic_levels`, `trophic_incoherence`, `flow_hierarchy`
 //! (these three take `--weighted`) and `reaching_centrality`, along
 //! `--direction` and exact with `--exact`. `--acyclic` points every edge at
-//! the larger of its two node ids, for a graph without cycles.
+//! the larger of its two node ids, for a graph without cycles. `--to-and-fro`
+//! adds the reverse of every edge and drops those into node 0, so that levels
+//! climb from it alone: with `--grid N --rows 1`, a path walked both ways.
+//! `--residual` tells how far `trophic`'s levels are from their equations.
 //!
 //! `--kernel cascade`, `sir`, `voterank` and `influence` (URSA-198) are the
 //! functions of the spread family along `--direction`: `cascade` and `sir` from
 //! the `--sources K` nodes of `bfs`, over `--runs R` runs (1000); `cascade`
-//! and `influence` with `--probability P` (0.1); `sir` with `--beta B` (0.1),
+//! and `influence` with `--probability P` (0.1), or with `--per-row` a chance
+//! per edge row from 0 to `2 P`; `sir` with `--beta B` (0.1),
 //! `--gamma G` (0.5) and `--hops N` steps; `voterank` and `influence` for
 //! `--k K` nodes (10).
 //!
@@ -103,13 +107,23 @@
 //! (`--rows 1`: a path).
 //!
 //! `--kernel algebraic-connectivity` and `fiedler` (URSA-201) run on the
-//! graph's largest connected component, with `--max-iter` and `--tol`.
+//! graph's largest connected component, with `--max-iter` and `--tol`;
+//! `fiedler --save FILE` writes the vector there, as little-endian `f64`s.
 //!
 //! `--kernel temporal` is `temporal_reach` (URSA-197) from each of
 //! `--sources K` sources, picked as for `bfs`, over a time per edge row drawn from the seconds of a year.
 //!
 //! `--kernel closeness` is exact unweighted closeness from every node, along
-//! `--direction` (`out`, the default, `in` or `both`).
+//! `--direction` (`out`, the default, `in` or `both`). `--sample K` estimates
+//! it, or `closeness-weighted`, from `K` sampled nodes picked by `--seed`
+//! (URSA-106), and `--compare 64,256,1024` runs the exact kernel once and
+//! prints how far the estimate from each of those samples is from it (a
+//! `--sample` of every node gives the same scores, sooner on a large graph):
+//!
+//! ```text
+//! cargo run --release -p ursa-core --example rmat_kernel -- \
+//!     --kernel closeness --edges 10000000 --scale 20 --sample 256
+//! ```
 //!
 //! `--kernel closeness-top-k` and `harmonic-top-k` (URSA-218) are the `--k K`
 //! (10) nodes of highest closeness and harmonic centrality, by weight with
@@ -174,10 +188,10 @@ use std::time::Instant;
 
 use ursa_core::algo::{
     algebraic_connectivity, betweenness, betweenness_weighted, bfs_distances, cascade,
-    closeness_directed, closeness_top_k, closeness_weighted_directed, clustering_coefficient,
-    coloring, connected_components_weak, constraint, core_number, dijkstra_distances,
-    distances_masked, edge_support, effective_size, fastrp, fiedler, flow_hierarchy,
-    global_min_cut, harmonic_top_k, independent_set, influence_maximization,
+    closeness_directed, closeness_sampled, closeness_top_k, closeness_weighted_directed,
+    clustering_coefficient, coloring, connected_components_weak, constraint, core_number,
+    dijkstra_distances, distances_masked, edge_support, effective_size, fastrp, fiedler,
+    flow_hierarchy, global_min_cut, harmonic_top_k, independent_set, influence_maximization,
     k_hop_distances_masked, label_propagation, label_propagation_weighted, leiden, local_bridges,
     local_efficiency, louvain, maximal_cliques, min_node_cut, random_walk_with,
     reaching_centrality, rewire, shortest_path, shortest_path_counted, shortest_path_weighted, sir,
@@ -201,6 +215,23 @@ fn next(state: &mut u64) -> u64 {
 fn rmat(edges: usize, scale: u32, seed: u64) -> (Vec<u32>, Vec<u32>) {
     let model = Rmat::graph500(scale);
     (0..edges as u64).map(|i| model.edge(seed, i)).unzip()
+}
+
+/// The Rayleigh quotient of the unit vector `x` under the Laplacian of the
+/// rows of `t`, and the length of its residual as a share of it.
+fn rayleigh(t: &Topology, w: Option<&[f64]>, x: &[f64]) -> (f64, f64) {
+    let (mut lx, mut energy) = (vec![0.0; x.len()], 0.0);
+    for u in 0..x.len() {
+        t.out().for_each_neighbor_row(u as u32, |v, e| {
+            let across = x[u] - x[v as usize];
+            let flow = w.map_or(1.0, |w| w[e as usize]) * across;
+            lx[u] += flow;
+            lx[v as usize] -= flow;
+            energy += flow * across;
+        });
+    }
+    let left = lx.iter().zip(x).map(|(lx, x)| (lx - energy * x).powi(2));
+    (energy, left.sum::<f64>().sqrt() / energy)
 }
 
 /// A planted-partition graph: `edges / 16` nodes cut into consecutive
@@ -371,11 +402,80 @@ fn cpu_seconds() -> Option<f64> {
     None
 }
 
+/// One probability per edge row, if there are any, or `p` for every edge.
+fn chance(rows: &[f64], p: f64) -> Chance<'_> {
+    match rows {
+        [] => Chance::Same(p),
+        rows => Chance::PerRow(rows),
+    }
+}
+
 /// FNV-1a over 64-bit words.
 fn fnv(words: impl Iterator<Item = u64>) -> u64 {
     words.fold(0xCBF2_9CE4_8422_2325, |h, w| {
         (h ^ w).wrapping_mul(0x0000_0100_0000_01B3)
     })
+}
+
+/// Says how far the closeness `estimate` is from the `exact` one: the relative
+/// error of the nodes above zero, of those not far below the highest and of the
+/// 100 highest, and Spearman's rank
+/// correlation over those 100.
+fn say_errors(exact: &[f64], estimate: &ursa_core::algo::ClosenessSample) {
+    let errors = |nodes: &[usize]| {
+        let of = |&v: &usize| (estimate.scores[v] / exact[v] - 1.0).abs();
+        let max = nodes.iter().map(of).fold(0.0, f64::max);
+        (nodes.iter().map(of).sum::<f64>() / nodes.len() as f64, max)
+    };
+    let mut nodes: Vec<usize> = (0..exact.len()).filter(|&v| exact[v] > 0.0).collect();
+    let all = errors(&nodes);
+    // Those that reach much of the graph: a node that reaches a handful has
+    // too few distances in any sample.
+    let top = nodes.iter().map(|&v| exact[v]).fold(0.0, f64::max);
+    let far: Vec<usize> = nodes
+        .iter()
+        .copied()
+        .filter(|&v| exact[v] >= top / 4.0)
+        .collect();
+    let far_errors = errors(&far);
+    let order = |xs: &[f64], nodes: &mut [usize]| {
+        nodes.sort_by(|&a, &b| xs[b].total_cmp(&xs[a]).then(a.cmp(&b)));
+    };
+    order(&estimate.scores, &mut nodes);
+    let highest = nodes[..nodes.len().min(100)].to_vec();
+    order(exact, &mut nodes);
+    let top = &nodes[..nodes.len().min(100)];
+    let kept = top.iter().filter(|v| highest.contains(v)).count();
+    // Ranks from 0, tied scores at their mean rank.
+    let ranks = |xs: &[f64]| -> Vec<f64> {
+        let below = |v: usize| top.iter().filter(|&&u| xs[u] > xs[v]).count();
+        let tied = |v: usize| top.iter().filter(|&&u| xs[u] == xs[v]).count();
+        let rank = |&v: &usize| below(v) as f64 + (tied(v) - 1) as f64 / 2.0;
+        top.iter().map(rank).collect()
+    };
+    let (a, b) = (ranks(exact), ranks(&estimate.scores));
+    let mid = (top.len() - 1) as f64 / 2.0;
+    let dot =
+        |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b).map(|(x, y)| (x - mid) * (y - mid)).sum() };
+    let rank = dot(&a, &b) / (dot(&a, &a) * dot(&b, &b)).sqrt();
+    let top = errors(top);
+    println!(
+        "{} sampled, {} reachable: relative error mean {:.4}, max {:.4} over {} nodes above 0, \
+         mean {:.4}, max {:.4} over the {} at a quarter of the highest or more; of the top 100 mean \
+         {:.4}, max {:.4}, {kept} found, rank correlation {rank:.3}; longest {}, bound {:.3} of it",
+        estimate.sources,
+        estimate.reachable,
+        all.0,
+        all.1,
+        nodes.len(),
+        far_errors.0,
+        far_errors.1,
+        far.len(),
+        top.0,
+        top.1,
+        estimate.longest,
+        ursa_core::algo::ClosenessSample::error(estimate.reachable, exact.len()),
+    );
 }
 
 fn main() {
@@ -480,6 +580,15 @@ fn main() {
     } else {
         (src, dst)
     };
+    let (src, dst) = if args.iter().any(|a| a == "--to-and-fro") {
+        let back = src.iter().zip(&dst).filter(|e| *e.0 != 0);
+        let (from, to): (Vec<u32>, Vec<u32>) = back.map(|(&u, &v)| (v, u)).unzip();
+        let ahead = src.iter().zip(&dst).filter(|e| *e.1 != 0);
+        let ahead = ahead.map(|(&u, &v)| (u, v));
+        ahead.chain(from.into_iter().zip(to)).unzip()
+    } else {
+        (src, dst)
+    };
     let spectral = matches!(kernel.as_str(), "algebraic-connectivity" | "fiedler");
     let (vertices, src, dst) = match spectral {
         true => largest_component(vertices, src, dst),
@@ -495,6 +604,17 @@ fn main() {
         let mut st = 41u64;
         (0..src.len())
             .map(|_| 1.0 + (next(&mut st) % 1000) as f64 / 10.0 * spread)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // `--per-row`: the chances of `cascade` and `influence`, one per edge row,
+    // uniform from 0 to twice `--probability`.
+    let probabilities: Vec<f64> = if args.iter().any(|a| a == "--per-row") {
+        let p = arg(&args, "--probability").map_or(0.1, |p| p.parse::<f64>().expect("a number"));
+        let mut st = 53u64;
+        (0..src.len())
+            .map(|_| (next(&mut st) % 1000) as f64 / 500.0 * p)
             .collect()
     } else {
         Vec::new()
@@ -618,6 +738,20 @@ fn main() {
         seed: number("--seed").map(|s| s as u64),
     };
     // `--repeat R`: the kernel R times over on the same graph, each timed.
+    // Closeness from `k` sampled nodes, and against the exact scores.
+    let sampled = |k: usize| {
+        let weights = (kernel == "closeness-weighted").then_some(&w[..]);
+        let share = (k as f64 - 0.5) / vertices as f64;
+        closeness_sampled(&t, weights, mask, dir, true, share, Some(seed))
+    };
+    let compare = |exact: &[f64]| {
+        let Some(counts) = arg(&args, "--compare") else {
+            return;
+        };
+        for k in counts.split(',') {
+            say_errors(exact, &sampled(k.parse().expect("a number")));
+        }
+    };
     for _ in 0..number("--repeat").unwrap_or(1) {
         let mut communities = None;
         // Where `bfs` and `hop` stop the clock: before hashing their output.
@@ -672,12 +806,15 @@ fn main() {
                 format!("{colors} colors, result hash {hash:016x}")
             }
             "cascade" => {
-                let chance = Chance::Same(real("--probability", 0.1));
+                let chance = chance(&probabilities, real("--probability", 0.1));
                 let c = cascade(&t, mask, chance, &picked, dir, runs, None);
                 let hash = fnv(c.steps.iter().copied());
+                let hits = fnv(c.reached.iter().map(|&x| u64::from(x)));
                 let reached: u64 = c.reached.iter().map(|&x| u64::from(x)).sum();
                 let mean = reached as f64 / f64::from(runs);
-                format!("{dir:?}, {runs} runs, mean size {mean}, result hash {hash:016x}")
+                format!(
+                    "{dir:?}, {runs} runs, mean size {mean}, result hash {hash:016x} {hits:016x}"
+                )
             }
             "sir" => {
                 let (beta, gamma) = (real("--beta", 0.1), real("--gamma", 0.5));
@@ -702,12 +839,15 @@ fn main() {
                 format!("{dir:?}, {} nodes, result hash {hash:016x}", found.len())
             }
             "influence" => {
-                let chance = Chance::Same(real("--probability", 0.1));
+                let chance = chance(&probabilities, real("--probability", 0.1));
                 let found = influence_maximization(&t, mask, |_| true, chance, k, dir, runs, None);
                 let found = found.expect("the memory");
                 let spread = found.gain.iter().sum::<u64>() as f64 / f64::from(runs);
                 let hash = fnv(found.node.iter().map(|&v| u64::from(v)));
-                format!("{dir:?}, {runs} runs, spread {spread}, result hash {hash:016x}")
+                let gains = fnv(found.gain.iter().copied());
+                format!(
+                    "{dir:?}, {runs} runs, spread {spread}, result hash {hash:016x} {gains:016x}"
+                )
             }
             "independent-set" => {
                 let set = independent_set(&t, mask, number("--seed").map(|s| s as u64));
@@ -720,11 +860,27 @@ fn main() {
                 let hash = fnv(run.levels.iter().map(|x| x.map_or(0, f64::to_bits)));
                 let most = run.levels.iter().flatten().fold(0.0f64, |m, &x| m.max(x));
                 let without = run.levels.iter().filter(|x| x.is_none()).count();
-                format!(
+                let mut said = format!(
                     "largest {most}, {without} without, {} iterations, converged {}, result \
                      hash {hash:016x}",
                     run.iterations, run.converged
-                )
+                );
+                if args.iter().any(|a| a == "--residual") {
+                    let mut worst = 0.0f64;
+                    for v in 0..t.n_nodes() as u32 {
+                        let (mut total, mut sum) = (0.0, 0.0);
+                        t.incoming().for_each_neighbor_row(v, |u, e| {
+                            let w = if weighted { w[e as usize] } else { 1.0 };
+                            total += w;
+                            sum += w * run.levels[u as usize].unwrap_or(f64::NAN);
+                        });
+                        let mean = if total > 0.0 { sum / total } else { 0.0 };
+                        let level = run.levels[v as usize];
+                        worst = level.map_or(worst, |x| worst.max((1.0 + mean - x).abs()));
+                    }
+                    said += &format!(", largest residual {worst:.2e}");
+                }
+                said
             }
             "trophic-incoherence" => {
                 let w = weighted.then_some(&w[..]);
@@ -754,12 +910,19 @@ fn main() {
             "fiedler" => {
                 let w = weighted.then_some(&w[..]);
                 let run = fiedler(&t, w, mask, solver);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
                 let hash = fnv(run.vector.iter().map(|x| x.map_or(0, f64::to_bits)));
                 let positive = run.vector.iter().flatten().filter(|x| **x > 0.0).count();
                 let (rounds, done) = (run.iterations, run.converged);
+                let x: Vec<f64> = run.vector.iter().map(|x| x.unwrap_or(0.0)).collect();
+                if let Some(file) = arg(&args, "--save") {
+                    let bytes: Vec<u8> = x.iter().flat_map(|x| x.to_le_bytes()).collect();
+                    std::fs::write(file, bytes).expect("the --save file");
+                }
+                let (value, residual) = rayleigh(&t, w, &x);
                 format!(
                     "{positive} nodes positive, {rounds} iterations, converged: {done}, \
-                     result hash {hash:016x}"
+                     quotient {value:e}, residual {residual:.1e} of it, result hash {hash:016x}"
                 )
             }
             "local-efficiency" => {
@@ -1058,8 +1221,22 @@ fn main() {
                     paths.len()
                 )
             }
+            "closeness" | "closeness-weighted" if number("--sample").is_some() => {
+                let k = number("--sample").unwrap();
+                let c = sampled(k);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                // With every node sampled these are the exact scores.
+                compare(&c.scores);
+                let hash = fnv(c.scores.iter().map(|x| x.to_bits()));
+                format!(
+                    "{dir:?}, {} sampled, longest {}, result hash {hash:016x}",
+                    c.sources, c.longest
+                )
+            }
             "closeness-weighted" => {
                 let c = closeness_weighted_directed(&t, &w, mask, dir, true);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                compare(&c);
                 let hash = fnv(c.iter().map(|x| x.to_bits()));
                 format!("{dir:?}, result hash {hash:016x}")
             }
@@ -1071,6 +1248,8 @@ fn main() {
             }
             "closeness" => {
                 let c = closeness_directed(&t, mask, dir, true);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                compare(&c);
                 let hash = fnv(c.iter().map(|x| x.to_bits()));
                 format!("{dir:?}, result hash {hash:016x}")
             }

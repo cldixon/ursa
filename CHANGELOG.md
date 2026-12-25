@@ -26,6 +26,13 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   - `harmonic_top_k(g, k => 10, weight => ..., direction => 'out')`: `(rank,
     id, harmonic)`.
 
+- **Five use cases on real data** (URSA-115, 116, 118, 119, 221), under
+  `usecases/`: LDBC's social network reads at scale factor 1 with a DuckPGQ
+  comparison (`ldbc-snb`), a real cut of Common Crawl's domain graph
+  (`common-crawl`), eight real standard graphs validated against LDBC
+  Graphalytics reference outputs (`standard-graphs`), an organisation's email
+  on SNAP email-Eu-core with time-respecting paths and spread (`email`), and
+  Bluesky's follow graph, on a generated sample for now (`bluesky`).
 - **A second Console demo, "Who really controls this company?"**, on company
   ownership (`usecases/ownership/console-demo`), offline, from the committed cut
   of GLEIF: eight steps from a fund in Mauritius to Standard Chartered PLC, the

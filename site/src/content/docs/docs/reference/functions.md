@@ -159,7 +159,7 @@ betweenness(graph, sample => NULL, weight => NULL, seed => NULL, direction => 'o
 Closeness centrality: the reachable nodes over the sum of their distances, scaled by the share of the other nodes reached (Wasserman-Faust), so a node that reaches few nodes scores low. A node that reaches nothing scores 0, and every node counts toward the share, isolated ones too: with a vertex table more keys give lower scores.
 
 ```text
-closeness(graph, weight => NULL, direction => 'out', wf_improved => true)
+closeness(graph, weight => NULL, direction => 'out', wf_improved => true, sample => NULL, seed => NULL)
 ```
 
 | Parameter | Type | Default | Choices | Description |
@@ -167,6 +167,8 @@ closeness(graph, weight => NULL, direction => 'out', wf_improved => true)
 | `weight` | expression | `NULL` | – | A non-negative weight per edge, read as a distance: a heavier edge is longer. For a tie strength (more is closer), pass 1.0 / w; null is unweighted. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `wf_improved` | boolean | `true` | – | Scale by the share of the other nodes reached; false gives reachable / sum of distances, under which a node that reaches one neighbour scores 1. |
+| `sample` | number or NULL | `NULL` | – | Estimate from the distances to this fraction of the nodes, for a graph too large to search from every node; a notice states the error. null is exact. Must be above 0 and at most 1. |
+| `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 | `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |

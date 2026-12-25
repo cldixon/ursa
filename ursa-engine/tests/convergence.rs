@@ -318,3 +318,78 @@ async fn diameter_is_exact_by_default_when_the_graph_is_small_enough() {
         assert_eq!(taken(&said), Vec::<String>::new(), "{args}");
     }
 }
+
+/// `closeness(sample =>)` estimates from the nodes `seed` picks and says how
+/// far off it may be, once a call; a sample of every node is exact and says
+/// nothing (URSA-106).
+#[tokio::test]
+async fn a_sampled_closeness_states_its_error() {
+    let (ctx, said) = session().await;
+    // A ring of 2,000 nodes with a chord from each, both ways connected.
+    define(
+        &ctx,
+        "ring",
+        "ring_edges",
+        "SELECT value AS src, (value + 1) % 2000 AS dst, 1.5 AS w FROM generate_series(0, 1999) \
+         UNION ALL SELECT value, (value * 7 + 3) % 2000, 2.5 FROM generate_series(0, 1999)",
+    )
+    .await;
+    let sql = |args: &str| format!("SELECT * FROM closeness(ring{args}) ORDER BY id");
+    let exact = scores(&ctx, &sql("")).await;
+    assert_eq!(taken(&said), Vec::<String>::new());
+    assert_eq!(scores(&ctx, &sql(", sample => NULL")).await, exact);
+    assert_eq!(
+        scores(&ctx, &sql(", sample => 1.0, seed => 4")).await,
+        exact
+    );
+    assert_eq!(scores(&ctx, &sql(", seed => 4")).await, exact);
+    assert_eq!(taken(&said), Vec::<String>::new());
+
+    let sampled = scores(&ctx, &sql(", sample => 0.25, seed => 4")).await;
+    let lines = taken(&said);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with(
+            "closeness() is an estimate from 500 of 2000 nodes: at 95% confidence, a node that \
+             reaches all 500 has its average distance within "
+        ),
+        "{lines:?}"
+    );
+    // The bound it states, read back, holds: here a score is 1 / the average
+    // distance, as every node reaches every other.
+    let within = lines[0].split("within ").nth(1).unwrap();
+    let within: f64 = within.split(' ').next().unwrap().parse().unwrap();
+    let mut off = 0.0f64;
+    for ((id, got), (same, want)) in sampled.iter().zip(&exact) {
+        assert_eq!(id, same);
+        off = off.max((1.0 / got - 1.0 / want).abs());
+    }
+    assert!(off > 0.0 && off <= within, "{off} {within}");
+
+    // The seed picks the sample, and the same one again gives the same rows.
+    assert_eq!(
+        scores(&ctx, &sql(", sample => 0.25, seed => 4")).await,
+        sampled
+    );
+    assert_ne!(
+        scores(&ctx, &sql(", sample => 0.25, seed => 5")).await,
+        sampled
+    );
+    taken(&said);
+
+    // Weighted, along the edges reversed, beside another function and without
+    // some of the nodes: a line for each call.
+    for sql in [
+        "SELECT * FROM closeness(ring, weight => w, direction => 'in', sample => 0.2)",
+        "SELECT * FROM closeness(ring, sample => 0.2, exclude => [1, 2])",
+        "SELECT * FROM algorithms(ring, degree(), closeness(sample => 0.2, direction => 'both'))",
+    ] {
+        run(&ctx, sql).await;
+        let lines = taken(&said);
+        assert_eq!(lines.len(), 1, "{sql}: {lines:?}");
+        assert!(lines[0].contains("an estimate from 400 of "), "{lines:?}");
+    }
+    run(&ctx, "SET ursa.notices = 'off'").await;
+    run(&ctx, &sql(", sample => 0.2")).await;
+    assert_eq!(taken(&said), Vec::<String>::new());
+}
