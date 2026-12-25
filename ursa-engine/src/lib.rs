@@ -18,6 +18,7 @@ use datafusion::prelude::{SessionConfig, SessionContext};
 
 mod blocking;
 pub mod database;
+pub mod dialect;
 mod duckdb_functions;
 pub mod error;
 mod file_table;
@@ -25,17 +26,21 @@ pub mod foreign_keys;
 mod geo_functions;
 pub mod graph;
 pub mod hive;
+mod json_nulls;
 pub mod notices;
 pub mod options;
 pub mod paths;
+mod planner_fixes;
 pub mod read_functions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod remote_cache;
+pub mod rows;
 pub mod serial;
 pub mod session_files;
 pub mod stores;
 
 pub use blocking::{run_blocking, BlockingError};
+pub use dialect::UrsaDialect;
 pub use error::user_message;
 pub use file_table::{open_file_table, open_files, FileFormat, FileOptions};
 pub use stores::{ensure_object_store, ensure_object_store_for};
@@ -62,7 +67,7 @@ pub fn new_session() -> SessionContext {
 /// in DataFusion's own `wasmtest` crate (#278).
 pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
     #[cfg(target_arch = "wasm32")]
-    let config = config.with_target_partitions(1);
+    let config = serial::single_task_config(config);
     let config = graph::with_algorithms(graph::with_registry(config.with_information_schema(true)));
     let config = database::with_database_slot(options::with_options(config));
     let config = notices::with_notice_slot(config);
@@ -96,7 +101,9 @@ pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
         // Ids read only for the rows a limit keeps (URSA-98).
         .with_physical_optimizer_rule(graph::late_ids_rule())
         // A pattern's chain of edges as one operator (URSA-79).
-        .with_physical_optimizer_rule(graph::pattern_fuse_rule());
+        .with_physical_optimizer_rule(graph::pattern_fuse_rule())
+        // COPY … TO a JSON file keeps the keys of NULL values (URSA-216).
+        .with_physical_optimizer_rule(Arc::new(json_nulls::WriteNulls));
     // In the browser, after the graph rules: every plan runs on the task
     // that polls it.
     #[cfg(target_arch = "wasm32")]
@@ -108,9 +115,16 @@ pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
     // type as `ursa.id_output` says (URSA-78 spike).
     let analyzer: Vec<_> = std::iter::once(graph::id_output_rule())
         .chain(state.analyzer().rules.iter().cloned())
+        // Last: subqueries where the rules that make joins of them look.
+        .chain([Arc::new(planner_fixes::HoistSubqueries) as _])
         .collect();
+    // DataFusion's rules, with the ones that give wrong answers corrected.
+    let optimizer = planner_fixes::optimizer_rules(state.optimizers());
+    let physical = planner_fixes::physical_optimizer_rules(state.physical_optimizers());
     let mut state = SessionStateBuilder::new_from_existing(state)
         .with_analyzer_rules(analyzer)
+        .with_optimizer_rules(optimizer)
+        .with_physical_optimizer_rules(physical)
         .build();
     // Parquet files have their footers checked before the parquet crate
     // reads them: a truncated or fake file is an error, not a panic (#332).
@@ -140,6 +154,8 @@ pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
         .expect("the session config has a place for read_* tables");
     ctx.register_relation_planner(Arc::new(reads))
         .expect("registering a relation planner cannot fail");
+    // Last, so it is asked first.
+    planner_fixes::register(&ctx).expect("registering a relation planner cannot fail");
     factory.attach(ctx.state_weak_ref());
     ctx
 }

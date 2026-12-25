@@ -9,9 +9,9 @@ description: Every graph function in Ursa SQL, its parameters and its output, ge
 
 Every graph function Ursa's SQL engine offers. The page is generated from `SELECT * FROM ursa_functions()`, so it matches the engine you run.
 
-An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`, and `fastrp`, whose one column is a list, the node's vector. `bridges`, `biconnected_components`, `edge_betweenness`, `edge_support`, `truss_number`, `local_bridges` and `spanning_tree` return one row per edge instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`, then any value (`biconnected_components`'s component, `edge_betweenness`'s score, `local_bridges`'s span, `spanning_tree`'s weight). A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a flow, the edges that carry it and the edges that limit it. `modularity` and `community_stats`, listed with them, score communities given as a query, and `mixing_matrix`, `rich_club`, `dyad_census` and `triad_census` describe the whole graph in several rows. `betweenness_subset` and `edge_betweenness_subset` return a score per node and per edge, for the paths between two sets of nodes, and `group_betweenness` one row. `maximal_cliques` returns a row per clique and member. `global_min_cut` returns the side of each node of the whole graph's lightest cut. `rewire` returns the edges of a random graph with the same degrees. `algorithms` runs several per-node functions in one call. A generator takes no graph: it returns the edges of a random one, to define a graph over.
+An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`, and `fastrp`, whose one column is a list, the node's vector. `bridges`, `biconnected_components`, `edge_betweenness`, `edge_support`, `truss_number`, `local_bridges` and `spanning_tree` return one row per edge instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`, then any value (`biconnected_components`'s component, `edge_betweenness`'s score, `local_bridges`'s span, `spanning_tree`'s weight). A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a flow, the edges that carry it and the edges that limit it. `modularity` and `community_stats`, listed with them, score communities given as a query, and `mixing_matrix`, `rich_club`, `dyad_census` and `triad_census` describe the whole graph in several rows. `betweenness_subset` and `edge_betweenness_subset` return a score per node and per edge, for the paths between two sets of nodes, and `group_betweenness` one row. `maximal_cliques` returns a row per clique and member. `global_min_cut` returns the side of each node of the whole graph's lightest cut. `temporal_reach` and `earliest_arrival` follow edges with times, in an order the times allow. `rewire` returns the edges of a random graph with the same degrees. `cascade`, `cascade_size` and `sir` simulate a spread from some nodes, and return a row per node, one row and a row per step; `influence_maximization` and `voterank` return the nodes they choose, in order. `algorithms` runs several per-node functions in one call. A generator takes no graph: it returns the edges of a random one, to define a graph over.
 
-A parameter's default is the SQL literal used when the parameter is left out. `required` means the call must give it. A `string` parameter with choices takes one of them, quoted: `direction => 'both'`. An `expression` parameter takes an expression over the edge table's columns: `weight => log10(1 + weight)`, or for an `attribute` over the node table's. A `query` parameter takes a subquery in parentheses.
+A parameter's default is the SQL literal used when the parameter is left out. `required` means the call must give it. A `string` parameter with choices takes one of them, quoted: `direction => 'both'`. An `expression` parameter takes an expression over the edge table's columns: `weight => log10(1 + weight)`, or for an `attribute` over the node table's. A `query` parameter takes a subquery in parentheses. A `time` parameter takes a constant of the type of the edges' times, and a `number or interval` parameter a length of time: `INTERVAL '10 minutes'`, or a number where the times are numbers.
 
 A `node ids` or `node id` parameter takes integers or strings: a list, a query of one column, or one value. On a graph with integer ids, a string must be an integer, such as `'7'`; floats (even `2.0`), booleans and dates are refused. On a graph with string ids, an integer is taken as its string. A NULL, or an id not in the graph, matches no node.
 
@@ -21,7 +21,7 @@ Every algorithm and statistic, and `algorithms`, also takes `partition`, an expr
 
 ## Algorithms
 
-[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`leiden`](#leiden) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`biconnected_components`](#biconnected_components) · [`edge_betweenness`](#edge_betweenness) · [`spanning_tree`](#spanning_tree) · [`core_number`](#core_number) · [`edge_support`](#edge_support) · [`truss_number`](#truss_number) · [`local_bridges`](#local_bridges) · [`strength`](#strength) · [`eigenvector`](#eigenvector) · [`katz`](#katz) · [`robustness`](#robustness) · [`hits`](#hits) · [`avg_neighbor_degree`](#avg_neighbor_degree) · [`eccentricity`](#eccentricity) · [`node_reciprocity`](#node_reciprocity) · [`directed_triangles`](#directed_triangles) · [`constraint`](#constraint) · [`effective_size`](#effective_size) · [`local_efficiency`](#local_efficiency) · [`fastrp`](#fastrp) · [`weakly_connected_component`](#weakly_connected_component) · [`strongly_connected_component`](#strongly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
+[`degree`](#degree) · [`pagerank`](#pagerank) · [`connected_components`](#connected_components) · [`triangle_count`](#triangle_count) · [`clustering_coefficient`](#clustering_coefficient) · [`betweenness`](#betweenness) · [`closeness`](#closeness) · [`harmonic`](#harmonic) · [`label_propagation`](#label_propagation) · [`louvain`](#louvain) · [`leiden`](#leiden) · [`articulation_points`](#articulation_points) · [`bridges`](#bridges) · [`biconnected_components`](#biconnected_components) · [`edge_betweenness`](#edge_betweenness) · [`spanning_tree`](#spanning_tree) · [`core_number`](#core_number) · [`edge_support`](#edge_support) · [`truss_number`](#truss_number) · [`local_bridges`](#local_bridges) · [`strength`](#strength) · [`eigenvector`](#eigenvector) · [`katz`](#katz) · [`fiedler`](#fiedler) · [`robustness`](#robustness) · [`hits`](#hits) · [`avg_neighbor_degree`](#avg_neighbor_degree) · [`eccentricity`](#eccentricity) · [`node_reciprocity`](#node_reciprocity) · [`directed_triangles`](#directed_triangles) · [`trophic_level`](#trophic_level) · [`reaching_centrality`](#reaching_centrality) · [`constraint`](#constraint) · [`effective_size`](#effective_size) · [`local_efficiency`](#local_efficiency) · [`coloring`](#coloring) · [`independent_set`](#independent_set) · [`fastrp`](#fastrp) · [`weakly_connected_component`](#weakly_connected_component) · [`strongly_connected_component`](#strongly_connected_component) · [`local_clustering_coefficient`](#local_clustering_coefficient)
 
 ### degree
 
@@ -513,6 +513,28 @@ katz(graph, alpha => 0.1, max_iter => 1000, tol => 1e-6, weight => NULL, directi
 
 **NetworkX:** `nx.katz_centrality(G, alpha=alpha, beta=1, max_iter=max_iter, tol=tol / n, weight=w) (in: on G.reverse(); both: on U)`
 
+### fiedler
+
+The Fiedler vector: the unit eigenvector of the graph Laplacian's second-smallest eigenvalue, the graph's algebraic connectivity. Nodes that are near each other get near values, and the sign (fiedler > 0) splits the graph in two parts with few edges between them: spectral bisection. Reads edges as undirected; the rows between two nodes, either way, add up, and self-loops do not count. The first node, in the graph's node order, whose value is not small is positive. A graph in several connected components has a vector for each, with a notice, and a node alone has NULL. Where the second eigenvalue is repeated (a cycle, a square grid, a complete graph) the vector is one of many. The solver and its stop are algebraic_connectivity's.
+
+```text
+fiedler(graph, weight => NULL, max_iter => 1000, tol => 1e-6, seed => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `max_iter` | integer | `1000` | – | Iteration cap; a run that reaches it before converging says so in a notice. Must be at least 1. |
+| `tol` | number | `1e-6` | – | Converged once the residual \|Lx - ax\| of the unit vector x is at most tol times the eigenvalue a. Must be at least 0. |
+| `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
+
+**Returns:** One row per node: `id` (the node), `fiedler` (Float64, may be NULL)
+
+**NetworkX:** `nx.fiedler_vector(nx.MultiGraph(rows), weight=w), up to its sign, on a connected graph; nx.spectral_bisection(..., weight=w) is fiedler > 0, and nx.spectral_ordering(..., weight=w) is ORDER BY fiedler`
+
 ### robustness
 
 The attack curve: nodes are removed one at a time, and after each removal the largest connected piece left is measured, reading edges as undirected. removed is the node's place in the order (from 1), largest_component the size of the largest piece once it and every node before it are gone. Orders: 'degree' (most neighbours first, counted once), 'adaptive' (counted again after each removal) and 'random' (failures, by seed); ties go to the node first in the graph. avg(largest_component) / count(*) is the robustness index R.
@@ -633,6 +655,49 @@ directed_triangles(graph)
 
 **NetworkX:** `cycles: the 3-node cycles of nx.simple_cycles(G, length_bound=3) at each node`
 
+### trophic_level
+
+Where a node sits in a hierarchy, which need not be free of cycles: 1 for a node with no incoming edge, and otherwise 1 more than the mean level of the nodes that point at it, each counted by the edge's weight. Without cycles or shortcuts it is the node's layer. NULL, with a notice, where there is no such number: on a cycle that no path enters from a node with no incoming edge, and on every node after one. Every row is an edge, so parallel rows count each time; a self-loop is an incoming edge too, which raises the node's level, and leaves it without one if it has no other; an edge of weight 0 is none.
+
+```text
+trophic_level(graph, weight => NULL, max_iter => 1000, tol => 1e-12)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `max_iter` | integer | `1000` | – | Iteration cap for each strongly connected group of nodes; a run that reaches it before converging says so in a notice. A graph without cycles takes none. Must be at least 1. |
+| `tol` | number | `1e-12` | – | Converged once every level is within tol times the largest level of the exact one, or as near as rounding allows. Must be at least 0. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
+
+**Returns:** One row per node: `id` (the node), `trophic_level` (Float64, may be NULL)
+
+**NetworkX:** `nx.trophic_levels(G, weight=w), an edge weighing its rows' total; where that raises, some levels are NULL`
+
+### reaching_centrality
+
+The share of the other nodes that a node reaches along edges ('in': that reach it), at any distance: 1 for one that reaches them all, 0 for one that reaches none. Every node counts, isolated ones too; self-loops and parallel edges change nothing. Unweighted. Quick where one strongly connected group holds much of the graph; on a large graph with few cycles (citations) the exact count grows with the square of its size, so there the default is an estimate, with a notice.
+
+```text
+reaching_centrality(graph, sample => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `sample` | number or NULL | `NULL` | – | Estimate from which of this fraction of the nodes, evenly spaced, a node reaches; 1 is always exact. NULL (the default) is exact, but on a graph so large that it could take minutes an estimate from 4,096 nodes, with a notice. Must be above 0 and at most 1. |
+| `direction` | string | `'out'` | `'out'`, `'in'` | 'out' for the nodes a node reaches, 'in' for the nodes that reach it. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
+
+**Directions:** `'out'`, `'in'`
+
+**Returns:** One row per node: `id` (the node), `reaching_centrality` (Float64)
+
+**NetworkX:** `nx.local_reaching_centrality(G, v) at each node v (in: on G.reverse())`
+
 ### constraint
 
 Burt's constraint: how far a node's ties all lead back to one group. Low for a broker, whose neighbours are not tied to each other; high for a node with few neighbours, or whose neighbours are tied together. Each neighbour v adds (p_v + the sum over their common neighbours q of p_q * q's share with v) squared, p_v being the share of the node's ties that is with v. The tie between two nodes is the rows each way added up: with a weight, their total weight; without one, 1 for a pair joined one way and 2 for one joined both ways, parallel rows counting once. Self-loops are left out. NULL for a node with no tie.
@@ -688,6 +753,44 @@ local_efficiency(graph)
 **Returns:** One row per node: `id` (the node), `local_efficiency` (Float64)
 
 **NetworkX:** `nx.global_efficiency(U.subgraph(U[v])) at each node v; avg() is nx.local_efficiency(U)`
+
+### coloring
+
+A graph colouring: a color per node, numbered from 0, such that no edge joins two nodes of the same color, reading edges as undirected. Exams that share a student get different time slots, tasks that clash different workers. max(color) + 1 is the number of colors used, not always the fewest possible, which is hard to find. Greedy: the nodes are taken in the strategy's order, and each gets the smallest color no neighbour has yet. Parallel rows are one edge and self-loops are ignored; a node with no edge has color 0.
+
+```text
+coloring(graph, strategy => 'largest_first')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `strategy` | string | `'largest_first'` | `'largest_first'`, `'smallest_last'`, `'dsatur'` | 'largest_first' (most neighbours first), 'smallest_last' (the last node is one with the fewest neighbours, the one before it has the fewest among the rest, and so on; at most the largest core_number + 1 colors) or 'dsatur' (next, the node with the most distinct colors around it, then the most neighbours; often the fewest colors, and 2 on a bipartite graph). Ties go to the node first in the graph. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
+
+**Returns:** One row per node: `id` (the node), `color` (UInt32)
+
+**NetworkX:** `nx.greedy_color(U, strategy=strategy) with self-loops removed ('dsatur': 'saturation_largest_first'; 'smallest_last' may break ties otherwise) (igraph: vertex_coloring_greedy; GDS: gds.k1coloring)`
+
+### independent_set
+
+A maximal independent set: true for nodes no two of which share an edge, chosen so that no other node could be added, reading edges as undirected. Which jobs can run at once? Nodes are taken fewest neighbours first, ties by node order, or with a seed in a random order, and each joins unless a neighbour has. It is not always the largest such set, which is hard to find. The nodes left out are a vertex cover: every edge has an end among them. Parallel rows are one edge and self-loops are ignored; a node with no edge is in the set.
+
+```text
+independent_set(graph, seed => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `seed` | integer or NULL | `NULL` | – | Take the nodes in a random order drawn from this seed; null takes those with the fewest neighbours first, which tends to give a larger set. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
+
+**Returns:** One row per node: `id` (the node), `independent_set` (Boolean)
+
+**NetworkX:** `nx.maximal_independent_set(U, seed=seed), another such set (igraph: maximal_independent_vertex_sets, all of them)`
 
 ### fastrp
 
@@ -776,7 +879,7 @@ local_clustering_coefficient(graph, weight => NULL)
 
 ## Statistics
 
-[`density`](#density) · [`avg_path_length`](#avg_path_length) · [`diameter`](#diameter) · [`transitivity`](#transitivity) · [`assortativity`](#assortativity) · [`efficiency`](#efficiency) · [`reciprocity`](#reciprocity) · [`describe`](#describe)
+[`density`](#density) · [`avg_path_length`](#avg_path_length) · [`diameter`](#diameter) · [`transitivity`](#transitivity) · [`assortativity`](#assortativity) · [`algebraic_connectivity`](#algebraic_connectivity) · [`efficiency`](#efficiency) · [`reciprocity`](#reciprocity) · [`trophic_incoherence`](#trophic_incoherence) · [`flow_hierarchy`](#flow_hierarchy) · [`global_reaching_centrality`](#global_reaching_centrality) · [`describe`](#describe)
 
 ### density
 
@@ -885,6 +988,28 @@ assortativity(graph, direction => 'out', kind => 'auto', values => NULL, attribu
 
 **NetworkX:** `nx.degree_assortativity_coefficient(G) with no repeated row (both: nx.degree_assortativity_coefficient(U)); with values, nx.numeric_assortativity_coefficient(G, attribute) or nx.attribute_assortativity_coefficient(G, attribute)`
 
+### algebraic_connectivity
+
+How well the graph holds together: the second-smallest eigenvalue of its Laplacian L = D - A. 0 exactly when the graph is not connected, small when a few edges hold two large parts together, the number of nodes on a complete graph. Reads edges as undirected; the rows between two nodes, either way, add up, and self-loops do not count. fiedler is its eigenvector. Found by iteration (LOBPCG), which stops once the residual |Lx - ax| is at most tol times the eigenvalue a; a notice says so if max_iter comes first, and the value is then too large. NULL for a graph of fewer than two nodes.
+
+```text
+algebraic_connectivity(graph, weight => NULL, max_iter => 1000, tol => 1e-6, seed => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `max_iter` | integer | `1000` | – | Iteration cap; a run that reaches it before converging says so in a notice. Must be at least 1. |
+| `tol` | number | `1e-6` | – | Converged once the residual \|Lx - ax\| of the unit vector x is at most tol times the eigenvalue a. Must be at least 0. |
+| `seed` | integer or NULL | `NULL` | – | Seed for the deterministic random stream; null is a fixed default. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
+
+**Returns:** One row: `algebraic_connectivity` (Float64, may be NULL)
+
+**NetworkX:** `nx.algebraic_connectivity(nx.MultiGraph(rows), weight=w)`
+
 ### efficiency
 
 Global efficiency: the mean of 1 / (shortest-path length) over every ordered pair of distinct nodes, an unreachable pair counting 0. 1 on a complete graph, 0 with no edge. Unlike avg_path_length it is defined on a graph in pieces, so it measures what a closure costs: compare it with exclude => and without.
@@ -924,6 +1049,68 @@ reciprocity(graph)
 **Returns:** One row: `reciprocity` (Float64, may be NULL)
 
 **NetworkX:** `nx.overall_reciprocity(G) without self-loops`
+
+### trophic_incoherence
+
+How far a directed graph is from clean layers: the standard deviation, over its edges, of how many trophic levels an edge climbs. 0 when every edge climbs exactly one. Self-loops are left out before the levels are found; every other row counts once, its weight affecting only the levels. NULL when no edge is left, and, with a notice, when a node has no level (see trophic_level).
+
+```text
+trophic_incoherence(graph, weight => NULL, max_iter => 1000, tol => 1e-12)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `max_iter` | integer | `1000` | – | Iteration cap for each strongly connected group of nodes; a run that reaches it before converging says so in a notice. A graph without cycles takes none. Must be at least 1. |
+| `tol` | number | `1e-12` | – | Converged once every level is within tol times the largest level of the exact one, or as near as rounding allows. Must be at least 0. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
+
+**Returns:** One row: `trophic_incoherence` (Float64, may be NULL)
+
+**NetworkX:** `nx.trophic_incoherence_parameter(G, weight=w, cannibalism=False) with no repeated row`
+
+### flow_hierarchy
+
+The share of the edges, or of their weight, that are on no cycle: 1 for a graph without cycles, 0 when every edge is on one. An edge is on a cycle when its two ends are in one strongly connected component, so a self-loop is, and parallel rows count each time. NULL when the graph has no edge, or none with a weight above 0.
+
+```text
+flow_hierarchy(graph, weight => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `weight` | expression | `NULL` | – | A non-negative weight per edge; null is unweighted. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
+
+**Returns:** One row: `flow_hierarchy` (Float64, may be NULL)
+
+**NetworkX:** `nx.flow_hierarchy(G, weight=w), G an nx.MultiDiGraph if rows repeat`
+
+### global_reaching_centrality
+
+How unequal the nodes are in what they reach (Mones et al. 2012): the sum, over the nodes, of how far each one's reaching_centrality is below the largest, over the number of other nodes. 1 for a star whose centre points at every other node, 0 when all reach as many. Its cost and its sample are reaching_centrality's.
+
+```text
+global_reaching_centrality(graph, sample => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `sample` | number or NULL | `NULL` | – | Estimate from which of this fraction of the nodes, evenly spaced, a node reaches; 1 is always exact. NULL (the default) is exact, but on a graph so large that it could take minutes an estimate from 4,096 nodes, with a notice. Must be above 0 and at most 1. |
+| `direction` | string | `'out'` | `'out'`, `'in'` | 'out' for the nodes a node reaches, 'in' for the nodes that reach it. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+| `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
+
+**Directions:** `'out'`, `'in'`
+
+**Returns:** One row: `global_reaching_centrality` (Float64)
+
+**NetworkX:** `nx.global_reaching_centrality(G) (in: on G.reverse())`
 
 ### describe
 
@@ -1025,11 +1212,11 @@ layout_fr(graph, iterations => 300, k => 1.0, gravity => 0.02, seed => NULL)
 
 ## Traversals
 
-[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut) · [`node_connectivity`](#node_connectivity) · [`min_node_cut`](#min_node_cut) · [`global_min_cut`](#global_min_cut) · [`personalized_pagerank`](#personalized_pagerank) · [`topological_sort`](#topological_sort) · [`find_cycle`](#find_cycle) · [`longest_path`](#longest_path) · [`node_similarity`](#node_similarity) · [`k_shortest_paths`](#k_shortest_paths) · [`all_shortest_paths`](#all_shortest_paths) · [`bipartite_projection`](#bipartite_projection) · [`bipartite_sets`](#bipartite_sets) · [`max_matching`](#max_matching) · [`modularity`](#modularity) · [`community_stats`](#community_stats) · [`mixing_matrix`](#mixing_matrix) · [`rich_club`](#rich_club) · [`dyad_census`](#dyad_census) · [`triad_census`](#triad_census) · [`betweenness_subset`](#betweenness_subset) · [`edge_betweenness_subset`](#edge_betweenness_subset) · [`group_betweenness`](#group_betweenness) · [`maximal_cliques`](#maximal_cliques) · [`rewire`](#rewire)
+[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut) · [`node_connectivity`](#node_connectivity) · [`min_node_cut`](#min_node_cut) · [`global_min_cut`](#global_min_cut) · [`personalized_pagerank`](#personalized_pagerank) · [`topological_sort`](#topological_sort) · [`find_cycle`](#find_cycle) · [`longest_path`](#longest_path) · [`node_similarity`](#node_similarity) · [`k_shortest_paths`](#k_shortest_paths) · [`all_shortest_paths`](#all_shortest_paths) · [`bipartite_projection`](#bipartite_projection) · [`bipartite_sets`](#bipartite_sets) · [`max_matching`](#max_matching) · [`modularity`](#modularity) · [`community_stats`](#community_stats) · [`mixing_matrix`](#mixing_matrix) · [`rich_club`](#rich_club) · [`dyad_census`](#dyad_census) · [`triad_census`](#triad_census) · [`betweenness_subset`](#betweenness_subset) · [`edge_betweenness_subset`](#edge_betweenness_subset) · [`group_betweenness`](#group_betweenness) · [`maximal_cliques`](#maximal_cliques) · [`rewire`](#rewire) · [`temporal_reach`](#temporal_reach) · [`earliest_arrival`](#earliest_arrival) · [`cascade`](#cascade) · [`cascade_size`](#cascade_size) · [`sir`](#sir) · [`influence_maximization`](#influence_maximization) · [`voterank`](#voterank)
 
 ### hop
 
-The nodes within steps of each seed: one (seed, id, distance) row per seed and node reached, distance the fewest steps from the seed to it. A seed is not its own row; a repeated seed repeats its rows. With per_seed => false the seeds act as one source, in one search however many they are: one row per node reached, distance the fewest steps from any seed and seed the nearest one (of several, the first in the graph's node order); no seed is a row, not even one another seed reaches. The rows come in no particular order; use ORDER BY for one.
+The nodes within steps of each seed: one (seed, id, distance) row per seed and node reached, distance the fewest steps from the seed to it. A seed is not its own row, and a repeated seed counts once. With per_seed => false the seeds act as one source, in one search however many they are: one row per node reached, distance the fewest steps from any seed and seed the nearest one (of several, the first in the graph's node order); no seed is a row, not even one another seed reaches. The rows come in no particular order; use ORDER BY for one.
 
 ```text
 hop(graph, seeds => …, steps => 1, direction => 'out', per_seed => true)
@@ -1098,7 +1285,7 @@ distances(graph, source => …, weight => NULL, direction => 'out', max_distance
 
 ### random_walk
 
-Random walks from each seed: one (walk_id, step, id) row per step, step 0 the seed. Each step follows one of the node's edges, an out-edge unless direction says otherwise, all as likely, or with a weight in proportion to it; parallel edges add up and an edge of weight 0 is never taken. return_factor and in_out_factor are node2vec's p and q: from node v, reached from t, a step to x weighs the edge's weight times 1 / return_factor if x is t, 1 if x is a neighbour of t (one the walk could step to from t: t -> x for 'out', x -> t for 'in', either for 'both', whatever its weight), and 1 / in_out_factor otherwise. With restart, each step jumps back to the seed with that probability instead: a row like any other, whose id is the seed, after which the walk has no previous node. A walk stops early at a node with no edge to follow. For GDS's gds.randomWalk, igraph's random_walk(weights=, mode=) and node2vec.
+Random walks from each seed: one (walk_id, step, id) row per step, step 0 the seed. A repeated seed counts once: walks_per_node is how many walks start at each. Each step follows one of the node's edges, an out-edge unless direction says otherwise, all as likely, or with a weight in proportion to it; parallel edges add up and an edge of weight 0 is never taken. return_factor and in_out_factor are node2vec's p and q: from node v, reached from t, a step to x weighs the edge's weight times 1 / return_factor if x is t, 1 if x is a neighbour of t (one the walk could step to from t: t -> x for 'out', x -> t for 'in', either for 'both', whatever its weight), and 1 / in_out_factor otherwise. With restart, each step jumps back to the seed with that probability instead: a row like any other, whose id is the seed, after which the walk has no previous node. A walk stops early at a node with no edge to follow. For GDS's gds.randomWalk, igraph's random_walk(weights=, mode=) and node2vec.
 
 ```text
 random_walk(graph, seeds => …, steps => …, walks_per_node => 1, random_seed => NULL, weight => NULL, direction => 'out', return_factor => 1.0, in_out_factor => 1.0, restart => 0.0)
@@ -1709,6 +1896,168 @@ rewire(graph, swaps => NULL, direction => 'out', seed => NULL)
 **Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8)
 
 **NetworkX:** `nx.directed_edge_swap(G, nswap) (both: nx.double_edge_swap(U, nswap)), which count the swaps made, not tried, and make other draws; igraph's Graph.rewire(n) counts as Ursa does`
+
+### temporal_reach
+
+The nodes a path that respects time reaches from the seeds: each edge has a time, and a path takes its edges in an order whose times never decrease (two edges at the same time can follow each other). One (id, arrival, hops, predecessor) row per node: arrival is the earliest time a path reaches it, of the type of time, hops the number of edges on that path and predecessor the node before the last. Each seed is a row too, at arrival start (NULL without one) with 0 hops and a NULL predecessor; several act as one source. The path chosen reaches every node on its way at that node's own arrival, so the predecessors trace it; of several, the one of fewest edges, then the one whose predecessor comes first in the graph's node order. A node no such path reaches has no row. Rows are ordered by arrival, then hops.
+
+```text
+temporal_reach(graph, seeds => …, time => …, start => NULL, end => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `seeds` | node ids | `required` | – | The nodes to start from: a list, a query of one column, or one id. |
+| `time` | expression | `required` | – | Each edge's time: an expression over the edge table that gives a number, a date, a timestamp or a time of day, never NULL. |
+| `start` | time or NULL | `NULL` | – | Take only edges that depart at this time or later: a constant of the times' type, or a string that reads as one. NULL is no bound. |
+| `end` | time or NULL | `NULL` | – | Take only edges that arrive at this time or earlier, as start. NULL is no bound. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Take edges from their source to their destination, the other way ('in'), or either way ('both', the undirected view). Times never decrease along the path in any of them. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `id` (Int64 or Utf8), `arrival` (the times' type, may be NULL), `hops` (Int64), `predecessor` (Int64 or Utf8, may be NULL)
+
+### earliest_arrival
+
+The path that reaches target from source earliest, over edges with times: one (src, dst, edge, step, departure, arrival) row per edge, in order. An edge leaves at departs and arrives at arrives, or does both at time; each edge after the first departs at least min_transfer after the one before arrives. edge is the edge's row in the edge table, step its 0-based position, and departure and arrival its times, in their own type. Of several such paths, the one temporal_reach's predecessors would trace, and of parallel edges the first row. No rows if no path respects the times, nor when source is target. A path may wait at a node for as long as it needs.
+
+```text
+earliest_arrival(graph, source => …, target => …, time => NULL, departs => NULL, arrives => NULL, min_transfer => 0, start => NULL, end => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `source` | node id | `required` | – | The node the path starts at: an id, or a query of one value. |
+| `target` | node id | `required` | – | The node the path ends at: an id, or a query of one value. |
+| `time` | expression | `NULL` | – | Each edge's time, if an edge takes none to cross: an expression over the edge table that gives a number, a date, a timestamp or a time of day, never NULL. Give this, or departs and arrives. |
+| `departs` | expression | `NULL` | – | When each edge leaves its start, as time. |
+| `arrives` | expression | `NULL` | – | When each edge reaches its end, as time; never before it departs. |
+| `min_transfer` | number or interval | `0` | – | The least wait at a node between one edge's arrival and the next one's departure: a number, or an INTERVAL where the times are dates or timestamps. None is needed at the source. |
+| `start` | time or NULL | `NULL` | – | Take only edges that depart at this time or later: a constant of the times' type, or a string that reads as one. NULL is no bound. |
+| `end` | time or NULL | `NULL` | – | Take only edges that arrive at this time or earlier, as start. NULL is no bound. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Take edges from their source to their destination, the other way ('in'), or either way ('both', the undirected view). Times never decrease along the path in any of them. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `src` (Int64 or Utf8), `dst` (Int64 or Utf8), `edge` (Int64), `step` (Int64), `departure` (the times' type), `arrival` (the times' type)
+
+### cascade
+
+What spreads from the seeds under the independent cascade model, simulated: one (id, reached_share, mean_step) row per node, in the graph's node order. The seeds are active at step 0; a node that became active tries each of its edges once, in the next step, and each succeeds with probability, or with the edge's own weight. reached_share is the share of the runs in which the node became active, mean_step the mean step at which it did, over those runs: 0 and NULL for a node no run reached, 1 and 0 for a seed. Parallel edges are a chance each; self-loops do nothing. With direction 'both' an edge carries either way. cascade_size() returns how many nodes the same runs reach.
+
+```text
+cascade(graph, seeds => …, probability => 0.1, weight => NULL, direction => 'out', runs => 1000, seed => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `seeds` | node ids | `required` | – | The nodes it starts from, all at once: a list, a query of one column, or one id. |
+| `probability` | number | `0.1` | – | Probability that an active node activates a neighbour, the same along every edge; not used with a weight. Must be between 0 and 1. |
+| `weight` | expression | `NULL` | – | A probability per edge, in place of probability; one outside 0 to 1 is an error. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `runs` | integer | `1000` | – | How many times to simulate it. The error of a mean falls with the square root. Must be at least 1. |
+| `seed` | integer or NULL | `NULL` | – | Seed of the random draws: one seed gives the same result on any number of threads; null is a fixed default. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `id` (Int64 or Utf8), `reached_share` (Float64), `mean_step` (Float64, may be NULL)
+
+### cascade_size
+
+How many nodes the runs of cascade() reach, seeds included: one (mean_size, stddev_size, min_size, max_size) row. The runs are cascade()'s for the same arguments, so mean_size is the sum of its reached_share. stddev_size is the sample standard deviation over the runs, NULL for one run; the standard error of mean_size is stddev_size / sqrt(runs).
+
+```text
+cascade_size(graph, seeds => …, probability => 0.1, weight => NULL, direction => 'out', runs => 1000, seed => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `seeds` | node ids | `required` | – | The nodes it starts from, all at once: a list, a query of one column, or one id. |
+| `probability` | number | `0.1` | – | Probability that an active node activates a neighbour, the same along every edge; not used with a weight. Must be between 0 and 1. |
+| `weight` | expression | `NULL` | – | A probability per edge, in place of probability; one outside 0 to 1 is an error. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `runs` | integer | `1000` | – | How many times to simulate it. The error of a mean falls with the square root. Must be at least 1. |
+| `seed` | integer or NULL | `NULL` | – | Seed of the random draws: one seed gives the same result on any number of threads; null is a fixed default. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `mean_size` (Float64), `stddev_size` (Float64, may be NULL), `min_size` (Int64), `max_size` (Int64)
+
+### sir
+
+An SIR epidemic from the seeds in discrete time, simulated: one (step, susceptible, infected, recovered) row per step from 0 to steps, the number of nodes in each state after the step, averaged over the runs. The seeds are infected at step 0 and every other node susceptible. In a step, each node that was infected when it began tries each of its edges to a susceptible node, infecting it with probability beta; then each of those same nodes recovers with probability gamma, for good. A node infected in a step neither infects nor recovers before the next. Parallel edges are a chance each; self-loops do nothing. With direction 'both' an edge carries either way.
+
+```text
+sir(graph, seeds => …, beta => …, gamma => …, steps => …, direction => 'out', runs => 1000, seed => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `seeds` | node ids | `required` | – | The nodes it starts from, all at once: a list, a query of one column, or one id. |
+| `beta` | number | `required` | – | Probability that an infected node infects a susceptible neighbour in a step, along each edge between them. Must be between 0 and 1. |
+| `gamma` | number | `required` | – | Probability that an infected node recovers in a step: it is infected for 1 / gamma steps on average. 0 is the SI model, with no recovery. Must be between 0 and 1. |
+| `steps` | integer | `required` | – | How many steps to simulate. Must be between 0 and 1000000. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `runs` | integer | `1000` | – | How many times to simulate it. The error of a mean falls with the square root. Must be at least 1. |
+| `seed` | integer or NULL | `NULL` | – | Seed of the random draws: one seed gives the same result on any number of threads; null is a fixed default. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `step` (Int64), `susceptible` (Float64), `infected` (Float64), `recovered` (Float64)
+
+### influence_maximization
+
+The k nodes to seed so that an independent cascade reaches the most nodes: one (rank, id, marginal_gain, expected_spread) row per node chosen, ordered by rank, from 1. Greedy, by CELF: each node is the one that adds the most to those before it, marginal_gain the nodes it adds and expected_spread the nodes they all reach together, themselves included. That is at least 63% of what the best k nodes reach. Spread is measured on the runs of cascade() with the same seed, drawn once for every choice, so a gain never exceeds the one before and expected_spread is the mean_size of cascade_size() from those nodes. A tie goes to the first in the graph's node order. Fewer than k rows when the graph has fewer nodes.
+
+```text
+influence_maximization(graph, k => 10, probability => 0.1, weight => NULL, direction => 'out', runs => 1000, seed => NULL)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `k` | integer | `10` | – | How many nodes to choose. Must be at least 1. |
+| `probability` | number | `0.1` | – | Probability that an active node activates a neighbour, the same along every edge; not used with a weight. Must be between 0 and 1. |
+| `weight` | expression | `NULL` | – | A probability per edge, in place of probability; one outside 0 to 1 is an error. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `runs` | integer | `1000` | – | How many times to simulate it. The error of a mean falls with the square root. Must be at least 1. |
+| `seed` | integer or NULL | `NULL` | – | Seed of the random draws: one seed gives the same result on any number of threads; null is a fixed default. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `rank` (Int64), `id` (Int64 or Utf8), `marginal_gain` (Float64), `expected_spread` (Float64)
+
+### voterank
+
+Spreaders far apart from each other, by the VoteRank election: one (rank, id) row per node elected, ordered by rank, from 1. In each round every node votes for its neighbours with its voting ability, 1 at first; the node with the most votes is elected, votes no more, and lowers the ability of the nodes that voted for it by 1 / the average degree. A tie goes to the first in the graph's node order. With direction 'out' the nodes a node points at vote for it, with 'in' those that point at it. Parallel edges are one; a self-loop is a vote for oneself, two with 'both'. Ends early, with fewer than k rows, when no node gets a vote. No simulation and no random draws.
+
+```text
+voterank(graph, k => 10, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `k` | integer or NULL | `10` | – | How many nodes to elect; null is as many as get a vote. Must be at least 1. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `rank` (Int64), `id` (Int64 or Utf8)
+
+**NetworkX:** `nx.voterank(G, number_of_nodes=k) (in: on G.reverse(); both: on U)`
 
 ## Combining functions
 

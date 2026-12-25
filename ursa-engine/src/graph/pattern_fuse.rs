@@ -9,8 +9,9 @@
 //!
 //! A tree is one operator when
 //!
-//! - its joins are inner equi-joins on columns, with no other condition, or
-//!   cross joins with a vertex table ([`Tree::cross`]);
+//! - its joins are inner equi-joins on columns, with no other condition (or
+//!   cross joins with a vertex table that a join above has the key of, which
+//!   a match is not lowered to but a rule may leave: [`Tree::cross`]);
 //! - its searches are of one edge each, without targets, on one index, and
 //!   make one chain: one starts from nodes the query names, and each other
 //!   from exactly the nodes another of them reached (its start nodes' plan
@@ -36,7 +37,7 @@ use datafusion::common::config::ConfigOptions;
 use datafusion::common::tree_node::{Transformed, TransformedResult, TreeNode, TreeNodeRecursion};
 use datafusion::common::{JoinType, NullEquality};
 use datafusion::error::Result;
-use datafusion::physical_expr::expressions::{CastExpr, Column};
+use datafusion::physical_expr::expressions::{CastExpr, Column, UnKnownColumn};
 use datafusion::physical_expr::utils::collect_columns;
 use datafusion::physical_expr::{split_conjunction, PhysicalExpr};
 use datafusion::physical_expr_common::physical_expr::is_volatile;
@@ -117,10 +118,12 @@ fn fuse(node: Plan, above: Above) -> Result<Plan> {
             Above::Fixed => {
                 let chain = Arc::new(chain.with_partitions(n));
                 match partitioning {
-                    Partitioning::Hash(..) => Ok(Arc::new(RepartitionExec::try_new(
-                        chain,
-                        partitioning.clone(),
-                    )?)),
+                    // Rows partitioned by a column the join does not output
+                    // have a partitioning nothing above can rely on, and one
+                    // that cannot be evaluated over the chain's rows.
+                    Partitioning::Hash(by, _) if !by.iter().any(is_unknown) => Ok(Arc::new(
+                        RepartitionExec::try_new(chain, partitioning.clone())?,
+                    )),
                     _ => Ok(chain),
                 }
             }
@@ -163,6 +166,12 @@ fn fuse(node: Plan, above: Above) -> Result<Plan> {
     replace_children_if_necessary(node, children)
 }
 
+/// Whether `expr` reads a column its plan no longer has.
+fn is_unknown(expr: &Arc<dyn PhysicalExpr>) -> bool {
+    expr.exists(|e| Ok(e.downcast_ref::<UnKnownColumn>().is_some()))
+        .unwrap_or(true)
+}
+
 /// A column of a leaf of the join tree: the leaf, and the column of its
 /// plan, or of a search's whole result.
 type Col = (usize, usize);
@@ -175,8 +184,8 @@ struct Tree {
     equal: Vec<(Col, Col)>,
     /// The conditions on a search's column, over a batch of it alone.
     filters: Vec<(Col, Arc<dyn PhysicalExpr>, Field)>,
-    /// The tables a cross join pairs with the rest of its rows (see
-    /// [`Tree::cross`]).
+    /// The vertex tables a cross join pairs with the rest of its rows, if a
+    /// rule left one (see [`Tree::cross`]).
     crossed: Vec<usize>,
 }
 
@@ -309,8 +318,9 @@ impl Tree {
 
 impl Tree {
     /// A vertex table paired with every row of the rest, for a join above to
-    /// keep the pairs that match: DataFusion plans a chain of three edges
-    /// that reads a property of its last node so.
+    /// keep the pairs that match. A match is not lowered to one: its relations
+    /// are joined along its edges (URSA-215). This is for a plan whose joins
+    /// another rule put in an order of its own.
     ///
     /// A cross join's rows come in an order that depends on its batches. But
     /// where the leaves before the table bind its node, one of its rows is

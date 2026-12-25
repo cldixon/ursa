@@ -140,8 +140,7 @@ async fn bound_patterns_expand_through_the_index() {
             "FROM GRAPH_TABLE (karate MATCH (a)-[]->(b WHERE b.id IN (2, 33) OR false)<-[]-(c)
                COLUMNS (a.id AS a, b.id AS b, c.club AS club))",
         ),
-        // Bound by a subquery, in the pattern's WHERE. (A table a pattern's
-        // subquery reads must be named in the statement too.)
+        // Bound by a subquery, in the pattern's WHERE.
         (
             "SELECT g.* FROM GRAPH_TABLE (karate MATCH (a)-[]->(b)
                WHERE a.id IN (SELECT id FROM members WHERE club = 'Mr. Hi') AND b.club = 'Officer'

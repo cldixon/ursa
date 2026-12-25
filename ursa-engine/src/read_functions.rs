@@ -7,8 +7,9 @@
 //! cache knows the files by the same identity. What the function adds is the
 //! format, whatever the extension, and a few options:
 //!
-//! - `read_csv`: `header`, `delim` (or `sep` or `delimiter`), `quote`,
-//!   `compression`;
+//! - `read_csv`: `header`, `delim` (or `sep` or `delimiter`), `quote` (`''`
+//!   for none), `types` (or `dtypes` or `column_types`) for the types of some
+//!   columns, `columns` for the names and types of all, and `compression`;
 //! - `read_json`: `compression`, and `format => 'array'` for a file holding
 //!   one JSON array of objects rather than one object per line;
 //! - `read_parquet`: none of its own.
@@ -94,6 +95,10 @@ impl Function {
                 "sep",
                 "delimiter",
                 "quote",
+                "types",
+                "dtypes",
+                "column_types",
+                "columns",
                 "compression",
                 "hive_partitioning",
             ],
@@ -381,6 +386,7 @@ fn parse_call(name: &str, function: Function, args: &TableFunctionArgs) -> Resul
         }
         let canonical = match option.as_str() {
             "sep" | "delimiter" => "delim",
+            "dtypes" | "column_types" => "types",
             option => option,
         };
         if seen.iter().any(|s| s == canonical) {
@@ -399,6 +405,20 @@ fn parse_call(name: &str, function: Function, args: &TableFunctionArgs) -> Resul
                 options.hive_partitioning =
                     Some(boolean(value).ok_or_else(|| invalid("true or false"))?)
             }
+            // No quoting: a `"` is a character like any other.
+            "quote" if string(value).is_some_and(|s| s.is_empty()) => {
+                options.quote = Some(None);
+            }
+            "types" | "columns" => {
+                let columns = column_types(value).ok_or_else(|| {
+                    invalid("each column's name and type, as {'id': 'BIGINT', 'name': 'VARCHAR'}")
+                })?;
+                if canonical == "types" {
+                    options.types = columns;
+                } else {
+                    options.columns = Some(columns);
+                }
+            }
             "delim" | "quote" => {
                 let byte = string(value)
                     .and_then(|s| single_byte(&s))
@@ -406,7 +426,7 @@ fn parse_call(name: &str, function: Function, args: &TableFunctionArgs) -> Resul
                 if canonical == "delim" {
                     options.delimiter = Some(byte);
                 } else {
-                    options.quote = Some(byte);
+                    options.quote = Some(Some(byte));
                 }
             }
             "compression" => {
@@ -424,7 +444,25 @@ fn parse_call(name: &str, function: Function, args: &TableFunctionArgs) -> Resul
             _ => unreachable!("checked against the function's options"),
         }
     }
+    if options.columns.is_some() && !options.types.is_empty() {
+        return Err(plan_error(format!(
+            "{name}() takes columns or types, not both: columns names every column with its \
+             type, and types gives the types of some"
+        )));
+    }
     Ok(ReadCall { locations, options })
+}
+
+/// `{'id': 'BIGINT', 'name': 'VARCHAR'}`: names and SQL types, at least one.
+fn column_types(expr: &Expr) -> Option<Vec<(String, String)>> {
+    let Expr::Dictionary(fields) = expr else {
+        return None;
+    };
+    let columns: Option<Vec<_>> = fields
+        .iter()
+        .map(|f| Some((f.key.value.clone(), string(&f.value)?)))
+        .collect();
+    columns.filter(|c| !c.is_empty())
 }
 
 /// A path, or a list of paths: plain strings, which [`paths_mut`] rewrites.
@@ -616,6 +654,13 @@ mod tests {
         assert_eq!(c.options.delimiter, Some(b'\t'));
         assert_eq!(c.options.compression, Some(CompressionTypeVariant::GZIP));
 
+        let c = call("read_csv('a.csv', quote = '', dtypes = {'a': 'INT', b: 'DATE'})").unwrap();
+        assert_eq!(c.options.quote, Some(None));
+        assert_eq!(
+            c.options.types,
+            [("a".into(), "INT".into()), ("b".into(), "DATE".into())]
+        );
+
         let c = call("read_parquet(['a.parquet', 'b.parquet'])").unwrap();
         assert_eq!(c.locations, ["a.parquet", "b.parquet"]);
 
@@ -631,7 +676,8 @@ mod tests {
         assert_eq!(
             message("read_csv('a.csv', hedaer => true)"),
             "read_csv() has no option 'hedaer'; did you mean 'header'? (it takes header, \
-             delim, sep, delimiter, quote, compression, hive_partitioning)"
+             delim, sep, delimiter, quote, types, dtypes, column_types, columns, compression, \
+             hive_partitioning)"
         );
         assert_eq!(
             message("read_parquet('a.parquet', header => true)"),
@@ -650,6 +696,16 @@ mod tests {
         assert_eq!(
             message("read_csv('a.csv', sep => ';', delim => ',')"),
             "read_csv() was given 'delim' more than once"
+        );
+        assert_eq!(
+            message("read_csv('a.csv', types => 'VARCHAR')"),
+            "read_csv(types =>) must be each column's name and type, as {'id': 'BIGINT', \
+             'name': 'VARCHAR'}; got 'VARCHAR'"
+        );
+        assert_eq!(
+            message("read_csv('a.csv', columns => {'a': 'INT'}, dtypes => {'a': 'INT'})"),
+            "read_csv() takes columns or types, not both: columns names every column with its \
+             type, and types gives the types of some"
         );
     }
 }

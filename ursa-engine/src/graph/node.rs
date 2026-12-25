@@ -63,6 +63,12 @@ pub fn weight_column(i: usize) -> String {
     format!("__ursa_weight_{i}")
 }
 
+/// The column of a node's weighted edge plan that holds the edges' times
+/// `i` ([`super::times`]), in place of [`weight_column`].
+pub fn time_column(i: usize) -> String {
+    format!("__ursa_time_{i}")
+}
+
 /// One output column of a graph node: output `field` of `call`, named `name`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Output {
@@ -621,7 +627,8 @@ impl UserDefinedLogicalNodeCore for GraphAlgorithmNode {
 /// 1. the edge rows projected to the endpoints, exactly as a
 ///    [`GraphAlgorithmNode`]'s first input, so the two share one index;
 /// 2. for a weighted `shortest_path`, the weighted edge plan, as a
-///    [`GraphAlgorithmNode`]'s second input (with one weight column);
+///    [`GraphAlgorithmNode`]'s second input (with one weight column); for a
+///    call that takes times, the same with one or two time columns;
 /// 3. for a graph with a vertex table, its keys, as a
 ///    [`GraphAlgorithmNode`]'s;
 /// 4. one plan per node-id parameter (`seeds`; `source` and `target`;
@@ -641,12 +648,14 @@ pub struct GraphTraversalNode {
     /// The edge rows, projected to the endpoints.
     pub input: Arc<LogicalPlan>,
     /// The edge rows projected to the endpoints and the weight, for a
-    /// weighted shortest path.
+    /// weighted shortest path, or the times.
     pub weighted: Option<Arc<LogicalPlan>>,
     /// The graph's vertex keys (see [`GraphAlgorithmNode::vertices`]).
     pub vertices: Option<Arc<LogicalPlan>>,
-    /// The weight expression, as written, for `EXPLAIN`.
-    pub weight: Option<String>,
+    /// The weight expression, or the times and the constants they are
+    /// compared with: each argument's name, and its value as written, for
+    /// `EXPLAIN`.
+    pub expressions: Vec<(&'static str, String)>,
     /// One plan per node-id parameter, in the spec's order.
     pub nodes: Vec<Arc<LogicalPlan>>,
     /// Each node-id argument as written, for `EXPLAIN`.
@@ -683,7 +692,7 @@ impl GraphTraversalNode {
         input: Arc<LogicalPlan>,
         weighted: Option<Arc<LogicalPlan>>,
         vertices: Option<Arc<LogicalPlan>>,
-        weight: Option<String>,
+        expressions: Vec<(&'static str, String)>,
         nodes: Vec<Arc<LogicalPlan>>,
         written: Vec<String>,
         from_query: Vec<bool>,
@@ -703,7 +712,7 @@ impl GraphTraversalNode {
                 nodes.len()
             )));
         }
-        if weighted.is_some() != weight.is_some() {
+        if weighted.is_some() == expressions.is_empty() {
             return Err(plan(format!(
                 "{}(): a weighted plan needs its weight expression",
                 spec.name
@@ -727,17 +736,22 @@ impl GraphTraversalNode {
                 )));
             }
         }
-        let label_type = spec
+        let time_type = match (spec.takes_times(), &weighted) {
+            (true, Some(w)) => Some(w.schema().field(2).data_type().clone()),
+            _ => None,
+        };
+        let given_type = spec
             .node_params()
             .zip(&nodes)
             .find(|(p, _)| p.ty == TraversalParamType::Labels)
-            .map(|(_, n)| n.schema().field(1).data_type().clone());
+            .map(|(_, n)| n.schema().field(1).data_type().clone())
+            .or(time_type);
         let schema = Arc::new(DFSchema::try_from(spec.schema(
             &graph,
             vertex_label.as_deref(),
             &edge_label,
             &id_type,
-            label_type.as_ref(),
+            given_type.as_ref(),
         ))?);
         Ok(Self {
             graph,
@@ -745,7 +759,7 @@ impl GraphTraversalNode {
             input,
             weighted,
             vertices,
-            weight,
+            expressions,
             nodes,
             written,
             from_query,
@@ -784,8 +798,7 @@ impl GraphTraversalNode {
 
     /// The call as SQL would spell it, for `EXPLAIN`.
     pub(crate) fn display_call(&self) -> String {
-        self.traversal
-            .display(&self.written, self.weight.as_deref())
+        self.traversal.display(&self.written, &self.expressions)
     }
 }
 
@@ -793,7 +806,7 @@ impl GraphTraversalNode {
 type TraversalKey<'a> = (
     &'a String,
     &'a Traversal,
-    &'a Option<String>,
+    &'a Vec<(&'static str, String)>,
     &'a Vec<String>,
     &'a Vec<bool>,
     &'a Option<String>,
@@ -806,7 +819,7 @@ impl GraphTraversalNode {
         (
             &self.graph,
             &self.traversal,
-            &self.weight,
+            &self.expressions,
             &self.written,
             &self.from_query,
             &self.vertex_label,
@@ -950,7 +963,7 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
             input,
             weighted,
             vertices,
-            self.weight.clone(),
+            self.expressions.clone(),
             nodes,
             self.written.clone(),
             self.from_query.clone(),

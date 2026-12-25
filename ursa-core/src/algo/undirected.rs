@@ -116,6 +116,34 @@ pub(super) fn mutual_weights(
     }
 }
 
+/// The undirected adjacency with the rows between two nodes, either way, added
+/// up: per slot their total weight, each row 1 without `weights`; `None` when
+/// every pair's is 1. Pairs of weight 0 are no edge and are left out. The two
+/// slots of a pair hold the same bits.
+pub(super) fn added_weights(
+    topo: &Topology,
+    weights: Option<&[f64]>,
+    mask: Option<&EdgeMask>,
+) -> (UndirectedCsr, Option<Vec<f64>>) {
+    let (adj, total) = pairs(
+        topo,
+        mask,
+        |_, e| weights.map_or(1.0, |w| w[e as usize]),
+        |nb| {
+            nb.dedup_by(|later, kept| {
+                let same = later.0 == kept.0;
+                if same {
+                    kept.1 += later.1;
+                }
+                same
+            });
+            nb.retain(|p| p.1 > 0.0);
+        },
+    );
+    let weighted = total.iter().any(|&w| w != 1.0);
+    (adj, weighted.then_some(total))
+}
+
 /// The undirected adjacency over the rows `mask` keeps, self-loops dropped,
 /// with a value per slot. Node `u` reads `(neighbour, value(out, e))` for each
 /// of its rows `e`, `out` when the row leaves `u`; `merge` gets them sorted

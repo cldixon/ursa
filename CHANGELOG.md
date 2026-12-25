@@ -16,6 +16,83 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **Paths that respect time: `temporal_reach` and `earliest_arrival`**
+  (URSA-197). Over edges with a time (a number, a date, a timestamp or a time
+  of day), only the paths whose times never decrease. NetworkX, igraph and GDS
+  have neither; checked against an exhaustive search
+  (`ursa-engine/tests/round14_temporal.rs`):
+  - `temporal_reach(g, seeds => ..., time => ..., start => NULL, end => NULL,
+    direction => 'out')`: one `(id, arrival, hops, predecessor)` row per node
+    reached, at its earliest arrival. Edges at the same time can follow each
+    other. `start` and `end` bound the edges used, inclusive.
+  - `earliest_arrival(g, source => ..., target => ..., time => ... | departs
+    => ..., arrives => ..., min_transfer => 0, start, end, direction)`: that
+    path as `(src, dst, edge, step, departure, arrival)` rows, for edges that
+    take time to cross too, with a least wait between two of them.
+- **Spread on a network: `cascade`, `cascade_size`, `sir`,
+  `influence_maximization` and `voterank`** (URSA-198). The first functions
+  that simulate something moving through a graph. One `seed` gives the same
+  result on any number of threads, and the same draws for the same edges
+  across calls. Checked against exact enumeration, a plain simulation and
+  NetworkX 3.7 (`ursa-engine/tests/round14_spread.rs`):
+  - `cascade(g, seeds => ..., probability => 0.1, weight => ..., direction =>
+    'out', runs => 1000, seed => NULL)`: the independent cascade, `(id,
+    reached_share, mean_step)` per node. `weight` is a probability per edge;
+    one outside 0 to 1 is an error.
+  - `cascade_size(g, ...)`, same parameters: one `(mean_size, stddev_size,
+    min_size, max_size)` row over the same runs.
+  - `sir(g, seeds => ..., beta => ..., gamma => ..., steps => ..., direction,
+    runs => 1000, seed)`: the epidemic curve, `(step, susceptible, infected,
+    recovered)`, averaged over the runs.
+  - `influence_maximization(g, k => 10, probability, weight, direction, runs,
+    seed)`: the seeds with the largest expected cascade, by CELF, as `(rank,
+    id, marginal_gain, expected_spread)`.
+  - `voterank(g, k => 10, direction => 'out')`: `(rank, id)`, as
+    `nx.voterank`, ties included.
+
+- **Graph colouring and independent sets: `coloring` and `independent_set`**
+  (URSA-200). Both read the graph as undirected, parallel rows one edge and
+  self-loops ignored. Checked against NetworkX 3.7
+  (`ursa-engine/tests/round13_coloring.rs`):
+  - `coloring(g, strategy => 'largest_first' | 'smallest_last' | 'dsatur')`:
+    `(id, color)`, colours from 0 such that no edge joins two nodes of one
+    colour, as `nx.greedy_color`. `max(color) + 1` is the number used.
+  - `independent_set(g, seed => NULL)`: `(id, independent_set)`, true for the
+    nodes of a maximal independent set: fewest neighbours first, or a random
+    one by `seed`. The nodes left out are a vertex cover.
+
+- **How hierarchical a directed graph is** (URSA-199), with cycles or
+  without. Checked against NetworkX 3.7
+  (`ursa-engine/tests/round13_hierarchy.rs`):
+  - `trophic_level(g, weight => ..., max_iter => 1000, tol => 1e-12)`: 1 for a
+    node with no incoming edge, else 1 more than the weighted mean level of
+    the nodes that point at it, as `nx.trophic_levels`. Where NetworkX
+    raises, on a cycle nothing enters, that cycle and the nodes after it are
+    NULL, with a notice.
+  - `trophic_incoherence(g, weight => ..., max_iter, tol)`: the standard
+    deviation of the levels an edge climbs, self-loops left out, as
+    `nx.trophic_incoherence_parameter`.
+  - `flow_hierarchy(g, weight => ...)`: the share of the edges, or of their
+    weight, on no cycle, as `nx.flow_hierarchy`.
+  - `reaching_centrality(g, sample => NULL, direction => 'out')`: the share of
+    the other nodes each node reaches, as `nx.local_reaching_centrality`, and
+    `global_reaching_centrality(g, ...)`, as the NetworkX function of that
+    name. Exact, but on a graph so large and with so few cycles that the
+    count could take minutes an estimate, with a notice; `sample => 1.0` is
+    always exact.
+- **Spectral measures: `algebraic_connectivity` and `fiedler`** (URSA-201).
+  Both read the graph as undirected, the rows between two nodes added up, and
+  take `weight => ..., max_iter => 1000, tol => 1e-6, seed => NULL`. Checked
+  against NetworkX 3.7 and closed forms
+  (`ursa-engine/tests/round13_spectral.rs`):
+  - `algebraic_connectivity(g)`: one row, the second-smallest eigenvalue of
+    the graph's Laplacian, as `nx.algebraic_connectivity`: how hard the graph
+    is to cut in two. Exactly 0 when it is not connected.
+  - `fiedler(g)`: the eigenvector of it per node, as `nx.fiedler_vector`, with
+    a fixed sign. `fiedler > 0` is `nx.spectral_bisection` and `ORDER BY
+    fiedler` is `nx.spectral_ordering`. A graph in several components has a
+    vector for each, with a notice, where NetworkX raises.
+
 - **The Console: a query can carry a slider or a toggle** (URSA-166). A
   `-- @param month slider … FROM (query)` or `-- @param measure toggle
   passengers|freight` comment above a `.graph` or SQL statement puts a
@@ -26,6 +103,7 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   passengers and freight and two presenter sections: a year of seasons by
   month, and passengers against freight. Covered by
   `web/tests/console-demo-airlines-params.ts` and `web/tests/params.test.ts`.
+
 - **The Console: an agent joins for real, the log layout, and a readable
   graph** (URSA-26, URSA-27, URSA-95, URSA-166).
   - `ursa serve` has an MCP endpoint, `/mcp` (Streamable HTTP, the run's
@@ -57,6 +135,7 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   - Fixed: a `.graph NAME` typed in the Console's editor reported success
     and drew nothing; a finding's Copy as SQL left out the `.graph` its
     steps need.
+
 - **Node embeddings: `fastrp`** (URSA-196). `fastrp(g, dimensions => 128,
   iteration_weights => [0.0, 1.0, 1.0], normalization_strength => 0.0, weight
   => ..., direction => 'both', seed => ...)` returns `(id, embedding)`, a
@@ -347,6 +426,34 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   traversals say how long the index, the id lookup, the search and the
   result's rows took, and loading a stored index says how long opening it,
   its checksums and the checks of its offsets and ids took.
+- **A condition in a quantified or searched edge of a `GRAPH_TABLE`**
+  (URSA-34): `-[e WHERE e.amount > 100]->{2,6}`, and with `ANY SHORTEST`, the
+  other selectors and the path modes. Every edge of the path must satisfy it.
+  It reads the edge's own columns only. The search runs on the graph's own
+  index and passes over the other edges, so no second graph is needed.
+- **A subquery inside a `GRAPH_TABLE`'s pattern reads any table or view**
+  (URSA-34), not only those the statement also names outside it. On a path
+  with a selector the old error was "table 'datafusion.public.x' not found;
+  did you mean 'x'?".
+- **Subqueries outside `WHERE`** (URSA-179, URSA-217). `EXISTS`, `IN
+  (SELECT …)` and correlated scalar subqueries work in the `SELECT` list, in
+  `CASE`, in an aggregate's `FILTER` and arguments, in a window, in `GROUP
+  BY` (also `ALL`), in `ORDER BY` and in a join's `ON`, where they were
+  "Physical plan does not support logical expression". So does a correlated
+  `NOT IN` over columns with NULLs. A column without an alias that has a
+  subquery is named by its text, as in DuckDB, so a query can have two. A
+  correlated subquery that aggregates over a range (`WHERE u.x > t.x`) is
+  still refused.
+- **DuckDB's `//`** (URSA-216): `7 // 2` is 3, where it was "Operator DIV is
+  not yet supported".
+- **DuckDB's date-part functions** (URSA-216): `year(t)`, `month(t)`,
+  `day(t)`, `hour(t)`, `week(t)`, `dayofweek(t)`, `epoch(t)`, `monthname(t)`
+  and 13 more. `month(x)` used to suggest `cosh`.
+- **`read_csv` options** (URSA-216): `quote => ''` turns quoting off, `types
+  => {'fips': 'VARCHAR'}` gives columns' types, and `columns => {…}` names and
+  types every column, as in DuckDB. A header that repeats a name still
+  fails, with an error that says to use `columns`. Stored indexes of graphs
+  over CSV files are built again once.
 
 ### Changed
 
@@ -554,6 +661,78 @@ on the Bluesky graph yet.
   seed: 19 s instead of 51 s for 10 attempts an edge on 20M edges. `fastrp`
   (URSA-210) was already bound by memory speed; its undirected default uses
   about 10% less memory.
+- **`GRAPH_TABLE` patterns no longer join whole node tables to each other**
+  (URSA-215). A pattern whose first node is bound by `IN (SELECT ...)`, one
+  with several nodes read by key alone, and a path pattern after `ANY
+  SHORTEST` planned cross joins of the node tables and filtered afterwards:
+  10 to 13 s and 7 GB for a three-edge chain over 30,000 aircraft, and out
+  of memory on larger data. The pattern's tables are now joined along its
+  edges, starting from the bound node, and a subquery on one node filters
+  that node's table: the same queries take 0.06 to 0.4 s in about 0.2 GB.
+  Only a pattern whose parts share no node still plans a cross join.
+- **`(a, b) NOT IN (SELECT x, y …)` takes about as long as `NOT EXISTS`**
+  (URSA-217). It compared every pair of rows in some of its joins.
+
+### Fixed
+
+- **Wrong rows from some joins, `GROUP BY`, `DISTINCT` and `ORDER BY`**
+  (URSA-219). These came from DataFusion's planner, which Ursa now corrects,
+  and gave no error:
+  - A join condition over three or more tables could be dropped when the
+    query also had a `CROSS JOIN` (`JOIN y ON y.v = x.v + s.k`).
+  - In a query grouped over a join of a grouped subquery, a `GROUP BY` key
+    could be taken for unique, or for deciding the other keys. Sorting by it
+    ignored the later keys, `SELECT DISTINCT` of it kept repeats, joining to
+    it lost rows, and grouping by it again merged groups.
+  - The same happened after `unnest` of a grouped subquery, and in a table
+    with a `UNIQUE` column that holds NULLs.
+  - `=` and `IS NOT DISTINCT FROM` in one chain of joins could both compare
+    NULLs the way the last join does.
+- **The browser build no longer hangs on some joins** of files with a `UNION
+  ALL`. The join's dynamic filter waited for the union's second part, which
+  the browser reads only after the first.
+- **A view over `GRAPH_TABLE` works after its database is reopened**
+  (URSA-213). It was unavailable, with "expected the graph's name". Views
+  already stored work again without being created again.
+- **Aggregating over a `UNION ALL` of `GRAPH_TABLE`s** (URSA-214), and a
+  `UNION` of them, no longer fail with an internal error when their patterns
+  differ. The union's result has the metadata its branches agree on.
+- **A repeated seed counts once in `hop` and `random_walk`**, as it already
+  did in every other function that takes seeds, sources or a set of nodes.
+  `hop(g, seeds => [0, 0])` gave every row twice, which doubled the counts
+  over a seed query with duplicates. For several walks from each seed, use
+  `walks_per_node`.
+- **A join over files no longer loses rows when two of its tables have a
+  column of the same name** (URSA-222). A filter made while the join ran, for `a.id`,
+  could be put on another table's `id` where its file was read, and drop
+  rows there without an error: `… JOIN … WHERE a.id IN (SELECT …)` over four
+  Parquet files gave none. DataFusion found a pushed-down filter's column by
+  its name; Ursa now follows it by its position.
+- **Conditions of `WHERE` with a subquery** that gave wrong rows (URSA-179):
+  `x NOT IN (SELECT y …) OR p` kept rows where the subquery had a NULL, and
+  `EXISTS (SELECT count(*) … WHERE t.id = …)`, which is always true, was false
+  for a group of no rows.
+- **`IS [NOT] DISTINCT FROM` ends at a following `AND` or `OR`**
+  (URSA-220). `p IS DISTINCT FROM q AND k = 9` was read as `p IS DISTINCT
+  FROM (q AND k = 9)`: wrong rows when `q` is a boolean, a type error
+  otherwise, as in `ON a.x IS NOT DISTINCT FROM b.x AND a.y = b.y`. Fixed in
+  statements, in stored views and in `GRAPH_TABLE` patterns.
+- **A column called `top` needs no quotes** (URSA-216): `SELECT id, top FROM
+  w` was a syntax error. Nor do `view`, `sort`, `cluster`, `distribute` and
+  `explain`, which DuckDB does not reserve either.
+- **`ursa -c` takes SQL that starts with a comment** (URSA-216), as
+  `--command=` did.
+- **`COPY … TO` a JSON file keeps the keys of NULL values** (URSA-216):
+  `{"a":1,"b":null}`, as DuckDB writes it, where `b` was left out.
+- **Results in the Console have the right types** (URSA-228). Over `ursa
+  serve`, a `CASE` of a literal and a column could show garbled text, and
+  `CASE WHEN n = 0 THEN 7 ELSE n * 1.5 END` showed 1.5 as
+  4609434218613702656. The rows were labelled with the types from before
+  type coercion. `COPY … TO` in the browser Shell and `.graph` over a query
+  had the same mistake. The `ursa` command line did not.
+- **A join over three or more files no longer hangs** (URSA-230). It could
+  wait for ever, using no CPU, when a selective table was joined to a join
+  of others on the same key.
 
 ## [0.16.0] — 2026-12-19
 
