@@ -33,6 +33,20 @@ function askedName(columns, name, suffix) {
   return asked !== null && columns.some((c) => c.name === asked) ? asked : name;
 }
 
+/**
+ * The node columns the explore session keeps its pins in (ursa-engine's
+ * graph::view::session, `.pin ID AT x y`): null for a node that is not
+ * pinned, infinite for one pinned wherever it is drawn.
+ */
+const PIN_X = "pin x";
+const PIN_Y = "pin y";
+
+/** The pins of `columns`, {x, y} (a value a node each), or null before the first. */
+function pinsOf(columns) {
+  const [x, y] = [PIN_X, PIN_Y].map((name) => columns.find((c) => c.name === name && c.type === "f32")?.values);
+  return x && y ? { x, y } : null;
+}
+
 /** An edge with no known row in its table (UGR's `edges.rows`). */
 const NO_ROW = 0xffffffffffffffffn;
 
@@ -81,6 +95,8 @@ function valuesOf(columns, i) {
  *                  where the engine did not know it) and its edge columns
  *   grouped        with GROUP BY: the result's groups (graph-groups.js's
  *                  groupsOf), and `result` itself; else both null
+ *   pins           the pinned nodes' places, {x, y}, a value a node each (NaN:
+ *                  not pinned; infinite: pinned wherever it is drawn), or null
  *   skipped        rows left out because an endpoint is NULL
  *   name           the property graph drawn, or null
  *   provenance     {sql, rule, roles?, notes?}: the SQL it came from, the
@@ -111,9 +127,11 @@ export function drawingOf(result, skipped = 0) {
   const { nodes, edges, encodings } = result;
   // A grouped result (#499): its groups, and the result itself, which the
   // scene that draws them is made from. A member's place in its group's
-  // disc is not a value to show.
+  // disc is not a value to show, and nor is where a node is pinned.
   const grouped = groupsOf(result);
-  const shownColumns = grouped ? nodes.columns.filter((c) => c.name !== X && c.name !== Y) : nodes.columns;
+  const pins = pinsOf(nodes.columns);
+  const unshown = new Set([...(grouped ? [X, Y] : []), ...(pins ? [PIN_X, PIN_Y] : [])]);
+  const shownColumns = unshown.size ? nodes.columns.filter((c) => !unshown.has(c.name)) : nodes.columns;
   const graph = {
     grouped,
     result: grouped ? result : null,
@@ -124,6 +142,7 @@ export function drawingOf(result, skipped = 0) {
     removed: nodes.flags,
     edgeRemoved: edges.flags,
     adjacency: edges.adjacency,
+    pins,
     skipped,
     name: result.graph,
     provenance: result.provenance,

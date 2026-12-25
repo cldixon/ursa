@@ -21,7 +21,7 @@ export const HOST_COMMANDS = [
 // .graph (above, the page's) and the explore commands the engine adds. The
 // view still works, but it is the console's (ursa serve) to offer; Ursa Shell
 // is the CLI in a page.
-export const HIDDEN_COMMANDS = [".dataset", ".graph", ".find", ".expand", ".collapse", ".hide", ".show", ".undo", ".redo"];
+export const HIDDEN_COMMANDS = [".dataset", ".graph", ".find", ".expand", ".collapse", ".hide", ".show", ".pin", ".unpin", ".undo", ".redo"];
 
 // What `.help` says first: where to start.
 export const HELP_FIRST = [

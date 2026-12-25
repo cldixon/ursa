@@ -877,8 +877,9 @@ impl Session {
     /// the session's state, in memory, and never stored in a database:
     ///
     /// * `explorer.nodes`: each shown node, by tab: its key (`id`), its
-    ///   vertex table (`label`) and whether any client selected it
-    ///   (`selected`). Where a node is drawn, and its pin, are the page's.
+    ///   vertex table (`label`), whether any client selected it
+    ///   (`selected`) and whether it is pinned (`pinned`). Where a node is
+    ///   drawn is the page's.
     /// * `explorer.edges`: each shown edge, by tab: its ends' keys and its
     ///   edge table (`edge`).
     /// * `explorer.selection`: every selection in the session, by node key.
@@ -906,6 +907,7 @@ impl Session {
                 }
             }
             let labels = r.node_labels();
+            let pins = explorer.pins();
             for (i, &picked) in selected.iter().enumerate() {
                 if r.node_flags()[i] != 0 {
                     continue;
@@ -918,6 +920,7 @@ impl Session {
                     .filter(|l| !l.is_empty());
                 nodes.label.push(label);
                 nodes.selected.push(picked);
+                nodes.pinned.push(pins.is_some_and(|(x, _)| !x[i].is_nan()));
             }
             let (src, dst) = (r.src(), r.dst());
             for e in 0..r.n_edges() {
@@ -1434,6 +1437,7 @@ struct NodeRows {
     id: Vec<String>,
     label: Vec<Option<String>>,
     selected: Vec<bool>,
+    pinned: Vec<bool>,
 }
 
 impl NodeRows {
@@ -1443,6 +1447,7 @@ impl NodeRows {
             Field::new("id", DataType::Utf8, false),
             Field::new("label", DataType::Utf8, true),
             Field::new("selected", DataType::Boolean, false),
+            Field::new("pinned", DataType::Boolean, false),
         ]));
         Ok(RecordBatch::try_new(
             schema,
@@ -1451,6 +1456,7 @@ impl NodeRows {
                 Arc::new(StringArray::from(self.id)),
                 Arc::new(StringArray::from(self.label)),
                 Arc::new(BooleanArray::from(self.selected)),
+                Arc::new(BooleanArray::from(self.pinned)),
             ],
         )?)
     }

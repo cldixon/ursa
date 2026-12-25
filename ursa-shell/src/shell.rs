@@ -192,20 +192,32 @@ pub const EXPLORE_COMMANDS: &[(&str, &str, &str)] = &[
         "history",
         "List the steps of the exploration: each command and what it changed",
     ),
-    (".hide", "ID…", "Hide nodes of the graph drawn"),
+    (
+        ".hide",
+        "ID…|others ID…",
+        "Hide nodes of the graph drawn, or, with others, every node but these (with nodes \
+         selected in the graph view, .hide others keeps those)",
+    ),
     (
         ".path",
         "FROM TO ?in|out|both?",
         "Add one shortest path between two nodes of the graph drawn, and highlight it: its \
          nodes that are not shown and the edges among every node are added, as .expand adds them",
     ),
+    (
+        ".pin",
+        "ID ?AT x y?…",
+        "Fix nodes of the graph drawn where they are, or at a place: they stay there while \
+         others are added around them. Dragging a node pins it where it is dropped",
+    ),
     (".redo", "", "Redo the step .undo took back"),
     (".show", "ID…|all", "Show hidden nodes again"),
     (
         ".undo",
         "",
-        "Undo the last .expand, .hide or .show, with no query",
+        "Undo the last .expand, .hide, .show or .pin, with no query",
     ),
+    (".unpin", "ID…|all", "Let pinned nodes go"),
 ];
 
 /// What `.expand` and the others say with no graph drawn.

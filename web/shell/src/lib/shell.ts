@@ -469,6 +469,8 @@ export function createShell({
       case ".collapse":
       case ".hide":
       case ".show":
+      case ".pin":
+      case ".unpin":
       case ".undo":
       case ".redo":
         return graphCommand(line);

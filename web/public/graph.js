@@ -59,6 +59,16 @@
 // The view is made from the result itself (createViewFromResult), so that it
 // can change in place.
 //
+// Acting on nodes (URSA-28, graph-menu.js): a mouse or a pen that drags a node
+// moves it, and where it is dropped it is pinned: the view asks for
+// `.pin ID AT x y` as it asks for `.expand ID`, and the session's pins come
+// back in the result (graph-data.js's `pins`). A pinned node carries a ring
+// and is held where it is pinned, whatever the layout says (holdPins). A right
+// click, the menu key or Shift+F10 opens a menu of what can be done with the
+// selection, and each of its actions has a key too (GRAPH_KEYS; `?` lists
+// them). A graph of up to 200 nodes has them in a listbox after the canvas,
+// for a screen reader. What an action did is said in a live region (say).
+//
 // Paired mode (a human and an agent in one session): violet is you, mint
 // the agent; dashed is "not yet", solid is what happened. The agent's
 // selection is drawn as a dashed mint ring round each of its nodes
@@ -81,11 +91,12 @@
 // read again from the view's result after each delta.
 
 import { drawingOf } from "./graph-data.js";
-import { calledOf, createInspector, degreeOf } from "./graph-inspector.js";
+import { calledOf, createInspector, degreeOf, pathCommand, word as commandId } from "./graph-inspector.js";
 import { createLevels } from "./graph-levels.js";
 import { DISC_RADIUS, LABEL_RADIUS, MAX_LABELS, REST_MS, SEPARATION, aggregatedText, countLabel, createCuts } from "./graph-cut.js";
 import { MEMBER_RADIUS, discRadii, groupedText, heaviest, idOf, pack, place, sceneOf } from "./graph-groups.js";
 import { besideBox, createNames, plainNames, shorten } from "./graph-labels.js";
+import { MAX_LISTED, createList, menuItems, openKeys, openMenu } from "./graph-menu.js";
 import { exactMatches } from "./graph-search.js";
 import { readResult } from "./ugr.js";
 
@@ -197,6 +208,12 @@ const DOUBLE_TAP_MS = 300;
 const DOUBLE_TAP_PX = 30;
 /** A finger that moves no further than this, in CSS pixels, taps; a mouse has less. */
 const TAP_SLOP_PX = 8;
+/** A node is dragged once a mouse or a pen has moved it this far, in CSS pixels: less is a click that slipped. */
+const DRAG_SLOP_PX = 4;
+/** `p` says where each node is pinned for up to this many; more are pinned where they are. */
+const MAX_PLACED = 20;
+/** What an action did is shown for this long, in ms. */
+const SAID_MS = 5000;
 /** An edge is picked by a click this near it, in CSS pixels, with no node under the pointer. */
 const EDGE_REACH_PX = 4;
 /** The edges drawn by weight, lightest to heaviest, and an arrowhead's length, in CSS pixels. */
@@ -308,9 +325,6 @@ function degreesOf(graph) {
   return degree;
 }
 
-/** A node's key as an explore command takes it: quoted if it has more than a word's characters. */
-const commandId = (id) => (/^[\w.:@-]+$/.test(id) && id !== "--sql" ? id : `'${String(id).replace(/'/g, "''")}'`);
-
 /** The most positions kept for undo and redo, in numbers (4 bytes each): older steps undo where the nodes are. */
 const MAX_SAVED_POSITIONS = 16_000_000;
 /**
@@ -366,13 +380,15 @@ export function positionsHint(edges, graph) {
  * `onSelect(slots)`, if given, hears the user's selection each time it
  * changes (node slots, in the order selected): paired mode's page sends it
  * to the session (selection.set).
+ * `onFind()`, if given, opens the pane's search box (the menu's "Find nodes").
+ * `prefix` is the ids' (the list of nodes has them).
  * `times` gets the moments each step ended (performance.now()), for
  * graphTimings. Resolves once the view is made (it draws when the layout's
  * first positions come), to {nodes, edges, backend, drawnAs, saved, graph}:
  * `saved` whether it is drawn at saved positions, `graph` the property
  * graph drawn, if it is one.
  */
-export async function show(stage, sent, { status, legend, onError, onCommand, times = {}, run, inspect, inspector = null, onSelect = null }) {
+export async function show(stage, sent, { status, legend, onError, onCommand, times = {}, run, inspect, inspector = null, onSelect = null, onFind = null, prefix = "graph" }) {
   close();
   // What is drawn: read again from the view's result after each delta.
   let graph = drawingOf(readResult(sent.ugr), sent.skipped);
@@ -439,6 +455,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
         "Drag or arrow keys to pan, wheel, pinch or plus and minus to zoom, double-click empty space or press 0 to fit. " +
         "Click a node to select it, Shift+click to add another, click empty space or press Escape to clear the selection. " +
         "Double-click or double tap a node, or press Enter with nodes selected, to add its neighbours. Slash finds nodes, F fits the selection. " +
+        "Drag a node to move it and pin it there. Right-click, or press the menu key, for what can be done with the selection; question mark lists the keys. " +
         "A large graph is drawn as groups of nodes once it is laid out, which open as the view zooms in: click a group to select its nodes, and press A for every node and edge." +
         (graph.grouped ? ` This one is drawn as its groups, ${groupedText(graph.grouped.by, graph.grouped.groups)}: double-click a group, or press Enter with it selected, to open it where it is, and again to close it.` : ""),
     );
@@ -450,7 +467,11 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
   tip.className = "graph-tip";
   tip.setAttribute("aria-hidden", "true");
   tip.hidden = true;
-  stage.replaceChildren(canvas, tip);
+  // What an action did: said to everyone, and shown for a few seconds.
+  const said = document.createElement("div");
+  said.className = "graph-said quiet";
+  said.setAttribute("role", "status");
+  stage.replaceChildren(canvas, tip, said);
   const size = () => [Math.max(1, Math.round(canvas.clientWidth * dpr)), Math.max(1, Math.round(canvas.clientHeight * dpr))];
   [canvas.width, canvas.height] = size();
 
@@ -600,7 +621,24 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     // The nodes the last step added, marked until the next step or a click
     // elsewhere, and whether another client's step did (a proposal applied).
     fresh: new Set(),
+    // The pinned nodes, marked with a small ring (the highlight layer's).
+    pinned: new Set(),
     freshTheirs: false,
+    // The pinned nodes, and where each is held ([x, y] in the layout's units;
+    // null for one pinned where it is, until the layout has a place for it).
+    pins: new Map(),
+    // The nodes dragged (one under the pointer, or dropped and its `.pin` not
+    // yet run): where each is, as in `pins`, and it is held there too.
+    held: new Map(),
+    heldMoved: false,
+    // Each drop's `.pin` that has not run yet: {command, node, from, to}.
+    drops: [],
+    // Whether the layout's nodes are not all where they are drawn.
+    offLayout: false,
+    // The node a path starts from: the inspector's and the menu's (path.from).
+    path: { from: null },
+    menu: null,
+    keys: null,
     hovered: null,
     hoverPicks: 0,
     tip,
@@ -638,6 +676,26 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     ready: () => current === state && !state.paused && !graph.grouped && state.positioned && (state.layoutDone || state.growing),
   });
   state.cleanup.push(() => state.names.remove());
+  // What an action did, for the live region over the view.
+  let saidTimer = 0;
+  state.say = (text, { error = false } = {}) => {
+    clearTimeout(saidTimer);
+    said.classList.toggle("error", error);
+    said.classList.toggle("quiet", !text);
+    // The same words again are said again.
+    if (said.textContent === text) said.textContent = "";
+    said.textContent = text;
+    saidTimer = setTimeout(() => {
+      said.classList.add("quiet");
+      said.textContent = "";
+    }, error ? 3 * SAID_MS : SAID_MS);
+  };
+  state.cleanup.push(() => {
+    clearTimeout(saidTimer);
+    said.remove();
+    state.menu?.close();
+    state.keys?.close();
+  });
   // The page's font can come after the first names are measured.
   document.fonts?.ready.then(() => {
     if (current !== state) return;
@@ -759,11 +817,14 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     if (split && split.level > 0) {
       if (state.groups !== null) view.setLevelPositions(split.xy);
     } else if (split && split.xy.length === 2 * view.nodeCount) {
+      holdPins(state, split.xy);
       view.setPositions(split.xy);
       state.pending = null;
-    } else {
-      takePending(state);
+    } else if (!takePending(state) && state.heldMoved) {
+      const xy = view.positions();
+      if (holdPins(state, xy)) view.setPositions(xy);
     }
+    state.heldMoved = false;
     try {
       const start = performance.now();
       // Within the frame budget (#495): while the view moves, as many edges
@@ -903,6 +964,11 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     state.camera = camera;
     if (was && camera.every((v, i) => v === was[i])) return;
     cutSoon();
+  };
+  // A cut again, asked for afresh: the one drawn was cleared for a step.
+  const cutAgain = () => {
+    state.cuts.setDetail(!state.cuts.wanted);
+    cutSoon(0);
   };
   // The graph itself again, in place of a cut.
   const leaveCut = () => {
@@ -1057,6 +1123,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
       times.done ??= performance.now();
       state.layoutDone = true;
       state.growing = false;
+      placePins();
       header();
       // The names come now.
       redraw(false);
@@ -1282,6 +1349,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     header();
     redraw();
     state.inspector.selectionChanged();
+    listNodes();
     // Paired mode: the host sends the user's selection to the session.
     if (onSelect && current === state) {
       try {
@@ -1380,8 +1448,14 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     // The camera stops where it is, until the pointer is up.
     if (state.roomWaits()) roomStop();
     // A second finger: what the first began is no tap. A third is ignored.
-    if (pointers.size === 1) drag = { id: e.pointerId, moved: false, from: pointers.get(e.pointerId), slop: (e.pointerType === "mouse" ? 1.5 : TAP_SLOP_PX) * dpr };
-    else if (drag) drag.moved = true;
+    if (pointers.size === 1) {
+      const from = pointers.get(e.pointerId);
+      drag = { id: e.pointerId, moved: false, from, slop: (e.pointerType === "mouse" ? 1.5 : TAP_SLOP_PX) * dpr, node: grabbed(e, from) };
+      if (drag.node) drag.slop = Math.max(drag.slop, DRAG_SLOP_PX * dpr);
+    } else if (drag) {
+      putBack(drag);
+      drag.moved = true;
+    }
     try {
       canvas.setPointerCapture(e.pointerId);
     } catch {
@@ -1408,15 +1482,26 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     } else {
       const [dx, dy] = [now.x - was.x, now.y - was.y];
       // A press that slips a little is still a click or a tap.
-      if (drag && !drag.moved && Math.hypot(now.x - drag.from.x, now.y - drag.from.y) > drag.slop) drag.moved = true;
-      view.pan(dx, dy);
-      redraw();
+      if (drag && !drag.moved && Math.hypot(now.x - drag.from.x, now.y - drag.from.y) > drag.slop) {
+        drag.moved = true;
+        if (drag.node) pickUp(drag.node);
+      }
+      if (drag?.node) {
+        if (drag.moved) moveTo(drag.node, now);
+      } else if (!drag?.over) {
+        view.pan(dx, dy);
+        redraw();
+      }
     }
     pointers.set(e.pointerId, now);
   });
   const release = (e, cancelled) => {
     if (!pointers.delete(e.pointerId)) return;
     const tap = !cancelled && drag && drag.id === e.pointerId && !drag.moved;
+    if (drag?.node && drag.moved && drag.id === e.pointerId) {
+      if (cancelled) putBack(drag);
+      else dropNode(drag.node);
+    }
     // A finger lifted from a pinch leaves the other panning, and no tap.
     if (pointers.size === 0) {
       drag = null;
@@ -1457,15 +1542,20 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     const { x, y } = at(e);
     expandOrFit(x, y, e.shiftKey, e.timeStamp);
   });
-  on(canvas, "keydown", (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    // Enter expands the selection, a node at a time, in the order selected.
-    if (e.key === "Enter") {
-      if (!state.selection.length) return;
-      e.preventDefault();
-      for (const node of state.selection) expand(node, e.shiftKey, e.timeStamp);
-      return;
+  on(canvas, "contextmenu", (e) => {
+    e.preventDefault();
+    // The menu key's own event, after the key opened the menu (actionKey).
+    if (state.menu) return;
+    // A long press is no tap, and no pan.
+    if (drag) {
+      putBack(drag);
+      drag.moved = true;
     }
+    menuAt(at(e), e.clientX, e.clientY);
+  });
+  on(canvas, "keydown", (e) => {
+    if (actionKey(e)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const step = 40 * dpr;
     const pan = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[e.key];
     // The middle of what no panel is over.
@@ -1480,10 +1570,6 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
       if (graph.grouped) return;
       e.preventDefault();
       detail(state.cuts.wanted);
-      return;
-    } else if (e.key === "i") {
-      // Into the inspector, if it is open; Esc there comes back.
-      if (state.inspector.focus()) e.preventDefault();
       return;
     } else return;
     e.preventDefault();
@@ -1723,6 +1809,367 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     selectionChanged(matched);
     fitSelection();
   };
+  // Moving a node (URSA-28): a mouse or a pen that drags a node moves the
+  // node, where every node is drawn as itself; anywhere else it pans, as a
+  // finger does everywhere.
+  function grabbed(e, { x, y }) {
+    if (e.pointerType === "touch" || !onCommand || graph.grouped || !state.positioned || state.paused || state.groups !== null || state.cuts.shown) return null;
+    const node = view.pick(x, y);
+    if (node === undefined) return null;
+    const [nx, ny] = view.nodePixel(node);
+    return { node, dx: nx - x, dy: ny - y, from: null };
+  }
+  /** Canvas pixel (`px`, `py`) as a place in the layout. */
+  const placeAt = (px, py) => {
+    const [x, y, k] = view.camera();
+    return [x + (px - canvas.width / 2) / k, y - (py - canvas.height / 2) / k];
+  };
+  // A camera that follows the layout would move under what is moved.
+  const stopFollowing = () => {
+    if (!view.following()) return;
+    const [x, y, k] = view.camera();
+    view.setCamera(x, y, k);
+  };
+  const pickUp = (grab) => {
+    takePending(state);
+    grab.from = placeNow(grab.node);
+    stopFollowing();
+    canvas.classList.add("moving-node");
+  };
+  const moveTo = (grab, { x, y }) => {
+    state.held.set(grab.node, placeAt(x + grab.dx, y + grab.dy));
+    state.heldMoved = true;
+    redraw();
+  };
+  /** Where nodes are drawn, in the layout: one, [x, y]. */
+  const placeNow = (node, xy = view.positions()) => [xy[node], xy[node + xy.length / 2]];
+  /** `v`, a place in the layout, as a command says it: to a twentieth of a pixel. */
+  const placeWord = (v) => {
+    const digits = Math.max(0, Math.min(8, Math.ceil(Math.log10(view.camera()[2])) + 1));
+    return String(Number(v.toFixed(digits)) || 0);
+  };
+  const pinWords = (node, [x, y]) => `${wordOf(node)} AT ${placeWord(x)} ${placeWord(y)}`;
+  /** What a command names node `i` by. */
+  const wordOf = (i) => (graph.grouped?.isGroup(i) ? idOf(graph.grouped, state.ids, i) : commandId(String(state.ids.get(i))));
+  // Dropped: pinned there, by the command that says so. The node stays where
+  // it was dropped meanwhile, and goes back if the command changed nothing.
+  const dropNode = (grab) => {
+    canvas.classList.remove("moving-node");
+    const { node, from } = grab;
+    const command = `.pin ${pinWords(node, state.held.get(node))}`;
+    // Where the command says, to the bit: it does not move once it is pinned.
+    const to = command.split(" ").slice(-2).map((v) => Math.fround(Number(v)));
+    state.held.set(node, to);
+    state.heldMoved = true;
+    redraw();
+    const drop = { command, node, from, to };
+    state.drops.push(drop);
+    act(command).then(() => {
+      const at = state.drops.indexOf(drop);
+      if (current !== state || at < 0) return;
+      state.drops.splice(at, 1);
+      if (state.held.get(node) === to) backTo(node, from);
+    });
+  };
+  /** Node `node` where it was, no longer held. */
+  const backTo = (node, from) => {
+    state.held.delete(node);
+    if (node >= view.nodeCount) return;
+    takePending(state);
+    const xy = view.positions();
+    [xy[node], xy[node + xy.length / 2]] = from;
+    holdPins(state, xy);
+    view.setPositions(xy);
+    redraw(false);
+  };
+  /** The drag is no drag of a node: it goes back. */
+  function putBack(d) {
+    canvas.classList.remove("moving-node");
+    if (d.node?.from && d.moved) backTo(d.node.node, d.node.from);
+    d.node = null;
+    // The rest of the movement is nothing: no pan begins here.
+    d.over = true;
+  }
+  // The session's pins, as the result has them now. A node pinned where it is
+  // (with no place of its own) is held where it is once the layout is done.
+  // Returns whether they are not what they were.
+  const readPins = () => {
+    const was = state.pins;
+    const pins = new Map();
+    if (graph.pins && !graph.grouped) {
+      const { x, y } = graph.pins;
+      for (let i = 0; i < x.length; i++) {
+        if (Number.isNaN(x[i])) continue;
+        pins.set(i, Number.isFinite(x[i]) && Number.isFinite(y[i]) ? [x[i], y[i]] : (was.get(i) ?? null));
+      }
+    }
+    state.pins = pins;
+    state.pinned = new Set(pins.keys());
+    view.setPinned(Uint32Array.from(pins.keys()));
+    if (state.positioned && state.layoutDone) placePins();
+    state.inspector?.pinsChanged();
+    const same = pins.size === was.size && [...pins].every(([i, at]) => was.has(i) && String(was.get(i)) === String(at));
+    return !same;
+  };
+  /** Each pin that has no place yet has the one its node is drawn at. */
+  const placePins = () => {
+    if (![...state.pins.values()].includes(null)) return;
+    takePending(state);
+    const xy = view.positions();
+    for (const [i, at] of state.pins) if (!at) state.pins.set(i, placeNow(i, xy));
+  };
+
+  // The actions, by the menu and by the keys. Each that changes what is drawn
+  // is a command, run through the host's sink as `.expand` is; the pane says
+  // what it did (graph-pane.js).
+  const act = (command) => Promise.resolve(onCommand?.(command)).catch(() => false);
+  /** The nodes an action is for; with none, it is said that there is none. */
+  const chosen = () => {
+    if (!state.selection.length) state.say("Nothing is selected: click a node, or press Alt and an arrow");
+    return state.selection;
+  };
+  const words = (nodes) => nodes.map(wordOf).join(" ");
+  const hide = (nodes, others = false) => nodes.length && act(`.hide ${others ? "others " : ""}${words(nodes)}`);
+  // Pinned where they are drawn, or, if every one is pinned, let go.
+  state.togglePins = (nodes) => {
+    if (graph.grouped) return void state.say("A grouped drawing's groups cannot be pinned");
+    if (!nodes.length) return;
+    const free = nodes.filter((i) => !state.pinned.has(i));
+    if (!free.length) return void act(`.unpin ${words(nodes)}`);
+    if (free.length > MAX_PLACED || !state.positioned) return void act(`.pin ${words(free)}`);
+    takePending(state);
+    const xy = view.positions();
+    act(`.pin ${free.map((i) => pinWords(i, placeNow(i, xy))).join(" ")}`);
+  };
+  /** The keys of `nodes`, on the clipboard. */
+  const copyIds = async (nodes) => {
+    const text = nodes.map((i) => String(state.ids.get(i))).join(", ");
+    try {
+      await navigator.clipboard.writeText(text);
+      state.say(`Copied ${text}`);
+    } catch {
+      state.say(`The browser did not allow copying: ${text}`, { error: true });
+    }
+  };
+  const inspectNow = () => {
+    if (state.inspector.focus() || (!state.selection.length && !state.edge)) return;
+    // Closed with its own button: open again.
+    state.inspector.selectionChanged();
+    state.inspector.focus();
+  };
+  /** Node `i` as a path's end: {key, type, graph}. */
+  const endOf = (i) => ({ key: String(state.ids.get(i)), type: graph.keyTypeOf(i), graph: graph.name });
+  const run1 = (id, when = performance.now()) => {
+    const nodes = state.selection;
+    if (id === "undo" || id === "redo") act(`.${id}`);
+    else if (id === "showAll") act(".show all");
+    else if (id === "expand" || id === "expandAll") for (const node of chosen().slice()) expand(node, id === "expandAll", when);
+    else if (id === "hide" || id === "hideOthers") hide(chosen(), id === "hideOthers");
+    else if (id === "pin") state.togglePins(chosen());
+    else if (id === "copy") copyIds(nodes);
+    else if (id === "inspect") inspectNow();
+    else if (id === "find") onFind?.();
+    else if (id === "keys") showKeys();
+    else if (id === "fit") {
+      view.fit();
+      redraw();
+    } else if (id === "pathFrom") {
+      state.path.from = endOf(nodes[0]);
+      state.say(`A path from ${state.path.from.key}: now choose "Path to here" on another node`);
+    } else if (id === "pathTo" || id === "pathBetween") {
+      const from = id === "pathTo" ? state.path.from : endOf(nodes[0]);
+      const to = endOf(nodes.at(-1));
+      state.path.from = null;
+      act(pathCommand(from, to));
+    }
+  };
+  /** Where the focus goes back to: the list of nodes if it has it now, else the canvas. */
+  const focusBack = () => {
+    const from = document.activeElement === state.list?.element ? state.list.element : canvas;
+    return () => current === state && (from.isConnected && !from.hidden ? from : canvas).focus({ preventScroll: true });
+  };
+  const showKeys = () => {
+    state.keys?.close();
+    const back = focusBack();
+    state.keys = openKeys({
+      parent: stage,
+      closed: () => {
+        state.keys = null;
+        back();
+      },
+    });
+  };
+  /** The menu of the selection (or, with none, of the view), its corner at (`x`, `y`) of the window. */
+  const showMenu = (x, y) => {
+    state.menu?.close();
+    const nodes = state.selection;
+    const one = nodes.length === 1 ? nodes[0] : null;
+    const g = graph.grouped;
+    const back = focusBack();
+    const hidden = graph.removed.reduce((n, flag) => n + (flag & 1), 0);
+    state.menu = openMenu({
+      parent: stage,
+      label: one !== null ? (g?.isGroup(one) ? wordOf(one) : `node ${calledOf({ key: String(state.ids.get(one)), name: graph.nameOf(one) })}`) : nodes.length ? plural(nodes.length, "node") : "graph",
+      items: menuItems({
+        nodes: nodes.length,
+        pinned: nodes.every((i) => state.pinned.has(i)),
+        group: !g || one === null ? null : !g.isGroup(one) ? "member" : g.open.includes(one) ? "open" : "closed",
+        grouped: Boolean(g),
+        graph: graph.name !== null && graph.name !== undefined,
+        pathFrom: state.path.from,
+        key: one === null ? null : String(state.ids.get(one)),
+        hidden,
+      }),
+      x,
+      y,
+      choose: (id) => run1(id),
+      closed: () => {
+        state.menu = null;
+        back();
+      },
+    });
+  };
+  /** A right click at canvas pixel `p`: the node there is selected, unless the selection has it. */
+  const menuAt = (p, x, y) => {
+    if (!state.positioned) return;
+    if (state.cuts.shown || graph.grouped) {
+      const group = view.pickGroup(p.x, p.y);
+      if (group === undefined) state.clearSelection();
+      else if (!graph.grouped || !state.selection.includes(group)) pick(p.x, p.y, false);
+    } else {
+      const node = view.pick(p.x, p.y);
+      if (node === undefined) state.clearSelection();
+      else if (!state.selection.includes(node)) selectOnly([node]);
+    }
+    showMenu(x, y);
+  };
+  /** The menu key: at the last node selected, or in the middle of the view. */
+  const menuByKey = () => {
+    const box = canvas.getBoundingClientRect();
+    const last = state.selection.at(-1);
+    const [x, y] = last === undefined ? [canvas.width / 2, canvas.height / 2] : view.nodePixel(last);
+    const within = (v, size) => Math.max(0, Math.min(size, v / dpr));
+    showMenu(box.left + within(x, canvas.clientWidth) + 10, box.top + within(y, canvas.clientHeight) + 10);
+  };
+  /** Select `nodes` by the keyboard, and have the last of them in view. */
+  const selectOnly = (nodes, look = false) => {
+    view.setSelection(Uint32Array.from(nodes));
+    selectionChanged();
+    if (!look || !nodes.length || !state.positioned) return;
+    const [x, y] = view.nodePixel(nodes.at(-1));
+    const [l, t, r, b] = state.inspector.inset();
+    if (x >= l && y >= t && x <= canvas.width - r && y <= canvas.height - b) return;
+    const to = cameraOn([x, y, x, y]);
+    if (to) flyTo(to);
+  };
+  // Alt and an arrow: the nearest node that way, more across than along
+  // counting for more; from the middle of the view with none selected.
+  const goThere = ([dx, dy]) => {
+    takePending(state);
+    const from = state.selection.at(-1);
+    const [x0, y0] = from === undefined ? [clear().x, clear().y] : view.nodePixel(from);
+    const xy = view.positions();
+    const n = xy.length / 2;
+    const [cx, cy, k] = view.camera();
+    let [best, least] = [null, Infinity];
+    for (let i = 0; i < n; i++) {
+      if (i === from || graph.removed[i] & 1) continue;
+      const x = (xy[i] - cx) * k + canvas.width / 2 - x0;
+      const y = (cy - xy[i + n]) * k + canvas.height / 2 - y0;
+      if (from === undefined) {
+        if (Math.hypot(x, y) < least) [best, least] = [i, Math.hypot(x, y)];
+        continue;
+      }
+      const along = x * dx + y * dy;
+      const across = Math.abs(x * dy) + Math.abs(y * dx);
+      if (along <= 0) continue;
+      // Within 45 degrees of the way first, and else whatever is that way.
+      const far = Math.hypot(along, 2 * across) + (across > along ? 1e9 : 0);
+      if (far < least) [best, least] = [i, far];
+    }
+    if (best === null) return state.say("No node that way");
+    selectOnly([best], true);
+  };
+  // `[` and `]`: through the neighbours of the node selected. The node they
+  // are the neighbours of stays the same until another is selected.
+  let walk = null;
+  const goNeighbour = (by) => {
+    const at = state.selection.length === 1 ? state.selection[0] : null;
+    if (at === null || graph.grouped) return state.say(graph.grouped ? "Neighbours are of nodes, and this drawing is of groups" : "Select one node first: these keys go through its neighbours");
+    if (!walk || walk.at !== at || walk.deltas !== state.deltas) walk = { of: at, at, i: by > 0 ? -1 : 0, deltas: state.deltas };
+    const found = new Set();
+    for (let e = 0; e < graph.src.length; e++) {
+      if (graph.edgeRemoved[e] & 1) continue;
+      const other = graph.src[e] === walk.of ? graph.dst[e] : graph.dst[e] === walk.of ? graph.src[e] : walk.of;
+      if (other !== walk.of && !(graph.removed[other] & 1)) found.add(other);
+    }
+    const around = [...found].sort((a, b) => a - b);
+    if (!around.length) return state.say(`${nameOf(walk.of)} has no neighbour shown`);
+    walk.i = (walk.i + by + around.length) % around.length;
+    walk.at = around[walk.i];
+    selectOnly([walk.at], true);
+    state.say(`${nameOf(walk.at)}, neighbour ${walk.i + 1} of ${around.length} of ${nameOf(walk.of)}`);
+  };
+  // A key that acts on the nodes (GRAPH_KEYS), on the canvas or in the list
+  // of nodes. Whether it was one: then nothing else hears it.
+  const actionKey = (e) => {
+    const [control, key] = [e.ctrlKey || e.metaKey, e.key.length === 1 ? e.key.toLowerCase() : e.key];
+    let run = null;
+    if ((key === "[" || key === "]") && (e.getModifierState?.("AltGraph") || !(control || e.altKey))) run = () => goNeighbour(key === "]" ? 1 : -1);
+    else if (control) {
+      if (key === "z" && !e.altKey) run = () => run1(e.shiftKey ? "redo" : "undo");
+    } else if (e.altKey) {
+      const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[key];
+      if (way) run = () => goThere(way);
+    } else if (key === "Escape") {
+      // A node under a drag goes back; the pane's Esc is for the rest.
+      if (drag?.node?.from) run = () => {
+        putBack(drag);
+      };
+    } else if (key === "Enter") {
+      if (state.selection.length) run = () => run1(e.shiftKey ? "expandAll" : "expand", e.timeStamp);
+    } else if (key === "ContextMenu" || (key === "F10" && e.shiftKey)) run = menuByKey;
+    else {
+      const id = { h: e.shiftKey ? "hideOthers" : "hide", Delete: "hide", Backspace: "hide", p: "pin", u: e.shiftKey ? "redo" : "undo", i: "inspect", "?": "keys" }[key];
+      if (id) run = () => run1(id);
+    }
+    if (!run) return false;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    cancelFit();
+    if (state.positioned) run();
+    return true;
+  };
+  // The nodes as a list, up to MAX_LISTED of them.
+  state.list = createList({
+    parent: stage,
+    prefix,
+    select: (nodes) => selectOnly(nodes, true),
+    keydown: (e) => {
+      if (actionKey(e) || e.ctrlKey || e.metaKey || e.altKey || e.key !== "f") return;
+      e.preventDefault();
+      fitSelection(e.timeStamp);
+    },
+  });
+  state.cleanup.push(() => state.list.remove());
+  function listNodes() {
+    let options = null;
+    if (state.nodes <= MAX_LISTED) {
+      options = [];
+      for (let i = 0; i < graph.n; i++) {
+        if (graph.removed[i] & 1) continue;
+        const name = graph.grouped?.isGroup(i) ? wordOf(i) : calledOf({ key: String(state.ids.get(i)), name: graph.nameOf(i) });
+        options.push({ index: i, text: `${name}: degree ${number(state.degree[i])}${state.pinned.has(i) ? ", pinned" : ""}` });
+      }
+    }
+    // The list has gone from under the focus.
+    if (!state.list.update(options, state.selection)) canvas.focus({ preventScroll: true });
+  }
+  // (A graph drawn again can have pins: the layout does not know of them.)
+  readPins();
+  state.offLayout = state.pins.size > 0;
+  listNodes();
+
   // Expanding (#443). A double-click, a double tap or Enter asks the page
   // to run `.expand ID` through its commands sink, as the terminal runs a
   // typed line in the shell: it is echoed,
@@ -1834,33 +2281,48 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
       state.groups = null;
     }
     state.hierarchy.forget();
-    // Nor is a cut drawn from here on (#498): the layout's hierarchy is of
-    // the graph before the step.
-    clearTimeout(state.cutRest);
-    if (state.cuts.drop()) leaveCut();
+    const cut = state.cuts.shown !== null;
+    if (cut) view.clearLevel();
     // The layout's newest positions are the ones the step starts from.
-    if (state.pending) {
-      view.setPositions(state.pending);
-      state.pending = null;
-    }
+    takePending(state);
     const before = view.positions();
     const n0 = view.nodeCount;
-    const [shownBefore, previewed] = [state.nodes, preview !== null || accepted];
+    const [shownBefore, edgesBefore, previewed] = [state.nodes, state.edges, preview !== null || accepted];
+    const wasSelected = [state.selection, state.edge];
+    // A node dropped where this step pins it was, before the step, where the
+    // drag began: that is where an undo puts it.
+    const drop = kind === "step" ? state.drops.find((d) => d.command === command) : undefined;
+    if (drop) {
+      state.drops.splice(state.drops.indexOf(drop), 1);
+      if (state.held.get(drop.node) === drop.to) state.held.delete(drop.node);
+      [before[drop.node], before[drop.node + n0]] = drop.from;
+    }
+    // An undo, or a redo, puts every node back where it was.
+    const list = kind === "undo" ? saved.undo : kind === "redo" ? saved.redo : null;
+    const kept = list?.pop();
+    let restored = kept;
+    let stats;
+    try {
+      try {
+        stats = view.applyDelta(bytes, restored);
+      } catch (e) {
+        if (!restored) throw e;
+        // The saved positions are not of this step: nodes stay where they are.
+        restored = undefined;
+        stats = view.applyDelta(bytes);
+      }
+    } catch (e) {
+      // It does not fit what is drawn, which is as it was.
+      if (kept) list.push(kept);
+      if (drop) backTo(drop.node, drop.from);
+      if (cut) cutAgain();
+      redraw(false);
+      throw e;
+    }
     preview = null;
     accepted = false;
     // (The view forgets what was new, and so does this.)
     state.fresh = new Set();
-    // An undo, or a redo, puts every node back where it was.
-    let restored = kind === "undo" ? saved.undo.pop() : kind === "redo" ? saved.redo.pop() : undefined;
-    let stats;
-    try {
-      stats = view.applyDelta(bytes, restored);
-    } catch (e) {
-      if (!restored) throw e;
-      // The saved positions are not of this step: nodes stay where they are.
-      restored = undefined;
-      stats = view.applyDelta(bytes);
-    }
     const uploaded = stats.bytesUploaded;
     stats.free();
     if (kind === "undo") saved.redo.push(before);
@@ -1886,6 +2348,24 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     renderLegend(legend, graph);
     describeCanvas(state.nodes, state.edges);
 
+    // The pins, and the pinned nodes where they are pinned.
+    const following = view.following();
+    const repinned = readPins();
+    const onlyPins = repinned && view.nodeCount === n0 && state.nodes === shownBefore && state.edges === edgesBefore;
+    // A step that only pins moves no camera, and the layout goes on.
+    if (onlyPins && state.layoutDone && following) stopFollowing();
+    if (state.pins.size) {
+      const xy = view.positions();
+      if (holdPins(state, xy)) view.setPositions(xy);
+    }
+    if (repinned) state.offLayout = true;
+    // Nor is a cut drawn from here on (#498): the layout's hierarchy is of
+    // the graph before the step. (One that only pins leaves it as it was.)
+    if (!onlyPins) {
+      clearTimeout(state.cutRest);
+      if (state.cuts.drop() || cut) leaveCut();
+    } else if (cut) cutAgain();
+
     // The layout. Positions restored, or nodes taken away: it is where the
     // view is, with nothing to run. Nodes added: it grows, the new nodes
     // from beside their neighbours. Else (hidden, shown) it goes on.
@@ -1900,7 +2380,10 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     // A few nodes stay where they start, which is where a preview had them:
     // the layout would pull them in among their neighbour's others.
     const stay = added > 0 && state.layoutDone && (previewed ? added <= MAX_FRESH : added <= STAY_NODES && STAY_SHARE * added <= shownBefore);
-    if (restored || n1 < n0 || stay) {
+    if (onlyPins) {
+      // Nothing to lay out: the next step that adds nodes starts from here.
+    } else if (restored || n1 < n0 || stay) {
+      state.offLayout = false;
       const { src, dst } = shownEdges(graph);
       const xy = view.positions();
       state.epoch++;
@@ -1912,11 +2395,17 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
       state.epoch++;
       state.layoutDone = false;
       state.growing = true;
-      worker.postMessage({ type: "grow", epoch: state.epoch, n: n1, src, dst }, [src.buffer, dst.buffer]);
+      const pinned = Uint32Array.from(state.pins.keys());
+      // Where a node was moved, the layout is told where they all are.
+      const xy = state.offLayout ? before : undefined;
+      state.offLayout = false;
+      worker.postMessage({ type: "grow", epoch: state.epoch, n: n1, src, dst, pinned, xy }, [src.buffer, dst.buffer]);
     }
 
     // The view dropped what is gone from the selection and the hover.
     state.selection = Array.from(view.selection());
+    if (state.selection.length !== wasSelected[0].length || (wasSelected[1] && !view.selectedEdge())) selectionChanged();
+    else listNodes();
     state.hovered = view.hovered ?? null;
     canvas.classList.toggle("over-node", state.hovered !== null);
     if (pointerAt) hoverSoon();
@@ -1967,6 +2456,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     state.selection = Array.from(view.selection());
     // What the inspector says of a group that opened or closed is new.
     if (state.selection.length) state.inspector.selectionChanged();
+    listNodes();
     state.hovered = null;
     canvas.classList.remove("over-node");
     if (pointerAt) hoverSoon();
@@ -2086,6 +2576,10 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     state.layoutDone = true;
     state.growing = false;
     worker.postMessage({ type: "place", epoch: state.epoch, n: view.nodeCount, src, dst, xy }, [src.buffer, dst.buffer, xy.buffer]);
+    state.offLayout = false;
+    // Pins with no place of their own are where the state has them.
+    state.pins.clear();
+    readPins();
     if (saved.following) view.fit();
     else view.setCamera(saved.camera[0], saved.camera[1], saved.camera[2]);
     view.setSelection(saved.selection);
@@ -2142,8 +2636,6 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
  */
 function mountInspector(state, stage, { run, inspect, selectionChanged, redraw, moved, dock = null }) {
   const { view, graph, canvas } = state;
-  // The pinned nodes: marked with a small ring (the highlight layer's).
-  state.pinned = new Set();
   const key = (i) => String(state.ids.get(i));
   // What a command names a node by: in a grouped drawing a group is
   // "group:3" (state.graph: the drawing as it is now).
@@ -2152,14 +2644,8 @@ function mountInspector(state, stage, { run, inspect, selectionChanged, redraw, 
     run: (command) => run?.(command),
     fetchRow: (subject) => (subject.kind === "node" ? inspect({ node: subject.index, key: subject.key }) : inspect({ edge: subject.index, src: subject.src.key, dst: subject.dst.key })),
     fetchNeighbours: (subject) => inspect({ node: subject.index, key: subject.key, neighbours: true }).then((r) => r.neighbours ?? null),
-    pin(index) {
-      const on = !state.pinned.has(index);
-      if (on) state.pinned.add(index);
-      else state.pinned.delete(index);
-      view.setPinned(Uint32Array.from(state.pinned));
-      redraw();
-      return on;
-    },
+    pin: (index) => state.togglePins([index]),
+    path: state.path,
     select(index) {
       if (view.select(index, false)) selectionChanged();
     },
@@ -2253,6 +2739,10 @@ function mountInspector(state, stage, { run, inspect, selectionChanged, redraw, 
       return none;
     },
     focus: () => panel.focus(),
+    /** The pins changed: the node shown is pinned, or is not. */
+    pinsChanged() {
+      if (panel.state()?.kind === "node") panel.pinned(state.pinned.has(panel.state().index));
+    },
     state: () => panel.state(),
     remove() {
       const had = !panel.element.hidden;
@@ -2413,6 +2903,18 @@ export function detail(on) {
   }
   const shown = current?.cuts.shown ?? null;
   return { detail: fullDetail, large: current ? current.cuts.large : null, aggregated: shown && { groups: shown.groups, nodes: shown.nodes } };
+}
+
+/** Say what an action did, in the live region over the view: shown for a few seconds. */
+export function say(text, options) {
+  current?.say?.(text, options);
+}
+
+/** The selected nodes as a command names them, separated by spaces ("" for none). */
+export function selectedWords() {
+  if (!current) return "";
+  const { graph, ids, selection } = current;
+  return selection.map((i) => (graph.grouped?.isGroup(i) ? idOf(graph.grouped, ids, i) : commandId(String(ids.get(i))))).join(" ");
 }
 
 /** Fit the selection in view, as `f` does. Returns whether there was one. */
@@ -2602,7 +3104,10 @@ function spread(values) {
 export function info() {
   if (!current) return null;
   const { nodes, edges, backend, iterations, level, levels, layoutDone, frames, hoverPicks } = current;
-  const node = (index) => ({ index, id: current.ids.get(index), degree: current.degree[index], notShown: current.notShown?.[index] ?? null });
+  // `name` is what the drawing calls the node (null: its key), `label` the
+  // vertex table it is of.
+  const { graph } = current;
+  const node = (index) => ({ index, id: current.ids.get(index), name: graph.nameOf(index), label: graph.labelOf(index), degree: current.degree[index], notShown: current.notShown?.[index] ?? null });
   const selection = current.selection.map(node);
   return {
     nodes,
@@ -2624,6 +3129,8 @@ export function info() {
     // The selected edge: its index and its ends.
     edge: current.edge && { index: current.edge.edge, src: node(current.edge.src), dst: node(current.edge.dst) },
     pinned: Array.from(current.pinned ?? [], (i) => current.ids.get(i)),
+    // What the last action said, while it is shown.
+    said: current.canvas.parentElement?.querySelector(".graph-said")?.textContent ?? "",
     picked: selection.at(-1) ?? null,
     hovered: current.hovered === null ? null : node(current.hovered),
     hoverPicks,
@@ -2815,6 +3322,7 @@ function atNewest(state) {
   // Nodes on their way out from their parents (#497): in place.
   const split = state.hierarchy.settle();
   if (split?.level === 0 && split.xy.length === 2 * state.view.nodeCount) state.pending = split.xy;
+  if (state.heldMoved) state.pending ??= state.view.positions();
   if (!takePending(state)) return;
   state.redraw?.(false);
 }
@@ -2829,10 +3337,33 @@ function atNewest(state) {
  */
 function takePending(state) {
   if (!state.pending) return false;
+  holdPins(state, state.pending);
   state.view.setPositions(state.pending);
   if (state.graph.grouped) state.view.setLevelPositions(state.pending);
   state.pending = null;
   return true;
+}
+
+/**
+ * Put the pinned nodes, and those being dragged, where they are held, in the
+ * positions `xy` (x then y, one per node): the layout may have them
+ * elsewhere. Whether that changed any.
+ */
+function holdPins(state, xy) {
+  const n = xy.length / 2;
+  let moved = false;
+  for (const held of [state.pins, state.held]) {
+    for (const [i, at] of held) {
+      // (A node dragged from its pin is where it is dragged.)
+      if (!at || i >= n || (held === state.pins && state.held.has(i))) continue;
+      const [x, y] = at;
+      if (xy[i] === Math.fround(x) && xy[i + n] === Math.fround(y)) continue;
+      xy[i] = x;
+      xy[i + n] = y;
+      moved = true;
+    }
+  }
+  return moved;
 }
 
 /**
