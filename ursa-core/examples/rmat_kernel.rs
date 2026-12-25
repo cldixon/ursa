@@ -24,9 +24,9 @@
 //! (quadrants 0.57, 0.19, 0.19, 0.05) from a seeded stream, so every run sees
 //! the same graph. The thread count is rayon's (`RAYON_NUM_THREADS`).
 //!
-//! `--kernel label-propagation` runs 20 sweeps (seed 1), serially or, with
-//! `--parallel`, in parallel sub-rounds (#453), and prints the community count
-//! and modularity with the hash. `--planted P` replaces the R-MAT graph with a
+//! `--kernel label-propagation` runs up to `--max-iter` (20) sweeps (seed 1),
+//! serially or, with `--parallel`, in parallel sub-rounds (#453), and prints
+//! the community count and modularity with the hash. `--planted P` replaces the R-MAT graph with a
 //! planted-partition one: `edges / 16` nodes in communities of 16 to 79 nodes,
 //! with P% of the edges drawn between communities.
 //!
@@ -1032,12 +1032,13 @@ fn main() {
             }
             "label-propagation" => {
                 // Described after the clock stops: the modularity takes a pass.
+                let sweeps = number("--max-iter").unwrap_or(20) as u32;
                 let run = match flag("--weighted") {
-                    true => label_propagation_weighted(&t, &w, mask, 20, Some(1), parallel),
-                    false => label_propagation(&t, mask, 20, Some(1), parallel),
+                    true => label_propagation_weighted(&t, &w, mask, sweeps, Some(1), parallel),
+                    false => label_propagation(&t, mask, sweeps, Some(1), parallel),
                 };
                 communities = Some(run.labels);
-                String::new()
+                format!("{} sweeps, converged {}", run.sweeps, run.converged)
             }
             "random-walk" => {
                 let walks = number("--walks").unwrap_or(vertices).max(1);
