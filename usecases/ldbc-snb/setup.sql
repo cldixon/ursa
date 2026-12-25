@@ -91,9 +91,9 @@ CREATE PROPERTY GRAPH classmates
 
 -- BI15: every friendship, weighted by the replies between the two people in
 -- forums opened in the query's time window.
--- threads, the post at the root of every message, is a recursive query and not
--- a GRAPH_TABLE because a view over a GRAPH_TABLE does not survive closing the
--- database (coverage/gaps.toml, view-over-graph-table).
+-- threads, the post at the root of every message, is a recursive query: at
+-- scale factor 1 it was faster than the ANY SHORTEST form (reports/). A view
+-- over a GRAPH_TABLE would work too, since URSA-213 was fixed.
 CREATE VIEW threads AS
   WITH RECURSIVE t AS (
     SELECT id, id AS root_id, forum_id FROM message WHERE is_post

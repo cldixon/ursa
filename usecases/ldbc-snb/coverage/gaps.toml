@@ -38,20 +38,6 @@ SELECT count(*) FROM GRAPH_TABLE (snb
 """
 
 [[gap]]
-id = "view-over-graph-table"
-kind = "bug"
-issue = ""
-title = "A view over a GRAPH_TABLE is unavailable once the database is opened again"
-queries = ["BI15"]
-before = """
-CREATE VIEW friends AS SELECT * FROM GRAPH_TABLE (snb
-  MATCH (a:person)-[:knows]->(b:person) COLUMNS (a.id AS a, b.id AS b));
-"""
-reopen = true
-expect = "view friends is unavailable: in GRAPH_TABLE: expected the graph's name"
-sql = "SELECT count(*) FROM friends"
-
-[[gap]]
 id = "searched-path-in-a-longer-path"
 kind = "missing"
 issue = "URSA-34, item 1"

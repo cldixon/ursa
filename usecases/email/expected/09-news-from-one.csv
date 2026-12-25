@@ -1,6 +1,0 @@
-emails_sent_before,told_on_day,by_links,in_time,days_to_half,days_to_nine_tenths,days_to_last,most_steps_by_links,most_steps_in_time,mean_steps_in_time
-0.0,0.0,123,119,11.5,21.4,38.8,6,7,3.45
-0.25,15.2,123,116,9.3,15.8,36.0,6,9,3.86
-0.5,30.3,123,114,11.4,20.5,26.0,6,9,3.69
-0.75,45.7,123,87,6.8,12.1,14.0,6,7,4.01
-0.95,56.6,123,1,0.1,0.1,0.1,6,1,1.0
