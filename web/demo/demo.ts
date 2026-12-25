@@ -174,18 +174,19 @@ async function join() {
 async function askAgent() {
   const mine = paired.graphs.find((g: any) => paired.isMe(g.owner));
   if (!mine) await type(dataset.open);
-  else await ui().results.showGraph(mine.id);
   // In the stage, where the answer will be read.
   if (ui().layout.layout() === "stage") ui().layout.showTab("ask", { keep: false });
   const { key, name } = dataset.ask;
-  // (A graph brought back from behind a table may not have its nodes yet when the search runs, and
-  // then selects nothing: search again until the selection is there.)
+  // The person's first graph on stage, and its node found. An example run just before may still be
+  // drawing: its graph takes the stage when it is done, and the search would then be on that one,
+  // or on none. So: show the graph and search, until the selection is there.
   const selected = () => [...paired.selections.values()].some((by: any) => by.get(paired.me?.id)?.length);
-  for (let tries = 0; tries < 10 && !selected(); tries++) {
+  for (let tries = 0; tries < 20 && !selected(); tries++) {
+    if (mine) await ui().results.showGraph(mine.id);
     await ui().results.command(`.find WHERE ${dataset.key} = ${typeof key === "number" ? key : `'${key}'`}`).catch(() => {});
-    await Promise.race([when(selected), new Promise((done) => setTimeout(done, 1500))]);
+    await Promise.race([when(selected), new Promise((done) => setTimeout(done, 1000))]);
   }
-  await when(selected);
+  if (!selected()) throw new Error(`${name} could not be selected on the graph`);
   const answers = () => [...paired.findings.values()].filter((f: any) => f.state !== "drafting" && f.by?.kind !== "human").length;
   const before = answers();
   await ui().record.compose(`What if ${name} were gone?`, { run: true, withSelection: true });
