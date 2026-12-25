@@ -519,3 +519,304 @@ async fn a_duckdb_function_says_what_to_write() {
     let m = err(&ctx, "SELECT lenght('Ursa')").await;
     assert!(m.contains("Did you mean 'length'?"), "{m}");
 }
+
+/// URSA-216: `top`, and other words sqlparser reserves and DuckDB does not,
+/// name a column without quotes, anywhere in the list.
+#[tokio::test]
+async fn a_column_called_top_needs_no_quotes() {
+    let ctx = ursa_engine::new_session();
+    ok(
+        &ctx,
+        "CREATE VIEW w AS SELECT 1 AS id, 2 AS top, 3 AS view, 4 AS sort, 5 AS cluster",
+    )
+    .await;
+    let expected = "SELECT 1 AS id, 2 AS top, 3 AS view, 4 AS sort, 5 AS cluster";
+    same(&ctx, "SELECT id, top, view, sort, cluster FROM w", expected).await;
+    same(
+        &ctx,
+        "SELECT id, w.top, w.view, sort, cluster, FROM w",
+        expected,
+    )
+    .await;
+    let expected = "SELECT 2 AS top, 1 AS id";
+    same(
+        &ctx,
+        "SELECT top, id FROM w WHERE top = 2 ORDER BY top",
+        expected,
+    )
+    .await;
+    same(&ctx, "SELECT DISTINCT TOP, id FROM w", expected).await;
+    same(
+        &ctx,
+        "SELECT * FROM (SELECT top, max(id) AS id FROM w GROUP BY top)",
+        expected,
+    )
+    .await;
+}
+
+/// URSA-216: `//` divides whole numbers as DuckDB does, truncating toward
+/// zero, and is `/` for the others.
+#[tokio::test]
+async fn integer_division() {
+    let ctx = ursa_engine::new_session();
+    same(
+        &ctx,
+        "SELECT 7 // 2 AS a, -7 // 2 AS b, 7 // -2 AS c, -7 // -2 AS d, 7 // NULL AS e, \
+                2 + 7 // 2 * 2 AS f, 7.5 // 2 AS g",
+        "SELECT 3 AS a, -3 AS b, -3 AS c, 3 AS d, CAST(NULL AS BIGINT) AS e, \
+                8 AS f, 3.75 AS g",
+    )
+    .await;
+    same(
+        &ctx,
+        "SELECT sum(x // 10) AS s FROM (VALUES (9), (19), (-25)) t(x)",
+        "SELECT -1 AS s",
+    )
+    .await;
+    let m = err(&ctx, "SELECT 7 // 0").await;
+    assert!(m.contains("Divide by zero"), "{m}");
+}
+
+/// URSA-216: DuckDB's functions of one date part. Expected values from
+/// DuckDB 2.0.1.
+#[tokio::test]
+async fn date_part_functions() {
+    let ctx = ursa_engine::new_session();
+    ok(
+        &ctx,
+        "CREATE TABLE t AS SELECT TIMESTAMP '2024-12-30 13:45:56.789123' AS x, \
+         DATE '2023-01-01' AS d, TIME '01:02:03.456' AS tm",
+    )
+    .await;
+    same(
+        &ctx,
+        "SELECT year(x) AS a, month(x) AS b, day(x) AS c, hour(x) AS d, minute(x) AS e, \
+                second(x) AS f, millisecond(x) AS g, microsecond(x) AS h, quarter(x) AS i, \
+                week(x) AS j, weekofyear(x) AS k, yearweek(x) AS l, dayofweek(x) AS m, \
+                weekday(x) AS n, isodow(x) AS o, dayofyear(x) AS p, isoyear(x) AS q, \
+                dayofmonth(x) AS r, epoch(x) AS s, monthname(x) AS u, dayname(x) AS v FROM t",
+        "SELECT 2024 AS a, 12 AS b, 30 AS c, 13 AS d, 45 AS e, 56 AS f, 56789 AS g, \
+                56789123 AS h, 4 AS i, 1 AS j, 1 AS k, 202501 AS l, 1 AS m, 1 AS n, 1 AS o, \
+                365 AS p, 2025 AS q, 30 AS r, 1735566356.789123 AS s, 'December' AS u, \
+                'Monday' AS v",
+    )
+    .await;
+    same(
+        &ctx,
+        "SELECT year(d) AS a, quarter(d) AS b, week(d) AS c, yearweek(d) AS d, dayofweek(d) AS e, \
+                isodow(d) AS f, dayofyear(d) AS g, isoyear(d) AS h, hour(d) AS i, second(d) AS j, \
+                epoch(d) AS k, dayname(d) AS l FROM t",
+        "SELECT 2023 AS a, 1 AS b, 52 AS c, 202252 AS d, 0 AS e, 7 AS f, 1 AS g, 2022 AS h, \
+                0 AS i, 0 AS j, 1672531200.0 AS k, 'Sunday' AS l",
+    )
+    .await;
+    same(
+        &ctx,
+        "SELECT hour(tm) AS a, minute(tm) AS b, second(tm) AS c, millisecond(tm) AS d, \
+                microsecond(tm) AS e, epoch(tm) AS f FROM t",
+        "SELECT 1 AS a, 2 AS b, 3 AS c, 3456 AS d, 3456000 AS e, 3723.456 AS f",
+    )
+    .await;
+    same(
+        &ctx,
+        "SELECT year(INTERVAL '14 months') AS a, month(INTERVAL '14 months') AS b, \
+                day(INTERVAL '3 days') AS c, day(INTERVAL '36 hours') AS d, \
+                hour(INTERVAL '90 minutes') AS e, minute(INTERVAL '90 minutes') AS f",
+        "SELECT 1 AS a, 2 AS b, 3 AS c, 0 AS d, 1 AS e, 30 AS f",
+    )
+    .await;
+    // Text is read as a timestamp, as strftime reads it; NULL gives NULL.
+    same(
+        &ctx,
+        "SELECT month(s) AS m, count(*) AS n FROM (VALUES ('2024-05-06'), (NULL)) t(s) \
+         GROUP BY month(s) ORDER BY m",
+        "SELECT * FROM (VALUES (5, 1), (NULL, 1)) t(m, n)",
+    )
+    .await;
+    // Columns of these names are still columns.
+    same(
+        &ctx,
+        "SELECT year, month, day FROM (VALUES (1, 2, 3)) t(year, month, day)",
+        "SELECT 1 AS year, 2 AS month, 3 AS day",
+    )
+    .await;
+    let m = err(&ctx, "SELECT year(tm) FROM t").await;
+    assert!(
+        m.contains("year takes a date or timestamp; got Time64"),
+        "{m}"
+    );
+    let m = err(&ctx, "SELECT day(x - x) FROM t").await;
+    assert!(m.contains("epoch(b) - epoch(a)"), "{m}");
+}
+
+/// URSA-216: a JSON file `COPY` writes has every column in every row, with
+/// `null` for a NULL, as DuckDB's does.
+#[tokio::test]
+async fn copy_to_json_keeps_the_keys_of_nulls() {
+    let ctx = ursa_engine::new_session();
+    let dir = tempfile::tempdir().unwrap();
+    let rows = "SELECT * FROM (VALUES (1, NULL, NULL), (NULL, 'x', NULL)) t(a, b, c) \
+                ORDER BY a NULLS LAST";
+    for file in ["x.json", "x.jsonl", "x.ndjson"] {
+        let path = dir.path().join(file);
+        ok(&ctx, &format!("COPY ({rows}) TO '{}'", path.display())).await;
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"a\":1,\"b\":null,\"c\":null}\n{\"a\":null,\"b\":\"x\",\"c\":null}\n",
+            "{file}"
+        );
+        same(
+            &ctx,
+            &format!("SELECT a, b, c IS NULL AS n FROM '{}'", path.display()),
+            &format!("SELECT a, b, c IS NULL AS n FROM ({rows})"),
+        )
+        .await;
+    }
+    // Inside a struct, and compressed, too.
+    let path = dir.path().join("s.data").display().to_string();
+    ok(
+        &ctx,
+        &format!(
+            "COPY (SELECT named_struct('p', 1, 'q', CAST(NULL AS INT)) AS s) TO '{path}' \
+             (FORMAT json, COMPRESSION gzip)"
+        ),
+    )
+    .await;
+    same(
+        &ctx,
+        &format!("SELECT s['p'] AS p, s['q'] IS NULL AS q FROM read_json('{path}', compression => 'gzip')"),
+        "SELECT 1 AS p, true AS q",
+    )
+    .await;
+}
+
+/// URSA-216: `read_csv` with quoting off, and with column types or names
+/// given, as DuckDB takes them.
+#[tokio::test]
+async fn read_csv_takes_types_columns_and_no_quote() {
+    let ctx = ursa_engine::new_session();
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path.display().to_string()
+    };
+    let q = file("q.csv", "a,B\n\"x,02\ny\",3\n");
+    same(
+        &ctx,
+        &format!("SELECT * FROM read_csv('{q}', quote => '')"),
+        "SELECT * FROM (VALUES ('\"x', 2), ('y\"', 3)) t(a, \"B\")",
+    )
+    .await;
+    // Types by name, in any case; the text is kept as written.
+    for types in [
+        "types => {'B': 'VARCHAR'}",
+        "dtypes = {'b': 'VARCHAR'}",
+        "column_types = {b: 'TEXT'}",
+    ] {
+        same(
+            &ctx,
+            &format!("SELECT * FROM read_csv('{q}', quote = '', {types})"),
+            "SELECT * FROM (VALUES ('\"x', '02'), ('y\"', '3')) t(a, \"B\")",
+        )
+        .await;
+    }
+    // Every column, over a header that repeats a name, and with no header.
+    let twice = file("twice.csv", "a,b,a\n1,2,2024-05-06\n");
+    let same_type = file("same_type.csv", "a,b,a\n1,2,3\n");
+    for path in [&twice, &same_type] {
+        let m = err(&ctx, &format!("SELECT * FROM '{path}'")).await;
+        assert_eq!(
+            m.matches("a header that names a column twice").count(),
+            1,
+            "{m}"
+        );
+        assert!(m.contains("columns => {"), "{m}");
+    }
+    let columns = "columns => {'a': 'INTEGER', 'b': 'DOUBLE', 'c': 'DATE'}";
+    let expected = "SELECT CAST(1 AS INTEGER) AS a, 2.0 AS b, DATE '2024-05-06' AS c";
+    same(
+        &ctx,
+        &format!("SELECT * FROM read_csv('{twice}', {columns})"),
+        expected,
+    )
+    .await;
+    let bare = file("bare.csv", "1,2,2024-05-06\n");
+    same(
+        &ctx,
+        &format!("SELECT * FROM read_csv('{bare}', header => false, {columns})"),
+        expected,
+    )
+    .await;
+    // Beside partition columns.
+    std::fs::create_dir(dir.path().join("k=7")).unwrap();
+    let part = file("k=7/p.csv", "id\n007\n");
+    for option in ["types", "columns"] {
+        same(
+            &ctx,
+            &format!(
+                "SELECT id, CAST(k AS BIGINT) AS k FROM read_csv('{part}', {option} => {{'id': 'VARCHAR'}})"
+            ),
+            "SELECT '007' AS id, 7 AS k",
+        )
+        .await;
+    }
+
+    let m = err(
+        &ctx,
+        &format!("SELECT * FROM read_csv('{q}', types => {{'z': 'INT'}})"),
+    )
+    .await;
+    assert!(
+        m.contains("names a column 'z' that the file does not have; its columns are a, B"),
+        "{m}"
+    );
+    for ty in ["NUMBR", "INT) + (1", "INT[]"] {
+        let m = err(
+            &ctx,
+            &format!("SELECT * FROM read_csv('{q}', types => {{'a': '{ty}'}})"),
+        )
+        .await;
+        assert!(
+            m.contains(&format!("cannot read column 'a' as '{ty}'")),
+            "{m}"
+        );
+    }
+    let m = err(
+        &ctx,
+        &format!("SELECT * FROM read_csv('{q}', columns => {{'a': 'INT', 'a': 'INT'}})"),
+    )
+    .await;
+    assert!(m.contains("names 'a' twice"), "{m}");
+}
+
+/// Two graphs over one file whose columns are named the other way round do
+/// not share an index.
+#[tokio::test]
+async fn graphs_over_differently_named_columns_are_apart() {
+    let ctx = ursa_engine::new_session();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("e.csv");
+    std::fs::write(&path, "x,y\n0,1\n0,2\n0,3\n").unwrap();
+    for (graph, first, second) in [("g", "src", "dst"), ("h", "dst", "src")] {
+        ok(
+            &ctx,
+            &format!(
+                "CREATE VIEW {graph}_edges AS SELECT src, dst FROM read_csv('{}', \
+                 columns => {{'{first}': 'BIGINT', '{second}': 'BIGINT'}});
+                 CREATE PROPERTY GRAPH {graph} EDGE TABLES \
+                 ({graph}_edges SOURCE KEY (src) DESTINATION KEY (dst));",
+                path.display()
+            ),
+        )
+        .await;
+    }
+    for (graph, degree) in [("g", 3), ("h", 0)] {
+        same(
+            &ctx,
+            &format!("SELECT degree FROM degree({graph}, direction => 'out') WHERE id = 0"),
+            &format!("SELECT {degree} AS degree"),
+        )
+        .await;
+    }
+}

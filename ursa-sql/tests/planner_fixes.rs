@@ -2,6 +2,8 @@
 //! corrects (URSA-219, URSA-214), and views over `GRAPH_TABLE` in a database
 //! opened again (URSA-213). The rows expected are DuckDB's.
 
+use std::time::Duration;
+
 use datafusion::arrow::util::pretty::pretty_format_batches;
 use datafusion::prelude::SessionContext;
 use ursa_engine::database::OpenOptions;
@@ -324,5 +326,134 @@ async fn a_view_over_graph_table_works_after_the_database_is_reopened() {
             "CREATE OR REPLACE VIEW again AS SELECT count(*) AS n FROM friends",
         )
         .await;
+    }
+}
+
+// ---- Filters pushed down by name ------------------------------------------
+
+/// The filter that a semi join makes for `a.id` is not put on another
+/// table's `id`: all the rows were lost where that table was read.
+#[tokio::test]
+async fn a_dynamic_filter_reaches_the_column_it_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ursa_engine::new_session();
+    for (name, columns, values) in [
+        ("operator", "id", "('CO 1'), ('CO 2')"),
+        ("aircraft", "id", "('AC 1'), ('AC 2'), ('AC 3')"),
+        (
+            "operated_by",
+            "src, dst",
+            "('AC 1','CO 1'), ('AC 2','CO 2'), ('AC 3','CO 1')",
+        ),
+        (
+            "registered_as",
+            "src, dst",
+            "('AC 1','M 1'), ('AC 2','M 2'), ('AC 3','M 1')",
+        ),
+        // The key it is matched by is not its first column of that name.
+        (
+            "swapped",
+            "id, aircraft",
+            "('AC 3','AC 1'), ('AC 1','AC 2'), ('AC 2','AC 3')",
+        ),
+    ] {
+        let file = dir.path().join(format!("{name}.parquet"));
+        rows(
+            &ctx,
+            &format!(
+                "COPY (SELECT * FROM (VALUES {values}) v({columns})) TO '{0}';
+                 CREATE VIEW {name} AS SELECT * FROM '{0}'",
+                file.display()
+            ),
+        )
+        .await;
+    }
+    for partitions in [1, 4] {
+        rows(
+            &ctx,
+            &format!("SET datafusion.execution.target_partitions = {partitions}"),
+        )
+        .await;
+        for (sql, expected) in [
+            (
+                "SELECT o.id AS operator, a.id AS aircraft
+                 FROM operator o
+                 JOIN operated_by ob ON ob.dst = o.id
+                 JOIN aircraft a ON a.id = ob.src
+                 JOIN registered_as ra ON ra.src = a.id
+                 WHERE a.id IN (SELECT 'AC 2')",
+                "CO 2 AC 2",
+            ),
+            (
+                "SELECT o.id AS operator, a.id AS aircraft
+                 FROM operator o JOIN operated_by ob ON ob.dst = o.id
+                 JOIN (SELECT id FROM aircraft WHERE id IN (SELECT aircraft FROM swapped)) a
+                   ON a.id = ob.src
+                 WHERE a.id IN (SELECT 'AC 2')",
+                "CO 2 AC 2",
+            ),
+            (
+                "SELECT s.n, a.id FROM aircraft a
+                 JOIN (SELECT o.id AS oid, x.id, count(*) AS n FROM operator o
+                       CROSS JOIN swapped x GROUP BY o.id, x.id) s ON s.id = a.id
+                 WHERE a.id IN (SELECT 'AC 2') AND s.oid = 'CO 1'",
+                "1 AC 2",
+            ),
+        ] {
+            assert_eq!(rows(&ctx, sql).await, [expected], "{sql}");
+        }
+    }
+}
+
+// ---- Joins that wait for one another --------------------------------------
+
+/// URSA-230: a join whose build side is empty for some partitions does not
+/// read those of its probe side, and a collected join there waited for them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_join_does_not_wait_for_a_partition_that_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ursa_engine::new_session();
+    for (name, query) in [
+        ("b", "SELECT value AS k FROM range(0, 1000000)"),
+        (
+            "c",
+            "SELECT value AS k, value % 1000 AS x FROM range(0, 1500000)",
+        ),
+        (
+            "d",
+            "SELECT value AS x, 'name' || value AS name FROM range(0, 1000)",
+        ),
+    ] {
+        let file = dir.path().join(format!("{name}.parquet"));
+        rows(
+            &ctx,
+            &format!(
+                "COPY ({query}) TO '{0}'; CREATE VIEW {name} AS SELECT * FROM '{0}'",
+                file.display()
+            ),
+        )
+        .await;
+    }
+    for partitions in [2, 4, 8] {
+        rows(
+            &ctx,
+            &format!("SET datafusion.execution.target_partitions = {partitions}"),
+        )
+        .await;
+        let asked = "(SELECT k FROM b WHERE k % 500000 = 123)";
+        let joined = "(SELECT b.k, d.name FROM b JOIN c ON b.k = c.k JOIN d ON d.x = c.x)";
+        for sql in [
+            format!("SELECT a.k, g.name FROM {asked} a JOIN {joined} g ON a.k = g.k ORDER BY 1"),
+            format!("SELECT k, name FROM {joined} WHERE k IN {asked} ORDER BY 1"),
+        ] {
+            let answer = tokio::time::timeout(Duration::from_secs(60), rows(&ctx, &sql))
+                .await
+                .unwrap_or_else(|_| panic!("{partitions} partitions: no answer to {sql}"));
+            assert_eq!(
+                answer,
+                ["123 name123", "500123 name123"],
+                "{partitions}: {sql}"
+            );
+        }
     }
 }

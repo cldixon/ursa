@@ -57,6 +57,7 @@ use std::time::{Duration, Instant};
 use datafusion::arrow::array::ArrayRef;
 use datafusion::arrow::buffer::BooleanBuffer;
 use datafusion::catalog::default_table_source::source_as_provider;
+use datafusion::catalog::TableProvider;
 use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::datasource::file_format::arrow::ArrowFormat;
 use datafusion::datasource::file_format::csv::CsvFormat;
@@ -73,7 +74,7 @@ use datafusion::physical_plan::ExecutionPlan;
 use datafusion::prelude::{SessionConfig, SessionContext};
 use futures::future::BoxFuture;
 use object_store::ObjectStoreExt;
-use ursa_core::{IdMap, Topology};
+use ursa_core::{EdgeMask, IdMap, Topology};
 
 use super::subgraph::{bare, with_aliases_of};
 use crate::database::mapped::Unverified;
@@ -112,6 +113,49 @@ pub struct GraphIndex {
     one_way: OnceLock<bool>,
     /// The filtered subgraphs answered from this index (`super::subgraph`).
     pub(super) views: super::subgraph::Views,
+    /// The edges that conditions in path searches keep, per condition, the
+    /// one used last at the end.
+    kept_edges: Mutex<Vec<(String, Arc<KeptEdges>)>>,
+}
+
+/// How many conditions' edges an index holds: a bit per edge each, and for a
+/// condition whose walks were counted a graph of the edges kept.
+const KEPT_EDGES_CAPACITY: usize = 4;
+
+/// The edges of an index that the condition of a path search keeps.
+#[derive(Debug)]
+pub(super) struct KeptEdges {
+    pub(super) mask: EdgeMask,
+    topology: OnceLock<Topology>,
+}
+
+impl KeptEdges {
+    pub(super) fn new(mask: EdgeMask) -> Self {
+        Self {
+            mask,
+            topology: OnceLock::new(),
+        }
+    }
+
+    /// The graph `of`, which the edges are of, with those kept alone: every
+    /// node keeps its number, and the edges are numbered anew. Built when it
+    /// is first asked for.
+    pub(super) fn topology(&self, of: &Topology) -> &Topology {
+        self.topology.get_or_init(|| {
+            let mut rows: Vec<(u32, u32, u32)> = Vec::with_capacity(self.mask.n_kept());
+            for u in 0..of.n_nodes() as u32 {
+                of.out().for_each_neighbor_row(u, |v, e| {
+                    if self.mask.keep(e) {
+                        rows.push((e, u, v));
+                    }
+                });
+            }
+            rows.sort_unstable();
+            let src = rows.iter().map(|r| r.1).collect();
+            let dst = rows.iter().map(|r| r.2).collect();
+            Topology::build(of.n_nodes(), src, dst)
+        })
+    }
 }
 
 /// How many edges [`GraphIndex::looks_one_way`] looks at, at most.
@@ -146,7 +190,28 @@ impl GraphIndex {
             unverified: None,
             one_way: OnceLock::new(),
             views: Default::default(),
+            kept_edges: Mutex::default(),
         }
+    }
+
+    /// The edges the condition `key` keeps, if they are held.
+    pub(super) fn kept_edges(&self, key: &str) -> Option<Arc<KeptEdges>> {
+        let mut held = self.kept_edges.lock().unwrap_or_else(|e| e.into_inner());
+        let i = held.iter().position(|(k, _)| k == key)?;
+        let entry = held.remove(i);
+        let kept = Arc::clone(&entry.1);
+        held.push(entry);
+        Some(kept)
+    }
+
+    /// Hold the edges the condition `key` keeps.
+    pub(super) fn keep_edges(&self, key: String, kept: Arc<KeptEdges>) {
+        let mut held = self.kept_edges.lock().unwrap_or_else(|e| e.into_inner());
+        held.retain(|(k, _)| *k != key);
+        if held.len() >= KEPT_EDGES_CAPACITY {
+            held.remove(0);
+        }
+        held.push((key, kept));
     }
 
     /// Whether the graph looks like an undirected edge list stored once per
@@ -455,8 +520,21 @@ fn listing_key(table: &ListingTable) -> String {
                 .join(", ")
         })
         .collect();
+    // A CSV file's columns are what the reader says they are (`read_csv(…,
+    // columns => …)`): the same file with two names swapped has other edges.
+    let columns = if options.format.is::<CsvFormat>() {
+        let columns: Vec<String> = table
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| format!("{} {}", f.name(), f.data_type()))
+            .collect();
+        format!("; columns {columns:?}")
+    } else {
+        String::new()
+    };
     format!(
-        "paths {paths:?}; extension {:?}; {}; partitions {partitions:?}; order {order:?}",
+        "paths {paths:?}; extension {:?}; {}; partitions {partitions:?}; order {order:?}{columns}",
         options.file_extension,
         format_key(options.format.as_ref())
     )
