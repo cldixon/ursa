@@ -120,11 +120,16 @@ CREATE VIEW rule AS SELECT
   s.id AS ic12_person, bc.name AS ic12_tag_class,
   s.id AS ic13_person1, f.id AS ic13_person2,
   s.id AS ic14_person1, w.id AS ic14_person2,
-  bc.name AS bi_tag_class, bt.name AS bi_tag, bt.name AS bi17_tag, lt.name AS bi_interest,
-  c1.name AS bi_country, c2.name AS bi_country2,
-  sp.first_day AS bi_start, r.day AS bi_recent, sp.last_day AS bi_end,
-  s.id AS bi_person, f.id AS bi_person2,
-  ci1.id AS bi_city1, ci2.id AS bi_city2,
+  bc.name AS bi3_tag_class, c1.name AS bi3_country,
+  bt.name AS bi5_tag, bt.name AS bi7_tag,
+  r.day AS bi9_start, sp.last_day AS bi9_end,
+  s.id AS bi10_person, c1.name AS bi10_country, bc.name AS bi10_tag_class,
+  c1.name AS bi11_country, sp.first_day AS bi11_start, sp.last_day AS bi11_end,
+  c1.name AS bi14_country1, c2.name AS bi14_country2,
+  s.id AS bi15_person1, f.id AS bi15_person2, sp.first_day AS bi15_start, r.day AS bi15_end,
+  bt.name AS bi17_tag, CAST(4 AS INT) AS bi17_hours,
+  lt.name AS bi18_tag,
+  ci1.id AS bi19_city1, ci2.id AS bi19_city2,
   rc.person AS bi20_person, rc.company AS bi20_company
 FROM start_person s CROSS JOIN far_person f CROSS JOIN well_known w CROSS JOIN span sp CROSS JOIN recent r
 CROSS JOIN travel t CROSS JOIN busy_tag bt CROSS JOIN busy_class bc CROSS JOIN liked_tag lt

@@ -1,0 +1,101 @@
+# An organisation's email: who bridges departments, and how fast news could travel.
+# Every field is described in usecases/_template/usecase.toml.
+
+slug = "email"
+name = "An organisation's email"
+story = "Who bridges the departments of a research institution, and how fast news could have travelled through its email if every message had to wait for the one before it."
+
+# The sample is GENERATED (generate.py, seed 221): nobody in it is real. The
+# sources below are for mid. SNAP publishes no checksums: these SHA-256s are of
+# the files as downloaded on 2026-12-24.
+[[sources]]
+name = "Generated sample network"
+generated = true
+file = "generate.py"
+licence = "This repository's own"
+snapshot = "seed 221"
+
+[[sources]]
+name = "SNAP email-Eu-core, who emailed whom"
+url = "https://snap.stanford.edu/data/email-Eu-core.txt.gz"
+licence = "None stated on https://snap.stanford.edu/data/email-Eu-core.html (read 2026-12-24); SNAP asks for a citation (https://snap.stanford.edu/citing.html). Not redistributed here"
+snapshot = "as downloaded 2026-12-24; the page gives no collection dates"
+sha256 = "4b47acdb80197b085fe63c819c357ae488131ee904ed93d1b219a68b0f9e245f"
+file = "email-Eu-core.txt.gz"
+
+[[sources]]
+name = "SNAP email-Eu-core, department labels"
+url = "https://snap.stanford.edu/data/email-Eu-core-department-labels.txt.gz"
+licence = "None stated on https://snap.stanford.edu/data/email-Eu-core.html (read 2026-12-24); SNAP asks for a citation (https://snap.stanford.edu/citing.html). Not redistributed here"
+snapshot = "as downloaded 2026-12-24; the page gives no collection dates"
+sha256 = "e5abe5b4581a480032a63adcf2576c161785f45692642c6ebb0b1276f0f33669"
+file = "email-Eu-core-department-labels.txt.gz"
+
+[[sources]]
+name = "SNAP email-Eu-core-temporal, every email with its time"
+url = "https://snap.stanford.edu/data/email-Eu-core-temporal.txt.gz"
+licence = "None stated on https://snap.stanford.edu/data/email-Eu-core-temporal.html (read 2026-12-24); SNAP asks for a citation (https://snap.stanford.edu/citing.html). Not redistributed here"
+snapshot = "as downloaded 2026-12-24; the page gives no collection dates"
+sha256 = "f6cc93249978e59d1aba111b55ea10ec553917419a3be1210012b5db3580efa6"
+file = "email-Eu-core-temporal.txt.gz"
+
+[[sources]]
+name = "SNAP email-Eu-core-temporal, emails inside department 1"
+url = "https://snap.stanford.edu/data/email-Eu-core-temporal-Dept1.txt.gz"
+licence = "None stated on https://snap.stanford.edu/data/email-Eu-core-temporal.html (read 2026-12-24); SNAP asks for a citation (https://snap.stanford.edu/citing.html). Not redistributed here"
+snapshot = "as downloaded 2026-12-24; the page gives no collection dates"
+sha256 = "d914eb16d63cf48db86bb197fd939231092013937d04e80c8e0298bd20248fbf"
+file = "email-Eu-core-temporal-Dept1.txt.gz"
+
+[[sources]]
+name = "SNAP email-Eu-core-temporal, emails inside department 2"
+url = "https://snap.stanford.edu/data/email-Eu-core-temporal-Dept2.txt.gz"
+licence = "None stated on https://snap.stanford.edu/data/email-Eu-core-temporal.html (read 2026-12-24); SNAP asks for a citation (https://snap.stanford.edu/citing.html). Not redistributed here"
+snapshot = "as downloaded 2026-12-24; the page gives no collection dates"
+sha256 = "8e8dcdb9049a671f2afcb4bc91ff8ad77423a40612ce8318ef0825aa8b44b53d"
+file = "email-Eu-core-temporal-Dept2.txt.gz"
+
+[[sources]]
+name = "SNAP email-Eu-core-temporal, emails inside department 3"
+url = "https://snap.stanford.edu/data/email-Eu-core-temporal-Dept3.txt.gz"
+licence = "None stated on https://snap.stanford.edu/data/email-Eu-core-temporal.html (read 2026-12-24); SNAP asks for a citation (https://snap.stanford.edu/citing.html). Not redistributed here"
+snapshot = "as downloaded 2026-12-24; the page gives no collection dates"
+sha256 = "b1f92288e855044bbc74bacac39d42b12e59ec2a0130ad8df419786eb46a7bff"
+file = "email-Eu-core-temporal-Dept3.txt.gz"
+
+[[sources]]
+name = "SNAP email-Eu-core-temporal, emails inside department 4"
+url = "https://snap.stanford.edu/data/email-Eu-core-temporal-Dept4.txt.gz"
+licence = "None stated on https://snap.stanford.edu/data/email-Eu-core-temporal.html (read 2026-12-24); SNAP asks for a citation (https://snap.stanford.edu/citing.html). Not redistributed here"
+snapshot = "as downloaded 2026-12-24; the page gives no collection dates"
+sha256 = "82756f2f2811cf94d4d58b89b95e2fbdb6ce9fa516a3701cec4001e0c6c64b6c"
+file = "email-Eu-core-temporal-Dept4.txt.gz"
+
+[sizes.sample]
+what = "GENERATED: 127 people in six departments, with planted brokers and a planted order of emails"
+data = "sample"
+machine = "any laptop, seconds; CI"
+
+[sizes.mid]
+what = "SNAP's whole network: 1,005 people, and 332,334 emails with times"
+data = "<cache>/mid"
+machine = "any laptop, seconds to a minute"
+
+[sizes.full]
+what = "None: mid is the whole dataset"
+data = "<cache>/full"
+machine = "none"
+
+[engines]
+ursa = "0.17.0-dev"
+networkx = "3.7"
+igraph = "1.0.0"
+
+[check]
+rel_tol = 1e-6
+
+# The Ursa Shell (web/scripts/usecases.ts). The committed sample is generated,
+# so it stays out of the Examples menu; its link still works.
+[shell]
+menu = false
+skip = []

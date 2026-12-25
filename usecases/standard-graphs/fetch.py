@@ -7,7 +7,8 @@ interrupted download continues where it stopped. ``provenance.json`` beside
 them has each file's URL, licence, size, SHA-256 and time.
 
 A file whose ``sha256`` in ``usecase.toml`` is empty is reported as ``NOT
-PINNED`` with its digest: paste it in, and it is checked from then on.
+PINNED`` with its digest: paste it in, and it is checked from then on. One with
+``manual = true`` cannot be downloaded: it is only used if it is there already.
 
 Usage::
 
@@ -108,6 +109,11 @@ def fetch(sources: list[dict], raw: Path) -> int:
     for src in sources:
         name, target = src["file"], raw / src["file"]
         if not target.exists():
+            if src["manual"]:
+                sys.exit(
+                    f"fetch.py: {src['url']} is no longer served. If you have {name},"
+                    f" put it in {raw} and run this again\n  its page was: {src['page']}"
+                )
             print(f"downloading {src['url']}", flush=True)
             download(src["url"], target, src["page"])
             done.pop(name, None)

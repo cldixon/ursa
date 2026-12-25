@@ -6,49 +6,8 @@
 # plan    text the physical plan must contain (the query is explained, not run:
 #         these are the ones that run out of memory)
 # reopen  the SQL is run after `before`, in a second process on the same database
+# hang    seconds: the SQL must give no answer within them
 # issue   the Linear issue it belongs to; "" when there is none that we know of
-
-[[gap]]
-id = "bound-chain-cross-join"
-kind = "plan"
-issue = "URSA-79 (related)"
-title = "A chain that starts at a bound key joins the node tables with each other before the edges"
-queries = ["IC2", "IC3", "IC4", "IC6", "IC12", "BI10"]
-plan = "CrossJoinExec"
-sql = """
-SELECT count(*) FROM GRAPH_TABLE (snb
-  MATCH (a:person WHERE a.id = 10995116278009)-[:knows]->(b:person)<-[:has_creator]-(c:message)
-        -[:reply_of]->(m:message WHERE m.is_post)-[:has_tag]->(t:tag)
-  COLUMNS (b.id, t.name))
-"""
-
-[[gap]]
-id = "searched-path-then-chain-cross-join"
-kind = "plan"
-issue = "URSA-79 (related)"
-title = "A searched path followed by a second path pattern joins the node tables with each other first"
-queries = ["IC3", "IC6", "BI10", "BI17"]
-plan = "CrossJoinExec"
-sql = """
-SELECT count(*) FROM GRAPH_TABLE (snb
-  MATCH ANY SHORTEST (m:message)-[:reply_of]->*(root:message),
-        (root)-[:posted_in]->(f:forum), (m)-[:has_tag]->(t:tag)
-  COLUMNS (m.created, f.id, t.name))
-"""
-
-[[gap]]
-id = "view-over-graph-table"
-kind = "bug"
-issue = ""
-title = "A view over a GRAPH_TABLE is unavailable once the database is opened again"
-queries = ["BI15"]
-before = """
-CREATE VIEW friends AS SELECT * FROM GRAPH_TABLE (snb
-  MATCH (a:person)-[:knows]->(b:person) COLUMNS (a.id AS a, b.id AS b));
-"""
-reopen = true
-expect = "view friends is unavailable: in GRAPH_TABLE: expected the graph's name"
-sql = "SELECT count(*) FROM friends"
 
 [[gap]]
 id = "searched-path-in-a-longer-path"
@@ -61,32 +20,6 @@ sql = """
 SELECT * FROM GRAPH_TABLE (snb
   MATCH p = ANY SHORTEST (a:person WHERE a.id = 4398046511333)-[:knows]->{1,3}(b:person)-[:lives_in]->(c:place)
   COLUMNS (b.id, c.name, path_length(p) AS distance))
-"""
-
-[[gap]]
-id = "subquery-table-not-named"
-kind = "missing"
-issue = "URSA-34, item 2"
-title = "A subquery inside the pattern reads only tables the statement also names outside it"
-queries = ["IC7", "IC8"]
-expect = "a subquery inside the pattern reads table 'params', which the statement does not name"
-sql = """
-SELECT * FROM GRAPH_TABLE (snb
-  MATCH (a:person WHERE a.id IN (SELECT ic8_person FROM params))<-[:has_creator]-(m:message)
-  COLUMNS (m.id))
-"""
-
-[[gap]]
-id = "subquery-table-not-named-searched-path"
-kind = "bug"
-issue = "URSA-34, item 2"
-title = "The same subquery on a searched path gives a different, misleading error"
-queries = ["IC13", "IC14"]
-expect = "table 'datafusion.public.params' not found; did you mean 'params'"
-sql = """
-SELECT * FROM GRAPH_TABLE (snb
-  MATCH ANY SHORTEST (a:person WHERE a.id IN (SELECT ic13_person1 FROM params))-[:knows]->*(b:person)
-  COLUMNS (b.id))
 """
 
 [[gap]]
@@ -154,12 +87,3 @@ SELECT * FROM GRAPH_TABLE (snb
   MATCH ANY SHORTEST (t:tag)-[:has_type|subclass_of]->+(c:tagclass WHERE c.name = 'Monarch')
   COLUMNS (t.id))
 """
-
-[[gap]]
-id = "subquery-in-select-list"
-kind = "missing"
-issue = "URSA-179"
-title = "IN or EXISTS as a value in the SELECT list (plain SQL)"
-queries = ["IC7"]
-expect = "Physical plan does not support logical expression InSubquery"
-sql = "SELECT id, id IN (SELECT src FROM knows) AS has_friends FROM person"

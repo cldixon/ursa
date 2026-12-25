@@ -1,4 +1,4 @@
-## LDBC Social Network Benchmark reads: sample, ursa 0.17.0-dev (e00425e16)
+## Social network pattern queries on LDBC's data sets: sample, ursa 0.17.0-dev (e00425e16)
 
 - Data: `usecases/ldbc-snb/sample`
 - Host: cloud-4cpu-16gb, 4 CPUs, 16.87 GB

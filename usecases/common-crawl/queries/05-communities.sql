@@ -3,29 +3,26 @@
 -- Louvain, reading links both ways. For the 15 largest communities: how many
 -- domains, the top-level domain most of them share and its share, and the
 -- five domains with the best published PageRank.
+-- Louvain is named once and the rest is window functions, on purpose: Ursa runs
+-- an algorithm again for every reference to its CTE, all at the same time.
 WITH placed AS (
   SELECT l.louvain AS community, d.name, d.tld, p.pr_pos
   FROM louvain(web, seed => 1) l
   JOIN domains d ON d.id = l.id
   JOIN published p ON p.name = d.name
-), largest AS (
-  SELECT community, count(*) AS domains, min(pr_pos) AS best
-  FROM placed GROUP BY community
-  ORDER BY domains DESC, best LIMIT 15
-), tlds AS (
-  SELECT community, tld, count(*) AS n,
-         row_number() OVER (PARTITION BY community ORDER BY count(*) DESC, tld) AS r
-  FROM placed JOIN largest USING (community) GROUP BY community, tld
-), fronts AS (
-  SELECT community, string_agg(name, ', ' ORDER BY pr_pos) AS top_domains
-  FROM (SELECT community, name, pr_pos,
-               row_number() OVER (PARTITION BY community ORDER BY pr_pos) AS r
-        FROM placed JOIN largest USING (community))
-  WHERE r <= 5 GROUP BY community
+), counted AS (
+  SELECT community, name, tld, pr_pos,
+         row_number() OVER (PARTITION BY community ORDER BY pr_pos) AS r,
+         count(*) OVER (PARTITION BY community, tld) AS n
+  FROM placed
+), leading AS (
+  SELECT community, name, pr_pos, r, n,
+         first_value(tld) OVER (PARTITION BY community ORDER BY n DESC, tld) AS main_tld
+  FROM counted
 )
-SELECT l.domains, t.tld AS main_tld,
-       round(CAST(t.n AS DOUBLE) / l.domains, 3) AS tld_share, f.top_domains
-FROM largest l
-JOIN tlds t ON t.community = l.community AND t.r = 1
-JOIN fronts f ON f.community = l.community
-ORDER BY l.domains DESC, l.best;
+SELECT count(*) AS domains, min(main_tld) AS main_tld,
+       round(CAST(max(n) AS DOUBLE) / count(*), 3) AS tld_share,
+       string_agg(name, ', ' ORDER BY pr_pos) FILTER (WHERE r <= 5) AS top_domains
+FROM leading GROUP BY community
+ORDER BY domains DESC, min(pr_pos)
+LIMIT 15;

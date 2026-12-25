@@ -1,0 +1,80 @@
+# Bluesky's follow graph as a story. Every field is described in
+# usecases/_template/usecase.toml. The sizes are the dated cuts of
+# benchmarks/compare. Three more fields per size, read by prep.py:
+#   before        keep the follows before this day (all, without it)
+#   cuts          the days the growth questions look at: the follows before each
+#   nodes, edges  what the cut has, from the benchmark's committed report;
+#                 prep.py stops if it finds another number
+
+slug = "bluesky"
+name = "Bluesky, a network growing up"
+story = "How a social network grew: which communities appeared when, how far an account reaches, who follows back, and who ties the communities together."
+
+[[sources]]
+name = "Generated sample network"
+generated = true
+file = "generate.py"
+licence = "This repository's own"
+snapshot = "seed 115, over benchmarks/bluesky_cloud/smoke_data.py"
+
+[[sources]]
+name = "ICPSR 300499, Bluesky follows, de-identified"
+url = "https://www.icpsr.umich.edu/"
+licence = "ICPSR's terms of use; no row may be committed here"
+snapshot = "V1.1"
+sha256 = ""
+file = "deidentified_follows_edgelist.parquet"
+manual = true
+
+[[sources]]
+name = "ICPSR 300499, Bluesky accounts, de-identified"
+url = "https://www.icpsr.umich.edu/"
+licence = "ICPSR's terms of use; no row may be committed here"
+snapshot = "V1.1"
+sha256 = ""
+file = "deidentified_nodes.csv.gz"
+manual = true
+
+[sizes.sample]
+what = "GENERATED: about 2,400 accounts with planted communities, bridges and a clique"
+data = "sample"
+machine = "any laptop, seconds; CI"
+cuts = ["2023-09-01", "2023-12-01", "2024-03-01", "2024-08-01"]
+
+# `mid` is another name for this size in run.py and prep.py.
+[sizes.bsky-5m]
+what = "Follows before 2023-06-01: 5,119,823 among 107,689 accounts"
+data = "<cache>/bsky-5m"
+machine = "not measured yet"
+before = "2023-06-01"
+cuts = ["2023-03-01", "2023-04-01", "2023-05-01", "2023-06-01"]
+nodes = 107689
+edges = 5119823
+
+[sizes.bsky-96m]
+what = "Follows before 2024-01-01: about 96 million"
+data = "<cache>/bsky-96m"
+machine = "not measured yet"
+before = "2024-01-01"
+cuts = ["2023-06-01", "2023-08-01", "2023-10-01", "2024-01-01"]
+
+[sizes.full]
+what = "All 2.42 billion follows; EC2 only, with CL's approval"
+data = "<cache>/full"
+machine = "not measured yet"
+instance = "r7g.4xlarge"
+cuts = ["2024-01-01", "2024-07-01", "2024-11-01", "2025-01-01"]
+
+[engines]
+ursa = "0.17.0-dev"
+networkx = "3.7"
+igraph = "1.0.0"
+networkit = "11.3"
+
+[check]
+rel_tol = 1e-6
+
+# The committed sample is generated, so it stays out of the Examples menu.
+[shell]
+menu = false
+skip = []
