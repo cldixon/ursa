@@ -29,7 +29,10 @@
 //   the workspace, on the in-repo sample;
 //   it needs python3);
 // - `demo-airlines-params`: tests/console-demo-airlines-params.ts (that demo's
-//   month slider and passengers / freight toggle: query parameters).
+//   month slider and passengers / freight toggle: query parameters);
+// - `demo-ownership`: tests/console-demo-ownership.ts (the demo of
+//   usecases/ownership/console-demo, start to finish, in both layouts, on the
+//   in-repo cut of GLEIF; it needs python3).
 //
 // Each starts `ursa serve` itself (nine of them on a root of their own), so
 // each runs as a process of its own, on a port of its own: the first on PORT,
@@ -64,6 +67,7 @@ const SUITES: Record<string, string> = {
   "graph-actions": "console-graph-actions.ts",
   "demo-airlines": "console-demo-airlines.ts",
   "demo-airlines-params": "console-demo-airlines-params.ts",
+  "demo-ownership": "console-demo-ownership.ts",
 };
 /** A suite that has not finished in this long has hung. */
 const TIMEOUT_MS = 15 * 60_000;

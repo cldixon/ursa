@@ -76,7 +76,8 @@
 // `${format:path}` writes the value for where it goes: `sql` as SQL literals
 // (`'DEN'`, or `'DEN', 'ORD'` for an array, NULL for an empty one or none),
 // `n` as a number with separators, `and` as a list in words. A noun after `|`
-// is counted: `${n:towns.table.length|town}` is "15 towns", or "1 town".
+// is counted: `${n:towns.table.length|town}` is "15 towns", or "1 town"; one whose
+// plural is not its singular and an s gives both: `|company/companies`.
 
 import { connect } from "../public/engine-client.js";
 import { framesOf, reader } from "../public/socket-transport.js";
@@ -187,12 +188,14 @@ const FORMATS: Record<string, (value: any) => string> = {
   and: (value) => new Intl.ListFormat("en-US").format([value ?? []].flat().map(String)),
 };
 
-/** `${…}`'s text: `path`, `format:path` or `format:path|noun`. */
+/** `${…}`'s text: `path`, `format:path`, `format:path|noun` or `format:path|noun/nouns`. */
 function written(what: string, vars: Record<string, unknown>): string {
   const [, format, path, noun] = what.match(/^(?:(sql|n|and):)?([^|]+)(?:\|(.+))?$/)!;
   const value = lookup(vars, path);
   const text = format ? FORMATS[format](value) : String(value);
-  return noun ? `${text} ${noun}${Number(value) === 1 ? "" : "s"}` : text;
+  if (!noun) return text;
+  const [one, many = `${one}s`] = noun.split("/");
+  return `${text} ${Number(value) === 1 ? one : many}`;
 }
 
 /** `args` with each `$name.path` and `${name.path}` replaced. */
@@ -365,10 +368,11 @@ export async function run(
         }
       } catch (e: any) {
         replies.push({ step, ok: false, error: e });
-        if (step.expect === e.kind) log(`${n}  ← ${e.kind}, as expected: ${e.message}`);
+        if (step.expect && step.expect === e.kind) log(`${n}  ← ${e.kind}, as expected: ${e.message}`);
         else {
-          failed.push(`step ${i + 1} (${step.op}): ${e.kind}: ${e.message}`);
-          log(`${n}  ← ${e.kind}: ${e.message}`);
+          const what = `${e.kind ?? e.name}: ${e.message}`;
+          failed.push(`step ${i + 1} (${step.op}): ${what}`);
+          log(`${n}  ← ${what}`);
           return false;
         }
       }

@@ -149,8 +149,9 @@
 .rk-row:focus-visible { outline-offset: -2px; }
 .rk-row[aria-disabled="true"] { color: var(--muted); cursor: default; }
 .rk-n { flex: none; min-width: 16px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; }
-.rk-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rk-key { flex: none; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.rk-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* (A long key gives way to the name: both are in the row's title.) */
+.rk-key { flex: 0 1000 auto; min-width: 5ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-family: var(--mono); font-size: 11px; }
 .rk-value { flex: none; margin-left: auto; font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
 .rk-swatch { flex: none; width: 8px; height: 8px; border-radius: 50%; }
 .rk-error { color: var(--error); }
