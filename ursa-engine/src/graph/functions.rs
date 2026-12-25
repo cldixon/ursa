@@ -571,6 +571,14 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
         &["restart_probability", "restart_prob", "teleport"],
     ),
     ("damping", &["alpha", "damping_factor"]),
+    (
+        "probability",
+        &["prob", "activation_probability", "propagation_probability"],
+    ),
+    (
+        "runs",
+        &["simulations", "n_runs", "num_runs", "monte_carlo"],
+    ),
     ("direction", &["dir", "orientation"]),
     ("weight", &["weights", "weight_column"]),
     (
@@ -585,6 +593,7 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
     ("min_similarity", &["similarity_cutoff", "min_score"]),
     ("pairs", &["ebunch", "node_pairs"]),
     ("metric", &["similarity_metric", "measure"]),
+    ("strategy", &["method", "heuristic"]),
     ("communities", &["labels", "membership", "clusters"]),
     ("resolution", &["gamma", "resolution_parameter"]),
     ("labels", &["seed_property", "seed_labels", "known"]),
@@ -598,6 +607,15 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
     ),
     ("iteration_weights", &["iterationweights"]),
     ("normalization_strength", &["normalizationstrength", "beta"]),
+    ("time", &["times", "ts", "timestamp", "time_column"]),
+    ("departs", &["departure", "departure_time"]),
+    ("arrives", &["arrival", "arrival_time"]),
+    (
+        "min_transfer",
+        &["transfer", "transfer_time", "min_wait", "min_connection"],
+    ),
+    ("start", &["start_time", "since", "after"]),
+    ("end", &["end_time", "until", "before"]),
 ];
 
 /// The name to suggest for the unknown parameter `name` of a function whose
@@ -710,11 +728,12 @@ impl Literal {
 /// Whether a call to `spec` with the arguments named `given` follows edges
 /// out by default: it takes a `direction`, whose default is `'out'`, and was
 /// given none. On an edge list that stores each undirected tie once, such a
-/// call quietly answers the directed question (URSA-149).
+/// call quietly answers the directed question (URSA-149). Not for a function
+/// that takes no `'both'`: it is about directed graphs (`reaching_centrality`).
 pub fn assumes_out<'a>(spec: &FunctionSpec, mut given: impl Iterator<Item = &'a str>) -> bool {
-    spec.param("direction")
-        .is_some_and(|p| matches!(p.default, catalog::Value::Str("out")))
-        && !given.any(|name| name == "direction")
+    spec.param("direction").is_some_and(|p| {
+        matches!(p.default, catalog::Value::Str("out")) && p.ty.choices().contains(&"both")
+    }) && !given.any(|name| name == "direction")
 }
 
 /// The notice for calls that followed out-edges by default on `graph`, whose
@@ -1317,6 +1336,9 @@ mod tests {
                     TraversalParamType::Node => "node id",
                     TraversalParamType::Pairs | TraversalParamType::Labels => "query",
                     TraversalParamType::Integers => "list of integers",
+                    TraversalParamType::Time => "expression",
+                    TraversalParamType::TimeBound => "time",
+                    TraversalParamType::Wait => "number or interval",
                     TraversalParamType::Param(ty) => kind(p.name, ty),
                 };
                 params.push((spec.name, p.name, k));
@@ -1342,6 +1364,10 @@ mod tests {
             // node2vec's return factor, and `n` a number of steps.
             ("n", "steps"),
             ("p", "return_factor"),
+            // `sir(beta =>, gamma =>)` are the rates of infection and of
+            // recovery, the letters the SIR model is written with.
+            ("beta", "normalization_strength"),
+            ("gamma", "resolution"),
         ];
         // `describe(nodes => 'touched')` chooses which nodes to describe;
         // `induced_edges(nodes => [...])` is the node set. Both are the nodes

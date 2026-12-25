@@ -26,6 +26,7 @@ mod cliques;
 mod closeness;
 mod clustering;
 mod cohesion;
+mod coloring;
 mod communities;
 mod components;
 mod dag;
@@ -39,12 +40,15 @@ pub(crate) mod frontier;
 mod generate;
 mod global_cut;
 mod group_betweenness;
+mod hierarchy;
 mod hits;
 mod hop;
 mod induced;
+mod influence;
 mod k_paths;
 mod kcore;
 mod label_prop;
+mod laplacian;
 mod layout;
 mod leiden;
 mod levels;
@@ -63,19 +67,24 @@ mod propagation;
 /// separately from the traversal, which is how we know which half to optimize.
 pub mod quadtree;
 mod random_walk;
+mod reaching;
 mod rewire;
 mod rng;
 mod robustness;
 mod similarity;
 mod slot_weights;
 mod spanning_tree;
+mod spread;
 mod subgraph;
 mod subrounds;
+mod temporal;
 pub mod trace;
 pub use rng::sample_indices;
 mod triangle;
 pub mod triangle_match;
+mod trophic;
 mod undirected;
+mod voterank;
 pub mod walks;
 mod warm;
 
@@ -112,6 +121,7 @@ pub use clustering::{
     clustering_coefficient, clustering_from_degrees, clustering_from_triangles, weighted_clustering,
 };
 pub use cohesion::{edge_support, truss_number, EdgeCounts};
+pub use coloring::{coloring, independent_set, ColoringStrategy};
 pub use communities::{community_totals, CommunityTotals};
 pub use components::{connected_components_strong, connected_components_weak};
 pub use dag::{
@@ -131,16 +141,21 @@ pub use flow::{
 pub use generate::{pairs, EdgeBlocks, EdgeModel, OutOfMemory, Rmat};
 pub use global_cut::{global_min_cut, GlobalMinCut, TooMuchWork, GLOBAL_CUT_MAX_WORK};
 pub use group_betweenness::group_betweenness;
+pub use hierarchy::flow_hierarchy;
 pub use hits::{avg_neighbor_degree, hits, Hits};
 pub use hop::{
     k_hop, k_hop_distances_masked, k_hop_from_set_masked, k_hop_masked, k_hop_reached_masked,
     k_hop_reached_set, nearest_seeds_masked,
 };
 pub use induced::{induced_edges, InducedEdges};
+pub use influence::{influence_maximization, InfluentialNodes};
 pub use k_paths::{all_shortest_paths, k_shortest_paths, ShortestPaths, SimplePath};
 pub use kcore::{core_number, core_number_over};
 pub use label_prop::{
     label_propagation, label_propagation_from, label_propagation_weighted, Labels, NO_LABEL,
+};
+pub use laplacian::{
+    algebraic_connectivity, fiedler, AlgebraicConnectivity, Fiedler, SpectralParams,
 };
 pub use layout::{
     fa2_seed_positions, layout_fa2, layout_fr, Fa2Params, Fa2State, LayoutParams, Positions,
@@ -168,6 +183,7 @@ pub use pagerank::{pagerank, pagerank_weighted, PageRank, PageRankParams};
 pub use pagerank::{pagerank_pull, pagerank_with_budget};
 pub use personalized::personalized_pagerank;
 pub use random_walk::{random_walk, random_walk_masked, random_walk_with, WalkOptions, Walks};
+pub use reaching::{reaching_centrality, Reaching, REACHING_EXACT_WORK, REACHING_SAMPLE};
 pub use rewire::rewire;
 pub use robustness::{attack, Attack, AttackOrder};
 pub use similarity::{
@@ -175,12 +191,16 @@ pub use similarity::{
     Similarities, SimilarityLimits, SimilarityMetric,
 };
 pub use spanning_tree::{spanning_tree, Objective};
+pub use spread::{cascade, cascade_sizes, sir, Cascades, Chance, Epidemic};
 pub use subgraph::{nodes_by_first_edge, without_nodes, Subgraph};
+pub use temporal::{earliest_arrival, temporal_reach, Arrivals, TemporalPath, Timetable};
 pub use triangle::{
     per_node_triangles, triangle_count, triangles_and_degrees, triangles_only, undirected_view,
     UndirectedView,
 };
+pub use trophic::{trophic_incoherence, trophic_levels, TrophicIncoherence, TrophicLevels};
 pub use undirected::{symmetric_view, symmetric_view_weighted};
+pub use voterank::voterank;
 pub use warm::{fa2_grow, place_new_nodes, warm_iterations, WarmParams};
 
 // ---------------------------------------------------------------------------

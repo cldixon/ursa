@@ -77,7 +77,12 @@ async function route(req: Request): Promise<Response> {
   // A use case's sample, with ranges as the Worker sends it.
   if (path.startsWith("/usecases/")) {
     const hit = await within(dist, path);
-    return hit ? serveRange(req, hit.f, TYPES[extname(hit.full)] ?? "application/octet-stream") : new Response("not found", { status: 404 });
+    if (!hit) return new Response("not found", { status: 404 });
+    // Not kept by the browser and with no validator, as the Worker sends it.
+    const response = await serveRange(req, hit.f, TYPES[extname(hit.full)] ?? "application/octet-stream");
+    response.headers.delete("etag");
+    response.headers.set("cache-control", "no-store");
+    return response;
   }
   const wasm = path.match(/^\/engine\/([0-9a-f]+)\.wasm$/);
   if (wasm) {

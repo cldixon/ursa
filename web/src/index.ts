@@ -153,9 +153,12 @@ async function serveSample(request: Request, env: Env, path: string): Promise<Re
 	const asset = await env.ASSETS.fetch(new URL(request.url));
 	if (asset.status !== 200) return asset;
 	const bytes = await asset.arrayBuffer();
-	const headers = new Headers({ "content-type": typeOf(path), "cache-control": "public, max-age=0, must-revalidate" });
-	const etag = asset.headers.get("etag");
-	if (etag) headers.set("etag", etag);
+	// Never kept by the browser, and with no validator. A sample's address
+	// stays the same from one deploy to the next, so a kept copy had to be
+	// checked again on every read; on the live site the second page to read a
+	// sample then got a range of the wrong length and the engine stopped
+	// ("range start must not be greater than end"). The files are small.
+	const headers = new Headers({ "content-type": typeOf(path), "cache-control": "no-store" });
 	return serveRanged(request, headers, bytes.byteLength, async (range) => (range ? bytes.slice(range.offset, range.offset + range.length) : bytes));
 }
 

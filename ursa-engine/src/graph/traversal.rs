@@ -6,7 +6,9 @@
 //! `bipartite_projection`, `bipartite_sets`, `max_matching`, `modularity`,
 //! `community_stats`, `mixing_matrix`, `rich_club`, `dyad_census`,
 //! `triad_census`, `betweenness_subset`, `edge_betweenness_subset`,
-//! `group_betweenness`, `maximal_cliques` and `rewire`.
+//! `group_betweenness`, `maximal_cliques`, `rewire`, `temporal_reach`,
+//! `earliest_arrival`, `cascade`, `cascade_size`, `sir`,
+//! `influence_maximization` and `voterank`.
 //!
 //! A traversal returns rows of its own (reached pairs, path edges, walk
 //! steps), not one row per node, and some of its parameters are sets of node
@@ -89,6 +91,19 @@
 //! their ends swapped at random. A call without a seed draws one when it is
 //! planned, as the generators do ([`super::generator`]), so the plan names the
 //! one graph it stands for.
+//!
+//! `temporal_reach` and `earliest_arrival` (URSA-197) read a time per edge row
+//! as other functions read a weight: an expression over the edge table, whose
+//! values may be numbers, dates, timestamps or times of day and come back in
+//! their own type ([`OutputType::Time`]). The constants they are compared
+//! with ([`TraversalParamType::TimeBound`], [`TraversalParamType::Wait`]) are
+//! of that type, so the relation planner reads them once it knows it
+//! ([`super::times`]) and gives them to [`Traversal::timed`].
+//!
+//! `cascade`, `cascade_size`, `sir` and `influence_maximization` (URSA-198)
+//! simulate something moving through the graph, from seeds or to find them;
+//! the first and the last draw the same edges for one seed. `voterank` ranks
+//! spreaders without a simulation, and returns only those it elects.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -103,17 +118,18 @@ use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::arrow::row::{Row, RowConverter, SortField};
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::{
-    all_shortest_paths, betweenness_subset, bipartite_projection, bipartite_sets, community_totals,
-    distances_from_set_masked, dyad_census, edge_betweenness_subset, edge_rows, find_cycle,
-    global_min_cut, group_betweenness, induced_edges, k_hop_distances_masked,
-    k_hop_from_set_masked, k_shortest_paths, longest_path, max_flow_between,
-    max_flow_edges_between, max_matching, maximal_cliques, min_node_cut, mixing_matrix,
-    nearest_seeds_masked, node_similarity, pair_similarity, personalized_pagerank,
-    random_walk_with, rewire, rich_club, shortest_path_masked,
-    shortest_path_weighted_with_cost_masked, symmetric_view, symmetric_view_weighted,
-    topological_sort, triad_census, undirected_edge_rows, Cyclic, FlowError, NotBipartite,
-    OutOfMemory, PageRankParams, ProjectionMetric, SimilarityLimits, SimilarityMetric,
-    TooManyCliques, WalkOptions, GLOBAL_CUT_MAX_WORK, MAX_HOPS_SUPPORTED, TRIADS,
+    all_shortest_paths, betweenness_subset, bipartite_projection, bipartite_sets, cascade,
+    cascade_sizes, community_totals, distances_from_set_masked, dyad_census, earliest_arrival,
+    edge_betweenness_subset, edge_rows, find_cycle, global_min_cut, group_betweenness,
+    induced_edges, influence_maximization, k_hop_distances_masked, k_hop_from_set_masked,
+    k_shortest_paths, longest_path, max_flow_between, max_flow_edges_between, max_matching,
+    maximal_cliques, min_node_cut, mixing_matrix, nearest_seeds_masked, node_similarity,
+    pair_similarity, personalized_pagerank, random_walk_with, rewire, rich_club,
+    shortest_path_masked, shortest_path_weighted_with_cost_masked, sir, symmetric_view,
+    symmetric_view_weighted, temporal_reach, topological_sort, triad_census, undirected_edge_rows,
+    voterank, Chance, Cyclic, FlowError, NotBipartite, OutOfMemory, PageRankParams,
+    ProjectionMetric, SimilarityLimits, SimilarityMetric, Timetable, TooManyCliques, WalkOptions,
+    GLOBAL_CUT_MAX_WORK, MAX_HOPS_SUPPORTED, TRIADS,
 };
 use ursa_core::catalog::{
     direction_name, parse_direction, Caveat, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
@@ -128,6 +144,7 @@ use super::functions::{
 };
 use super::projection::Columns;
 use super::provenance;
+use super::times;
 
 /// What a traversal parameter takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +167,15 @@ pub enum TraversalParamType {
     /// A list of non-negative integers, `[100, 50]` (a generator's block
     /// sizes).
     Integers,
+    /// A time per edge: an expression over the edge table
+    /// ([`super::times`]).
+    Time,
+    /// A constant of the type of the edges' times, one end of the window of
+    /// the edges a path may take.
+    TimeBound,
+    /// A constant length of time: a number, or an interval where the times
+    /// are dates or timestamps.
+    Wait,
     /// A literal or a weight expression, as a catalog function's parameter.
     Param(ParamType),
 }
@@ -191,7 +217,11 @@ impl TraversalParam {
             | TraversalParamType::WeightedNodes
             | TraversalParamType::Node => 1,
             TraversalParamType::Pairs | TraversalParamType::Labels => 2,
-            TraversalParamType::Integers | TraversalParamType::Param(_) => 0,
+            TraversalParamType::Integers
+            | TraversalParamType::Time
+            | TraversalParamType::TimeBound
+            | TraversalParamType::Wait
+            | TraversalParamType::Param(_) => 0,
         }
     }
 
@@ -217,6 +247,14 @@ impl TraversalParam {
             }
             TraversalParamType::Pairs | TraversalParamType::Labels => given == Given::Query,
             TraversalParamType::Integers => given == Given::List,
+            TraversalParamType::Time => matches!(given, Given::Expression | Given::Null),
+            TraversalParamType::TimeBound => {
+                !matches!(given, Given::List | Given::Query | Given::Boolean)
+            }
+            TraversalParamType::Wait => !matches!(
+                given,
+                Given::List | Given::Query | Given::Boolean | Given::String
+            ),
             TraversalParamType::Param(ty) => takes(self.name, ty, given),
         }
     }
@@ -224,6 +262,15 @@ impl TraversalParam {
     /// Whether the parameter is the weight expression.
     pub fn is_weight(&self) -> bool {
         self.ty == TraversalParamType::Param(ParamType::Weight)
+    }
+
+    /// Whether the parameter is the edges' times, or a constant they are
+    /// compared with.
+    pub fn is_time(&self) -> bool {
+        matches!(
+            self.ty,
+            TraversalParamType::Time | TraversalParamType::TimeBound | TraversalParamType::Wait
+        )
     }
 
     /// Whether the parameter is an expression over the graph's node table,
@@ -267,8 +314,9 @@ impl TraversalParam {
             (None, TraversalParamType::Node) => "<id>".to_string(),
             (None, TraversalParamType::Pairs) => PAIRS_QUERY.to_string(),
             (None, TraversalParamType::Integers) => "[<integer>, ...]".to_string(),
+            (None, TraversalParamType::Time) => "<column>".to_string(),
             (None, TraversalParamType::Param(ParamType::Float)) => "<number>".to_string(),
-            (None, TraversalParamType::Param(_)) => "<integer>".to_string(),
+            (None, _) => "<integer>".to_string(),
         }
     }
 }
@@ -281,6 +329,9 @@ pub enum OutputType {
     /// A label the call was given, of its query's type
     /// ([`TraversalParamType::Labels`]).
     Label,
+    /// A time, of the type of the edges' times the call was given
+    /// ([`TraversalParamType::Time`]).
+    Time,
     /// The name of what the row counts (`triad_census`' `triad`).
     Utf8,
     Int64,
@@ -289,11 +340,11 @@ pub enum OutputType {
 
 impl OutputType {
     /// The Arrow type, for a graph whose node ids are `id_type` and a call
-    /// given labels of type `label_type`.
-    pub fn data_type(&self, id_type: &DataType, label_type: Option<&DataType>) -> DataType {
+    /// given labels or times of type `given_type`.
+    pub fn data_type(&self, id_type: &DataType, given_type: Option<&DataType>) -> DataType {
         match self {
             OutputType::Id => id_type.clone(),
-            OutputType::Label => label_type.cloned().unwrap_or(DataType::Null),
+            OutputType::Label | OutputType::Time => given_type.cloned().unwrap_or(DataType::Null),
             OutputType::Utf8 => DataType::Utf8,
             OutputType::Int64 => DataType::Int64,
             OutputType::Float64 => DataType::Float64,
@@ -361,11 +412,16 @@ impl TraversalSpec {
         self.params.iter().any(TraversalParam::is_weight)
     }
 
+    /// Whether the traversal takes the edges' times.
+    pub fn takes_times(&self) -> bool {
+        self.params.iter().any(TraversalParam::is_time)
+    }
+
     /// The output schema over `graph`, whose node ids are `id_type` and
     /// whose nodes are the keys of the vertex table `vertices` (its element
     /// name), if it has one, and whose edges are the edge table `edges`.
-    /// `label_type` is the type of the labels the call was given, if it takes
-    /// them.
+    /// `given_type` is the type of the labels or the times the call was
+    /// given, if it takes them.
     /// Each field says what it is ([`super::provenance`]): a node key
     /// carries the vertex table as its label, an edge row the edge table.
     pub fn schema(
@@ -374,13 +430,13 @@ impl TraversalSpec {
         vertices: Option<&str>,
         edges: &str,
         id_type: &DataType,
-        label_type: Option<&DataType>,
+        given_type: Option<&DataType>,
     ) -> Schema {
         Schema::new(
             self.outputs
                 .iter()
                 .map(|o| {
-                    let field = Field::new(o.name, o.ty.data_type(id_type, label_type), o.nullable);
+                    let field = Field::new(o.name, o.ty.data_type(id_type, given_type), o.nullable);
                     let label = match (o.ty, o.role) {
                         (OutputType::Id, _) => vertices,
                         (_, Some(provenance::ROLE_EDGE)) => Some(edges),
@@ -1623,7 +1679,343 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
         ],
         strict_ids: true,
     },
+    TraversalSpec {
+        name: "temporal_reach",
+        summary: "The nodes a path that respects time reaches from the seeds: each edge has a \
+                  time, and a path takes its edges in an order whose times never decrease (two \
+                  edges at the same time can follow each other). One (id, arrival, hops, \
+                  predecessor) row per node: arrival is the earliest time a path reaches it, of \
+                  the type of time, hops the number of edges on that path and predecessor the \
+                  node before the last. Each seed is a row too, at arrival start (NULL without \
+                  one) with 0 hops and a NULL predecessor; several act as one source. The path \
+                  chosen reaches every node on its way at that node's own arrival, so the \
+                  predecessors trace it; of several, the one of fewest edges, then the one whose \
+                  predecessor comes first in the graph's node order. A node no such path reaches \
+                  has no row. Rows are ordered by arrival, then hops.",
+        networkx: None,
+        params: &[
+            param(
+                "seeds",
+                TraversalParamType::Nodes,
+                None,
+                "The nodes to start from: a list, a query of one column, or one id.",
+            ),
+            param(
+                "time",
+                TraversalParamType::Time,
+                None,
+                "Each edge's time: an expression over the edge table that gives a number, a \
+                 date, a timestamp or a time of day, never NULL.",
+            ),
+            WINDOW_START,
+            WINDOW_END,
+            TIME_DIRECTION,
+        ],
+        outputs: &[
+            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+            nullable("arrival", OutputType::Time, None),
+            out("hops", OutputType::Int64, None),
+            nullable("predecessor", OutputType::Id, None),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "earliest_arrival",
+        summary: "The path that reaches target from source earliest, over edges with times: one \
+                  (src, dst, edge, step, departure, arrival) row per edge, in order. An edge \
+                  leaves at departs and arrives at arrives, or does both at time; each edge \
+                  after the first departs at least min_transfer after the one before arrives. \
+                  edge is the edge's row in the edge table, step its 0-based position, and \
+                  departure and arrival its times, in their own type. Of several such paths, the \
+                  one temporal_reach's predecessors would trace, and of parallel edges the first \
+                  row. No rows if no path respects the times, nor when source is target. A path \
+                  may wait at a node for as long as it needs.",
+        networkx: None,
+        params: &[
+            param(
+                "source",
+                TraversalParamType::Node,
+                None,
+                "The node the path starts at: an id, or a query of one value.",
+            ),
+            param(
+                "target",
+                TraversalParamType::Node,
+                None,
+                "The node the path ends at: an id, or a query of one value.",
+            ),
+            param(
+                "time",
+                TraversalParamType::Time,
+                Some(Value::Null),
+                "Each edge's time, if an edge takes none to cross: an expression over the edge \
+                 table that gives a number, a date, a timestamp or a time of day, never NULL. \
+                 Give this, or departs and arrives.",
+            ),
+            param(
+                "departs",
+                TraversalParamType::Time,
+                Some(Value::Null),
+                "When each edge leaves its start, as time.",
+            ),
+            param(
+                "arrives",
+                TraversalParamType::Time,
+                Some(Value::Null),
+                "When each edge reaches its end, as time; never before it departs.",
+            ),
+            param(
+                "min_transfer",
+                TraversalParamType::Wait,
+                Some(Value::UInt(0)),
+                "The least wait at a node between one edge's arrival and the next one's \
+                 departure: a number, or an INTERVAL where the times are dates or timestamps. \
+                 None is needed at the source.",
+            ),
+            WINDOW_START,
+            WINDOW_END,
+            TIME_DIRECTION,
+        ],
+        outputs: &[
+            out("src", OutputType::Id, Some(provenance::ROLE_SRC)),
+            out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
+            out("edge", OutputType::Int64, Some(provenance::ROLE_EDGE)),
+            out("step", OutputType::Int64, Some(provenance::ROLE_STEP)),
+            out("departure", OutputType::Time, None),
+            out("arrival", OutputType::Time, None),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "cascade",
+        summary: "What spreads from the seeds under the independent cascade model, simulated: one \
+                  (id, reached_share, mean_step) row per node, in the graph's node order. The \
+                  seeds are active at step 0; a node that became active tries each of its edges \
+                  once, in the next step, and each succeeds with probability, or with the \
+                  edge's own weight. reached_share is the share of the runs in which the node \
+                  became active, mean_step the mean step at which it did, over those runs: 0 and \
+                  NULL for a node no run reached, 1 and 0 for a seed. Parallel edges are a \
+                  chance each; self-loops do nothing. With direction 'both' an edge carries \
+                  either way. cascade_size() returns how many nodes the same runs reach.",
+        networkx: None,
+        params: &[
+            SPREAD_SEEDS,
+            PROBABILITY,
+            PROBABILITY_WEIGHT,
+            DIRECTION,
+            RUNS,
+            SPREAD_SEED,
+        ],
+        outputs: &[
+            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+            out(
+                "reached_share",
+                OutputType::Float64,
+                Some(provenance::ROLE_METRIC),
+            ),
+            nullable("mean_step", OutputType::Float64, None),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "cascade_size",
+        summary: "How many nodes the runs of cascade() reach, seeds included: one (mean_size, \
+                  stddev_size, min_size, max_size) row. The runs are cascade()'s for the same \
+                  arguments, so mean_size is the sum of its reached_share. stddev_size is the \
+                  sample standard deviation over the runs, NULL for one run; the standard error \
+                  of mean_size is stddev_size / sqrt(runs).",
+        networkx: None,
+        params: &[
+            SPREAD_SEEDS,
+            PROBABILITY,
+            PROBABILITY_WEIGHT,
+            DIRECTION,
+            RUNS,
+            SPREAD_SEED,
+        ],
+        outputs: &[
+            out("mean_size", OutputType::Float64, None),
+            nullable("stddev_size", OutputType::Float64, None),
+            out("min_size", OutputType::Int64, None),
+            out("max_size", OutputType::Int64, None),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "sir",
+        summary: "An SIR epidemic from the seeds in discrete time, simulated: one (step, \
+                  susceptible, infected, recovered) row per step from 0 to steps, the number of \
+                  nodes in each state after the step, averaged over the runs. The seeds are \
+                  infected at step 0 and every other node susceptible. In a step, each node that \
+                  was infected when it began tries each of its edges to a susceptible node, \
+                  infecting it with probability beta; then each of those same nodes recovers \
+                  with probability gamma, for good. A node infected in a step neither infects \
+                  nor recovers before the next. Parallel edges are a chance each; self-loops do \
+                  nothing. With direction 'both' an edge carries either way.",
+        networkx: None,
+        params: &[
+            SPREAD_SEEDS,
+            param(
+                "beta",
+                TraversalParamType::Param(ParamType::Float),
+                None,
+                "Probability that an infected node infects a susceptible neighbour in a step, \
+                 along each edge between them.",
+            )
+            .within(Range::between(0.0, 1.0)),
+            param(
+                "gamma",
+                TraversalParamType::Param(ParamType::Float),
+                None,
+                "Probability that an infected node recovers in a step: it is infected for 1 / \
+                 gamma steps on average. 0 is the SI model, with no recovery.",
+            )
+            .within(Range::between(0.0, 1.0)),
+            param(
+                "steps",
+                TraversalParamType::Param(ParamType::Count),
+                None,
+                "How many steps to simulate.",
+            )
+            .within(Range::between(0.0, 1e6)),
+            DIRECTION,
+            RUNS,
+            SPREAD_SEED,
+        ],
+        outputs: &[
+            out("step", OutputType::Int64, Some(provenance::ROLE_STEP)),
+            out("susceptible", OutputType::Float64, None),
+            out("infected", OutputType::Float64, None),
+            out("recovered", OutputType::Float64, None),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "influence_maximization",
+        summary: "The k nodes to seed so that an independent cascade reaches the most nodes: one \
+                  (rank, id, marginal_gain, expected_spread) row per node chosen, ordered by \
+                  rank, from 1. Greedy, by CELF: each node is the one that adds the most to \
+                  those before it, marginal_gain the nodes it adds and expected_spread the nodes \
+                  they all reach together, themselves included. That is at least 63% of what the \
+                  best k nodes reach. Spread is measured on the runs of cascade() with the same \
+                  seed, drawn once for every choice, so a gain never exceeds the one before and \
+                  expected_spread is the mean_size of cascade_size() from those nodes. A tie \
+                  goes to the first in the graph's node order. Fewer than k rows when the graph \
+                  has fewer nodes.",
+        networkx: None,
+        params: &[
+            param(
+                "k",
+                TraversalParamType::Param(ParamType::Count),
+                Some(Value::UInt(10)),
+                "How many nodes to choose.",
+            )
+            .within(Range::at_least(1.0)),
+            PROBABILITY,
+            PROBABILITY_WEIGHT,
+            DIRECTION,
+            RUNS,
+            SPREAD_SEED,
+        ],
+        outputs: &[
+            out("rank", OutputType::Int64, None),
+            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+            out(
+                "marginal_gain",
+                OutputType::Float64,
+                Some(provenance::ROLE_METRIC),
+            ),
+            out("expected_spread", OutputType::Float64, None),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "voterank",
+        summary: "Spreaders far apart from each other, by the VoteRank election: one (rank, id) \
+                  row per node elected, ordered by rank, from 1. In each round every node votes \
+                  for its neighbours with its voting ability, 1 at first; the node with the most \
+                  votes is elected, votes no more, and lowers the ability of the nodes that \
+                  voted for it by 1 / the average degree. A tie goes to the first in the graph's \
+                  node order. With direction 'out' the nodes a node points at vote for it, with \
+                  'in' those that point at it. Parallel edges are one; a self-loop is a vote for \
+                  oneself, two with 'both'. Ends early, with fewer than k rows, when no node \
+                  gets a vote. No simulation and no random draws.",
+        networkx: Some("nx.voterank(G, number_of_nodes=k) (in: on G.reverse(); both: on U)"),
+        params: &[
+            param(
+                "k",
+                TraversalParamType::Param(ParamType::OptionalCount),
+                Some(Value::UInt(10)),
+                "How many nodes to elect; null is as many as get a vote.",
+            )
+            .within(Range::at_least(1.0)),
+            DIRECTION,
+        ],
+        outputs: &[
+            out("rank", OutputType::Int64, None),
+            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+        ],
+        strict_ids: true,
+    },
 ];
+
+/// The window of the functions over timestamped edges.
+const WINDOW_START: TraversalParam = param(
+    "start",
+    TraversalParamType::TimeBound,
+    Some(Value::Null),
+    "Take only edges that depart at this time or later: a constant of the times' type, or a \
+     string that reads as one. NULL is no bound.",
+);
+const WINDOW_END: TraversalParam = param(
+    "end",
+    TraversalParamType::TimeBound,
+    Some(Value::Null),
+    "Take only edges that arrive at this time or earlier, as start. NULL is no bound.",
+);
+const TIME_DIRECTION: TraversalParam = param(
+    "direction",
+    TraversalParamType::Param(ParamType::Direction(ALL_DIRECTIONS)),
+    Some(Value::Str("out")),
+    "Take edges from their source to their destination, the other way ('in'), or either way \
+     ('both', the undirected view). Times never decrease along the path in any of them.",
+);
+
+/// The parameters of the functions that simulate a spread.
+const SPREAD_SEEDS: TraversalParam = param(
+    "seeds",
+    TraversalParamType::Nodes,
+    None,
+    "The nodes it starts from, all at once: a list, a query of one column, or one id.",
+);
+const PROBABILITY: TraversalParam = param(
+    "probability",
+    TraversalParamType::Param(ParamType::Float),
+    Some(Value::Float(0.1)),
+    "Probability that an active node activates a neighbour, the same along every edge; not \
+     used with a weight.",
+)
+.within(Range::between(0.0, 1.0));
+const PROBABILITY_WEIGHT: TraversalParam = param(
+    "weight",
+    TraversalParamType::Param(ParamType::Weight),
+    Some(Value::Null),
+    "A probability per edge, in place of probability; one outside 0 to 1 is an error.",
+);
+const RUNS: TraversalParam = param(
+    "runs",
+    TraversalParamType::Param(ParamType::Count),
+    Some(Value::UInt(1000)),
+    "How many times to simulate it. The error of a mean falls with the square root.",
+)
+.within(Range::at_least(1.0));
+const SPREAD_SEED: TraversalParam = param(
+    "seed",
+    TraversalParamType::Param(ParamType::Seed),
+    Some(Value::Null),
+    "Seed of the random draws: one seed gives the same result on any number of threads; null \
+     is a fixed default.",
+);
 
 /// The two sets of `betweenness_subset` and `edge_betweenness_subset`.
 const SUBSET_SOURCE: TraversalParam = param(
@@ -1873,6 +2265,57 @@ pub enum Traversal {
         /// The one given, or drawn.
         seed: u64,
     },
+    /// The probabilities of these are kept as their bits, as `damping` is.
+    Cascade {
+        probability: u64,
+        direction: Direction,
+        runs: u32,
+        seed: Option<u64>,
+    },
+    CascadeSize {
+        probability: u64,
+        direction: Direction,
+        runs: u32,
+        seed: Option<u64>,
+    },
+    Sir {
+        beta: u64,
+        gamma: u64,
+        steps: u32,
+        direction: Direction,
+        runs: u32,
+        seed: Option<u64>,
+    },
+    InfluenceMaximization {
+        k: u32,
+        probability: u64,
+        direction: Direction,
+        runs: u32,
+        seed: Option<u64>,
+    },
+    VoteRank {
+        k: Option<u32>,
+        direction: Direction,
+    },
+    TemporalReach {
+        direction: Direction,
+        window: Window,
+    },
+    EarliestArrival {
+        direction: Direction,
+        window: Window,
+        /// The least wait at a node ([`super::times::after`]).
+        min_transfer: i64,
+    },
+}
+
+/// The edges a path over times may take, by the ticks of its ends
+/// ([`super::times`]): those that depart at `start` or later and arrive at
+/// `end` or earlier.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Window {
+    pub start: Option<i64>,
+    pub end: Option<i64>,
 }
 
 /// Which pairs `node_similarity` scores, by the node parameters given.
@@ -1953,6 +2396,13 @@ impl Traversal {
             Traversal::GroupBetweenness { .. } => "group_betweenness",
             Traversal::MaximalCliques { .. } => "maximal_cliques",
             Traversal::Rewire { .. } => "rewire",
+            Traversal::TemporalReach { .. } => "temporal_reach",
+            Traversal::EarliestArrival { .. } => "earliest_arrival",
+            Traversal::Cascade { .. } => "cascade",
+            Traversal::CascadeSize { .. } => "cascade_size",
+            Traversal::Sir { .. } => "sir",
+            Traversal::InfluenceMaximization { .. } => "influence_maximization",
+            Traversal::VoteRank { .. } => "voterank",
         };
         lookup(name).expect("every traversal has a spec")
     }
@@ -1966,7 +2416,8 @@ impl Traversal {
         let seed = |s: Option<u64>| s.map_or(Value::Null, Value::UInt);
         Some(match (self, name) {
             (Traversal::Hop { steps, .. }, "steps")
-            | (Traversal::RandomWalk { steps, .. }, "steps") => Value::UInt(u64::from(*steps)),
+            | (Traversal::RandomWalk { steps, .. }, "steps")
+            | (Traversal::Sir { steps, .. }, "steps") => Value::UInt(u64::from(*steps)),
             (Traversal::Hop { per_seed, .. }, "per_seed") => Value::Bool(*per_seed),
             (Traversal::Hop { direction, .. }, "direction")
             | (Traversal::ShortestPath { direction }, "direction")
@@ -1987,7 +2438,14 @@ impl Traversal {
             | (Traversal::MixingMatrix { direction }, "direction")
             | (Traversal::BetweennessSubset { direction }, "direction")
             | (Traversal::EdgeBetweennessSubset { direction }, "direction")
-            | (Traversal::GroupBetweenness { direction, .. }, "direction") => {
+            | (Traversal::GroupBetweenness { direction, .. }, "direction")
+            | (Traversal::TemporalReach { direction, .. }, "direction")
+            | (Traversal::EarliestArrival { direction, .. }, "direction")
+            | (Traversal::Cascade { direction, .. }, "direction")
+            | (Traversal::CascadeSize { direction, .. }, "direction")
+            | (Traversal::Sir { direction, .. }, "direction")
+            | (Traversal::InfluenceMaximization { direction, .. }, "direction")
+            | (Traversal::VoteRank { direction, .. }, "direction") => {
                 Value::Str(direction_name(*direction))
             }
             (Traversal::GroupBetweenness { normalized, .. }, "normalized") => {
@@ -2065,6 +2523,23 @@ impl Traversal {
                 Value::Str(if *directed { "out" } else { "both" })
             }
             (Traversal::Rewire { seed, .. }, "seed") => Value::UInt(*seed),
+            (Traversal::Cascade { probability: x, .. }, "probability")
+            | (Traversal::CascadeSize { probability: x, .. }, "probability")
+            | (Traversal::InfluenceMaximization { probability: x, .. }, "probability")
+            | (Traversal::Sir { beta: x, .. }, "beta")
+            | (Traversal::Sir { gamma: x, .. }, "gamma") => Value::Float(f64::from_bits(*x)),
+            (Traversal::Cascade { runs: n, .. }, "runs")
+            | (Traversal::CascadeSize { runs: n, .. }, "runs")
+            | (Traversal::Sir { runs: n, .. }, "runs")
+            | (Traversal::InfluenceMaximization { runs: n, .. }, "runs")
+            | (Traversal::InfluenceMaximization { k: n, .. }, "k") => Value::UInt(u64::from(*n)),
+            (Traversal::Cascade { seed: s, .. }, "seed")
+            | (Traversal::CascadeSize { seed: s, .. }, "seed")
+            | (Traversal::Sir { seed: s, .. }, "seed")
+            | (Traversal::InfluenceMaximization { seed: s, .. }, "seed") => seed(*s),
+            (Traversal::VoteRank { k, .. }, "k") => {
+                k.map_or(Value::Null, |k| Value::UInt(u64::from(k)))
+            }
             (Traversal::Modularity { resolution }, "resolution") => {
                 Value::Float(f64::from_bits(*resolution))
             }
@@ -2133,9 +2608,26 @@ impl Traversal {
         })
     }
 
+    /// This call, over the edges of `window`, waiting at least `wait` between
+    /// two of them: the constants [`resolve`] does not see, as reading them
+    /// takes the type of the edges' times.
+    pub(super) fn timed(mut self, given: Window, wait: i64) -> Traversal {
+        match &mut self {
+            Traversal::TemporalReach { window, .. } => *window = given,
+            Traversal::EarliestArrival {
+                window,
+                min_transfer,
+                ..
+            } => (*window, *min_transfer) = (given, wait),
+            _ => {}
+        }
+        self
+    }
+
     /// The call as SQL would spell it, for `EXPLAIN`: the node arguments and
-    /// the weight as written, then every literal parameter.
-    pub fn display(&self, nodes: &[String], weight: Option<&str>) -> String {
+    /// the `expressions` given (the weight, or the times and the constants
+    /// they are compared with) as written, then every literal parameter.
+    pub fn display(&self, nodes: &[String], expressions: &[(&str, String)]) -> String {
         let mut nodes = nodes.iter();
         let parts: Vec<String> = self
             .spec()
@@ -2145,8 +2637,13 @@ impl Traversal {
                 if p.takes_nodes() {
                     return nodes.next().map(|n| format!("{} => {n}", p.name));
                 }
-                if p.is_weight() {
-                    return weight.map(|w| format!("{} => {w}", p.name));
+                if p.is_weight() || p.is_time() {
+                    let given = expressions.iter().find(|(name, _)| *name == p.name);
+                    return given.map(|(name, e)| format!("{name} => {e}"));
+                }
+                if p.name == "probability" && expressions.iter().any(|(name, _)| *name == "weight")
+                {
+                    return None;
                 }
                 self.value(p.name)
                     .map(|v| format!("{} => {}", p.name, sql_value(&v)))
@@ -2610,8 +3107,60 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             directed: direction("direction") == Direction::Out,
             seed: seed("seed").unwrap_or_else(super::generator::drawn_seed),
         },
+        "temporal_reach" => Traversal::TemporalReach {
+            direction: direction("direction"),
+            window: Window::default(),
+        },
+        "earliest_arrival" => Traversal::EarliestArrival {
+            direction: direction("direction"),
+            window: Window::default(),
+            min_transfer: 0,
+        },
+        "cascade" => Traversal::Cascade {
+            probability: float("probability").to_bits(),
+            direction: direction("direction"),
+            runs: count("runs"),
+            seed: seed("seed"),
+        },
+        "cascade_size" => Traversal::CascadeSize {
+            probability: float("probability").to_bits(),
+            direction: direction("direction"),
+            runs: count("runs"),
+            seed: seed("seed"),
+        },
+        "sir" => Traversal::Sir {
+            beta: float("beta").to_bits(),
+            gamma: float("gamma").to_bits(),
+            steps: count("steps"),
+            direction: direction("direction"),
+            runs: count("runs"),
+            seed: seed("seed"),
+        },
+        "influence_maximization" => Traversal::InfluenceMaximization {
+            k: count("k"),
+            probability: float("probability").to_bits(),
+            direction: direction("direction"),
+            runs: count("runs"),
+            seed: seed("seed"),
+        },
+        "voterank" => Traversal::VoteRank {
+            k: optional_count("k"),
+            direction: direction("direction"),
+        },
         other => unreachable!("no traversal {other}"),
     })
+}
+
+/// Refuses a `probability` given to a cascade beside a `weight`, which is one
+/// for each edge. `given` are the literal arguments.
+pub fn one_chance(spec: &TraversalSpec, given: &[(String, Literal)], weighted: bool) -> Result<()> {
+    if weighted && given.iter().any(|(name, _)| name == "probability") {
+        return Err(plan(format!(
+            "{}() takes probability => for every edge, or weight => for each its own, not both",
+            spec.name
+        )));
+    }
+    Ok(())
 }
 
 /// Run `traversal` over a graph. `nodes` holds, per node parameter in order,
@@ -2632,6 +3181,7 @@ pub fn batch(
     schema: Arc<Schema>,
 ) -> Result<RecordBatch> {
     let columns = Columns::all(schema);
+    let edge_columns: Vec<&[f64]> = weights.into_iter().collect();
     batch_masked(
         topology,
         ids,
@@ -2639,7 +3189,7 @@ pub fn batch(
         nodes,
         None,
         None,
-        weights,
+        &edge_columns,
         edge_row,
         &columns,
         None,
@@ -2659,6 +3209,8 @@ pub fn batch(
 /// (`all_shortest_paths`). `labels` are those of a call that takes them
 /// ([`TraversalParamType::Labels`]), and `node_weights` one weight per id of
 /// the nodes that were given them ([`TraversalParamType::WeightedNodes`]).
+/// `edge_columns` is the weights, if there are any, or the edges' times
+/// ([`super::times`]): one column, or their departures then their arrivals.
 /// `searched` is called once, when the search is done and only the columns
 /// are left to build, so a caller can time the two apart.
 #[allow(clippy::too_many_arguments)]
@@ -2669,13 +3221,14 @@ pub(crate) fn batch_masked(
     nodes: &[Vec<Option<u32>>],
     labels: Option<&NodeLabels>,
     node_weights: Option<&[f64]>,
-    weights: Option<&[f64]>,
+    edge_columns: &[&[f64]],
     edge_row: &dyn Fn(u32) -> u64,
     columns: &Columns,
     left_out: Option<&Masked>,
     searched: &mut dyn FnMut(),
 ) -> Result<(RecordBatch, Vec<Caveat>)> {
     let mut caveats = Vec::new();
+    let weights = edge_columns.first().copied();
     // A column, built when it is asked for.
     type Build<'a> = Box<dyn FnOnce() -> ArrayRef + 'a>;
     let node = |dense: Vec<u32>| -> Build { Box::new(move || ids.gather_user(&dense)) };
@@ -2881,6 +3434,215 @@ pub(crate) fn batch_masked(
                 },
             )?;
             (src.len(), vec![node(src), node(dst)])
+        }
+        Traversal::TemporalReach { direction, window } => {
+            let ty = columns.full().field(1).data_type().clone();
+            let at = edge_times(traversal.name(), edge_columns, mask, edge_row)?;
+            let table = Timetable {
+                times: at,
+                ready: |t| t,
+                start: window.start,
+                end: window.end,
+            };
+            let found = temporal_reach(topology, mask, &known(0), direction, &table);
+            // A seed's predecessor is null: its own id, nulled. So is its
+            // arrival, without a start.
+            let is_seed: BooleanArray = found
+                .predecessor
+                .iter()
+                .map(|p| Some(p.is_none()))
+                .collect();
+            let arrival = found.arrival.iter().zip(&found.predecessor);
+            let arrival = arrival.map(|(&t, p)| p.map_or(window.start, |_| Some(t)));
+            let arrival = times::column(arrival, &ty)?;
+            let before: Vec<u32> = found
+                .predecessor
+                .iter()
+                .zip(&found.node)
+                .map(|(p, v)| p.unwrap_or(*v))
+                .collect();
+            (
+                found.node.len(),
+                vec![
+                    node(found.node),
+                    Box::new(move || arrival),
+                    int(found.hops.into_iter().map(i64::from).collect()),
+                    Box::new(move || {
+                        nullif(&ids.gather_user(&before), &is_seed)
+                            .expect("a mask as long as the column")
+                    }),
+                ],
+            )
+        }
+        Traversal::EarliestArrival {
+            direction,
+            window,
+            min_transfer,
+        } => {
+            let ty = columns.full().field(4).data_type().clone();
+            let at = edge_times(traversal.name(), edge_columns, mask, edge_row)?;
+            let table = Timetable {
+                times: at,
+                ready: |t| times::after(t, min_transfer, &ty),
+                start: window.start,
+                end: window.end,
+            };
+            let one = |i: usize| nodes[i].first().copied().flatten();
+            // An id not in the graph is on no path.
+            let path = match (one(0), one(1)) {
+                (Some(s), Some(t)) => earliest_arrival(topology, mask, s, t, direction, &table),
+                _ => Default::default(),
+            };
+            let taken = |of: fn((i64, i64)) -> i64| {
+                times::column(path.edge.iter().map(|&e| Some(of((table.times)(e)))), &ty)
+            };
+            let (departure, arrival) = (taken(|t| t.0)?, taken(|t| t.1)?);
+            let rows: Vec<i64> = path.edge.iter().map(|&e| edge_row(e) as i64).collect();
+            let step = (0..rows.len() as i64).collect();
+            (
+                rows.len(),
+                vec![
+                    node(path.src),
+                    node(path.dst),
+                    int(rows),
+                    int(step),
+                    Box::new(move || departure),
+                    Box::new(move || arrival),
+                ],
+            )
+        }
+        Traversal::Cascade {
+            probability,
+            direction,
+            runs,
+            seed,
+        } => {
+            let chance = chance(traversal.name(), probability, weights)?;
+            let found = cascade(topology, mask, chance, &known(0), direction, runs, seed);
+            // An excluded node is not in the graph: no row.
+            let nodes: Vec<u32> = (0..topology.n_nodes() as u32)
+                .map(|o| topology.node_of_original(o))
+                .filter(|&v| left_out.is_none_or(|l| l.keeps(v)))
+                .collect();
+            let of = nodes.clone();
+            let found = Rc::new(found);
+            let counts = Rc::clone(&found);
+            let share = move || -> ArrayRef {
+                let share = |&v: &u32| f64::from(counts.reached[v as usize]) / f64::from(runs);
+                Arc::new(of.iter().map(share).collect::<Float64Array>())
+            };
+            let of = nodes.clone();
+            let step = move || -> ArrayRef {
+                let mean = |&v: &u32| {
+                    let (count, sum) = (found.reached[v as usize], found.steps[v as usize]);
+                    (count > 0).then(|| sum as f64 / f64::from(count))
+                };
+                Arc::new(of.iter().map(mean).collect::<Float64Array>())
+            };
+            (
+                nodes.len(),
+                vec![node(nodes), Box::new(share), Box::new(step)],
+            )
+        }
+        Traversal::CascadeSize {
+            probability,
+            direction,
+            runs,
+            seed,
+        } => {
+            let chance = chance(traversal.name(), probability, weights)?;
+            let sizes = cascade_sizes(topology, mask, chance, &known(0), direction, runs, seed);
+            let total: u64 = sizes.iter().map(|&s| u64::from(s)).sum();
+            let mean = total as f64 / f64::from(runs);
+            let squares: f64 = sizes.iter().map(|&s| (f64::from(s) - mean).powi(2)).sum();
+            let stddev = (runs > 1).then(|| (squares / f64::from(runs - 1)).sqrt());
+            let end = |s: Option<&u32>| vec![s.copied().map_or(0, i64::from)];
+            (
+                1,
+                vec![
+                    Box::new(move || Arc::new(Float64Array::from(vec![mean]))),
+                    Box::new(move || Arc::new(Float64Array::from(vec![stddev]))),
+                    int(end(sizes.iter().min())),
+                    int(end(sizes.iter().max())),
+                ],
+            )
+        }
+        Traversal::Sir {
+            beta,
+            gamma,
+            steps,
+            direction,
+            runs,
+            seed,
+        } => {
+            let (beta, gamma) = (f64::from_bits(beta), f64::from_bits(gamma));
+            let seeds = known(0);
+            let found = sir(
+                topology, mask, beta, gamma, &seeds, direction, steps, runs, seed,
+            );
+            // From what happened in each step to how many are in each state
+            // after it, summed over the runs and then divided.
+            let rows = steps as usize + 1;
+            let everyone = n_kept() as u64 * u64::from(runs);
+            let (mut infections, mut recoveries) = (0u64, 0u64);
+            let mut states = [vec![], vec![], vec![]];
+            for step in 0..rows {
+                infections += found.infections.get(step).unwrap_or(&0);
+                recoveries += found.recoveries.get(step).unwrap_or(&0);
+                let now = [everyone - infections, infections - recoveries, recoveries];
+                for (state, count) in states.iter_mut().zip(now) {
+                    state.push(count as f64 / f64::from(runs));
+                }
+            }
+            let mut builds = vec![int((0..rows as i64).collect())];
+            for state in states {
+                builds.push(Box::new(move || Arc::new(Float64Array::from(state))));
+            }
+            (rows, builds)
+        }
+        Traversal::InfluenceMaximization {
+            k,
+            probability,
+            direction,
+            runs,
+            seed,
+        } => {
+            let chance = chance(traversal.name(), probability, weights)?;
+            let keep = |v| left_out.is_none_or(|l| l.keeps(v));
+            let found =
+                influence_maximization(topology, mask, keep, chance, k, direction, runs, seed);
+            let found = found.map_err(|OutOfMemory(bytes)| {
+                DataFusionError::ResourcesExhausted(format!(
+                    "{}(runs => {runs}) needs {bytes} bytes, a bit for each node in each run, \
+                     and could not get them; use fewer runs",
+                    traversal.name()
+                ))
+            })?;
+            let mut total = 0;
+            let spread: Vec<f64> = found
+                .gain
+                .iter()
+                .map(|gain| {
+                    total += gain;
+                    total as f64 / f64::from(runs)
+                })
+                .collect();
+            let gain = found.gain.iter().map(|&g| g as f64 / f64::from(runs));
+            let gain: Vec<f64> = gain.collect();
+            (
+                gain.len(),
+                vec![
+                    int((1..=gain.len() as i64).collect()),
+                    node(found.node),
+                    Box::new(move || Arc::new(Float64Array::from(gain))),
+                    Box::new(move || Arc::new(Float64Array::from(spread))),
+                ],
+            )
+        }
+        Traversal::VoteRank { k, direction } => {
+            let elected = voterank(topology, mask, n_kept(), k, direction);
+            let rank = (1..=elected.len() as i64).collect();
+            (elected.len(), vec![int(rank), node(elected)])
         }
         Traversal::PersonalizedPageRank {
             damping,
@@ -3658,6 +4420,58 @@ fn partition(
     Ok(p)
 }
 
+/// The departure and the arrival of each edge, from its columns of times (see
+/// [`batch_masked`]), checked: no edge that `mask` keeps arrives before it
+/// departs.
+fn edge_times<'a>(
+    function: &str,
+    edge_columns: &[&'a [f64]],
+    mask: Option<&EdgeMask>,
+    edge_row: &dyn Fn(u32) -> u64,
+) -> Result<impl Fn(u32) -> (i64, i64) + 'a> {
+    let (departs, arrives) = match *edge_columns {
+        [both] => (both, both),
+        [departs, arrives] => (departs, arrives),
+        _ => {
+            return Err(DataFusionError::Internal(format!(
+                "{function}() was given no times"
+            )))
+        }
+    };
+    let at = move |e: u32| {
+        let of = |column: &[f64]| times::tick(column[e as usize]);
+        (of(departs), of(arrives))
+    };
+    if edge_columns.len() == 2 {
+        let backward = (0..departs.len() as u32).find(|&e| {
+            let (departs, arrives) = at(e);
+            arrives < departs && mask.is_none_or(|m| m.keep(e))
+        });
+        if let Some(e) = backward {
+            return Err(DataFusionError::Execution(format!(
+                "{function}(): an edge must not arrive before it departs, as row {} of the edge \
+                 table (from 0) does",
+                edge_row(e)
+            )));
+        }
+    }
+    Ok(at)
+}
+
+/// The probability a cascade's edges carry it with: `probability` (its bits),
+/// or a weight each, refused outside 0 to 1.
+fn chance<'a>(function: &str, probability: u64, weights: Option<&'a [f64]>) -> Result<Chance<'a>> {
+    let Some(weights) = weights else {
+        return Ok(Chance::Same(f64::from_bits(probability)));
+    };
+    match weights.iter().find(|p| !(0.0..=1.0).contains(*p)) {
+        Some(p) => Err(DataFusionError::Execution(format!(
+            "{function}(weight =>) must be a probability, between 0 and 1, for every edge; got {p}"
+        ))),
+        None => Ok(Chance::PerRow(weights)),
+    }
+}
+
 /// Refuses weights that are not finite numbers.
 fn finite_weights(function: &str, weights: Option<&[f64]>) -> Result<()> {
     if weights.is_some_and(|w| w.iter().any(|x| !x.is_finite())) {
@@ -4007,17 +4821,17 @@ mod tests {
     fn explain_spells_the_call() {
         let hop = call("hop", &[("steps", num("2"))]).unwrap();
         assert_eq!(
-            hop.display(&["[0]".into()], None),
+            hop.display(&["[0]".into()], &[]),
             "hop(seeds => [0], steps => 2, direction => 'out', per_seed => true)"
         );
         let path = call("shortest_path", &[]).unwrap();
         assert_eq!(
-            path.display(&["0".into(), "33".into()], Some("weight")),
+            path.display(&["0".into(), "33".into()], &[("weight", "weight".into())]),
             "shortest_path(source => 0, target => 33, weight => weight, direction => 'out')"
         );
         let distances = call("distances", &[("max_distance", num("2.5"))]).unwrap();
         assert_eq!(
-            distances.display(&["0".into()], None),
+            distances.display(&["0".into()], &[]),
             "distances(source => 0, direction => 'out', max_distance => 2.5)"
         );
     }

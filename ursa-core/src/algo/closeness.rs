@@ -85,16 +85,16 @@ impl NodeSlots for Linked {
 /// thread count, and each is built once. Scratch made per rayon split
 /// (`for_each_init`) is built again for every split, and a loop is split many
 /// more times than there are threads (URSA-82).
-struct ScratchPool<T>(Mutex<Vec<T>>);
+pub(super) struct ScratchPool<T>(Mutex<Vec<T>>);
 
 impl<T> ScratchPool<T> {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         ScratchPool(Mutex::new(Vec::new()))
     }
 
     /// Run `work` with a scratch from the pool, or a new one from `make` when
     /// every one is in use. `work` must leave it as it found it.
-    fn with<R>(&self, make: impl FnOnce() -> T, work: impl FnOnce(&mut T) -> R) -> R {
+    pub(super) fn with<R>(&self, make: impl FnOnce() -> T, work: impl FnOnce(&mut T) -> R) -> R {
         let popped = self.0.lock().unwrap().pop();
         let mut scratch = popped.unwrap_or_else(make);
         let result = work(&mut scratch);

@@ -13,6 +13,7 @@ use arrow::datatypes::{DataType, Float64Type};
 use super::call::Call;
 use super::spec::ColumnType;
 use super::stats;
+use crate::algo::{algebraic_connectivity, fiedler, SpectralParams};
 use crate::algo::{
     articulation_points_from, betweenness, betweenness_weighted, betweenness_with_endpoints,
     biconnected_components_from, bridges_from, closeness_directed, closeness_weighted_directed,
@@ -26,10 +27,14 @@ use crate::algo::{
 };
 use crate::algo::{attack, eigenvector, katz, strength, Attack, AttackOrder, PowerIteration};
 use crate::algo::{avg_neighbor_degree, hits, weighted_clustering};
+use crate::algo::{coloring, independent_set, ColoringStrategy};
 use crate::algo::{constraint, effective_size, local_bridges_from, local_efficiency};
 use crate::algo::{directed_triangles, dyad_census, node_reciprocity};
 use crate::algo::{edge_support, truss_number, EdgeCounts};
 use crate::algo::{fastrp, FastRpParams};
+use crate::algo::{
+    flow_hierarchy, reaching_centrality, trophic_incoherence, trophic_levels, Reaching,
+};
 use crate::algo::{
     keep_community_numbers, label_propagation_from, label_propagation_weighted, louvain_levels,
     Labels, LouvainLevels, NO_LABEL,
@@ -170,6 +175,28 @@ pub enum Caveat {
         left_out: u64,
         edges: u64,
     },
+    /// `nodes` of the graph's `of` have no trophic level, so `trophic_level`
+    /// gave them NULL, or `trophic_incoherence` gave NULL for the graph.
+    NoTrophicLevel {
+        function: &'static str,
+        nodes: usize,
+        of: usize,
+    },
+    /// `reaching_centrality` or `global_reaching_centrality`, with `sample`
+    /// not given, looked for `targets` of the graph's `nodes`: it was too
+    /// large for the exact counts by default.
+    ReachingSampled {
+        function: &'static str,
+        targets: usize,
+        nodes: usize,
+    },
+    /// `fiedler` found `components` connected components, `alone` of them a
+    /// single node, and gave each its own vector.
+    ComponentsApart {
+        function: &'static str,
+        components: usize,
+        alone: usize,
+    },
     /// `triad_census` counted `count` triads of the type `triad`, too many
     /// for its `Int64` column, which has a null in their place.
     TriadsPastInt64 { triad: &'static str, count: u128 },
@@ -184,6 +211,9 @@ impl fmt::Display for Caveat {
             } => {
                 let (what, unit) = match *function {
                     "label_propagation" => ("its labels were still changing", "sweep"),
+                    "trophic_level" => ("its levels can be far off", "iteration"),
+                    "trophic_incoherence" => ("it can be far off", "iteration"),
+                    "algebraic_connectivity" => ("its value is too large", "iteration"),
                     _ => ("its scores are approximate", "iteration"),
                 };
                 let unit = match iterations {
@@ -252,6 +282,48 @@ impl fmt::Display for Caveat {
                 f,
                 "{function}() left out {left_out} of {edges} edges, with an end that has no value"
             ),
+            Caveat::NoTrophicLevel {
+                function,
+                nodes,
+                of,
+            } => {
+                let have = if *nodes == 1 { "has" } else { "have" };
+                let what = match *function {
+                    "trophic_level" => "its level is NULL there",
+                    _ => "it is NULL",
+                };
+                write!(
+                    f,
+                    "{function}(): {nodes} of {of} nodes {have} no trophic level, so {what}: each \
+                     is on or after a cycle that no path enters from a node with no incoming edge"
+                )
+            }
+            Caveat::ReachingSampled {
+                function,
+                targets,
+                nodes,
+            } => write!(
+                f,
+                "{function}() is an estimate, from which of {targets} of the {nodes} nodes each \
+                 node reaches; pass sample => 1.0 for the exact value, which can take long on a \
+                 graph this large"
+            ),
+            Caveat::ComponentsApart {
+                function,
+                components,
+                alone,
+            } => {
+                let alone = match alone {
+                    0 => String::new(),
+                    n => format!(" ({n} a node alone, which has NULL)"),
+                };
+                write!(
+                    f,
+                    "{function}(): the graph is in {components} connected components{alone}, so \
+                     each has a vector of its own, and the signs split each in two, not the \
+                     graph; connected_components() says which node is in which"
+                )
+            }
             Caveat::TriadsPastInt64 { triad, count } => write!(
                 f,
                 "triad_census() found {count} triads of type {triad}, more than an Int64 holds, \
@@ -754,6 +826,33 @@ impl<'a> Evaluator<'a> {
                     Arc::new(UInt32Array::from(rows.span)),
                 ]
             }
+            Call::TrophicLevel { max_iter, tol } => {
+                let run = trophic_levels(topo, weights, mask, max_iter, tol);
+                let without = run.levels.iter().filter(|x| x.is_none()).count();
+                self.say_trophic(call.name(), without, run.converged, run.iterations);
+                one(Arc::new(Float64Array::from(run.levels)))
+            }
+            Call::TrophicIncoherence { max_iter, tol } => {
+                let run = trophic_incoherence(topo, weights, mask, max_iter, tol);
+                let without = run.without_level;
+                // NULL already says all there is to say of the rest.
+                let converged = run.converged || run.value.is_none();
+                self.say_trophic(call.name(), without, converged, run.iterations);
+                one(Arc::new(Float64Array::from(vec![run.value])))
+            }
+            Call::FlowHierarchy => one(Arc::new(Float64Array::from(vec![flow_hierarchy(
+                topo, weights, mask,
+            )]))),
+            Call::ReachingCentrality { direction, sample } => {
+                let run = reaching_centrality(topo, mask, direction, sample);
+                self.say_if_sampled(call.name(), sample, &run);
+                one(Arc::new(Float64Array::from(run.scores)))
+            }
+            Call::GlobalReachingCentrality { direction, sample } => {
+                let run = reaching_centrality(topo, mask, direction, sample);
+                self.say_if_sampled(call.name(), sample, &run);
+                one(Arc::new(Float64Array::from(vec![run.global()])))
+            }
             Call::Constraint => {
                 let scores = constraint(topo, weights, mask);
                 one(Arc::new(Float64Array::from(scores)))
@@ -767,6 +866,18 @@ impl<'a> Evaluator<'a> {
             }
             Call::LocalEfficiency => {
                 one(Arc::new(Float64Array::from(local_efficiency(topo, mask))))
+            }
+            Call::Coloring { strategy } => {
+                let strategy = match strategy {
+                    "smallest_last" => ColoringStrategy::SmallestLast,
+                    "dsatur" => ColoringStrategy::Dsatur,
+                    _ => ColoringStrategy::LargestFirst,
+                };
+                one(Arc::new(UInt32Array::from(coloring(topo, mask, strategy))))
+            }
+            Call::IndependentSet { seed } => {
+                let chosen = independent_set(topo, mask, seed);
+                one(Arc::new(BooleanArray::from(chosen)))
             }
             Call::Closeness {
                 direction,
@@ -1023,6 +1134,51 @@ impl<'a> Evaluator<'a> {
                 self.say_if_not_converged("katz", &run);
                 one(Arc::new(Float64Array::from(run.scores)))
             }
+            Call::Fiedler {
+                max_iter,
+                tol,
+                seed,
+            } => {
+                let params = SpectralParams {
+                    max_iter,
+                    tol,
+                    seed,
+                };
+                let run = fiedler(topo, weights, mask, params);
+                if run.components > 1 {
+                    self.caveats.push(Caveat::ComponentsApart {
+                        function: "fiedler",
+                        components: run.components,
+                        alone: run.vector.iter().filter(|x| x.is_none()).count(),
+                    });
+                }
+                if !run.converged {
+                    self.caveats.push(Caveat::NotConverged {
+                        function: "fiedler",
+                        iterations: run.iterations,
+                    });
+                }
+                one(Arc::new(Float64Array::from(run.vector)))
+            }
+            Call::AlgebraicConnectivity {
+                max_iter,
+                tol,
+                seed,
+            } => {
+                let params = SpectralParams {
+                    max_iter,
+                    tol,
+                    seed,
+                };
+                let run = algebraic_connectivity(topo, weights, mask, params);
+                if !run.converged {
+                    self.caveats.push(Caveat::NotConverged {
+                        function: "algebraic_connectivity",
+                        iterations: run.iterations,
+                    });
+                }
+                one(Arc::new(Float64Array::from(vec![run.value])))
+            }
             Call::Robustness { order, seed } => {
                 let order = match order {
                     "adaptive" => AttackOrder::Adaptive,
@@ -1141,6 +1297,42 @@ impl<'a> Evaluator<'a> {
             (Direction::Both, None) => run(self.symmetric(), None, None),
             (Direction::In, w) => run(self.transposed(), w, mask),
             (Direction::Out, w) => run(self.topo, w, mask),
+        }
+    }
+
+    /// The caveats of a trophic function: `without` of the nodes have no
+    /// level, or the levels are not final.
+    fn say_trophic(
+        &mut self,
+        function: &'static str,
+        without: usize,
+        converged: bool,
+        iterations: u32,
+    ) {
+        if without > 0 {
+            self.caveats.push(Caveat::NoTrophicLevel {
+                function,
+                nodes: without,
+                of: self.topo.n_nodes(),
+            });
+        }
+        if !converged {
+            self.caveats.push(Caveat::NotConverged {
+                function,
+                iterations,
+            });
+        }
+    }
+
+    /// A caveat for a reaching centrality that is an estimate the caller did
+    /// not ask for.
+    fn say_if_sampled(&mut self, function: &'static str, sample: Option<f64>, run: &Reaching) {
+        if sample.is_none() && !run.is_exact() {
+            self.caveats.push(Caveat::ReachingSampled {
+                function,
+                targets: run.targets,
+                nodes: run.scores.len(),
+            });
         }
     }
 
