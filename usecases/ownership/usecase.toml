@@ -61,7 +61,7 @@ group = "opensanctions"
 name = "OpenSanctions default dataset (FollowTheMoney entities)"
 url = "https://data.opensanctions.org/datasets/{yyyymmdd}/default/entities.ftm.json"
 licence = "CC BY-NC 4.0, NON-COMMERCIAL USE ONLY; commercial use needs a licence from OpenSanctions: https://www.opensanctions.org/licensing/"
-snapshot = "not taken yet"
+snapshot = "2026-12-25, version 20261225185446-jdw (rebuilt daily, so the next download differs)"
 sha256 = ""
 file = "entities.ftm.json"
 manual = false
@@ -82,7 +82,7 @@ data = "sample"
 machine = "any laptop, seconds; CI"
 
 [sizes.mid]
-what = "All of GLEIF, 3.5M entities. With the UK register and OpenSanctions as well, if they have been fetched (not run yet)"
+what = "All of GLEIF, 3.5M entities. With the UK register (not run yet) and OpenSanctions (run once: 3.6M nodes, 605k edges) as well, if they have been fetched"
 data = "<cache>/mid"
 machine = "4 CPUs and 16 GB: prep.py took 2 minutes and 1.4 GB, the nine GLEIF queries 5 seconds and under 1 GB. Not measured with the other two sources"
 
