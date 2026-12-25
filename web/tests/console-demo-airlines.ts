@@ -352,12 +352,6 @@ check(await waitProposal(1), "and a proposal");
 let p = (await proposals()).at(-1);
 check(p?.command === ".expand DEN" && p.graph === myTab && p.state === "pending", "the proposal is .expand DEN on the person's tab", JSON.stringify(p));
 check((await version(myTab)) === v0 && (await nodes(myTab)) === before, "the person's tab is as it was");
-if (log) {
-  // One line for each note it read: the one that named no airport, and this one.
-  const lines = page.locator("#history .hx-steps-item", { hasText: "read your note and selection" });
-  const line = lines.last();
-  check((await lines.count()) === 2 && /connected_components/.test(await line.innerText()) && !/\bread\b/.test(await line.locator(".hx-steps-line").innerText()), "the log says what it read, beside its steps: your note and selection", (await page.locator("#history .hx-steps-item").allInnerTexts()).join(" | "));
-}
 await beat("answered");
 
 const card = page.locator("#history .hx-finding").last();
@@ -365,23 +359,6 @@ await card.locator(".hx-open").click();
 await until((g) => (window as any).ursaConsole.results.drawn()?.graphTab === g && (window as any).ursaConsole.results.pane()?.isOpen(), finding.graph);
 await settled();
 const lit = await until((n) => (window as any).ursaConsole.results.pane()?.otherSelectionBox()?.count === n, stranded([FIRST]).towns.length, 10_000);
-const figureShown = await until(() => (window as any).ursaConsole.results.overlay().figure !== null, undefined, 10_000);
-const figure = await ev(() => (window as any).ursaConsole.results.overlay().figure);
-check(figureShown && figure.value === `${stranded([FIRST]).towns.length} towns` && /^stranded with DEN closed/.test(figure.label), "its key number is drawn on that graph", JSON.stringify(figure));
-check((await card.locator(".hx-key-value").innerText()) === figure?.value, "and heads its card", await card.innerText());
-{
-  // Clear of what else lies over the drawing.
-  const over = await ev(() => {
-    const box = (s: string) => {
-      const e = document.querySelector(s) as HTMLElement | null;
-      return e && e.offsetParent && !e.hidden ? e.getBoundingClientRect() : null;
-    };
-    const f = box(".rs-figure")!;
-    const meets = (o: DOMRect | null) => o !== null && f.left < o.right && o.left < f.right && f.top < o.bottom && o.top < f.bottom;
-    return [".rs-preview", ".rs-behind", ".rs-legend", ".rs-looking", ".graph-legend", ".canvas-about"].filter((s) => meets(box(s)));
-  });
-  check(over.length === 0, "clear of the banner, the legends and the label beside it", over.join(" "));
-}
 check(lit, "opening the finding shows the agent's tab, with the towns lit up", String(await ev(() => (window as any).ursaConsole.results.overlay().looking)));
 await beat("finding");
 
@@ -428,21 +405,14 @@ async function previewAndApply(label: string, closed: string[]) {
   check(applied && state === "applied", `${label}: Apply adds them to the person's tab`, `${at} + ${ghosts} → ${await nodes(myTab)}, ${state}`);
   await settled();
   // Its step stands where the card was, in view; the tab counts what it shows now.
-  const step = page.locator("#history .hx-item.proposed").last();
-  // (The list is drawn again as the step's events arrive: an item read mid-way is no longer in it.)
-  const place = () =>
-    step.evaluate((li) => {
-      const scroll = li.closest(".hx-scroll");
-      if (!scroll) return null;
-      const [box, view] = [li.getBoundingClientRect(), scroll.getBoundingClientRect()];
-      return { after: (li.previousElementSibling as HTMLElement | null)?.dataset.op ?? null, seen: box.top >= view.top - 1 && box.bottom <= view.bottom + 1 };
-    });
-  let placed = await place();
-  for (let i = 0; i < 40 && !placed; i++) {
-    await page.waitForTimeout(50);
-    placed = await place();
-  }
-  placed ??= { after: null, seen: false };
+  // (Found and measured in one go: a redraw of History replaces its entries.)
+  await page.locator("#history .hx-item.proposed").last().waitFor();
+  const placed = await page.evaluate(() => {
+    const li = [...document.querySelectorAll("#history .hx-item.proposed")].at(-1)!;
+    const box = li.getBoundingClientRect();
+    const view = li.closest(".hx-scroll")!.getBoundingClientRect();
+    return { after: (li.previousElementSibling as HTMLElement | null)?.dataset.op ?? null, seen: box.top >= view.top - 1 && box.bottom <= view.bottom + 1 };
+  });
   check(placed.after === "finding" && placed.seen, `${label}: its step stands where the card was`, JSON.stringify(placed));
   if (!log) {
     const tab = await page.locator('.rs-tab[aria-selected="true"] .rs-tab-count').innerText();

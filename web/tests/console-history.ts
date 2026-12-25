@@ -157,7 +157,8 @@ const canvas = page.locator("#results-graph-stage canvas");
 const box = (await canvas.boundingBox())!;
 const at = await page.evaluate((id) => (window as any).ursaConsole.results.pane().view().nodePlace(id), target);
 await page.mouse.dblclick(box.x + at.x, box.y + at.y);
-const stepped = await waitEntry(page, (e) => e.op === "graph.explore" && e.state === "done" && e.summary.startsWith(".expand "), null, 30_000);
+// The entry is there from the step's start; its nodes and drawing are known once it ends.
+const stepped = await waitEntry(page, (e) => e.op === "graph.explore" && e.summary.startsWith(".expand ") && e.state !== "running", null, 30_000);
 const all = await entries(page);
 const step = all.find((e: any) => e.op === "graph.explore");
 const opened = all.find((e: any) => e.op === "graph.open");
@@ -179,8 +180,6 @@ check(
   JSON.stringify(q1),
 );
 // As shown: the query's row, the drawing under it, the step under that.
-// (The list is drawn a frame after its entries change.)
-await page.waitForFunction(() => [...document.querySelectorAll("#history .hx-row")].some((r) => (r as HTMLElement).innerText.startsWith(".expand")), null, { timeout: 5_000 }).catch(() => {});
 const shown = await page.evaluate(() => {
   const hist = document.getElementById("history")!;
   const rows = [...hist.querySelectorAll(".hx-row")].map((r) => ({ depth: r.closest(".hx-item")!.className.match(/depth-(\d)/)![1], text: (r as HTMLElement).innerText.replace(/\s+/g, " ") }));
@@ -289,12 +288,6 @@ check(rerun && newest?.sql === Q1 && (await offer.count()) === 0, "Run again run
 
 // ---------------------------------------------------------------- keyboard
 
-// (The rerun's entry is in the list first: one that comes later would be after the row End went to.)
-await page.waitForFunction((q) => {
-  const all = (window as any).ursaConsole.record.entries();
-  const last = all.at(-1);
-  return last?.summary === q && last.state === "done" && document.querySelector(`#history .hx-item[data-id="${last.id}"]:not(.running)`);
-}, Q1, { timeout: 5_000 }).catch(() => {});
 await page.locator("#history .hx-row").first().focus();
 await page.keyboard.press("End");
 const atEnd = await page.evaluate(() => {
