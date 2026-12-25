@@ -466,7 +466,12 @@ fn reference(rows: &[serde_json::Value]) -> String {
          edge, for the paths between two sets of nodes, and `group_betweenness` one row. \
          `maximal_cliques` returns a row per clique and member. \
          `global_min_cut` returns the side of each node of the whole graph's lightest cut. \
+         `temporal_reach` and `earliest_arrival` follow edges with times, in an order the times \
+         allow. \
          `rewire` returns the edges of a random graph with the same degrees. \
+         `cascade`, `cascade_size` and `sir` simulate a spread from some nodes, and return a row \
+         per node, one row and a row per step; `influence_maximization` and `voterank` return \
+         the nodes they choose, in order. \
          `algorithms` runs several per-node functions in one call. A generator takes no graph: \
          it returns the edges of a random one, to define a graph over.\n\n\
          A parameter's default is the SQL literal used when the parameter is left out. \
@@ -474,7 +479,9 @@ fn reference(rows: &[serde_json::Value]) -> String {
          of them, quoted: `direction => 'both'`. An `expression` parameter takes an \
          expression over the edge table's columns: `weight => log10(1 + weight)`, or for \
          an `attribute` over the node table's. A `query` parameter takes a \
-         subquery in parentheses.\n\n\
+         subquery in parentheses. A `time` parameter takes a constant of the type of the edges' \
+         times, and a `number or interval` parameter a length of time: `INTERVAL '10 minutes'`, or \
+         a number where the times are numbers.\n\n\
          A `node ids` or `node id` parameter takes integers or strings: a list, a query of \
          one column, or one value. On a graph with integer ids, a string must be an integer, \
          such as `'7'`; floats (even `2.0`), booleans and dates are refused. On a graph with \

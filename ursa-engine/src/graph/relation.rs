@@ -59,7 +59,7 @@ use datafusion::catalog::view::ViewTable;
 use datafusion::catalog::CatalogProviderList;
 use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::common::SchemaError;
-use datafusion::common::{Column, DFSchema, TableReference};
+use datafusion::common::{Column, DFSchema, ScalarValue, TableReference};
 use datafusion::datasource::listing::ListingTable;
 use datafusion::datasource::MemTable;
 use datafusion::error::{DataFusionError, Result};
@@ -92,15 +92,17 @@ use super::functions::{
 use super::generator::{self, Argument};
 use super::kernels;
 use super::node::{
-    endpoint_id_type, weight_column, Excluded, GraphAlgorithmNode, GraphTraversalNode, Output,
-    WEIGHTED_DESTINATION, WEIGHTED_SOURCE,
+    endpoint_id_type, time_column, weight_column, Excluded, GraphAlgorithmNode, GraphTraversalNode,
+    Output, WEIGHTED_DESTINATION, WEIGHTED_SOURCE,
 };
 use super::partition::{self, Partition};
 use super::path_search::{PathColumns, PathSearchNode, Search};
 use super::provenance;
 use super::schema_metadata::SchemaMetadataNode;
+use super::times;
 use super::traversal::{
-    self, Traversal, TraversalParam, TraversalParamType, TraversalSpec, LABELS_QUERY, PAIRS_QUERY,
+    self, Traversal, TraversalParam, TraversalParamType, TraversalSpec, Window, LABELS_QUERY,
+    PAIRS_QUERY,
 };
 use super::{GraphDef, GraphRegistry, PropertyGraph, VertexTable};
 
@@ -711,6 +713,8 @@ fn traversal_node(
     let f = spec.name;
     let mut attribute: Option<ast::Expr> = None;
     let mut weights = WeightSet::new(edges.schema().as_ref().clone());
+    let mut expressions: Vec<(&'static str, String)> = Vec::new();
+    let mut times: Vec<(&'static TraversalParam, ast::Expr)> = Vec::new();
     let mut literals = Vec::new();
     let node_params: Vec<&TraversalParam> = spec.node_params().collect();
     let mut nodes: Vec<Option<ast::Expr>> = vec![None; node_params.len()];
@@ -748,7 +752,15 @@ fn traversal_node(
         } else if param.is_attribute() {
             attribute = Some(expr).filter(|e| !is_null(e));
         } else if param.is_weight() {
-            weights.add(f, expr, context)?;
+            let written = expr.to_string();
+            if weights.add(f, expr, context)?.is_some() {
+                expressions.push((param.name, written));
+            }
+        } else if param.is_time() {
+            if !is_null(&expr) {
+                expressions.push((param.name, expr.to_string()));
+                times.push((param, expr));
+            }
         } else {
             let arg = FunctionArgExpr::Expr(expr);
             let value = literal(&arg).ok_or_else(|| {
@@ -781,13 +793,21 @@ fn traversal_node(
             _ => {}
         }
     }
+    let timing = match spec.takes_times() {
+        true => Some(edge_times(spec, times, &mut weights, context)?),
+        false => None,
+    };
     let edges = edge_inputs(graph, edges, vertices, weights)?;
     let given_nodes: Vec<bool> = nodes.iter().map(Option::is_some).collect();
+    traversal::one_chance(spec, &literals, !edges.weights.is_empty())?;
     let mut traversal =
         traversal::resolve(spec, &literals)?.given(&given_nodes, !edges.weights.is_empty())?;
     // `find_cycle`'s optional source: given, or anywhere.
     if let Traversal::FindCycle { from_source } = &mut traversal {
         *from_source = given_nodes[0];
+    }
+    if let Some((window, wait)) = timing {
+        traversal = traversal.timed(window, wait);
     }
     // The node ids are checked against the graph's id type as they are
     // planned, so the id type comes first.
@@ -838,7 +858,7 @@ fn traversal_node(
         Arc::new(edges.input),
         edges.weighted,
         edges.vertices,
-        edges.weights.into_iter().next(),
+        expressions,
         inputs,
         written,
         from_query,
@@ -1431,13 +1451,133 @@ fn no_such_function(name: &str, prefix: &str, candidates: Vec<&str>) -> DataFusi
     plan(format!("{prefix}there is no graph function '{name}'{hint}"))
 }
 
-/// The distinct weight expressions of one node, over its edge table.
+/// The edges' times and the constants they are compared with, of a call to
+/// `spec` given `args` (none NULL): the times' columns are added to
+/// `columns`, planned over the edge table and of one type, and the constants
+/// read as values of it.
+fn edge_times(
+    spec: &'static TraversalSpec,
+    args: Vec<(&'static TraversalParam, ast::Expr)>,
+    columns: &mut WeightSet,
+    context: &mut dyn RelationPlannerContext,
+) -> Result<(Window, i64)> {
+    let f = spec.name;
+    let (mut given, constants): (Vec<_>, Vec<_>) = args
+        .into_iter()
+        .partition(|(p, _)| p.ty == TraversalParamType::Time);
+    // Departures come before arrivals, as the spec has them.
+    given.sort_by_key(|(p, _)| spec.params.iter().position(|q| q.name == p.name));
+    let names: Vec<&str> = given.iter().map(|(p, _)| p.name).collect();
+    match names[..] {
+        ["time"] | ["departs", "arrives"] => {}
+        _ if spec.param("departs").is_some() => {
+            let got = match names.is_empty() {
+                true => String::new(),
+                false => format!("; got '{}'", names.join("' and '")),
+            };
+            return Err(plan(format!(
+                "{f}() needs the edges' times: 'time', or 'departs' and 'arrives' for edges that \
+                 take time to cross{got}"
+            )));
+        }
+        _ => {
+            return Err(traversal::missing_param(
+                spec,
+                spec.param("time").expect("times"),
+            ))
+        }
+    }
+    let mut planned = Vec::with_capacity(given.len());
+    for (p, expr) in given {
+        let written = expr.to_string();
+        let argument = format!("{f}({} => {written})", p.name);
+        let expr = context.sql_to_expr(expr, &columns.schema);
+        let (expr, of) = expr
+            .and_then(|e| e.get_type(&columns.schema).map(|t| (e, t)))
+            .map_err(|e| {
+                plan(format!(
+                    "{argument}: {}",
+                    crate::user_message(&e).replace('\n', " ")
+                ))
+            })?;
+        let ty = times::read_as(&of).ok_or_else(|| {
+            plan(format!(
+                "{argument}: a time must be a number, a date, a timestamp or a time of day; the \
+                 expression is of type {of} (CAST it, such as CAST({written} AS TIMESTAMP))"
+            ))
+        })?;
+        planned.push((expr, of, ty, written));
+    }
+    let mut ty = planned[0].2.clone();
+    if let Some((_, _, other, _)) = planned.get(1) {
+        ty = times::common(&ty, other).ok_or_else(|| {
+            plan(format!(
+                "{f}(): 'departs' is of type {ty} and 'arrives' of type {other}, which do not \
+                 compare"
+            ))
+        })?;
+    }
+    columns.times = true;
+    for (expr, of, _, written) in planned {
+        let expr = match of == ty {
+            true => expr,
+            false => expr.cast_to(&ty, &columns.schema)?,
+        };
+        columns.exprs.push(expr);
+        columns.written.push(written);
+    }
+    let (mut window, mut wait) = (Window::default(), 0);
+    for (p, expr) in constants {
+        let argument = format!("{f}({} => {expr})", p.name);
+        let value = constant(&argument, expr, context)?;
+        match p.name {
+            "start" => window.start = times::bound(&argument, &value, &ty, times::End::First)?,
+            "end" => window.end = times::bound(&argument, &value, &ty, times::End::Last)?,
+            _ => wait = times::wait_ticks(&argument, &value, &ty)?,
+        }
+    }
+    Ok((window, wait))
+}
+
+/// The value of `expr`, which must be a constant: no column, no subquery, and
+/// nothing that changes from run to run, such as `now()`, as the statement may
+/// be planned once and run later. `argument` is how messages name it.
+fn constant(
+    argument: &str,
+    expr: ast::Expr,
+    context: &mut dyn RelationPlannerContext,
+) -> Result<ScalarValue> {
+    let not_constant = |why: String| plan(format!("{argument} must be a constant{why}"));
+    let because = |e: DataFusionError| {
+        not_constant(format!(": {}", crate::user_message(&e).replace('\n', " ")))
+    };
+    let empty = Arc::new(DFSchema::empty());
+    let simplifier = ExprSimplifier::new(
+        SimplifyContext::builder()
+            .with_schema(Arc::clone(&empty))
+            .build(),
+    );
+    let folded = context
+        .sql_to_expr(expr, &empty)
+        .and_then(|e| simplifier.coerce(e, &empty))
+        .and_then(|e| simplifier.simplify(e))
+        .map_err(because)?;
+    match folded {
+        Expr::Literal(value, _) => Ok(value),
+        _ => Err(not_constant(String::new())),
+    }
+}
+
+/// The distinct weight expressions of one node, over its edge table, or the
+/// edges' times ([`edge_times`]).
 struct WeightSet {
     /// The edge table's schema, which a weight expression is planned against.
     schema: DFSchema,
     exprs: Vec<Expr>,
     /// Each expression as written, for `EXPLAIN`.
     written: Vec<String>,
+    /// Whether the expressions are times, not weights.
+    times: bool,
 }
 
 impl WeightSet {
@@ -1446,6 +1586,7 @@ impl WeightSet {
             schema,
             exprs: Vec::new(),
             written: Vec::new(),
+            times: false,
         }
     }
 
@@ -1852,13 +1993,12 @@ fn edge_inputs(
             source.clone().alias(WEIGHTED_SOURCE),
             destination.clone().alias(WEIGHTED_DESTINATION),
         ];
-        exprs.extend(
-            weights
-                .exprs
-                .into_iter()
-                .enumerate()
-                .map(|(i, e)| e.alias(weight_column(i))),
-        );
+        exprs.extend(weights.exprs.into_iter().enumerate().map(|(i, e)| {
+            e.alias(match weights.times {
+                true => time_column(i),
+                false => weight_column(i),
+            })
+        }));
         Some(Arc::new(
             LogicalPlanBuilder::from(edges).project(exprs)?.build()?,
         ))
