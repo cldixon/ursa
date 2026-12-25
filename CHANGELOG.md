@@ -12,6 +12,20 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ## [Unreleased]
 
+### Added
+
+- **The most central nodes of a large graph: `closeness_top_k` and
+  `harmonic_top_k`** (URSA-218). The first k rows of `closeness` and
+  `harmonic`, ordered by score, without scoring every node: a node's search
+  stops once its score cannot be among the k best. The scores are the exact
+  functions' to the bit, ties go to the first in the graph's node order, and
+  the result is the same on any number of threads
+  (`ursa-engine/tests/round15_top_closeness.rs`):
+  - `closeness_top_k(g, k => 10, weight => ..., direction => 'out',
+    wf_improved => true)`: `(rank, id, closeness)`.
+  - `harmonic_top_k(g, k => 10, weight => ..., direction => 'out')`: `(rank,
+    id, harmonic)`.
+
 ## [0.17.0] — 2026-12-25
 
 ### Added
