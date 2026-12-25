@@ -25,7 +25,9 @@
 // - `demo-airlines`: tests/console-demo-airlines.ts (the demo of
 //   usecases/airlines/console-demo, start to finish, in the log layout and in
 //   the workspace, on the in-repo sample;
-//   it needs python3).
+//   it needs python3);
+// - `demo-airlines-params`: tests/console-demo-airlines-params.ts (that demo's
+//   month slider and passengers / freight toggle: query parameters).
 //
 // Each starts `ursa serve` itself (eight of them on a root of their own), so
 // each runs as a process of its own, on a port of its own: the first on PORT,
@@ -58,6 +60,7 @@ const SUITES: Record<string, string> = {
   workspace: "console-workspace.ts",
   log: "console-log.ts",
   "demo-airlines": "console-demo-airlines.ts",
+  "demo-airlines-params": "console-demo-airlines-params.ts",
 };
 /** A suite that has not finished in this long has hung. */
 const TIMEOUT_MS = 15 * 60_000;
