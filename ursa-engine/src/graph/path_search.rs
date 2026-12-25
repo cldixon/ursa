@@ -33,6 +33,16 @@
 //! every target has all its paths: `ANY SHORTEST` from one node to another
 //! looks no further than the target.
 //!
+//! ## A condition on the edges
+//!
+//! `-[e WHERE e.amount > 100]->*` keeps the paths whose every edge satisfies
+//! the condition ([`EdgeFilter`]). The search runs on the edge table's own
+//! index, the one a search without a condition uses, and passes over the
+//! edges the condition does not keep: the graph's nodes and the edges' rows
+//! are those of the whole edge table. The condition is evaluated once over
+//! the edge rows, and the edges kept are remembered with the index in the
+//! session, under the condition's own key.
+//!
 //! ## Which paths
 //!
 //! The search runs from each start node: every node of the left end's
@@ -107,7 +117,7 @@ use datafusion::error::{DataFusionError, Result};
 use datafusion::logical_expr::{Expr, LogicalPlan, UserDefinedLogicalNodeCore};
 use rustc_hash::FxHashMap;
 use ursa_core::id_map::string_views;
-use ursa_core::{IdMap, Topology};
+use ursa_core::{EdgeMask, IdMap, Topology};
 
 use super::node::{check_vertices, endpoint_id_type};
 use super::pattern::{Direction, Mode, Quantifier, Selector};
@@ -219,11 +229,25 @@ pub fn schema(id_type: &DataType, columns: PathColumns) -> Schema {
     Schema::new(fields)
 }
 
+/// The condition every edge of a searched path must satisfy.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EdgeFilter {
+    /// The edge table's rows as a weighted node reads them: the endpoints,
+    /// and one weight ([`super::node::weight_column`]) that is 1 for an edge
+    /// that satisfies the condition and 0 for one that does not.
+    pub edges: Arc<LogicalPlan>,
+    /// The condition, as written.
+    pub written: String,
+}
+
 /// A search on a graph's index, as a logical plan node. Its inputs:
 ///
 /// 1. the edge table's rows, projected to the endpoints (the plan the index
 ///    is built from, as for a traversal);
-/// 2. the start nodes: one column of keys, each once.
+/// 2. the vertex tables' keys, if the graph has them;
+/// 3. the edge rows with the condition on them, if there is one;
+/// 4. the start nodes: one column of keys, each once;
+/// 5. the target nodes, if they are known.
 #[derive(Debug, Clone)]
 pub struct PathSearchNode {
     pub graph: String,
@@ -233,6 +257,8 @@ pub struct PathSearchNode {
     /// The keys of the vertex tables the edges connect, one column, when they
     /// have them: the graph's nodes, as an algorithm's (#311).
     pub vertices: Option<Arc<LogicalPlan>>,
+    /// The condition on the edges, if there is one.
+    pub filter: Option<EdgeFilter>,
     pub starts: Arc<LogicalPlan>,
     /// The keys the paths may end at, one column, if they are known (see the
     /// module docs).
@@ -286,6 +312,7 @@ impl PathSearchNode {
             columns,
             input,
             vertices,
+            filter: None,
             starts,
             targets,
             known_only,
@@ -296,6 +323,12 @@ impl PathSearchNode {
             number: NUMBER.fetch_add(1, Ordering::Relaxed),
             schema,
         })
+    }
+
+    /// This node with a condition its paths' edges must satisfy.
+    pub fn with_filter(mut self, filter: Option<EdgeFilter>) -> Self {
+        self.filter = filter;
+        self
     }
 
     /// This node with its node keys (`__start`, `__end` and the items of
@@ -333,6 +366,7 @@ impl PartialEq for PathSearchNode {
             && self.columns == other.columns
             && self.input == other.input
             && self.vertices == other.vertices
+            && self.filter == other.filter
             && self.starts == other.starts
             && self.targets == other.targets
             && self.known_only == other.known_only
@@ -351,6 +385,7 @@ impl Hash for PathSearchNode {
         self.columns.hash(state);
         self.input.hash(state);
         self.vertices.hash(state);
+        self.filter.hash(state);
         self.starts.hash(state);
         self.targets.hash(state);
         self.known_only.hash(state);
@@ -374,6 +409,7 @@ impl UserDefinedLogicalNodeCore for PathSearchNode {
     fn inputs(&self) -> Vec<&LogicalPlan> {
         let mut inputs = vec![self.input.as_ref()];
         inputs.extend(self.vertices.as_deref());
+        inputs.extend(self.filter.as_ref().map(|f| f.edges.as_ref()));
         inputs.push(&self.starts);
         inputs.extend(self.targets.as_deref());
         inputs
@@ -398,12 +434,18 @@ impl UserDefinedLogicalNodeCore for PathSearchNode {
             } else {
                 ""
             }
-        )
+        )?;
+        match &self.filter {
+            Some(filter) => write!(f, ", where={}", filter.written),
+            None => Ok(()),
+        }
     }
 
     fn with_exprs_and_inputs(&self, _exprs: Vec<Expr>, inputs: Vec<LogicalPlan>) -> Result<Self> {
-        let expected =
-            2 + usize::from(self.vertices.is_some()) + usize::from(self.targets.is_some());
+        let expected = 2
+            + usize::from(self.vertices.is_some())
+            + usize::from(self.filter.is_some())
+            + usize::from(self.targets.is_some());
         if inputs.len() != expected {
             return Err(DataFusionError::Internal(format!(
                 "PathSearch has {expected} inputs; got {}",
@@ -413,24 +455,32 @@ impl UserDefinedLogicalNodeCore for PathSearchNode {
         let mut inputs = inputs.into_iter().map(Arc::new);
         let input = inputs.next().expect("checked above");
         let vertices = self.vertices.as_ref().and_then(|_| inputs.next());
+        let filter = self.filter.as_ref().map(|f| EdgeFilter {
+            edges: inputs.next().expect("checked above"),
+            written: f.written.clone(),
+        });
         let starts = inputs.next().expect("checked above");
         let targets = self.targets.as_ref().and_then(|_| inputs.next());
         Ok(Self {
             input,
             vertices,
+            filter,
             starts,
             targets,
             ..self.clone()
         })
     }
 
-    /// Every input is read whole: the endpoints, the vertex key, the one
-    /// start column and the one target column.
+    /// Every input is read whole: the endpoints, the vertex key, the
+    /// condition's endpoints and column, the one start column and the one target column.
     fn necessary_children_exprs(&self, _output_columns: &[usize]) -> Option<Vec<Vec<usize>>> {
         let (source, destination) = self.endpoint_indices().ok()?;
         let mut children = vec![vec![source, destination]];
         if self.vertices.is_some() {
             children.push(vec![0]);
+        }
+        if let Some(filter) = &self.filter {
+            children.push((0..filter.edges.schema().fields().len()).collect());
         }
         children.push(vec![0]);
         if self.targets.is_some() {
@@ -1071,6 +1121,8 @@ fn both_degree(topology: &Topology, u: u32) -> u64 {
 struct Plan<'a> {
     topology: &'a Topology,
     edge_row: &'a (dyn Fn(u32) -> u64 + Sync),
+    /// The edges a path may take, when a condition keeps only some.
+    kept_edges: Option<&'a EdgeMask>,
     search: &'a Search,
     starts: &'a ArrayRef,
     /// The starts' dense nodes.
@@ -1311,7 +1363,11 @@ impl<'a, T: States> Walker<'a, T> {
         let c = len.min(min) as usize;
         let slots = plan.goals.filter(|_| plan.pruned).map(|g| &g.slots);
         let cap = plan.cap.filter(|_| !plan.bounded);
+        let kept_edges = plan.kept_edges;
         for (w, edge) in steps {
+            if kept_edges.is_some_and(|kept| !kept.keep(edge)) {
+                continue;
+            }
             if plan.restricted && !allowed(&self.entries, at, w, edge, search.mode, start) {
                 continue;
             }
@@ -1677,18 +1733,20 @@ pub fn run(
     let _ = columns;
     let given = Columns::all(schema);
     run_given(
-        topology, ids, edge_row, search, starts, targets, known_only, &given, max_paths,
+        topology, ids, edge_row, None, search, starts, targets, known_only, &given, max_paths,
     )
 }
 
 /// [`run`], building only the columns `given` of the rows of [`schema`]:
 /// the search and its rows are the same, and a column that is not given is
-/// not built, nor a list that is not given kept (URSA-76).
+/// not built, nor a list that is not given kept (URSA-76). With
+/// `kept_edges`, a path takes only the edges it keeps.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_given(
     topology: &Topology,
     ids: &IdMap,
     edge_row: &(dyn Fn(u32) -> u64 + Sync),
+    kept_edges: Option<&EdgeMask>,
     search: &Search,
     starts: &ArrayRef,
     targets: Option<&ArrayRef>,
@@ -1697,7 +1755,8 @@ pub(crate) fn run_given(
     max_paths: Option<usize>,
 ) -> Result<(Vec<RecordBatch>, usize)> {
     run_sided(
-        topology, ids, edge_row, search, starts, targets, known_only, given, max_paths, None,
+        topology, ids, edge_row, kept_edges, search, starts, targets, known_only, given, max_paths,
+        None,
     )
 }
 
@@ -1709,6 +1768,7 @@ fn run_sided(
     topology: &Topology,
     ids: &IdMap,
     edge_row: &(dyn Fn(u32) -> u64 + Sync),
+    kept_edges: Option<&EdgeMask>,
     search: &Search,
     starts: &ArrayRef,
     targets: Option<&ArrayRef>,
@@ -1750,6 +1810,7 @@ fn run_sided(
     let plan = Plan {
         topology,
         edge_row,
+        kept_edges,
         search,
         starts,
         dense: &dense,
@@ -2025,6 +2086,7 @@ mod tests {
                                 topology,
                                 &ids,
                                 &|e| u64::from(e) + 3,
+                                None,
                                 &s,
                                 &starts,
                                 Some(&targets),
@@ -2099,6 +2161,7 @@ mod tests {
                 &topology,
                 &ids,
                 &|e| u64::from(e) + 7,
+                None,
                 s,
                 &starts,
                 targets,
@@ -2586,6 +2649,7 @@ mod tests {
     ) -> Plan<'a> {
         Plan {
             topology,
+            kept_edges: None,
             edge_row: &|e| u64::from(e),
             search: s,
             starts,

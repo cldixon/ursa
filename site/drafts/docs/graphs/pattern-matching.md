@@ -295,6 +295,14 @@ FROM GRAPH_TABLE (karate
 
 The bounds count edges, and a shortest path of at least one edge from a node back to itself is a cycle, as the SQL standard defines it. DuckPGQ leaves those out; `WHERE a.id <> b.id` does the same here.
 
+### A condition on every edge
+
+`-[e WHERE e.amount > 100]->{2,6}` keeps the paths whose every edge satisfies the condition, as if the graph had only those edges; the nodes, and the edge rows in `edges(p)`, are still those of the whole graph. An edge for which the condition is NULL does not satisfy it. It works with every quantifier, selector and path mode, and with a count of the walks.
+
+The condition is read of one edge at a time, so it can use only the edge's own columns. A comparison with the edge before (`PREV(e)`), a node's column, a subquery and an aggregate are refused. To keep edges by a subquery, define the graph over a view that filters them.
+
+The search uses the graph's one index and passes over the edges left out, so a condition builds no second index. It reads the condition's columns once; the edges kept are remembered for the session, for the last four conditions on each graph.
+
 ### How many paths
 
 A `count(*)` of the walks of a quantified edge, alone or grouped by `path_length(p)` or by the key of one end, counts them without holding any, so `ursa.max_paths` does not limit it; a count too large for a `BIGINT` is an error. Any other path search holds its paths in memory, and stops with an error once it holds more than `ursa.max_paths` (10,000,000 unless `SET`; `0` for no limit). The error names the setting and what to do:
@@ -312,7 +320,7 @@ A match is fast when it starts from a few nodes. Name them by their key, in the 
 
 - `(a WHERE a.id = 33)`, one node;
 - `(a WHERE a.id IN (0, 33))`, a list;
-- `WHERE a.id IN (SELECT id FROM members WHERE club = 'Officer')`, a subquery. For now, a table that a subquery inside the pattern reads must also be named in the statement outside the `GRAPH_TABLE`, as in `… FROM GRAPH_TABLE (…) g JOIN members m ON m.id = g.id`; otherwise it is reported as not found.
+- `WHERE a.id IN (SELECT id FROM members WHERE club = 'Officer')`, a subquery over any table or view. It cannot open a file by its path; create a view over the file and read that.
 
 Such a node is *bound*. From a bound node, every edge of its path is followed on the graph index, outward from it, one edge at a time from the nodes the edge before reached: `MATCH (a WHERE a.id = 33)-[]-(b)-[]-(c)` reads only the edges at member 33 and at its neighbours, never the whole edge table. With the index stored in a database, that takes about as long as `hop(karate, seeds => [33], steps => 2)`. The bound node can be anywhere in the path; the edges on its left are followed backward.
 
@@ -352,7 +360,7 @@ Either way, the rows are the same.
 These are refused with a message:
 
 - a path variable, selector or path mode on a path of more than one edge, and `KEEP` on a pattern of several paths;
-- a condition inside a quantified edge, an edge variable of one in `COLUMNS` (use `edges(p)`), and aggregates in `COLUMNS` (aggregate outside: `SELECT count(*) FROM GRAPH_TABLE (…)`);
+- a comparison of neighbouring edges inside a quantified edge (`PREV(e)`), an edge variable of one in `COLUMNS` (use `edges(p)`), and aggregates in `COLUMNS` (aggregate outside: `SELECT count(*) FROM GRAPH_TABLE (…)`);
 - a quantified edge between two vertex tables, and a quantified edge (or the edge of a path with a variable, selector or mode) that can be a row of several edge tables: give it a label;
 - label expressions with `&`, `!` or parentheses (`|` and `%` work), and parenthesized path patterns (`((a)-[e]->(b))*`);
 - `ONE ROW PER VERTEX` and `ONE ROW PER STEP`: return `vertices(p)` or `edges(p)` and `unnest` them;

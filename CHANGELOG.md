@@ -14,6 +14,60 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **A second Console demo, "Who really controls this company?"**, on company
+  ownership (`usecases/ownership/console-demo`), offline, from the committed cut
+  of GLEIF: eight steps from a fund in Mauritius to Standard Chartered PLC, the
+  120 of its 220 companies that hang on one holding company, and the group level
+  by level under a slider. With a scripted agent and a brief for a real one.
+  Covered by `web/tests/console-demo-ownership.ts`. It needed these changes to
+  the Console, for any data:
+  - `-- @title` above a statement works without a `-- @param`, and stays on its
+    tab in the workspace.
+  - In the log layout, the line about the graph stands clear of a legend of
+    several lines.
+  - Rank by gives long keys less room than names.
+- **The Console: rank a graph by a metric, in the Inspector** (URSA-30).
+  With nothing selected, pick degree, PageRank, betweenness, closeness, core
+  number, communities or components and run it on the graph of the tab shown.
+  It runs as plain SQL and is in the Record like any query. The ranked list
+  selects a node at a click, and "Size nodes" or "Colour nodes" gives the
+  drawing its values without laying it out again. Under it are the view's
+  own figures (nodes, edges, density, components, degrees, categories), each
+  with its SQL to copy. Covered by `web/tests/console-metrics.ts`.
+- **The graph view: drag, pin, hide others, a menu and keys** (URSA-28).
+  Dragging a node with a mouse or a pen pins it where it is dropped, and it
+  stays there through later expansions. A right click, the menu key or
+  Shift+F10 opens a menu: expand, hide, hide others, pin, path from and to
+  here, inspect, copy id; on empty space, undo, redo, show the hidden nodes,
+  fit and find. Each has a key, and `?` lists them. New commands: `.pin ID
+  [AT x y]…`, `.unpin ID…|all` and `.hide others ID…`; `.undo` takes each
+  back, and `explorer.nodes` has a `pinned` column. A graph of up to 200
+  nodes is also a list for the keyboard and a screen reader. A change that
+  does not fit the drawing no longer closes the view: it stays as it was and
+  says so. The view's `info().selection` has each node's name and label.
+- **The Console: proposals that keep up, key numbers, a session title, and
+  what the agent read** (URSA-166).
+  - An agent's proposal stays open while you change the graph, as long as its
+    step still does something there; else it is marked out of date, rather
+    than going out of date at any change. A preview ends when its graph
+    changes.
+  - A finding can carry its key number, `figure: {value, label, nodes?}`: it
+    heads the finding's card, and is drawn on its graph beside the nodes it
+    names.
+  - The session has a title that every page and agent sees, and either side
+    writes: in the log layout's head, or with the new MCP tool `title`.
+  - The Record says when an agent has read your note or selection.
+  - The protocol gains the operations `title`, `title.set` and `read`, the
+    `title` event, and the capabilities `title` and `read`; all are additions.
+- **A mistyped argument to a graph function gets every name it takes.** The
+  error for an unknown named argument now lists `exclude`, `exclude_edges`
+  and `partition` with the function's own parameters, and suggests them:
+  `excludes => …` gets "did you mean 'exclude'?".
+
+## [0.17.0] — 2026-12-25
+
+### Added
+
 - **Paths that respect time: `temporal_reach` and `earliest_arrival`**
   (URSA-197). Over edges with a time (a number, a date, a timestamp or a time
   of day), only the paths whose times never decrease. NetworkX, igraph and GDS
@@ -424,6 +478,34 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   traversals say how long the index, the id lookup, the search and the
   result's rows took, and loading a stored index says how long opening it,
   its checksums and the checks of its offsets and ids took.
+- **A condition in a quantified or searched edge of a `GRAPH_TABLE`**
+  (URSA-34): `-[e WHERE e.amount > 100]->{2,6}`, and with `ANY SHORTEST`, the
+  other selectors and the path modes. Every edge of the path must satisfy it.
+  It reads the edge's own columns only. The search runs on the graph's own
+  index and passes over the other edges, so no second graph is needed.
+- **A subquery inside a `GRAPH_TABLE`'s pattern reads any table or view**
+  (URSA-34), not only those the statement also names outside it. On a path
+  with a selector the old error was "table 'datafusion.public.x' not found;
+  did you mean 'x'?".
+- **Subqueries outside `WHERE`** (URSA-179, URSA-217). `EXISTS`, `IN
+  (SELECT …)` and correlated scalar subqueries work in the `SELECT` list, in
+  `CASE`, in an aggregate's `FILTER` and arguments, in a window, in `GROUP
+  BY` (also `ALL`), in `ORDER BY` and in a join's `ON`, where they were
+  "Physical plan does not support logical expression". So does a correlated
+  `NOT IN` over columns with NULLs. A column without an alias that has a
+  subquery is named by its text, as in DuckDB, so a query can have two. A
+  correlated subquery that aggregates over a range (`WHERE u.x > t.x`) is
+  still refused.
+- **DuckDB's `//`** (URSA-216): `7 // 2` is 3, where it was "Operator DIV is
+  not yet supported".
+- **DuckDB's date-part functions** (URSA-216): `year(t)`, `month(t)`,
+  `day(t)`, `hour(t)`, `week(t)`, `dayofweek(t)`, `epoch(t)`, `monthname(t)`
+  and 13 more. `month(x)` used to suggest `cosh`.
+- **`read_csv` options** (URSA-216): `quote => ''` turns quoting off, `types
+  => {'fips': 'VARCHAR'}` gives columns' types, and `columns => {…}` names and
+  types every column, as in DuckDB. A header that repeats a name still
+  fails, with an error that says to use `columns`. Stored indexes of graphs
+  over CSV files are built again once.
 
 ### Changed
 
@@ -631,6 +713,17 @@ on the Bluesky graph yet.
   seed: 19 s instead of 51 s for 10 attempts an edge on 20M edges. `fastrp`
   (URSA-210) was already bound by memory speed; its undirected default uses
   about 10% less memory.
+- **`GRAPH_TABLE` patterns no longer join whole node tables to each other**
+  (URSA-215). A pattern whose first node is bound by `IN (SELECT ...)`, one
+  with several nodes read by key alone, and a path pattern after `ANY
+  SHORTEST` planned cross joins of the node tables and filtered afterwards:
+  10 to 13 s and 7 GB for a three-edge chain over 30,000 aircraft, and out
+  of memory on larger data. The pattern's tables are now joined along its
+  edges, starting from the bound node, and a subquery on one node filters
+  that node's table: the same queries take 0.06 to 0.4 s in about 0.2 GB.
+  Only a pattern whose parts share no node still plans a cross join.
+- **`(a, b) NOT IN (SELECT x, y …)` takes about as long as `NOT EXISTS`**
+  (URSA-217). It compared every pair of rows in some of its joins.
 
 ### Fixed
 
@@ -656,6 +749,42 @@ on the Bluesky graph yet.
 - **Aggregating over a `UNION ALL` of `GRAPH_TABLE`s** (URSA-214), and a
   `UNION` of them, no longer fail with an internal error when their patterns
   differ. The union's result has the metadata its branches agree on.
+- **A repeated seed counts once in `hop` and `random_walk`**, as it already
+  did in every other function that takes seeds, sources or a set of nodes.
+  `hop(g, seeds => [0, 0])` gave every row twice, which doubled the counts
+  over a seed query with duplicates. For several walks from each seed, use
+  `walks_per_node`.
+- **A join over files no longer loses rows when two of its tables have a
+  column of the same name** (URSA-222). A filter made while the join ran, for `a.id`,
+  could be put on another table's `id` where its file was read, and drop
+  rows there without an error: `… JOIN … WHERE a.id IN (SELECT …)` over four
+  Parquet files gave none. DataFusion found a pushed-down filter's column by
+  its name; Ursa now follows it by its position.
+- **Conditions of `WHERE` with a subquery** that gave wrong rows (URSA-179):
+  `x NOT IN (SELECT y …) OR p` kept rows where the subquery had a NULL, and
+  `EXISTS (SELECT count(*) … WHERE t.id = …)`, which is always true, was false
+  for a group of no rows.
+- **`IS [NOT] DISTINCT FROM` ends at a following `AND` or `OR`**
+  (URSA-220). `p IS DISTINCT FROM q AND k = 9` was read as `p IS DISTINCT
+  FROM (q AND k = 9)`: wrong rows when `q` is a boolean, a type error
+  otherwise, as in `ON a.x IS NOT DISTINCT FROM b.x AND a.y = b.y`. Fixed in
+  statements, in stored views and in `GRAPH_TABLE` patterns.
+- **A column called `top` needs no quotes** (URSA-216): `SELECT id, top FROM
+  w` was a syntax error. Nor do `view`, `sort`, `cluster`, `distribute` and
+  `explain`, which DuckDB does not reserve either.
+- **`ursa -c` takes SQL that starts with a comment** (URSA-216), as
+  `--command=` did.
+- **`COPY … TO` a JSON file keeps the keys of NULL values** (URSA-216):
+  `{"a":1,"b":null}`, as DuckDB writes it, where `b` was left out.
+- **Results in the Console have the right types** (URSA-228). Over `ursa
+  serve`, a `CASE` of a literal and a column could show garbled text, and
+  `CASE WHEN n = 0 THEN 7 ELSE n * 1.5 END` showed 1.5 as
+  4609434218613702656. The rows were labelled with the types from before
+  type coercion. `COPY … TO` in the browser Shell and `.graph` over a query
+  had the same mistake. The `ursa` command line did not.
+- **A join over three or more files no longer hangs** (URSA-230). It could
+  wait for ever, using no CPU, when a selective table was joined to a join
+  of others on the same key.
 
 ## [0.16.0] — 2026-12-19
 

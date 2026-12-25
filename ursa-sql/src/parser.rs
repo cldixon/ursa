@@ -11,10 +11,12 @@ use std::fmt;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::sql::parser::{DFParser, DFParserBuilder, Statement as DFStatement};
 use datafusion::sql::sqlparser::ast::{Expr, Ident, ObjectName, Value};
-use datafusion::sql::sqlparser::dialect::{Dialect, GenericDialect};
+use datafusion::sql::sqlparser::dialect::Dialect;
 use datafusion::sql::sqlparser::keywords::Keyword;
 use datafusion::sql::sqlparser::parser::ParserError;
 use datafusion::sql::sqlparser::tokenizer::{Location, Token, Tokenizer};
+
+use ursa_engine::dialect::{UrsaDialect, COLUMN_NAMES};
 
 use crate::property_graph::{parse_tables, write_tables, EdgeTableDef, VertexTableDef};
 use crate::source_map::SourceMap;
@@ -175,13 +177,13 @@ impl fmt::Display for UrsaStatement {
 
 /// Parse `sql` (one or more statements separated by `;`) with the generic dialect.
 pub fn parse_sql(sql: &str) -> Result<Vec<UrsaStatement>> {
-    UrsaParser::new(sql, &GenericDialect {}, DEFAULT_RECURSION_LIMIT)?.parse_statements()
+    UrsaParser::new(sql, &UrsaDialect::default(), DEFAULT_RECURSION_LIMIT)?.parse_statements()
 }
 
 /// Ursa's parser: DataFusion's, with Ursa's statements recognised first.
 pub struct UrsaParser<'a> {
     df: DFParser<'a>,
-    dialect: &'a dyn Dialect,
+    dialect: &'a UrsaDialect,
     /// The text being parsed, for [`Self::parse_statements_with_text`].
     sql: String,
     /// How `sql` was rewritten from the user's text, so a syntax error names
@@ -190,7 +192,7 @@ pub struct UrsaParser<'a> {
 }
 
 impl<'a> UrsaParser<'a> {
-    pub fn new(sql: &str, dialect: &'a dyn Dialect, recursion_limit: usize) -> Result<Self> {
+    pub fn new(sql: &str, dialect: &'a UrsaDialect, recursion_limit: usize) -> Result<Self> {
         // SQL/PGQ's GRAPH_TABLE ( … ), which sqlparser cannot parse, becomes
         // the table function graph_table('…') first (see `graph_table`).
         let mut map = SourceMap::new(sql);
@@ -206,6 +208,8 @@ impl<'a> UrsaParser<'a> {
             map.text(),
             dialect,
         ));
+        // A first column called `top` is not SQL Server's `SELECT TOP n`.
+        map.push(crate::top_name::rewrite_mapped(map.text(), dialect));
         let sql = map.text().to_string();
         let df = DFParserBuilder::new(sql.as_str())
             .with_dialect(dialect)
@@ -764,7 +768,8 @@ fn reserved_word_hint(message: &str, sql: &str, dialect: &dyn Dialect) -> Option
             Token::Word(w)
                 if w.quote_style.is_none()
                     && w.keyword != Keyword::NoKeyword
-                    && RESERVED_FOR_COLUMN_ALIAS.contains(&w.keyword) =>
+                    && RESERVED_FOR_COLUMN_ALIAS.contains(&w.keyword)
+                    && !COLUMN_NAMES.contains(&w.keyword) =>
             {
                 Some(w.value.as_str())
             }
@@ -978,7 +983,7 @@ mod tests {
         let sql =
             "SELECT 1;\n  CREATE EXTERNAL TABLE t (a INT)\n  STORED AS CSV LOCATION 'é.csv'  ;\
                    CREATE PROPERTY GRAPH g EDGE TABLES (e SOURCE KEY (a) DESTINATION KEY (b))";
-        let statements = UrsaParser::new(sql, &GenericDialect {}, DEFAULT_RECURSION_LIMIT)
+        let statements = UrsaParser::new(sql, &UrsaDialect::default(), DEFAULT_RECURSION_LIMIT)
             .unwrap()
             .parse_statements_with_text()
             .unwrap();

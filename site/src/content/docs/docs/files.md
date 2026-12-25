@@ -57,10 +57,21 @@ SELECT count(*) AS ties FROM read_csv('karate_edges.csv', header => true, delim 
 | Function       | Options |
 | -------------- | ------- |
 | `read_parquet` | none |
-| `read_csv`     | `header` (`true` or `false`), `delim` (one character), `quote`, `compression` |
+| `read_csv`     | `header` (`true` or `false`), `delim` (one character), `quote` (one character, or `''` for no quoting), `types`, `columns`, `compression` |
 | `read_json`    | `compression`; `format`: `'newline_delimited'` (the default) or `'array'`, for a file that holds one JSON array of objects |
 
 `compression` is `'auto'` (from the extension, the default), `'none'`, `'gzip'`, `'bzip2'`, `'xz'` or `'zstd'`. Options are named with `=>`, or with `=` as DuckDB writes them.
+
+`read_csv` infers each column's type from the first rows. `types` gives the types of the columns you name, and `columns` names every column with its type, in the file's order. With `columns`, a header line is skipped; for a file without one, add `header => false`. Codes with leading zeros stay as they are when read as text:
+
+<!-- skip -->
+```sql
+SELECT * FROM read_csv('counties.csv', types => {'fips': 'VARCHAR'});
+SELECT * FROM read_csv('edges.txt', header => false, delim => '|',
+                       columns => {'src': 'BIGINT', 'dst': 'BIGINT'});
+```
+
+A header that names one column twice cannot be read as it is: name the columns with `columns`.
 
 Each also takes `hive_partitioning` (`true` or `false`), described next.
 
@@ -98,6 +109,8 @@ COPY (SELECT * FROM ties) TO 'ties.jsonl';
 ```
 
 `STORED AS CSV` (or `PARQUET`, `JSON`, `ARROW`) names the format when the extension does not. DuckDB's option list works too: `COPY … TO 'ties.txt' (FORMAT csv, HEADER false, DELIMITER '|')`.
+
+In a JSON file, every row has every column, with `null` for a null, as in DuckDB.
 
 In [Ursa Shell](https://shell.ursagraph.dev) in the browser, which has no disk, `COPY … TO 'ties.parquet'` keeps the file in the session: `FROM 'ties.parquet'` reads it and `.files` lists it, until the page is closed.
 
@@ -164,6 +177,8 @@ A file's size and ETag are trusted for `ursa.remote_metadata_ttl` seconds (300 b
 | `ursa.remote_metadata_ttl` | `300` | Seconds to trust a file's size and ETag; `0` asks once per statement. |
 
 The cache lives in `URSA_CACHE_DIR` if it is set, else in `ursa/remote` under your cache directory (`~/.cache` on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows). Deleting it is always safe. Local files are never cached.
+
+The Ursa Shell in a browser has no disk to keep a cache on, so these settings do nothing there. It keeps remote files of up to 8 MiB in memory instead, 128 MiB at most, until the page is closed, and asks for each file's size and ETag once per statement, so a file that changed is read again.
 
 ## Output formats
 

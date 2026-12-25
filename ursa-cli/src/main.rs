@@ -139,7 +139,7 @@ fn main() -> ExitCode {
     if std::env::args_os().nth(1).is_some_and(|a| a == "serve") {
         return serve::main(std::env::args_os().skip(1));
     }
-    let matches = Args::command().get_matches_from(single_dash_longs(std::env::args_os()));
+    let matches = Args::command().get_matches_from(as_clap_reads(std::env::args_os()));
     let args = match Args::from_arg_matches(&matches) {
         Ok(args) => args,
         Err(e) => e.exit(),
@@ -280,7 +280,12 @@ fn format_hint(path: &std::path::Path) -> String {
 
 /// DuckDB spells its long options with one dash (`-init`); clap needs two.
 /// Rewrite `-init` and `-no-init`, except as the value of an option.
-fn single_dash_longs(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+///
+/// SQL that starts with a comment (`-c "-- counts\nSELECT …"`) looks like an
+/// option to clap, so it is passed as `--command=…`. Only text with a space
+/// or a line break in it is taken for SQL: in `-c --format json` the SQL is
+/// still missing.
+fn as_clap_reads(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
     const TAKE_VALUES: [&str; 8] = [
         "-c",
         "--command",
@@ -297,6 +302,17 @@ fn single_dash_longs(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> 
             && out
                 .last()
                 .is_some_and(|previous| TAKE_VALUES.iter().any(|option| previous == option));
+        let sql = arg
+            .to_str()
+            .filter(|a| a.starts_with('-') && a.contains(char::is_whitespace));
+        if let (true, Some(sql)) = (is_value, sql) {
+            if out.last().is_some_and(|o| o == "-c" || o == "--command") {
+                let sql = format!("--command={sql}");
+                out.pop();
+                out.push(sql.into());
+                continue;
+            }
+        }
         let rewritten = match arg.to_str() {
             _ if is_value || out.is_empty() => arg,
             Some("-init") => "--init".into(),
@@ -474,7 +490,7 @@ mod tests {
     use super::*;
 
     fn rewrite(args: &[&str]) -> Vec<String> {
-        single_dash_longs(args.iter().map(OsString::from))
+        as_clap_reads(args.iter().map(OsString::from))
             .into_iter()
             .map(|a| a.into_string().unwrap())
             .collect()

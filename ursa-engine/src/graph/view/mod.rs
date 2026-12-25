@@ -139,9 +139,7 @@ pub struct DataFusionSql;
 #[async_trait]
 impl RunSql for DataFusionSql {
     async fn run(&self, ctx: &SessionContext, text: &str) -> Result<Rows> {
-        let frame = ctx.sql(text).await?;
-        let schema = Arc::new(frame.schema().as_arrow().clone());
-        Ok((schema, frame.collect().await?))
+        crate::rows::collect(ctx.sql(text).await?).await
     }
 }
 
@@ -191,11 +189,10 @@ impl Source {
                      tables, or give a query: .graph SELECT src, dst FROM …"
                 ));
             }
-            let frame = ctx.table(table).await?;
-            let schema = Arc::new(frame.schema().as_arrow().clone());
+            let (schema, batches) = crate::rows::collect(ctx.table(table).await?).await?;
             return Ok(Source::Rows {
                 schema,
-                batches: frame.collect().await?,
+                batches,
                 sql: Some(format!("SELECT * FROM {}", text.trim())),
             });
         }
