@@ -123,6 +123,11 @@ export function mountInspector(mount, { results, paired, session }) {
     e.preventDefault();
     if (!rank.focus()) metrics.focus();
   });
+  // The graph view takes the key itself and says so with this event (its menu's Inspect too).
+  document.getElementById("results").addEventListener("graphinspect", () => {
+    if (showing !== null || !drawn || !view.checkVisibility()) return;
+    if (!rank.focus()) metrics.focus();
+  });
   view.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented) return;
     const canvas = results.shownGraph() && results.pane().element.querySelector(".graph-stage canvas");
