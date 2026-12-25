@@ -14,6 +14,16 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **The Console: a query can carry a slider or a toggle** (URSA-166). A
+  `-- @param month slider … FROM (query)` or `-- @param measure toggle
+  passengers|freight` comment above a `.graph` or SQL statement puts a
+  labelled control in the canvas header, and `$name` in the statement takes
+  its value. Turning it redraws the same graph tab with positions, camera
+  and selection held, and adds one plain-SQL entry to the Record per settled
+  change. The airlines demo (`usecases/airlines/console-demo`) gains monthly
+  passengers and freight and two presenter sections: a year of seasons by
+  month, and passengers against freight. Covered by
+  `web/tests/console-demo-airlines-params.ts` and `web/tests/params.test.ts`.
 - **The Console: an agent joins for real, the log layout, and a readable
   graph** (URSA-26, URSA-27, URSA-95, URSA-166).
   - `ursa serve` has an MCP endpoint, `/mcp` (Streamable HTTP, the run's
@@ -542,6 +552,31 @@ on the Bluesky graph yet.
   seed: 19 s instead of 51 s for 10 attempts an edge on 20M edges. `fastrp`
   (URSA-210) was already bound by memory speed; its undirected default uses
   about 10% less memory.
+
+### Fixed
+
+- **Wrong rows from some joins, `GROUP BY`, `DISTINCT` and `ORDER BY`**
+  (URSA-219). These came from DataFusion's planner, which Ursa now corrects,
+  and gave no error:
+  - A join condition over three or more tables could be dropped when the
+    query also had a `CROSS JOIN` (`JOIN y ON y.v = x.v + s.k`).
+  - In a query grouped over a join of a grouped subquery, a `GROUP BY` key
+    could be taken for unique, or for deciding the other keys. Sorting by it
+    ignored the later keys, `SELECT DISTINCT` of it kept repeats, joining to
+    it lost rows, and grouping by it again merged groups.
+  - The same happened after `unnest` of a grouped subquery, and in a table
+    with a `UNIQUE` column that holds NULLs.
+  - `=` and `IS NOT DISTINCT FROM` in one chain of joins could both compare
+    NULLs the way the last join does.
+- **The browser build no longer hangs on some joins** of files with a `UNION
+  ALL`. The join's dynamic filter waited for the union's second part, which
+  the browser reads only after the first.
+- **A view over `GRAPH_TABLE` works after its database is reopened**
+  (URSA-213). It was unavailable, with "expected the graph's name". Views
+  already stored work again without being created again.
+- **Aggregating over a `UNION ALL` of `GRAPH_TABLE`s** (URSA-214), and a
+  `UNION` of them, no longer fail with an internal error when their patterns
+  differ. The union's result has the metadata its branches agree on.
 
 ## [0.16.0] — 2026-12-19
 
