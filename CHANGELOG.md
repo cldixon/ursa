@@ -14,6 +14,16 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **The Console: a query can carry a slider or a toggle** (URSA-166). A
+  `-- @param month slider … FROM (query)` or `-- @param measure toggle
+  passengers|freight` comment above a `.graph` or SQL statement puts a
+  labelled control in the canvas header, and `$name` in the statement takes
+  its value. Turning it redraws the same graph tab with positions, camera
+  and selection held, and adds one plain-SQL entry to the Record per settled
+  change. The airlines demo (`usecases/airlines/console-demo`) gains monthly
+  passengers and freight and two presenter sections: a year of seasons by
+  month, and passengers against freight. Covered by
+  `web/tests/console-demo-airlines-params.ts` and `web/tests/params.test.ts`.
 - **The Console: an agent joins for real, the log layout, and a readable
   graph** (URSA-26, URSA-27, URSA-95, URSA-166).
   - `ursa serve` has an MCP endpoint, `/mcp` (Streamable HTTP, the run's
