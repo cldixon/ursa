@@ -1,8 +1,8 @@
-# LDBC Social Network Benchmark reads in SQL/PGQ. Every field is described in
+# Social network pattern queries in SQL/PGQ, on LDBC's data sets: its SNB read queries, not a benchmark result. Every field is described in
 # usecases/_template/usecase.toml.
 
 slug = "ldbc-snb"
-name = "LDBC Social Network Benchmark reads"
+name = "Social network pattern queries on LDBC's data sets"
 story = "The pattern queries graph databases are measured with, written in SQL/PGQ: which ones Ursa runs today, which need a workaround, and why."
 
 # The sample. The repository is LDBC's own; its test data is output of the

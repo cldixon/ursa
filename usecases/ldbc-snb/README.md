@@ -1,4 +1,4 @@
-# LDBC Social Network Benchmark reads
+# Social network pattern queries on LDBC's data sets
 
 The Linked Data Benchmark Council (LDBC) publishes the queries that graph
 databases are measured with. They run over a made-up social network: people,

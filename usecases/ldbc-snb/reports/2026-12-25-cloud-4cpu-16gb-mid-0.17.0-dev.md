@@ -1,4 +1,4 @@
-## LDBC Social Network Benchmark reads: mid, ursa 0.17.0-dev (579b96504)
+## Social network pattern queries on LDBC's data sets: mid, ursa 0.17.0-dev (579b96504)
 
 Scale factor 1, not the scale factor 10 that the size `mid` stands for. Times are rough: a shared machine, one run each, every process under a 4.5 GB address-space limit. This is not an LDBC benchmark result: nothing was audited.
 
