@@ -19,12 +19,12 @@
 
 use rayon::ThreadPoolBuilder;
 use ursa_core::algo::{
-    betweenness, betweenness_weighted, closeness_directed, closeness_weighted_directed,
-    clustering_coefficient, connected_components_strong, connected_components_weak, harmonic,
-    harmonic_weighted, label_propagation, layout_fa2, layout_fa2_multilevel, layout_fr, louvain,
-    louvain_weighted, pagerank, pagerank_pull, pagerank_weighted, pagerank_with_budget,
-    symmetric_view_weighted, triangle_count, Fa2Multilevel, Fa2Params, LayoutParams,
-    MultilevelParams, PageRankParams,
+    betweenness, betweenness_weighted, closeness_directed, closeness_sampled,
+    closeness_weighted_directed, clustering_coefficient, connected_components_strong,
+    connected_components_weak, harmonic, harmonic_weighted, label_propagation, layout_fa2,
+    layout_fa2_multilevel, layout_fr, louvain, louvain_weighted, pagerank, pagerank_pull,
+    pagerank_weighted, pagerank_with_budget, symmetric_view_weighted, triangle_count,
+    Fa2Multilevel, Fa2Params, LayoutParams, MultilevelParams, PageRankParams,
 };
 use ursa_core::algo::{
     bfs_distances, fa2_grow, layout_layers, layout_rings, Fa2State, LayersParams, RingsParams,
@@ -303,6 +303,49 @@ fn closeness_and_harmonic_are_thread_count_independent() {
                         reference_harmonic,
                         "harmonic (n={n}, {dir:?}, masked={}) diverged at {threads} threads",
                         mask.is_some()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sampled_closeness_is_thread_count_independent() {
+    // The threads share each pass of 64 searches, pushed or pulled a level at
+    // a time, and weighted searches run one per thread or, on the last graph,
+    // one at a time on every thread (URSA-106).
+    let all = [Direction::Out, Direction::In, Direction::Both];
+    for (n, m, share, dirs) in [
+        (400, 4000, 0.4, &all[..]),
+        (9_001, 7_000, 0.01, &all[..]),
+        (6_000, 40_000, 0.01, &all[..]),
+        (5_000, 1_060_000, 0.0007, &all[..1]),
+    ] {
+        let t = seeded_graph(n, m);
+        let w: Vec<f64> = (0..m).map(|e| (e % 11) as f64 * 0.7).collect();
+        let keep: Vec<bool> = (0..m).map(|e| e % 3 != 1).collect();
+        let mask = ursa_core::EdgeMask::from_bools(&keep);
+        for &dir in dirs {
+            for (mask, w) in [
+                (None, None),
+                (Some(&mask), None),
+                (None, Some(&w[..])),
+                (Some(&mask), Some(&w[..])),
+            ] {
+                let run = || {
+                    let c = closeness_sampled(&t, w, mask, dir, true, share, Some(9));
+                    (c.scores, c.longest)
+                };
+                let reference = on_pool(1, run);
+                for &threads in &THREADS {
+                    assert_eq!(
+                        on_pool(threads, run),
+                        reference,
+                        "sampled closeness (n={n}, {dir:?}, masked={}, weighted={}) diverged at \
+                         {threads} threads",
+                        mask.is_some(),
+                        w.is_some()
                     );
                 }
             }

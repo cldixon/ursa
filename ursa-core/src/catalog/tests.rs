@@ -226,6 +226,8 @@ fn pagerank_defaults_are_networkxs() {
             ("dtype", Str("f64")),
             ("direction", Str("out")),
             ("wf_improved", Bool(true)),
+            ("sample", Null),
+            ("seed", Null),
         ]
     );
     assert_eq!(
@@ -681,7 +683,7 @@ fn checks_ranges() {
         "at least 1"
     );
     for bad in [Arg::Int(2), Arg::Int(-1), Arg::Int(0), Arg::Float(1.0001)] {
-        for function in ["betweenness", "avg_path_length"] {
+        for function in ["betweenness", "closeness", "avg_path_length"] {
             assert_eq!(
                 out_of(function, "sample", bad.clone()),
                 "above 0 and at most 1"
@@ -902,11 +904,15 @@ fn calls_compare_by_their_parameters() {
     assert_ne!(
         Call::Closeness {
             direction: Direction::Out,
-            wf_improved: true
+            wf_improved: true,
+            sample: None,
+            seed: None,
         },
         Call::Closeness {
             direction: Direction::Out,
-            wf_improved: false
+            wf_improved: false,
+            sample: None,
+            seed: None,
         }
     );
     assert!(a.cmp(&other).is_ne());
@@ -1737,6 +1743,71 @@ fn a_diameter_bound_by_default_is_a_caveat() {
         .call;
     eval.evaluate(&asked, Inputs::default()).unwrap();
     assert_eq!(eval.take_caveats(), []);
+}
+
+/// A sampled closeness says its error, although a sample was asked for, once
+/// a call; a sample of every node is the exact scores and says nothing.
+#[test]
+fn a_sampled_closeness_says_its_error() {
+    // A cycle: every node reaches every other, the furthest at n - 1.
+    let n = 1000u32;
+    let src: Vec<u32> = (0..n).collect();
+    let dst: Vec<u32> = (0..n).map(|v| (v + 1) % n).collect();
+    let t = topo(n as usize, &src, &dst);
+    let mut eval = Evaluator::new(&t, None);
+    let sampled = |sample: f64| {
+        let args = [("sample", Arg::Float(sample)), ("seed", Arg::Int(3))];
+        call("closeness", &args).unwrap().call
+    };
+    let said = |eval: &mut Evaluator, sample: f64| {
+        let got = eval.evaluate(&sampled(sample), Inputs::default()).unwrap();
+        let lines = eval.take_caveats();
+        let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        (f64s(&got[0]), lines)
+    };
+    let (scores, lines) = said(&mut eval, 0.2);
+    let expected =
+        crate::algo::closeness_sampled(&t, None, None, Direction::Out, true, 0.2, Some(3));
+    assert_eq!(scores, expected.scores);
+    // sqrt(ln(4 * 1000 / 0.05) / (2 * 199)) of 999.
+    assert_eq!(
+        lines,
+        [
+            "closeness() is an estimate from 200 of 1000 nodes: at 95% confidence, a node that \
+             reaches all 200 has its average distance within 168 of the exact one (16.8% of 999, \
+             the longest distance found), one that reaches a quarter of them within twice that, \
+             and the share of the nodes each reaches is within 16.8 points; a larger sample is \
+             closer"
+        ]
+    );
+    // From the memo: said once.
+    assert_eq!(said(&mut eval, 0.2).1, [""; 0]);
+    let (_, lines) = said(&mut eval, 0.001);
+    assert_eq!(
+        lines,
+        [
+            "closeness() is an estimate from 1 of 1000 nodes, too few to bound its error; pass a \
+             larger sample, or leave sample out for the exact scores"
+        ]
+    );
+    let exact = eval
+        .evaluate(&call("closeness", &[]).unwrap().call, Inputs::default())
+        .unwrap();
+    assert_eq!(said(&mut eval, 1.0), (f64s(&exact[0]), vec![]));
+    // Isolated nodes in the sample are told apart: nothing rests on them.
+    let spread = topo(2 * n as usize, &src, &dst);
+    let mut eval = Evaluator::new(&spread, None);
+    let (_, lines) = said(&mut eval, 0.5);
+    assert!(
+        lines[0].contains(" 1000 of 2000 nodes (")
+            && lines[0].contains(" that any node reaches): ")
+    );
+    // No edges: nothing is at any distance.
+    let empty = topo(10, &[], &[]);
+    let mut eval = Evaluator::new(&empty, None);
+    let (scores, lines) = said(&mut eval, 0.5);
+    assert_eq!(scores, [0.0; 10]);
+    assert!(lines[0].contains("every score is 0"), "{lines:?}");
 }
 
 #[test]

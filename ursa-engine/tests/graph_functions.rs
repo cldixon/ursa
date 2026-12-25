@@ -529,6 +529,14 @@ async fn planning_errors() {
             "betweenness(sample =>) must be above 0 and at most 1; got -1",
         ),
         (
+            "SELECT * FROM closeness(karate, sample => 0)",
+            "closeness(sample =>) must be above 0 and at most 1; got 0",
+        ),
+        (
+            "SELECT * FROM closeness(karate, sample => 64)",
+            "closeness(sample =>) must be above 0 and at most 1; got 64",
+        ),
+        (
             "SELECT * FROM avg_path_length(karate, sample => 5)",
             "avg_path_length(sample =>) must be above 0 and at most 1; got 5",
         ),

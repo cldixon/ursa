@@ -101,6 +101,11 @@ impl<T> ScratchPool<T> {
         self.0.lock().unwrap().push(scratch);
         result
     }
+
+    /// Every scratch made, once none is in use.
+    pub(super) fn into_inner(self) -> Vec<T> {
+        self.0.into_inner().unwrap()
+    }
 }
 
 /// The graph the unweighted passes walk: nodes named by scratch slot.
@@ -248,7 +253,7 @@ impl ClosenessWeightedScratch {
 /// What a node's distances fold into: its closeness, scaled or not, or its
 /// harmonic centrality (URSA-127). Every form reads the same searches.
 #[derive(Debug, Clone, Copy)]
-enum Fold {
+pub(super) enum Fold {
     /// `reachable / Σ dist`: NetworkX's `wf_improved=False`.
     Closeness,
     /// [`Fold::Closeness`] times `reachable / (n − 1)`, the share of the other
@@ -275,7 +280,7 @@ impl Fold {
     /// distances summing to `sum`; `0.0` when the sum is not above zero (it
     /// reaches nothing, or only at distance zero). The scaled form multiplies
     /// in NetworkX's order: `(r / sum) * (r / (n − 1))`.
-    fn closeness_of(self, reachable: f64, sum: f64) -> f64 {
+    pub(super) fn closeness_of(self, reachable: f64, sum: f64) -> f64 {
         if sum > 0.0 {
             let c = reachable / sum;
             match self {
@@ -290,8 +295,8 @@ impl Fold {
 
 /// Closeness centrality per node, following out-edges, with the
 /// Wasserman–Faust scaling: [`closeness_directed`] with `Direction::Out` and
-/// `wf_improved`. `O(n · (n + m))` — document the cost; use `sample`-based
-/// stats for very large graphs.
+/// `wf_improved`. `O(n · (n + m))`; [`super::closeness_sampled`] estimates it on
+/// a graph too large for that.
 pub fn closeness(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<f64> {
     closeness_directed(topo, mask, Direction::Out, true)
 }
