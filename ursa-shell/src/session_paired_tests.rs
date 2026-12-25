@@ -817,7 +817,7 @@ async fn a_finding_has_a_key_number() {
 }
 
 #[tokio::test]
-async fn the_session_has_a_question_a_human_writes() {
+async fn the_session_has_a_title_either_side_writes() {
     let mut pair = Pair::new().await;
     let none = pair.claude("title", json!({})).await.unwrap();
     assert_eq!(none, json!({"title": "", "by": null}));
@@ -831,12 +831,16 @@ async fn the_session_has_a_question_a_human_writes() {
     let event = pair.named("title").await.remove(0);
     assert_eq!(event["title"], "Who bridges the clusters?");
     assert_eq!(event["by"]["id"], "c1");
-    forbidden(pair.claude("title.set", json!({"title": "Mine"})).await);
     let read = pair.claude("title", json!({})).await.unwrap();
     assert_eq!(read["title"], "Who bridges the clusters?");
-    assert_eq!(pair.session.title(), "Who bridges the clusters?");
+    // The agent writes it too, and it says whose it is.
+    let theirs = json!({"title": "The three bridges"});
+    pair.claude("title.set", theirs).await.unwrap();
+    let event = pair.named("title").await.remove(0);
+    assert_eq!(event["title"], "The three bridges");
+    assert_eq!(event["by"]["id"], "c2");
     // The same again is no news; it is one line, cut; and it goes.
-    pair.you("title.set", json!({"title": "Who bridges the clusters?"}))
+    pair.you("title.set", json!({"title": "The three bridges"}))
         .await
         .unwrap();
     assert!(pair.named("title").await.is_empty());
@@ -845,7 +849,8 @@ async fn the_session_has_a_question_a_human_writes() {
     assert_eq!(cut["title"].as_str().unwrap().chars().count(), 200);
     // A new shell in the session keeps it.
     pair.you("start", json!({})).await.unwrap();
-    assert_eq!(pair.session.title().chars().count(), 200);
+    let kept = pair.claude("title", json!({})).await.unwrap();
+    assert_eq!(kept["title"], cut["title"]);
     let gone = pair.you("title.set", json!({"title": " "})).await.unwrap();
     assert_eq!(gone, json!({"title": "", "by": null}));
 }

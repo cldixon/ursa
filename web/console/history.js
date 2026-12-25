@@ -35,7 +35,8 @@
 //   counts here are of the old graph, and go), stale if it does not.
 //   A finding's key number (`figure`) heads its card, and the canvas has it
 //   too (results.js). What an agent read of yours (`op` `read`) is no row of
-//   its own: the log says it beside the agent's steps.
+//   its own: the log says it beside the agent's steps, the workspace on the
+//   note ("read by Claude").
 //   Opening a finding shows its graph; Preview, Apply and Dismiss act on a
 //   proposal (through the Results panel's previewProposal, applyProposal and
 //   exitPreview where it has them, else paired.js directly); an applied
@@ -797,6 +798,9 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     return what.length ? `read ${whose} ${what.join(" and ")}` : null;
   }
 
+  /** The agents that read note `e`, by name: the workspace says it on the note, the log beside their steps. */
+  const readersOf = (e) => [...new Set(ordered().filter((r) => isRead(r) && r.read?.notes?.includes(e.id)).map((r) => who(r.client)))];
+
   /** An agent has read something and run nothing yet: the head its steps will come under. */
   function readLine(e, key, words) {
     const li = el("li", "hx-item depth-0 hx-read-item by-agent", { "data-id": key, "data-op": "read" });
@@ -899,12 +903,14 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     const note = e.note ?? { text: e.summary };
     const li = el("li", `hx-item depth-0 hx-note by-${actor(e.client)}`, { "data-id": key, "data-op": "note" });
     if (e.id > shownUpTo && shownUpTo > 0) li.classList.add("new");
+    const read = inLog() ? [] : readersOf(e);
     const button = el("button", "hx-row", { type: "button", tabindex: "-1", "data-key": key });
-    button.setAttribute("aria-label", `${spoken(e)}${note.anchor ? `, ${anchorWords(note.anchor, e.client)}` : ""}, at ${clockFull(e.at)}`);
+    button.setAttribute("aria-label", `${spoken(e)}${note.anchor ? `, ${anchorWords(note.anchor, e.client)}` : ""}${read.length ? `, read by ${read.join(", ")}` : ""}, at ${clockFull(e.at)}`);
     const disc = text("span", "hx-disc", initials(e.client?.name), { "aria-hidden": "true" });
     const body = el("span", "hx-body");
     const head = el("span", "hx-meta");
     head.append(author(e.client), sep(), time(e.at), sep(), text("span", "", "note"));
+    if (read.length) head.append(sep(), text("span", "hx-read", `read by ${read.join(", ")}`));
     body.append(head, text("span", "hx-note-text", note.text ?? ""));
     if (note.anchor) {
       const chip = el("span", "hx-chip hx-on");
@@ -1224,7 +1230,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
       say(`Previewing: ${p.summary}${counts ? `, ${signed(counts.nodes)} nodes and ${signed(counts.edges)} edges` : ""}. Esc ends it`);
       schedule();
     } catch (e) {
-      say(`Could not preview: ${e.message}`);
+      say(`Could not preview: ${e?.message ?? e}`);
     }
   }
   async function endPreview(p = null) {
@@ -1794,15 +1800,16 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
 
   // ---------------------------------------------------------------- the log's question
 
-  // The session's (`title`): every page shows it, and an agent is told it. An
-  // older server keeps none: then it is this browser's, for the session it
-  // was asked of.
+  // The session's title (`title`): every page shows it, an agent is told it,
+  // and either side may write it. An older server keeps none: then it is this
+  // browser's, for the session it was asked of.
   const shared = () => paired.capable("title");
   function showQuestion() {
     // Not under the hands of who is writing it.
     if (document.activeElement === question) return;
     if (shared()) {
       question.value = paired.title;
+      question.title = paired.titledBy && !mine(paired.titledBy) ? `Written by ${paired.titledBy.name}` : "";
       return sizeQuestion();
     }
     let kept = null;

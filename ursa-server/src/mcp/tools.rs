@@ -329,13 +329,28 @@ const TOOLS: &[Tool] = &[
         reads: false,
     },
     Tool {
+        name: "title",
+        title: "Title the session",
+        about: "Write the session's title, which heads the human's log: the question you are \
+                working on together, in one line (\"Who bridges the two clusters?\"). Write one \
+                when there is none and you know what they ask. They can change it; leave one \
+                they wrote as it is, unless they ask.",
+        args: || {
+            json!({"title": {
+                "type": "string",
+                "description": "One line, of at most 200 characters. Empty takes it away."
+            }})
+        },
+        required: &["title"],
+        reads: false,
+    },
+    Tool {
         name: "record",
         title: "Read the Record",
         about: "What everyone in the session ran and said, oldest first: queries, graph steps, \
                 notes, findings and proposals with their state. Read it when you join, to see what \
-                the human has done and asked. `question` is what the session is about, if the \
-                human has written it: they set it, not you. Each entry's `id` is what a \
-                finding's `steps` cite.",
+                the human has done and asked. `title` is the session's, if it has one, \
+                and `titled_by` who wrote it. Each entry's `id` is what a finding's `steps` cite.",
         args: || {
             json!({
                 "limit": {
@@ -370,7 +385,7 @@ const TOOLS: &[Tool] = &[
 
 /// What `initialize` tells the agent of the session and of how to behave
 /// in it.
-pub(super) fn instructions(shared: &Shared, me: &Value, title: &str) -> String {
+pub(super) fn instructions(shared: &Shared, me: &Value, title: &Value) -> String {
     let config = &shared.config;
     let data = match &config.database {
         Some(database) => format!("The database {} is open. ", database.display()),
@@ -383,13 +398,16 @@ pub(super) fn instructions(shared: &Shared, me: &Value, title: &str) -> String {
         "Statements can write files under that directory and change its database: do so only when \
          the human asks."
     };
-    let question = if title.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "The question this session is about, as the human wrote it: {}\n\n",
-            json!(title)
-        )
+    let titled = match title["title"].as_str() {
+        None | Some("") => String::new(),
+        Some(_) => format!(
+            "The session's title, which {} wrote: {}\n\n",
+            match title["by"]["kind"].as_str() {
+                Some("agent") => "an agent",
+                _ => "the human",
+            },
+            title["title"]
+        ),
     };
     format!(
         "You are \"{name}\" (client {id}), sharing one live Ursa session with a human who has the \
@@ -399,7 +417,7 @@ pub(super) fn instructions(shared: &Shared, me: &Value, title: &str) -> String {
          \n\
          The session's root is {root}: relative paths in SQL are under it. {data}{writes}\n\
          \n\
-         {question}\
+         {titled}\
          Start with `record` (what the human did and asked), `catalog`, and `clients`. Do not \
          guess function names or parameters: SELECT name, family, summary FROM ursa_functions(), \
          and its `parameters` column for one function.\n\
@@ -561,6 +579,11 @@ async fn run(turn: &Turn, name: &str, a: &Args<'_>) -> Result<Value, Error> {
                 &said["proposal"],
                 &["id", "state", "graph", "command"],
             ))
+        }
+        "title" => {
+            let args = json!({"title": a.text("title")?});
+            let said = turn.op("title.set", args).await?.result;
+            Ok(only(&said, &["title"]))
         }
         "record" => record(turn, a).await,
         "wait_for_human" => {
@@ -894,7 +917,8 @@ async fn record(turn: &Turn, a: &Args<'_>) -> Result<Value, Error> {
     let mut said = json!({"entries": entries, "earlier": earlier});
     let title = turn.op("title", json!({})).await?.result;
     if title["title"].as_str().is_some_and(|t| !t.is_empty()) {
-        said["question"] = title["title"].clone();
+        said["title"] = title["title"].clone();
+        said["titled_by"] = title["by"]["name"].clone();
     }
     Ok(said)
 }

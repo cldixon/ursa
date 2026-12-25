@@ -312,8 +312,8 @@ impl Actor {
                             }
                         };
                         // Joining, leaving, listening, reading and saying
-                        // hello are never held, nor is asking what the
-                        // session is about, which an agent does as it joins.
+                        // hello are never held, nor is asking for the
+                        // session's title, which an agent does as it joins.
                         let holdable = !matches!(
                             job.op.as_str(),
                             LEAVE | JOIN | LISTENING | READ | "hello" | "title"

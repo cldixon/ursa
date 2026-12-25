@@ -258,9 +258,9 @@ impl Agent {
         Ok(handle)
     }
 
-    /// The question the session is about, empty if no one has written one:
-    /// for what the agent is told as it joins.
-    pub(super) async fn title(&self, shared: &Shared) -> Result<String, Error> {
+    /// The session's title, `{title, by}`, for what the agent is told as it
+    /// joins.
+    pub(super) async fn title(&self, shared: &Shared) -> Result<Value, Error> {
         let handle = self.attach(shared).await?;
         let (_cancel, cancelled) = watch::channel(false);
         let (reply, answer) = oneshot::channel();
@@ -272,8 +272,7 @@ impl Agent {
             cancel: cancelled,
             reply,
         });
-        let said = answer.await.unwrap_or_else(|_| Err(crash()))?.result;
-        Ok(said["title"].as_str().unwrap_or("").to_string())
+        Ok(answer.await.unwrap_or_else(|_| Err(crash()))?.result)
     }
 
     /// It does something else than listen for the human, or nothing.

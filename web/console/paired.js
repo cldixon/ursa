@@ -9,7 +9,7 @@
 //   paired.on("presence", fn)       // also "graphs", "graph", "selection", "finding", "proposal", "title", "connect"
 //   await paired.pause(); await paired.resume(); await paired.stop("c2");
 //   await paired.preview(id)        // {nodes, edges, delta: Uint8Array}
-//   paired.title                    // the session's question; await paired.setTitle("…")
+//   paired.title                    // the session's title (paired.titledBy wrote it); await paired.setTitle("…")
 //   paired.selecting("g1", [3])     // this page's selection: known here at once, in the session once it settles
 //
 // A page's client id is of its connection: a reload is a new client to the
@@ -48,8 +48,9 @@ class Paired {
     /** id → finding; id → proposal (their entries' latest). */
     this.findings = new Map();
     this.proposals = new Map();
-    /** The question the session is about, as the session has it. */
+    /** The session's title (the question it is about), and the client that wrote it. */
     this.title = "";
+    this.titledBy = null;
     this.listeners = new Map();
     session.on("connect", (hello) => this.connected(hello));
     for (const name of EVENTS) session.onEvent(name, (event) => this.heard(name, event));
@@ -181,6 +182,7 @@ class Paired {
         break;
       case "title":
         this.title = event.title ?? "";
+        this.titledBy = event.by ?? null;
         break;
     }
     this.emit(name, event);
@@ -248,7 +250,7 @@ class Paired {
     this.unsent = null;
     return this.select(unsent.graph, unsent.nodes);
   }
-  /** Write the session's question: every page and agent has it. */
+  /** Write the session's title: every page and agent has it. */
   setTitle(title) {
     return this.ask("title.set", { title });
   }

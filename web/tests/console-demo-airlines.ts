@@ -353,8 +353,10 @@ let p = (await proposals()).at(-1);
 check(p?.command === ".expand DEN" && p.graph === myTab && p.state === "pending", "the proposal is .expand DEN on the person's tab", JSON.stringify(p));
 check((await version(myTab)) === v0 && (await nodes(myTab)) === before, "the person's tab is as it was");
 if (log) {
-  const line = page.locator("#history .hx-steps-item", { hasText: "read your note and selection" });
-  check((await line.count()) === 1 && /connected_components/.test(await line.innerText()) && !/\bread\b/.test(await line.locator(".hx-steps-line").innerText()), "the log says what it read, beside its steps: your note and selection", (await page.locator("#history .hx-steps-item").allInnerTexts()).join(" | "));
+  // One line for each note it read: the one that named no airport, and this one.
+  const lines = page.locator("#history .hx-steps-item", { hasText: "read your note and selection" });
+  const line = lines.last();
+  check((await lines.count()) === 2 && /connected_components/.test(await line.innerText()) && !/\bread\b/.test(await line.locator(".hx-steps-line").innerText()), "the log says what it read, beside its steps: your note and selection", (await page.locator("#history .hx-steps-item").allInnerTexts()).join(" | "));
 }
 await beat("answered");
 

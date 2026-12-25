@@ -14,6 +14,20 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **The Console: proposals that keep up, key numbers, a session title, and
+  what the agent read** (URSA-166).
+  - An agent's proposal stays open while you change the graph, as long as its
+    step still does something there; else it is marked out of date, rather
+    than going out of date at any change. A preview ends when its graph
+    changes.
+  - A finding can carry its key number, `figure: {value, label, nodes?}`: it
+    heads the finding's card, and is drawn on its graph beside the nodes it
+    names.
+  - The session has a title that every page and agent sees, and either side
+    writes: in the log layout's head, or with the new MCP tool `title`.
+  - The Record says when an agent has read your note or selection.
+  - The protocol gains the operations `title`, `title.set` and `read`, the
+    `title` event, and the capabilities `title` and `read`; all are additions.
 - **The Console: a query can carry a slider or a toggle** (URSA-166). A
   `-- @param month slider … FROM (query)` or `-- @param measure toggle
   passengers|freight` comment above a `.graph` or SQL statement puts a
@@ -348,6 +362,10 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Changed
 
+- **A mistyped argument to a graph function gets every name it takes.** The
+  error for an unknown named argument now lists `exclude`, `exclude_edges`
+  and `partition` with the function's own parameters, and suggests them:
+  `excludes => …` gets "did you mean 'exclude'?".
 - **`betweenness` and `edge_betweenness` with `sample =>` pick other
   sources for a given `seed`** (URSA-100), so their estimates differ from
   earlier versions'. The sample is still random, unbiased and the same on

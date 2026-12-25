@@ -260,6 +260,7 @@ async fn the_handshake_is_mcps() {
             "finding",
             "propose",
             "withdraw",
+            "title",
             "record",
             "wait_for_human"
         ]
@@ -599,7 +600,7 @@ async fn a_proposal_is_for_the_humans_tab_whatever_they_look_at() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_learns_the_question_and_what_it_reads_shows() {
+async fn an_agent_learns_the_title_and_what_it_reads_shows() {
     let server = Server::start().await;
     let mut you = human(&server).await;
     does(&mut you, "graph.open", json!({"text": EDGES, "new": true})).await;
@@ -610,7 +611,8 @@ async fn an_agent_learns_the_question_and_what_it_reads_shows() {
     let agent = Agent::connect(&server).await;
     does(&mut you, "agent.resume", json!({})).await;
     let told = agent.initialized["instructions"].as_str().unwrap();
-    assert!(told.contains(r#"Who bridges \"these\"?"#), "{told}");
+    let title = r#"title, which the human wrote: "Who bridges \"these\"?""#;
+    assert!(told.contains(title), "{told}");
 
     let read = |a: &Value| a["op"] == "read";
     let anchor = json!({"selection": {"graph": "g1", "nodes": [0, 1]}});
@@ -621,7 +623,13 @@ async fn an_agent_learns_the_question_and_what_it_reads_shows() {
     assert_eq!(seen["read"], json!({"notes": [note["id"]], "selection": 2}));
     // It is in the Record already: read once.
     let record = agent.ok("record", json!({})).await;
-    assert_eq!(record["question"], question["title"], "{record}");
+    assert_eq!(record["title"], question["title"], "{record}");
+    assert_eq!(record["titled_by"], "You", "{record}");
+    // It writes one too, and the human has it.
+    let said = agent.ok("title", json!({"title": "The bridges"})).await;
+    assert_eq!(said, json!({"title": "The bridges"}));
+    let seen = event(&mut you, "title", |t| t["title"] == "The bridges").await;
+    assert_eq!(seen["by"]["kind"], "agent", "{seen}");
     let entries = record["entries"].as_array().unwrap();
     assert!(!entries.iter().any(|e| e["op"] == "read"), "{record}");
     does(

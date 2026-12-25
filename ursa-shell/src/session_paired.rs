@@ -1,6 +1,6 @@
 //! Paired mode (`design/console.md` §4.8): a session's clients and who is
 //! doing what, its graph tabs, each client's selection, and the notes,
-//! findings and proposals in its Record, under the question it is about.
+//! findings and proposals in its Record, under the session's title.
 //!
 //! A human and an agent are clients of one session as equals, with one rule
 //! that keeps the human in control of what they look at (the design's
@@ -31,7 +31,7 @@ const VIEWS: [&str; 3] = ["explorer.nodes", "explorer.edges", "explorer.selectio
 /// How many graph tabs a session keeps open.
 pub const GRAPH_LIMIT: usize = 8;
 
-/// The longest question a session is given (`title.set`), in characters.
+/// The longest title a session is given (`title.set`), in characters.
 const TITLE_MAX: usize = 200;
 
 /// The capabilities paired mode adds to `hello`'s.
@@ -106,7 +106,7 @@ struct Proposal {
 pub(super) struct Paired {
     clients: Vec<Presence>,
     next_client: u64,
-    /// The question the session is about, and the client that wrote it.
+    /// The session's title (the question it is about), and who wrote it.
     title: String,
     titled_by: Value,
     paused: bool,
@@ -1003,22 +1003,17 @@ impl Session {
         Ok(())
     }
 
-    // --- The question, and what an agent read ----------------------------
+    // --- The title, and what an agent read -------------------------------
 
     fn title_json(&self) -> Value {
         json!({"title": self.paired.title, "by": self.paired.titled_by})
     }
 
-    /// The question the session is about, for a host that tells an agent of it
-    /// as it joins; empty when no one has written one.
-    pub fn title(&self) -> &str {
-        &self.paired.title
-    }
-
-    /// `title.set`: a human writes the question. One line, cut to
-    /// [`TITLE_MAX`] characters; empty takes it away.
+    /// `title.set`: any client writes the title, the human's as the agent's:
+    /// it moves nothing on the page, and `by` says whose it is. One line, cut
+    /// to [`TITLE_MAX`] characters; empty takes it away.
     fn title_set(&mut self, args: &Value) -> Result<Reply, Error> {
-        let me = self.human("write the session's question")?;
+        let me = self.me();
         let title = Args(args).str("title")?;
         let line = title.split_whitespace().collect::<Vec<_>>().join(" ");
         let title: String = line.chars().take(TITLE_MAX).collect();

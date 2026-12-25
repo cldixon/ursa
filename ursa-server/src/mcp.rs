@@ -201,7 +201,7 @@ async fn initialize(shared: &Arc<Shared>, id: &Value, params: &Value) -> Respons
             return reply(StatusCode::OK, &e);
         }
     };
-    // Without it the agent still joins: `record` has the question too.
+    // Without it the agent still joins: `record` has the title too.
     let title = agent.title(shared).await.unwrap_or_default();
     let mut response = reply(
         StatusCode::OK,

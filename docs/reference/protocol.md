@@ -131,8 +131,8 @@ The table is generated from `ursa_shell::session::OPS`, and a test keeps the two
 | `graph.focus` | `graph` | `{graph}` | Says which graph tab the client shows (`null`: none). The graph operations act on it when they name none. Never changes another client's. |
 | `selection.set` | `nodes`, `graph?` | `{graph}` | Sets the client's selection in a graph tab, as node slots, and sends a `selection` event. `explorer.selection` lists every client's; `explorer.nodes` and `explorer.edges` list what each tab shows. |
 | `selections` | `graph?` | `{graph, selections: [{client, nodes, keys}]}` | Every client's selection in a graph tab: its node slots, and those nodes' keys as text. |
-| `title` | — | `{title, by}` | The question the session is about, as a human wrote it (empty: none), and who wrote it. |
-| `title.set` | `title` | `{title, by}` | Writes the question (a human only) and sends a `title` event. One line of at most 200 characters; empty takes it away. |
+| `title` | — | `{title, by}` | The session's title, such as the question it is about (empty: none), and the client that wrote it. |
+| `title.set` | `title` | `{title, by}` | Writes the session's title, for every client (a human or an agent), and sends a `title` event. One line, cut to 200 characters; empty takes it away. |
 | `read` | `notes?`, `selections?: [{graph, nodes}]` | `{entry}` | An agent says what of the human's it read: notes, by their entries' ids, and the nodes they have selected. What is new to it makes an entry with `op: "read"` (`entry` is `null` for nothing new). `ursa serve` says it for an agent on `/mcp`. |
 | `note.post` | `text`, `anchor?` | `{id}` | Adds a note to the Record: an entry with `op: "note"`. `anchor` says what it is about (`{selection: {graph, nodes}}`, `{result}`, `{finding}`, `{proposal}`); the entry's `selection` has its nodes' `keys` too. |
 | `finding.post` | `claim`, `body?`, `steps?`, `graph?`, `state?`, `figure?: {value, label, nodes?}` | `{id, entry}` | Adds a finding to the Record: a claim, the entries that support it (`steps`, their ids: queries and graph steps) and the graph tab that shows it. `state` is `new` (the default) or `drafting`. `figure` is its key number: `value` as it is written (`"71%"`), `label` what it is, and `nodes` the keys of the nodes it is about, which a console draws it beside. |
@@ -159,6 +159,6 @@ An event is `{"event": name, ...fields}`, with no `id`. The session sends it to 
 | `graph` | `graph`, `by`, `version`, `nodes`, `edges` | A graph tab's drawing changed: a step, an undo, a new drawing in it. No delta: a client showing that tab redraws it when its user asks, with `graph.open {graph}`. |
 | `selection` | `client`, `graph`, `nodes` | A client's selection in a graph tab changed: `selection.set`, or an agent's `graph.find`. |
 | `finding` | `finding: {id, claim, body, steps, graph, state, by, figure?, kept_by?, note?}` | A finding changed (`finding.set`); its entry in `history` changes with it. |
-| `title` | `title`, `by` | A human wrote another question for the session (`title.set`). |
+| `title` | `title`, `by` | A client wrote another title for the session (`title.set`). |
 | `proposal` | `proposal: {id, summary, command, graph, version, state, by, decided_by?, note?}` | A proposal changed state: previewed, applied, declined, restored or withdrawn. And, after a step on its tab, each one still open: `pending` on the tab's new `version` if it still applies there (its preview is another now, and one shown is over), else `stale`. It applies if its step does something to what is drawn. |
 <!-- /events -->

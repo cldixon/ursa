@@ -307,10 +307,14 @@ check(
   `${JSON.stringify(note?.note)} ${JSON.stringify(noteText)}`,
 );
 check(claude.events.some((e) => e.event === "activity" && e.op === "note" && e.note?.anchor?.selection), "the agent hears the note, with its anchor");
+await claude.ok("read", { notes: [note.id] });
+await page.waitForFunction((id) => document.querySelector(`#history .hx-item[data-id="${id}"] .hx-read`), note.id, { timeout: 5_000 }).catch(() => {});
+const readText = await item(note.id).innerText().then(flat);
+check(/· read by claude/.test(readText) && (await page.locator('#history .hx-item[data-op="read"]').count()) === 0, "once the agent has read it, the note says so, with no row of its own", JSON.stringify(readText));
 
 // ---------------------------------------------------------------- findings
 
-const steps = (await entries()).filter((e) => e.client?.kind === "agent" && e.state === "done" && !e.error).map((e) => e.id);
+const steps = (await entries()).filter((e) => e.client?.kind === "agent" && e.op !== "read" && e.state === "done" && !e.error).map((e) => e.id);
 const draft = await claude.ok("finding.post", { state: "drafting", steps: steps.slice(0, 1), graph: agentGraph });
 const draftEntry = draft.entry;
 await item(draftEntry).waitFor({ timeout: 10_000 }).catch(() => {});
@@ -406,7 +410,8 @@ check(restored, "Undo restores it (proposal.restore)");
 
 // The human changes the graph while it is previewed: it still applies, so it
 // waits on the graph as it is now, and its preview is another.
-const explore = (command: string) => page.evaluate(([g, c]) => (window as any).ursaConsole.session.run("graph.explore", { graph: g, command: c }).then((r: any) => r.err || "ok"), [myGraph, command] as const);
+// (As typed in the Console: the drawing on the page takes the step too.)
+const explore = (command: string) => page.evaluate((c) => (window as any).ursaConsole.results.command(c).then(() => "ok", (e: any) => String(e?.message ?? e)), command);
 const proposalNow = () => page.evaluate((id) => (window as any).ursaConsole.paired.proposals.get(id), p1.id) as Promise<any>;
 await page.waitForFunction((id) => document.querySelector(`#history .hx-item[data-id="${id}"]`)?.classList.contains("state-pending"), p1.entry, { timeout: 5_000 }).catch(() => {});
 await card.locator(".hx-act", { hasText: "Preview" }).click();

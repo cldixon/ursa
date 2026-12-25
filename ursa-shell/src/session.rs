@@ -365,15 +365,15 @@ pub const OPS: &[Op] = &[
         name: "title",
         args: "—",
         result: "`{title, by}`",
-        about: "The question the session is about, as a human wrote it (empty: none), and who \
-                wrote it",
+        about: "The session's title, such as the question it is about (empty: none), and the \
+                client that wrote it",
     },
     Op {
         name: "title.set",
         args: "`title`",
         result: "`{title, by}`",
-        about: "Writes the question (a human only) and sends a `title` event. One line of at \
-                most 200 characters; empty takes it away",
+        about: "Writes the session's title, for every client (a human or an agent), and sends a \
+                `title` event. One line, cut to 200 characters; empty takes it away",
     },
     Op {
         name: "read",
@@ -537,7 +537,7 @@ pub const EVENTS: &[EventSpec] = &[
     EventSpec {
         name: "title",
         fields: "`title`, `by`",
-        when: "A human wrote another question for the session (`title.set`)",
+        when: "A client wrote another title for the session (`title.set`)",
     },
     EventSpec {
         name: "proposal",

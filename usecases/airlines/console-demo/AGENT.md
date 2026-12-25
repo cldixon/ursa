@@ -16,9 +16,10 @@ airports in the main network, with `city` and `passengers` (those who board
 there). `backbone` is a sparse graph for drawing only: my map is drawn from it.
 Never answer from `backbone`.
 
-**Start:** you need not look around. If I have written the session's question,
-you were told it when you connected (`record` has it too). Call `wait_for_human`, and again each time
-it hears nothing, until I ask.
+**Start:** you need not look around. If the session has a title,
+you were told it when you connected (`record` has it too); if not, give it one
+(`title`) once I have asked: my question, in one line. Call `wait_for_human`,
+and again each time it hears nothing, until I ask.
 
 **When I ask:**
 
