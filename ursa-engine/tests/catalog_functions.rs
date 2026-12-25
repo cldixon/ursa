@@ -665,6 +665,8 @@ cascade_size,traversal
 sir,traversal
 influence_maximization,traversal
 voterank,traversal
+closeness_top_k,traversal
+harmonic_top_k,traversal
 algorithms,combinator
 erdos_renyi,generator
 barabasi_albert,generator
@@ -726,7 +728,7 @@ algorithm,41
 combinator,1
 layout,2
 statistic,12
-traversal,39
+traversal,41
 "
     );
     assert_eq!(
@@ -735,7 +737,7 @@ traversal,39
             "SELECT name FROM ursa_functions() WHERE array_has(directions, 'in') ORDER BY name"
         )
         .await,
-        "name\nall_shortest_paths\navg_neighbor_degree\navg_path_length\nbetweenness\nbetweenness_subset\nbipartite_projection\ncascade\ncascade_size\ncloseness\ndegree\ndensity\ndescribe\ndiameter\ndistances\nearliest_arrival\neccentricity\nedge_betweenness\nedge_betweenness_subset\nefficiency\neigenvector\nfastrp\nglobal_reaching_centrality\ngroup_betweenness\nharmonic\nhop\ninfluence_maximization\nk_shortest_paths\nkatz\nlongest_path\nmax_flow\nmax_flow_edges\nmin_cut\nmin_node_cut\nneighbors_agg\nnode_connectivity\nnode_similarity\npagerank\npersonalized_pagerank\nrandom_walk\nreaching_centrality\nshortest_path\nsir\nstrength\ntemporal_reach\ntopological_sort\nvoterank\n"
+        "name\nall_shortest_paths\navg_neighbor_degree\navg_path_length\nbetweenness\nbetweenness_subset\nbipartite_projection\ncascade\ncascade_size\ncloseness\ncloseness_top_k\ndegree\ndensity\ndescribe\ndiameter\ndistances\nearliest_arrival\neccentricity\nedge_betweenness\nedge_betweenness_subset\nefficiency\neigenvector\nfastrp\nglobal_reaching_centrality\ngroup_betweenness\nharmonic\nharmonic_top_k\nhop\ninfluence_maximization\nk_shortest_paths\nkatz\nlongest_path\nmax_flow\nmax_flow_edges\nmin_cut\nmin_node_cut\nneighbors_agg\nnode_connectivity\nnode_similarity\npagerank\npersonalized_pagerank\nrandom_walk\nreaching_centrality\nshortest_path\nsir\nstrength\ntemporal_reach\ntopological_sort\nvoterank\n"
     );
     // A traversal's node ids are required, but for find_cycle's and node_similarity's; its outputs have the graph's id
     // type.
@@ -969,6 +971,17 @@ voterank,k,integer or NULL,10
 voterank,direction,string,'out'
 voterank,exclude,node ids,NULL
 voterank,exclude_edges,query,NULL
+closeness_top_k,k,integer,10
+closeness_top_k,weight,expression,NULL
+closeness_top_k,direction,string,'out'
+closeness_top_k,wf_improved,boolean,true
+closeness_top_k,exclude,node ids,NULL
+closeness_top_k,exclude_edges,query,NULL
+harmonic_top_k,k,integer,10
+harmonic_top_k,weight,expression,NULL
+harmonic_top_k,direction,string,'out'
+harmonic_top_k,exclude,node ids,NULL
+harmonic_top_k,exclude_edges,query,NULL
 "
     );
     assert_eq!(
@@ -1108,6 +1121,12 @@ influence_maximization,marginal_gain,Float64
 influence_maximization,expected_spread,Float64
 voterank,rank,Int64
 voterank,id,Int64 or Utf8
+closeness_top_k,rank,Int64
+closeness_top_k,id,Int64 or Utf8
+closeness_top_k,closeness,Float64
+harmonic_top_k,rank,Int64
+harmonic_top_k,id,Int64 or Utf8
+harmonic_top_k,harmonic,Float64
 "
     );
     assert_eq!(
@@ -1216,7 +1235,7 @@ async fn trivial_layouts_are_hidden() {
                topological_sort, find_cycle, longest_path, node_similarity, \
                k_shortest_paths, all_shortest_paths, bipartite_projection, bipartite_sets, \
                max_matching, modularity, community_stats, mixing_matrix, rich_club, dyad_census, triad_census, \
-               betweenness_subset, edge_betweenness_subset, group_betweenness, maximal_cliques, rewire, temporal_reach, earliest_arrival, cascade, cascade_size, sir, influence_maximization, voterank, algorithms";
+               betweenness_subset, edge_betweenness_subset, group_betweenness, maximal_cliques, rewire, temporal_reach, earliest_arrival, cascade, cascade_size, sir, influence_maximization, voterank, closeness_top_k, harmonic_top_k, algorithms";
     let unknown =
         |name: &str| format!("there is no graph function '{name}'. The graph functions are: {all}");
     let unknown_nested = |name: &str| {

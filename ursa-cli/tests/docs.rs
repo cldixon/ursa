@@ -472,6 +472,8 @@ fn reference(rows: &[serde_json::Value]) -> String {
          `cascade`, `cascade_size` and `sir` simulate a spread from some nodes, and return a row \
          per node, one row and a row per step; `influence_maximization` and `voterank` return \
          the nodes they choose, in order. \
+         `closeness_top_k` and `harmonic_top_k` return the first rows of `closeness` and \
+         `harmonic`, ranked. \
          `algorithms` runs several per-node functions in one call. A generator takes no graph: \
          it returns the edges of a random one, to define a graph over.\n\n\
          A parameter's default is the SQL literal used when the parameter is left out. \

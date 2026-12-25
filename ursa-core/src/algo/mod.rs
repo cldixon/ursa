@@ -78,6 +78,7 @@ mod spread;
 mod subgraph;
 mod subrounds;
 mod temporal;
+mod top_closeness;
 pub mod trace;
 pub use rng::sample_indices;
 mod triangle;
@@ -194,6 +195,7 @@ pub use spanning_tree::{spanning_tree, Objective};
 pub use spread::{cascade, cascade_sizes, sir, Cascades, Chance, Epidemic};
 pub use subgraph::{nodes_by_first_edge, without_nodes, Subgraph};
 pub use temporal::{earliest_arrival, temporal_reach, Arrivals, TemporalPath, Timetable};
+pub use top_closeness::{closeness_top_k, harmonic_top_k, TopNodes, TopWork};
 pub use triangle::{
     per_node_triangles, triangle_count, triangles_and_degrees, triangles_only, undirected_view,
     UndirectedView,

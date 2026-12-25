@@ -9,7 +9,7 @@ description: Every graph function in Ursa SQL, its parameters and its output, ge
 
 Every graph function Ursa's SQL engine offers. The page is generated from `SELECT * FROM ursa_functions()`, so it matches the engine you run.
 
-An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`, and `fastrp`, whose one column is a list, the node's vector. `bridges`, `biconnected_components`, `edge_betweenness`, `edge_support`, `truss_number`, `local_bridges` and `spanning_tree` return one row per edge instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`, then any value (`biconnected_components`'s component, `edge_betweenness`'s score, `local_bridges`'s span, `spanning_tree`'s weight). A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a flow, the edges that carry it and the edges that limit it. `modularity` and `community_stats`, listed with them, score communities given as a query, and `mixing_matrix`, `rich_club`, `dyad_census` and `triad_census` describe the whole graph in several rows. `betweenness_subset` and `edge_betweenness_subset` return a score per node and per edge, for the paths between two sets of nodes, and `group_betweenness` one row. `maximal_cliques` returns a row per clique and member. `global_min_cut` returns the side of each node of the whole graph's lightest cut. `temporal_reach` and `earliest_arrival` follow edges with times, in an order the times allow. `rewire` returns the edges of a random graph with the same degrees. `cascade`, `cascade_size` and `sir` simulate a spread from some nodes, and return a row per node, one row and a row per step; `influence_maximization` and `voterank` return the nodes they choose, in order. `algorithms` runs several per-node functions in one call. A generator takes no graph: it returns the edges of a random one, to define a graph over.
+An algorithm or a statistic takes the graph as its first argument, then named parameters with `=>`. It returns one row per node: the node's `id` and its output columns. `neighbors_agg` does too, from a value per node it reads, and so does a layout, its columns the node's position, `x` and `y`, and `fastrp`, whose one column is a list, the node's vector. `bridges`, `biconnected_components`, `edge_betweenness`, `edge_support`, `truss_number`, `local_bridges` and `spanning_tree` return one row per edge instead: the edge's ends, `src` and `dst`, and its row in the edge table, `edge`, then any value (`biconnected_components`'s component, `edge_betweenness`'s score, `local_bridges`'s span, `spanning_tree`'s weight). A traversal returns rows of its own: the nodes reached, a path's edges, walks, or a flow, the edges that carry it and the edges that limit it. `modularity` and `community_stats`, listed with them, score communities given as a query, and `mixing_matrix`, `rich_club`, `dyad_census` and `triad_census` describe the whole graph in several rows. `betweenness_subset` and `edge_betweenness_subset` return a score per node and per edge, for the paths between two sets of nodes, and `group_betweenness` one row. `maximal_cliques` returns a row per clique and member. `global_min_cut` returns the side of each node of the whole graph's lightest cut. `temporal_reach` and `earliest_arrival` follow edges with times, in an order the times allow. `rewire` returns the edges of a random graph with the same degrees. `cascade`, `cascade_size` and `sir` simulate a spread from some nodes, and return a row per node, one row and a row per step; `influence_maximization` and `voterank` return the nodes they choose, in order. `closeness_top_k` and `harmonic_top_k` return the first rows of `closeness` and `harmonic`, ranked. `algorithms` runs several per-node functions in one call. A generator takes no graph: it returns the edges of a random one, to define a graph over.
 
 A parameter's default is the SQL literal used when the parameter is left out. `required` means the call must give it. A `string` parameter with choices takes one of them, quoted: `direction => 'both'`. An `expression` parameter takes an expression over the edge table's columns: `weight => log10(1 + weight)`, or for an `attribute` over the node table's. A `query` parameter takes a subquery in parentheses. A `time` parameter takes a constant of the type of the edges' times, and a `number or interval` parameter a length of time: `INTERVAL '10 minutes'`, or a number where the times are numbers.
 
@@ -1212,7 +1212,7 @@ layout_fr(graph, iterations => 300, k => 1.0, gravity => 0.02, seed => NULL)
 
 ## Traversals
 
-[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut) · [`node_connectivity`](#node_connectivity) · [`min_node_cut`](#min_node_cut) · [`global_min_cut`](#global_min_cut) · [`personalized_pagerank`](#personalized_pagerank) · [`topological_sort`](#topological_sort) · [`find_cycle`](#find_cycle) · [`longest_path`](#longest_path) · [`node_similarity`](#node_similarity) · [`k_shortest_paths`](#k_shortest_paths) · [`all_shortest_paths`](#all_shortest_paths) · [`bipartite_projection`](#bipartite_projection) · [`bipartite_sets`](#bipartite_sets) · [`max_matching`](#max_matching) · [`modularity`](#modularity) · [`community_stats`](#community_stats) · [`mixing_matrix`](#mixing_matrix) · [`rich_club`](#rich_club) · [`dyad_census`](#dyad_census) · [`triad_census`](#triad_census) · [`betweenness_subset`](#betweenness_subset) · [`edge_betweenness_subset`](#edge_betweenness_subset) · [`group_betweenness`](#group_betweenness) · [`maximal_cliques`](#maximal_cliques) · [`rewire`](#rewire) · [`temporal_reach`](#temporal_reach) · [`earliest_arrival`](#earliest_arrival) · [`cascade`](#cascade) · [`cascade_size`](#cascade_size) · [`sir`](#sir) · [`influence_maximization`](#influence_maximization) · [`voterank`](#voterank)
+[`hop`](#hop) · [`shortest_path`](#shortest_path) · [`distances`](#distances) · [`random_walk`](#random_walk) · [`induced_edges`](#induced_edges) · [`max_flow`](#max_flow) · [`max_flow_edges`](#max_flow_edges) · [`min_cut`](#min_cut) · [`node_connectivity`](#node_connectivity) · [`min_node_cut`](#min_node_cut) · [`global_min_cut`](#global_min_cut) · [`personalized_pagerank`](#personalized_pagerank) · [`topological_sort`](#topological_sort) · [`find_cycle`](#find_cycle) · [`longest_path`](#longest_path) · [`node_similarity`](#node_similarity) · [`k_shortest_paths`](#k_shortest_paths) · [`all_shortest_paths`](#all_shortest_paths) · [`bipartite_projection`](#bipartite_projection) · [`bipartite_sets`](#bipartite_sets) · [`max_matching`](#max_matching) · [`modularity`](#modularity) · [`community_stats`](#community_stats) · [`mixing_matrix`](#mixing_matrix) · [`rich_club`](#rich_club) · [`dyad_census`](#dyad_census) · [`triad_census`](#triad_census) · [`betweenness_subset`](#betweenness_subset) · [`edge_betweenness_subset`](#edge_betweenness_subset) · [`group_betweenness`](#group_betweenness) · [`maximal_cliques`](#maximal_cliques) · [`rewire`](#rewire) · [`temporal_reach`](#temporal_reach) · [`earliest_arrival`](#earliest_arrival) · [`cascade`](#cascade) · [`cascade_size`](#cascade_size) · [`sir`](#sir) · [`influence_maximization`](#influence_maximization) · [`voterank`](#voterank) · [`closeness_top_k`](#closeness_top_k) · [`harmonic_top_k`](#harmonic_top_k)
 
 ### hop
 
@@ -2058,6 +2058,51 @@ voterank(graph, k => 10, direction => 'out')
 **Returns:** `rank` (Int64), `id` (Int64 or Utf8)
 
 **NetworkX:** `nx.voterank(G, number_of_nodes=k) (in: on G.reverse(); both: on U)`
+
+### closeness_top_k
+
+The k nodes of highest closeness centrality and their exact scores, without scoring every node: one (rank, id, closeness) row per node, ordered by rank, from 1. The rows are the first k of closeness() with the same options, ordered by score: the same values to the bit, a tie going to the first in the graph's node order. A node's search stops as soon as its score cannot be among the k best. Fewer than k rows when the graph has fewer nodes; a node that reaches nothing scores 0 and comes last.
+
+```text
+closeness_top_k(graph, k => 10, weight => NULL, direction => 'out', wf_improved => true)
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `k` | integer | `10` | – | How many nodes to return. Must be at least 1. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, read as a distance: a heavier edge is longer. For a tie strength (more is closer), pass 1.0 / w; null counts the edges. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `wf_improved` | boolean | `true` | – | Scale by the share of the other nodes reached; false gives reachable / sum of distances, under which a node that reaches one neighbour scores 1. |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `rank` (Int64), `id` (Int64 or Utf8), `closeness` (Float64)
+
+**NetworkX:** `nx.closeness_centrality(G.reverse()) (in: on G; both: on U), the k largest`
+
+### harmonic_top_k
+
+The k nodes of highest harmonic centrality and their exact scores, without scoring every node: one (rank, id, harmonic) row per node, ordered by rank, from 1. The rows are the first k of harmonic() with the same options, ordered by score, as closeness_top_k()'s are of closeness().
+
+```text
+harmonic_top_k(graph, k => 10, weight => NULL, direction => 'out')
+```
+
+| Parameter | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `k` | integer | `10` | – | How many nodes to return. Must be at least 1. |
+| `weight` | expression | `NULL` | – | A non-negative weight per edge, read as a distance: a heavier edge is longer. For a tie strength (more is closer), pass 1.0 / w; null counts the edges. |
+| `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
+| `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
+| `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
+
+**Directions:** `'out'`, `'in'`, `'both'`
+
+**Returns:** `rank` (Int64), `id` (Int64 or Utf8), `harmonic` (Float64)
+
+**NetworkX:** `nx.harmonic_centrality(G.reverse()) (in: on G; both: on U), the k largest`
 
 ## Combining functions
 
