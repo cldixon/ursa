@@ -183,7 +183,11 @@ async function askAgent() {
   const selected = () => [...paired.selections.values()].some((by: any) => by.get(paired.me?.id)?.length);
   for (let tries = 0; tries < 20 && !selected(); tries++) {
     if (mine) await ui().results.showGraph(mine.id);
-    await ui().results.command(`.find WHERE ${dataset.key} = ${typeof key === "number" ? key : `'${key}'`}`).catch(() => {});
+    // (What the search said, for the tests' report of a failure.)
+    await ui().results.command(`.find WHERE ${dataset.key} = ${typeof key === "number" ? key : `'${key}'`}`).then(
+      (r: unknown) => void ((window as any).ursaDemo.found = { tries, ok: r ?? true }),
+      (e: any) => void ((window as any).ursaDemo.found = { tries, error: String(e?.message ?? e) }),
+    );
     await Promise.race([when(selected), new Promise((done) => setTimeout(done, 1000))]);
   }
   if (!selected()) throw new Error(`${name} could not be selected on the graph`);

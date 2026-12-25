@@ -80,6 +80,14 @@ async function visit(name: string, query: string, drive: (page: Page) => Promise
           selected: w.ursaConsole?.results?.pane?.()?.view?.()?.info?.()?.selection?.length ?? null,
           last: entries.slice(-4).map((e: any) => `${e.client?.kind}:${e.op}:${e.state ?? ""}:${String(e.summary ?? e.note?.text ?? "").slice(0, 60)}`),
           agent: (w.ursaDemo?.steps ?? []).slice(-3),
+          found: w.ursaDemo?.found ?? null,
+          note: document.querySelector(".demo-note")?.textContent ?? null,
+          shown: w.ursaConsole?.results?.shownGraph?.()?.id ?? w.ursaConsole?.results?.shownGraph?.() ?? null,
+          graphs: (w.ursaConsole?.paired?.graphs ?? []).map((g: any) => `${g.id}:${g.owner?.kind}:v${g.version}:${g.nodes}`),
+          selections: [...(w.ursaConsole?.paired?.selections ?? new Map()).entries()].map(([g, by]: any) => `${g}:${[...by.entries()].map(([c, n]: any) => `${c}=${n?.length}`)}`),
+          me: w.ursaConsole?.paired?.me?.id ?? null,
+          graphSaid: document.querySelector(".graph-said")?.textContent ?? null,
+          status: document.querySelector("#graph-status, .graph-status")?.textContent ?? null,
         };
       })
       .catch((x) => `no page: ${x.message.split("\n")[0]}`);
