@@ -550,7 +550,7 @@ async fn mistakes_are_explained() {
         (
             "SELECT * FROM modularity(karate, membership => (SELECT 1, 2))",
             "modularity() has no parameter 'membership'; did you mean 'communities'? Its \
-             parameters are: communities, weight, resolution",
+             parameters are: communities, weight, resolution, exclude, exclude_edges",
         ),
         (
             "SELECT * FROM leiden(karate, resolution => 0)",

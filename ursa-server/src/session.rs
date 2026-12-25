@@ -94,11 +94,13 @@ pub(crate) struct SessionHandle {
 type Current = Arc<Mutex<Option<(Value, watch::Sender<bool>)>>>;
 
 /// The ops a host sends its session for a connection, not for a client:
-/// joining and leaving (§4.8's presence), and an agent's starting (`true`)
-/// or ending to listen for the human.
+/// joining and leaving (§4.8's presence), an agent's starting (`true`) or
+/// ending to listen for the human, and what it read of the human's
+/// ([`Session::read`]).
 pub(crate) const JOIN: &str = "~join";
 pub(crate) const LEAVE: &str = "~leave";
 pub(crate) const LISTENING: &str = "~listening";
+pub(crate) const READ: &str = "~read";
 
 /// The connections attached to a session, as their writers' queues: weak,
 /// so that a closed connection's writer still ends.
@@ -309,10 +311,13 @@ impl Actor {
                                 }
                             }
                         };
-                        // Joining, leaving, listening and saying hello are
-                        // never held.
-                        let holdable =
-                            !matches!(job.op.as_str(), LEAVE | JOIN | LISTENING | "hello");
+                        // Joining, leaving, listening, reading and saying
+                        // hello are never held, nor is asking what the
+                        // session is about, which an agent does as it joins.
+                        let holdable = !matches!(
+                            job.op.as_str(),
+                            LEAVE | JOIN | LISTENING | READ | "hello" | "title"
+                        );
                         if session.agents_paused() && is_agent(&job) && holdable {
                             held.push_back(job);
                             continue;
@@ -332,6 +337,10 @@ impl Actor {
                             LISTENING => {
                                 let id = job.client.as_ref().and_then(|c| c["id"].as_str());
                                 session.listening(id.unwrap_or(""), job.args == true);
+                                Ok(Reply::default())
+                            }
+                            READ => {
+                                session.read(&job.args);
                                 Ok(Reply::default())
                             }
                             _ => {

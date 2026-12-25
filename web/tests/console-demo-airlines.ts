@@ -352,6 +352,10 @@ check(await waitProposal(1), "and a proposal");
 let p = (await proposals()).at(-1);
 check(p?.command === ".expand DEN" && p.graph === myTab && p.state === "pending", "the proposal is .expand DEN on the person's tab", JSON.stringify(p));
 check((await version(myTab)) === v0 && (await nodes(myTab)) === before, "the person's tab is as it was");
+if (log) {
+  const line = page.locator("#history .hx-steps-item", { hasText: "read your note and selection" });
+  check((await line.count()) === 1 && /connected_components/.test(await line.innerText()) && !/\bread\b/.test(await line.locator(".hx-steps-line").innerText()), "the log says what it read, beside its steps: your note and selection", (await page.locator("#history .hx-steps-item").allInnerTexts()).join(" | "));
+}
 await beat("answered");
 
 const card = page.locator("#history .hx-finding").last();
@@ -359,6 +363,23 @@ await card.locator(".hx-open").click();
 await until((g) => (window as any).ursaConsole.results.drawn()?.graphTab === g && (window as any).ursaConsole.results.pane()?.isOpen(), finding.graph);
 await settled();
 const lit = await until((n) => (window as any).ursaConsole.results.pane()?.otherSelectionBox()?.count === n, stranded([FIRST]).towns.length, 10_000);
+const figureShown = await until(() => (window as any).ursaConsole.results.overlay().figure !== null, undefined, 10_000);
+const figure = await ev(() => (window as any).ursaConsole.results.overlay().figure);
+check(figureShown && figure.value === `${stranded([FIRST]).towns.length} towns` && /^stranded with DEN closed/.test(figure.label), "its key number is drawn on that graph", JSON.stringify(figure));
+check((await card.locator(".hx-key-value").innerText()) === figure?.value, "and heads its card", await card.innerText());
+{
+  // Clear of what else lies over the drawing.
+  const over = await ev(() => {
+    const box = (s: string) => {
+      const e = document.querySelector(s) as HTMLElement | null;
+      return e && e.offsetParent && !e.hidden ? e.getBoundingClientRect() : null;
+    };
+    const f = box(".rs-figure")!;
+    const meets = (o: DOMRect | null) => o !== null && f.left < o.right && o.left < f.right && f.top < o.bottom && o.top < f.bottom;
+    return [".rs-preview", ".rs-behind", ".rs-legend", ".rs-looking", ".graph-legend", ".canvas-about"].filter((s) => meets(box(s)));
+  });
+  check(over.length === 0, "clear of the banner, the legends and the label beside it", over.join(" "));
+}
 check(lit, "opening the finding shows the agent's tab, with the towns lit up", String(await ev(() => (window as any).ursaConsole.results.overlay().looking)));
 await beat("finding");
 

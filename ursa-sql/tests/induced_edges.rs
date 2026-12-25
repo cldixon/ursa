@@ -457,7 +457,8 @@ async fn explains_bad_calls() {
     );
     assert_eq!(
         err(&ctx, "SELECT * FROM induced_edges(karate, seeds => [0])").await,
-        "induced_edges() has no parameter 'seeds'. Its parameters are: nodes"
+        "induced_edges() has no parameter 'seeds'. Its parameters are: nodes, exclude, \
+         exclude_edges"
     );
     assert_eq!(
         err(&ctx, "SELECT * FROM induced_edges(karate, nodes => ['a'])").await,

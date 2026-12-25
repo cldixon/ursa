@@ -201,6 +201,8 @@ async fn initialize(shared: &Arc<Shared>, id: &Value, params: &Value) -> Respons
             return reply(StatusCode::OK, &e);
         }
     };
+    // Without it the agent still joins: `record` has the question too.
+    let title = agent.title(shared).await.unwrap_or_default();
     let mut response = reply(
         StatusCode::OK,
         &result(
@@ -213,7 +215,7 @@ async fn initialize(shared: &Arc<Shared>, id: &Value, params: &Value) -> Respons
                     "title": "Ursa Console",
                     "version": shared.config.version,
                 },
-                "instructions": tools::instructions(shared, agent.client()),
+                "instructions": tools::instructions(shared, agent.client(), &title),
             }),
         ),
     );

@@ -251,12 +251,13 @@ fn attach(
     Ok(handle)
 }
 
-/// Tell the session a client joined, left or listens (`op` is [`JOIN`],
-/// [`LEAVE`] or [`LISTENING`]): no reply is waited for.
+/// Tell the session a client joined, left, listens or read something (`op`
+/// is [`JOIN`], [`LEAVE`], [`LISTENING`] or [`READ`]): no reply is waited for.
 ///
 /// [`JOIN`]: super::session::JOIN
 /// [`LEAVE`]: super::session::LEAVE
 /// [`LISTENING`]: super::session::LISTENING
+/// [`READ`]: super::session::READ
 pub(crate) fn notify_session(handle: &SessionHandle, client: &Value, op: &str, args: Value) {
     let (_, cancel) = watch::channel(false);
     let (reply, _) = oneshot::channel();

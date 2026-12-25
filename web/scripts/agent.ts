@@ -51,7 +51,8 @@
 //   entry (`$asked.note.text`, `$asked.note.anchor`, `$asked.client.id`).
 //   Notes posted while the agent was busy are kept, in order. With `pending`,
 //   a note that was already waiting when the agent joined counts too: the
-//   last one, if no agent has written anything since.
+//   last one, if no agent has written anything since. The note is marked read
+//   in the Record (`read`).
 // - `repeat` runs its steps over and over, until the session closes (or
 //   `rounds` times: `run`'s option, --rounds). A script's `vars` are values
 //   saved before its first step, so that a first round can name what the
@@ -89,7 +90,7 @@ export type Script = { name?: string; about?: string; needs?: string; vars?: Rec
 type Session = ReturnType<typeof connect>;
 
 /** Every event the session sends (docs/reference/protocol.md, Events). */
-export const EVENTS = ["catalog", "activity", "presence", "graphs", "graph", "selection", "finding", "proposal", "notice", "progress"];
+export const EVENTS = ["catalog", "activity", "presence", "graphs", "graph", "selection", "finding", "proposal", "title", "notice", "progress"];
 
 /** Where to connect: the socket's address, the Origin to send, and the page's base. */
 export function address(target: string, token = process.env.URSA_TOKEN) {
@@ -246,6 +247,8 @@ export function describe(e: any): string {
       return `selection: ${who(e.client)} in ${e.graph}: [${e.nodes.slice(0, 12).join(", ")}${e.nodes.length > 12 ? ", …" : ""}]`;
     case "finding":
       return `finding ${e.finding.id}: ${e.finding.state} "${e.finding.claim}"`;
+    case "title":
+      return `title: "${e.title}" by ${who(e.by)}`;
     case "proposal":
       return `proposal ${e.proposal.id}: ${e.proposal.state} "${e.proposal.command}" on ${e.proposal.graph}`;
     default:
@@ -293,7 +296,10 @@ export async function run(
       await Promise.race([new Promise<void>((done) => (wake = done)), Bun.sleep(5_000)]);
       if (!notes.length) await session.call("clients", {});
     }
-    return notes.shift();
+    const note = notes.shift();
+    // The Record says it was read (an older server has no such op).
+    if (hello.capabilities?.includes("read")) await session.call("read", { notes: [note.id] });
+    return note;
   };
   const stops = EVENTS.map((name) =>
     session.on(name, (e: any) => {

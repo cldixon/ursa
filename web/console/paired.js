@@ -6,9 +6,10 @@
 //   paired.me                       // this page's client: {id, name, kind}
 //   paired.clients                  // presence: [{id, name, kind, state, doing?, since?, graph?, waiting?}]
 //   paired.graphs                   // [{id, owner, title, result?, nodes, edges, version}]
-//   paired.on("presence", fn)       // also "graphs", "graph", "selection", "finding", "proposal", "connect"
+//   paired.on("presence", fn)       // also "graphs", "graph", "selection", "finding", "proposal", "title", "connect"
 //   await paired.pause(); await paired.resume(); await paired.stop("c2");
 //   await paired.preview(id)        // {nodes, edges, delta: Uint8Array}
+//   paired.title                    // the session's question; await paired.setTitle("…")
 //   paired.selecting("g1", [3])     // this page's selection: known here at once, in the session once it settles
 //
 // A page's client id is of its connection: a reload is a new client to the
@@ -22,7 +23,7 @@
 import { session } from "./session.js";
 
 /** Events from the session that this keeps, by name. */
-const EVENTS = ["presence", "graphs", "graph", "selection", "finding", "proposal"];
+const EVENTS = ["presence", "graphs", "graph", "selection", "finding", "proposal", "title"];
 /** How long a selection rests before the session hears it, in ms: a drag, or a double-click, changes it often. */
 const SETTLE_MS = 120;
 /** Where this browser tab keeps the client ids it had: {session, ids}. */
@@ -47,6 +48,8 @@ class Paired {
     /** id → finding; id → proposal (their entries' latest). */
     this.findings = new Map();
     this.proposals = new Map();
+    /** The question the session is about, as the session has it. */
+    this.title = "";
     this.listeners = new Map();
     session.on("connect", (hello) => this.connected(hello));
     for (const name of EVENTS) session.onEvent(name, (event) => this.heard(name, event));
@@ -72,7 +75,7 @@ class Paired {
     }
   }
 
-  /** Whether the session offers `capability` (§4.8: clients, graphs, selection, record, proposals, pause). */
+  /** Whether the session offers `capability` (§4.8: clients, graphs, selection, record, proposals, pause, title, read). */
   capable(capability) {
     return this.capabilities.has(capability);
   }
@@ -129,6 +132,8 @@ class Paired {
     if (this.capable("clients")) asks.push(this.ask("clients").then((r) => r && this.heard("presence", r)));
     if (this.capable("graphs")) asks.push(this.ask("graphs").then((r) => r && this.heard("graphs", r)));
     if (this.capable("selection")) asks.push(this.ask("selections").then((r) => r && this.heard("selection", r)));
+    this.title = "";
+    if (this.capable("title")) asks.push(this.ask("title").then((r) => r && this.heard("title", r)));
     await Promise.all(asks);
     this.emit("connect", hello);
   }
@@ -173,6 +178,9 @@ class Paired {
         break;
       case "proposal":
         this.proposals.set(event.proposal.id, event.proposal);
+        break;
+      case "title":
+        this.title = event.title ?? "";
         break;
     }
     this.emit(name, event);
@@ -239,6 +247,10 @@ class Paired {
     clearTimeout(unsent.timer);
     this.unsent = null;
     return this.select(unsent.graph, unsent.nodes);
+  }
+  /** Write the session's question: every page and agent has it. */
+  setTitle(title) {
+    return this.ask("title.set", { title });
   }
   note(text, anchor) {
     return this.session.run("note.post", anchor ? { text, anchor } : { text }, { label: "note" });

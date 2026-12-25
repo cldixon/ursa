@@ -585,28 +585,115 @@ async fn a_proposal_waits_for_the_human() {
     assert!(pair.you("proposal.apply", json!({"id": id})).await.is_err());
 }
 
+/// Post `command` on `g1` as the agent: the proposal's id.
+async fn propose(pair: &mut Pair, command: &str) -> String {
+    let args = json!({"summary": command, "command": command, "graph": "g1"});
+    let posted = pair.claude("proposal.post", args).await.unwrap();
+    assert_eq!(posted["state"], "pending", "{command}");
+    posted["id"].as_str().unwrap().to_string()
+}
+
+/// The proposals the `events` are about, as `(id, state, version)`.
+fn decided(events: &[Value]) -> Vec<(String, String, u64)> {
+    let proposals = events.iter().filter(|e| e["event"] == "proposal");
+    proposals
+        .map(|e| &e["proposal"])
+        .map(|p| {
+            let text = |key: &str| p[key].as_str().unwrap().to_string();
+            (text("id"), text("state"), p["version"].as_u64().unwrap())
+        })
+        .collect()
+}
+
 #[tokio::test]
-async fn a_proposal_goes_stale_when_its_tab_moves_on() {
+async fn a_proposal_that_still_applies_outlives_other_steps_on_its_tab() {
+    let mut pair = Pair::new().await;
+    // Node 3 alone, of the graph 1-2-3-1, 3-4-5-6.
+    let drawn = "SELECT 3 AS id AS nodes(id) ON club";
+    pair.you("graph.open", json!({"text": drawn, "new": true}))
+        .await
+        .unwrap();
+    assert_eq!(pair.shown("g1").await, (1, 0));
+    let first = propose(&mut pair, ".expand 3").await;
+    let same = propose(&mut pair, ".expand 3").await;
+    let path = propose(&mut pair, ".path 3 5").await;
+    let hide = propose(&mut pair, ".hide 3").await;
+    let undo = propose(&mut pair, ".undo").await;
+    let other = propose(&mut pair, ".graph club").await;
+    // As it is previewed before: 4 and 5 are new.
+    let before = pair
+        .you("proposal.preview", json!({"id": path}))
+        .await
+        .unwrap();
+    assert_eq!((&before["nodes"], &before["edges"]), (&json!(2), &json!(2)));
+    let _ = pair.events().await;
+
+    pair.you("proposal.apply", json!({"id": first}))
+        .await
+        .unwrap();
+    assert_eq!(pair.shown("g1").await, (4, 4));
+    let events = pair.events().await;
+    let of = |id: &str, state: &str, version| (id.to_string(), state.to_string(), version);
+    assert_eq!(
+        decided(&events),
+        [
+            of(&first, "applied", 1),
+            // 3 has no neighbour left to show, and what an undo would take
+            // back is another step now.
+            of(&same, "stale", 1),
+            // The preview was of the tab before.
+            of(&path, "pending", 2),
+            of(&hide, "pending", 2),
+            of(&undo, "stale", 1),
+            of(&other, "pending", 2),
+        ]
+    );
+    // The Record has the same.
+    let entries = pair.you("history", json!({})).await.unwrap()["entries"].clone();
+    let kept = entries.as_array().unwrap().iter();
+    let kept = kept.filter(|e| e["proposal"]["id"] == path.as_str());
+    assert_eq!(kept.last().unwrap()["proposal"]["version"], 2);
+
+    // Its delta is of the tab as it is: 4 is drawn now, and only 5 is new.
+    let after = pair
+        .you("proposal.preview", json!({"id": path}))
+        .await
+        .unwrap();
+    assert_eq!((&after["nodes"], &after["edges"]), (&json!(1), &json!(1)));
+    assert_eq!(after["proposal"]["version"], 2);
+    pair.you("proposal.apply", json!({"id": path}))
+        .await
+        .unwrap();
+    assert_eq!(pair.shown("g1").await, (5, 5));
+    let _ = pair.events().await;
+    // The next step on the tab is a hide of the node one is about.
+    pair.you("graph.explore", json!({"command": ".hide 3"}))
+        .await
+        .unwrap();
+    let events = pair.events().await;
+    assert_eq!(decided(&events).last(), Some(&of(&other, "pending", 4)));
+    assert!(decided(&events).contains(&of(&hide, "stale", 3)));
+    // A stale one stays so: its author was told.
+    pair.you("graph.explore", json!({"command": ".undo"}))
+        .await
+        .unwrap();
+    assert!(!decided(&pair.events().await)
+        .iter()
+        .any(|(id, ..)| *id == hide));
+}
+
+#[tokio::test]
+async fn a_proposal_goes_stale_when_it_no_longer_applies() {
     let mut pair = Pair::new().await;
     pair.you("graph.open", json!({"text": "club", "new": true}))
         .await
         .unwrap();
-    let id = pair
-        .claude(
-            "proposal.post",
-            json!({"summary": "Hide 1", "command": ".hide 1", "graph": "g1"}),
-        )
-        .await
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let id = propose(&mut pair, ".hide 2").await;
     let _ = pair.events().await;
     pair.you("graph.explore", json!({"command": ".hide 2"}))
         .await
         .unwrap();
-    let stale = pair.named("proposal").await.remove(0);
-    assert_eq!(stale["proposal"]["state"], "stale");
+    // Asked for before the step's events are: it is stale already.
     let refused = pair
         .you("proposal.apply", json!({"id": id}))
         .await
@@ -616,7 +703,9 @@ async fn a_proposal_goes_stale_when_its_tab_moves_on() {
         "{}",
         refused.message
     );
-    // Declined, then restored: still stale, as the tab moved on.
+    let stale = pair.named("proposal").await.remove(0);
+    assert_eq!(stale["proposal"]["state"], "stale");
+    // Declined, then restored: still stale, as 2 is hidden.
     pair.you("proposal.decline", json!({"id": id, "note": "not now"}))
         .await
         .unwrap();
@@ -625,32 +714,190 @@ async fn a_proposal_goes_stale_when_its_tab_moves_on() {
         .await
         .unwrap();
     assert_eq!(restored["proposal"]["state"], "stale");
+    // One declined that applies to the tab as it is now is pending on it.
+    let id = propose(&mut pair, ".hide 4").await;
+    pair.you("proposal.decline", json!({"id": id}))
+        .await
+        .unwrap();
+    pair.you("graph.explore", json!({"command": ".hide 1"}))
+        .await
+        .unwrap();
+    let restored = pair
+        .you("proposal.restore", json!({"id": id}))
+        .await
+        .unwrap();
+    assert_eq!(restored["proposal"]["state"], "pending");
+    assert_eq!(restored["proposal"]["version"], 3);
 
-    // One made for a version that has gone is stale from the start.
-    let old = pair
-        .claude(
-            "proposal.post",
-            json!({"summary": "x", "command": ".hide 3", "graph": "g1", "version": 1}),
-        )
+    // One made for a version that has gone: stale from the start only if it
+    // does not apply to this one.
+    for (command, state) in [(".hide 2", "stale"), (".hide 3", "pending")] {
+        let args = json!({"summary": "x", "command": command, "graph": "g1", "version": 1});
+        let old = pair.claude("proposal.post", args).await.unwrap();
+        assert_eq!(old["state"], state, "{command}");
+    }
+
+    // Another drawing in the tab: 3 may be another node there.
+    let _ = pair.events().await;
+    pair.you("graph.open", json!({"text": "club"}))
         .await
         .unwrap();
-    assert_eq!(old["state"], "stale");
-    // Closing the tab makes the rest stale.
-    let fresh = pair
-        .claude(
-            "proposal.post",
-            json!({"summary": "y", "command": ".hide 3", "graph": "g1"}),
-        )
-        .await
-        .unwrap();
+    let states = decided(&pair.events().await);
+    assert_eq!(states.len(), 2, "{states:?}");
+    assert!(states.iter().all(|(_, state, _)| state == "stale"));
+
+    // Closing the tab makes the rest stale, whatever they are.
+    let fresh = propose(&mut pair, ".hide 3").await;
     let _ = pair.events().await;
     pair.you("graph.close", json!({"graph": "g1"}))
         .await
         .unwrap();
-    let events = pair.named("proposal").await;
-    assert!(events
-        .iter()
-        .any(|e| e["proposal"]["id"] == fresh["id"] && e["proposal"]["state"] == "stale"));
+    let states = decided(&pair.events().await);
+    assert_eq!(states, [(fresh, "stale".to_string(), 4)]);
+}
+
+#[tokio::test]
+async fn a_finding_has_a_key_number() {
+    let mut pair = Pair::new().await;
+    let figure =
+        json!({"value": " 71% ", "label": "of the paths run through these 2", "nodes": [3, "4"]});
+    let posted = pair
+        .claude(
+            "finding.post",
+            json!({"claim": "Two carry it", "figure": figure}),
+        )
+        .await
+        .unwrap();
+    let id = posted["id"].clone();
+    let entries = pair.you("history", json!({})).await.unwrap()["entries"].clone();
+    let entry = entries.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        entry["finding"]["figure"],
+        json!({"value": "71%", "label": "of the paths run through these 2", "nodes": ["3", "4"]})
+    );
+    // Another field leaves it; its own changes it; null takes it away.
+    let set = |more: Value| {
+        let mut args = json!({"id": id});
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        args
+    };
+    let said = pair
+        .claude("finding.set", set(json!({"body": "Why"})))
+        .await;
+    assert_eq!(said.unwrap()["finding"]["figure"]["value"], "71%");
+    let args = set(json!({"figure": {"value": "3", "label": "bridges"}}));
+    let said = pair.claude("finding.set", args.clone()).await.unwrap();
+    assert_eq!(
+        said["finding"]["figure"],
+        json!({"value": "3", "label": "bridges"})
+    );
+    let event = pair.named("finding").await.pop().unwrap();
+    assert_eq!(event["finding"]["figure"]["value"], "3");
+    forbidden(pair.you("finding.set", args).await);
+    let said = pair
+        .claude("finding.set", set(json!({"figure": null})))
+        .await;
+    assert!(said.unwrap()["finding"].get("figure").is_none());
+    for wrong in [
+        json!("71%"),
+        json!({"value": "71%"}),
+        json!({"value": 71, "label": "percent"}),
+        json!({"value": "", "label": "x"}),
+        json!({"value": "x".repeat(25), "label": "x"}),
+        json!({"value": "1", "label": "x", "nodes": "3"}),
+        json!({"value": "1", "label": "x", "unit": "%"}),
+    ] {
+        let args = json!({"claim": "x", "figure": wrong});
+        let e = pair.claude("finding.post", args).await.unwrap_err();
+        assert_eq!(e.kind, "protocol", "{wrong}");
+        assert!(e.message.contains("figure"), "{}", e.message);
+    }
+}
+
+#[tokio::test]
+async fn the_session_has_a_question_a_human_writes() {
+    let mut pair = Pair::new().await;
+    let none = pair.claude("title", json!({})).await.unwrap();
+    assert_eq!(none, json!({"title": "", "by": null}));
+    let _ = pair.events().await;
+    pair.you(
+        "title.set",
+        json!({"title": "  Who bridges\nthe clusters? "}),
+    )
+    .await
+    .unwrap();
+    let event = pair.named("title").await.remove(0);
+    assert_eq!(event["title"], "Who bridges the clusters?");
+    assert_eq!(event["by"]["id"], "c1");
+    forbidden(pair.claude("title.set", json!({"title": "Mine"})).await);
+    let read = pair.claude("title", json!({})).await.unwrap();
+    assert_eq!(read["title"], "Who bridges the clusters?");
+    assert_eq!(pair.session.title(), "Who bridges the clusters?");
+    // The same again is no news; it is one line, cut; and it goes.
+    pair.you("title.set", json!({"title": "Who bridges the clusters?"}))
+        .await
+        .unwrap();
+    assert!(pair.named("title").await.is_empty());
+    let long = json!({"title": "é".repeat(300)});
+    let cut = pair.you("title.set", long).await.unwrap();
+    assert_eq!(cut["title"].as_str().unwrap().chars().count(), 200);
+    // A new shell in the session keeps it.
+    pair.you("start", json!({})).await.unwrap();
+    assert_eq!(pair.session.title().chars().count(), 200);
+    let gone = pair.you("title.set", json!({"title": " "})).await.unwrap();
+    assert_eq!(gone, json!({"title": "", "by": null}));
+}
+
+#[tokio::test]
+async fn what_an_agent_read_is_a_light_entry() {
+    let mut pair = Pair::new().await;
+    pair.you("graph.open", json!({"text": "club", "new": true}))
+        .await
+        .unwrap();
+    let anchor = json!({"selection": {"graph": "g1", "nodes": [0, 1]}});
+    let about = pair
+        .you("note.post", json!({"text": "Why these?", "anchor": anchor}))
+        .await
+        .unwrap()["id"]
+        .clone();
+    let own = pair
+        .claude("note.post", json!({"text": "Looking"}))
+        .await
+        .unwrap()["id"]
+        .clone();
+    let _ = pair.events().await;
+    forbidden(pair.you("read", json!({"notes": [about]})).await);
+    let read = pair
+        .claude("read", json!({"notes": [about, own, 99]}))
+        .await
+        .unwrap();
+    let events = pair.named("activity").await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["id"], read["entry"]);
+    assert_eq!(events[0]["op"], "read");
+    assert_eq!(events[0]["client"]["id"], "c2");
+    assert_eq!(events[0]["summary"], "read note and selection");
+    assert_eq!(events[0]["read"], json!({"notes": [about], "selection": 2}));
+    // Read again, it is no news. A selection is news when it changes.
+    let selected =
+        |nodes: Value| json!({"notes": [about], "selections": [{"graph": "g1", "nodes": nodes}]});
+    for (args, entry) in [
+        (json!({"notes": [about]}), false),
+        (selected(json!([])), false),
+        (selected(json!(["1"])), true),
+        (selected(json!(["1"])), false),
+        (selected(json!(["1", "2", "3"])), true),
+    ] {
+        let read = pair.claude("read", args.clone()).await.unwrap();
+        assert_eq!(read["entry"].is_u64(), entry, "{args}");
+    }
+    let last = pair.named("activity").await.pop().unwrap();
+    assert_eq!(last["read"], json!({"selection": 3}));
+    // It shows nothing: no evidence for a finding.
+    let args = json!({"claim": "x", "steps": [last["id"]]});
+    assert!(pair.claude("finding.post", args).await.is_err());
 }
 
 #[tokio::test]

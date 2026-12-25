@@ -233,7 +233,8 @@ const TOOLS: &[Tool] = &[
                 support it: the human can open and rerun each, so claim nothing they do not \
                 show. With `id`, change the fields you give of a finding you posted. `state` is \"drafting\" while you \
                 are still checking (the human sees that you are working on it), then \"new\", the \
-                default.",
+                default. When one number carries the claim, give it as `figure` too: the human \
+                sees it large on the finding, and beside the nodes it is about on the drawing.",
         args: || {
             json!({
                 "claim": {
@@ -250,6 +251,33 @@ const TOOLS: &[Tool] = &[
                     "type": "string",
                     "description": "The graph tab that shows it."
                 },
+                "figure": {
+                    "type": "object",
+                    "description": "The finding's key number, if it has one: a share, a count or \
+                                    a total that a query cited in `steps` gave. The one the \
+                                    human should remember; leave it out rather than give a \
+                                    number that only decorates.",
+                    "properties": {
+                        "value": {
+                            "type": "string",
+                            "description": "As it should be read: \"71%\", \"216,439\", \"15 towns\"."
+                        },
+                        "label": {
+                            "type": "string",
+                            "description": "What it is, to read after the value: \"of cross-cluster \
+                                            paths run through these 3\"."
+                        },
+                        "nodes": {
+                            "type": "array",
+                            "items": {"type": ["string", "integer"]},
+                            "description": "The keys of the few nodes in `graph` it is about \
+                                            (\"these 3\"): it is drawn beside them. Leave them \
+                                            out if it is about the whole drawing."
+                        },
+                    },
+                    "required": ["value", "label"],
+                    "additionalProperties": false,
+                },
                 "state": {"type": "string", "enum": ["drafting", "new"]},
                 "id": {"type": "string", "description": "Change this finding, such as \"f1\"."},
             })
@@ -263,7 +291,8 @@ const TOOLS: &[Tool] = &[
         about: "Propose one graph step on a tab that is not yours. Nothing changes until the \
                 human applies it; they may preview or decline it. The step is one graph_explore \
                 takes (.expand, .path, .hide, .show, .collapse), or `.graph SELECT …`, which \
-                opens a tab. It goes stale if the tab changes first: propose it again. \
+                opens a tab. It stays open while they take other steps, as long as it still does \
+                something there; else it goes stale. \
                 wait_for_human says what they decided.",
         args: || {
             json!({
@@ -279,8 +308,9 @@ const TOOLS: &[Tool] = &[
                 },
                 "version": {
                     "type": "integer",
-                    "description": "The tab's version you looked at (from graphs): the proposal \
-                                    is stale if the tab has changed since."
+                    "description": "The tab's version you looked at (from graphs): if the tab \
+                                    has changed since and the step no longer applies, the \
+                                    proposal is stale at once."
                 },
             })
         },
@@ -303,7 +333,9 @@ const TOOLS: &[Tool] = &[
         title: "Read the Record",
         about: "What everyone in the session ran and said, oldest first: queries, graph steps, \
                 notes, findings and proposals with their state. Read it when you join, to see what \
-                the human has done and asked. Each entry's `id` is what a finding's `steps` cite.",
+                the human has done and asked. `question` is what the session is about, if the \
+                human has written it: they set it, not you. Each entry's `id` is what a \
+                finding's `steps` cite.",
         args: || {
             json!({
                 "limit": {
@@ -338,7 +370,7 @@ const TOOLS: &[Tool] = &[
 
 /// What `initialize` tells the agent of the session and of how to behave
 /// in it.
-pub(super) fn instructions(shared: &Shared, me: &Value) -> String {
+pub(super) fn instructions(shared: &Shared, me: &Value, title: &str) -> String {
     let config = &shared.config;
     let data = match &config.database {
         Some(database) => format!("The database {} is open. ", database.display()),
@@ -351,6 +383,14 @@ pub(super) fn instructions(shared: &Shared, me: &Value) -> String {
         "Statements can write files under that directory and change its database: do so only when \
          the human asks."
     };
+    let question = if title.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "The question this session is about, as the human wrote it: {}\n\n",
+            json!(title)
+        )
+    };
     format!(
         "You are \"{name}\" (client {id}), sharing one live Ursa session with a human who has the \
          Ursa Console open. Ursa is a SQL engine for graph analytics (DataFusion's SQL, graph \
@@ -359,6 +399,7 @@ pub(super) fn instructions(shared: &Shared, me: &Value) -> String {
          \n\
          The session's root is {root}: relative paths in SQL are under it. {data}{writes}\n\
          \n\
+         {question}\
          Start with `record` (what the human did and asked), `catalog`, and `clients`. Do not \
          guess function names or parameters: SELECT name, family, summary FROM ursa_functions(), \
          and its `parameters` column for one function.\n\
@@ -646,7 +687,10 @@ async fn selection(turn: &Turn, a: &Args<'_>) -> Result<Value, Error> {
     }
     match only_in {
         Some(graph) if !found => Err(bad(format!("no graph tab {graph}"))),
-        _ => Ok(json!({"selections": selections})),
+        _ => {
+            turn.read(json!({"selections": selections})).await?;
+            Ok(json!({"selections": selections}))
+        }
     }
 }
 
@@ -746,10 +790,13 @@ async fn anchor(turn: &Turn, about: &Value) -> Result<Value, Error> {
 
 async fn finding(turn: &Turn, a: &Args<'_>) -> Result<Value, Error> {
     if a.text("id")?.is_none() {
-        let args = pick(a.0, &["claim", "body", "steps", "graph", "state"]);
+        let args = pick(a.0, &["claim", "body", "steps", "graph", "state", "figure"]);
         return Ok(turn.op("finding.post", args).await?.result);
     }
-    let args = pick(a.0, &["id", "claim", "body", "steps", "graph", "state"]);
+    let args = pick(
+        a.0,
+        &["id", "claim", "body", "steps", "graph", "state", "figure"],
+    );
     Ok(turn.op("finding.set", args).await?.result["finding"].take())
 }
 
@@ -816,7 +863,8 @@ async fn propose(turn: &Turn, a: &Args<'_>) -> Result<Value, Error> {
     if said["state"] == "stale" {
         let now = graphs.iter().find(|g| g["id"] == graph);
         said["why"] = json!(format!(
-            "the tab is at version {} now: look at it again, and propose again",
+            "the tab is at version {} now, and the step no longer applies: look at it again, \
+             and propose again",
             now.map_or(&Value::Null, |g| &g["version"])
         ));
     }
@@ -834,10 +882,21 @@ async fn record(turn: &Turn, a: &Args<'_>) -> Result<Value, Error> {
     let mut entries: Vec<Value> = entries
         .into_iter()
         .filter(|e| e["id"].as_u64().is_some_and(|id| id > after))
+        // What agents read is for the human to see.
+        .filter(|e| e["op"] != "read")
         .map(shorten)
         .collect();
     let earlier = entries.len().saturating_sub(limit);
-    Ok(json!({"entries": entries.split_off(earlier), "earlier": earlier}))
+    let entries = entries.split_off(earlier);
+    let notes: Vec<&Value> = entries.iter().filter(|e| e["op"] == "note").collect();
+    let notes: Vec<&Value> = notes.iter().map(|e| &e["id"]).collect();
+    turn.read(json!({"notes": notes})).await?;
+    let mut said = json!({"entries": entries, "earlier": earlier});
+    let title = turn.op("title", json!({})).await?.result;
+    if title["title"].as_str().is_some_and(|t| !t.is_empty()) {
+        said["question"] = title["title"].clone();
+    }
+    Ok(said)
 }
 
 /// A graph step's reply: what it printed, in plain text. One that printed

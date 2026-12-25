@@ -217,6 +217,8 @@ export function mountLog({ layout, results, paired, session }) {
    */
   async function show(e, wanted = null, { shown = false } = {}) {
     if (!inLog()) return;
+    // Its key number, if it is a finding with one, is drawn on its graph.
+    results.annotate?.(e.finding?.id ?? null);
     const mine = ++turn;
     entry = e;
     view = wanted ?? first(e);

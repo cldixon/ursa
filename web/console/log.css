@@ -167,6 +167,8 @@
 .hx-query.failed .hx-counts { color: var(--error); }
 
 /* An agent's steps, in one line that opens. */
+/* What an agent read before it has run anything: the head alone. */
+.hx-read-item { display: flex; align-items: center; gap: 10px; padding: 4px 8px; }
 .hx-steps-line {
   display: flex;
   align-items: center;
@@ -202,6 +204,10 @@
 [data-layout="log"] .hx-kicker { font-size: 11px; font-weight: 600; }
 [data-layout="log"] .hx-who-when { font-size: 12.5px; }
 [data-layout="log"] .hx-claim { font-size: 20px; line-height: 25px; letter-spacing: -0.015em; }
+[data-layout="log"] .hx-key-value { font-size: 30px; line-height: 34px; }
+[data-layout="log"] .hx-key-label { font-size: 13px; }
+/* With its number at its head, the claim says it in full. */
+[data-layout="log"] .hx-key + .hx-claim { font-size: 16px; line-height: 22px; letter-spacing: -0.01em; }
 [data-layout="log"] .hx-foot { font-size: 12.5px; }
 [data-layout="log"] .hx-card-body { margin-bottom: 11px; line-height: 21px; color: color-mix(in srgb, var(--fg) 82%, var(--hx-agent-tint)); }
 [data-layout="log"] .hx-evidence { padding: 6px 4px; border: 0; background: color-mix(in srgb, var(--bg) 72%, var(--hx-agent-tint)); }

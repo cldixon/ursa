@@ -666,7 +666,7 @@ async fn bad_arguments_are_explained() {
         (
             "label_propagation(cliques, attribute => club)",
             "label_propagation() has no parameter 'attribute'. Its parameters are: max_iter, \
-             weight, seed, parallel, fixed, labels",
+             weight, seed, parallel, fixed, labels, exclude, exclude_edges, partition",
         ),
     ] {
         assert_eq!(error(&ctx, &format!("SELECT * FROM {call}")).await, message);

@@ -68,10 +68,10 @@ use datafusion::datasource::MemTable;
 use datafusion::error::Result;
 use ursa_core::catalog::{ColumnType, Family};
 
-use super::exclude::{EXCLUDE, EXCLUDE_EDGES};
+use super::exclude::{EXCLUDE_EDGES, EXCLUSIONS};
 use super::functions::{self, plan, sql_value, ALGORITHMS, URSA_FUNCTIONS};
 use super::generator::GENERATORS;
-use super::partition::PARTITION;
+use super::partition::CALL_PARAMS;
 use super::traversal::{OutputType, TraversalParam, TraversalParamType, TraversalSpec, TRAVERSALS};
 
 /// The `ursa_functions()` table function.
@@ -226,7 +226,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
         }
         // Every catalog function can leave nodes or edges out (URSA-131),
         // and run once per value of an edge column (URSA-169).
-        for p in [&EXCLUDE, &EXCLUDE_EDGES, &PARTITION] {
+        for p in CALL_PARAMS {
             append_param(params, p);
         }
         parameters.append(true);
@@ -272,7 +272,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
         networkx.append_option(spec.networkx);
         let params = parameters.values();
         // A traversal leaves nodes or edges out as a catalog function does.
-        for p in spec.params.iter().chain([&EXCLUDE, &EXCLUDE_EDGES]) {
+        for p in spec.params.iter().chain(EXCLUSIONS.iter().copied()) {
             append_param(params, p);
         }
         parameters.append(true);
@@ -290,7 +290,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
     duckpgq.append_value(false);
     summary.append_value(ALGORITHMS_SUMMARY);
     networkx.append_null();
-    for p in [&EXCLUDE, &EXCLUDE_EDGES, &PARTITION] {
+    for p in CALL_PARAMS {
         append_param(parameters.values(), p);
     }
     parameters.append(true);

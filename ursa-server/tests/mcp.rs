@@ -581,8 +581,10 @@ async fn a_proposal_is_for_the_humans_tab_whatever_they_look_at() {
     assert!(why.contains(tab["graph"].as_str().unwrap()), "{why}");
     let back = agent.ok("withdraw", json!({"proposal": said["id"]})).await;
     assert_eq!(back["state"], "withdrawn", "{back}");
+    // For a version that has gone, and with nothing to do on this one.
     let mut old = step.clone();
     old["version"] = json!(7);
+    old["command"] = json!(".show 4");
     let said = agent.ok("propose", old).await;
     assert_eq!(said["state"], "stale", "{said}");
     assert!(
@@ -594,6 +596,55 @@ async fn a_proposal_is_for_the_humans_tab_whatever_they_look_at() {
     does(&mut you, "graph.focus", json!({"graph": mine["graph"]})).await;
     let why = agent.fails("propose", step).await;
     assert!(why.contains("name one with graph"), "{why}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_learns_the_question_and_what_it_reads_shows() {
+    let server = Server::start().await;
+    let mut you = human(&server).await;
+    does(&mut you, "graph.open", json!({"text": EDGES, "new": true})).await;
+    let question = json!({"title": "Who bridges \"these\"?"});
+    does(&mut you, "title.set", question.clone()).await;
+    // Paused or not, it is told as it joins.
+    does(&mut you, "agent.pause", json!({})).await;
+    let agent = Agent::connect(&server).await;
+    does(&mut you, "agent.resume", json!({})).await;
+    let told = agent.initialized["instructions"].as_str().unwrap();
+    assert!(told.contains(r#"Who bridges \"these\"?"#), "{told}");
+
+    let read = |a: &Value| a["op"] == "read";
+    let anchor = json!({"selection": {"graph": "g1", "nodes": [0, 1]}});
+    let note = json!({"text": "Why these?", "anchor": anchor});
+    let note = does(&mut you, "note.post", note).await;
+    agent.ok("wait_for_human", json!({"seconds": 5})).await;
+    let seen = event(&mut you, "activity", read).await;
+    assert_eq!(seen["read"], json!({"notes": [note["id"]], "selection": 2}));
+    // It is in the Record already: read once.
+    let record = agent.ok("record", json!({})).await;
+    assert_eq!(record["question"], question["title"], "{record}");
+    let entries = record["entries"].as_array().unwrap();
+    assert!(!entries.iter().any(|e| e["op"] == "read"), "{record}");
+    does(
+        &mut you,
+        "selection.set",
+        json!({"graph": "g1", "nodes": [2]}),
+    )
+    .await;
+    agent.ok("selection", json!({})).await;
+    let seen = event(&mut you, "activity", read).await;
+    assert_eq!(seen["read"], json!({"selection": 1}), "{seen}");
+
+    // A finding with its key number.
+    let step = agent.ok("query", json!({"sql": "SELECT 2 AS n"})).await;
+    let figure = json!({"value": "2", "label": "of them", "nodes": [1, 2]});
+    let finding = json!({"claim": "Two", "steps": [step["entry"]], "figure": figure});
+    agent.ok("finding", finding).await;
+    let posted = event(&mut you, "activity", |a| a["op"] == "finding").await;
+    assert_eq!(posted["finding"]["figure"]["nodes"], json!(["1", "2"]));
+    let why = agent
+        .fails("finding", json!({"claim": "x", "figure": {"value": "2"}}))
+        .await;
+    assert!(why.contains("label"), "{why}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

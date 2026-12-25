@@ -35,6 +35,7 @@ use datafusion::sql::sqlparser::ast::{self, FunctionArg, FunctionArgExpr, Functi
 use ursa_core::catalog::{ParamType, Range, Value};
 
 use super::apply::GraphApplyNode;
+use super::exclude::{EXCLUDE, EXCLUDE_EDGES};
 use super::functions::plan;
 use super::traversal::{TraversalParam, TraversalParamType};
 
@@ -48,6 +49,10 @@ pub const PARTITION: TraversalParam = TraversalParam {
           distinct non-NULL value, over only that value's edges and the nodes at their ends, \
           and each row starts with the value. NULL runs once over the whole graph.",
 };
+
+/// The parameters every graph function takes besides its own; a traversal
+/// takes only the first two ([`super::exclude::EXCLUSIONS`]).
+pub const CALL_PARAMS: &[&TraversalParam] = &[&EXCLUDE, &EXCLUDE_EDGES, &PARTITION];
 
 /// The qualifier of the distinct values, which the call refers to.
 const VALUES: &str = "__ursa_partition";

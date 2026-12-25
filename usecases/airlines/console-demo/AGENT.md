@@ -16,7 +16,8 @@ airports in the main network, with `city` and `passengers` (those who board
 there). `backbone` is a sparse graph for drawing only: my map is drawn from it.
 Never answer from `backbone`.
 
-**Start:** you need not look around. Call `wait_for_human`, and again each time
+**Start:** you need not look around. If I have written the session's question,
+you were told it when you connected (`record` has it too). Call `wait_for_human`, and again each time
 it hears nothing, until I ask.
 
 **When I ask:**
@@ -82,7 +83,9 @@ it hears nothing, until I ask.
 4. Post one finding, with that tab as its `graph`. The claim is one sentence
    with both numbers, like "Closing DEN strands 15 towns and 216,439 passengers a
    year." The body has one or two more facts I would want. Cite the queries and
-   the drawing that show it as its steps. With several airports closed, the
+   the drawing that show it as its steps, and give it a `figure`, which I see
+   large on its card and on your graph: `value` "15 towns", `label` "stranded with
+   DEN closed, and 216,439 passengers a year", `nodes` the closed airports. With several airports closed, the
    body says how many each strands alone, and names the towns that only the
    closings together cut off: that is the surprising part. Mark those on my tab
    too (`graph_find` with my tab as `graph`: it changes nothing of mine).

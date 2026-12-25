@@ -30,6 +30,12 @@
 //     finding:  drafting → new → opened → kept or dismissed (Undo: new);
 //     proposal: pending ⇄ previewing → applied, declined (Undo), stale, or
 //     withdrawn by its author.
+//   A proposal still open when a step changes its graph is checked against
+//   it by the session: pending again if it still applies (its preview's
+//   counts here are of the old graph, and go), stale if it does not.
+//   A finding's key number (`figure`) heads its card, and the canvas has it
+//   too (results.js). What an agent read of yours (`op` `read`) is no row of
+//   its own: the log says it beside the agent's steps.
 //   Opening a finding shows its graph; Preview, Apply and Dismiss act on a
 //   proposal (through the Results panel's previewProposal, applyProposal and
 //   exitPreview where it has them, else paired.js directly); an applied
@@ -86,7 +92,7 @@ const ITEMS = new Set(["note", "finding", "proposal"]);
 const FILTER_KEY = "ursa-console-record-filter";
 /** Where the entry the log's canvas shows is kept, across a reload: its id and when it ran. */
 const SHOWN_KEY = "ursa-console-shown";
-/** Where the log's question is kept: the session's id and its text. */
+/** Where the log's question is kept for a session that keeps none (an older server's): the session's id and its text. */
 const QUESTION_KEY = "ursa-console-question";
 /** What Ask Claude to redo says. */
 const REDO = "Please redo this on the graph as it is now";
@@ -228,6 +234,9 @@ function callIn(sql) {
   }
   return { name: m[1], call: `${m[1]}${sql.slice(open).replace(/\s+/g, " ")}` };
 }
+
+/** An agent's marker that it read a note or the selection: no entry of its own on the page. */
+const isRead = (e) => e.op === "read";
 
 /** Whether `e` read what is selected in the session (the `explorer.selection` table). */
 const readsSelection = (e) => e.op === "query" && /\bexplorer\.selection\b/i.test(e.summary ?? "");
@@ -394,7 +403,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     // Said once, when done: a running step is said by its end, a note,
     // finding or proposal when it first comes (its later states have their
     // own words, from the `finding` and `proposal` events).
-    if (announce && entry.state !== "running" && (!old || old.state === "running")) say(spoken(entry, true));
+    if (announce && !isRead(entry) && entry.state !== "running" && (!old || old.state === "running")) say(spoken(entry, true));
     schedule();
   }
 
@@ -426,6 +435,8 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     if (proposal.state !== "previewing" && previewing === proposal.id) previewing = null;
     if (!e) return;
     const was = e.proposal?.state;
+    // On another version of its graph, its preview is another.
+    if (e.proposal?.version !== proposal.version) previews.delete(proposal.id);
     e.proposal = proposal;
     if (proposal.state === "pending" && was && was !== "pending" && was !== "previewing" && was !== "declined") say(spoken(e, true));
     schedule();
@@ -510,6 +521,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
 
   /** Whether the filter shows `e`. */
   function shows(e) {
+    if (isRead(e)) return false;
     if (e.op === "proposal" && e.proposal?.state === "applied" && appliedStep(e.proposal)) return false;
     switch (filter) {
       case "you":
@@ -775,10 +787,32 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     return li;
   }
 
+  /** What `steps` read of the humans', in words: "read your note and selection"; null for nothing. */
+  function readWords(steps) {
+    const notes = steps.flatMap((e) => e.read?.notes ?? []).map((id) => entries.get(id)).filter(Boolean);
+    const selection = steps.some((e) => e.read?.selection || readsSelection(e));
+    // "Your" is this page's human's; another's are "the".
+    const whose = notes.length && !notes.every((n) => mine(n.client)) ? "the" : "your";
+    const what = [notes.length === 1 ? "note" : notes.length ? `${notes.length} notes` : null, selection ? "selection" : null].filter(Boolean);
+    return what.length ? `read ${whose} ${what.join(" and ")}` : null;
+  }
+
+  /** An agent has read something and run nothing yet: the head its steps will come under. */
+  function readLine(e, key, words) {
+    const li = el("li", "hx-item depth-0 hx-read-item by-agent", { "data-id": key, "data-op": "read" });
+    const head = el("span", "hx-meta");
+    head.append(author(e.client), sep(), time(e.at), sep(), text("span", "hx-read", words ?? "read the Record"));
+    li.append(text("span", "hx-disc", initials(e.client?.name), { "aria-hidden": "true" }), head);
+    return li;
+  }
+
   /** What an agent ran in a row, as one line that opens to its entries. */
   function stepsLine(steps) {
     const first = steps[0];
     const key = `steps-${first.id}`;
+    const words = readWords(steps);
+    steps = steps.filter((e) => !isRead(e));
+    if (!steps.length) return readLine(first, key, words);
     const isOpen = opened.has(key);
     const running = steps.findLast((e) => e.state === "running");
     const failed = steps.filter((e) => e.error).length;
@@ -787,14 +821,13 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     if (running) li.classList.add("running");
     if (steps.at(-1).id > shownUpTo && shownUpTo > 0) li.classList.add("new");
     // Reading the selection is where its answer starts: said beside its name.
-    const read = steps.some(readsSelection);
     const told = steps.filter((e) => !readsSelection(e));
     // What it computed and drew; the tables it looked things up in are in the steps.
     const made = told.filter((e) => /^\s*\./.test(e.summary ?? "") || e.op !== "query" || callIn(e.summary ?? "") || /\bgraph_table\s*\(/i.test(e.summary ?? ""));
     const names = (made.length ? made : told.length ? told : steps).map(stepName).filter((name, i, all) => all.indexOf(name) === i);
     const head = el("span", "hx-meta");
     head.append(author(first.client), sep(), time(first.at));
-    if (read) head.append(sep(), text("span", "", "read your selection"));
+    if (words) head.append(sep(), text("span", "hx-read", words));
     const button = el("button", "hx-row hx-steps-toggle", { type: "button", tabindex: "-1", "data-key": key, "aria-expanded": String(isOpen), "aria-controls": isOpen ? `hx-${key}` : null });
     const line = el("span", "hx-steps-line");
     line.innerHTML = ICON.chevron;
@@ -804,7 +837,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     else totals.append(duration(ms));
     if (failed) totals.append(" · ", text("span", "hx-steps-failed", `${failed} failed`));
     line.append(text("code", "hx-steps-names", names.join(" · ")), totals);
-    button.setAttribute("aria-label", `${who(first.client)} ran ${count(steps.length, "step")}: ${names.join(", ")}${running ? ", running" : `, in ${duration(ms)}`}${failed ? `, ${failed} failed` : ""}, at ${clockFull(first.at)}`);
+    button.setAttribute("aria-label", `${who(first.client)} ${words ? `${words}, and ` : ""}ran ${count(steps.length, "step")}: ${names.join(", ")}${running ? ", running" : `, in ${duration(ms)}`}${failed ? `, ${failed} failed` : ""}, at ${clockFull(first.at)}`);
     button.title = isOpen ? "Close the steps" : "Show each step";
     const body = el("span", "hx-body");
     body.append(head, line);
@@ -938,6 +971,14 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     return b;
   };
 
+  /** A finding's key number, as its card heads with it: [the number and what it is], or nothing. */
+  function keyNumber(f) {
+    if (!f.figure?.value) return [];
+    const span = el("span", "hx-key");
+    span.append(text("span", "hx-key-value", f.figure.value), " ", text("span", "hx-key-label", f.figure.label ?? ""));
+    return [span];
+  }
+
   /** A finding, as its state shows it (H3). */
   function findingCard(e) {
     const key = String(e.id);
@@ -972,12 +1013,12 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
       case "kept": {
         const keeper = f.kept_by;
         const by = text("span", `hx-kept-by ${actor(keeper)}`, `by ${mine(keeper) ? "you" : (keeper?.name ?? "someone")}`);
-        button.append(cardHead("Finding", by), text("span", "hx-claim", f.claim), text("span", "hx-foot", `${authorName} found it · ${count(steps.length, "step")}`));
+        button.append(cardHead("Finding", by), ...keyNumber(f), text("span", "hx-claim", f.claim), text("span", "hx-foot", `${authorName} found it · ${count(steps.length, "step")}`));
         li.append(button);
         return li;
       }
       case "opened": {
-        button.append(cardHead("Finding", whoWhen(e)), text("span", "hx-claim", f.claim));
+        button.append(cardHead("Finding", whoWhen(e)), ...keyNumber(f), text("span", "hx-claim", f.claim));
         li.append(button);
         const more = el("div", "hx-card-more");
         if (f.body) more.append(text("p", "hx-card-body", f.body));
@@ -1011,7 +1052,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
       default: {
         // new: unread, until a human opens it.
         const right = whoWhen(e);
-        button.append(cardHead("Finding", right), text("span", "hx-claim", f.claim), text("span", "hx-foot", `${count(steps.length, "step")}${f.graph ? " · snapshot" : ""}`));
+        button.append(cardHead("Finding", right), ...keyNumber(f), text("span", "hx-claim", f.claim), text("span", "hx-foot", `${count(steps.length, "step")}${f.graph ? " · snapshot" : ""}`));
         li.append(el("span", "hx-unread", { "aria-hidden": "true" }), button, actions);
         actions.append(actionButton("Open →", "hx-link hx-open", () => openFinding(f)));
         return li;
@@ -1348,7 +1389,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     } else build(top, 0, fresh);
     list.replaceChildren(fresh);
     if (inLog() && focusedId !== null) list.querySelector(`.hx-row[data-key="${focusedId}"]`)?.setAttribute("aria-current", "true");
-    const n = entries.size;
+    const n = ordered().filter((e) => !isRead(e)).length;
     const shown = list.querySelectorAll(".hx-item").length;
     empty.hidden = shown > 0;
     list.hidden = shown === 0;
@@ -1747,10 +1788,17 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
 
   // ---------------------------------------------------------------- the log's question
 
-  // The session has no title of its own (the protocol carries none): kept in
-  // this browser, for the session it was asked of.
+  // The session's (`title`): every page shows it, and an agent is told it. An
+  // older server keeps none: then it is this browser's, for the session it
+  // was asked of.
+  const shared = () => paired.capable("title");
   function showQuestion() {
+    // Not under the hands of who is writing it.
     if (document.activeElement === question) return;
+    if (shared()) {
+      question.value = paired.title;
+      return sizeQuestion();
+    }
     let kept = null;
     try {
       kept = JSON.parse(localStorage.getItem(QUESTION_KEY) ?? "null");
@@ -1763,8 +1811,21 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     // Where the browser fits a field to its text (field-sizing), CSS does.
     if (!CSS.supports("field-sizing", "content")) question.style.width = `${(question.value || question.placeholder).length + 1}ch`;
   };
+  let asking = null;
+  /** Say the question to the session, now. */
+  function ask() {
+    clearTimeout(asking);
+    asking = null;
+    const words = question.value.replace(/\s+/g, " ").trim();
+    if (shared() && words !== paired.title) return paired.setTitle(words);
+  }
   question.addEventListener("input", () => {
     sizeQuestion();
+    if (shared()) {
+      clearTimeout(asking);
+      asking = setTimeout(ask, 400);
+      return;
+    }
     try {
       localStorage.setItem(QUESTION_KEY, JSON.stringify({ session: sessionId, text: question.value.trim() }));
     } catch {}
@@ -1774,7 +1835,13 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     ev.preventDefault();
     input.focus();
   });
-  session.on("connect", showQuestion);
+  question.addEventListener("blur", async () => {
+    // What another page wrote meanwhile gives way only to words of this one's.
+    if (asking) await ask();
+    showQuestion();
+  });
+  paired.on("title", showQuestion);
+  paired.on("connect", showQuestion);
 
   // ---------------------------------------------------------------- copy as SQL
 

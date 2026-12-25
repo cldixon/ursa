@@ -103,7 +103,7 @@ pub const OPS: &[Op] = &[
     Op {
         name: "history",
         args: "`limit?` (500)",
-        result: "`{entries: [{id, at, client, op, summary, ms, state, result?, rows?, drawing?, graph?, nodes?, edges?, error?, proposed?, note?, finding?, proposal?}], limit}`",
+        result: "`{entries: [{id, at, client, op, summary, ms, state, result?, rows?, drawing?, graph?, nodes?, edges?, error?, proposed?, note?, finding?, proposal?, read?}], limit}`",
         about: "What the session's clients ran, oldest first: the last `limit` of the \
                 entries the `activity` event sent. The session keeps its last 500 (`limit` \
                 in the result); a client that joins late reads what came before here, and \
@@ -362,6 +362,29 @@ pub const OPS: &[Op] = &[
                 as text",
     },
     Op {
+        name: "title",
+        args: "—",
+        result: "`{title, by}`",
+        about: "The question the session is about, as a human wrote it (empty: none), and who \
+                wrote it",
+    },
+    Op {
+        name: "title.set",
+        args: "`title`",
+        result: "`{title, by}`",
+        about: "Writes the question (a human only) and sends a `title` event. One line of at \
+                most 200 characters; empty takes it away",
+    },
+    Op {
+        name: "read",
+        args: "`notes?`, `selections?: [{graph, nodes}]`",
+        result: "`{entry}`",
+        about: "An agent says what of the human's it read: notes, by their entries' ids, and \
+                the nodes they have selected. What is new to it makes an entry with `op: \
+                \"read\"` (`entry` is `null` for nothing new). `ursa serve` says it for an agent \
+                on `/mcp`",
+    },
+    Op {
         name: "note.post",
         args: "`text`, `anchor?`",
         result: "`{id}`",
@@ -371,27 +394,30 @@ pub const OPS: &[Op] = &[
     },
     Op {
         name: "finding.post",
-        args: "`claim`, `body?`, `steps?`, `graph?`, `state?`",
+        args: "`claim`, `body?`, `steps?`, `graph?`, `state?`, `figure?: {value, label, nodes?}`",
         result: "`{id, entry}`",
         about: "Adds a finding to the Record: a claim, the entries that support it (`steps`, \
                 their ids: queries and graph steps) and the graph tab that shows it. `state` is \
-                `new` (the default) or `drafting`",
+                `new` (the default) or `drafting`. `figure` is its key number: `value` as it is \
+                written (`\"71%\"`), `label` what it is, and `nodes` the keys of the nodes it is \
+                about, which a console draws it beside",
     },
     Op {
         name: "finding.set",
-        args: "`id`, `state?`, `claim?`, `body?`, `steps?`, `graph?`, `note?`",
+        args: "`id`, `state?`, `claim?`, `body?`, `steps?`, `graph?`, `figure?`, `note?`",
         result: "`{finding}`",
         about: "Changes a finding and sends a `finding` event. Its author changes what it says, \
                 and moves it from `drafting` to `new`; a human sets `opened`, `kept`, \
-                `dismissed` or `new` (Undo)",
+                `dismissed` or `new` (Undo). A `null` `figure` takes it away",
     },
     Op {
         name: "proposal.post",
         args: "`summary`, `command`, `graph`, `version?`",
         result: "`{id, entry, state}`",
         about: "An agent proposes a graph step on a graph tab: `.expand`, `.path`, \
-                `.collapse`, `.hide`, `.show`, or a `.graph` that opens a tab. It is stale at once if \
-                `version` is not the tab's. A human posting one fails with `forbidden`",
+                `.collapse`, `.hide`, `.show`, or a `.graph` that opens a tab. Made for an \
+                older `version` of the tab, it is `stale` at once if it no longer applies, and \
+                else `pending` on the tab as it is. A human posting one fails with `forbidden`",
     },
     Op {
         name: "proposal.preview",
@@ -406,7 +432,7 @@ pub const OPS: &[Op] = &[
         args: "`id`",
         result: "`graph.explore`'s or `graph.open`'s result, with `proposal`",
         about: "A human applies a proposal: its step runs as theirs, and its entry names the \
-                proposal (`proposed`). Fails if the tab changed since it was made",
+                proposal (`proposed`). Fails if it is stale",
     },
     Op {
         name: "proposal.decline",
@@ -418,8 +444,8 @@ pub const OPS: &[Op] = &[
         name: "proposal.restore",
         args: "`id`",
         result: "`{proposal}`",
-        about: "A human takes back declining a proposal (Undo): pending again, or stale if its \
-                tab changed meanwhile",
+        about: "A human takes back declining a proposal (Undo): pending again, or stale if it \
+                no longer applies to its tab",
     },
     Op {
         name: "proposal.withdraw",
@@ -457,7 +483,7 @@ pub const EVENTS: &[EventSpec] = &[
         name: "activity",
         fields: "`id`, `at`, `client`, `op`, `summary`, `ms?`, `state`, `result?`, `rows?`, \
                  `drawing?`, `graph?`, `nodes?`, `edges?`, `error?`, `proposed?`, `note?`, \
-                 `finding?`, `proposal?`",
+                 `finding?`, `proposal?`, `read?`",
         when: "After each request that ran something: a `query`, a statement `feed` \
                completed (not a host's command, whose own requests make theirs), \
                `sources.attach`, and the graph steps `graph.open`, `graph.explore` and \
@@ -472,7 +498,9 @@ pub const EVENTS: &[EventSpec] = &[
                `history` gives the last 500. Sent when the request starts too, with `state: \
                \"running\"` and no `ms`, and when it ends with `state: \"done\"` and the same \
                `id`. Notes, findings and proposals are entries too (`op` `note`, `finding`, \
-               `proposal`); a step a proposal made names it in `proposed`",
+               `proposal`); a step a proposal made names it in `proposed`. So is what an agent \
+               read of the human's (`op` `read`): `read` is `{notes?, selection?}`, the notes' \
+               entries and how many nodes were selected",
     },
     EventSpec {
         name: "presence",
@@ -503,14 +531,21 @@ pub const EVENTS: &[EventSpec] = &[
     },
     EventSpec {
         name: "finding",
-        fields: "`finding: {id, claim, body, steps, graph, state, by, kept_by?, note?}`",
+        fields: "`finding: {id, claim, body, steps, graph, state, by, figure?, kept_by?, note?}`",
         when: "A finding changed (`finding.set`); its entry in `history` changes with it",
+    },
+    EventSpec {
+        name: "title",
+        fields: "`title`, `by`",
+        when: "A human wrote another question for the session (`title.set`)",
     },
     EventSpec {
         name: "proposal",
         fields: "`proposal: {id, summary, command, graph, version, state, by, decided_by?, note?}`",
-        when: "A proposal changed state: previewed, applied, declined, restored, withdrawn, \
-               or made stale by a change to its tab",
+        when: "A proposal changed state: previewed, applied, declined, restored or withdrawn. \
+               And, after a step on its tab, each one still open: `pending` on the tab's new \
+               `version` if it still applies there (its preview is another now, and one shown is \
+               over), else `stale`. It applies if its step does something to what is drawn",
     },
 ];
 
