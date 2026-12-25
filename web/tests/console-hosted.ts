@@ -45,7 +45,15 @@ async function visit(name: string, query: string, drive: (page: Page) => Promise
   const wrong: string[] = [];
   page.on("pageerror", (e) => wrong.push(`page error: ${e.message}`));
   page.on("console", (m) => m.type() === "error" && wrong.push(`console error: ${m.text()}`));
-  page.on("requestfailed", (r) => wrong.push(`failed: ${r.url()}`));
+// The engine asks a file's size with HEAD and lets go of the response once it
+  // has the headers, which the browser may report as an aborted request. One
+  // that was answered 200 is not a failure; any other is, a GET included.
+  const answered = new Set<unknown>();
+  page.on("response", (r) => r.status() === 200 && r.request().method() === "HEAD" && answered.add(r.request()));
+  page.on("requestfailed", (r) => {
+    const why = r.failure()?.errorText;
+    if (!(answered.has(r) && why === "net::ERR_ABORTED")) wrong.push(`failed: ${r.method()} ${why} ${r.url()}`);
+  });
   page.on("request", (r) => new URL(r.url()).origin !== new URL(base).origin && wrong.push(`left the origin: ${r.url()}`));
   try {
     await page.goto(new URL(query, base).href);
