@@ -14,12 +14,18 @@
 //   one field per line, its name and type beside its whole value (long text
 //   in full, wrapped; NULL dimmed). Numbers are shown as the table shows
 //   them (numbers.js), the whole value in their tooltip (URSA-92).
+// - Nothing selected: what to select, and, while a graph is shown, the
+//   view's metrics (metrics.js, URSA-30). The dock then hears an
+//   "inspectorchange" too, on the metrics' own element, whose title is what
+//   is shown ("34 nodes · 78 edges"): the log layout's line at the canvas's
+//   corner (log.js) says it.
 // - It shows whichever was selected last. When that goes (the graph's
 //   selection is cleared, the drawing closes, the row's tab closes), it shows
 //   the other if it is still selected, and else says what to select.
 // - Keyboard: the shown fields are one Tab stop (they scroll with the
 //   arrows); the graph's buttons are buttons, `i` in the graph view moves
-//   here and Esc goes back. What it shows is announced politely.
+//   here (to the metrics, with nothing selected) and Esc goes back. What it shows is announced politely.
+import { mountMetrics } from "./metrics.js";
 import { shownNumber } from "./numbers.js";
 
 const svg = (inner) => `<svg viewBox="0 0 16 16" aria-hidden="true">${inner}</svg>`;
@@ -38,7 +44,7 @@ const el = (tag, className, attrs = {}) => {
 const number = (n) => n.toLocaleString("en-US");
 
 /** The Inspector panel in `mount`: see the top of this file. */
-export function mountInspector(mount, { results }) {
+export function mountInspector(mount, { results, paired, session }) {
   mount.replaceChildren();
   mount.classList.add("inspector-panel");
 
@@ -49,6 +55,10 @@ export function mountInspector(mount, { results }) {
     <div class="ix-empty-art" aria-hidden="true">${ICON.row}${ICON.node}${ICON.edge}</div>
     <p class="ix-empty-what">Nothing selected</p>
     <p>Select a row in a result's table, or a node or an edge in its Graph view, to see it here in full.</p>`;
+  // And, under it, the metrics of the graph shown.
+  const idle = el("div", "ix-idle");
+  const view = el("div", "ix-view");
+  idle.append(empty, view);
   // The graph pane's inspector, docked.
   const dock = el("div", "ix-graph", { hidden: "" });
   // A table's row.
@@ -60,7 +70,7 @@ export function mountInspector(mount, { results }) {
   const fields = el("dl", "ix-fields", { tabindex: "0", role: "region" });
   row.append(head, fields);
   const live = el("span", "visually-hidden", { "aria-live": "polite" });
-  root.append(empty, dock, row, live);
+  root.append(idle, dock, row, live);
   mount.append(root);
 
   // What there is to show, and which was selected last: "graph" or "row".
@@ -71,11 +81,52 @@ export function mountInspector(mount, { results }) {
   function render() {
     if (showing === "graph" && !graph) showing = selection ? "row" : null;
     if (showing === "row" && !selection) showing = graph ? "graph" : null;
-    empty.hidden = showing !== null;
+    idle.hidden = showing !== null;
     dock.hidden = showing !== "graph";
     row.hidden = showing !== "row";
-    root.dataset.showing = showing ?? "nothing";
+    root.dataset.showing = showing ?? (drawn ? "metrics" : "nothing");
+    metrics?.want(showing === null);
+    nameView();
   }
+
+  // ---------------------------------------------------------------- nothing selected: the view's metrics
+
+  /** What the graph shown has, {nodes, edges}, or null with none shown. */
+  let drawn = null;
+  let metrics = null;
+  let named = null;
+  /** The log's line says what the view has while nothing is selected. */
+  function nameView() {
+    const plural = (n, one) => `${number(n)} ${n === 1 ? one : `${one}s`}`;
+    const title = showing === null && drawn ? `${plural(drawn.nodes, "node")} · ${plural(drawn.edges, "edge")}` : null;
+    if (title === named) return;
+    named = title;
+    if (title) view.dispatchEvent(new CustomEvent("inspectorchange", { detail: { kind: "metrics", title } }));
+  }
+  metrics = mountMetrics(view, {
+    results,
+    paired,
+    session,
+    onChange(now) {
+      drawn = now;
+      idle.classList.toggle("with-metrics", Boolean(drawn));
+      render();
+    },
+  });
+  // `i` in the graph with nothing selected: the graph's own inspector has nothing to focus.
+  document.getElementById("results").addEventListener("keydown", (e) => {
+    if (e.key !== "i" || e.ctrlKey || e.metaKey || e.altKey || showing !== null || !drawn || !e.target.matches?.("canvas") || !view.checkVisibility()) return;
+    e.preventDefault();
+    metrics.focus();
+  });
+  view.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    const canvas = results.shownGraph() && results.pane().element.querySelector(".graph-stage canvas");
+    if (!canvas) return;
+    e.preventDefault();
+    e.stopPropagation();
+    canvas.focus();
+  });
 
   let sayTimer = 0;
   /** Say `text` politely, once the selection rests (arrow keys move it fast). */
@@ -147,6 +198,8 @@ export function mountInspector(mount, { results }) {
     element: root,
     /** What the panel shows: "graph", "row" or null. */
     showing: () => showing,
+    /** The view's metrics (metrics.js), shown while nothing is selected. */
+    metrics,
     /**
      * What it shows, for tests: {showing, title, fields: [[name, value]]
      * (a row's), text (the panel's text)}.

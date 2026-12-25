@@ -14,6 +14,7 @@
 // - `record`: tests/console-record.ts (the Record in paired mode: an agent,
 //   its running steps, notes, findings and proposals);
 // - `inspector`: tests/console-inspector.ts (the Inspector panel);
+// - `metrics`: tests/console-metrics.ts (the view's metrics, in the Inspector);
 // - `paired`: tests/console-paired.ts (paired mode: a human and the scripted
 //   agent, scripts/agent.ts, on one session);
 // - `workspace`: tests/console-workspace.ts (the paired workspace in the
@@ -52,6 +53,7 @@ const SUITES: Record<string, string> = {
   history: "console-history.ts",
   record: "console-record.ts",
   inspector: "console-inspector.ts",
+  metrics: "console-metrics.ts",
   paired: "console-paired.ts",
   workspace: "console-workspace.ts",
   log: "console-log.ts",
