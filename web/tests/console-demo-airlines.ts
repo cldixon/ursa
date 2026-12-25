@@ -417,8 +417,9 @@ async function previewAndApply(label: string, closed: string[]) {
   check(back.every((v, i) => Math.abs(v - whole[i]) <= 1e-3 * Math.max(1, Math.abs(whole[i]))), `${label}: Exit preview puts the camera back`, `${whole} ${back}`);
   await proposed.getByRole("button", { name: "Preview", exact: true }).click();
   await until(() => (window as any).ursaConsole.results.pane()?.previewCounts()?.nodes > 0);
-  // (The camera sets off for the ghosts a frame or two after they are drawn.)
-  await page.waitForTimeout(400);
+  // (The camera sets off for the ghosts a frame or two after they are drawn, later on a
+  // busy machine: wait for it to leave where Exit put it, and then to rest.)
+  for (let i = 0; i < 60 && JSON.stringify(await camera()) === JSON.stringify(back); i++) await page.waitForTimeout(50);
   await rested();
   // Where the ghosts stand in this preview, which is the one applied.
   const shown = (await places()).ghosts ?? box;
