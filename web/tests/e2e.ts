@@ -23,6 +23,7 @@
 import { chromium, type Page } from "playwright";
 import { SECURITY_HEADERS } from "../src/headers";
 import type { UseCase } from "../shell/src/lib/usecases";
+import { graphActions } from "./graph-actions";
 
 const base = (Bun.argv[2] ?? "http://localhost:8788").replace(/\/$/, "");
 const shots = Bun.argv[3];
@@ -337,7 +338,7 @@ check((await after(".help graph")).includes("ANY SHORTEST | ALL SHORTEST | SHORT
   const first = help.split("\n.clear")[0];
   check(first.includes(".tour") && !first.includes(".graph"), ".help names .tour before the list, and not .graph", JSON.stringify(first.slice(0, 120)));
   const listed = help.split("\n").map((l) => l.split(/\s+/)[0]);
-  const offered = [".graph", ".find", ".expand", ".collapse", ".hide", ".show", ".undo", ".redo"].filter((c) => listed.includes(c));
+  const offered = [".graph", ".find", ".expand", ".path", ".collapse", ".hide", ".show", ".pin", ".unpin", ".undo", ".redo"].filter((c) => listed.includes(c));
   check(offered.length === 0 && listed.includes(".graphs"), ".help hides the graph view's commands", offered.join(", "));
   check(first.includes(".example") && listed.includes(".example") && !listed.includes(".dataset"), ".help offers .example, not its older name .dataset", JSON.stringify(first.slice(0, 160)));
   check((await page.locator("#graph").count()) === 0, "the bar has no Graph button");
@@ -1311,10 +1312,14 @@ for (const scheme of ["dark"] as const) {
     await g.keyboard.press("Escape");
     check(inPanel === true && (await g.evaluate(() => document.activeElement?.tagName)) === "CANVAS" && (await graphInfo(g)).selection.length === 1 && (await inspector())?.kind === "node", "i focuses the inspector, and Esc returns to the graph with the selection kept");
 
-    // Pin marks the node; the button says so.
+    // Pin marks the node; the button says so. (The session pins it: the
+    // delta comes back.)
+    const pinnedNow = (n: number) => g.waitForFunction((n) => (window as any).ursaShell.graph()?.pinned.length === n, n, { timeout: 10_000 }).catch(() => {});
     await press("pin");
+    await pinnedNow(1);
     check((await graphInfo(g)).pinned.join() === "33" && (await inspector()).buttons.includes("unpin"), "pin pins the node", JSON.stringify((await graphInfo(g)).pinned));
     await press("unpin");
+    await pinnedNow(0);
     check((await graphInfo(g)).pinned.length === 0, "unpin takes the pin off");
 
     // An edge: a click on it, with no node there, shows its ends and its row.
@@ -1684,7 +1689,7 @@ for (const scheme of ["dark"] as const) {
     await type(".help", s);
     const help = squeezed(await after(".help", s));
     // Ursa Shell hides them (the console offers them): they run, but .help does not list them.
-    check([".expand ID", ".hide ID", ".show ID", ".undo", ".redo", ".graph history"].every((c) => !help.includes(squeezed(c))), ".help leaves out the explore commands, which still run", help.slice(0, 200));
+    check([".expand ID", ".hide ID", ".show ID", ".pin ID", ".unpin ID", ".undo", ".redo", ".graph history"].every((c) => !help.includes(squeezed(c))), ".help leaves out the explore commands, which still run", help.slice(0, 200));
     await s.keyboard.press("Escape");
     const closed = await said(".expand 2");
     check(closed.includes(squeezed("Error: no graph is open")), "with the pane closed, .expand says no graph is open", closed.slice(0, 80));
@@ -3672,6 +3677,34 @@ for (const phone of [false, true]) {
     "a double-click in the second host's pane sends .expand 2 to its commands sink, which runs it: the drawing grows",
     `${JSON.stringify(received)} | ${JSON.stringify(logged).slice(0, 200)} | ${(await info())?.nodes} nodes`,
   );
+  // A step that does not fit the drawing (its nodes are after another step's
+  // that the pane never got) leaves the drawing as it was, and says so; the
+  // steps in order are drawn after it.
+  {
+    const r = await h.evaluate(async () => {
+      const { pane, client } = (window as any).paneHost;
+      const now = () => {
+        const { nodes, edges, camera, selection, pinned } = pane.view().info();
+        const { ids, xy } = pane.view().placement();
+        return JSON.stringify([nodes, edges, camera, selection.map((n: any) => n.id), pinned, ids, Array.from(xy)]);
+      };
+      const first = await client.call("graph.explore", { command: ".expand 32" });
+      const second = await client.call("graph.explore", { command: ".expand 5" });
+      const before = now();
+      const warnings: string[] = [];
+      const warn = console.warn;
+      console.warn = (m: any) => void warnings.push(String(m));
+      const drew = await pane.applyExplored(second, ".expand 5");
+      console.warn = warn;
+      const said = document.querySelector("#host .graph-said")?.textContent;
+      const kept = pane.isOpen() && now() === before;
+      const inOrder = [await pane.applyExplored(first, ".expand 32"), await pane.applyExplored(second, ".expand 5")];
+      return { drew, kept, said, warnings, inOrder, nodes: pane.view().info().nodes, engine: [first.nodes, second.nodes, second.out, second.err] };
+    });
+    check(r.drew === false && r.kept && /could not draw the change/.test(r.said ?? "") && r.warnings.length === 1, "a delta that does not fit leaves the drawing as it was, with the pane open, and the error is said", JSON.stringify(r));
+    check(r.inOrder.join() === "true,true" && r.nodes > 21, "and the deltas in order are drawn after it", JSON.stringify([r.inOrder, r.nodes, r.engine]));
+    await settled();
+  }
   // Esc clears the selection, then closes the pane; the engine's graph closes with it.
   await h.locator("#graph-stage canvas").focus();
   await h.keyboard.press("Escape");
@@ -3681,6 +3714,18 @@ for (const phone of [false, true]) {
   check(closed && /no graph is open/.test(after.err), "the second host's pane closes on Esc, and the engine's graph with it", `${closed} | ${after.err}`);
   if (shots) await h.screenshot({ path: `${shots}/graph-pane-host.png` });
   await hctx.close();
+}
+
+// URSA-28: acting on the graph's nodes: pins by a drag, the menu, the keys and
+// the list of nodes (tests/graph-actions.ts).
+{
+  const actx = await watchedContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
+  const p = await actx.newPage();
+  await p.goto(`${base}/?dataset=karate`);
+  await ready(p);
+  await p.evaluate(() => (window as any).ursaShell.idle());
+  await graphActions(p, check, shots).catch((e) => check(false, "the graph's actions run to the end", String(e?.message ?? e)));
+  await actx.close();
 }
 
 // URSA-124: every use case (usecases/ in the repository) opens by its link,

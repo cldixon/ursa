@@ -45,7 +45,7 @@ The page (`web/public/app.js`) never calls the engine directly. It starts `engin
 | `addFile`, `files` | puts a file in `memory://uploads`, lists them | URL, list |
 | `export` | the last result as CSV, Parquet, JSON or Arrow | bytes |
 | `graph` | `.graph …`: opens a graph | UGR bytes, positions |
-| `explore` | `.expand`, `.hide`, `.show`, `.undo`, `.redo`, `.collapse` | text, a UGR delta |
+| `explore` | `.expand`, `.hide`, `.show`, `.pin`, `.unpin`, `.undo`, `.redo`, `.collapse` | text, a UGR delta |
 | `find` | `.find …` | text, selected node slots |
 | `notShown` | each node's count of edges not drawn | `Uint32Array` |
 | `inspect` | a node's or an edge's row of its table | JSON |
@@ -328,7 +328,13 @@ C4's additions (URSA-88; the design is the Linear document *Console design: huma
 - `selections {graph?}` gives every client's selection in a graph: `{graph, selections: [{client, nodes}]}`.
 - An agent's `graph.find` selects what it found in the agent's own selection, and sends `selection`. A human's selection is set by the page, as the user clicks.
 - `explorer.selection` is a table of every selection in the session: `client`, `client_name`, `graph` and `id` (the node's key, as text). It changes as selections do, and is never stored in a database.
-- `explorer.nodes` and `explorer.edges` (URSA-29) are what each graph tab shows, as tables: a node's `graph`, `id` (its key, as text), `label` (its vertex table) and `selected` (by any client); an edge's `graph`, `src`, `dst` (its ends' keys) and `edge` (its edge table). A hidden node or edge is not in them, so `SELECT count(*) FROM explorer.nodes WHERE graph = 'g1'` is tab g1's node count. The three views are built again after each step or selection, are there only while a graph tab is open, and are never stored in a database. Pins and positions are the page's (its layout places the nodes), so `pinned`, `x` and `y` wait until the page reports them.
+- `explorer.nodes` and `explorer.edges` (URSA-29) are what each graph tab shows, as tables: a node's `graph`, `id` (its key, as text), `label` (its vertex table), `selected` (by any client) and `pinned`; an edge's `graph`, `src`, `dst` (its ends' keys) and `edge` (its edge table). A hidden node or edge is not in them, so `SELECT count(*) FROM explorer.nodes WHERE graph = 'g1'` is tab g1's node count. The three views are built again after each step or selection, are there only while a graph tab is open, and are never stored in a database. Positions are the page's (its layout places the nodes), so `x` and `y` wait until the page reports them; pins are the session's (URSA-28).
+- **Acting on the nodes (URSA-28).** Every action that changes a drawing is a command, whether it is typed, dragged, chosen from the menu or pressed: it is in the Record, every client of the tab sees it, and `.undo` takes it back.
+  - `.pin ID [AT x y]…` holds nodes where they are drawn, or at a place in the layout's units; `.unpin ID…` and `.unpin all` let them go. A mouse or a pen that drags a node pins it where it is dropped (`.pin ID AT x y`); a finger still pans. The session keeps the pins as two columns of the graph result (`pin x`, `pin y`), so an undo, a second client and a tab drawn again have them. A grouped drawing has none.
+  - `.hide others ID…` keeps only the nodes named. The pane fills in the selection when none is named, so the command kept in the Record can be replayed.
+  - A right click, the menu key or Shift+F10 opens the menu (`graph-menu.js`): of the selection, or of the view on empty space. `?` lists the keys; `GRAPH_KEYS` is that list. Up to 200 nodes are also a listbox after the canvas, with the same keys.
+  - None of these moves the camera, but for the keys that select a node out of view, which bring it in.
+  - A delta that does not fit the drawing leaves it as it was, with the pane open, and the error is said over the view. When that is a proposal just applied, the Console draws the tab again from the session.
 - `.path FROM TO [in|out|both]` adds one shortest path between two nodes to a tab and highlights it, keeping the drawing: the path's hidden nodes are shown, the ones not drawn are added with the graph's edges among every node (as `.expand` adds them), and `.undo` takes it back. Either end may be a key that is not drawn. The Inspector's "path between" and "path from here" buttons run it.
 
 **Notes and findings** (capability `record`). They are entries in the Record: the `history` op gives them, and `activity` sends them, with `op` `note` or `finding`.

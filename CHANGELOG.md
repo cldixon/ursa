@@ -22,6 +22,17 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   drawing its values without laying it out again. Under it are the view's
   own figures (nodes, edges, density, components, degrees, categories), each
   with its SQL to copy. Covered by `web/tests/console-metrics.ts`.
+- **The graph view: drag, pin, hide others, a menu and keys** (URSA-28).
+  Dragging a node with a mouse or a pen pins it where it is dropped, and it
+  stays there through later expansions. A right click, the menu key or
+  Shift+F10 opens a menu: expand, hide, hide others, pin, path from and to
+  here, inspect, copy id; on empty space, undo, redo, show the hidden nodes,
+  fit and find. Each has a key, and `?` lists them. New commands: `.pin ID
+  [AT x y]…`, `.unpin ID…|all` and `.hide others ID…`; `.undo` takes each
+  back, and `explorer.nodes` has a `pinned` column. A graph of up to 200
+  nodes is also a list for the keyboard and a screen reader. A change that
+  does not fit the drawing no longer closes the view: it stays as it was and
+  says so. The view's `info().selection` has each node's name and label.
 - **The Console: a query can carry a slider or a toggle** (URSA-166). A
   `-- @param month slider … FROM (query)` or `-- @param measure toggle
   passengers|freight` comment above a `.graph` or SQL statement puts a
