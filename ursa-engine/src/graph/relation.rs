@@ -58,7 +58,7 @@ use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::catalog::default_table_source::{provider_as_source, source_as_provider};
 use datafusion::catalog::view::ViewTable;
 use datafusion::catalog::CatalogProviderList;
-use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
+use datafusion::common::tree_node::{Transformed, TransformedResult, TreeNode, TreeNodeRecursion};
 use datafusion::common::SchemaError;
 use datafusion::common::{Column, DFSchema, ScalarValue, TableReference};
 use datafusion::datasource::listing::ListingTable;
@@ -2437,11 +2437,18 @@ impl GraphFunctions {
         let source_of = |table: &TableReference, context: &dyn RelationPlannerContext| {
             self.graph_source(graph, table, context)
         };
-        let mut conditions = lowered
-            .conditions
-            .iter()
-            .map(|c| parse_sql_expr(c))
-            .collect::<Result<Vec<_>>>()?;
+        // Each condition, and the one variable it reads if it holds a subquery.
+        let mut conditions: Vec<(ast::Expr, Option<String>)> = Vec::new();
+        for text in &lowered.conditions {
+            for conjunct in conjuncts(&parse_sql_expr(text)?) {
+                let alone = || analysis.alone.iter().find(|(_, c)| c.contains(conjunct));
+                let var = match has_subquery(conjunct) {
+                    true => alone().map(|(var, _)| var.clone()),
+                    false => None,
+                };
+                conditions.push((conjunct.clone(), var));
+            }
+        }
         let mut columns = parse_select_items(&lowered.columns)?;
         // Path functions (`path_length(p)`) read their path's relation.
         let paths: Vec<String> = lowered
@@ -2450,7 +2457,7 @@ impl GraphFunctions {
             .filter_map(|s| s.path.clone())
             .collect();
         let mut used: HashMap<String, PathColumns> = HashMap::new();
-        for condition in &mut conditions {
+        for (condition, _) in &mut conditions {
             super::predicates::rewrite(condition, lowered, graph, context)?;
             path_functions(condition, &paths, &mut used, context)?;
         }
@@ -2583,9 +2590,51 @@ impl GraphFunctions {
         };
 
         // The relations: every joined variable's, then every segment's.
-        let mut relations = Vec::new();
+        let mut relations: Vec<(&str, LogicalPlan)> = Vec::new();
+        let on_index = |var: &str| lowered.segments.iter().any(|s| s.var == var);
+        let joins_edges = lowered.triangle.is_none()
+            && lowered.branches[0]
+                .iter()
+                .any(|join| matches!(join, super::pattern::Join::Equal((a, _), _) if !on_index(a)));
+        // Whether a node's conditions are to be on its relation: unless a
+        // search ran on them already, or the match is all searches, whose
+        // joins [`super::pattern_fuse`] knows without them.
+        let filters_first = |var: &str| {
+            let node = super::pattern::Starts::Node;
+            let mut ends = lowered
+                .segments
+                .iter()
+                .filter(|s| s.start == var || s.end == var)
+                .peekable();
+            (ends.peek().is_none() || joins_edges)
+                && !ends.any(|s| {
+                    (s.start == var && s.starts == node)
+                        || (s.end == var && s.targets == Some(node))
+                })
+        };
+        // The variables whose conditions are on their relations already.
+        let mut filtered: BTreeSet<&str> = BTreeSet::new();
         for source in lowered.sources.iter().filter(|s| s.joined) {
-            relations.push(relation_of(source, context)?);
+            let var = source.var.as_str();
+            let mut relation = LogicalPlanBuilder::from(relation_of(source, context)?);
+            // A condition with a subquery becomes a semi join, which the
+            // optimizer leaves above the joins: here it is below them.
+            if filters_first(var) {
+                let mut kept = Vec::new();
+                for (condition, of) in std::mem::take(&mut conditions) {
+                    let on_it = (of.as_deref() == Some(var))
+                        .then(|| context.sql_to_expr(condition.clone(), relation.schema()));
+                    match on_it {
+                        Some(Ok(predicate)) => {
+                            relation = relation.filter(predicate)?;
+                            filtered.insert(var);
+                        }
+                        _ => kept.push((condition, of)),
+                    }
+                }
+                conditions = kept;
+            }
+            relations.push((var, relation.build()?));
         }
         let mut searches: Vec<LogicalPlan> = Vec::new();
         for segment in &lowered.segments {
@@ -2687,23 +2736,30 @@ impl GraphFunctions {
                 .build()?,
             );
         }
-        relations.extend(searches);
+        let segments = lowered.segments.iter().map(|s| s.var.as_str());
+        relations.extend(segments.zip(searches));
         if let Some(triangle) = &lowered.triangle {
             let source_of = |t: &TableReference| source_of(t, &*context);
-            relations.push(super::triangles::relation(graph, triangle, &source_of)?);
+            let relation = super::triangles::relation(graph, triangle, &source_of)?;
+            relations.push((triangle.var.as_str(), relation));
         }
+        let bound = |var: &str| analysis.usage.bound.contains_key(var);
+        let first = |var: &str| filtered.contains(var) || bound(var);
         let mut from: Option<LogicalPlanBuilder> = None;
-        for relation in relations {
+        for relation in in_join_order(relations, lowered, &first) {
             from = Some(match from {
                 None => LogicalPlanBuilder::from(relation),
                 Some(b) => b.cross_join(relation)?,
             });
         }
-        let mut base = from.expect("a pattern has a node");
+        let joined = from.expect("a pattern has a node").build()?;
+        let mut base = LogicalPlanBuilder::from(joined.clone());
         // A node that is not joined has its key under its own name: the
         // segment (or triangle) column it is, cast back to the key's type.
+        let mut named: Vec<Expr> = Vec::new();
+        let mut keys: HashMap<Column, Expr> = HashMap::new();
         if !lowered.aliases.is_empty() {
-            let mut projection: Vec<Expr> = base
+            named = base
                 .schema()
                 .iter()
                 .map(|(q, f)| Expr::Column(Column::new(q.cloned(), f.name())))
@@ -2731,19 +2787,21 @@ impl GraphFunctions {
                     cast(value, key_type)
                 };
                 for name in names {
-                    projection.push(
-                        value
-                            .clone()
-                            .alias_qualified(Some(alias.var.as_str()), name),
-                    );
+                    let relation = Some(alias.var.as_str());
+                    keys.insert(Column::new(relation, &name), value.clone());
+                    named.push(value.clone().alias_qualified(relation, name));
                 }
             }
-            base = base.project(projection)?;
+            base = base.project(named.clone())?;
         }
         let base = base.build()?;
         let explain = |e: DataFusionError| explain_field_error(e, pattern, &base);
         let mut branches = Vec::new();
         for joins in &lowered.branches {
+            // DataFusion finds the joins of a filter only right above the
+            // relations, and plans cross joins otherwise. So they are below
+            // the names of the nodes that are not joined, and apart from the
+            // conditions with subqueries, whose semi joins would come between.
             let mut filter: Vec<Expr> = joins
                 .iter()
                 .map(|join| match join {
@@ -2751,15 +2809,25 @@ impl GraphFunctions {
                     super::pattern::Join::NotEqual(a, b) => column(a).not_eq(column(b)),
                 })
                 .collect();
-            for condition in &conditions {
-                filter.push(
-                    context
-                        .sql_to_expr(condition.clone(), base.schema())
-                        .map_err(explain)?,
-                );
+            let mut subqueries: Vec<Expr> = Vec::new();
+            for (condition, _) in &conditions {
+                let subquery = has_subquery(condition);
+                let condition = context
+                    .sql_to_expr(condition.clone(), base.schema())
+                    .map_err(explain)?;
+                match subquery {
+                    true => subqueries.push(condition),
+                    false => filter.push(with_values(condition, &keys)?),
+                }
             }
-            let mut branch = LogicalPlanBuilder::from(base.clone());
+            let mut branch = LogicalPlanBuilder::from(joined.clone());
             if let Some(predicate) = filter.into_iter().reduce(Expr::and) {
+                branch = branch.filter(predicate)?;
+            }
+            if !named.is_empty() {
+                branch = branch.project(named.clone())?;
+            }
+            if let Some(predicate) = subqueries.into_iter().reduce(Expr::and) {
                 branch = branch.filter(predicate)?;
             }
             let schema = branch.schema().clone();
@@ -3011,6 +3079,90 @@ impl GraphFunctions {
         };
         Err(plan(format!("graph '{name}' does not exist{hint}")))
     }
+}
+
+/// The relations of a match in an order to join them in: each after one it
+/// has a join key with, where there is one, so that the edges are followed
+/// from the nodes the query names. DataFusion joins them as they come, but for
+/// the side of each join that is built. `first` says which variables' relations
+/// the query limits.
+fn in_join_order<'a>(
+    mut relations: Vec<(&'a str, LogicalPlan)>,
+    lowered: &super::pattern::Lowered,
+    first: &dyn Fn(&str) -> bool,
+) -> Vec<LogicalPlan> {
+    // Each branch joins the same relations, along an edge or against it.
+    let joins = lowered.branches.first().map(Vec::as_slice).unwrap_or(&[]);
+    let edges = |s: &super::pattern::Segment| (s.edges.clone(), s.source.clone());
+    let one_index = lowered
+        .segments
+        .windows(2)
+        .all(|w| edges(&w[0]) == edges(&w[1]));
+    let mut joined: BTreeSet<&str> = BTreeSet::new();
+    let mut out = Vec::with_capacity(relations.len());
+    while !relations.is_empty() {
+        let connected = relations.iter().position(|(var, _)| {
+            joins.iter().any(|join| match join {
+                super::pattern::Join::Equal((a, _), (b, _)) => {
+                    (a == var && joined.contains(b.as_str()))
+                        || (b == var && joined.contains(a.as_str()))
+                }
+                super::pattern::Join::NotEqual(..) => false,
+            })
+        });
+        // Else the start of the match, or of a part no join connects to the
+        // rest: where a search from named nodes starts, a node the query
+        // limits, or where any search starts.
+        //
+        // [`super::pattern_fuse`] makes one operator of searches on one index
+        // when the first node's table comes before the search that reaches it.
+        let place = |of: &str| relations.iter().position(|(var, _)| *var == of);
+        let search = |named: bool| {
+            let searches = lowered.segments.iter();
+            searches
+                .filter(|s| !named || first(&s.start))
+                .find_map(|s| {
+                    let end = one_index.then(|| place(&s.end)).flatten();
+                    place(&s.start).or(end).or_else(|| place(&s.var))
+                })
+        };
+        let next = connected
+            .or_else(|| search(true))
+            .or_else(|| relations.iter().position(|(var, _)| first(var)))
+            .or_else(|| search(false))
+            .unwrap_or(0);
+        let (var, relation) = relations.remove(next);
+        joined.insert(var);
+        out.push(relation);
+    }
+    out
+}
+
+/// Whether `expr` holds a subquery.
+fn has_subquery(expr: &ast::Expr) -> bool {
+    struct Subquery;
+    impl ast::Visitor for Subquery {
+        type Break = ();
+        fn pre_visit_query(&mut self, _query: &ast::Query) -> ControlFlow<()> {
+            ControlFlow::Break(())
+        }
+    }
+    expr.visit(&mut Subquery).is_break()
+}
+
+/// `expr` with the value of each column `values` has in its place.
+fn with_values(expr: Expr, values: &HashMap<Column, Expr>) -> Result<Expr> {
+    expr.transform_up(|e| {
+        let value = match &e {
+            Expr::Column(column) => values.get(column).cloned(),
+            _ => None,
+        };
+        Ok(match value {
+            Some(value) => Transformed::yes(value),
+            None => Transformed::no(e),
+        })
+    })
+    .data()
 }
 
 /// The parts of `expr` joined by `AND`.
