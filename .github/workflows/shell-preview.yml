@@ -102,7 +102,7 @@ jobs:
           test -n "$wasm"
           curl -sf -o /dev/null -H 'Accept-Encoding: br' "$URL$wasm"
           curl -sf -o /dev/null "$URL/data/karate_edges.csv"
-          curl -sf "$URL/console/" | grep -q /console/demo.js
+          curl -sf "$URL/console/" | grep /console/demo.js >/dev/null
 
       # One comment per PR, edited on each push.
       - name: Comment the preview URL on the PR
