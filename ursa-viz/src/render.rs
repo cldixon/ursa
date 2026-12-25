@@ -6,6 +6,10 @@
 //! - **Edges** are a line list: the edge buffer holds `src, dst` per edge as
 //!   indexes into the position buffers, so the edges are uploaded once and a
 //!   layout step re-uploads only the positions (8 bytes a node).
+//! - **Edge marks** (URSA-27, [`crate::marks`]) are instanced quads over the
+//!   lines and under the nodes: the edges drawn as wide as their weight, and
+//!   the arrowheads of directed ones, few of either. Where every edge is
+//!   drawn by weight the line list is not drawn.
 //! - **Nodes** are instanced quads, one per node, each shaded as a disc of the
 //!   node's radius in pixels (so nodes keep their size as the view zooms),
 //!   with a halo or rings from the node's flags ([`crate::highlight::flag`]).
@@ -62,7 +66,11 @@ use std::ops::Range;
 use bytemuck::{Pod, Zeroable};
 
 use crate::budget::prefix_alpha;
-use crate::highlight::{DIM_LEVEL, HIGHLIGHT_WIDTH, MARK_REACH, MIN_FRONT_RADIUS, OTHER_REACH};
+use crate::highlight::{
+    DIM_LEVEL, HIGHLIGHT_WIDTH, MARK_REACH, MIN_FRONT_RADIUS, OTHER_CASING, OTHER_GAP, OTHER_LEAST,
+    OTHER_WIDTH,
+};
+use crate::marks::EdgeMark;
 use crate::pace::{ready, Pace};
 use crate::scene::{rgba, Camera, NodeStyle, Theme};
 
@@ -101,6 +109,8 @@ struct Uniforms {
     /// Where the detail texture is drawn: its half-size in clip units, x
     /// and y, then its centre. `1, 1, 0, 0` covers the canvas.
     detail: [f32; 4],
+    /// Canvas pixels in a CSS pixel, then three unused.
+    ratio: [f32; 4],
 }
 
 /// The flag bits and mark sizes, as WGSL constants: the shader's copy of
@@ -112,7 +122,8 @@ fn shader_source() -> String {
         "const SELECTED: u32 = {}u;\nconst HOVERED: u32 = {}u;\nconst PINNED: u32 = {}u;\n\
          const DIMMED: u32 = {}u;\nconst HIGHLIGHTED: u32 = {}u;\nconst HIDDEN: u32 = {}u;\n\
          const SEED: u32 = {}u;\nconst OTHER: u32 = {}u;\nconst FRONT: u32 = {}u;\n\
-         const MARKED: u32 = {}u;\nconst MARK_REACH: f32 = {:?};\nconst OTHER_REACH: f32 = {:?};\n{SHADER}",
+         const MARKED: u32 = {}u;\nconst MARK_REACH: f32 = {:?};\nconst OTHER_GAP: f32 = {:?};\n\
+         const OTHER_LEAST: f32 = {:?};\nconst OTHER_WIDTH: f32 = {:?};\nconst OTHER_CASING: f32 = {:?};\n{SHADER}",
         flag::SELECTED,
         flag::HOVERED,
         flag::PINNED,
@@ -124,7 +135,10 @@ fn shader_source() -> String {
         flag::FRONT,
         marked,
         MARK_REACH,
-        OTHER_REACH,
+        OTHER_GAP,
+        OTHER_LEAST,
+        OTHER_WIDTH,
+        OTHER_CASING,
     )
 }
 
@@ -147,6 +161,7 @@ struct Uniforms {
     highlight_width: f32,
     min_front_radius: f32,
     detail: vec4<f32>,
+    ratio: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
@@ -245,7 +260,8 @@ fn node(
     if (front) {
         scaled = max(scaled, u.min_front_radius);
     }
-    let r = scaled + 1.0 + max(has(flags, MARKED) * MARK_REACH, has(flags, OTHER) * OTHER_REACH);
+    let other = max(scaled + OTHER_GAP, OTHER_LEAST * u.ratio.x) + (OTHER_WIDTH + OTHER_CASING) * u.ratio.x;
+    let r = 1.0 + max(scaled + has(flags, MARKED) * MARK_REACH, has(flags, OTHER) * other);
     out.position = vec4<f32>(clip(x, y) + c * r * u.pixel, 0.0, 1.0);
     out.local = c * r;
     out.color = color;
@@ -330,9 +346,14 @@ fn node_fs(in: NodeOut) -> @location(0) vec4<f32> {
     let width = 1.0 + step(0.75, in.marks.z);
     c = over(c, u.selection_color, step(0.25, in.marks.z) * ring(d, s, s + width));
     // Another client's selection: a dashed ring outside all of those, so
-    // a node can carry both. Never a fill.
+    // a node can carry both, on a band of the background's colour. Never a
+    // fill.
     if (in.other > 0.0) {
-        c = over(c, u.agent_color, dashed(in.local, r + 9.5, r + 12.0, 7.0));
+        let lo = max(r + OTHER_GAP, OTHER_LEAST * u.ratio.x);
+        let hi = lo + OTHER_WIDTH * u.ratio.x;
+        let casing = OTHER_CASING * u.ratio.x;
+        c = over(c, u.background, 0.85 * ring(d, lo - casing, hi + casing));
+        c = over(c, u.agent_color, dashed(in.local, lo, hi, 7.0 * u.ratio.x));
     }
     if (c.a <= 0.0) {
         discard;
@@ -395,9 +416,133 @@ fn wide_fs(in: WideOut) -> @location(0) vec4<f32> {
     return vec4<f32>(u.highlight_color.rgb * a, a);
 }
 
+// An edge's mark: a quad as wide as its weight, or its arrowhead. `mark` is
+// its size in pixels, its ink (negative: of the highlight colour), its
+// destination's radius and how far from that disc an arrowhead stops.
+struct MarkOut {
+    @builtin(position) position: vec4<f32>,
+    // Pixels along the segment from its start (an arrowhead: back from its
+    // tip), and across it.
+    @location(0) at: vec2<f32>,
+    @location(1) len: f32,
+    @location(2) size: f32,
+    @location(3) ink: vec4<f32>,
+};
+
+// Premultiplied.
+fn mark_ink(alpha: f32) -> vec4<f32> {
+    var c = u.edge_color;
+    var a = alpha * u.dim_rest;
+    if (alpha < 0.0) {
+        c = u.highlight_color;
+        a = -alpha;
+    }
+    a = a * c.a;
+    return vec4<f32>(c.rgb * a, a);
+}
+
+@vertex
+fn weight_vs(
+    @builtin(vertex_index) corner: u32,
+    @location(0) a: vec2<f32>,
+    @location(1) b: vec2<f32>,
+    @location(2) mark: vec4<f32>,
+) -> MarkOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    );
+    let c = corners[corner];
+    let pa = clip(a.x, a.y) / u.pixel;
+    let pb = clip(b.x, b.y) / u.pixel;
+    let d = pb - pa;
+    let len = length(d);
+    var dir = vec2<f32>(1.0, 0.0);
+    if (len > 1e-6) {
+        dir = d / len;
+    }
+    let along = c.x * len;
+    let across = c.y * (0.5 * mark.x + 1.0);
+    var out: MarkOut;
+    out.position = vec4<f32>(
+        (pa + dir * along + vec2<f32>(-dir.y, dir.x) * across) * u.pixel, 0.0, 1.0);
+    out.at = vec2<f32>(along, across);
+    out.len = len;
+    out.size = mark.x;
+    out.ink = mark_ink(mark.y);
+    return out;
+}
+
+@fragment
+fn weight_fs(in: MarkOut) -> @location(0) vec4<f32> {
+    // Under a pixel wide, fainter.
+    let coverage = clamp(0.5 * in.size + 0.5 - abs(in.at.y), 0.0, min(1.0, in.size));
+    if (coverage <= 0.0) {
+        discard;
+    }
+    return in.ink * coverage;
+}
+
+// Half an arrowhead's width, as a share of its length.
+const ARROW_HALF: f32 = 0.42;
+
+@vertex
+fn arrow_vs(
+    @builtin(vertex_index) corner: u32,
+    @location(0) a: vec2<f32>,
+    @location(1) b: vec2<f32>,
+    @location(2) mark: vec4<f32>,
+) -> MarkOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    );
+    let c = corners[corner];
+    let pa = clip(a.x, a.y) / u.pixel;
+    let pb = clip(b.x, b.y) / u.pixel;
+    let d = pb - pa;
+    let len = length(d);
+    let size = mark.x;
+    // Where its tip is along the edge: at the destination's disc.
+    let tip = len - mark.z * u.radius_scale - mark.w;
+    // On an edge too short to carry it, none; it fades in as the view
+    // zooms in.
+    let room = smoothstep(1.8 * size, 3.2 * size, tip);
+    var out: MarkOut;
+    if (!(room > 0.0)) {
+        out.position = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+        return out;
+    }
+    let dir = d / len;
+    let back = c.x * (size + 2.0) - 1.0;
+    let across = c.y * (ARROW_HALF * size + 1.0);
+    out.position = vec4<f32>(
+        (pa + dir * (tip - back) + vec2<f32>(-dir.y, dir.x) * across) * u.pixel, 0.0, 1.0);
+    out.at = vec2<f32>(back, across);
+    out.len = len;
+    out.size = size;
+    out.ink = mark_ink(mark.y) * room;
+    return out;
+}
+
+@fragment
+fn arrow_fs(in: MarkOut) -> @location(0) vec4<f32> {
+    // Inside the two sides, which meet at the tip, and before the base.
+    let slant = inverseSqrt(1.0 + ARROW_HALF * ARROW_HALF);
+    let side = (ARROW_HALF * in.at.x - abs(in.at.y)) * slant;
+    let coverage = clamp(min(side, in.size - in.at.x) + 0.5, 0.0, 1.0);
+    if (coverage <= 0.0) {
+        discard;
+    }
+    return in.ink * coverage;
+}
+
 // A preview's ghosts (`Renderer::set_ghost`): what a delta would do, drawn
-// over everything, in the ghost colour, and dashed: "not yet".
+// over everything, in the ghost colour, and dashed: "not yet". And the nodes
+// the last step added (`Renderer::set_fresh`), solid: what happened.
+// (These are CSS pixels.)
 const GHOST_MIN_RADIUS: f32 = 7.0;
+const FRESH_MIN_RADIUS: f32 = 3.5;
 // Where a ghost edge stops short of its ends, in pixels: clear of a node.
 const GHOST_EDGE_GAP: f32 = 8.0;
 
@@ -405,8 +550,10 @@ struct GhostOut {
     @builtin(position) position: vec4<f32>,
     @location(0) local: vec2<f32>,
     @location(1) radius_px: f32,
-    // 1 for a node that would go, 0 for one that would come.
-    @location(2) going: f32,
+    // 1 for a node that would come, 2 for one that would go; 3 for one the
+    // user's step added, 4 for one another client's did.
+    @location(2) kind: f32,
+    @location(3) color: vec4<f32>,
 };
 
 @vertex
@@ -415,6 +562,7 @@ fn ghost_node_vs(
     @location(0) x: f32,
     @location(1) y: f32,
     @location(2) radius: f32,
+    @location(3) color: vec4<f32>,
     @location(4) flags: vec4<u32>,
 ) -> GhostOut {
     var corners = array<vec2<f32>, 6>(
@@ -422,14 +570,23 @@ fn ghost_node_vs(
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
     );
     let c = corners[corner];
-    let scaled = max(radius * u.radius_scale, GHOST_MIN_RADIUS);
-    let r = scaled + 6.0;
+    let ratio = u.ratio.x;
+    let fresh = flags.y >= 3u;
+    let least = select(GHOST_MIN_RADIUS, FRESH_MIN_RADIUS, fresh) * ratio;
+    let scaled = max(radius * u.radius_scale, least);
+    let r = select(scaled + 6.0 * ratio, fresh_ring(scaled) + 4.0 * ratio, fresh);
     var out: GhostOut;
     out.position = vec4<f32>(clip(x, y) + c * r * u.pixel, 0.0, 1.0);
     out.local = c * r;
     out.radius_px = scaled;
-    out.going = f32(flags.y == 2u);
+    out.kind = f32(flags.y);
+    out.color = color;
     return out;
+}
+
+// Where a new node's ring starts, outside the selection's.
+fn fresh_ring(radius: f32) -> f32 {
+    return max(radius + 3.0 + 2.5 * u.ratio.x, 6.0 * u.ratio.x);
 }
 
 @fragment
@@ -437,20 +594,31 @@ fn ghost_node_fs(in: GhostOut) -> @location(0) vec4<f32> {
     let d = length(in.local);
     let r = in.radius_px;
     var c = vec4<f32>(0.0);
-    if (in.going > 0.5) {
+    let ratio = u.ratio.x;
+    if (in.kind > 2.5) {
+        // New: the node, over whatever is there, and a solid ring in the
+        // colour of who added it, tinted inside.
+        let who = select(u.selection_color, u.agent_color, in.kind > 3.5);
+        let lo = fresh_ring(r);
+        let hi = lo + 2.0 * ratio;
+        c = over(c, u.background, 0.9 * clamp(hi + 1.5 * ratio + 0.5 - d, 0.0, 1.0));
+        c = over(c, who, 0.22 * clamp(lo + 0.5 - d, 0.0, 1.0));
+        c = over(c, in.color, clamp(r + 0.5 - d, 0.0, 1.0));
+        c = over(c, who, ring(d, lo, hi));
+    } else if (in.kind > 1.5) {
         // Going: faded toward the background, and struck through, past
         // its rim.
         c = over(c, u.background, 0.6 * clamp(r + 1.5 - d, 0.0, 1.0));
         let across = abs(in.local.x + in.local.y) * 0.70710678;
-        let inside = clamp(r + 4.5 - d, 0.0, 1.0);
-        c = over(c, u.ghost_color, clamp(1.75 - across, 0.0, 1.0) * inside);
+        let inside = clamp(r + 4.0 * ratio + 0.5 - d, 0.0, 1.0);
+        c = over(c, u.ghost_color, clamp(1.25 * ratio + 0.5 - across, 0.0, 1.0) * inside);
     } else {
         // Coming: hollow, the background over what is under it, tinted,
         // with a dashed rim.
         let disc = clamp(r + 0.5 - d, 0.0, 1.0);
         c = over(c, u.background, 0.9 * disc);
         c = over(c, u.ghost_color, 0.15 * disc);
-        c = over(c, u.ghost_color, dashed(in.local, r - 1.5, r + 1.5, 6.0));
+        c = over(c, u.ghost_color, dashed(in.local, r - 1.5 * ratio, r + 1.5 * ratio, 6.0 * ratio));
     }
     if (c.a <= 0.0) {
         discard;
@@ -522,6 +690,9 @@ pub struct Renderer {
     culled_nodes: wgpu::RenderPipeline,
     front_nodes: wgpu::RenderPipeline,
     wide_edges: wgpu::RenderPipeline,
+    /// The edges by weight, and the arrowheads ([`Renderer::set_marks`]).
+    weighted_edges: wgpu::RenderPipeline,
+    arrowheads: wgpu::RenderPipeline,
     /// A preview's ghosts ([`Renderer::set_ghost`]).
     ghost_nodes: wgpu::RenderPipeline,
     ghost_edges: wgpu::RenderPipeline,
@@ -546,6 +717,16 @@ pub struct Renderer {
     lines: wgpu::Buffer,
     /// The highlighted edges: each its two ends' positions.
     wide: Instances,
+    /// The edges by weight, heaviest first, and the arrowheads, each an
+    /// [`EdgeMark`]; whether the first are every edge, so that the lines
+    /// are not drawn; and the highlighted edges' arrowheads.
+    weighted: Instances,
+    arrows: Instances,
+    no_lines: bool,
+    wide_arrows: Instances,
+    /// The highlighted edges by weight, drawn in place of `wide`; none when
+    /// the edges have no weights.
+    wide_weighted: Instances,
     /// The nodes in front, each a [`FrontNode`].
     front: Instances,
     /// The nodes a frame that does not draw them all draws, most important
@@ -562,6 +743,8 @@ pub struct Renderer {
     /// each `[x, y, x, y]` ([`Renderer::set_ghost`]).
     ghost: Instances,
     ghost_wide: Instances,
+    /// The nodes the last step added ([`Renderer::set_fresh`]).
+    fresh: Instances,
     n_nodes: u32,
     n_indices: u32,
     /// How many nodes and edges the buffers have room for.
@@ -591,6 +774,9 @@ pub struct Renderer {
     pub dim_level: f32,
     /// A highlighted edge's width in pixels.
     pub highlight_width: f32,
+    /// Canvas pixels in a CSS pixel: how large another client's rings, a
+    /// preview's ghosts and the new nodes' rings are drawn. 1 by default.
+    pub pixel_ratio: f32,
 }
 
 /// How much to shrink every node so that, fitted to a `width` x `height`
@@ -678,6 +864,7 @@ pub fn grown_capacity(capacity: u32, needed: u32) -> u32 {
 
 /// A highlighted edge on the GPU: `x, y` of each end.
 const WIDE_STRIDE: u64 = 16;
+const MARK_STRIDE: u64 = std::mem::size_of::<EdgeMark>() as u64;
 const FRONT_STRIDE: u64 = std::mem::size_of::<FrontNode>() as u64;
 
 /// A node in front, as its own pass reads it: what the node pipeline reads
@@ -700,6 +887,10 @@ pub struct FrontNode {
 pub const GHOST_COMING: u8 = 1;
 /// One it would remove: faded, and struck through.
 pub const GHOST_GOING: u8 = 2;
+/// A node the last step added ([`Renderer::set_fresh`]): the user's step, or
+/// another client's.
+pub const FRESH_YOURS: u8 = 3;
+pub const FRESH_THEIRS: u8 = 4;
 
 impl FrontNode {
     /// A preview's ghost node ([`Renderer::set_ghost`]): its kind in the
@@ -712,6 +903,16 @@ impl FrontNode {
             radius,
             color: [0; 4],
             flags: [0, kind, 0, 0],
+        }
+    }
+
+    /// A node the last step added ([`Renderer::set_fresh`]), by another
+    /// client (`theirs`) or by the user.
+    pub fn fresh(x: f32, y: f32, radius: f32, color: u32, theirs: bool) -> Self {
+        let kind = if theirs { FRESH_THEIRS } else { FRESH_YOURS };
+        Self {
+            flags: [0, kind, 0, 0],
+            ..Self::new(x, y, radius, color, 0)
         }
     }
 
@@ -1060,6 +1261,36 @@ impl Renderer {
             &wide_buffers,
         );
         pace.breathe().await;
+        let mark_attrs = [
+            wide_attrs[0],
+            wide_attrs[1],
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 16,
+                shader_location: 2,
+            },
+        ];
+        let mark_buffers = [wgpu::VertexBufferLayout {
+            array_stride: MARK_STRIDE,
+            step_mode: instance,
+            attributes: &mark_attrs,
+        }];
+        let weighted_edges = pipeline(
+            "edges by weight",
+            "weight_vs",
+            "weight_fs",
+            triangles,
+            &mark_buffers,
+        );
+        pace.breathe().await;
+        let arrowheads = pipeline(
+            "arrowheads",
+            "arrow_vs",
+            "arrow_fs",
+            triangles,
+            &mark_buffers,
+        );
+        pace.breathe().await;
         let ghost_edges = pipeline(
             "ghost edges",
             "wide_vs",
@@ -1170,6 +1401,8 @@ impl Renderer {
             culled_nodes,
             front_nodes,
             wide_edges,
+            weighted_edges,
+            arrowheads,
             ghost_nodes,
             ghost_edges,
             detail_copy,
@@ -1188,6 +1421,11 @@ impl Renderer {
             edge_capacity: edge_capacity as u32,
             lines,
             wide: Instances::new(device, "highlighted edges", WIDE_STRIDE),
+            weighted: Instances::new(device, "edges by weight", MARK_STRIDE),
+            arrows: Instances::new(device, "arrowheads", MARK_STRIDE),
+            no_lines: false,
+            wide_arrows: Instances::new(device, "highlighted arrowheads", MARK_STRIDE),
+            wide_weighted: Instances::new(device, "highlighted edges by weight", MARK_STRIDE),
             front: Instances::new(device, "nodes in front", FRONT_STRIDE),
             some: Instances::new(device, "some nodes", FRONT_STRIDE),
             culled: Instances::new(device, "nodes in view", FRONT_STRIDE),
@@ -1195,6 +1433,7 @@ impl Renderer {
             patch: Instances::new(device, "nodes over the detail", FRONT_STRIDE),
             ghost: Instances::new(device, "ghost nodes", FRONT_STRIDE),
             ghost_wide: Instances::new(device, "ghost edges", WIDE_STRIDE),
+            fresh: Instances::new(device, "new nodes", FRONT_STRIDE),
             n_nodes: n_nodes as u32,
             n_indices: 2 * n_edges as u32,
             node_capacity: node_capacity as u32,
@@ -1212,6 +1451,7 @@ impl Renderer {
             edge_alpha: default_edge_alpha(n_nodes, n_edges),
             dim_level: DIM_LEVEL,
             highlight_width: HIGHLIGHT_WIDTH,
+            pixel_ratio: 1.0,
         }
     }
 
@@ -1486,6 +1726,62 @@ impl Renderer {
         self.wide.set(device, queue, ends);
     }
 
+    /// Draw these edges by weight, heaviest first, over the lines and under
+    /// the nodes; with `every`, they are every edge, and the lines are not
+    /// drawn. 32 bytes each; call it again when the positions change.
+    pub fn set_weighted_edges(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        edges: &[EdgeMark],
+        every: bool,
+    ) {
+        self.weighted.set(device, queue, edges);
+        self.no_lines = every;
+    }
+
+    /// Draw these arrowheads over the edges and under the nodes, 32 bytes
+    /// each; call it again when the positions or the radii change.
+    pub fn set_arrows(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, arrows: &[EdgeMark]) {
+        self.arrows.set(device, queue, arrows);
+    }
+
+    /// Draw these arrowheads on the highlighted edges, and with any
+    /// `edges`, those by weight in place of
+    /// [`Renderer::set_highlight_edges`]'s one width.
+    pub fn set_highlight_marks(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        edges: &[EdgeMark],
+        arrows: &[EdgeMark],
+    ) {
+        self.wide_weighted.set(device, queue, edges);
+        self.wide_arrows.set(device, queue, arrows);
+    }
+
+    /// How many edges are drawn by weight, how many arrowheads there are,
+    /// and how many on the highlighted edges.
+    pub fn marks(&self) -> (u32, u32, u32) {
+        (self.weighted.len, self.arrows.len, self.wide_arrows.len)
+    }
+
+    /// The first `most` of the edges by weight, and of the arrowheads, into
+    /// `pass`.
+    fn pass_marks(&self, pass: &mut wgpu::RenderPass<'_>, most: u32) {
+        for (pipeline, marks) in [
+            (&self.weighted_edges, &self.weighted),
+            (&self.arrowheads, &self.arrows),
+        ] {
+            let count = marks.len.min(most);
+            if count > 0 {
+                pass.set_pipeline(pipeline);
+                pass.set_vertex_buffer(0, marks.slice());
+                pass.draw(0..6, 0..count);
+            }
+        }
+    }
+
     /// Draw these nodes in front, over the highlighted edges: the nodes
     /// flagged [`crate::highlight::flag::FRONT`], 20 bytes each. Call it
     /// again when their positions, styles or flags change. The pass over
@@ -1513,6 +1809,12 @@ impl Renderer {
     ) {
         self.ghost.set(device, queue, nodes);
         self.ghost_wide.set(device, queue, edges);
+    }
+
+    /// Mark the nodes the last step added, over the graph: each a
+    /// [`FrontNode::fresh`]. An empty slice marks none.
+    pub fn set_fresh(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, nodes: &[FrontNode]) {
+        self.fresh.set(device, queue, nodes);
     }
 
     /// How many ghost nodes and edges are drawn.
@@ -1694,12 +1996,13 @@ impl Renderer {
             highlight_width: self.highlight_width,
             min_front_radius: MIN_FRONT_RADIUS,
             detail,
+            ratio: [self.pixel_ratio, 0.0, 0.0, 0.0],
         }
     }
 
     /// The first `edges` edges of the buffer, into `pass`.
     fn pass_edges(&self, pass: &mut wgpu::RenderPass<'_>, edges: Range<usize>) {
-        if edges.is_empty() {
+        if edges.is_empty() || self.no_lines {
             return;
         }
         // Reading the flags costs a little on every edge: only while a
@@ -1839,6 +2142,10 @@ impl Renderer {
             match live {
                 Some((_, some_nodes)) => {
                     self.pass_edges(&mut pass, 0..edges);
+                    // A frame that leaves edges out leaves out marks too: a
+                    // quad costs what three edges do.
+                    let most = if edges < all { edges / 3 } else { usize::MAX };
+                    self.pass_marks(&mut pass, most.min(u32::MAX as usize) as u32);
                     if let Some(some) = some_nodes {
                         // A moving frame: the largest nodes alone, never
                         // the nodes in view as well.
@@ -1862,9 +2169,20 @@ impl Renderer {
                 None => {}
             }
             if self.wide.len > 0 {
-                pass.set_pipeline(&self.wide_edges);
-                pass.set_vertex_buffer(0, self.wide.slice());
-                pass.draw(0..6, 0..self.wide.len);
+                if self.wide_weighted.len > 0 {
+                    pass.set_pipeline(&self.weighted_edges);
+                    pass.set_vertex_buffer(0, self.wide_weighted.slice());
+                    pass.draw(0..6, 0..self.wide_weighted.len);
+                } else {
+                    pass.set_pipeline(&self.wide_edges);
+                    pass.set_vertex_buffer(0, self.wide.slice());
+                    pass.draw(0..6, 0..self.wide.len);
+                }
+                if self.wide_arrows.len > 0 {
+                    pass.set_pipeline(&self.arrowheads);
+                    pass.set_vertex_buffer(0, self.wide_arrows.slice());
+                    pass.draw(0..6, 0..self.wide_arrows.len);
+                }
             }
             if self.ghost_wide.len > 0 {
                 pass.set_pipeline(&self.ghost_edges);
@@ -1875,6 +2193,11 @@ impl Renderer {
                 pass.set_pipeline(&self.front_nodes);
                 pass.set_vertex_buffer(0, self.front.slice());
                 pass.draw(0..6, 0..self.front.len);
+            }
+            if draw_nodes && self.fresh.len > 0 {
+                pass.set_pipeline(&self.ghost_nodes);
+                pass.set_vertex_buffer(0, self.fresh.slice());
+                pass.draw(0..6, 0..self.fresh.len);
             }
             if self.ghost.len > 0 {
                 pass.set_pipeline(&self.ghost_nodes);
@@ -1975,7 +2298,13 @@ impl Renderer {
                 Slice::Edges(edges) => {
                     self.pass_edges(&mut pass, edges.start.min(all)..edges.end.min(all))
                 }
-                Slice::Nodes(nodes) => self.pass_nodes(&mut pass, nodes.clone()),
+                Slice::Nodes(nodes) => {
+                    // The marks are between the edges and the nodes.
+                    if nodes.start == 0 {
+                        self.pass_marks(&mut pass, u32::MAX);
+                    }
+                    self.pass_nodes(&mut pass, nodes.clone())
+                }
                 Slice::Nothing => {}
             }
         }
@@ -2047,7 +2376,8 @@ mod tests {
     fn the_uniforms_are_laid_out_as_wgsl_lays_them_out() {
         // vec4 aligns to 16 bytes: edge_color follows radius_scale at 32,
         // and the four scalars after the colours fill the last 16.
-        assert_eq!(std::mem::size_of::<Uniforms>(), 176);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 192);
+        assert_eq!(std::mem::offset_of!(Uniforms, ratio), 176);
         assert_eq!(std::mem::offset_of!(Uniforms, detail), 160);
         assert_eq!(std::mem::offset_of!(Uniforms, edge_color), 32);
         assert_eq!(std::mem::offset_of!(Uniforms, highlight_color), 48);
@@ -2078,6 +2408,10 @@ mod tests {
             "node_fs",
             "wide_vs",
             "wide_fs",
+            "weight_vs",
+            "weight_fs",
+            "arrow_vs",
+            "arrow_fs",
             "ghost_node_vs",
             "ghost_node_fs",
             "ghost_edge_fs",
@@ -2100,6 +2434,13 @@ mod tests {
             FrontNode::ghost(0.0, 0.0, 1.0, false).flags[1],
             GHOST_COMING
         );
+    }
+
+    #[test]
+    fn a_mark_is_thirty_two_bytes_laid_out_as_its_pipeline_reads_them() {
+        assert_eq!(MARK_STRIDE, 32);
+        assert_eq!(std::mem::offset_of!(EdgeMark, size), 16);
+        assert_eq!(std::mem::offset_of!(EdgeMark, gap), 28);
     }
 
     #[test]

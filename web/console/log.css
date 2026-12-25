@@ -1,0 +1,419 @@
+/* The log layout (URSA-95, design board H2): the rail, the log (the Record,
+   history.css, drawn larger), and the canvas (the Results panel with its tabs
+   put away). layout.js sets data-layout on <html>. Everything is on the
+   console's tokens, so it follows light and dark. */
+
+.rail, .canvas-head, .canvas-text, .hx-title { display: none; }
+.identity { display: none; }
+[data-layout="log"] {
+  --log-width: clamp(400px, 37.5vw, 540px);
+  --rail-width: 52px;
+}
+[data-layout="log"] [hidden] { display: none !important; }
+
+/* ---------------------------------------------------------------- the header: what the session is of */
+
+[data-layout="log"] .console-head { display: flex; height: 48px; padding: 0 16px; }
+[data-layout="log"] .console-head-side:not(.right), [data-layout="log"] #toggle-right { display: none; }
+[data-layout="log"] .console-head-side.right { margin-left: auto; }
+[data-layout="log"] .console-head .label-rest { display: none; }
+/* (The header says what the session is of: the status bar need not.) */
+[data-layout="log"] .statusbar #root { display: none; }
+[data-layout="log"] .identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-left: 14px;
+  border-left: 1px solid var(--border);
+  white-space: nowrap;
+}
+.identity svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
+.identity-name { font-size: 14px; font-weight: 500; }
+.identity-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-family: var(--mono); font-size: 12px; }
+
+/* ---------------------------------------------------------------- the frame */
+
+[data-layout="log"] .console {
+  display: grid;
+  grid-template: minmax(0, 1fr) / var(--rail-width) var(--log-width) minmax(0, 1fr);
+}
+[data-layout="log"] .rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 0;
+  border-right: 1px solid var(--border);
+}
+.rail-button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.rail-button svg { width: 19px; height: 19px; }
+.rail-button:hover { color: var(--fg); }
+.rail-button[aria-current], .rail-button[aria-expanded="true"] { background: var(--ursa-surface); color: var(--fg); }
+
+[data-layout="log"] .column.right { position: static; width: auto; border-right: 1px solid var(--border); background: var(--bg); box-shadow: none; }
+[data-layout="log"] .column.main { position: relative; min-width: 0; }
+[data-layout="log"] .column > .panel { border: 0; }
+[data-layout="log"] #history > .panel-head, [data-layout="log"] #results > .panel-head, [data-layout="log"] #editor { display: none; }
+[data-layout="log"] :is(#main, .rail):focus-visible { outline: 0; box-shadow: inset 0 0 0 1px var(--muted); }
+
+/* The Files drawer: over the log, beside the rail. */
+[data-layout="log"] .column.left {
+  position: absolute;
+  z-index: 20;
+  top: 0;
+  bottom: 0;
+  left: var(--rail-width);
+  width: min(340px, calc(100% - var(--rail-width) - 24px));
+  border-right: 1px solid var(--border);
+  box-shadow: 0 10px 32px #00000038;
+}
+[data-layout="log"] .scrim:not([hidden]) {
+  display: block;
+  position: absolute;
+  z-index: 15;
+  inset: 0 0 0 var(--rail-width);
+  background: color-mix(in srgb, var(--bg) 45%, transparent);
+}
+
+/* ---------------------------------------------------------------- the log: its head */
+
+[data-layout="log"] #history-body { font-size: 14px; }
+[data-layout="log"] .hx-tools {
+  position: static;
+  flex: none;
+  flex-wrap: nowrap;
+  height: 44px;
+  padding: 0 14px 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: none;
+}
+[data-layout="log"] .hx-filters { display: none; }
+[data-layout="log"] .hx-title { display: flex; flex: 1; align-items: baseline; gap: 6px; min-width: 0; }
+.hx-question {
+  flex: 0 1 auto;
+  min-width: 80px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--fg);
+  font: 600 15px/1.2 var(--ursa-font-sans);
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  field-sizing: content;
+}
+.hx-question::placeholder { color: var(--muted); opacity: 1; }
+.hx-question:hover { border-color: var(--border); }
+.console-page .hx-question:focus-visible { outline: none; border-color: var(--hx-you); background: var(--ursa-surface); }
+.hx-extent { flex: none; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+[data-layout="log"] .hx-copy { flex: none; border-color: transparent; background: none; color: var(--muted); font-size: 12.5px; }
+[data-layout="log"] .hx-copy:hover:not(:disabled) { color: var(--fg); }
+[data-layout="log"] .hx-copy svg { display: none; }
+
+/* ---------------------------------------------------------------- the log: its entries */
+
+/* Read from the bottom: few entries stand at the end, by the composer. */
+[data-layout="log"] .hx-scroll { display: flex; flex-direction: column; padding: 14px 6px 6px 16px; }
+[data-layout="log"] .hx-scroll.more-above {
+  mask-image: linear-gradient(to bottom, transparent, #000 56px);
+}
+[data-layout="log"] .hx-list { margin-top: auto; }
+[data-layout="log"] .hx-item.depth-0 + .hx-item.depth-0 { margin-top: 10px; }
+
+[data-layout="log"] .hx-item.depth-0 > .hx-row { gap: 12px; padding: 8px; border-radius: 12px; }
+[data-layout="log"] .hx-disc { width: 24px; height: 24px; }
+[data-layout="log"] .hx-item.by-you .hx-disc { border: 1px solid var(--hx-you); background: color-mix(in srgb, var(--hx-you) 22%, var(--bg)); color: var(--fg); }
+[data-layout="log"] .hx-meta { font-size: 12.5px; }
+[data-layout="log"] .hx-body { gap: 7px; }
+[data-layout="log"] .hx-note-text { font-size: 15px; line-height: 22px; }
+[data-layout="log"] .hx-chip { height: 24px; padding: 0 10px; border-radius: 12px; background: none; font-size: 12px; }
+
+/* A statement with no rows, or a graph step of yours: a line, under the discs' column. */
+[data-layout="log"] .hx-item.depth-0:not(.hx-card):not(.hx-note):not(.hx-query):not(.hx-steps-item) > .hx-row { padding: 4px 8px 4px 44px; }
+[data-layout="log"] .hx-item.depth-0:not(.hx-card):not(.hx-note) > .hx-row::before { display: none; }
+[data-layout="log"] .hx-item.depth-0:not(.hx-card):not(.hx-note):not(.hx-query):not(.hx-steps-item) > .hx-row::before { display: block; left: 19px; }
+
+.hx-code {
+  display: -webkit-box;
+  -webkit-line-clamp: 8;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--ursa-surface);
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.hx-counts { color: var(--muted); font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+.hx-query.failed .hx-counts { color: var(--error); }
+
+/* An agent's steps, in one line that opens. */
+.hx-steps-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 6px 12px 6px 10px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.hx-steps-toggle:hover .hx-steps-line { border-color: color-mix(in srgb, var(--fg) 25%, var(--border)); }
+[data-layout="log"] .hx-item > .hx-steps-toggle:hover, [data-layout="log"] .hx-item > .hx-steps-toggle[aria-expanded] { background: none; }
+.hx-steps-item.running .hx-steps-line { border-style: dashed; border-color: var(--hx-agent-dash); }
+.hx-steps-line svg { flex: none; width: 12px; height: 12px; color: var(--muted); transition: transform 0.12s; }
+.hx-steps-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.hx-steps-names { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.hx-steps-totals { flex: none; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.hx-steps-failed { color: var(--error); }
+.hx-steps { margin: 0 8px 4px 44px; }
+[data-layout="log"] .hx-steps-item.running > .hx-row { padding-right: 8px; }
+[data-layout="log"] .hx-steps-item > .hx-run-actions { top: 10px; bottom: auto; }
+
+/* The focused entry: what the canvas shows. */
+[data-layout="log"] .hx-item:not(.hx-card) > .hx-row[aria-current] { background: var(--hx-hover); box-shadow: inset 0 0 0 1px var(--border); }
+
+/* The cards, at the log's size: the author's disc in a column of its own. */
+[data-layout="log"] .hx-card { margin: 0; border-radius: 12px; }
+[data-layout="log"] .hx-card + .hx-card { margin-top: 8px !important; }
+.hx-card-disc { position: absolute; top: 12px; left: 8px; }
+[data-layout="log"] .hx-card:not(.hx-line) > .hx-row { gap: 8px; padding: 14px 13px 8px 43px; }
+[data-layout="log"] .hx-card:not(.hx-line) > :is(.hx-card-more, .hx-actions) { padding-left: 43px; padding-right: 13px; }
+[data-layout="log"] .hx-card .hx-disc.small { display: none; }
+[data-layout="log"] .hx-kicker { font-size: 11px; font-weight: 600; }
+[data-layout="log"] .hx-who-when { font-size: 12.5px; }
+[data-layout="log"] .hx-claim { font-size: 20px; line-height: 25px; letter-spacing: -0.015em; }
+[data-layout="log"] .hx-foot { font-size: 12.5px; }
+[data-layout="log"] .hx-card-body { margin-bottom: 11px; line-height: 21px; color: color-mix(in srgb, var(--fg) 82%, var(--hx-agent-tint)); }
+[data-layout="log"] .hx-evidence { padding: 6px 4px; border: 0; background: color-mix(in srgb, var(--bg) 72%, var(--hx-agent-tint)); }
+[data-layout="log"] .hx-evidence li { display: block; padding: 0; border: 0; }
+.hx-evidence-step {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.hx-evidence-step:hover, .hx-evidence-step[aria-current] { background: var(--hx-hover); }
+.hx-evidence-step .hx-figure { font-family: var(--mono); font-size: 12px; }
+[data-layout="log"] .hx-act:not(.hx-link) { height: 30px; padding: 0 12px; border-radius: 8px; background: none; font-size: 12.5px; }
+[data-layout="log"] .hx-finding .hx-act:not(.hx-link) { border-color: var(--hx-agent-rule); }
+[data-layout="log"] .hx-act.solid { background: var(--fg); border-color: var(--fg); }
+[data-layout="log"] .hx-act.solid.agent { background: var(--hx-agent-fill); border-color: var(--hx-agent-fill); font-weight: 600; }
+[data-layout="log"] .hx-act.hx-link { font-size: 12.5px; }
+[data-layout="log"] .hx-finding.state-opened .hx-act.hx-link { margin-left: auto; }
+[data-layout="log"] .hx-actions { gap: 8px; padding-bottom: 13px; }
+[data-layout="log"] .hx-card.hx-line > .hx-actions { padding: 0 12px 0 0; }
+[data-layout="log"] .hx-finding:is(.state-new, .state-opened) { box-shadow: none; }
+[data-layout="log"] .hx-finding.state-new { border-color: var(--hx-agent); }
+[data-layout="log"] .hx-proposal > .hx-row { padding-bottom: 6px; }
+[data-layout="log"] .hx-proposal .hx-summary { font-size: 14px; }
+[data-layout="log"] .hx-proposal .hx-command { color: var(--muted); font-size: 12.5px; }
+[data-layout="log"] .hx-proposal .hx-actions { justify-content: flex-end; }
+[data-layout="log"] .hx-proposal .hx-actions > :is(.hx-command, .hx-command-line) { flex: 1 1 auto; min-width: 0; }
+[data-layout="log"] .hx-proposal.state-previewing { border-style: dashed; border-color: var(--hx-agent-dash); background: none; box-shadow: none; }
+
+/* ---------------------------------------------------------------- the composer: a box, its tools under its text */
+
+[data-layout="log"] .hx-compose {
+  position: relative;
+  display: grid;
+  grid-template: "text text" auto "chips run" auto / minmax(0, 1fr) auto;
+  gap: 10px;
+  margin: 6px 16px 16px;
+  padding: 13px 14px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--ursa-surface);
+}
+[data-layout="log"] .hx-compose:focus-within { border-color: color-mix(in srgb, var(--hx-you) 70%, var(--border)); }
+[data-layout="log"] .hx-field { display: contents; }
+[data-layout="log"] .hx-input { grid-area: text; padding: 0; font-size: 13px; }
+[data-layout="log"] .hx-input::placeholder { font-family: var(--mono); }
+[data-layout="log"] .hx-chips { display: flex !important; grid-area: chips; align-items: center; min-height: 28px; min-width: 0; }
+[data-layout="log"] .hx-chips { flex-wrap: nowrap; }
+[data-layout="log"] .hx-kind { flex: none; }
+[data-layout="log"] .hx-problem { display: none; }
+[data-layout="log"] .hx-send { grid-area: run; align-self: center; height: 28px; padding: 0 12px; border-radius: 7px; background: var(--ursa-primary); font-size: 13px; }
+
+/* ---------------------------------------------------------------- the canvas: its head */
+
+[data-layout="log"] .canvas-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 14px 0 18px;
+  border-bottom: 1px solid var(--border);
+}
+.canvas-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.canvas-head[data-by="you"] .canvas-dot { background: var(--ursa-actor-you); }
+.canvas-head[data-by="agent"] .canvas-dot { background: var(--ursa-actor-agent); }
+.canvas-kind { flex: none; color: var(--muted); font-size: 13px; }
+.canvas-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; }
+.canvas-views { flex: none; display: flex; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--ursa-surface); }
+.canvas-view {
+  height: 24px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font: 500 12.5px/1 var(--ursa-font-sans);
+  cursor: pointer;
+}
+.canvas-view:hover:not(:disabled) { color: var(--fg); }
+.canvas-view[aria-pressed="true"] { background: color-mix(in srgb, var(--fg) 10%, var(--ursa-surface)); color: var(--fg); }
+.canvas-view:disabled { opacity: 0.45; cursor: default; }
+
+/* The SQL view, in the Results panel's place. */
+[data-layout="log"] .canvas-text { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 12px; min-height: 0; padding: 18px; overflow: auto; }
+.canvas-text.empty { align-items: center !important; justify-content: center; }
+.canvas-why { max-width: 46ch; margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.55; }
+.canvas-why.error { max-width: 100%; color: var(--error); font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.canvas-text.empty .canvas-why { text-align: center; }
+.canvas-code, .canvas-output { box-sizing: border-box; width: 100%; margin: 0; overflow-x: auto; font-family: var(--mono); font-size: 13px; line-height: 1.6; }
+.canvas-code { flex: none; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--ursa-surface); white-space: pre-wrap; overflow-wrap: anywhere; }
+.canvas-tools { display: flex; gap: 8px; }
+[data-layout="log"] #main:is([data-canvas="sql"], [data-canvas="empty"]) > #results { display: none; }
+
+/* The Results panel as the canvas: its tabs and its switch are the head's. */
+[data-layout="log"] :is(.rs-bar, .rs-views, .rs-id, .sep:has(+ .rs-id)) { display: none; }
+[data-layout="log"] [data-canvas="graph"] .rs-tools { display: none; }
+[data-layout="log"] .graph-pane { border: 0; }
+/* The pane's own head shows only while it searches: its status is still said. */
+[data-layout="log"] .graph-head:not(:has(.graph-search:not([hidden]))) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
+[data-layout="log"] .graph-head:not(:has(.graph-search:not([hidden]))) button { display: none; }
+[data-layout="log"] .graph-head button[id$="-close"] { display: none; }
+[data-layout="log"] .rs-preview {
+  top: 16px;
+  right: auto;
+  left: 50%;
+  max-width: calc(100% - 32px);
+  padding: 5px 7px 5px 14px;
+  transform: translateX(-50%);
+  border-width: 1px;
+  border-radius: 999px;
+}
+/* A statement's notices are in its entry; what happened to a tab still shows. */
+[data-layout="log"] .rs-message[data-kind="ok"] { display: none; }
+[data-layout="log"] .rs-preview-mark { display: none; }
+[data-layout="log"] .rs-preview-text, [data-layout="log"] .rs-preview-text b { color: var(--ursa-actor-agent); font-weight: 500; }
+[data-layout="log"] .rs-preview .rs-button { border-radius: 999px; }
+[data-layout="log"] .rs-legend { left: 16px; bottom: 14px; padding: 7px 12px; border-radius: 8px; background: var(--bg); font-size: 12.5px; }
+
+/* What sizes and colours mean: over the canvas at its corner, not a bar across it. */
+@media (min-width: 1024px) {
+  [data-layout="log"] .graph-legend:not([hidden]) {
+    position: absolute;
+    z-index: 1;
+    right: 12px;
+    bottom: 16px;
+    max-width: 55%;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--bg) 78%, transparent);
+    font-size: 11.5px;
+    pointer-events: none;
+  }
+  [data-layout="log"] .graph-pane { position: relative; }
+  [data-layout="log"] #main:has(.graph-legend:not([hidden])) #inspector { bottom: 52px !important; }
+}
+
+/* The Inspector: a card over the canvas, while something is selected. */
+[data-layout="log"] #inspector { display: none; }
+[data-layout="log"] [data-canvas="graph"] #inspector:has(.ix[data-showing="graph"]) {
+  position: absolute;
+  z-index: 4;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  width: auto;
+  max-width: min(400px, calc(100% - 32px));
+  min-height: 0;
+  max-height: min(46%, 380px);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: 0 8px 28px #0000003d;
+}
+[data-layout="log"] [data-canvas="graph"] #inspector.open:has(.ix[data-showing="graph"]) { width: 300px; }
+[data-layout="log"] #inspector .panel-head { display: none; }
+/* What is selected, in a line; its details open under it. */
+.canvas-about { display: none; }
+[data-layout="log"] .canvas-about {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--fg);
+  font: 500 12.5px/1 var(--ursa-font-sans);
+  cursor: pointer;
+}
+.canvas-about-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; text-align: left; }
+.canvas-about-key { flex: none; margin-left: -6px; color: var(--muted); font-family: var(--mono); font-size: 12px; font-weight: 400; }
+.canvas-about-key:empty { display: none; }
+.canvas-about-more { flex: none; color: var(--muted); font-weight: 400; }
+.canvas-about:hover .canvas-about-more { color: var(--fg); }
+[data-layout="log"] #inspector:not(.open) > .panel-body { display: none; }
+[data-layout="log"] #inspector.open .canvas-about { border-bottom: 1px solid var(--border); border-radius: 10px 10px 0 0; }
+[data-layout="log"] #inspector .inspector-head { display: none; }
+
+/* ---------------------------------------------------------------- narrow */
+
+/* Under 1024px the log stands above the canvas. */
+@media (max-width: 1023px) {
+  [data-layout="log"] .console { grid-template: minmax(0, 1fr) minmax(0, 1fr) / var(--rail-width) minmax(0, 1fr); }
+  [data-layout="log"] .rail { grid-row: 1 / 3; }
+  [data-layout="log"] .column.right { border-left: 0; border-right: 0; border-bottom: 1px solid var(--border); }
+  [data-layout="log"] :is(.column.right, .column.main) { grid-column: 2; }
+  [data-layout="log"] .hx-compose { margin-bottom: 12px; }
+  [data-layout="log"] .hx-scroll.more-above { mask-image: linear-gradient(to bottom, transparent, #000 28px); }
+}
+/* A phone: the rail lies along the top. */
+@media (max-width: 640px) {
+  [data-layout="log"] .console { grid-template: 44px minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr); }
+  [data-layout="log"] .rail { grid-row: 1; flex-direction: row; padding: 0 10px; border-right: 0; border-bottom: 1px solid var(--border); }
+  [data-layout="log"] :is(.column.right, .column.main) { grid-column: 1; }
+  [data-layout="log"] .column.left { top: 44px; left: 0; width: min(340px, calc(100% - 24px)); }
+  [data-layout="log"] .scrim:not([hidden]) { inset: 44px 0 0; }
+  [data-layout="log"] .identity-path, .hx-extent { display: none; }
+  [data-layout="log"] #inspector { max-width: calc(100% - 32px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hx-steps-line svg { transition: none; }
+}

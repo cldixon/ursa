@@ -53,8 +53,13 @@
 //   leaves it); a `.graph` proposal's new graph is shown in a tab of its own
 //   meanwhile. exitPreview(), applyProposal(p) (the change is drawn: the one
 //   agent change the human chose), showGraph(id), and on("preview", fn).
+// - For the log layout (URSA-95): openResult(entry) opens a tab on a result
+//   the session keeps that this page did not run (an agent's, or this page's
+//   before a reload), and command(line) runs a graph command (`.graph …` in a
+//   tab of its own; `.expand 2` and the rest on the graph drawn).
+import { tableFromIPC } from "./vendor/arrow.mjs";
 import { createTable, PAGE } from "./table.js";
-import { createPane } from "/graph-pane.js";
+import { createPane, PANE_COMMANDS } from "/graph-pane.js";
 import { paired } from "./paired.js";
 
 const FORMATS = [
@@ -413,6 +418,19 @@ export function createResults({ mount, session }) {
     tab.meta.append(b, " ", el("span", "sep", {}, "·"), " ", rest);
   }
 
+  /**
+   * A result tab's count: its rows, or, while it shows its graph, the nodes
+   * the graph has now (a step, or a proposal applied, changes them).
+   */
+  function countTab(tab) {
+    if (tab.kind !== "result") return;
+    const nodes = tab.view === "graph" && tab.graph ? paired.graph(tab.graph)?.nodes : undefined;
+    tab.parts.rows.textContent = compact(nodes ?? tab.reply.rows);
+    const shown = nodes === undefined ? count(tab.reply.rows, "row") : count(nodes, "node");
+    tab.button.setAttribute("aria-label", `${tab.label}, ${shown}`);
+    tab.button.title = `${tab.sql.trim()}\n${count(tab.reply.rows, "row")}${nodes === undefined ? "" : ` · drawn as ${shown}`} · ${tab.id}`;
+  }
+
   /** Show `tab`'s result. */
   function select(tab) {
     if (!tab) return;
@@ -443,6 +461,7 @@ export function createResults({ mount, session }) {
       b.tabIndex = on ? 0 : -1;
       tab.views[view].hidden = !on;
     }
+    countTab(tab);
     if (tab !== selected) return Promise.resolve(false);
     if (name === "plan") showPlan(tab);
     return name === "graph" ? openGraph(tab) : Promise.resolve(false);
@@ -470,7 +489,8 @@ export function createResults({ mount, session }) {
     tab.button.remove();
     tab.panel.remove();
     tab.closed = true;
-    const freed = tab.dropped || !tab.id ? Promise.resolve() : direct("close", { result: tab.id }).catch(() => {});
+    // A result another client ran (openResult) is theirs: only its tab goes.
+    const freed = tab.dropped || !tab.id || tab.borrowed ? Promise.resolve() : direct("close", { result: tab.id }).catch(() => {});
     if (selected === tab) {
       selected = null;
       const next = then === undefined ? tabs[Math.min(at, tabs.length - 1)] : then;
@@ -518,11 +538,12 @@ export function createResults({ mount, session }) {
   /**
    * Run `sql`: a tab for its result, or its notices for a statement with no
    * columns. With `replace`, the new tab takes that tab's place. With
-   * `errorShownBy` ("editor"), an error is shown in full there, so the line
-   * here only says what failed and where to look (URSA-92). Resolves to
+   * `errorShownBy` ("editor", or "log"), an error is shown in full there, so the line
+   * here only says what failed and where to look (URSA-92). `view` is the
+   * one its tab opens in, where the result has it ("graph"). Resolves to
    * {tab} or {notices} or {error}.
    */
-  async function run(sql, { replace = null, errorShownBy = null } = {}) {
+  async function run(sql, { replace = null, errorShownBy = null, view = "table" } = {}) {
     sql = String(sql ?? "");
     if (!sql.trim()) return { error: new Error("nothing to run") };
     const label = shorten(sql, 48);
@@ -532,6 +553,8 @@ export function createResults({ mount, session }) {
     } catch (e) {
       const cancelled = e.kind === "cancelled";
       if (cancelled) showMessage({ kind: "info", text: `Cancelled: ${label}` });
+      // (The log is beside this panel, and its entry has the error in full.)
+      else if (errorShownBy === "log") showMessage(null);
       else if (errorShownBy) showMessage({ kind: "error", text: `Failed: ${label}. The error is shown in the ${errorShownBy}.` });
       else {
         showMessage({ kind: "error", text: e.message });
@@ -554,10 +577,68 @@ export function createResults({ mount, session }) {
       const was = replace.view;
       closeTab(replace);
       tab.view = was;
-    }
+    } else if (tab.viewTabs[view]) tab.view = view;
     select(tab);
     say(`${tab.id}: ${count(reply.rows, "row")}, ${count(reply.columns.length, "column")}${reply.graph ? ", and a graph" : ""}`);
     return { tab: api(tab) };
+  }
+
+  /**
+   * A tab on a result the session keeps that this page has none for: `entry`
+   * is its query's entry in the Record ({result, summary, rows, ms, client}).
+   * Its columns are read from its first page (`fetch`). Resolves to the tab;
+   * rejects with `not_found` once the session has dropped it.
+   */
+  async function openResult(entry) {
+    const have = tabs.find((t) => t.id === entry.result && !t.dropped);
+    if (have) return api(have);
+    const first = (await direct("fetch", { result: entry.result, offset: 0, rows: PAGE })).arrow;
+    const columns = tableFromIPC(first).schema.fields.map((f) => ({ name: f.name, type: String(f.type), nullable: f.nullable, metadata: Object.fromEntries(f.metadata ?? []) }));
+    // Another call may have opened it meanwhile.
+    const again = tabs.find((t) => t.id === entry.result && !t.dropped);
+    if (again) return api(again);
+    const tab = addTab(entry.summary ?? "", { result: entry.result, rows: entry.rows ?? 0, columns, ms: entry.ms ?? 0, arrow: first, graph: null });
+    tab.owner = entry.client ?? null;
+    tab.borrowed = !paired.isMe(entry.client);
+    tab.parts.owner.dataset.owner = ownerKind(tab.owner);
+    return api(tab);
+  }
+
+  /** Whether `line` is a command the graph pane runs (`.graph karate`, `.expand 2`). */
+  const isGraphCommand = (line) => PANE_COMMANDS.includes(line.trim().split(/\s+/)[0]);
+
+  /**
+   * Run a graph command: `.graph …` draws in a graph tab of its own (a bare
+   * `.graph` draws the result shown); the others act on the graph drawn.
+   * Resolves to {out}; rejects with what went wrong.
+   */
+  async function command(line) {
+    line = line.trim().replace(/;\s*$/, "");
+    const text = line.replace(/^\.graph\b\s*/, "");
+    if (/^\.graph\b/.test(line) && !/^(history|detail)\b/i.test(text)) {
+      if (!text) {
+        const shown = selected?.viewTabs?.graph ? selected : [...tabs].reverse().find((t) => t.viewTabs?.graph && !t.dropped);
+        if (!shown) throw new Error("no result to draw: run a query first, or name a graph (.graph karate)");
+        select(shown);
+        await showView(shown, "graph");
+        return { out: "" };
+      }
+      if (!tabbed()) return stepped(await exec(line));
+      const r = await session.run("graph.open", { text, new: true, title: shorten(text) }, { label: shorten(line, 48) });
+      const tab = tabOfGraph(r.graph) ?? addGraphTab({ ...(paired.graph(r.graph) ?? {}), id: r.graph, title: r.title ?? shorten(text), owner: r.owner ?? paired.me });
+      tab.version = r.version ?? null;
+      tab.sent = { ugr: r.ugr, positions: r.positions, skipped: r.skipped };
+      select(tab);
+      await tab.pending;
+      return { out: "" };
+    }
+    if (!drawnFor || !pane?.isOpen()) throw new Error(`${line.split(/\s+/)[0]} acts on the graph shown: draw one first`);
+    return stepped(await exec(line));
+  }
+  const plain = (s) => String(s ?? "").replace(/\x1b\[[0-9;]*m/g, "").trim();
+  function stepped(r) {
+    if (!r?.ok) throw new Error(plain(r?.error ?? r?.err) || "it could not run");
+    return { out: plain(r.out) };
   }
 
   // ---------------------------------------------------------------- export
@@ -646,7 +727,7 @@ export function createResults({ mount, session }) {
         // client's focused tab, changing it.
         if (!target) return Promise.reject(Object.assign(new Error("no tab to draw"), { kind: "cancelled" }));
         const tab = target;
-        const which = !tabbed() ? { result: tab.id } : tab.graph ? { graph: tab.graph } : { result: tab.id, new: true };
+        const which = !tabbed() ? { result: tab.id } : tab.graph ? { graph: tab.graph } : { result: tab.id, new: true, title: tab.label };
         return session.run(op, { ...args, ...which }, { label: `graph of ${tab.id ?? tab.graph}` }).then(
           (r) => {
             if (tabbed() && r.graph) {
@@ -925,18 +1006,27 @@ export function createResults({ mount, session }) {
   function syncGraphs() {
     if (!tabbed()) return;
     const open = new Set(paired.graphs.map((g) => g.id));
+    let mineAgain = null;
     for (const tab of [...tabs]) if (tab.graph && !open.has(tab.graph)) graphClosed(tab);
     for (const g of paired.graphs) {
       const tab = tabOfGraph(g.id);
       if (tab) {
         if (tab.kind === "graph") labelGraphTab(tab, g);
+        else countTab(tab);
         continue;
       }
-      if (g.owner?.kind !== "agent" || paired.isMe(g.owner) || dismissed.has(g.id)) continue;
+      if (dismissed.has(g.id)) continue;
+      if (paired.wasMe(g.owner)) {
+        // This page's own, from before a reload: its last is shown again.
+        mineAgain = addGraphTab(g);
+        continue;
+      }
+      if (g.owner?.kind !== "agent" || paired.isMe(g.owner)) continue;
       const added = addGraphTab(g);
       markUnread(added);
       say(`${g.owner.name ?? "An agent"} opened a graph tab: ${g.title}`);
     }
+    if (mineAgain && !selected && root.checkVisibility()) select(mineAgain);
   }
 
   /** `tab`'s graph tab is no longer in the session: closed, or the least recently used of 8. */
@@ -968,6 +1058,7 @@ export function createResults({ mount, session }) {
     const tab = tabOfGraph(e.graph);
     if (!tab) return;
     if (tab.kind === "graph" && g) labelGraphTab(tab, g);
+    else countTab(tab);
     if (paired.isMe(e.by)) return;
     // The human's view never changes by another's act alone: the tab is
     // behind until its user asks for the change (Update).
@@ -1001,7 +1092,6 @@ export function createResults({ mount, session }) {
   /** How many nodes the user has selected in the drawing shown. */
   let mine = 0;
   let offFrame = () => {};
-  let selectTimer = null;
 
   /** The drawing is new: the layer goes into its stage, with the others' selection on it. */
   function overlayBack() {
@@ -1020,16 +1110,32 @@ export function createResults({ mount, session }) {
     behindBar.hidden = true;
   }
 
-  /** The user's selection changed: the session hears it (selection.set), once it settles. */
+  /** The user's selection changed: the page knows at once, the session (selection.set) once it settles. */
   function selectionChanged(slots) {
     mine = slots.length;
     showLegend();
-    const tab = drawnFor;
-    if (!tab?.graph || !paired.capable("selection")) return;
-    clearTimeout(selectTimer);
-    selectTimer = setTimeout(() => {
-      if (drawnFor === tab && tab.graph) paired.select(tab.graph, slots);
-    }, 120);
+    if (drawnFor?.graph) paired.selecting(drawnFor.graph, slots);
+  }
+
+  /** `graph slot` → the node's name, as the drawing gave it when it was selected. */
+  const nodeNames = new Map();
+  /**
+   * The name of node `slot` of graph tab `graph` (its key, where it has no
+   * name), or null for one this page has not had selected on its own. The
+   * graph view gives a node's name in its status line only.
+   */
+  function nodeName(graph, slot) {
+    const key = `${graph} ${slot}`;
+    if (nodeNames.has(key) || drawnFor?.graph !== graph || !pane?.isOpen()) return nodeNames.get(key) ?? null;
+    const picked = pane.view()?.info()?.selection ?? [];
+    if (picked.length !== 1 || picked[0].index !== slot) return null;
+    const id = String(picked[0].id);
+    const said = pane.element.querySelector(".graph-status")?.textContent ?? "";
+    const from = "Selected node ";
+    const at = said.indexOf(` (${id}): `);
+    if (said.startsWith(from) && at > 0) nodeNames.set(key, said.slice(from.length, at));
+    else if (said.startsWith(`${from}${id}: `)) nodeNames.set(key, id);
+    return nodeNames.get(key) ?? id;
   }
 
   /** The other clients' selections in the tab drawn, as dashed mint halos. */
@@ -1055,7 +1161,9 @@ export function createResults({ mount, session }) {
   /** The label beside the others' selection, where it is drawn now (each frame). */
   function placeLooking() {
     const box = pane?.otherSelectionBox();
-    const name = box?.count ? lookerName() : null;
+    const wide = box && (box.width > overlay.clientWidth / 3 || box.height > overlay.clientHeight / 2);
+    // (A finding's graph shows what was found: its legend says so, and how many.)
+    const name = box?.count && !(wide && findingOn(drawnFor?.graph)) ? lookerName() : null;
     if (!name) {
       looking.hidden = true;
       return;
@@ -1063,15 +1171,20 @@ export function createResults({ mount, session }) {
     const text = `${name} is looking at ${box.count.toLocaleString("en-US")}`;
     if (looking.textContent !== text) looking.textContent = text;
     looking.hidden = false;
-    const w = overlay.clientWidth;
-    const h = overlay.clientHeight;
-    const lw = looking.offsetWidth;
-    // Right of the selection, level with its top; left of it if there is no room.
-    let x = box.right + 8;
-    if (x + lw > w - 6) x = Math.max(6, box.left - 8 - lw);
-    const y = Math.min(Math.max(6, box.top - 2), h - 30);
-    looking.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+    // Beside the selection, clear of the bars and the legend; where the
+    // nodes are far apart or out of view, the legend says it instead.
+    const at = pane.otherLabelSpot({ width: looking.offsetWidth, height: looking.offsetHeight }, covers());
+    looking.hidden = !at;
+    if (at) looking.style.transform = `translate(${Math.round(at.x)}px, ${Math.round(at.y)}px)`;
+    if (lookingInLegend !== (at ? null : text)) showLegend();
   }
+  /** What the layer covers of the canvas at its top and its bottom, in CSS pixels. */
+  const covers = () => ({ top: banner.hidden && behindBar.hidden ? 0 : 52, bottom: 44 });
+  /** What the legend says of the others' selection in place of the label beside it, or null. */
+  let lookingInLegend = null;
+
+  /** Whether graph tab `id` is the one an agent's finding shows: what is lit up there is the finding. */
+  const findingOn = (id) => Boolean(id) && [...paired.findings.values()].some((f) => f.graph === id && !["drafting", "dismissed"].includes(f.state));
 
   /** The legend: only what applies. */
   function showLegend() {
@@ -1079,7 +1192,8 @@ export function createResults({ mount, session }) {
     const name = other ? lookerName() : null;
     const items = [];
     if (mine) items.push(["you", "Your selection"]);
-    if (other && name) items.push(["agent", `${name}'s`]);
+    lookingInLegend = other && name && looking.hidden ? `${name} is looking at ${other.toLocaleString("en-US")}` : null;
+    if (other && name) items.push(["agent", lookingInLegend ?? (findingOn(drawnFor?.graph) ? `Finding · ${count(other, "node")}` : `${name}'s selection`)]);
     if (previewing && !previewing.temp) items.push(["ghost", "Proposed, not applied"]);
     legend.hidden = items.length === 0;
     legend.replaceChildren(
@@ -1107,7 +1221,12 @@ export function createResults({ mount, session }) {
   paired.on("selection", (e) => {
     if (drawnFor?.graph && e.graph === drawnFor.graph) showOthers();
   });
-  paired.on("presence", () => placeLooking());
+  paired.on("presence", () => {
+    placeLooking();
+    // The connection this page had before a reload has gone: what it opened is this page's.
+    if (paired.graphs.some((g) => paired.wasMe(g.owner) && !tabOfGraph(g.id))) syncGraphs();
+  });
+  paired.on("finding", () => showLegend());
 
   // ---------------------------------------------------------------- proposals (URSA-94)
 
@@ -1146,7 +1265,8 @@ export function createResults({ mount, session }) {
     } else {
       previewing = { proposal, tab, temp: false, back, ...counts };
       try {
-        if (r.delta?.byteLength) pane.preview(r.delta);
+        // (The banner comes: the ghosts are brought into view under it.)
+        if (r.delta?.byteLength) pane.preview(r.delta, { covers: { ...covers(), top: 52 } });
       } catch (e) {
         previewing = null;
         paired.preview(proposal.id, false).catch(() => {});
@@ -1197,7 +1317,7 @@ export function createResults({ mount, session }) {
     if (p) {
       previewing = null;
       banner.hidden = true;
-      if (!p.temp) pane?.exitPreview();
+      if (!p.temp) pane?.exitPreview({ accept: true });
       emitPreview(null);
     }
     if (r.graph && r.ugr) {
@@ -1210,7 +1330,7 @@ export function createResults({ mount, session }) {
       await tab.pending;
     } else {
       const tab = tabOfGraph(proposal.graph);
-      if (tab && drawnFor === tab && pane?.isOpen() && !tab.behind) await pane.applyExplored(r, proposal.command);
+      if (tab && drawnFor === tab && pane?.isOpen() && !tab.behind) await pane.applyExplored(r, proposal.command, { theirs: ownerKind(proposal.by) !== "you" });
       else if (tab) {
         tab.saved = null;
         if (shownNow(tab) || tab === selected) await drawGraph(tab, { fresh: true });
@@ -1331,6 +1451,9 @@ export function createResults({ mount, session }) {
 
   return {
     run,
+    openResult,
+    command,
+    isGraphCommand,
     /** The open tabs, in order. */
     tabs: () => tabs.map(api),
     /** The tab shown, or null. */
@@ -1367,13 +1490,16 @@ export function createResults({ mount, session }) {
     exitPreview: () => exitPreview(),
     applyProposal,
     showGraph,
+    nodeName,
+    /** What graph tab `id` is called here (its tab's label), or null. */
+    titleOf: (id) => tabOfGraph(id)?.label ?? null,
     /** The proposal previewed now, or null. */
     previewing: () => previewing?.proposal ?? null,
     /** For tests: the layer over the drawing ({behind, banner, looking, legend}: their text, or null when hidden). */
     overlay: () => ({
       behind: behindBar.hidden || !overlay.isConnected ? null : behindBar.textContent,
       banner: banner.hidden ? null : banner.textContent,
-      looking: looking.hidden || !overlay.isConnected ? null : looking.textContent,
+      looking: !overlay.isConnected ? null : looking.hidden ? lookingInLegend : looking.textContent,
       legend: legend.hidden || !overlay.isConnected ? null : legend.textContent,
     }),
     /** The graph pane, once made. */

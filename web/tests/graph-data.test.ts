@@ -34,6 +34,12 @@ function shape(buffer: ArrayBuffer, skipped: number) {
     provenance: g.provenance,
     drawnAs: g.drawnAs,
   };
+  out.directed = g.directed;
+  if (g.labelBy) out.names = Array.from({ length: g.n }, (_, i) => g.nameOf(i) ?? "-");
+  if (g.weight) {
+    out.weightBy = g.weightBy;
+    out.weight = Array.from(new Uint32Array(g.weight.buffer, g.weight.byteOffset, g.weight.length));
+  }
   if (g.layout) out.layout = { kind: g.layout.kind, level: Array.from(g.layout.level) };
   if (g.size) {
     out.sizeBy = g.sizeBy;
@@ -50,7 +56,7 @@ function shape(buffer: ArrayBuffer, skipped: number) {
   return out;
 }
 
-for (const name of ["graph_view_karate", "graph_view_rows", "graph_view_hop", "graph_view_paths"]) {
+for (const name of ["graph_view_karate", "graph_view_rows", "graph_view_hop", "graph_view_paths", "graph_view_routes"]) {
   test(`${name}: the page reads what the engine drew`, () => {
     const expected = json(name);
     expect(shape(ugr(name), expected.skipped)).toEqual(expected);
@@ -88,11 +94,30 @@ test("rows: one name sizes and colours, the ninth category is other, no value is
   expect(g.provenance.sql.startsWith("SELECT 'n' ||")).toBe(true);
 });
 
+test("names and weights: by the column asked for, and none where a row has none", () => {
+  const g: any = drawingOf(readResult(ugr("graph_view_routes")));
+  expect([g.labelBy, g.weightBy, g.directed]).toEqual(["city", "airlines", true]);
+  const at = (id: string) => Array.from({ length: g.n }, (_, i) => i).find((i) => g.ids.get(i) === id)!;
+  expect(["den", "ord", "ase"].map((id) => g.nameOf(at(id)))).toEqual(["Denver", "Chicago", null]);
+  expect(Array.from(g.weight as Float32Array)).toEqual([6, 5, NaN]);
+  // Nothing says the names: none, and the page shows the ids.
+  const karate: any = drawingOf(readResult(ugr("graph_view_karate")));
+  expect([karate.labelBy, karate.nameOf(0), karate.weight]).toEqual([undefined, null, undefined]);
+  // A label column with another's name is said once, by that name.
+  const r: any = readResult(ugr("graph_view_karate"));
+  const twin = { ...r.nodes.columns.find((c: any) => c.name === "club"), name: "club (label)" };
+  const named: any = drawingOf({ ...r, nodes: { ...r.nodes, columns: [...r.nodes.columns, twin] }, encodings: { ...r.encodings, label_by: "club (label)" } });
+  expect(named.labelBy).toBe("club");
+  expect(named.valuesOf(0).map(([name]: [string]) => name)).toEqual(karate.valuesOf(0).map(([name]: [string]) => name));
+});
+
 test("a column the encodings name must be there, and of a kind that draws", () => {
   const r: any = readResult(ugr("graph_view_karate"));
   expect(() => drawingOf({ ...r, encodings: { ...r.encodings, size_by: "nope" } })).toThrow("no node column 'nope'");
   expect(() => drawingOf({ ...r, encodings: { ...r.encodings, size_by: "club" } })).toThrow("sizes are numbers");
   expect(() => drawingOf({ ...r, encodings: { ...r.encodings, color_by: "degree" } })).toThrow("not categories");
+  expect(() => drawingOf({ ...r, encodings: { ...r.encodings, label_by: "nope" } })).toThrow("no node column 'nope'");
+  expect(() => drawingOf({ ...r, encodings: { ...r.encodings, weight_by: "nope" } })).toThrow("no edge column 'nope'");
 });
 
 test("a hop result: rings by distance, coloured by distance, and said so", () => {

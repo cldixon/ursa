@@ -31,6 +31,9 @@
 //!   node and never the edges.
 //! - [`cut`]: the aggregated view (#498): a cut through the layout's
 //!   hierarchy, chosen by the camera. No GPU.
+//! - [`labels`]: which nodes carry a label and where it goes (URSA-26). No GPU.
+//! - [`marks`]: the edges' arrowheads, and their widths by weight (URSA-27).
+//!   No GPU.
 //! - [`refine`]: the frame at rest, where it does not fit in a frame: how
 //!   large the slices are that draw it into a texture, and what a change
 //!   of flags asks of that texture. No GPU.
@@ -50,10 +53,12 @@ pub mod cut;
 pub mod ghost;
 pub mod highlight;
 pub mod interact;
+pub mod labels;
 #[cfg(feature = "render")]
 pub mod level_render;
 pub mod levels;
 pub mod live;
+pub mod marks;
 pub mod model;
 pub mod order;
 pub mod pace;

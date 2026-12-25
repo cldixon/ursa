@@ -16,10 +16,14 @@
 //!   console's `/console/?token=…`, or the shell's `/?token=…`,
 //!   which sets it as an `HttpOnly`, `SameSite=Strict` cookie named for the
 //!   port and drops it from the address) and is required on the WebSocket
-//!   (the cookie, or `?token=`) and on `/data/`;
+//!   (the cookie, or `?token=`) and on `/data/`, and on `/mcp` as
+//!   `Authorization: Bearer`;
 //! - every request's `Host` must be this server's (no DNS rebinding), and
 //!   every WebSocket upgrade's `Origin` too (no other site's page);
 //! - every response carries the deploy's security headers ([`headers`]).
+//!
+//! An agent joins the shared session over MCP, at `/mcp` ([`Bound::mcp_url`],
+//! [`Bound::mcp_config`]).
 //!
 //! ```no_run
 //! # async fn run() -> std::io::Result<()> {
@@ -44,6 +48,7 @@
 
 mod files;
 pub mod headers;
+mod mcp;
 mod security;
 mod session;
 mod wire;
@@ -131,6 +136,8 @@ pub(crate) struct Shared {
     pub(crate) token: String,
     pub(crate) port: u16,
     pub(crate) sessions: Sessions,
+    /// The agents attached over MCP.
+    pub(crate) agents: mcp::Agents,
     /// Becomes `true` when the server is asked to stop.
     pub(crate) stopping: watch::Receiver<bool>,
     /// The connections and sessions still running.
@@ -174,6 +181,18 @@ impl Bound {
     /// The run's token.
     pub fn token(&self) -> &str {
         &self.shared.token
+    }
+
+    /// Where an agent connects over MCP (Streamable HTTP), with the token as
+    /// `Authorization: Bearer`.
+    pub fn mcp_url(&self) -> String {
+        format!("http://127.0.0.1:{}{}", self.shared.port, mcp::PATH)
+    }
+
+    /// The configuration that connects an agent, the token in it:
+    /// `{"mcpServers": {"ursa": …}}`, as `claude --mcp-config FILE` reads it.
+    pub fn mcp_config(&self) -> String {
+        mcp::config(&self.mcp_url(), &self.shared.token)
     }
 
     /// The addresses it listens on.
@@ -227,6 +246,8 @@ impl Bound {
             signal.await;
             let _ = stop.send(true);
         });
+        // The agents that have gone leave the shared session.
+        tokio::spawn(sweep(Arc::clone(&shared)));
         // Until asked to stop, or a listener fails.
         let mut stopping = shared.stopping.clone();
         let failed = tokio::select! {
@@ -239,11 +260,13 @@ impl Bound {
         if let Some(result) = failed {
             // A listener stopped by itself: stop the rest, and say why.
             servers.abort_all();
+            shared.agents.close();
             shared.sessions.close();
             result.map_err(io::Error::other)??;
             return Err(io::Error::other("the server stopped listening"));
         }
         // The shared session ends once its connections have.
+        shared.agents.close();
         shared.sessions.close();
         let _ = tokio::time::timeout(SHUTDOWN_GRACE, async {
             while servers.join_next().await.is_some() {}
@@ -251,6 +274,18 @@ impl Bound {
         })
         .await;
         Ok(())
+    }
+}
+
+/// Look over the agents until the server stops.
+async fn sweep(shared: Arc<Shared>) {
+    let mut stopping = shared.stopping.clone();
+    let mut tick = tokio::time::interval(mcp::SWEEP);
+    loop {
+        tokio::select! {
+            _ = stopping.wait_for(|s| *s) => return,
+            _ = tick.tick() => shared.agents.sweep(),
+        }
     }
 }
 
@@ -275,6 +310,7 @@ pub async fn bind(mut config: Config) -> io::Result<Bound> {
                 let live = Arc::new(Live::default());
                 let shared = Arc::new(Shared {
                     sessions: Sessions::new(session::options(&config), Arc::clone(&live))?,
+                    agents: mcp::Agents::new(),
                     config,
                     token: security::new_token()?,
                     port,
@@ -298,6 +334,7 @@ fn router(shared: Arc<Shared>) -> Router {
     Router::new()
         .route("/session", get(session_upgrade))
         .route("/data/{*name}", get(files::data))
+        .merge(mcp::routes())
         .fallback(files::asset)
         .layer(middleware::from_fn_with_state(Arc::clone(&shared), guard))
         .with_state(shared)

@@ -671,7 +671,8 @@ pub enum Layout {
     Layers,
 }
 
-/// How columns are drawn. Each names a node column.
+/// How columns are drawn. Each names a node column, but for `weight_by`,
+/// which names an edge column.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Encodings {
     /// An `f32` or `u32` column.
@@ -679,6 +680,19 @@ pub struct Encodings {
     pub color_by: Option<String>,
     pub group_by: Option<String>,
     pub layout: Layout,
+    /// The node column that names the nodes on the canvas, of any type; a
+    /// node with no value is named by its key. Left out of the wire format
+    /// when there is none, as are the next two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_by: Option<String>,
+    /// The *edge* column that says how heavy each edge is drawn: `f32` or
+    /// `u32`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight_by: Option<String>,
+    /// Whether an edge goes from its `src` to its `dst`, and so is drawn
+    /// with an arrowhead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub directed: bool,
 }
 
 /// Where a result, or a delta, came from.
@@ -1233,6 +1247,7 @@ impl GraphResult {
             ("size", &e.size_by),
             ("colour", &e.color_by),
             ("group", &e.group_by),
+            ("label", &e.label_by),
         ] {
             let Some(name) = name else { continue };
             match self.node_column(name).map(|c| &c.values) {
@@ -1240,6 +1255,17 @@ impl GraphResult {
                 Some(Values::Dict { .. }) if what == "size" => {
                     return err(format!(
                         "the column '{name}' is text, so it cannot size the nodes"
+                    ))
+                }
+                Some(_) => {}
+            }
+        }
+        if let Some(name) = &e.weight_by {
+            match self.edge_column(name).map(|c| &c.values) {
+                None => return err(format!("there is no edge column '{name}' to weigh by")),
+                Some(Values::Dict { .. }) => {
+                    return err(format!(
+                        "the edge column '{name}' is text, so it cannot weigh the edges"
                     ))
                 }
                 Some(_) => {}

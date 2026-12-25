@@ -1,7 +1,7 @@
 # Ursa website
 
 The website for Ursa, served at **https://ursagraph.dev**: the
-landing page at `/` and the docs at `/docs/`, one site, as duckdb.org and
+landing page at `/`, the docs at `/docs/` and the blog at `/blog/`, one site, as duckdb.org and
 duckdb.org/docs are. It is built with [Astro](https://astro.build) and
 [Starlight](https://starlight.astro.build), and served as Cloudflare Workers
 static assets, as the web shell (`web/`) is.
@@ -32,6 +32,8 @@ installers (see [The installers](#the-installers)).
   docs have five sections: `get-started.mdx`, `sql.md` (SQL and graphs),
   `algorithms.md` with the generated `reference/functions.md`, `files.md`
   (files and storage), and the generated changelog.
+- `src/pages/blog/`: the blog's index, its posts' pages and its RSS feed. The
+  posts themselves are in `usecases/` (see [The blog](#the-blog)).
 - `drafts/docs/`: the topic pages the docs had before the five sections
   (installation, quickstart, graphs, files, the shell, the database file,
   settings, DuckDB and DuckPGQ, result metadata), whole, kept but not
@@ -49,14 +51,15 @@ installers (see [The installers](#the-installers)).
   system, `../ursa-design` (a local dependency); `src/styles/docs.css` maps
   Starlight's colours onto its roles, Night palette only.
 - `src/components/`: Starlight's parts the docs replace, and the home
-  page's cards. The header's right is the landing page's nav, Shell (the
-  beacon) and GitHub, in Starlight's SocialIcons slot (`DocsNav.astro`),
-  which is also the phone menu's foot. The docs are dark unless the reader
+  page's cards. The header's right is the landing page's nav, Blog (once there
+  is a post; on the blog, Docs), Shell (the beacon) and GitHub, in Starlight's
+  SocialIcons slot (`DocsNav.astro`), which is also the phone menu's foot. The docs are dark unless the reader
   chooses light, whatever the system's scheme (`ThemeProvider.astro`); the
   switch is at the foot of the sidebar (`Sidebar.astro`, `ThemeToggle.astro`),
   not in the header.
-- `src/styles/`: `docs.css` (the docs' colours and layout) and `landing.css`
-  (the landing page's). Both take their fonts from `ursa-design`.
+- `src/styles/`: `docs.css` (the docs' colours and layout), `blog.css` (what
+  the blog adds to it) and `landing.css` (the landing page's). They take their
+  fonts from `ursa-design`.
 - `cloudflare.config.ts`: the Worker, `ursa-site`, static assets only.
   `wrangler.config.ts` is the setting for the asset bundler `cf build` uses
   internally (the assets are `dist/`).
@@ -92,19 +95,67 @@ A link between docs pages that does not resolve, to a page or a heading,
 fails the build (`starlight-links-validator`). Write links as absolute paths
 with a trailing slash: `/docs/graphs/algorithms/#weights`.
 
+## The blog
+
+The posts are not in `site/`. Each use case keeps its own, beside the queries
+and reports it is about: `usecases/<slug>/post.md` is `/blog/<slug>/`, and a
+second post, `post-<name>.md`, is `/blog/<slug>-<name>/`. Directories starting
+with `_` are skipped. `usecases/_template/post.md` describes the front matter;
+`src/content.config.ts` checks it.
+
+**Drafts.** A post is a draft until its front matter says `draft: false`, and
+then it must have a `date`. Drafts are built only with `URSA_SITE_DRAFTS=1`,
+which `bun run dev` and the pull request previews set, and the deploy and a
+plain `bun run build` do not. A draft is marked Draft and asks search engines
+not to index it. Without the variable it has no page, index entry, feed item or
+image in `dist/`, but it is still checked, so a draft that would not build fails
+every build. While there is no post to show, `/blog/` says so and nothing links
+to it.
+
+**Pages.** `src/components/BlogPage.astro` is Starlight's page with no sidebar,
+so a post looks like the docs. The theme switch, and on a phone the nav, are at
+the page's foot. Each post ends with "Run it yourself" (`RunIt.astro`), made
+from the use case's `usecase.toml`: the sample in the Shell, the commands for
+the `mid` size (or for the sample, if there is no `mid`), and the data's sources
+and licences.
+
+**Markdown.** Posts are plain Markdown, with three additions
+(`src/post-markdown.ts`, a plugin for Sätteri, Astro's Markdown processor). A
+relative link goes to the other post's page, or to the file on GitHub. HTML
+comments are left out of the page. And a `report` block is drawn as a table from
+a committed report, so a post's numbers are always a report's:
+
+````
+```report
+file: reports/2026-12-13-cloud-4cpu-16gb-sample-0.16.0-dev-compare.md
+columns: [Question, ursa, networkx, check]
+chart: [ursa, networkx]
+caption: Seconds, whole process. Karate sample, 4 CPUs.
+```
+````
+
+Only `file` is needed. `columns` picks and orders the columns, `chart` adds bars
+for columns of numbers, and `table: 2` says which table when several in the
+report have those columns. The caption always ends with the report's name. A
+report, table, column or linked file that is not there fails the build, naming
+the post. The parsing is `src/report.ts`; `bun test` tests it. While
+`bun run dev` runs, a changed report shows once its post is saved again.
+
 ## Build and preview
 
 Needs bun (and Node 22.23 or later, which Astro runs on).
 
 ```sh
 bun install
-bun run dev        # http://localhost:4321, reloading as you edit
+bun run dev        # http://localhost:4321, reloading as you edit, blog drafts included
 bun run build      # the static site, in dist/
 bun run preview    # serve dist/ at http://localhost:4321
+bun test           # the blog's report tables and "Run it yourself" commands
 ```
 
 The Docs workflow (`.github/workflows/docs.yml`, job `site`) runs
-`bun run build` on every pull request that touches `site/`.
+`bun test` and `bun run build` on every pull request that touches `site/` or
+what the blog reads from `usecases/`.
 
 ## Deploy
 
@@ -114,7 +165,7 @@ domain `ursagraph.dev`. It is also on the account's workers.dev URL,
 
 **From main:** the Site deploy workflow (`.github/workflows/site-deploy.yml`)
 deploys the site on every push to main that touches `site/`, the installers
-included, and can be run by hand (Actions > Site deploy > Run workflow). It
+included, or what the blog reads from `usecases/`, and can be run by hand (Actions > Site deploy > Run workflow). It
 builds first, so a site that fails to build (a broken link, say) is never
 deployed, and then checks that the live site serves `/`, `/docs/`,
 `/install.sh` and `/install.ps1`. It uses the repository's (or the
@@ -123,7 +174,7 @@ deployed, and then checks that the live site serves `/`, `/docs/`,
 
 **Pull requests:** the Site preview workflow
 (`.github/workflows/site-preview.yml`) gives each pull request that touches
-`site/` or `ursa-design/` its own URL,
+`site/`, `ursa-design/` or the blog's posts its own URL, with the blog's drafts,
 
 ```
 https://pr-<number>-ursa-site.cl-dixon.workers.dev
@@ -134,7 +185,7 @@ site and packages `dist/` as the deploy does, then uploads the package as a
 new version of `ursa-site` with `cf workers versions create --prebuilt
 --preview-alias pr-<number>`. The version is not deployed: it takes no
 production traffic, and https://ursagraph.dev keeps serving main until the PR
-merges. The workflow checks that the preview serves `/`, `/docs/` and
+merges. The workflow checks that the preview serves `/`, `/docs/`, `/blog/` and
 `/install.sh`. It runs in the `preview` environment with the same two
 secrets; pull requests from forks get no preview (they still get the build
 check in `docs.yml`).

@@ -1,0 +1,4 @@
+tld,links_out,stays_inside,expected
+example,16296,0.8826,0.5633
+test,9919,0.7735,0.2991
+invalid,4167,0.7142,0.1376

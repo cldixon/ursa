@@ -4,7 +4,7 @@
 // (ursa-viz, built here by scripts/viz.ts into dist/viz/) and its reader of
 // the engine's graphs (ursa-viz/ui/ugr.js, as dist/ugr.js), the design
 // system's tokens and fonts (ursa-design: tokens.css, fonts.css and Geist and
-// Geist Mono, SIL OFL 1.1). xterm.js (MIT), the terminal, is in the page's
+// Geist Mono, SIL OFL 1.1), and the use cases as examples (scripts/usecases.ts). xterm.js (MIT), the terminal, is in the page's
 // bundle. Then the
 // console, `ursa serve`'s page, into dist-console/ (scripts/console.ts).
 //
@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { build } from "vite";
 import { ENGINE_DIR, REPO, VIZ_DIR, WEB } from "./common";
 import { buildConsole } from "./console";
+import { buildUseCases } from "./usecases";
 import { buildViz } from "./viz";
 
 const dist = join(WEB, "dist");
@@ -36,6 +37,9 @@ if (withEngine) {
   cpSync(join(ENGINE_DIR, "engine.json"), join(dist, "engine", "engine.json"));
 }
 cpSync(VIZ_DIR, join(dist, "viz"), { recursive: true });
+// The use cases, as examples: dist/usecases.js, which examples.js imports, and
+// their samples in dist/usecases/<slug>/.
+buildUseCases();
 // The reader of UGR, the format the engine sends a graph in: ursa-viz's own,
 // so the page and every other front end read it with the same code.
 cpSync(join(REPO, "ursa-viz", "ui", "ugr.js"), join(dist, "ugr.js"));

@@ -1,7 +1,7 @@
 // Serve the shell locally without Cloudflare, as the Worker would: dist/ for
-// the page, .data/ at /data/ (with HEAD and byte ranges, which the engine
-// reads Parquet with) and the engine from .engine/ at /engine/<hash>.wasm,
-// with the Worker's security headers (src/headers.ts) on every response. And
+// the page, .data/ at /data/ and the use cases' samples at /usecases/ (with
+// HEAD and byte ranges, which the engine reads Parquet with) and the engine
+// from .engine/ at /engine/<hash>.wasm, with the Worker's security headers (src/headers.ts) on every response. And
 // the console, from dist-console/ at /console/, over the wasm engine.
 // Build first: `bun run engine`, `bun run upload:data -- --dry` (stages
 // .data/) and `bun run build`.
@@ -72,6 +72,11 @@ async function route(req: Request): Promise<Response> {
     // A file name, as the Worker takes one: no directories, no dot files.
     if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(path.slice("/data/".length))) return new Response("not found", { status: 404 });
     const hit = await within(DATA_DIR, path.slice("/data/".length));
+    return hit ? serveRange(req, hit.f, TYPES[extname(hit.full)] ?? "application/octet-stream") : new Response("not found", { status: 404 });
+  }
+  // A use case's sample, with ranges as the Worker sends it.
+  if (path.startsWith("/usecases/")) {
+    const hit = await within(dist, path);
     return hit ? serveRange(req, hit.f, TYPES[extname(hit.full)] ?? "application/octet-stream") : new Response("not found", { status: 404 });
   }
   const wasm = path.match(/^\/engine\/([0-9a-f]+)\.wasm$/);

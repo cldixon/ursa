@@ -1,0 +1,123 @@
+# The web graph, as Common Crawl publishes it: PageRank, harmonic centrality,
+# communities and reach, checked against the ranks Common Crawl computed.
+# Every field is described in usecases/_template/usecase.toml.
+
+slug = "common-crawl"
+name = "The web graph from Common Crawl"
+story = "Which sites does the web hold up as important, does Ursa agree with the ranks Common Crawl publishes, and who is gaming them."
+
+# The release every source below belongs to. fetch.py --release takes another
+# (https://index.commoncrawl.org/graphinfo.json lists them).
+release = "cc-main-2026-oct-nov-dec"
+
+# No SHA-256 is given: data.commoncrawl.org could not be reached from the
+# session that wrote this, so nobody has hashed these files yet. fetch.py
+# prints and records each file's SHA-256; paste them here after the first
+# download and it checks them from then on. Until then prep.py's check of the
+# node and link counts (below) is what catches a short or wrong file.
+# {release} is filled in by fetch.py.
+[[sources]]
+name = "Domain graph: vertices (id, reversed domain name, number of hosts)"
+url = "https://data.commoncrawl.org/projects/hyperlinkgraph/{release}/domain/{release}-domain-vertices.txt.gz"
+licence = "Common Crawl terms of use; https://commoncrawl.org/terms-of-use"
+snapshot = "crawls CC-MAIN-2026-43, -47 and -51 (October to December 2026)"
+sha256 = ""
+file = "{release}-domain-vertices.txt.gz"
+size = "mid"
+
+[[sources]]
+name = "Domain graph: edges (from_id, to_id)"
+url = "https://data.commoncrawl.org/projects/hyperlinkgraph/{release}/domain/{release}-domain-edges.txt.gz"
+licence = "Common Crawl terms of use; https://commoncrawl.org/terms-of-use"
+snapshot = "crawls CC-MAIN-2026-43, -47 and -51 (October to December 2026)"
+sha256 = ""
+file = "{release}-domain-edges.txt.gz"
+size = "mid"
+
+[[sources]]
+name = "Domain graph: harmonic centrality and PageRank ranks"
+url = "https://data.commoncrawl.org/projects/hyperlinkgraph/{release}/domain/{release}-domain-ranks.txt.gz"
+licence = "Common Crawl terms of use; https://commoncrawl.org/terms-of-use"
+snapshot = "crawls CC-MAIN-2026-43, -47 and -51 (October to December 2026)"
+sha256 = ""
+file = "{release}-domain-ranks.txt.gz"
+size = "mid"
+
+# The host graph comes in many part files. Each *.paths.gz lists them, one
+# path under https://data.commoncrawl.org/ a line.
+[[sources]]
+name = "Host graph: vertices (id, reversed host name), a listing of part files"
+url = "https://data.commoncrawl.org/projects/hyperlinkgraph/{release}/host/{release}-host-vertices.paths.gz"
+licence = "Common Crawl terms of use; https://commoncrawl.org/terms-of-use"
+snapshot = "crawls CC-MAIN-2026-43, -47 and -51 (October to December 2026)"
+sha256 = ""
+file = "{release}-host-vertices.paths.gz"
+size = "full"
+listing = true
+
+[[sources]]
+name = "Host graph: edges (from_id, to_id), a listing of part files"
+url = "https://data.commoncrawl.org/projects/hyperlinkgraph/{release}/host/{release}-host-edges.paths.gz"
+licence = "Common Crawl terms of use; https://commoncrawl.org/terms-of-use"
+snapshot = "crawls CC-MAIN-2026-43, -47 and -51 (October to December 2026)"
+sha256 = ""
+file = "{release}-host-edges.paths.gz"
+size = "full"
+listing = true
+
+[[sources]]
+name = "Host graph: harmonic centrality and PageRank ranks"
+url = "https://data.commoncrawl.org/projects/hyperlinkgraph/{release}/host/{release}-host-ranks.txt.gz"
+licence = "Common Crawl terms of use; https://commoncrawl.org/terms-of-use"
+snapshot = "crawls CC-MAIN-2026-43, -47 and -51 (October to December 2026)"
+sha256 = ""
+file = "{release}-host-ranks.txt.gz"
+size = "full"
+
+# What Common Crawl says is in the release, from its own statistics repository:
+# https://github.com/commoncrawl/cc-webgraph-statistics (Apache 2.0), commit
+# 47582d1ee7fe2e95f59a21e86dd19d08ef8b43dc, docs/domain.tsv and docs/host.tsv.
+# prep.py refuses a graph whose nodes and links do not match.
+[published."cc-main-2026-oct-nov-dec".domain]
+nodes = 126131366
+links = 1526018718
+dangling = 79930888
+strong_components = 93331909
+largest_strong = 32602373
+
+[published."cc-main-2026-oct-nov-dec".host]
+nodes = 229409498
+links = 2057532769
+dangling = 163566851
+strong_components = 189311076
+largest_strong = 39009650
+
+[sizes.sample]
+what = "A generated graph of 3,227 made-up domains in Common Crawl's layout, with planted topics and a planted link farm (fixture.py). Not web data"
+data = "sample"
+machine = "any laptop, seconds; CI"
+
+[sizes.mid]
+what = "The domain graph of one release: 126,131,366 domains, 1,526,018,718 links; or, with prep.py --keep N, the N domains Common Crawl ranks highest"
+data = "<cache>/mid"
+machine = "--keep on a 32 GB laptop; all of it probably needs 64 GB or more (not measured)"
+
+[sizes.full]
+what = "The host graph of one release: 229,409,498 hosts, 2,057,532,769 links"
+data = "<cache>/full"
+machine = "EC2 r7g.4xlarge (128 GiB), with CL's approval; see README.md"
+
+[engines]
+ursa = "0.17.0-dev"
+networkit = "11.3"
+networkx = "3.7"
+# https://github.com/sbeamer/gapbs, built from source
+gap = "commit 941462c7c42e786e4e006a9211b0576ef78d23f7"
+
+[check]
+rel_tol = 1e-6
+
+# The Ursa Shell (web/scripts/usecases.ts). The committed sample is made up to
+# test the queries, so it stays out of the Examples menu; its link still works.
+[shell]
+menu = false

@@ -1,0 +1,50 @@
+---
+// A page of the blog: Starlight's page, so the header, the type and the code
+// blocks are the docs', with no sidebar and one column the width of the docs'
+// text. The sidebar is where the docs keep the theme switch and, on a phone,
+// the nav, so both are at the page's foot here.
+import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro";
+import { BLOG_TITLE, RSS_URL } from "../blog";
+import DocsNav from "./DocsNav.astro";
+import ThemeToggle from "./ThemeToggle.astro";
+import "../styles/blog.css";
+
+interface Props {
+	title: string;
+	description: string;
+	/** The browser's title, when it is not "<title> | Ursa Blog". */
+	documentTitle?: string;
+	/** Ask search engines to leave the page out. */
+	noindex?: boolean;
+	/** Whether the docs' search finds the page. */
+	searchable?: boolean;
+}
+const { title, description, documentTitle, noindex = false, searchable = true } = Astro.props;
+---
+
+<StarlightPage
+	frontmatter={{
+		title,
+		description,
+		template: "splash",
+		pagefind: searchable,
+		prev: false,
+		next: false,
+		// Starlight would call the site "Ursa Docs", its title in astro.config.mjs.
+		head: [
+			{ tag: "title", content: documentTitle ?? `${title} | ${BLOG_TITLE}` },
+			{ tag: "meta", attrs: { property: "og:site_name", content: BLOG_TITLE } },
+			{
+				tag: "link",
+				attrs: { rel: "alternate", type: "application/rss+xml", title: BLOG_TITLE, href: RSS_URL },
+			},
+			...(noindex ? [{ tag: "meta" as const, attrs: { name: "robots", content: "noindex" } }] : []),
+		],
+	}}
+>
+	<div class="blog-page"><slot /></div>
+	<div class="blog-foot not-content print:hidden">
+		<div class="md:sl-hidden"><DocsNav /></div>
+		<ThemeToggle />
+	</div>
+</StarlightPage>

@@ -7,9 +7,17 @@ contract and agent playbook**; this page is the practical part.
 
 | Directory | What it is |
 |---|---|
+| [`ad-chains/`](ad-chains/) | FAA airworthiness directives: which are in force, where each came from, and what applies to one operator's fleet. Sample is an invented fixture; the real run waits on the plane-text data |
 | [`airlines/`](airlines/) | The world's airline routes (OpenFlights): hubs, bridges, shortest trips, and what breaks when Denver closes |
+| [`aml/`](aml/) | Laundering patterns in transfers (IBM AML, Elliptic): rings, fans and pass-through chains in time order, with precision and recall. Sample is generated with planted patterns; the real run waits on the Kaggle files |
+| [`co-purchase/`](co-purchase/) | Amazon co-purchase links (SNAP): recommendations by random walk, communities against store categories, bridge products, and a features file. The committed sample is generated (SNAP states no licence for redistribution); the mid report is on SNAP's real files |
+| [`common-crawl/`](common-crawl/) | Common Crawl's web graph: PageRank and harmonic centrality checked against the published ranks, communities, reach and a map. Sample is generated; the real run waits on the download |
 | [`crates/`](crates/) | Every crate on crates.io and the RustSec advisories: how far a vulnerability really reaches once version requirements are resolved, and which crates the ecosystem leans on |
 | [`karate/`](karate/) | Zachary's karate club: the worked example, the template filled in with the 34-member club that ships in `datasets/` |
+| [`ldbc-snb/`](ldbc-snb/) | The LDBC Social Network Benchmark reads in SQL/PGQ, on LDBC's own test data set, with a coverage table of what runs, what needs a rewrite and what the syntax cannot say yet |
+| [`ownership/`](ownership/) | Corporate ownership (GLEIF, UK PSC, OpenSanctions): ultimate parents, ownership rings, sanctions exposure and hidden groups. Run on all of GLEIF (3.5M entities), with a real GLEIF cut and an invented fixture as samples; the PSC and sanctions queries wait on those downloads |
+| [`standard-graphs/`](standard-graphs/) | The graphs every engine reports on (SNAP, DIMACS roads, LDBC Graphalytics), each as a size, with LDBC's validation rules and its two official example graphs. The large graphs and the leaderboard wait on the downloads |
+| [`_engines/`](_engines/) | Shared comparison engines: NetworkX, igraph, rustworkx, NetworKit, DuckDB, DuckPGQ and GAP behind one adapter each, two clocks, answers checked against `ursa` |
 | [`_runner/`](_runner/) | The shared runner: one `ursa` process per step, timed and measured, answers checked |
 | [`_template/`](_template/) | Every file in the contract, to copy for a new use case |
 
@@ -65,7 +73,9 @@ uv venv /tmp/cmp -p 3.12 && uv pip install -p /tmp/cmp/bin/python \
    answers by hand (or against another library), and commit `expected/`.
 6. `compare/`: the engines people would really use for this job, each cell in
    its own process, every answer checked against Ursa's.
-7. `README.md` (the story and the graph's shape), `post.md` (the blog draft) and
+7. Ursa Shell opens it at `?example=<slug>`, from these files; `[shell]` in
+   `usecase.toml` keeps it out of the menu or skips a query a browser can't run.
+8. `README.md` (the story and the graph's shape), `post.md` (the blog draft) and
    a committed report in `reports/`.
 
 CI (`.github/workflows/usecases-smoke.yml`) builds `ursa` from the commit and
@@ -79,7 +89,9 @@ are skipped.
 `run.py --report`. A number goes in a post or a README only if a committed
 report has it. Runs on AWS (`full` sizes) use the stack in
 `benchmarks/bluesky_cloud/` and are approved by CL first, with a budget and a
-time limit.
+time limit: `bench-cloud.sh estimate --usecase <slug> --size <size>` prints both,
+and `run --usecase <slug> --size <size>` runs it. See "Any use case on this
+stack" in `benchmarks/bluesky_cloud/README.md`.
 
 ## The runner
 
@@ -88,5 +100,6 @@ factored out: process-per-step wall, user and sys time; peak memory as the
 process's own footprint (macOS `phys_footprint`, Linux `RssAnon + RssShmem`)
 and peak RSS; `--steps`, `--skip`, `--timeout`; checks that fail the run;
 `results.json` and `summary.md`. The Bluesky benchmark imports it.
-`_runner/usecase.py` drives a use case directory with it. Standard library only
+`_runner/usecase.py` drives a use case directory with it, and `_runner/cloud.py`
+runs one inside the cloud image. Standard library only
 (Python 3.11 or later, for `tomllib`).

@@ -87,13 +87,14 @@ use datafusion::arrow::datatypes::{DataType, Int64Type, UInt64Type};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::prelude::SessionContext;
 use ursa_viz::model::{
-    BatchValues, EdgeBatch, GraphDelta, GraphResult, Highlights, Key, KeyType, NodeBatch, Op, Path,
-    Provenance, Strings, Values, NO_ROW,
+    BatchColumn, BatchValues, EdgeBatch, GraphDelta, GraphResult, Highlights, Key, KeyType,
+    NodeBatch, Op, Path, Provenance, Strings, Values, NO_ROW, NULL,
 };
 
 use super::groups::{self, Grouping};
-use super::{plan_err, thousands, RunSql};
+use super::{marks, plan_err, thousands, RunSql};
 use crate::graph::provenance as meta;
+use crate::graph::registry_of;
 
 /// How many neighbours `.expand` adds unless it says `LIMIT n`.
 pub const EXPAND_LIMIT: usize = 100;
@@ -506,6 +507,13 @@ impl Ids {
             (Ids::Int(a), KeyType::Int) => Some(Key::Int(a.value(i))),
             (Ids::Int(a), KeyType::Text) => Some(Key::Text(a.value(i).to_string())),
             (Ids::Text(a), ty) => Key::parse(ty, a.value(i)).ok(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Ids::Int(a) => a.len(),
+            Ids::Text(a) => a.len(),
         }
     }
 }
@@ -943,6 +951,83 @@ impl Session {
         out
     }
 
+    /// Give a step's new nodes and edges what the drawing's are labelled and
+    /// weighed by (`LABEL BY`, `WEIGHT BY`), where the graph's tables have
+    /// it. `new` is each new node's key, of `key_type`, and its slot. What a
+    /// table does not have stays null: the node is named by its key.
+    async fn name_new(
+        &self,
+        ctx: &SessionContext,
+        nodes: &mut NodeBatch,
+        edges: &mut EdgeBatch,
+        new: &HashMap<Key, u32>,
+        key_type: KeyType,
+    ) -> Result<()> {
+        let r = &self.result;
+        let encodings = r.encodings();
+        let graph = r.graph().and_then(|g| registry_of(ctx).get(g));
+        let Some(graph) = graph else {
+            return Ok(());
+        };
+        let first = r.n_nodes() as u32;
+        if let Some(name) = encodings.label_by.as_deref().filter(|_| !nodes.is_empty()) {
+            let column = name.strip_suffix(super::LABEL_SUFFIX).unwrap_or(name);
+            let column = match super::identifier(column) {
+                Some(ident) if column.starts_with('"') => ident,
+                _ => column.to_string(),
+            };
+            let node_of = |ids: &ArrayRef| -> Result<Vec<Option<u32>>> {
+                let ids = Ids::of(ids)?;
+                Ok((0..ids.len())
+                    .map(|i| Some(new.get(&ids.key(i, key_type)?)? - first))
+                    .collect())
+            };
+            let names = marks::names_of(ctx, &graph, &column, node_of, nodes.len()).await?;
+            let held = r.node_column(name).map(|c| &c.values);
+            if let (Some(names), Some(Values::Dict { values, .. })) = (names, held) {
+                let mut codes_of: HashMap<&str, u32> = values.iter().zip(0..).collect();
+                let mut new_values = Strings::new();
+                let codes = (names.iter())
+                    .map(|name| {
+                        let Some(name) = name.as_deref() else {
+                            return NULL;
+                        };
+                        let next = codes_of.len() as u32;
+                        *codes_of.entry(name).or_insert_with(|| {
+                            new_values.push(name);
+                            next
+                        })
+                    })
+                    .collect();
+                let values = BatchValues::Dict { new_values, codes };
+                nodes.columns.push(BatchColumn::new(name, values));
+            }
+        }
+        let weight = encodings.weight_by.as_deref().filter(|_| !edges.is_empty());
+        if let Some(name) = weight {
+            if !matches!(r.edge_column(name).map(|c| &c.values), Some(Values::F32(_))) {
+                return Ok(());
+            }
+            let node_of = |ids: &ArrayRef| -> Result<Vec<Option<u32>>> {
+                let ids = Ids::of(ids)?;
+                Ok((0..ids.len())
+                    .map(|i| {
+                        let found = r.node_labels().iter().zip(0u16..).find_map(|(l, at)| {
+                            let key = ids.key(i, l.key)?;
+                            r.node(at, &key)
+                        });
+                        found.or_else(|| new.get(&ids.key(i, key_type)?).copied())
+                    })
+                    .collect())
+            };
+            let values = marks::between(ctx, &graph, name, node_of, &edges.src, &edges.dst).await?;
+            edges
+                .columns
+                .push(BatchColumn::new(name, BatchValues::F32(values)));
+        }
+        Ok(())
+    }
+
     /// `.expand`: see the [module](self).
     #[allow(clippy::too_many_arguments)]
     async fn expand(
@@ -1046,7 +1131,9 @@ impl Session {
             });
             found.or_else(|| new.get(&ids.key(i, key_type)?).copied())
         };
-        let (batch, new_label) = new_edges(edges, r, &schema, &batches, node_of, |_, _| {})?;
+        let (mut batch, new_label) = new_edges(edges, r, &schema, &batches, node_of, |_, _| {})?;
+        self.name_new(ctx, &mut added, &mut batch, &new, key_type)
+            .await?;
 
         let mut ops = Vec::new();
         if !restored.is_empty() {
@@ -1266,7 +1353,10 @@ impl Session {
                 });
                 found.or_else(|| new.get(&ids.key(i, key_type)?).copied())
             };
-            let (batch, new_label) = new_edges(edges, r, &schema, &batches, node_of, |_, _| {})?;
+            let (mut batch, new_label) =
+                new_edges(edges, r, &schema, &batches, node_of, |_, _| {})?;
+            self.name_new(ctx, &mut added, &mut batch, &new, key_type)
+                .await?;
             ops.push(Op::AddNodes(added));
             if !batch.is_empty() {
                 if let Some(name) = new_label {

@@ -225,6 +225,13 @@ async fn the_page_takes_the_token_once() {
     let (status, js) = get(port, "/app.js", &h).await;
     assert_eq!(status, 200);
     assert!(js.contains("content-type: text/javascript"), "{js}");
+    // In ranges too, as the engine reads a use case's sample.
+    let (status, part) = get(port, "/app.js", &[h[0], ("Range", "bytes=0-2")]).await;
+    assert_eq!(status, 206);
+    assert!(part.contains("content-length: 3\r\n"), "{part}");
+    assert!(part.contains("content-range: bytes 0-2/"), "{part}");
+    let (status, _) = get(port, "/app.js", &[h[0], ("Range", "bytes=9999999-")]).await;
+    assert_eq!(status, 416);
     assert_eq!(request(port, "POST", "/app.js", &h).await.0, 405);
     assert_eq!(get(port, "/no/such/file.js", &h).await.0, 404);
     // A request by another name is refused, whatever it asks for, and still

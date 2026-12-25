@@ -58,9 +58,29 @@ pub const MIN_FRONT_RADIUS: f32 = 3.0;
 /// How far a node's marks (halo and rings) reach past its disc, in pixels.
 pub const MARK_REACH: f32 = 8.0;
 
-/// How far another client's dashed ring ([`flag::OTHER`]) reaches past a
-/// node's disc, in pixels: it lies outside every other mark.
-pub const OTHER_REACH: f32 = 14.0;
+/// How far outside a node's disc another client's dashed ring
+/// ([`flag::OTHER`]) starts, in pixels: outside every other mark.
+pub const OTHER_GAP: f32 = 9.5;
+/// The least inner radius of that ring, in CSS pixels: with a whole map in
+/// view its nodes are dots, and the ring says where to look.
+pub const OTHER_LEAST: f32 = 10.0;
+/// How wide the ring is, and the band in the background's colour that keeps
+/// it apart from what is under it, at each side; in CSS pixels.
+pub const OTHER_WIDTH: f32 = 2.5;
+pub const OTHER_CASING: f32 = 1.5;
+
+/// How far from its centre the mark of another client's selection reaches,
+/// for a disc drawn with `radius`, in pixels, `ratio` of them a CSS pixel.
+pub fn other_reach(radius: f32, ratio: f32) -> f32 {
+    (radius + OTHER_GAP).max(OTHER_LEAST * ratio) + (OTHER_WIDTH + OTHER_CASING) * ratio
+}
+
+/// How far from its centre the ring of a node the last step added reaches,
+/// for a disc drawn with `radius`, as the shader draws it (`fresh_ring`).
+pub fn fresh_reach(radius: f32, ratio: f32) -> f32 {
+    let radius = radius.max(3.5 * ratio);
+    (radius + 3.0 + 2.5 * ratio).max(6.0 * ratio) + 2.0 * ratio
+}
 
 /// Changed nodes closer than this are uploaded as one run.
 const MERGE_GAP: usize = 8;
@@ -596,7 +616,10 @@ mod tests {
         h.set_only(flag::SELECTED, &[]).unwrap();
         assert_eq!(h.other_nodes().collect::<Vec<_>>(), [3]);
         // The marks reach out past the selection ring.
-        const { assert!(OTHER_REACH > MARK_REACH) };
+        const { assert!(OTHER_GAP > MARK_REACH) };
+        assert_eq!(other_reach(4.0, 1.0), 17.5);
+        // A dot's ring has a size of its own, whatever the pixels are.
+        assert_eq!(other_reach(1.0, 2.0), 28.0);
     }
 
     #[test]

@@ -19,7 +19,7 @@ This runner keeps NumPy arrays throughout, so it scales to billions of edges. (T
 | `cell.py` | One measured cell: an engine runs one algorithm, in its own process. Prints JSON measurements and writes the result |
 | `compare.py` | Runs every engine × algorithm on a prepared graph with a time limit and memory ceiling per cell, checks results against `ursa-sql`, and writes `results.json` and `summary.md` |
 | `ec2-run.sh` | On an instance from `../bluesky_cloud/bench-cloud.sh ec2-up`: install the pinned libraries, prepare sizes from `/work/data`, run, upload to S3 |
-| `Dockerfile` | The same as an image, for Fargate and CI |
+| `Dockerfile` | This comparison, every use case and every engine of `usecases/_engines/` as one image. Its entry point runs a use case; the comment at its top has the command for `compare.py` |
 
 ## What is measured
 

@@ -3,7 +3,7 @@
 
 use std::io;
 
-use axum::http::header::{HeaderMap, COOKIE, HOST, ORIGIN};
+use axum::http::header::{HeaderMap, AUTHORIZATION, COOKIE, HOST, ORIGIN};
 use base64::Engine;
 
 use crate::Shared;
@@ -74,6 +74,18 @@ pub(crate) fn token_ok(shared: &Shared, token: Option<&str>, headers: &HeaderMap
         .filter_map(|pair| pair.trim().split_once('='))
         .any(|(k, v)| k == name && same(v, &shared.token));
     from_cookie || token.is_some_and(|t| same(t, &shared.token))
+}
+
+/// The request carries the run's token as `Authorization: Bearer`, which no
+/// browser sends by itself: what `/mcp` takes, and nothing else.
+pub(crate) fn bearer_ok(shared: &Shared, headers: &HeaderMap) -> bool {
+    headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_once(' '))
+        .is_some_and(|(scheme, token)| {
+            scheme.eq_ignore_ascii_case("bearer") && same(token.trim(), &shared.token)
+        })
 }
 
 /// The value of `name` in a URL's query, as written (the token is base64url,

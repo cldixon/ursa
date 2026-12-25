@@ -252,7 +252,8 @@ Resources:
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
 
-  # What run.py may do: read the data, write results. Nothing else.
+  # What a run may do: read the data (data/ is the Bluesky benchmark's,
+  # usecases/<slug>/<size>/ each use case's), write results. Nothing else.
   BenchPolicy:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -261,7 +262,9 @@ Resources:
         Statement:
           - Effect: Allow
             Action: s3:GetObject
-            Resource: !Sub "${Bucket.Arn}/data/*"
+            Resource:
+              - !Sub "${Bucket.Arn}/data/*"
+              - !Sub "${Bucket.Arn}/usecases/*"
           - Effect: Allow
             Action: s3:PutObject
             Resource: !Sub "${Bucket.Arn}/results/*"

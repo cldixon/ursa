@@ -9,6 +9,12 @@
 //   paired.on("presence", fn)       // also "graphs", "graph", "selection", "finding", "proposal", "connect"
 //   await paired.pause(); await paired.resume(); await paired.stop("c2");
 //   await paired.preview(id)        // {nodes, edges, delta: Uint8Array}
+//   paired.selecting("g1", [3])     // this page's selection: known here at once, in the session once it settles
+//
+// A page's client id is of its connection: a reload is a new client to the
+// session. The ids this browser tab had in the session are kept with it
+// (sessionStorage), so that what it opened and ran before a reload is still
+// its own (`isMe`).
 //
 // A session without the capabilities (the wasm engine's, an older server)
 // has one client and no agents: `paired.capable("clients")` is false, the
@@ -17,12 +23,22 @@ import { session } from "./session.js";
 
 /** Events from the session that this keeps, by name. */
 const EVENTS = ["presence", "graphs", "graph", "selection", "finding", "proposal"];
+/** How long a selection rests before the session hears it, in ms: a drag, or a double-click, changes it often. */
+const SETTLE_MS = 120;
+/** Where this browser tab keeps the client ids it had: {session, ids}. */
+const ME_KEY = "ursa-console-me";
 
 class Paired {
   constructor(session) {
     this.session = session;
     /** This page's client, as hello named it. */
     this.me = null;
+    /** The ids this browser tab had in this session, before a reload or a reconnection. */
+    this.former = new Set();
+    /** The selection the session has not heard yet: {graph, nodes, timer}, or null. */
+    this.unsent = null;
+    /** How many of this page's `selection.set`s are on their way: what they echo is not newer than what is here. */
+    this.sending = 0;
     this.capabilities = new Set();
     this.clients = [];
     this.graphs = [];
@@ -61,10 +77,31 @@ class Paired {
     return this.capabilities.has(capability);
   }
 
-  /** Whether `client` (an id or {id}) is this page. */
+  /** Whether `client` (an id or {id}) is this page, now or before a reload. */
   isMe(client) {
     const id = typeof client === "string" ? client : client?.id;
-    return Boolean(id && id === this.me?.id);
+    if (client?.kind && this.me?.kind && client.kind !== this.me.kind) return false;
+    return Boolean(id && (id === this.me?.id || this.wasMe(id)));
+  }
+  /** Whether `client` is who this page was before a reload (and nobody else is now: a copied browser tab copies its storage). */
+  wasMe(client) {
+    const id = typeof client === "string" ? client : client?.id;
+    return this.former.has(id) && !this.client(id);
+  }
+  /** Keep this connection's id with those this browser tab had in the session. */
+  remember(session) {
+    if (!session || !this.me?.id) return;
+    let ids = [];
+    try {
+      const kept = JSON.parse(sessionStorage.getItem(ME_KEY) ?? "null");
+      // A server started again counts its clients from c1 again: these ids were others'.
+      const number = (id) => Number(id.replace(/^\D+/, ""));
+      if (kept?.session === session && kept.ids.every((id) => number(id) <= number(this.me.id))) ids = kept.ids;
+      sessionStorage.setItem(ME_KEY, JSON.stringify({ session, ids: [...new Set([...ids, this.me.id])] }));
+    } catch {
+      // No storage: a reload is another client.
+    }
+    this.former = new Set(ids.filter((id) => id !== this.me.id));
   }
 
   /** The agents in the session now. */
@@ -84,6 +121,8 @@ class Paired {
 
   async connected(hello) {
     this.me = hello.client ?? null;
+    this.clients = [];
+    this.remember(hello.session?.id);
     this.capabilities = new Set(hello.capabilities ?? []);
     // What the session has now: it may have run on while this page was away.
     const asks = [];
@@ -124,8 +163,9 @@ class Paired {
           for (const s of event.selections) map.set(s.client?.id ?? s.client, s.nodes ?? []);
           this.selections.set(event.graph, map);
         } else {
-          if (!this.selections.has(event.graph)) this.selections.set(event.graph, new Map());
-          this.selections.get(event.graph).set(event.client?.id ?? event.client, event.nodes ?? []);
+          // This page's own, come back: it may have selected something else since.
+          if (this.me && (event.client?.id ?? event.client) === this.me.id && (this.unsent || this.sending)) return;
+          this.setSelection(event.graph, event.client?.id ?? event.client, event.nodes ?? []);
         }
         break;
       case "finding":
@@ -167,9 +207,38 @@ class Paired {
   focus(graph) {
     if (this.capable("graphs") && graph) return this.ask("graph.focus", { graph });
   }
-  /** This page's selection in `graph`. */
-  select(graph, nodes) {
-    if (this.capable("selection") && graph) return this.ask("selection.set", { graph, nodes: [...nodes] });
+  setSelection(graph, client, nodes) {
+    if (!this.selections.has(graph)) this.selections.set(graph, new Map());
+    this.selections.get(graph).set(client, nodes);
+  }
+  /** This page's selection in `graph`: the session hears it now. */
+  async select(graph, nodes) {
+    if (!this.capable("selection") || !graph) return;
+    this.setSelection(graph, this.me?.id, [...nodes]);
+    this.emit("selection", { client: this.me, graph, nodes: [...nodes] });
+    this.sending++;
+    try {
+      return await this.ask("selection.set", { graph, nodes: [...nodes] });
+    } finally {
+      this.sending--;
+    }
+  }
+  /** This page's selection in `graph` as it changes: here at once, and in the session once it settles. */
+  selecting(graph, nodes) {
+    if (!this.capable("selection") || !graph || !this.me) return;
+    if (this.unsent && this.unsent.graph !== graph) this.settleSelection();
+    clearTimeout(this.unsent?.timer);
+    this.unsent = { graph, nodes: [...nodes], timer: setTimeout(() => this.settleSelection(), SETTLE_MS) };
+    this.setSelection(graph, this.me.id, this.unsent.nodes);
+    this.emit("selection", { client: this.me, graph, nodes: this.unsent.nodes });
+  }
+  /** Send the selection still settling, if there is one: what is sent after it (a note about it) finds it there. */
+  settleSelection() {
+    const { unsent } = this;
+    if (!unsent) return;
+    clearTimeout(unsent.timer);
+    this.unsent = null;
+    return this.select(unsent.graph, unsent.nodes);
   }
   note(text, anchor) {
     return this.session.run("note.post", anchor ? { text, anchor } : { text }, { label: "note" });

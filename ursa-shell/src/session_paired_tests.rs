@@ -389,6 +389,8 @@ async fn selections_are_per_client_and_queryable() {
         .await
         .unwrap();
     assert_eq!(all["selections"].as_array().unwrap().len(), 2);
+    // By key too, for a client that draws nothing.
+    assert_eq!(all["selections"][1]["keys"], json!(["4"]), "{all}");
 
     let rows = pair
         .claude(
@@ -443,7 +445,9 @@ async fn notes_and_findings_are_in_the_record() {
         .collect();
     assert!(ops.ends_with(&["note", "query", "finding"]), "{ops:?}");
     let note = &entries[entries.as_array().unwrap().len() - 3];
-    assert_eq!(note["note"]["anchor"]["selection"]["graph"], "g1");
+    let selection = &note["note"]["anchor"]["selection"];
+    assert_eq!(selection["graph"], "g1");
+    assert_eq!(selection["keys"].as_array().unwrap().len(), 1, "{note}");
 
     let id = posted["id"].as_str().unwrap();
     // An agent may not keep its own finding; a human may.
@@ -848,4 +852,125 @@ async fn the_open_graphs_are_tables() {
         .you("query", json!({"sql": "SELECT * FROM explorer.edges"}))
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn an_agent_that_listens_shows_it() {
+    let mut pair = Pair::new().await;
+    pair.you("graph.open", json!({"text": "club", "new": true}))
+        .await
+        .unwrap();
+    let _ = pair.events().await;
+    let claude = |presence: &[Value]| presence.last().unwrap()["clients"][1].clone();
+    pair.session.listening("c2", true);
+    let seen = claude(&pair.named("presence").await);
+    assert_eq!(seen["state"], "listening");
+    assert_eq!(seen["listening"], true);
+    // Said twice, it is no news.
+    pair.session.listening("c2", true);
+    assert!(pair.named("presence").await.is_empty());
+    // A proposal that waits says more, and it still listens.
+    pair.claude(
+        "proposal.post",
+        json!({"summary": "x", "command": ".hide 1", "graph": "g1"}),
+    )
+    .await
+    .unwrap();
+    let seen = claude(&pair.named("presence").await);
+    assert_eq!(seen["state"], "waiting");
+    assert_eq!(seen["listening"], true);
+    pair.you("agent.pause", json!({})).await.unwrap();
+    assert_eq!(claude(&pair.named("presence").await)["state"], "paused");
+    pair.you("agent.resume", json!({})).await.unwrap();
+    pair.session.listening("c2", false);
+    let seen = claude(&pair.named("presence").await);
+    assert_eq!(seen["listening"], false);
+    // A human has no such field.
+    let clients = pair.you("clients", json!({})).await.unwrap();
+    assert!(clients["clients"][0].get("listening").is_none());
+}
+
+#[tokio::test]
+async fn an_agent_takes_back_its_own_proposal() {
+    let mut pair = Pair::new().await;
+    pair.you("graph.open", json!({"text": "club", "new": true}))
+        .await
+        .unwrap();
+    let propose = json!({"summary": "x", "command": ".hide 1", "graph": "g1"});
+    let first = pair.claude("proposal.post", propose.clone()).await.unwrap()["id"].clone();
+    let second = pair.claude("proposal.post", propose).await.unwrap()["id"].clone();
+    forbidden(pair.you("proposal.withdraw", json!({"id": first})).await);
+    let _ = pair.events().await;
+    pair.claude("proposal.withdraw", json!({"id": first}))
+        .await
+        .unwrap();
+    let events = pair.events().await;
+    let event = events.iter().find(|e| e["event"] == "proposal").unwrap();
+    assert_eq!(event["proposal"]["state"], "withdrawn");
+    let presence = events.iter().rfind(|e| e["event"] == "presence").unwrap();
+    assert_eq!(presence["clients"][1]["waiting"], 1);
+    // It is over: not applied, restored, or taken back again.
+    for op in ["proposal.apply", "proposal.preview", "proposal.restore"] {
+        assert!(pair.you(op, json!({"id": first})).await.is_err(), "{op}");
+    }
+    assert!(pair
+        .claude("proposal.withdraw", json!({"id": first}))
+        .await
+        .is_err());
+    // Nor is one the human has decided on.
+    pair.you("proposal.apply", json!({"id": second}))
+        .await
+        .unwrap();
+    let refused = pair
+        .claude("proposal.withdraw", json!({"id": second}))
+        .await
+        .unwrap_err();
+    assert!(refused.message.contains("applied"), "{}", refused.message);
+}
+
+#[tokio::test]
+async fn a_finding_cites_steps_there_are_and_moves_to_another_tab() {
+    let mut pair = Pair::new().await;
+    let tab = pair
+        .claude("graph.open", json!({"text": "club", "new": true}))
+        .await
+        .unwrap();
+    let note = pair
+        .claude("note.post", json!({"text": "Looking"}))
+        .await
+        .unwrap()["id"]
+        .clone();
+    for wrong in [json!(999), json!(0), note] {
+        let refused = pair
+            .claude("finding.post", json!({"claim": "x", "steps": [wrong]}))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.message.contains(&wrong.to_string()),
+            "{}",
+            refused.message
+        );
+    }
+    let id = pair
+        .claude(
+            "finding.post",
+            json!({"claim": "x", "steps": [tab["entry"]]}),
+        )
+        .await
+        .unwrap()["id"]
+        .clone();
+    let set = pair
+        .claude("finding.set", json!({"id": id, "graph": tab["graph"]}))
+        .await
+        .unwrap();
+    assert_eq!(set["finding"]["graph"], tab["graph"]);
+    assert_eq!(set["finding"]["steps"], json!([tab["entry"]]));
+    assert!(pair
+        .claude("finding.set", json!({"id": id, "graph": "g9"}))
+        .await
+        .is_err());
+    forbidden(
+        pair.you("finding.set", json!({"id": id, "graph": tab["graph"]}))
+            .await,
+    );
 }

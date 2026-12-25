@@ -91,6 +91,38 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
     fiedler` is `nx.spectral_ordering`. A graph in several components has a
     vector for each, with a notice, where NetworkX raises.
 
+- **The Console: an agent joins for real, the log layout, and a readable
+  graph** (URSA-26, URSA-27, URSA-95, URSA-166).
+  - `ursa serve` has an MCP endpoint, `/mcp` (Streamable HTTP, the run's
+    token as a bearer header). It prints the command that connects Claude
+    Code, which then joins the Console's shared session as an agent: 15
+    tools to query, read the catalog, the Record and the person's
+    selection, draw in tabs of its own, and post notes, findings and
+    proposals. Selections and notes on a selection now give node keys.
+  - The log layout (board H2): a log beside a canvas, with a composer for
+    SQL, a dot-command or a note. `?layout=log` opens it; the workspace
+    stays the default.
+  - The graph view draws node names, chosen so that they never overlap,
+    arrowheads on directed graphs, and edge width and opacity by weight.
+    `.graph … LABEL BY col WEIGHT BY col` chooses the columns; the defaults
+    are a `label`, `name` or `code` column and an edge column `weight`.
+  - A demo, "What if this airport closed?", on the airlines data
+    (`usecases/airlines/console-demo`), with a scripted agent and a brief
+    for a real one.
+  - Nodes a step adds land where their ghosts were shown and are marked as
+    new, in their author's colour, until the next step or a click elsewhere;
+    a preview brings its ghosts into view. Long names lose the words most of
+    them share ("Denver", not "Denver International Airport"). A search for
+    a node's key selects that node alone.
+  - The composer tells a note from SQL by its shape, and says Post or Run.
+    A reload keeps your own graph tabs. The demo runs in the log layout.
+  - For agents: `withdraw` takes a proposal back, `query` takes `rows`, a
+    proposal with no tab named goes to the person's tab, and an agent that
+    waits for a note shows as listening.
+  - Fixed: a `.graph NAME` typed in the Console's editor reported success
+    and drew nothing; a finding's Copy as SQL left out the `.graph` its
+    steps need.
+
 - **Node embeddings: `fastrp`** (URSA-196). `fastrp(g, dimensions => 128,
   iteration_weights => [0.0, 1.0, 1.0], normalization_strength => 0.0, weight
   => ..., direction => 'both', seed => ...)` returns `(id, embedding)`, a

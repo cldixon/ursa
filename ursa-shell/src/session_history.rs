@@ -245,6 +245,18 @@ impl History {
         id
     }
 
+    /// The op of entry `id`, if it is kept.
+    pub(super) fn op_of(&self, id: u64) -> Option<&str> {
+        let entry = self.entries.iter().find(|e| e["id"] == id)?;
+        entry["op"].as_str()
+    }
+
+    /// Whether entry `id` was here and went, to keep to [`HISTORY_LIMIT`].
+    pub(super) fn forgot(&self, id: u64) -> bool {
+        let oldest = self.entries.front().and_then(|e| e["id"].as_u64());
+        id > 0 && oldest.is_some_and(|oldest| id < oldest)
+    }
+
     /// Set `key` of entry `id` to `value`, in place: a finding's or a
     /// proposal's state. Gives whether the entry is still kept.
     pub(super) fn update(&mut self, id: u64, key: &str, value: Value) -> bool {

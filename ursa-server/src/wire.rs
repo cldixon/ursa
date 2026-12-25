@@ -142,7 +142,7 @@ pub(crate) async fn connection(socket: WebSocket, shared: Arc<Shared>) {
                     // The session never sees this hello: say it joined.
                     result["client"] = client.clone().unwrap_or(Value::Null);
                     if let Some(c) = &client {
-                        join(&handle, c, super::session::JOIN, c.clone());
+                        notify_session(&handle, c, super::session::JOIN, c.clone());
                     }
                     let _ = answer(Ok(Reply {
                         result,
@@ -184,7 +184,7 @@ pub(crate) async fn connection(socket: WebSocket, shared: Arc<Shared>) {
     running.lock().unwrap_or_else(|e| e.into_inner()).clear();
     // Its client has gone from the session's presence.
     if let (Some(handle), Some(id)) = (&session, client.as_ref().and_then(|c| c["id"].as_str())) {
-        join(
+        notify_session(
             handle,
             &client.clone().unwrap_or_default(),
             super::session::LEAVE,
@@ -251,12 +251,13 @@ fn attach(
     Ok(handle)
 }
 
-/// Tell the session a client joined or left (`op` is [`JOIN`] or
-/// [`LEAVE`]): no reply is waited for.
+/// Tell the session a client joined, left or listens (`op` is [`JOIN`],
+/// [`LEAVE`] or [`LISTENING`]): no reply is waited for.
 ///
 /// [`JOIN`]: super::session::JOIN
 /// [`LEAVE`]: super::session::LEAVE
-fn join(handle: &SessionHandle, client: &Value, op: &str, args: Value) {
+/// [`LISTENING`]: super::session::LISTENING
+pub(crate) fn notify_session(handle: &SessionHandle, client: &Value, op: &str, args: Value) {
     let (_, cancel) = watch::channel(false);
     let (reply, _) = oneshot::channel();
     handle.send(Job {

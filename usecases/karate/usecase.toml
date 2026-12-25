@@ -29,6 +29,10 @@ manual = false
 what = "The whole club: 34 members and 78 friendships"
 data = "sample"
 machine = "any laptop, well under a second; CI"
+# Far more than 34 nodes need: it is the stack's default type, and the only one
+# with a price in benchmarks/bluesky_cloud/prices.toml.
+instance = "r7g.4xlarge"
+max_hours = 1
 
 [sizes.mid]
 what = "None: the dataset is 34 nodes"
