@@ -260,6 +260,9 @@ export function createPane({ container, engine, commands, status: report, focus 
     } catch (e) {
       // Closed (Esc) before it was drawn: nothing went wrong.
       if (!isOpen()) return result();
+      // Another drawing took the pane meanwhile, and stopped this one: the
+      // pane is that drawing's now, and closing it here would close its graph.
+      if (drawing !== drawings) return failed("another graph was drawn meanwhile");
       close();
       return failed(`the graph view could not start: ${String(e?.message ?? e)}`);
     }

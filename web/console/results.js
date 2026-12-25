@@ -491,7 +491,11 @@ export function createResults({ mount, session }) {
     if (previewing?.tab === tab) exitPreview();
     if (drawnFor === tab) {
       // Its graph tab closes with the pane (graph.close {graph}), if it is this page's.
+      const graph = tab.graph;
+      const open = pane?.isOpen();
       pane?.close();
+      // (A drawing still on its way has no open pane yet to close its graph tab with.)
+      if (!open && graph && tabbed() && ownerKind(tab.owner) === "you") direct("graph.close", { graph }).catch(() => {});
       drawnFor = null;
       parking.append(paneWrap);
     } else if (tab.graph && ownerKind(tab.owner) === "you") {

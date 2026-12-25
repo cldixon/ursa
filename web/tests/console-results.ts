@@ -417,10 +417,30 @@ export async function resultsChecks(page: Page, context: BrowserContext, check: 
   const tabsNow = await ev(() => (window as any).ursaConsole.results.tabs().map((t: any) => t.id));
   check(!!again && !tabsNow.includes(goneId) && tabsNow.includes(again), "results: Run again runs it in the tab's place, under a new id", `${goneId} → ${again}: ${tabsNow.join(" ")}`);
 
+  // One drawing taking the pane from another: the one it stopped leaves the pane, and the other's graph, alone.
+  const taken = await ev(async () => {
+    const { results, paired } = (window as any).ursaConsole;
+    const edges = "SELECT * FROM 'karate_edges.parquet'";
+    await results.command(`.graph ${edges} LIMIT 40`);
+    const first = results.drawn().graphTab;
+    for (let i = 0; i < 3; i++) {
+      // (Not awaited: the next drawing starts while this one is still being drawn.)
+      const stopped = results.command(`.graph ${edges} LIMIT ${50 + i}`).catch(() => null);
+      await new Promise((r) => setTimeout(r, i * 15));
+      await results.showGraph(first);
+      await stopped;
+    }
+    await results.showGraph(first);
+    await new Promise((r) => setTimeout(r, 300));
+    return { first, kept: !!paired.graph(first), open: !document.getElementById("results-graph-pane")!.hidden, shown: results.drawn()?.graphTab ?? null };
+  });
+  check(taken.kept && taken.open && taken.shown === taken.first, "results: a drawing stopped by the next one does not close the pane, or the graph drawn in it", JSON.stringify(taken));
+
   // Closing every tab: the panel is empty again, and the graph closes with its tab.
   await ev(async () => {
     for (const t of (window as any).ursaConsole.results.tabs()) await t.close();
   });
   const graphOpen = await ev(() => (window as any).ursaConsole.session.run("graph.explore", { command: ".undo" }).then((r: any) => r.err));
-  check((await page.locator(".rs-empty").isVisible()) && /no graph is open/.test(graphOpen), "results: closing the tabs empties the panel, and the graph closes with its tab", graphOpen);
+  const left = await ev(() => (window as any).ursaConsole.paired.graphs.map((g: any) => g.id).join(" "));
+  check((await page.locator(".rs-empty").isVisible()) && /no graph is open/.test(graphOpen) && !left, "results: closing the tabs empties the panel, and the graph closes with its tab", `${graphOpen} ${left}`);
 }
