@@ -429,11 +429,20 @@ async function previewAndApply(label: string, closed: string[]) {
   await settled();
   // Its step stands where the card was, in view; the tab counts what it shows now.
   const step = page.locator("#history .hx-item.proposed").last();
-  const placed = await step.evaluate((li) => {
-    const box = li.getBoundingClientRect();
-    const view = li.closest(".hx-scroll")!.getBoundingClientRect();
-    return { after: (li.previousElementSibling as HTMLElement | null)?.dataset.op ?? null, seen: box.top >= view.top - 1 && box.bottom <= view.bottom + 1 };
-  });
+  // (The list is drawn again as the step's events arrive: an item read mid-way is no longer in it.)
+  const place = () =>
+    step.evaluate((li) => {
+      const scroll = li.closest(".hx-scroll");
+      if (!scroll) return null;
+      const [box, view] = [li.getBoundingClientRect(), scroll.getBoundingClientRect()];
+      return { after: (li.previousElementSibling as HTMLElement | null)?.dataset.op ?? null, seen: box.top >= view.top - 1 && box.bottom <= view.bottom + 1 };
+    });
+  let placed = await place();
+  for (let i = 0; i < 40 && !placed; i++) {
+    await page.waitForTimeout(50);
+    placed = await place();
+  }
+  placed ??= { after: null, seen: false };
   check(placed.after === "finding" && placed.seen, `${label}: its step stands where the card was`, JSON.stringify(placed));
   if (!log) {
     const tab = await page.locator('.rs-tab[aria-selected="true"] .rs-tab-count').innerText();
