@@ -14,51 +14,6 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
-- **A second Console demo, "Who really controls this company?"**, on company
-  ownership (`usecases/ownership/console-demo`), offline, from the committed cut
-  of GLEIF: eight steps from a fund in Mauritius to Standard Chartered PLC, the
-  120 of its 220 companies that hang on one holding company, and the group level
-  by level under a slider. With a scripted agent and a brief for a real one.
-  Covered by `web/tests/console-demo-ownership.ts`. It needed these changes to
-  the Console, for any data:
-  - `-- @title` above a statement works without a `-- @param`, and stays on its
-    tab in the workspace.
-  - In the log layout, the line about the graph stands clear of a legend of
-    several lines.
-  - Rank by gives long keys less room than names.
-- **The Console: rank a graph by a metric, in the Inspector** (URSA-30).
-  With nothing selected, pick degree, PageRank, betweenness, closeness, core
-  number, communities or components and run it on the graph of the tab shown.
-  It runs as plain SQL and is in the Record like any query. The ranked list
-  selects a node at a click, and "Size nodes" or "Colour nodes" gives the
-  drawing its values without laying it out again. Under it are the view's
-  own figures (nodes, edges, density, components, degrees, categories), each
-  with its SQL to copy. Covered by `web/tests/console-metrics.ts`.
-- **The graph view: drag, pin, hide others, a menu and keys** (URSA-28).
-  Dragging a node with a mouse or a pen pins it where it is dropped, and it
-  stays there through later expansions. A right click, the menu key or
-  Shift+F10 opens a menu: expand, hide, hide others, pin, path from and to
-  here, inspect, copy id; on empty space, undo, redo, show the hidden nodes,
-  fit and find. Each has a key, and `?` lists them. New commands: `.pin ID
-  [AT x y]…`, `.unpin ID…|all` and `.hide others ID…`; `.undo` takes each
-  back, and `explorer.nodes` has a `pinned` column. A graph of up to 200
-  nodes is also a list for the keyboard and a screen reader. A change that
-  does not fit the drawing no longer closes the view: it stays as it was and
-  says so. The view's `info().selection` has each node's name and label.
-- **The Console: proposals that keep up, key numbers, a session title, and
-  what the agent read** (URSA-166).
-  - An agent's proposal stays open while you change the graph, as long as its
-    step still does something there; else it is marked out of date, rather
-    than going out of date at any change. A preview ends when its graph
-    changes.
-  - A finding can carry its key number, `figure: {value, label, nodes?}`: it
-    heads the finding's card, and is drawn on its graph beside the nodes it
-    names.
-  - The session has a title that every page and agent sees, and either side
-    writes: in the log layout's head, or with the new MCP tool `title`.
-  - The Record says when an agent has read your note or selection.
-  - The protocol gains the operations `title`, `title.set` and `read`, the
-    `title` event, and the capabilities `title` and `read`; all are additions.
 - **The Console: a query can carry a slider or a toggle** (URSA-166). A
   `-- @param month slider … FROM (query)` or `-- @param measure toggle
   passengers|freight` comment above a `.graph` or SQL statement puts a
@@ -393,10 +348,6 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Changed
 
-- **A mistyped argument to a graph function gets every name it takes.** The
-  error for an unknown named argument now lists `exclude`, `exclude_edges`
-  and `partition` with the function's own parameters, and suggests them:
-  `excludes => …` gets "did you mean 'exclude'?".
 - **`betweenness` and `edge_betweenness` with `sample =>` pick other
   sources for a given `seed`** (URSA-100), so their estimates differ from
   earlier versions'. The sample is still random, unbiased and the same on
