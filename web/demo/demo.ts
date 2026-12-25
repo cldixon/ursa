@@ -3,8 +3,10 @@
 // into dist/console/demo.js, which the page loads before console.js; `ursa
 // serve`'s page has none of it.
 //
-// - It adds one row under the header: which dataset is open (datasets.ts) and
-//   a menu of examples on it. The rest is the Console, the same for each.
+// - It adds two menus: which dataset is open (datasets.ts), and examples on
+//   it. The rest is the Console, the same for each. It opens in the stage
+//   layout (console/stage.js), where the menus are in the page's one bar; in
+//   the others they are a row under the header.
 // - The address says which dataset, `?dataset=`. Picking one is a page load, so
 //   each starts a session of its own, and a reload starts the same one again.
 // - A scripted agent (agent.ts) is in the session, to show what one does there.
@@ -18,8 +20,6 @@ import { AGENT, agentFor } from "./agent";
 import { DATASETS, datasetOf, setupAt } from "./datasets";
 import { Hub } from "./hub";
 
-const LAYOUT_KEY = "ursa-console-layout";
-
 const params = new URLSearchParams(location.search);
 const dataset = datasetOf(location.search);
 /** What the agent waits between steps, in ms: long enough to follow. Tests ask for less. */
@@ -29,11 +29,10 @@ const stepMs = Math.min(5_000, Number(params.get("step-ms") ?? 600) || 0);
 
 const hub = new Hub(() => new WorkerTransport());
 setDefaultTransport(() => hub.port());
-// A phone has room for the log layout, not the workspace: a first visit there
-// opens in it. After that, the layout is whatever this browser kept.
-try {
-  if (!localStorage.getItem(LAYOUT_KEY) && matchMedia("(max-width: 640px)").matches) localStorage.setItem(LAYOUT_KEY, JSON.stringify({ layout: "log" }));
-} catch {}
+// What the page opens in, for whoever has chosen no layout or tab in this
+// browser (console/layout.js): the graph, and the agent to ask.
+document.documentElement.dataset.defaultLayout = "stage";
+document.documentElement.dataset.defaultTab = "ask";
 
 // ---------------------------------------------------------------- the row
 
@@ -76,9 +75,14 @@ function offer(title: string, note: string, does: () => unknown) {
   item.addEventListener("click", async () => {
     examples.list.hidePopover();
     examples.button.disabled = true;
+    if (bar.dataset.state === "problem") {
+      bar.dataset.state = "ready";
+      say(dataset.note);
+    }
     try {
       await does();
     } catch (e: any) {
+      bar.dataset.state = "problem";
       say(`That did not work: ${e?.message ?? e}`);
     }
     examples.button.disabled = bar.dataset.state === "stopped";
@@ -90,8 +94,21 @@ offer(`Ask the agent: what if ${dataset.ask.name} were gone?`, "A script, not a 
 
 const note = el("p", "demo-note", "Loading the engine…", { role: "status" });
 const install = el("a", "demo-install", "Use it on your data", { href: "https://ursagraph.dev/docs/get-started/", target: "_blank", rel: "noopener" });
+// (Where the bar has no room for the link, it is the last thing in the menu.)
+const own = install.cloneNode(true) as HTMLElement;
+own.className = "demo-own";
+data.list.append(own);
 bar.append(data.button, examples.button, note, install, data.list, examples.list);
-document.querySelector(".console-head")!.after(bar);
+bar.dataset.state = "loading";
+/** The menus stand in the stage's one bar, or in a row under the header; and move when the layout changes. */
+const place = () => {
+  const slot = document.getElementById("head-slot")!;
+  const inBar = document.documentElement.dataset.layout === "stage";
+  if (inBar ? bar.parentElement !== slot : bar.parentElement !== document.body) inBar ? slot.append(bar) : document.querySelector(".console-head")!.after(bar);
+};
+document.documentElement.dataset.layout ??= "stage";
+place();
+new MutationObserver(place).observe(document.documentElement, { attributeFilter: ["data-layout"] });
 
 const say = (words: string) => void (note.textContent = note.title = words);
 
@@ -105,7 +122,7 @@ hub.onStop = (why) => {
 
 const ui = () => (window as any).ursaConsole;
 const inLog = () => ui().layout.layout() === "log";
-/** Run a statement as if typed: in the editor, or in the log layout's composer. */
+/** Run a statement as if typed: in the editor (the stage's is in its SQL tab), or in the log layout's composer. */
 const type = (sql: string): Promise<unknown> => (inLog() ? ui().record.compose(sql, { run: true }) : ui().editor.insert(sql, { statement: true, run: true, focus: false }));
 /** Resolves once `ok()`, asked at each of the session's events. */
 const when = (ok: () => unknown) =>
@@ -135,9 +152,11 @@ session.on("connect", async () => {
     await type(dataset.open);
     await join();
     say(dataset.note);
+    bar.dataset.state = "ready";
     examples.button.disabled = false;
     document.documentElement.dataset.demo = "ready";
   } catch (e: any) {
+    bar.dataset.state = "problem";
     say(`${dataset.title} did not load: ${e?.message ?? e}. Reload the page to try again.`);
   }
 });
@@ -156,12 +175,16 @@ async function askAgent() {
   const mine = paired.graphs.find((g: any) => paired.isMe(g.owner));
   if (!mine) await type(dataset.open);
   else await ui().results.showGraph(mine.id);
+  // In the stage, where the answer will be read.
+  if (ui().layout.layout() === "stage") ui().layout.showTab("ask", { keep: false });
   const { key, name } = dataset.ask;
   await ui().results.command(`.find WHERE ${dataset.key} = ${typeof key === "number" ? key : `'${key}'`}`);
   await when(() => [...paired.selections.values()].some((by: any) => by.get(paired.me?.id)?.length));
   const answers = () => [...paired.findings.values()].filter((f: any) => f.state !== "drafting" && f.by?.kind !== "human").length;
   const before = answers();
   await ui().record.compose(`What if ${name} were gone?`, { run: true, withSelection: true });
+  // The search brought its node to the middle: the answer is about all of the graph.
+  if (ui().layout.layout() === "stage") ui().results.pane()?.fit();
   // Bring its answer into view, but don't hold the menu for it.
   when(() => answers() > before).then(() => setTimeout(() => [...document.querySelectorAll("#history .hx-finding")].at(-1)?.scrollIntoView({ block: "nearest" }), 150));
 }

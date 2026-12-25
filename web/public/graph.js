@@ -1435,7 +1435,14 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     roomTimer = setTimeout(roomMove, ROOM_WAIT_MS);
   };
   state.roomWaits = () => roomTimer !== 0 || roomFrame !== 0;
+  state.roomMove = () => {
+    roomStop();
+    roomMove();
+  };
   state.inspector = mountInspector(state, stage, { run, inspect, selectionChanged, redraw, moved: roomSoon, dock: inspector });
+  // What the host keeps of the canvas, from the first fit on.
+  state.room = state.inspector.inset();
+  if (state.room.some(Boolean)) view.setFitInset(...state.room);
   state.clearSelection = () => {
     if (!view.clearSelection()) return false;
     selectionChanged();
@@ -1801,6 +1808,11 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     fitSelection(e.timeStamp);
   });
   state.fitSelection = fitSelection;
+  state.fitAll = () => {
+    cancelFit();
+    view.fit();
+    redraw();
+  };
   // A search's answer (.find): select `nodes`, the first of `matched`
   // matches, and fit them.
   state.selectFound = (nodes, matched) => {
@@ -2638,6 +2650,26 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
 }
 
 /**
+ * What the host itself lays over the canvas, in canvas pixels at its left,
+ * top, right and bottom: the lengths (px) its CSS gives the stage as
+ * `--graph-clear-left` and the rest. The drawing is fitted to what is left,
+ * as beside the inspector; where that would be too little to be worth it (a
+ * drawer as wide as a phone), an axis keeps none.
+ */
+function hostInset(stage, ratio) {
+  const style = getComputedStyle(stage);
+  const [left, top, right, bottom] = ["left", "top", "right", "bottom"].map((side) => Math.max(0, parseFloat(style.getPropertyValue(`--graph-clear-${side}`)) || 0));
+  const across = stage.clientWidth - left - right >= 80;
+  const down = stage.clientHeight - top - bottom >= 80;
+  return [across ? left : 0, down ? top : 0, across ? right : 0, down ? bottom : 0].map((v) => Math.round(v * ratio));
+}
+
+/** What the host lays over the canvas has changed (hostInset): fit the drawing to what is clear now. */
+export function clearChanged() {
+  current?.roomMove?.();
+}
+
+/**
  * The inspector of the drawing `state` (graph-inspector.js), its panel in
  * `stage`: it shows what is selected, each time the selection changes. This
  * says what is selected as the inspector's plain data, and does what its
@@ -2747,13 +2779,13 @@ function mountInspector(state, stage, { run, inspect, selectionChanged, redraw, 
      * too little of the view to be worth clearing).
      */
     inset() {
-      const none = [0, 0, 0, 0];
-      if (dock || panel.element.hidden) return none;
       const ratio = canvas.width / Math.max(1, canvas.clientWidth);
+      const none = hostInset(stage, ratio);
+      if (dock || panel.element.hidden) return none;
       const across = sheet();
       const reach = depth();
       if ((across ? canvas.clientHeight : canvas.clientWidth) - reach < 80) return none;
-      none[(across ? 1 : 0) + (panel.element.classList.contains("left") ? 0 : 2)] = Math.round(reach * ratio);
+      none[(across ? 1 : 0) + (panel.element.classList.contains("left") ? 0 : 2)] += Math.round(reach * ratio);
       return none;
     },
     focus: () => panel.focus(),
@@ -2969,6 +3001,12 @@ export function selectedWords() {
 /** Fit the selection in view, as `f` does. Returns whether there was one. */
 export function fitSelection() {
   return current?.fitSelection?.() ?? false;
+}
+
+/** Fit the whole drawing, as `0` does. */
+export function fitAll() {
+  if (!current) return;
+  current.fitAll();
 }
 
 /**

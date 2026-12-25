@@ -86,3 +86,38 @@
 @media (max-width: 420px) {
   .demo-label { display: none; }
 }
+
+.demo-own { display: none; }
+
+/* In the stage layout (console/stage.css) the menus are in the page's one bar.
+   What the data is, is in the menu of datasets; the note shows over the canvas
+   while the page loads, or when something went wrong. */
+[data-layout="stage"] .demo { flex: 1; gap: 8px; min-width: 0; min-height: 0; padding: 0; border: 0; background: none; }
+[data-layout="stage"] .demo-menu { min-width: 0; height: 32px; }
+[data-layout="stage"] .demo-menu b { overflow: hidden; text-overflow: ellipsis; }
+[data-layout="stage"] .demo-install { margin-left: auto; padding-right: 4px; font-size: 13px; }
+[data-layout="stage"] .demo-note {
+  position: fixed;
+  z-index: 26;
+  top: 45%;
+  left: 50%;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 10px 16px;
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--ursa-surface);
+  color: var(--fg);
+  white-space: normal;
+}
+[data-layout="stage"] .demo[data-state="problem"] .demo-note, [data-layout="stage"] .demo[data-state="stopped"] .demo-note { top: calc(env(safe-area-inset-top) + 116px); }
+/* (Still there for a screen reader: it is a status.) */
+[data-layout="stage"] .demo[data-state="ready"] .demo-note { width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 840px) {
+  [data-layout="stage"] .demo { flex-wrap: nowrap; gap: 6px; }
+  [data-layout="stage"] .demo-menu { height: 44px; padding: 0 9px; }
+  [data-layout="stage"] #demo-datasets-button { flex: 0 1 auto; }
+  [data-layout="stage"] .demo-label { display: none; }
+  [data-layout="stage"] .demo-install { display: none; }
+  [data-layout="stage"] .demo-own { display: block; padding: 13px 10px; border-top: 1px solid var(--border); color: var(--accent); font-size: 13.5px; }
+}

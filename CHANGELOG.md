@@ -14,6 +14,15 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **The Console's stage layout: the graph has the page.** One panel beside it
+  has two tabs: Ask, the conversation with an agent, and SQL, the editor with
+  what you ran. Each thing an agent ran is a line of words that opens to its
+  exact SQL. Sources, Catalog, the Inspector and the whole Record are drawers
+  behind a rail. On a phone the panel is a sheet that opens from a bar. The
+  hosted Console opens in it at every width, and `ursa serve` in windows under
+  1024px; `?layout=stage` or the header's button opens it anywhere, and
+  `?layout=workspace` has every panel at once, as before.
+
 - **The most central nodes of a large graph: `closeness_top_k` and
   `harmonic_top_k`** (URSA-218). The first k rows of `closeness` and
   `harmonic`, ordered by score, without scoring every node: a node's search
