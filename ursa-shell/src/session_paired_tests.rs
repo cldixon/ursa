@@ -651,8 +651,8 @@ async fn a_proposal_that_still_applies_outlives_other_steps_on_its_tab() {
     // The Record has the same.
     let entries = pair.you("history", json!({})).await.unwrap()["entries"].clone();
     let kept = entries.as_array().unwrap().iter();
-    let kept = kept.filter(|e| e["proposal"]["id"] == path.as_str());
-    assert_eq!(kept.last().unwrap()["proposal"]["version"], 2);
+    let mut kept = kept.filter(|e| e["proposal"]["id"] == path.as_str());
+    assert_eq!(kept.next_back().unwrap()["proposal"]["version"], 2);
 
     // Its delta is of the tab as it is: 4 is drawn now, and only 5 is new.
     let after = pair

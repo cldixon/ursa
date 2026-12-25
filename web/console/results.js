@@ -1421,7 +1421,14 @@ export function createResults({ mount, session }) {
     const { top } = covers();
     const [w, h] = [overlay.clientWidth, overlay.clientHeight];
     const size = { width: figure.offsetWidth, height: figure.offsetHeight };
-    const at = box && besideBox(box, size, { w, h, ...covers() });
+    let at = box && besideBox(box, size, { w, h, ...covers() });
+    if (at) {
+      // Under or over them where there is room: their names are at their right.
+      const x = (box.left + box.right - size.width) / 2;
+      const room = (y) => x >= 6 && x + size.width <= w - 6 && y >= top + 6 && y + size.height <= h - covers().bottom - 6;
+      const y = [box.bottom + 6, box.top - 6 - size.height].find(room);
+      if (y !== undefined) at = { x, y };
+    }
     figure.classList.toggle("docked", !at);
     const { x, y } = at ?? { x: 16, y: top + 14 };
     figure.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
