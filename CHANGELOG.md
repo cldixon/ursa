@@ -14,6 +14,15 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **A condition in a quantified or searched edge of a `GRAPH_TABLE`**
+  (URSA-34): `-[e WHERE e.amount > 100]->{2,6}`, and with `ANY SHORTEST`, the
+  other selectors and the path modes. Every edge of the path must satisfy it.
+  It reads the edge's own columns only. The search runs on the graph's own
+  index and passes over the other edges, so no second graph is needed.
+- **A subquery inside a `GRAPH_TABLE`'s pattern reads any table or view**
+  (URSA-34), not only those the statement also names outside it. On a path
+  with a selector the old error was "table 'datafusion.public.x' not found;
+  did you mean 'x'?".
 - **The Console: a query can carry a slider or a toggle** (URSA-166). A
   `-- @param month slider … FROM (query)` or `-- @param measure toggle
   passengers|freight` comment above a `.graph` or SQL statement puts a
@@ -348,6 +357,12 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Changed
 
+- **A repeated seed counts once in `hop` and `random_walk`**, as it already
+  did in every other function that takes seeds, sources or a set of nodes.
+  `hop(g, seeds => [0, 0])` gave every row twice, which doubled the counts
+  over a seed query with duplicates. For several walks from each seed, use
+  `walks_per_node`.
+
 - **`betweenness` and `edge_betweenness` with `sample =>` pick other
   sources for a given `seed`** (URSA-100), so their estimates differ from
   earlier versions'. The sample is still random, unbiased and the same on
@@ -569,7 +584,7 @@ on the Bluesky graph yet.
   - `=` and `IS NOT DISTINCT FROM` in one chain of joins could both compare
     NULLs the way the last join does.
 - **The browser build no longer hangs on some joins** of files with a `UNION
-  ALL`. The join's dynamic filter waited for the union's second part, which
+  ALL` (URSA-223). The join's dynamic filter waited for the union's second part, which
   the browser reads only after the first.
 - **A view over `GRAPH_TABLE` works after its database is reopened**
   (URSA-213). It was unavailable, with "expected the graph's name". Views
@@ -577,6 +592,49 @@ on the Bluesky graph yet.
 - **Aggregating over a `UNION ALL` of `GRAPH_TABLE`s** (URSA-214), and a
   `UNION` of them, no longer fail with an internal error when their patterns
   differ. The union's result has the metadata its branches agree on.
+- **A join over files no longer loses rows when two of its tables have a
+  column of the same name** (URSA-222). A filter made while the join ran, for `a.id`,
+  could be put on another table's `id` where its file was read, and drop
+  rows there without an error: `… JOIN … WHERE a.id IN (SELECT …)` over four
+  Parquet files gave none. DataFusion found a pushed-down filter's column by
+  its name; Ursa now follows it by its position.
+- **Conditions of `WHERE` with a subquery** that gave wrong rows (URSA-179):
+  `x NOT IN (SELECT y …) OR p` kept rows where the subquery had a NULL, and
+  `EXISTS (SELECT count(*) … WHERE t.id = …)`, which is always true, was false
+  for a group of no rows.
+- **`IS [NOT] DISTINCT FROM` ends at a following `AND` or `OR`**
+  (URSA-220). `p IS DISTINCT FROM q AND k = 9` was read as `p IS DISTINCT
+  FROM (q AND k = 9)`: wrong rows when `q` is a boolean, a type error
+  otherwise, as in `ON a.x IS NOT DISTINCT FROM b.x AND a.y = b.y`. Fixed in
+  statements, in stored views and in `GRAPH_TABLE` patterns.
+- **Subqueries outside `WHERE`** (URSA-179, URSA-217). `EXISTS`, `IN
+  (SELECT …)` and correlated scalar subqueries work in the `SELECT` list, in
+  `CASE`, in an aggregate's `FILTER` and arguments, in a window, in `GROUP
+  BY` (also `ALL`), in `ORDER BY` and in a join's `ON`, where they were
+  "Physical plan does not support logical expression". So does a correlated
+  `NOT IN` over columns with NULLs. A column without an alias that has a
+  subquery is named by its text, as in DuckDB, so a query can have two. A
+  correlated subquery that aggregates over a range (`WHERE u.x > t.x`) is
+  still refused.
+- **`(a, b) NOT IN (SELECT x, y …)` takes about as long as `NOT EXISTS`**
+  (URSA-217). It compared every pair of rows in some of its joins.
+- **A column called `top` needs no quotes** (URSA-216): `SELECT id, top FROM
+  w` was a syntax error. Nor do `view`, `sort`, `cluster`, `distribute` and
+  `explain`, which DuckDB does not reserve either.
+- **DuckDB's `//`** (URSA-216): `7 // 2` is 3, where it was "Operator DIV is
+  not yet supported".
+- **DuckDB's date-part functions** (URSA-216): `year(t)`, `month(t)`,
+  `day(t)`, `hour(t)`, `week(t)`, `dayofweek(t)`, `epoch(t)`, `monthname(t)`
+  and 13 more. `month(x)` used to suggest `cosh`.
+- **`ursa -c` takes SQL that starts with a comment** (URSA-216), as
+  `--command=` did.
+- **`COPY … TO` a JSON file keeps the keys of NULL values** (URSA-216):
+  `{"a":1,"b":null}`, as DuckDB writes it, where `b` was left out.
+- **`read_csv` options** (URSA-216): `quote => ''` turns quoting off, `types
+  => {'fips': 'VARCHAR'}` gives columns' types, and `columns => {…}` names and
+  types every column, as in DuckDB. A header that repeats a name still
+  fails, with an error that says to use `columns`. Stored indexes of graphs
+  over CSV files are built again once.
 
 ## [0.16.0] — 2026-12-19
 

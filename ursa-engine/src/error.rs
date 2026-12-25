@@ -52,6 +52,16 @@ pub mod matched {
     /// The nanosecond timestamp type, as arrow names it in a cast error.
     pub const TIMESTAMP_NS: &str = "Timestamp(ns)";
 
+    /// In arrow's error for a CSV line with more or fewer fields than the
+    /// schema has columns (`Csv error: incorrect number of fields for line 1,
+    /// expected 2 got more than 2`).
+    pub const CSV_FIELD_COUNT: &str = "incorrect number of fields for line";
+
+    /// The start of arrow's error for two columns of one name and different
+    /// types, in one CSV header or in two files (`Fail to merge schema field
+    /// 'a' because …`).
+    pub const MERGE_FIELD: &str = "Fail to merge schema field";
+
     /// The start of the context DataFusion puts on an error inferring a CSV
     /// file's schema, followed by the file's object store location, which
     /// has lost its leading `/` (`Users/me/x.csv`): [`super::user_message`]
@@ -102,12 +112,21 @@ const TIMESTAMP_RANGE_HINT: &str = "a timestamp in nanoseconds holds only dates 
      the dates first (WHERE d BETWEEN DATE '1678-01-01' AND DATE '2262-04-11'), or use \
      extract(year FROM d) or date_part instead of date_trunc";
 
+/// What to do about a CSV line whose fields do not match the columns
+/// (URSA-216). DataFusion merges two columns of one name into one.
+pub(crate) const CSV_COLUMNS_HINT: &str = "a header that names a column twice gives one column \
+     too few. To name the columns yourself, write read_csv(path, columns => {'a': 'BIGINT', 'b': 'VARCHAR'}), \
+     with every column in the file's order (and header => false if the file has no header)";
+
 /// The message to show a user for `err`: what went wrong, without the names of
 /// the internal error types it passed through.
 pub fn user_message(err: &DataFusionError) -> String {
     let message = message_of(err);
     if message.contains(matched::TIMESTAMP_OVERFLOW) && message.contains(matched::TIMESTAMP_NS) {
         return format!("{message}; {TIMESTAMP_RANGE_HINT}");
+    }
+    if message.contains(matched::CSV_FIELD_COUNT) && !message.contains(CSV_COLUMNS_HINT) {
+        return format!("{message}; {CSV_COLUMNS_HINT}");
     }
     message
 }
@@ -453,5 +472,42 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("extract(year FROM d)"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn arrow_still_words_a_csv_line_of_another_length_so() {
+        use datafusion::prelude::CsvReadOptions;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("twice.csv");
+        std::fs::write(&path, "a,b,a\n1,2,3\n").unwrap();
+        let err = SessionContext::new()
+            .read_csv(path.display().to_string(), CsvReadOptions::new())
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap_err();
+        let raw = message_of(&err);
+        assert!(
+            raw.contains(matched::CSV_FIELD_COUNT),
+            "arrow's message for a CSV line of another length changed; update \
+             matched::CSV_FIELD_COUNT: {raw}"
+        );
+        let message = user_message(&err);
+        assert!(message.contains("names a column twice"), "{message}");
+
+        // Of two types, the two columns do not merge at all.
+        std::fs::write(&path, "a,b,a\n1,2,x\n").unwrap();
+        let err = SessionContext::new()
+            .read_csv(path.display().to_string(), CsvReadOptions::new())
+            .await
+            .unwrap_err();
+        let raw = message_of(&err);
+        assert!(
+            raw.contains(matched::MERGE_FIELD),
+            "arrow's message for fields that do not merge changed; update \
+             matched::MERGE_FIELD: {raw}"
+        );
     }
 }

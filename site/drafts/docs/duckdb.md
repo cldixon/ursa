@@ -159,7 +159,7 @@ COPY (FROM 'karate_edges.csv') TO 'ties.txt' (FORMAT csv, HEADER false, DELIMITE
 
 `WITH (...)` works too. Any other option, such as `ROW_GROUP_SIZE` or `PARTITION_BY`, is refused by name; DataFusion's own options go in `OPTIONS (...)`.
 
-**Division.** In DataFusion, `/` between two integers is integer division, rounded toward zero, as in PostgreSQL: `7 / 2` is `3`, and `count(*) / 3` is an integer. DuckDB's `/` returns a `DOUBLE` (3.5), and DuckDB's `//` (integer division) is not supported. With a `DECIMAL` (`NUMERIC`) on either side, the result is a `DECIMAL`. For a float, make one side a float, with `CAST(a AS DOUBLE)` or `* 1.0`; for an integer from a float or a decimal, `CAST(… AS BIGINT)` rounds toward zero:
+**Division.** In DataFusion, `/` between two integers is integer division, rounded toward zero, as in PostgreSQL: `7 / 2` is `3`, and `count(*) / 3` is an integer. DuckDB's `/` returns a `DOUBLE` (3.5), and DuckDB's `//` (integer division) works, and says what is meant. With a `DECIMAL` (`NUMERIC`) on either side, the result is a `DECIMAL`. For a float, make one side a float, with `CAST(a AS DOUBLE)` or `* 1.0`; for an integer from a float or a decimal, `CAST(… AS BIGINT)` rounds toward zero:
 
 ```sql
 SELECT 7 / 2 AS integers,
@@ -186,6 +186,8 @@ SELECT 7 / 2 AS integers,
 | `strftime(t, format)` | `to_char(t, format)`; `strftime(format, t)` works too |
 | `epoch_ms(n)` | the timestamp `n` milliseconds after 1970-01-01 |
 | `epoch_ms(t)` | the milliseconds from 1970-01-01 to `t`, a `BIGINT` |
+| `year(t)`, `month(t)`, `day(t)`, `hour(t)`, `week(t)`, … | `date_part('year', t)`, …, a `BIGINT` |
+| `epoch(t)` | the seconds from 1970-01-01 to `t`, a `DOUBLE` |
 | `arg_max(x, y)`, `arg_min(x, y)` | `first_value(x ORDER BY y DESC)` (`ASC`), skipping rows where `x` or `y` is NULL |
 
 ```sql

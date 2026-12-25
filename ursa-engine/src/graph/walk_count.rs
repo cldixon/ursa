@@ -41,7 +41,7 @@ use ursa_core::algo::triangle_match::Step;
 use ursa_core::algo::walks::{ending_at, starting_at, walks_by_length, Ended, Scratch};
 use ursa_core::{IdMap, Topology};
 
-use super::exec::{search_keys, unweighted_index, PathSearchExec};
+use super::exec::{search_keys, searched_index, PathSearchExec};
 use super::path_search::{Goals, PathSearchNode, Search, END, LENGTH, START};
 use super::pattern::Direction;
 use super::triangles::StopOnDrop;
@@ -265,7 +265,7 @@ impl ExecutionPlan for WalkCountExec {
         let (by, summed, schema) = (self.by, self.summed, Arc::clone(&self.schema));
         let max_rows = crate::options::max_paths(context.session_config());
         let run = async move {
-            let index = unweighted_index(&shape.edges, input, &context).await?;
+            let (index, kept) = searched_index(&shape, input, &context).await?;
             let starts = search_keys(&starts, "start nodes", &shape.edges, &context).await?;
             let targets = match &targets {
                 Some(t) => Some(search_keys(t, "target nodes", &shape.edges, &context).await?),
@@ -275,7 +275,12 @@ impl ExecutionPlan for WalkCountExec {
             let flag = Arc::clone(&stop.0);
             let batches = crate::run_blocking(move || {
                 let counting = Counting {
-                    topology: &index.topology,
+                    // With a condition on the edges, the graph of those it
+                    // keeps.
+                    topology: match &kept {
+                        Some(kept) => kept.topology(&index.topology),
+                        None => &index.topology,
+                    },
                     ids: &index.ids,
                     search: &shape.search,
                     starts: &starts,

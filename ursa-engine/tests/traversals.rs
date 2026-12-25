@@ -301,7 +301,7 @@ async fn no_ids_reach_nothing() {
     ] {
         assert_eq!(rows(&ctx, sql).await, 0, "{sql}");
     }
-    // A repeated seed repeats its rows; an unknown one from a query adds
+    // A repeated seed has its rows once; an unknown one from a query adds
     // none.
     assert_eq!(
         rows(
@@ -309,8 +309,49 @@ async fn no_ids_reach_nothing() {
             "SELECT * FROM hop(karate, seeds => (SELECT unnest([0, 99, 0])))"
         )
         .await,
-        32
+        16
     );
+}
+
+/// A repeated seed or source counts once in every function that takes them, as
+/// a list or a query: the rows are those of the distinct ids. `hop` and
+/// `random_walk` gave a repeated seed's rows again, which doubled the counts
+/// over them.
+#[tokio::test]
+async fn a_repeated_seed_counts_once() {
+    let ctx = karate_and_lesmis().await;
+    for call in [
+        "hop(karate, seeds => {0}, steps => 2)",
+        "hop(karate, seeds => {0}, steps => 2, per_seed => false)",
+        "random_walk(karate, seeds => {0}, steps => 4, walks_per_node => 3, direction => 'both')",
+        "distances(karate, source => {0})",
+        "induced_edges(karate, nodes => {0})",
+        "personalized_pagerank(karate, seeds => {0}, direction => 'both')",
+        "node_similarity(karate, seeds => {0}, direction => 'both')",
+        "max_flow(karate, source => {0}, target => [33], direction => 'both')",
+        "min_cut(karate, source => [33], target => {0}, direction => 'both')",
+        "betweenness_subset(karate, source => {0}, target => [33], direction => 'both')",
+        "edge_betweenness_subset(karate, source => {0}, target => [33], direction => 'both')",
+        "group_betweenness(karate, nodes => {0}, direction => 'both')",
+    ] {
+        let mut answers = Vec::new();
+        for seeds in [
+            "[2, 0, 1]",
+            "[2, 0, 2, 1, 0]",
+            "(SELECT unnest([2, 0, 1]))",
+            "(SELECT unnest([2, 2, 0, 1, 0]))",
+        ] {
+            let sql = format!("SELECT * FROM {}", call.replace("{0}", seeds));
+            let batches = ctx.sql(&sql).await.unwrap().collect().await.unwrap();
+            let text = pretty_format_batches(&batches).unwrap().to_string();
+            let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+            lines.sort();
+            answers.push(lines);
+        }
+        for other in &answers[1..] {
+            assert_eq!(other, &answers[0], "{call}");
+        }
+    }
 }
 
 /// #416: a literal id that is not a node of the graph is an error naming it;
@@ -977,8 +1018,8 @@ async fn node_id_type_errors_name_the_parameter() {
     // values are all ids.
     for (sql, n) in [
         ("SELECT * FROM hop(karate, seeds => ['0'])", 16),
-        // A repeated seed gives its rows twice.
-        ("SELECT * FROM hop(karate, seeds => [0, '0'])", 32),
+        // A repeated seed counts once.
+        ("SELECT * FROM hop(karate, seeds => [0, '0'])", 16),
         ("SELECT * FROM hop(karate, seeds => [NULL, 0])", 16),
         ("SELECT * FROM hop(karate, seeds => [-1 + 1])", 16),
         (

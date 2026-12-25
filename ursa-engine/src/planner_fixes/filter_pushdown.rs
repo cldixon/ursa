@@ -1,0 +1,329 @@
+//! Filters pushed down a physical plan reach the column they are on.
+//!
+//! DataFusion hands a filter from an operator to its inputs by rewriting its
+//! columns for each input, and finds each one there by its *name*, the first
+//! of that name. The input of a join is often a join, with two columns called
+//! `id`; a filter on the second landed on the first, and dropped its rows
+//! where they were read. Most such filters are dynamic, made by a hash join
+//! from the keys it has seen, so a plain join over files could lose rows
+//! (all of them, for `… JOIN … WHERE a.id IN (SELECT …)`) without a filter
+//! that looks wrong. An aggregate's keys, a projection and the other side of
+//! a semi join are looked up in the same way.
+//!
+//! [`FilterPushdown`] is DataFusion's rule with one step added: a filter that
+//! an operator lets through to an input is rewritten again from the
+//! operator's own filter, by the *position* of each column
+//! ([`columns_below`]). What an operator lets through, and what it does with
+//! it, is still for the operator to say.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use datafusion::common::config::ConfigOptions;
+use datafusion::common::tree_node::{Transformed, TransformedResult, TreeNode};
+use datafusion::common::{internal_err, JoinType};
+use datafusion::error::Result;
+use datafusion::physical_expr::expressions::Column;
+use datafusion::physical_expr::PhysicalExpr;
+use datafusion::physical_expr_common::physical_expr::is_volatile;
+use datafusion::physical_optimizer::PhysicalOptimizerRule;
+use datafusion::physical_plan::aggregates::AggregateExec;
+use datafusion::physical_plan::execution_plan::replace_children_if_necessary;
+use datafusion::physical_plan::filter::FilterExec;
+use datafusion::physical_plan::filter_pushdown::{
+    ChildFilterPushdownResult, ChildPushdownResult, FilterPushdownPhase, FilterPushdownPropagation,
+    PushedDown,
+};
+use datafusion::physical_plan::joins::HashJoinExec;
+use datafusion::physical_plan::projection::ProjectionExec;
+use datafusion::physical_plan::union::UnionExec;
+use datafusion::physical_plan::ExecutionPlan;
+
+type Filter = Arc<dyn PhysicalExpr>;
+
+/// DataFusion's rule of the same name, for one of its two phases, with the
+/// columns followed by position (see the module's documentation).
+#[derive(Debug)]
+pub(super) struct FilterPushdown {
+    phase: FilterPushdownPhase,
+    name: &'static str,
+}
+
+impl FilterPushdown {
+    /// The rule that takes the place of DataFusion's rule `name`, if one does.
+    pub(super) fn in_place_of(name: &str) -> Option<Self> {
+        match name {
+            "FilterPushdown" => Some(Self {
+                phase: FilterPushdownPhase::Pre,
+                name: "FilterPushdown",
+            }),
+            "FilterPushdown(Post)" => Some(Self {
+                phase: FilterPushdownPhase::Post,
+                name: "FilterPushdown(Post)",
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl PhysicalOptimizerRule for FilterPushdown {
+    fn optimize(
+        &self,
+        plan: Arc<dyn ExecutionPlan>,
+        config: &ConfigOptions,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        let pushed = push_down(&plan, vec![], config, self.phase)?;
+        Ok(pushed.updated_node.unwrap_or(plan))
+    }
+
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn schema_check(&self) -> bool {
+        true
+    }
+}
+
+/// Offer `filters`, on the columns of `node`, to `node` and what is below it,
+/// with the filters that the nodes there have to push down.
+fn push_down(
+    node: &Arc<dyn ExecutionPlan>,
+    filters: Vec<Filter>,
+    config: &ConfigOptions,
+    phase: FilterPushdownPhase,
+) -> Result<FilterPushdownPropagation<Arc<dyn ExecutionPlan>>> {
+    let children = node.children();
+    // Positions in `filters` of those that may move: not a volatile one.
+    let movable: Vec<usize> = (0..filters.len())
+        .filter(|&i| may_move(&filters[i]))
+        .collect();
+    let offered = movable.iter().map(|&i| Arc::clone(&filters[i])).collect();
+    let description = node.gather_filters_for_pushdown(phase, offered, config)?;
+    let (from_above, own) = (description.parent_filters(), description.self_filters());
+    if from_above.len() != children.len()
+        || own.len() != children.len()
+        || from_above.iter().any(|f| f.len() != movable.len())
+    {
+        return internal_err!("{} described its filters for other inputs", node.name());
+    }
+
+    let mut taken = vec![vec![PushedDown::No; children.len()]; filters.len()];
+    let mut own_taken = Vec::with_capacity(children.len());
+    let mut new_children = Vec::with_capacity(children.len());
+    for (at, (from_above, own)) in from_above.into_iter().zip(own).enumerate() {
+        let child = children[at];
+        // What the child is offered: the node's own filters, then the ones
+        // from above that the node lets through.
+        let own_movable: Vec<usize> = (0..own.len()).filter(|&i| may_move(&own[i])).collect();
+        let mut offers: Vec<Filter> = own_movable.iter().map(|&i| Arc::clone(&own[i])).collect();
+        let mut let_through = Vec::new();
+        let below = columns_below(node.as_ref(), at);
+        for (&i, described) in movable.iter().zip(from_above) {
+            if !matches!(described.discriminant, PushedDown::Yes) {
+                continue;
+            }
+            if let Some(filter) = rewritten(&filters[i], described.predicate, &below, node, child)?
+            {
+                let_through.push(i);
+                offers.push(filter);
+            }
+        }
+        let expected = offers.len();
+        let result = push_down(child, offers, config, phase)?;
+        if result.filters.len() != expected {
+            return internal_err!("{} answered for other filters", child.name());
+        }
+        new_children.push(result.updated_node.unwrap_or_else(|| Arc::clone(child)));
+        let (for_own, for_above) = result.filters.split_at(own_movable.len());
+        let mut own_results = vec![PushedDown::No; own.len()];
+        for (&i, &answer) in own_movable.iter().zip(for_own) {
+            own_results[i] = answer;
+        }
+        own_taken.push(
+            own_results
+                .into_iter()
+                .zip(own)
+                .map(|(answer, filter)| answer.wrap_expression(filter))
+                .collect(),
+        );
+        for (&i, &answer) in let_through.iter().zip(for_above) {
+            taken[i][at] = answer;
+        }
+    }
+
+    let updated = replace_children_if_necessary(Arc::clone(node), new_children)?;
+    let result = ChildPushdownResult {
+        parent_filters: filters
+            .into_iter()
+            .zip(taken)
+            .map(|(filter, child_results)| ChildFilterPushdownResult {
+                filter,
+                child_results,
+            })
+            .collect(),
+        self_filters: own_taken,
+    };
+    let mut answer = updated.handle_child_pushdown_result(phase, result, config)?;
+    if answer.updated_node.is_none() && !Arc::ptr_eq(&updated, node) {
+        answer.updated_node = Some(updated);
+    }
+    Ok(answer)
+}
+
+/// Whether `filter` gives the same answer wherever it is evaluated.
+fn may_move(filter: &Filter) -> bool {
+    !filter
+        .exists(|e| Ok(is_volatile(e)))
+        .expect("the visitor cannot fail")
+}
+
+/// `filter`, on the columns of `node`, for `child`, or `None` if it cannot be
+/// rewritten for it. `by_name` is what `node` made of it.
+fn rewritten(
+    filter: &Filter,
+    by_name: Filter,
+    below: &Below,
+    node: &Arc<dyn ExecutionPlan>,
+    child: &Arc<dyn ExecutionPlan>,
+) -> Result<Option<Filter>> {
+    let Below::Known(columns) = below else {
+        // An operator this does not know: its answer holds if no column it
+        // names could be another.
+        let (above, below) = (repeated_names(node), repeated_names(child));
+        let ambiguous = |filter: &Filter, names: &HashSet<String>| {
+            filter.exists(|e| {
+                Ok(e.downcast_ref::<Column>()
+                    .is_some_and(|c| names.contains(c.name())))
+            })
+        };
+        let unsure = ambiguous(filter, &above)? || ambiguous(&by_name, &below)?;
+        return Ok((!unsure).then_some(by_name));
+    };
+    let mut found = true;
+    // Upwards, so that what takes a column's place is not looked at again.
+    let filter = Arc::clone(filter)
+        .transform_up(|e| {
+            let Some(column) = e.downcast_ref::<Column>() else {
+                return Ok(Transformed::no(e));
+            };
+            match columns.get(column.index()) {
+                Some(Some(below)) => Ok(Transformed::yes(Arc::clone(below))),
+                _ => {
+                    found = false;
+                    Ok(Transformed::no(e))
+                }
+            }
+        })
+        .data()?;
+    Ok(found.then_some(filter))
+}
+
+/// The names that more than one column of `plan` has.
+fn repeated_names(plan: &Arc<dyn ExecutionPlan>) -> HashSet<String> {
+    let schema = plan.schema();
+    let mut seen = HashSet::new();
+    schema
+        .fields()
+        .iter()
+        .filter(|f| !seen.insert(f.name()))
+        .map(|f| f.name().clone())
+        .collect()
+}
+
+/// What an operator's columns are in terms of one of its inputs.
+enum Below {
+    /// For each column of the operator, the expression over the input's
+    /// columns that has its value, if there is one.
+    Known(Vec<Option<Filter>>),
+    Unknown,
+}
+
+/// The columns of `node` as expressions over its input number `at`.
+fn columns_below(node: &dyn ExecutionPlan, at: usize) -> Below {
+    let children = node.children();
+    let input = children[at].schema();
+    let column = |i: usize| -> Option<Filter> {
+        let field = input.fields().get(i)?;
+        Some(Arc::new(Column::new(field.name(), i)))
+    };
+    let projected = |columns: Vec<Option<Filter>>, projection: Option<&[usize]>| match projection {
+        Some(kept) => kept
+            .iter()
+            .map(|&i| columns.get(i).cloned().flatten())
+            .collect(),
+        None => columns,
+    };
+    if let Some(projection) = node.downcast_ref::<ProjectionExec>() {
+        let exprs = projection.expr().iter();
+        return Below::Known(exprs.map(|e| Some(Arc::clone(&e.expr))).collect());
+    }
+    if let Some(filter) = node.downcast_ref::<FilterExec>() {
+        let columns = (0..input.fields().len()).map(column).collect();
+        return Below::Known(projected(columns, filter.projection().as_deref()));
+    }
+    if let Some(aggregate) = node.downcast_ref::<AggregateExec>() {
+        // Its keys come first. One that is computed has no column below, and
+        // a second stage reads the keys of the first.
+        let keys = aggregate.group_expr().expr().iter();
+        return Below::Known(
+            keys.map(|(e, _)| e.is::<Column>().then(|| Arc::clone(e)))
+                .collect(),
+        );
+    }
+    if let Some(join) = node.downcast_ref::<HashJoinExec>() {
+        let columns = join_columns_below(join, at, &column);
+        return Below::Known(projected(columns, join.projection.as_deref()));
+    }
+    let schema = node.schema();
+    let same = schema.fields().len() == input.fields().len()
+        && (node.is::<UnionExec>()
+            || children.len() == 1
+                && schema
+                    .fields()
+                    .iter()
+                    .zip(input.fields())
+                    .all(|(a, b)| a.name() == b.name()));
+    match same {
+        true => Below::Known((0..input.fields().len()).map(column).collect()),
+        false => Below::Unknown,
+    }
+}
+
+/// [`columns_below`] of a hash join, before its projection: the left input's
+/// columns, then the right's, or one of them for a semi, anti or mark join.
+fn join_columns_below(
+    join: &HashJoinExec,
+    at: usize,
+    column: &dyn Fn(usize) -> Option<Filter>,
+) -> Vec<Option<Filter>> {
+    use JoinType::*;
+    let left = join.left().schema().fields().len();
+    let right = join.right().schema().fields().len();
+    // The keys that equal a key of the side a semi join gives.
+    let equal_key = |i: usize, of_left: bool| {
+        join.on().iter().find_map(|(l, r)| {
+            let (key, other) = if of_left { (l, r) } else { (r, l) };
+            let key = key.downcast_ref::<Column>()?;
+            (key.index() == i).then(|| Arc::clone(other))
+        })
+    };
+    let all = |n: usize| (0..n).map(column).collect::<Vec<_>>();
+    match (join.join_type(), at) {
+        (Inner | Left | Right | Full, 0) => {
+            let mut columns = all(left);
+            columns.resize(left + right, None);
+            columns
+        }
+        (Inner | Left | Right | Full, _) => {
+            let mut columns = vec![None; left];
+            columns.extend(all(right));
+            columns
+        }
+        (LeftSemi | LeftAnti | LeftMark, 0) => all(left),
+        (RightSemi | RightAnti | RightMark, 1) => all(right),
+        (LeftSemi, _) => (0..left).map(|i| equal_key(i, true)).collect(),
+        (RightSemi, _) => (0..right).map(|i| equal_key(i, false)).collect(),
+        (LeftAnti | LeftMark | RightAnti | RightMark, _) => Vec::new(),
+    }
+}

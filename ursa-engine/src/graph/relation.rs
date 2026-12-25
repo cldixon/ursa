@@ -47,6 +47,7 @@
 //! the message: `hop(seeds =>) must be node ids of graph 'karate', which are
 //! integers; got 'a'`.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -70,14 +71,13 @@ use datafusion::logical_expr::planner::{
 use datafusion::logical_expr::simplify::SimplifyContext;
 use datafusion::logical_expr::TableSource;
 use datafusion::logical_expr::{
-    EmptyRelation, Expr, ExprSchemable, Extension, LogicalPlan, LogicalPlanBuilder,
+    EmptyRelation, Expr, ExprSchemable, Extension, Literal as _, LogicalPlan, LogicalPlanBuilder,
 };
 use datafusion::optimizer::simplify_expressions::ExprSimplifier;
 use datafusion::sql::sqlparser::ast::{
     self, visit_expressions_mut, FunctionArg, FunctionArgExpr, FunctionArgOperator,
     FunctionArguments, TableFactor, TableFunctionArgs, UnaryOperator, Value, Visit, VisitMut,
 };
-use datafusion::sql::sqlparser::dialect::GenericDialect;
 use datafusion::sql::sqlparser::parser::Parser;
 use datafusion::sql::sqlparser::tokenizer::Token;
 use futures::FutureExt;
@@ -96,7 +96,7 @@ use super::node::{
     WEIGHTED_DESTINATION, WEIGHTED_SOURCE,
 };
 use super::partition::{self, Partition};
-use super::path_search::{PathColumns, PathSearchNode, Search};
+use super::path_search::{EdgeFilter, PathColumns, PathSearchNode, Search};
 use super::provenance;
 use super::schema_metadata::SchemaMetadataNode;
 use super::traversal::{
@@ -162,6 +162,27 @@ const OUTSIDE_REFERENCE: &str = "in GRAPH_TABLE: a GRAPH_TABLE cannot refer to t
 const ALGORITHMS_SIGNATURE: &str =
     "algorithms(<graph>, degree(direction => 'both'), community => louvain(seed => 1), ...)";
 
+thread_local! {
+    /// Whether the relation being planned is inside a `GRAPH_TABLE`'s
+    /// pattern: DataFusion plans a statement on one thread, start to end.
+    static IN_PATTERN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Sets [`IN_PATTERN`] until it is dropped.
+struct InPattern(bool);
+
+impl InPattern {
+    fn set(inside: bool) -> Self {
+        Self(IN_PATTERN.replace(inside))
+    }
+}
+
+impl Drop for InPattern {
+    fn drop(&mut self) {
+        IN_PATTERN.set(self.0);
+    }
+}
+
 impl RelationPlanner for GraphFunctions {
     fn plan_relation(
         &self,
@@ -178,6 +199,10 @@ impl RelationPlanner for GraphFunctions {
                     return Err(plan(OUTSIDE_REFERENCE.to_string()));
                 }
             }
+        }
+        // A table a subquery inside a pattern reads (URSA-34).
+        if IN_PATTERN.get() && matches!(&relation, TableFactor::Table { args: None, .. }) {
+            return self.plan_pattern_table(relation, context);
         }
         // `LATERAL connected_components(g, exclude => h.id)`: a graph
         // function whose arguments may read the tables before it (URSA-131).
@@ -1985,6 +2010,7 @@ impl GraphFunctions {
         };
         let pattern = super::pattern::parse(&body)?;
         let graph = self.graph(&pattern.graph)?;
+        let _inside = InPattern::set(true);
         let analysis = self.analyze(&pattern, &graph, context)?;
         let plan = match analysis.usage == super::pattern::Usage::default() {
             true => self.plan_match(&pattern, &graph, &analysis, context)?,
@@ -2019,6 +2045,61 @@ impl GraphFunctions {
         Ok(RelationPlanning::Planned(Box::new(PlannedRelation::new(
             plan, alias,
         ))))
+    }
+
+    /// The table `relation`, which a subquery inside a `GRAPH_TABLE`'s
+    /// pattern reads (URSA-34).
+    ///
+    /// DataFusion looks up the tables a statement names before it plans it,
+    /// and the pattern is a string to it, so a table named only there is not
+    /// among them. The name is planned as in any query first, so a `WITH`
+    /// query in scope is found before a table of its name; only when that
+    /// fails is the table looked for in the session's catalogs.
+    fn plan_pattern_table(
+        &self,
+        relation: TableFactor,
+        context: &mut dyn RelationPlannerContext,
+    ) -> Result<RelationPlanning> {
+        let planned = |plan, alias| {
+            Ok(RelationPlanning::Planned(Box::new(PlannedRelation::new(
+                plan, alias,
+            ))))
+        };
+        let not_named = {
+            let _default = InPattern::set(false);
+            match context.plan(relation.clone()) {
+                Ok(plan) => return planned(plan, None),
+                Err(e) => e,
+            }
+        };
+        let TableFactor::Table { name, alias, .. } = relation else {
+            return Err(not_named);
+        };
+        let table = context.object_name_to_table_reference(name)?;
+        if context
+            .context_provider()
+            .get_table_source(table.clone())
+            .is_ok()
+        {
+            return Err(not_named); // it was found: the error is another
+        }
+        let source = match self.table_source(&table, &*context) {
+            Ok(source) => source,
+            Err(_) if crate::paths::looks_like_location(table.table()) => {
+                return Err(plan(format!(
+                    "in GRAPH_TABLE: a subquery inside the pattern cannot open the file '{0}' itself; create a view over it (CREATE VIEW v AS SELECT * FROM '{0}') and read that",
+                    table.table()
+                )))
+            }
+            Err(_) => return Err(not_named),
+        };
+        if let Ok(provider) = source_as_provider(&source) {
+            crate::database::check_available(provider.as_ref())?;
+        }
+        planned(
+            LogicalPlanBuilder::scan(table, source, None)?.build()?,
+            alias,
+        )
     }
 
     /// A table of `graph`, as a source to plan a scan of.
@@ -2427,6 +2508,15 @@ impl GraphFunctions {
                 }
                 _ => None,
             };
+            let filter = segment
+                .condition
+                .as_ref()
+                .map(|condition| {
+                    let table = source_of(&segment.edges, context)?;
+                    let scan = LogicalPlanBuilder::scan(segment.edges.clone(), table, None)?;
+                    edge_filter(pattern, graph, lowered, segment, condition, scan, context)
+                })
+                .transpose()?;
             let node = PathSearchNode::try_new(
                 graph.name.clone(),
                 Search {
@@ -2447,7 +2537,8 @@ impl GraphFunctions {
                 segment.known_only,
                 source,
                 destination,
-            )?;
+            )?
+            .with_filter(filter);
             searches.push(
                 LogicalPlanBuilder::from(LogicalPlan::Extension(Extension {
                     node: Arc::new(node),
@@ -2866,7 +2957,7 @@ fn path_functions<V: VisitMut>(
 /// One SQL expression, as written in a GRAPH_TABLE pattern: all of `text`
 /// (#409; the pattern's parser reports leftover text with its position).
 fn parse_sql_expr(text: &str) -> Result<ast::Expr> {
-    Parser::new(&GenericDialect {})
+    Parser::new(&crate::UrsaDialect::default())
         .try_with_sql(text)
         .and_then(|mut p| {
             let expr = p.parse_expr()?;
@@ -2878,7 +2969,7 @@ fn parse_sql_expr(text: &str) -> Result<ast::Expr> {
 
 /// The `COLUMNS` list, as SQL select items: all of `text`.
 fn parse_select_items(text: &str) -> Result<Vec<ast::SelectItem>> {
-    Parser::new(&GenericDialect {})
+    Parser::new(&crate::UrsaDialect::default())
         .try_with_sql(text)
         .and_then(|mut p| {
             let items = p.parse_comma_separated(Parser::parse_select_item)?;
@@ -2886,6 +2977,143 @@ fn parse_select_items(text: &str) -> Result<Vec<ast::SelectItem>> {
             Ok(items)
         })
         .map_err(|e| plan(format!("in GRAPH_TABLE: {e} in COLUMNS ({text})")))
+}
+
+/// The condition written in the searched edge of `segment`, over `edges`, a
+/// scan of its edge table: the edge rows, each with a weight that says whether
+/// it satisfies the condition (see [`EdgeFilter`]).
+///
+/// It is read of one edge at a time, so it may read only the edge's own
+/// properties: anything else (a node, another variable, the edge before it, a
+/// subquery, an aggregate) is refused.
+fn edge_filter(
+    pattern: &super::pattern::Pattern,
+    graph: &PropertyGraph,
+    lowered: &super::pattern::Lowered,
+    segment: &super::pattern::Segment,
+    condition: &super::pattern::EdgeCondition,
+    edges: LogicalPlanBuilder,
+    context: &mut dyn RelationPlannerContext,
+) -> Result<EdgeFilter> {
+    let edge = segment.edge.as_str();
+    let named = !edge.starts_with("__ursa_");
+    let shown = if named { edge } else { "e" };
+    let mut expr = parse_sql_expr(&condition.sql)?;
+    super::predicates::rewrite(&mut expr, lowered, graph, context)?;
+    let others: BTreeSet<&str> = lowered
+        .variables
+        .iter()
+        .map(|v| v.var.as_str())
+        .filter(|v| *v != edge)
+        .collect();
+    let normalize = |i: &ast::Ident| context.normalize_ident(i.clone());
+    let refused = expr.visit(&mut OwnColumns {
+        edge: shown,
+        others: &others,
+        normalize: &normalize,
+    });
+    if let ControlFlow::Break(why) = refused {
+        return Err(plan(format!("in GRAPH_TABLE: {why}")));
+    }
+    // The endpoints under names of their own, then the edge's properties.
+    let mut columns: Vec<Expr> = [
+        (&segment.source, WEIGHTED_SOURCE),
+        (&segment.destination, WEIGHTED_DESTINATION),
+    ]
+    .into_iter()
+    .map(|(name, alias)| Expr::Column(Column::new(Some(segment.edges.clone()), name)).alias(alias))
+    .collect();
+    match &condition.columns {
+        None => columns.extend(edges.schema().iter().map(|(q, f)| {
+            Expr::Column(Column::new(q.cloned(), f.name())).alias(f.name().as_str())
+        })),
+        Some(properties) => columns.extend(properties.iter().map(|(column, name)| {
+            Expr::Column(Column::new(Some(segment.edges.clone()), column)).alias(name)
+        })),
+    }
+    let edges = edges.project(columns)?.alias(edge)?.build()?;
+    let satisfied = context
+        .sql_to_expr(expr, edges.schema())
+        .map_err(|e| explain_field_error(e, pattern, &edges))?;
+    let over_rows = datafusion::common::tree_node::TreeNode::exists(&satisfied, |e| {
+        Ok(matches!(
+            e,
+            Expr::AggregateFunction(_) | Expr::WindowFunction(_)
+        ))
+    })?;
+    if over_rows {
+        return Err(plan(format!(
+            "in GRAPH_TABLE: the condition in edge '{shown}' of a quantified or searched path is read of one edge at a time, so it cannot aggregate; for a total over a path, return edges(p) and aggregate outside the GRAPH_TABLE"
+        )));
+    }
+    let data_type = satisfied.get_type(edges.schema())?;
+    if !matches!(data_type, DataType::Boolean | DataType::Null) {
+        return Err(plan(format!(
+            "in GRAPH_TABLE: the condition in edge '{shown}' must be true or false, as {shown}.weight > 1; '{}' is {data_type}",
+            condition.sql
+        )));
+    }
+    let end = |name: &str| Expr::Column(Column::new(Some(edge), name));
+    // A condition that is NULL does not hold.
+    let weight = datafusion::logical_expr::when(cast(satisfied, DataType::Boolean), 1.0f64.lit())
+        .otherwise(0.0f64.lit())?;
+    let edges = LogicalPlanBuilder::from(edges)
+        .project(vec![
+            end(WEIGHTED_SOURCE).alias(WEIGHTED_SOURCE),
+            end(WEIGHTED_DESTINATION).alias(WEIGHTED_DESTINATION),
+            weight.alias(weight_column(0)),
+        ])?
+        .build()?;
+    Ok(EdgeFilter {
+        edges: Arc::new(edges),
+        written: condition.sql.clone(),
+    })
+}
+
+/// Finds what the condition of a searched edge may not read: it breaks with
+/// the refusal, which says what to write instead.
+struct OwnColumns<'a> {
+    /// The edge variable.
+    edge: &'a str,
+    /// The pattern's other variables.
+    others: &'a BTreeSet<&'a str>,
+    normalize: &'a dyn Fn(&ast::Ident) -> String,
+}
+
+impl ast::Visitor for OwnColumns<'_> {
+    type Break = String;
+
+    fn pre_visit_query(&mut self, _query: &ast::Query) -> ControlFlow<String> {
+        let e = self.edge;
+        ControlFlow::Break(format!(
+            "the condition in edge '{e}' of a quantified or searched path cannot hold a subquery yet; filter the edges in a view (CREATE VIEW kept AS SELECT * FROM … WHERE …) and define a graph over it"
+        ))
+    }
+
+    fn pre_visit_expr(&mut self, expr: &ast::Expr) -> ControlFlow<String> {
+        let e = self.edge;
+        let variable = match expr {
+            ast::Expr::Identifier(ident) => (self.normalize)(ident),
+            ast::Expr::CompoundIdentifier(parts) => (self.normalize)(&parts[0]),
+            ast::Expr::Function(f) => {
+                let name = f.name.to_string().to_lowercase();
+                if matches!(name.as_str(), "prev" | "previous" | "next") {
+                    return ControlFlow::Break(format!(
+                        "{}() is not supported: the condition in edge '{e}' of a quantified or searched path is read of one edge at a time, so it cannot compare neighbouring edges; for a path of a few edges, write each edge, as (a)-[e1]->(b)-[e2 WHERE e2.ts > e1.ts]->(c)",
+                        name.to_uppercase()
+                    ));
+                }
+                return ControlFlow::Continue(());
+            }
+            _ => return ControlFlow::Continue(()),
+        };
+        match self.others.contains(variable.as_str()) {
+            true => ControlFlow::Break(format!(
+                "the condition in edge '{e}' of a quantified or searched path reads '{variable}', but it can read only the edge's own columns, as {e}.weight; put a condition on a node in the node, as (a WHERE a.id = 1), and compare a path's ends in the pattern's WHERE"
+            )),
+            false => ControlFlow::Continue(()),
+        }
+    }
 }
 
 /// The error for `graph_table(…)` called other than as Ursa's parser writes it.
@@ -3573,23 +3801,6 @@ fn explain_field_error(
             _ => None,
         }
     }
-    fn plan_message(e: &DataFusionError) -> Option<&str> {
-        match e {
-            DataFusionError::Plan(message) => Some(message),
-            DataFusionError::Diagnostic(_, e) | DataFusionError::Context(_, e) => plan_message(e),
-            _ => None,
-        }
-    }
-    // A subquery's table that the statement does not name (#414, B4).
-    if let Some(table) = plan_message(&e)
-        .and_then(|m| m.strip_prefix("table '"))
-        .and_then(|m| m.strip_suffix("' not found"))
-    {
-        let table = table.rsplit('.').next().unwrap_or(table);
-        return plan(format!(
-            "in GRAPH_TABLE: a subquery inside the pattern reads table '{table}', which the statement does not name outside the GRAPH_TABLE; for now such a subquery sees only the tables the statement names: join the GRAPH_TABLE's columns to '{table}' instead, or name it in the statement too"
-        ));
-    }
     let Some(SchemaError::FieldNotFound { field, .. }) = schema_error(&e) else {
         return e;
     };
@@ -3618,6 +3829,7 @@ fn explain_field_error(
             .iter()
             .filter(|(q, _)| q.is_some_and(|q| q.table() == var))
             .map(|(_, f)| f.name().as_str())
+            .filter(|name| ![WEIGHTED_SOURCE, WEIGHTED_DESTINATION].contains(name))
             .collect();
         properties.sort();
         properties.dedup();
@@ -3658,7 +3870,9 @@ fn explain_field_error(
     let kind = if nodes.contains(&var) {
         "node"
     } else if edges.contains(&var) {
-        if let Some(refusal) = several_edges(pattern, &var) {
+        // Its properties are in reach of its own condition alone.
+        let refusal = several_edges(pattern, &var);
+        if let Some(refusal) = refusal.filter(|_| properties_of(&var).is_empty()) {
             return refusal;
         }
         "edge"

@@ -217,10 +217,14 @@ impl Rewriter {
                     .map(|&i| format!("{} IS NULL", value(i)))
                     .collect::<Vec<_>>()
                     .join(" AND ");
-                conditions.push(format!(
-                    "NOT {}",
-                    exists(&format!("{null} AND {}", equal(&other)))
-                ));
+                // The test for NULL is part of the key: as a condition beside
+                // it, it would be read for every pair of rows with that key.
+                let equal = other
+                    .iter()
+                    .map(|&i| format!("{} = CASE WHEN {null} THEN {} END", column(i), value(i)))
+                    .collect::<Vec<_>>()
+                    .join(" AND ");
+                conditions.push(format!("NOT {}", exists(&equal)));
             }
             // A left row of NULLs only: any row at all.
             let not_all_null = all

@@ -36,7 +36,7 @@ use datafusion::dataframe::DataFrame;
 use datafusion::datasource::file_format::arrow::ArrowFormat;
 use datafusion::datasource::file_format::csv::{CsvFormat, CsvSerializer};
 use datafusion::datasource::file_format::file_type_to_format;
-use datafusion::datasource::file_format::json::{JsonFormat, JsonSerializer};
+use datafusion::datasource::file_format::json::JsonFormat;
 use datafusion::datasource::file_format::parquet::ParquetFormat;
 use datafusion::datasource::file_format::write::BatchSerializer;
 use datafusion::datasource::listing::ListingTable;
@@ -323,9 +323,9 @@ impl Writer {
                     bytes.extend_from_slice(&serializer.serialize(batch, i == 0)?);
                 }
             }
-            // One object a line, as DataFusion writes JSON.
+            // One object a line, with every column.
             Writer::Json => {
-                let serializer = JsonSerializer::new();
+                let serializer = crate::json_nulls::JsonLines;
                 for (i, batch) in batches.into_iter().enumerate() {
                     bytes.extend_from_slice(&serializer.serialize(batch, i == 0)?);
                 }
