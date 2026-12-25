@@ -38,11 +38,13 @@
     "test:console-history": "bun tests/console-history.ts",
     "test:console-record": "bun tests/console-record.ts",
     "test:console-inspector": "bun tests/console-inspector.ts",
+    "test:console-metrics": "bun tests/console-metrics.ts",
     "test:console-paired": "bun tests/console-paired.ts",
     "test:console-workspace": "bun tests/console-workspace.ts",
     "test:console-log": "bun tests/console-log.ts",
     "test:console-demo-airlines": "bun tests/console-demo-airlines.ts",
     "test:console-demo-airlines-params": "bun tests/console-demo-airlines-params.ts",
+    "test:console-demo-ownership": "bun tests/console-demo-ownership.ts",
     "test:console-all": "bun tests/console-all.ts",
     "preview": "bun scripts/preview.ts"
   }

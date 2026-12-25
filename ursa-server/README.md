@@ -110,7 +110,8 @@ an agent's SQL can write files under the root and change the database.
 | `catalog`, `sources` | the tables and graphs; the files under the root |
 | `clients`, `graphs`, `selection` | who is here, the graph tabs, the nodes the human selected, by key |
 | `graph_open`, `graph_explore`, `graph_find`, `graph_close` | draws in tabs of the agent's own; marks nodes in any tab |
-| `note`, `finding`, `propose`, `withdraw` | speaks, posts a claim with its evidence, proposes a step on the human's tab, takes the proposal back |
+| `note`, `finding`, `propose`, `withdraw` | speaks, posts a claim with its evidence and its key number, proposes a step on the human's tab, takes the proposal back |
+| `title` | names the session, for everyone in it |
 | `record`, `wait_for_human` | what everyone ran and said; the human's next note or decision |
 
 - **The human in control:** the session refuses an agent's step on a tab it

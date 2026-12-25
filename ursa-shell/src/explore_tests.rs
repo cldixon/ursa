@@ -811,3 +811,132 @@ async fn path_adds_a_shortest_path_and_highlights_it() {
         "{sql}"
     );
 }
+
+/// Each pinned node's key and place, sorted: what a view reads of a result.
+fn pinned(host: &Host) -> Vec<(i64, f32, f32)> {
+    let session = host.session();
+    let Some((x, y)) = session.pins() else {
+        return Vec::new();
+    };
+    let mut out: Vec<_> = (0..x.len())
+        .filter(|&i| !x[i].is_nan())
+        .map(|i| (int(session.result(), i as u32), x[i], y[i]))
+        .collect();
+    out.sort_by_key(|p| p.0);
+    out
+}
+
+/// `.pin ID AT x y` (URSA-28): the pins are the session's, reach the view as
+/// a delta, stay through an expansion, and are undone and redone.
+#[tokio::test]
+async fn pins_stay_through_expansions_and_are_undone() {
+    let mut host = Host::karate().await;
+    host.says(".graph SELECT * FROM hop(karate, seeds => [0], steps => 1, direction => 'both')")
+        .await;
+    let first = host.session().result().to_bytes();
+    assert_eq!(
+        host.says(".unpin 2").await,
+        "Nothing changed: no node is pinned"
+    );
+    assert_eq!(
+        host.says(".pin 2 AT -12.5 40").await,
+        "Pinned 2 at -12.5, 40"
+    );
+    assert_eq!(pinned(&host), [(2, -12.5, 40.0)]);
+    assert_eq!(
+        host.says(".pin 2 at -12.5 40").await,
+        "Nothing changed: 2 is already pinned there"
+    );
+
+    // New nodes are not pinned, and the pin is where it was.
+    host.says(".expand 31").await;
+    assert_eq!(pinned(&host), [(2, -12.5, 40.0)]);
+    host.shows(&host.nodes()).await;
+
+    // Pinned where it is drawn: no place. And several at once, one step.
+    assert_eq!(host.says(".pin 33").await, "Pinned 33 where it is");
+    assert_eq!(
+        host.says(".pin 0 AT 1 2 2 AT 3 4 33").await,
+        "Pinned 3 nodes"
+    );
+    let inf = f32::INFINITY;
+    assert_eq!(
+        pinned(&host),
+        [(0, 1.0, 2.0), (2, 3.0, 4.0), (33, inf, inf)]
+    );
+
+    assert_eq!(host.says(".unpin 0").await, "Unpinned 0");
+    assert_eq!(
+        host.says(".unpin 0").await,
+        "Nothing changed: 0 is not pinned"
+    );
+    assert_eq!(host.says(".unpin all").await, "Unpinned 2 nodes");
+    assert_eq!(pinned(&host), []);
+    assert_eq!(host.says(".undo").await, "Undid .unpin all");
+    assert_eq!(pinned(&host).len(), 2);
+    assert_eq!(host.says(".redo").await, "Redid .unpin all");
+    assert_eq!(pinned(&host), []);
+    let history = host.says(".graph history").await;
+    assert!(
+        history.contains(".pin 2 AT -12.5 40") && history.contains("pins only"),
+        "{history}"
+    );
+
+    // Every step undone: the first drawing, to the byte.
+    for _ in 0..6 {
+        host.says(".undo").await;
+    }
+    assert_eq!(host.says(".undo").await, "Nothing to undo");
+    assert_eq!(host.session().result().to_bytes(), first);
+    assert_eq!(host.view.as_ref().unwrap().to_bytes(), first);
+}
+
+#[tokio::test]
+async fn pins_that_cannot_be_say_why() {
+    let mut host = Host::karate().await;
+    host.says(".graph karate").await;
+    host.says(".hide 5").await;
+    for (line, why) in [
+        (".pin", "usage: .pin ID [AT x y]…"),
+        (".pin 3 AT 1", "AT takes two numbers"),
+        (".pin 3 AT 1 inf", "AT takes two numbers"),
+        (".pin 3 AT a b", "AT takes two numbers"),
+        (".pin 99", "no node '99'"),
+        (".pin 5", "node 5 is hidden; .show 5 first"),
+        (".unpin", "usage: .unpin ID… or .unpin all"),
+        (".hide others", "usage: .hide others ID…"),
+        (".hide others 99", "no node '99'"),
+    ] {
+        let (out, err) = host.run(line).await;
+        assert!(out.is_empty() && err.contains(why), "{line}: {out} {err}");
+    }
+    assert_eq!(host.session().steps().len(), 1);
+    let mut host = Host::karate().await;
+    host.says(".graph karate GROUP BY club").await;
+    let (_, err) = host.run(".pin group:0").await;
+    assert!(err.contains("cannot be pinned"), "{err}");
+}
+
+/// `.hide others ID…` keeps only the nodes named; the rest come back.
+#[tokio::test]
+async fn hide_others_keeps_only_the_nodes_named() {
+    let mut host = Host::karate().await;
+    host.says(".graph karate").await;
+    let said = host.says(".hide others 0 1 2").await;
+    assert!(said.starts_with("-31 nodes, "), "{said}");
+    host.shows(&[0, 1, 2]).await;
+    assert_eq!(
+        host.says(".hide OTHERS 0 1 2").await,
+        "Nothing changed: no other node is shown"
+    );
+    host.says(".undo").await;
+    assert_eq!(host.nodes().len(), 34);
+
+    // Of a grouped drawing: a group kept keeps the members it has open.
+    let mut host = Host::karate().await;
+    host.says(".graph karate GROUP BY club").await;
+    host.says(".expand group:0").await;
+    let shown = host.session().shown().0;
+    host.says(".hide others group:0").await;
+    assert_eq!(host.session().shown().0, shown - 1);
+}

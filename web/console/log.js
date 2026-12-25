@@ -243,6 +243,8 @@ export function mountLog({ layout, results, paired, session }) {
    */
   async function show(e, wanted = null, { shown = false } = {}) {
     if (!inLog()) return;
+    // Its key number, if it is a finding with one, is drawn on its graph.
+    results.annotate?.(e.finding?.id ?? null);
     const mine = ++turn;
     entry = e;
     view = wanted ?? first(e);
@@ -329,8 +331,8 @@ export function mountLog({ layout, results, paired, session }) {
     if (e.detail && inLog()) requestAnimationFrame(nameAbout);
     // (It does not bubble.)
   }, true);
-  // `i` in the graph goes to the Inspector: opened first.
-  $("results").addEventListener("keydown", (e) => e.key === "i" && !e.ctrlKey && !e.metaKey && !e.altKey && e.target.matches?.("canvas") && inLog() && openAbout(true), true);
+  // `i` in the graph, or its menu's Inspect, goes to the Inspector: opened first.
+  $("results").addEventListener("graphinspect", () => inLog() && openAbout(true));
 
   // ---------------------------------------------------------------- the rail
 
@@ -369,6 +371,20 @@ export function mountLog({ layout, results, paired, session }) {
   }
   session.on("connect", identity);
   identity();
+
+  // ---------------------------------------------------------------- the legend
+
+  // The line about the graph stands above its legend, whose categories may take
+  // several lines: log.css has its height from here.
+  let legend = null;
+  const legendSize = new ResizeObserver(([{ target }]) => target.offsetHeight && $("main").style.setProperty("--graph-legend-height", `${target.offsetHeight}px`));
+  results.on("drawing", () => {
+    const now = results.pane()?.element.querySelector(".graph-legend") ?? null;
+    if (now === legend) return;
+    legendSize.disconnect();
+    legend = now;
+    if (legend) legendSize.observe(legend);
+  });
 
   // ---------------------------------------------------------------- the layout
 

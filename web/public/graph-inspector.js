@@ -92,7 +92,7 @@ export function whereOf(keys) {
 }
 
 /** A node's id as an explore command's word: quoted when it is not one word. */
-const word = (id) => (/^[\w.:@-]+$/.test(id) && id !== "--sql" ? id : `'${String(id).replace(/'/g, "''")}'`);
+export const word = (id) => (/^[\w.:@-]+$/.test(id) && !/^(--sql|all|others|at)$/i.test(id) ? id : `'${String(id).replace(/'/g, "''")}'`);
 
 /**
  * The `.path` command between two drawn nodes (each {key}): it adds one
@@ -111,7 +111,10 @@ export function pathCommand(from, to) {
  *   fetchNeighbours(subject) -> Promise of how many neighbours a node has in
  *                            the whole graph, or null
  *   run(command)          run a command (the pane's commands sink)
- *   pin(index)            pin a node, or unpin it; returns whether it is pinned now
+ *   pin(index)            pin a node, or unpin it: `pinned(on)` says so once it is
+ *   path                  {from}: the node a path starts from, once "path from here"
+ *                         was chosen ({key, type, graph}, or null), shared with the
+ *                         host's own menu
  *   select(index)         select a node alone (an edge's end)
  *   onLeave()             Esc was pressed in the panel: take the focus back
  *   onShow({kind, title}) the panel shows a new subject
@@ -183,7 +186,9 @@ export function createInspector(host) {
   // Bumped by every show and close: an answer for an older subject is dropped.
   let seq = 0;
   // The node a path starts from, once "path from here" was pressed: {key, type, graph}.
-  let pathFrom = null;
+  const path = host.path ?? { from: null };
+  // The button that pins the node shown.
+  let pinButton = null;
 
   /** A list of name and value lines; `tools(name, value)` may give buttons for one. */
   const properties = (pairs, tools) => {
@@ -298,37 +303,35 @@ export function createInspector(host) {
 
     const actions = el("div", "inspector-actions");
     // What a command names it by: its key, or a group's "group:3".
-    const key = subject.id ?? subject.key;
+    const key = isGroup ? subject.id : word(subject.key);
     if (subject.group === "open") actions.append(button("collapse", `Close this group (.collapse ${key})`, () => host.run(`.collapse ${key}`)));
     else if (isGroup) actions.append(button("expand", `Open this group: its members, in its disc (.expand ${key})`, () => host.run(`.expand ${key}`)));
     else if (!subject.group) actions.append(button("expand", `Add this node's neighbours (.expand ${key})`, () => host.run(`.expand ${key}`)));
     actions.append(button("hide", `Take this ${isGroup ? "group" : "node"} out of the view (.hide ${key})`, () => host.run(`.hide ${key}`)));
-    const pin = button(subject.pinned ? "unpin" : "pin", "Mark this node with a pin", () => {
-      const on = host.pin(subject.index);
-      pin.textContent = on ? "unpin" : "pin";
-      pin.setAttribute("aria-pressed", String(on));
-      shown.pinned = on;
-    });
-    pin.setAttribute("aria-pressed", String(!!subject.pinned));
-    actions.append(pin);
+    // (A grouped drawing's nodes are placed by their groups: no pins.)
+    if (!subject.group) {
+      pinButton = button("pin", "Hold this node where it is (.pin); dragging a node pins it too", () => host.pin(subject.index));
+      actions.append(pinButton);
+      pinned(!!subject.pinned);
+    }
     if (subject.graph !== null && !isGroup) {
-      const here = { key, type: subject.keyType, graph: subject.graph };
-      if (pathFrom && pathFrom.graph === subject.graph && pathFrom.key !== key) {
-        const from = pathFrom;
+      const here = { key: subject.key, type: subject.keyType, graph: subject.graph };
+      if (path.from && path.from.graph === subject.graph && path.from.key !== here.key) {
+        const from = path.from;
         actions.append(
           button(`path from ${from.key} to here`, `Add the shortest path from ${from.key} to ${key}, highlighted (.path)`, () => {
-            pathFrom = null;
+            path.from = null;
             host.run(pathCommand(from, here));
           }),
         );
       }
       const start = button("path from here", "Then select another node, and draw the shortest path to it", () => {
-        pathFrom = here;
+        path.from = here;
         start.textContent = "path from here: select the other end";
         start.disabled = true;
         shown.pathFrom = key;
       });
-      if (pathFrom?.key === key && pathFrom.graph === subject.graph) {
+      if (path.from?.key === here.key && path.from.graph === subject.graph) {
         start.textContent = "path from here: select the other end";
         start.disabled = true;
       }
@@ -374,7 +377,7 @@ export function createInspector(host) {
       ]),
     );
     const actions = el("div", "inspector-actions");
-    const keys = nodes.map((n) => n.id ?? n.key).join(" ");
+    const keys = nodes.map((n) => (n.id && n.id !== n.key ? n.id : word(n.key))).join(" ");
     actions.append(button("hide", "Take these nodes out of the view", () => host.run(`.hide ${keys}`)));
     if (nodes.length === 2 && subject.graph !== null) {
       const [a, b] = nodes.map((n) => ({ key: n.key, type: n.keyType }));
@@ -409,8 +412,17 @@ export function createInspector(host) {
     shown.count = nodes.length;
   };
 
+  /** Whether the node shown is pinned: its button says what it does now. */
+  function pinned(on) {
+    if (!pinButton || !shown) return;
+    pinButton.textContent = on ? "unpin" : "pin";
+    pinButton.setAttribute("aria-pressed", String(on));
+    shown.pinned = on;
+  }
+
   /** Show `subject`, replacing what was shown. */
   function show(subject) {
+    pinButton = null;
     const mine = ++seq;
     const started = performance.now();
     shown = { kind: subject.kind, index: subject.index ?? null, rows: null, table: null, note: null, sql: null, rowMs: null, engineMs: null };
@@ -444,6 +456,7 @@ export function createInspector(host) {
     element: root,
     show,
     close,
+    pinned,
     /** Move the focus into the panel, if it is open. Returns whether it did. */
     focus() {
       if (root.hidden) return false;

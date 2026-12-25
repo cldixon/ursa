@@ -2,6 +2,7 @@
    log's canvas, or first in the workspace tab's tools. */
 
 .params { flex: none; display: flex; align-items: center; gap: 14px; min-width: 0; }
+.params:empty { display: none; }
 .canvas-head .params { margin: 0 6px; }
 
 .params-slider { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 12.5px; cursor: pointer; }

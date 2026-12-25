@@ -33,6 +33,20 @@ function askedName(columns, name, suffix) {
   return asked !== null && columns.some((c) => c.name === asked) ? asked : name;
 }
 
+/**
+ * The node columns the explore session keeps its pins in (ursa-engine's
+ * graph::view::session, `.pin ID AT x y`): null for a node that is not
+ * pinned, infinite for one pinned wherever it is drawn.
+ */
+const PIN_X = "pin x";
+const PIN_Y = "pin y";
+
+/** The pins of `columns`, {x, y} (a value a node each), or null before the first. */
+function pinsOf(columns) {
+  const [x, y] = [PIN_X, PIN_Y].map((name) => columns.find((c) => c.name === name && c.type === "f32")?.values);
+  return x && y ? { x, y } : null;
+}
+
 /** An edge with no known row in its table (UGR's `edges.rows`). */
 const NO_ROW = 0xffffffffffffffffn;
 
@@ -81,6 +95,8 @@ function valuesOf(columns, i) {
  *                  where the engine did not know it) and its edge columns
  *   grouped        with GROUP BY: the result's groups (graph-groups.js's
  *                  groupsOf), and `result` itself; else both null
+ *   pins           the pinned nodes' places, {x, y}, a value a node each (NaN:
+ *                  not pinned; infinite: pinned wherever it is drawn), or null
  *   skipped        rows left out because an endpoint is NULL
  *   name           the property graph drawn, or null
  *   provenance     {sql, rule, roles?, notes?}: the SQL it came from, the
@@ -111,9 +127,11 @@ export function drawingOf(result, skipped = 0) {
   const { nodes, edges, encodings } = result;
   // A grouped result (#499): its groups, and the result itself, which the
   // scene that draws them is made from. A member's place in its group's
-  // disc is not a value to show.
+  // disc is not a value to show, and nor is where a node is pinned.
   const grouped = groupsOf(result);
-  const shownColumns = grouped ? nodes.columns.filter((c) => c.name !== X && c.name !== Y) : nodes.columns;
+  const pins = pinsOf(nodes.columns);
+  const unshown = new Set([...(grouped ? [X, Y] : []), ...(pins ? [PIN_X, PIN_Y] : [])]);
+  const shownColumns = unshown.size ? nodes.columns.filter((c) => !unshown.has(c.name)) : nodes.columns;
   const graph = {
     grouped,
     result: grouped ? result : null,
@@ -124,6 +142,7 @@ export function drawingOf(result, skipped = 0) {
     removed: nodes.flags,
     edgeRemoved: edges.flags,
     adjacency: edges.adjacency,
+    pins,
     skipped,
     name: result.graph,
     provenance: result.provenance,
@@ -208,6 +227,54 @@ export function drawingOf(result, skipped = 0) {
     graph.colorOther = other;
     graph.colorMissing = missing;
   }
+  return graph;
+}
+
+/**
+ * `graph` (drawingOf's) with the marks the page gives it over the result's
+ * own (URSA-30: a metric run beside the drawing), and itself: {size: {by,
+ * values: key → number}, color: {by, values: key → category, nameOf(category)}},
+ * each or null. They take the place of SIZE BY's and COLOR BY's, legend and
+ * all; the inspector says them with the node's other values. `categories` is
+ * the coloured ones, in the legend's order. A grouped drawing keeps its own.
+ */
+export function dressed(graph, marks) {
+  if (!marks || graph.grouped) return graph;
+  const { size, color } = marks;
+  const keyOf = (i) => String(graph.ids.get(i));
+  if (size) {
+    graph.sizeBy = size.by;
+    graph.size = Float32Array.from({ length: graph.n }, (_, i) => size.values.get(keyOf(i)) ?? NaN);
+  }
+  if (color) {
+    // The largest categories first, of the nodes shown.
+    const counts = new Map();
+    let missing = 0;
+    for (let i = 0; i < graph.n; i++) {
+      if (graph.removed[i] & 1) continue;
+      const c = color.values.get(keyOf(i));
+      if (c === undefined) missing++;
+      else counts.set(c, (counts.get(c) ?? 0) + 1);
+    }
+    const order = [...counts].sort((a, b) => b[1] - a[1]);
+    const top = order.slice(0, MAX_CATEGORIES);
+    const at = new Map(top.map(([c], i) => [c, i]));
+    graph.colorBy = color.by;
+    graph.color = Uint32Array.from({ length: graph.n }, (_, i) => at.get(color.values.get(keyOf(i))) ?? MAX_CATEGORIES);
+    graph.categories = top.map(([c]) => c);
+    graph.colorLabels = top.map(([c]) => color.nameOf?.(c) ?? c);
+    graph.colorCounts = top.map(([, n]) => n);
+    graph.colorOther = order.slice(MAX_CATEGORIES).reduce((n, [, m]) => n + m, 0);
+    graph.colorMissing = missing;
+  }
+  const own = graph.valuesOf;
+  graph.valuesOf = (i) => {
+    const said = own(i).filter(([name]) => name !== size?.by && name !== color?.by);
+    const [s, c] = [size?.values.get(keyOf(i)), color?.values.get(keyOf(i))];
+    if (s !== undefined) said.push([size.by, String(Number(s.toPrecision(6)))]);
+    if (c !== undefined) said.push([color.by, color.nameOf?.(c) ?? c]);
+    return said;
+  };
   return graph;
 }
 

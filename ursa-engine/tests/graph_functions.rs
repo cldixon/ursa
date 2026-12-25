@@ -488,7 +488,24 @@ async fn planning_errors() {
         (
             "SELECT * FROM pagerank(karate, dampng => 0.9)",
             "pagerank() has no parameter 'dampng'; did you mean 'damping'? Its parameters are: \
-             damping, max_iter, tol, weight, direction",
+             damping, max_iter, tol, weight, direction, exclude, exclude_edges, partition",
+        ),
+        // The parameters every call takes, besides the function's own.
+        (
+            "SELECT * FROM connected_components(karate, excludes => [0])",
+            "connected_components() has no parameter 'excludes'; did you mean 'exclude'? Its \
+             parameters are: mode, exclude, exclude_edges, partition",
+        ),
+        (
+            "SELECT * FROM hop(karate, seeds => [0], excluded => [1])",
+            "hop() has no parameter 'excluded'; did you mean 'exclude'? Its parameters are: \
+             seeds, steps, direction, per_seed, exclude, exclude_edges",
+        ),
+        (
+            "SELECT * FROM algorithms(karate, degree(), excludes => [0])",
+            "algorithms(): each argument after the graph is a call to a per-node graph \
+             function, as degree() or name => louvain(seed => 1); got excludes => [0]; \
+             did you mean 'exclude'?",
         ),
         (
             "SELECT * FROM pagerank(karate, damping => 0.9, damping => 0.8)",
@@ -578,7 +595,8 @@ async fn planning_errors() {
         ),
         (
             "SELECT * FROM triangle_count(karate, direction => 'both')",
-            "triangle_count() takes no parameters besides the graph; got 'direction'",
+            "triangle_count() has no parameter 'direction'. Its parameters are: exclude, exclude_edges, \
+             partition",
         ),
     ] {
         assert_eq!(error(&ctx, sql).await, expected, "{sql}");
@@ -706,7 +724,7 @@ async fn named_arguments_take_any_operator() {
     assert_eq!(
         error(&ctx, "SELECT * FROM pagerank(karate, dampng = 0.5)").await,
         "pagerank() has no parameter 'dampng'; did you mean 'damping'? Its parameters are: \
-         damping, max_iter, tol, weight, direction"
+         damping, max_iter, tol, weight, direction, exclude, exclude_edges, partition"
     );
 }
 

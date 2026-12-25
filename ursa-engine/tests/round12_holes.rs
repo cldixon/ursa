@@ -517,11 +517,11 @@ async fn errors() {
         ),
         (
             "local_efficiency(team, weight => w)",
-            "local_efficiency() takes no parameters besides the graph",
+            "local_efficiency() has no parameter 'weight'. Its parameters are: exclude,",
         ),
         (
             "local_bridges(team, weight => w)",
-            "local_bridges() takes no parameters besides the graph",
+            "local_bridges() has no parameter 'weight'. Its parameters are: exclude,",
         ),
         ("effective_size(team, weight => -w)", "negative"),
     ] {

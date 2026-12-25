@@ -232,6 +232,11 @@
             "id": "$draft.id",
             "state": "new",
             "claim": "Closing ${and:closed.table[*].code} strands ${n:total.row.towns|town} and ${n:total.row.passengers} passengers a year",
+            "figure": {
+              "value": "${n:total.row.towns|town}",
+              "label": "stranded with ${and:closed.table[*].code} closed, and ${n:total.row.passengers} passengers a year",
+              "nodes": "$closed.table[*].code"
+            },
             "body": "They have no other way into the network. The busiest: ${total.row.busiest}. ${rank.row.verdict}",
             "steps": [
               "$towns.entry",
@@ -254,6 +259,11 @@
             "id": "$draft.id",
             "state": "new",
             "claim": "Closing ${and:closed.table[*].code} strands ${n:total.row.towns|town}",
+            "figure": {
+              "value": "${n:total.row.towns|town}",
+              "label": "stranded with ${and:closed.table[*].code} closed",
+              "nodes": "$closed.table[*].code"
+            },
             "body": "They have no other way into the network. Among them: ${total.row.busiest}. ${rank.row.verdict} This data has no passenger counts.",
             "steps": [
               "$towns.entry",
@@ -277,6 +287,11 @@
             "id": "$draft.id",
             "state": "new",
             "claim": "Closing ${and:closed.table[*].code} strands ${n:total.row.towns|town} and ${n:total.row.passengers} passengers a year",
+            "figure": {
+              "value": "${n:total.row.towns|town}",
+              "label": "stranded with ${and:closed.table[*].code} closed, and ${n:total.row.passengers} passengers a year",
+              "nodes": "$closed.table[*].code"
+            },
             "body": "${n:both.table.length|town} would survive any one of these closings alone, but not all together: ${and:both.table[*].code}. The busiest of the ${n:total.row.towns}: ${total.row.busiest}.",
             "steps": [
               "$towns.entry",
@@ -300,6 +315,11 @@
             "id": "$draft.id",
             "state": "new",
             "claim": "Closing ${and:closed.table[*].code} strands ${n:total.row.towns|town} and ${n:total.row.passengers} passengers a year",
+            "figure": {
+              "value": "${n:total.row.towns|town}",
+              "label": "stranded with ${and:closed.table[*].code} closed, and ${n:total.row.passengers} passengers a year",
+              "nodes": "$closed.table[*].code"
+            },
             "body": "No town hangs on the closings together that one of them alone would not cut off. The busiest of the ${n:total.row.towns}: ${total.row.busiest}.",
             "steps": [
               "$towns.entry",
@@ -323,6 +343,11 @@
             "id": "$draft.id",
             "state": "new",
             "claim": "Closing ${and:closed.table[*].code} strands ${n:total.row.towns|town}",
+            "figure": {
+              "value": "${n:total.row.towns|town}",
+              "label": "stranded with ${and:closed.table[*].code} closed",
+              "nodes": "$closed.table[*].code"
+            },
             "body": "${n:both.table.length|town} would survive any one of these closings alone, but not all together: ${and:both.table[*].code}. Among the ${n:total.row.towns}: ${total.row.busiest}. This data has no passenger counts.",
             "steps": [
               "$towns.entry",
@@ -346,6 +371,11 @@
             "id": "$draft.id",
             "state": "new",
             "claim": "Closing ${and:closed.table[*].code} strands ${n:total.row.towns|town}",
+            "figure": {
+              "value": "${n:total.row.towns|town}",
+              "label": "stranded with ${and:closed.table[*].code} closed",
+              "nodes": "$closed.table[*].code"
+            },
             "body": "No town hangs on the closings together that one of them alone would not cut off. Among the ${n:total.row.towns}: ${total.row.busiest}. This data has no passenger counts.",
             "steps": [
               "$towns.entry",

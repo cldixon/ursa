@@ -154,8 +154,8 @@ window.ursaConsole.presence = mountPresence($("presence"));
 window.ursaConsole.catalog = mountCatalog(layout.panels.catalog); // URSA-15
 window.ursaConsole.sources = mountSources(layout.panels.sources); // URSA-16
 // The Inspector (URSA-23): the selected row, node or edge; the graph pane's
-// inspector docks in it.
-window.ursaConsole.inspector = mountInspector(layout.panels.inspector, { results });
+// inspector docks in it. With nothing selected, the view's metrics (URSA-30).
+window.ursaConsole.inspector = mountInspector(layout.panels.inspector, { results, paired, session });
 // The Record (URSA-17, URSA-93): the session's, with paired mode's notes,
 // findings and proposals; the graph pane's commands go there. It is
 // ursaConsole.history too, by its older name.

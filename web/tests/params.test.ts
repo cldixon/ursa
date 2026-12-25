@@ -29,6 +29,11 @@ describe("a statement with parameters", () => {
     expect(filled(t, { k: 1, c: 1 })).toBe("SELECT 2,\n 'it''s', $kk");
     expect(t.params[1].choices.map((c: any) => c.label)).toEqual(["A|B", "it's"]);
   });
+  test("a title needs no parameters", async () => {
+    const t = await loadChoices(parseParams("-- @title Every company\n.graph g\n  SIZE BY n;")!, months);
+    expect([t.title, t.params, filled(t, firstValues(t))]).toEqual(["Every company", [], ".graph g SIZE BY n"]);
+    expect(() => parseParams("-- @title Every company\n")).toThrow("no statement under the @title line");
+  });
   test("none, and what is wrong with one", async () => {
     expect(parseParams("-- a comment\nSELECT $1")).toBeNull();
     expect(() => parseParams("-- @param a dial 1|2\nSELECT $a")).toThrow("not a control");
