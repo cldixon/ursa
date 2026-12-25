@@ -112,8 +112,8 @@ for its Interactive data set.
 
 It did not go that way the first time. Four queries that passed on the sample ran
 out of memory and one took about a minute, so we rewrote them. And one query,
-BI10, still hangs for some of LDBC's parameters. The cause is a deadlock between
-joins.
+BI10, hung for three of LDBC's fifteen parameter lines. The cause was a deadlock
+between joins, which is fixed: all three now answer and match DuckDB.
 
 ## Against DuckPGQ and DuckDB
 

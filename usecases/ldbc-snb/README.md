@@ -84,9 +84,10 @@ rows as the pattern in query 25.
   persons, 2.9 million messages) within 4.5 GB of memory each, and match plain
   SQL in DuckDB or NetworkX. On LDBC's Interactive data set, IC1 to IC14 (first
   version) also match the expected answers LDBC publishes.
-- **One query can hang.** BI10 gave no answer for 3 of the 15 lines of LDBC's
-  parameters we tried: every thread sleeps, for ever. It is a deadlock between
-  joins, and `coverage/gaps.toml` has it in plain SQL without LDBC's data.
+- **One query could hang, and no longer does.** BI10 gave no answer for 3 of
+  the 15 lines of LDBC's parameters we tried: every thread slept, for ever. It
+  was a deadlock between joins (URSA-230). With the fix, all three lines answer
+  and match DuckDB.
 - **How you name the starting person matters most.** Write
   `(a:person WHERE a.id = (SELECT ... FROM params))`. With `IN` instead of `=`
   the engine joins node tables with each other first. On IC7 at scale factor 1,
@@ -97,8 +98,8 @@ rows as the pattern in query 25.
   rewritten.
 - Of the 27 LDBC queries, thirteen ran as first written on the sample. Ten
   needed a rewrite and four cannot be written as a pattern at all and call a
-  function. The fourteen gaps we met each have their smallest SQL in
-  `coverage/gaps.toml`.
+  function. Of the fourteen gaps we met, eight have since closed; the
+  six that remain each have their smallest SQL in `coverage/gaps.toml`.
 
 ## Run it
 

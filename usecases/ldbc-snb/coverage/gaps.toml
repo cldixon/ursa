@@ -10,34 +10,6 @@
 # issue   the Linear issue it belongs to; "" when there is none that we know of
 
 [[gap]]
-id = "bound-chain-cross-join"
-kind = "plan"
-issue = "URSA-79 (related)"
-title = "A chain that starts at a bound key joins the node tables with each other before the edges"
-queries = ["IC2", "IC3", "IC4", "IC6", "IC12", "BI10"]
-plan = "CrossJoinExec"
-sql = """
-SELECT count(*) FROM GRAPH_TABLE (snb
-  MATCH (a:person WHERE a.id = 10995116278009)-[:knows]->(b:person)<-[:has_creator]-(c:message)
-        -[:reply_of]->(m:message WHERE m.is_post)-[:has_tag]->(t:tag)
-  COLUMNS (b.id, t.name))
-"""
-
-[[gap]]
-id = "searched-path-then-chain-cross-join"
-kind = "plan"
-issue = "URSA-79 (related)"
-title = "A searched path followed by a second path pattern joins the node tables with each other first"
-queries = ["IC3", "IC6", "BI10", "BI17"]
-plan = "CrossJoinExec"
-sql = """
-SELECT count(*) FROM GRAPH_TABLE (snb
-  MATCH ANY SHORTEST (m:message)-[:reply_of]->*(root:message),
-        (root)-[:posted_in]->(f:forum), (m)-[:has_tag]->(t:tag)
-  COLUMNS (m.created, f.id, t.name))
-"""
-
-[[gap]]
 id = "searched-path-in-a-longer-path"
 kind = "missing"
 issue = "URSA-34, item 1"
@@ -48,32 +20,6 @@ sql = """
 SELECT * FROM GRAPH_TABLE (snb
   MATCH p = ANY SHORTEST (a:person WHERE a.id = 4398046511333)-[:knows]->{1,3}(b:person)-[:lives_in]->(c:place)
   COLUMNS (b.id, c.name, path_length(p) AS distance))
-"""
-
-[[gap]]
-id = "subquery-table-not-named"
-kind = "missing"
-issue = "URSA-34, item 2"
-title = "A subquery inside the pattern reads only tables the statement also names outside it"
-queries = ["IC7", "IC8"]
-expect = "a subquery inside the pattern reads table 'params', which the statement does not name"
-sql = """
-SELECT * FROM GRAPH_TABLE (snb
-  MATCH (a:person WHERE a.id IN (SELECT ic8_person FROM params))<-[:has_creator]-(m:message)
-  COLUMNS (m.id))
-"""
-
-[[gap]]
-id = "subquery-table-not-named-searched-path"
-kind = "bug"
-issue = "URSA-34, item 2"
-title = "The same subquery on a searched path gives a different, misleading error"
-queries = ["IC13", "IC14"]
-expect = "table 'datafusion.public.params' not found; did you mean 'params'"
-sql = """
-SELECT * FROM GRAPH_TABLE (snb
-  MATCH ANY SHORTEST (a:person WHERE a.id IN (SELECT ic13_person1 FROM params))-[:knows]->*(b:person)
-  COLUMNS (b.id))
 """
 
 [[gap]]
@@ -140,53 +86,4 @@ sql = """
 SELECT * FROM GRAPH_TABLE (snb
   MATCH ANY SHORTEST (t:tag)-[:has_type|subclass_of]->+(c:tagclass WHERE c.name = 'Monarch')
   COLUMNS (t.id))
-"""
-
-[[gap]]
-id = "subquery-in-select-list"
-kind = "missing"
-issue = "URSA-179"
-title = "IN or EXISTS as a value in the SELECT list (plain SQL)"
-queries = ["IC7"]
-expect = "Physical plan does not support logical expression InSubquery"
-sql = "SELECT id, id IN (SELECT src FROM knows) AS has_friends FROM person"
-
-# Two of b's million keys pass the filter, so at least two of the outer join's
-# four partitions have nothing on their build side. They finish without reading
-# the other side, and the collected join on d waits for them for ever. Every
-# thread sleeps. It answers with any of these: join dynamic filters off
-# (datafusion.optimizer.enable_join_dynamic_filter_pushdown = false), one or two
-# partitions, or no join on d.
-[[gap]]
-id = "join-deadlock"
-kind = "bug"
-issue = ""
-title = "A join of joins waits for ever when some partitions of its small side are empty (plain SQL)"
-queries = ["BI10"]
-before = """
-COPY (SELECT value AS k FROM range(0, 1000000)) TO '{work}/b.parquet';
-COPY (SELECT value AS k, value % 1000 AS x FROM range(0, 1500000)) TO '{work}/c.parquet';
-COPY (SELECT value AS x, 'name' || value AS name FROM range(0, 1000)) TO '{work}/d.parquet';
-"""
-hang = 15
-sql = """
-SELECT a.k, g.name
-FROM (SELECT k FROM '{work}/b.parquet' WHERE k % 500000 = 123) a
-JOIN (SELECT b.k, d.name FROM '{work}/b.parquet' b
-      JOIN '{work}/c.parquet' c ON b.k = c.k JOIN '{work}/d.parquet' d ON d.x = c.x) g ON a.k = g.k
-"""
-
-# With `a.id = (SELECT ic7_person FROM params)` instead, the same pattern has no
-# cross join: at scale factor 1 it takes 0.4 s, and this form runs out of 4.5 GB.
-[[gap]]
-id = "in-subquery-cross-join"
-kind = "plan"
-issue = "URSA-79 (related)"
-title = "IN (SELECT ...) on the start of a pattern joins the start with another node table first; = (SELECT ...) does not"
-queries = ["IC4", "IC6", "IC7", "IC12", "BI10"]
-plan = "CrossJoinExec"
-sql = """
-SELECT count(*) FROM GRAPH_TABLE (snb
-  MATCH (a:person WHERE a.id IN (SELECT ic7_person FROM params))<-[:has_creator]-(m:message)<-[l:likes]-(b:person)
-  COLUMNS (b.id, l.created)) WHERE (SELECT count(*) FROM params) = 1
 """

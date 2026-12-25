@@ -102,6 +102,15 @@ them all and says which still behave as recorded.
 | 13 | A join of joins waits for ever when some partitions of its small side are empty | bug | none found | BI10 |
 | 14 | `IN (SELECT ...)` on the start of a pattern joins node tables first; `= (SELECT ...)` does not | planning | related to URSA-79 | IC4, IC6, IC7, IC12, BI10 |
 
+**Closed since.** On `ursa 0.17.0-dev (3337baceb)`, which has the fixes of 24
+and 25 December 2026, eight of the fourteen no longer behave as recorded and
+are out of `gaps.toml`, which now holds the other six. Gaps 3, 5, 6 and 12 run.
+Gap 13 is fixed: its plain SQL answered five times out of five, and BI10
+answered and matched DuckDB on all three lines of LDBC's parameters that hung
+(3, 10 and 14) at scale factor 1. For gaps 1, 2 and 14 the plan no longer has
+a cross join; the times and memory in this file were not measured again, and
+the committed queries still carry their rewrites.
+
 A read can touch a gap and still be a "yes" above: its first form was already
 written around the gap (gap 4), or the gap costs little at this size (IC2).
 
