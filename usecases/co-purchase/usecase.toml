@@ -83,6 +83,4 @@ rel_tol = 1e-6
 [shell]
 menu = false
 # 09-features writes features.parquet into {data}, which a browser only reads.
-# 12-snapshot-links does not finish in the browser's engine (over 13 minutes,
-# against half a second in the CLI and under `ursa serve`): an engine bug.
-skip = ["09-features", "12-snapshot-links"]
+skip = ["09-features"]
