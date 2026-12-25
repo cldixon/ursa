@@ -57,10 +57,17 @@
 //   the session keeps that this page did not run (an agent's, or this page's
 //   before a reload), and command(line) runs a graph command (`.graph …` in a
 //   tab of its own; `.expand 2` and the rest on the graph drawn).
+// - Query parameters (URSA-166, params.js): runParams(text) runs a statement
+//   with `-- @param` lines, and gives its tab their controls; a change runs it
+//   again and draws it in the same graph tab, with the nodes and the camera
+//   where they were. "redrawn" is heard after each, fn(tab).
 import { tableFromIPC } from "./vendor/arrow.mjs";
 import { createTable, PAGE } from "./table.js";
 import { createPane, PANE_COMMANDS } from "/graph-pane.js";
 import { paired } from "./paired.js";
+import { filled, firstValues, holdPicture, holdPlaces, loadChoices, mountParams, parseParams, valuesText } from "./params.js";
+import { drawingOf } from "/graph-data.js";
+import { readResult } from "/ugr.js";
 
 const FORMATS = [
   { format: "csv", name: "CSV", ext: "csv", type: "text/csv" },
@@ -79,6 +86,7 @@ const RULES = {
   graph: "a property graph",
 };
 
+const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 const count = (n, one, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
 /** A row count, short, for a tab: 34, 1,000, 100k, 1.2M. */
@@ -146,7 +154,7 @@ function rovingTabs(list, show, { remove } = {}) {
 /** The Results panel in `mount`: see the top of this file. */
 export function createResults({ mount, session }) {
   // What other panels hear: "row" (a table's selected row) and "close" (a tab closed).
-  const listeners = { row: new Set(), close: new Set() };
+  const listeners = { row: new Set(), close: new Set(), redrawn: new Set() };
   const emit = (name, value) => listeners[name].forEach((fn) => fn(value));
   /** Where the graph pane docks its inspector (setInspector), or null: it floats. */
   let inspectorDock = null;
@@ -543,7 +551,7 @@ export function createResults({ mount, session }) {
    * one its tab opens in, where the result has it ("graph"). Resolves to
    * {tab} or {notices} or {error}.
    */
-  async function run(sql, { replace = null, errorShownBy = null, view = "table" } = {}) {
+  async function run(sql, { replace = null, errorShownBy = null, view = "table", carry = null } = {}) {
     sql = String(sql ?? "");
     if (!sql.trim()) return { error: new Error("nothing to run") };
     const label = shorten(sql, 48);
@@ -573,6 +581,7 @@ export function createResults({ mount, session }) {
     showMessage(reply.notices?.length ? { kind: "info", text: reply.notices.join(" · ") } : null);
     const tab = addTab(sql, reply, replace);
     if (replace) {
+      await carry?.(tab);
       if (replace === selected) selected = null;
       const was = replace.view;
       closeTab(replace);
@@ -639,6 +648,173 @@ export function createResults({ mount, session }) {
   function stepped(r) {
     if (!r?.ok) throw new Error(plain(r?.error ?? r?.err) || "it could not run");
     return { out: plain(r.out) };
+  }
+
+  // ---------------------------------------------------------------- query parameters (params.js)
+
+  /** A query's first column, for a parameter's choices: {values, numeric}. */
+  async function choicesOf(sql) {
+    const r = await session.run("query", { sql, rows: 1001 }, { label: `choices: ${shorten(sql, 40)}` });
+    const column = tableFromIPC(r.arrow).getChildAt(0);
+    if (r.result) direct("close", { result: r.result }).catch(() => {});
+    return { values: column ? [...column] : [], numeric: /^(U?Int|Float|Decimal)/i.test(r.columns[0]?.type ?? "") };
+  }
+
+  /**
+   * Run a statement with `-- @param` lines at its first values, in a tab
+   * with their controls. Resolves as run() does; `view` is its tab's.
+   */
+  async function runParams(text, options = {}) {
+    try {
+      const template = await loadChoices(parseParams(text), choicesOf);
+      const values = firstValues(template);
+      const sql = filled(template, values);
+      if (sql.startsWith(".") && !/^\.graph\s/.test(sql)) throw new Error("of the dot-commands, only .graph takes parameters");
+      if (sql.startsWith(".")) await command(sql);
+      else {
+        const r = await run(sql, options);
+        if (!r.tab) return r;
+      }
+      giveParams(selected, template, values);
+      return { tab: api(selected) };
+    } catch (e) {
+      if (options.errorShownBy !== "log") showMessage({ kind: "error", text: e.message });
+      return { error: e };
+    }
+  }
+
+  /** Put `template`'s controls on `tab`, at `values`; each change draws it again. */
+  function giveParams(tab, template, values) {
+    const params = mountParams(template, values, (next) => turn(params, next));
+    params.tab = tab;
+    /** What each statement it ran had for values: an entry of the Record turns back to it. */
+    params.ran = new Map([[oneLine(filled(template, values)), values]]);
+    placeParams(tab, params, values);
+    emit("redrawn", api(tab));
+  }
+
+  /** `params` are `tab`'s now, drawn at `values`. */
+  function placeParams(tab, params, values) {
+    params.tab = tab;
+    tab.params = params;
+    // (The log's canvas has them in its head: log.js.)
+    if (!params.element.closest("#canvas-head")) tab.panel.querySelector(".rs-tools").prepend(params.element);
+    if (params.template.title && tab.kind === "graph") labelGraphTab(tab, { ...(paired.graph(tab.graph) ?? {}), title: params.template.title });
+    keepParams(tab, values);
+  }
+
+  /** A change of `params`: run its statement at `values`, and draw it where the last was. */
+  async function turn(params, values) {
+    const { template, tab } = params;
+    const sql = filled(template, values);
+    const said = valuesText(template, values);
+    // Where things are now, for the next drawing to be there too.
+    const shown = drawnFor === tab && pane?.isOpen();
+    const was = shown ? pane.snapshotState({ result: true }) : tab.saved;
+    params.places ??= new Map();
+    let picked = new Set();
+    if (was?.result) {
+      const { ids, n } = drawingOf(readResult(was.result));
+      for (let i = 0; i < n; i++) params.places.set(String(ids.get(i)), [was.positions[i], was.positions[n + i]]);
+      picked = new Set([...was.selection].map((i) => String(ids.get(i))));
+    }
+    /** Ask for the drawing in the same graph tab, and put its nodes and the camera where they were. */
+    const open = async (to, args) => {
+      const r = await session.run("graph.open", { ...args, ...(tabbed() && tab.graph ? { graph: tab.graph } : {}), title: template.title ?? tab.label }, { label: `graph at ${said}` });
+      const graph = drawingOf(readResult(r.ugr), r.skipped);
+      const positions = r.positions ?? (graph.grouped || graph.layout ? null : holdPlaces(graph, params.places));
+      const held = was && positions ? { nodes: graph.n, positions, camera: was.camera, following: false, selection: Uint32Array.from({ length: graph.n }, (_, i) => i).filter((i) => picked.has(String(graph.ids.get(i)))), other: new Uint32Array() } : null;
+      to.graph = r.graph ?? tab.graph;
+      to.owner = r.owner ?? to.owner;
+      to.version = r.version ?? null;
+      to.behind = null;
+      to.saved = null;
+      to.sent = { ugr: r.ugr, positions, skipped: r.skipped, held };
+    };
+    let lift = () => {};
+    const picture = async () => {
+      const stage = shown && pane.element.querySelector(".graph-stage");
+      // A frame of the drawing as it is, to look at until the next is there.
+      if (stage) lift = await holdPicture(stage, root, (fn) => {
+        const off = pane.onFrame(() => (off(), fn()));
+        pane.view().retheme();
+      });
+    };
+    let to = tab;
+    try {
+      if (sql.startsWith(".") || tab.kind === "graph") {
+        await open(tab, { text: sql.replace(/^\.graph\s+/, "") });
+        await picture();
+        if (tab === selected) await drawGraph(tab);
+      } else {
+        const focused = params.element.contains(document.activeElement) ? document.activeElement : null;
+        const r = await run(sql, {
+          replace: tab,
+          errorShownBy: "log",
+          carry: async (next) => {
+            to = next;
+            if (tab.graph && next.viewTabs.graph) {
+              await open(next, { result: next.id });
+              await picture();
+              // Its graph tab is the new result's now.
+              tab.graph = null;
+            }
+            placeParams(next, params, values);
+          },
+        });
+        if (r.error) throw r.error;
+        // (Moving to the new tab took the keyboard from it.)
+        focused?.focus();
+        await to.pending;
+      }
+      if (shown && pane.isOpen()) await firstFrame();
+    } catch (e) {
+      lift();
+      showMessage({ kind: "error", text: `Could not draw ${said}: ${e.message}` });
+      say(`Error: ${e.message}`);
+      return false;
+    }
+    lift();
+    params.ran.set(oneLine(sql), values);
+    keepParams(to, values);
+    say(`Drawn at ${said}`);
+    emit("redrawn", api(to));
+    return true;
+  }
+
+  /** Once the drawing shown has drawn a frame. */
+  const firstFrame = () =>
+    new Promise((done) => {
+      if (pane.view()?.info()?.frames > 0) return done();
+      const late = setTimeout(done, 2000);
+      const off = pane.onFrame(() => (off(), clearTimeout(late), done()));
+    });
+
+  // Kept in the browser by graph tab, for a reload: the session has no word for them.
+  const PARAMS_KEY = "ursa-console-params";
+  const sessionId = () => session.hello?.session?.id ?? null;
+  function keptParams() {
+    try {
+      const kept = JSON.parse(sessionStorage.getItem(PARAMS_KEY) ?? "null");
+      return kept?.session === sessionId() ? kept : { session: sessionId(), graphs: {} };
+    } catch {
+      return { session: sessionId(), graphs: {} };
+    }
+  }
+  function keepParams(tab, values) {
+    if (!tab.graph) return;
+    const kept = keptParams();
+    kept.graphs[tab.graph] = { template: tab.params.template, values, ran: [...tab.params.ran] };
+    try {
+      sessionStorage.setItem(PARAMS_KEY, JSON.stringify(kept));
+    } catch {}
+  }
+  function paramsAgain(tab) {
+    const kept = keptParams().graphs[tab.graph];
+    if (!kept || tab.params) return;
+    giveParams(tab, kept.template, kept.values);
+    for (const [sql, values] of kept.ran) tab.params.ran.set(sql, values);
+    keepParams(tab, kept.values);
   }
 
   // ---------------------------------------------------------------- export
@@ -939,7 +1115,7 @@ export function createResults({ mount, session }) {
     } else if (sent) {
       from = "sent";
       tab.sent = null;
-      r = await (drawing = pane.showSent(sent).catch((e) => ({ ok: false, error: e.message })));
+      r = await (drawing = pane.showSent(sent, sent.held).catch((e) => ({ ok: false, error: e.message })));
     }
     // Another tab's drawing took the pane meanwhile.
     if (drawnFor !== tab) return false;
@@ -1019,6 +1195,7 @@ export function createResults({ mount, session }) {
       if (paired.wasMe(g.owner)) {
         // This page's own, from before a reload: its last is shown again.
         mineAgain = addGraphTab(g);
+        paramsAgain(mineAgain);
         continue;
       }
       if (g.owner?.kind !== "agent" || paired.isMe(g.owner)) continue;
@@ -1423,6 +1600,10 @@ export function createResults({ mount, session }) {
       get owner() {
         return tab.owner ?? null;
       },
+      /** Its parameters' controls (params.js), or null: {element, template, values(), set(values), ran}. */
+      get params() {
+        return tab.params ?? null;
+      },
       /** Whether another client changed its graph since it was drawn here (the Update bar). */
       get behind() {
         return Boolean(tab.behind);
@@ -1451,6 +1632,7 @@ export function createResults({ mount, session }) {
 
   return {
     run,
+    runParams,
     openResult,
     command,
     isGraphCommand,
@@ -1491,6 +1673,8 @@ export function createResults({ mount, session }) {
     applyProposal,
     showGraph,
     nodeName,
+    /** The controls of graph tab `id`'s parameters (params.js), or null. */
+    paramsOf: (id) => tabOfGraph(id)?.params ?? null,
     /** What graph tab `id` is called here (its tab's label), or null. */
     titleOf: (id) => tabOfGraph(id)?.label ?? null,
     /** The proposal previewed now, or null. */

@@ -14,6 +14,16 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **The Console: a query can carry a slider or a toggle** (URSA-166). A
+  `-- @param month slider … FROM (query)` or `-- @param measure toggle
+  passengers|freight` comment above a `.graph` or SQL statement puts a
+  labelled control in the canvas header, and `$name` in the statement takes
+  its value. Turning it redraws the same graph tab with positions, camera
+  and selection held, and adds one plain-SQL entry to the Record per settled
+  change. The airlines demo (`usecases/airlines/console-demo`) gains monthly
+  passengers and freight and two presenter sections: a year of seasons by
+  month, and passengers against freight. Covered by
+  `web/tests/console-demo-airlines-params.ts` and `web/tests/params.test.ts`.
 - **The Console: an agent joins for real, the log layout, and a readable
   graph** (URSA-26, URSA-27, URSA-95, URSA-166).
   - `ursa serve` has an MCP endpoint, `/mcp` (Streamable HTTP, the run's
@@ -512,6 +522,61 @@ on the Bluesky graph yet.
 - **`label_propagation` with `weight`** reads its weights in the order it
   visits the edges (URSA-204): about 20% less CPU on 5M edges, for 16 more
   bytes an edge during the call.
+
+- **`triad_census` and `truss_number` are 8 to 40 times faster on graphs
+  with hubs** (URSA-205, URSA-206). `triad_census` lists only the closed
+  triads and counts the rest from each node's edges: 2.3 s instead of 77 s
+  on 20M R-MAT edges. `truss_number` removes every edge of the current
+  support at once, on every thread: 16 s instead of 218 s. `edge_support`
+  takes half the time and `maximal_cliques` 1.2 to 1.7 times less. The
+  rows are the same.
+
+- **`min_node_cut`, `node_connectivity` and `global_min_cut`** (URSA-207).
+  A node cut no longer builds a second network: the flow is kept on the
+  graph's own index and searched from both ends. On 16M edges, five pairs
+  take 0.01 s instead of 11 to 34 s, in a quarter of the memory.
+  `global_min_cut` is 2 to 5 times faster on random graphs in a little over
+  half the memory, and a grid of 100k edges takes 0.05 s instead of 140 s;
+  some large unweighted grids that stopped with "too large and too evenly
+  connected" now return a cut. The cuts and weights are the same.
+
+- **`local_bridges`, `effective_size`, `constraint` and `local_efficiency`
+  are 4 to 20 times faster** (URSA-208). On 20M edges `local_bridges` takes
+  2.4 s on R-MAT and 22 s on a uniform random graph, from 10 s and 150 s;
+  `effective_size` 2.4 s from 47 s (weighted: 33 s from 50 s); `constraint`
+  8.5 s from 53 s; `local_efficiency` 24 s from 121 s. Weighted `constraint`
+  and `local_efficiency` use up to 30% more memory during the call. The
+  values are the same bits.
+
+- **`rewire` is about 3 times faster** (URSA-209), with the same edges for a
+  seed: 19 s instead of 51 s for 10 attempts an edge on 20M edges. `fastrp`
+  (URSA-210) was already bound by memory speed; its undirected default uses
+  about 10% less memory.
+
+### Fixed
+
+- **Wrong rows from some joins, `GROUP BY`, `DISTINCT` and `ORDER BY`**
+  (URSA-219). These came from DataFusion's planner, which Ursa now corrects,
+  and gave no error:
+  - A join condition over three or more tables could be dropped when the
+    query also had a `CROSS JOIN` (`JOIN y ON y.v = x.v + s.k`).
+  - In a query grouped over a join of a grouped subquery, a `GROUP BY` key
+    could be taken for unique, or for deciding the other keys. Sorting by it
+    ignored the later keys, `SELECT DISTINCT` of it kept repeats, joining to
+    it lost rows, and grouping by it again merged groups.
+  - The same happened after `unnest` of a grouped subquery, and in a table
+    with a `UNIQUE` column that holds NULLs.
+  - `=` and `IS NOT DISTINCT FROM` in one chain of joins could both compare
+    NULLs the way the last join does.
+- **The browser build no longer hangs on some joins** of files with a `UNION
+  ALL`. The join's dynamic filter waited for the union's second part, which
+  the browser reads only after the first.
+- **A view over `GRAPH_TABLE` works after its database is reopened**
+  (URSA-213). It was unavailable, with "expected the graph's name". Views
+  already stored work again without being created again.
+- **Aggregating over a `UNION ALL` of `GRAPH_TABLE`s** (URSA-214), and a
+  `UNION` of them, no longer fail with an internal error when their patterns
+  differ. The union's result has the metadata its branches agree on.
 
 ## [0.16.0] — 2026-12-19
 

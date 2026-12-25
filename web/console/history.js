@@ -1676,7 +1676,13 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
         printed.set(e.id, out);
         schedule();
       };
-      if (!s.command) {
+      if (s.params) {
+        // With `-- @param` lines (params.js). (The entry of its choices came first.)
+        const r = await results.runParams(s.text, inLog() ? { errorShownBy: "log", view: "graph" } : {});
+        if (r?.error) throw new Error(r.error.message);
+        const e = r?.tab && myLast((x) => x.id > before && (r.tab.id ? x.result === r.tab.id && x.op === "query" : x.op === "graph.open" && x.graph === r.tab.graphTab));
+        if (e) show = () => focusEntry(e);
+      } else if (!s.command) {
         // The log's canvas opens on the graph, where the result is one.
         const r = await window.ursaConsole.run(s.text, inLog() ? { errorShownBy: "log", view: s === all.at(-1) ? "graph" : "table" } : {});
         if (r?.error) throw Object.assign(new Error(r.error.message), { shown: true });

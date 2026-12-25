@@ -28,6 +28,7 @@ pub mod hive;
 pub mod notices;
 pub mod options;
 pub mod paths;
+mod planner_fixes;
 pub mod read_functions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod remote_cache;
@@ -62,7 +63,7 @@ pub fn new_session() -> SessionContext {
 /// in DataFusion's own `wasmtest` crate (#278).
 pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
     #[cfg(target_arch = "wasm32")]
-    let config = config.with_target_partitions(1);
+    let config = serial::single_task_config(config);
     let config = graph::with_algorithms(graph::with_registry(config.with_information_schema(true)));
     let config = database::with_database_slot(options::with_options(config));
     let config = notices::with_notice_slot(config);
@@ -109,8 +110,11 @@ pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
     let analyzer: Vec<_> = std::iter::once(graph::id_output_rule())
         .chain(state.analyzer().rules.iter().cloned())
         .collect();
+    // DataFusion's rules, with the ones that give wrong answers corrected.
+    let optimizer = planner_fixes::optimizer_rules(state.optimizers());
     let mut state = SessionStateBuilder::new_from_existing(state)
         .with_analyzer_rules(analyzer)
+        .with_optimizer_rules(optimizer)
         .build();
     // Parquet files have their footers checked before the parquet crate
     // reads them: a truncated or fake file is an error, not a panic (#332).
@@ -140,6 +144,8 @@ pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
         .expect("the session config has a place for read_* tables");
     ctx.register_relation_planner(Arc::new(reads))
         .expect("registering a relation planner cannot fail");
+    // Last, so it is asked first.
+    planner_fixes::register(&ctx).expect("registering a relation planner cannot fail");
     factory.attach(ctx.state_weak_ref());
     ctx
 }

@@ -16,6 +16,11 @@
 //! them in partition order is one of the orders it may produce. Graph inputs
 //! from such plans are sorted by `KeepEdgeOrder` before the index is built, so
 //! graph results do not depend on it either.
+//!
+//! Partitions read one after another must not wait for each other. A hash
+//! join does, when it makes a dynamic filter: each partition of its probe side
+//! waits until all of them have started, and a join with a `UNION ALL` on that
+//! side stood still for ever. [`single_task_config`] turns that filter off.
 
 use std::fmt;
 use std::sync::Arc;
@@ -33,7 +38,18 @@ use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, Partitioning,
     PlanProperties, SendableRecordBatchStream,
 };
+#[cfg(any(target_arch = "wasm32", test))]
+use datafusion::prelude::SessionConfig;
 use futures::StreamExt;
+
+/// `config` for a session whose plans run on one task. See the module docs.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn single_task_config(config: SessionConfig) -> SessionConfig {
+    config.with_target_partitions(1).set_bool(
+        "datafusion.optimizer.enable_join_dynamic_filter_pushdown",
+        false,
+    )
+}
 
 /// The rule that makes every plan run on one task. See the module docs.
 #[derive(Debug, Default)]
@@ -197,7 +213,7 @@ mod tests {
     use super::*;
     use datafusion::arrow::util::pretty::pretty_format_batches;
     use datafusion::physical_plan::collect;
-    use datafusion::prelude::{SessionConfig, SessionContext};
+    use datafusion::prelude::SessionContext;
 
     /// Run `sql` with several target partitions, with and without the rule,
     /// and return both results printed.
@@ -275,5 +291,40 @@ mod tests {
             .map(|b| b.num_rows())
             .sum();
         assert_eq!(rows, 2);
+    }
+
+    /// The partitions of a join's probe side do not wait for one another.
+    #[tokio::test]
+    async fn a_join_with_a_union_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = SessionContext::new_with_config(single_task_config(SessionConfig::new()));
+        let run = async |sql: String| {
+            let plan = ctx.sql(&sql).await.unwrap();
+            let plan = plan.create_physical_plan().await.unwrap();
+            let plan = SingleTask.optimize(plan, &ConfigOptions::default());
+            let batches = collect(plan.unwrap(), ctx.task_ctx());
+            // Long enough for any machine: it takes milliseconds, or for ever.
+            tokio::time::timeout(std::time::Duration::from_secs(20), batches)
+                .await
+                .expect("the join waits for a partition that has not started")
+                .unwrap()
+        };
+        for (name, rows) in [("a", "(1), (2)"), ("b", "(2), (3)"), ("c", "(2), (4)")] {
+            let file = dir.path().join(format!("{name}.parquet"));
+            run(format!(
+                "COPY (SELECT * FROM (VALUES {rows}) v(id)) TO '{}'",
+                file.display()
+            ))
+            .await;
+            ctx.register_parquet(name, file.display().to_string(), Default::default())
+                .await
+                .unwrap();
+        }
+        let batches = run(
+            "SELECT u.id FROM a JOIN (SELECT id FROM b UNION ALL SELECT id FROM c) u ON u.id = a.id"
+                .to_string(),
+        )
+        .await;
+        assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
     }
 }

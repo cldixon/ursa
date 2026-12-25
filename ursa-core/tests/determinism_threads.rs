@@ -1083,3 +1083,45 @@ fn weighted_searches_are_thread_count_independent() {
         }
     }
 }
+
+/// The graphs `global_min_cut` contracts are made in parallel and the flows it
+/// proves its cut with run in parallel (URSA-207), and `min_node_cut` reads a
+/// transpose made in parallel: the cuts are those of one thread.
+#[test]
+fn cuts_are_thread_count_independent() {
+    use ursa_core::algo::{global_min_cut, min_node_cut};
+    let n = 20_000;
+    let (src, dst) = seeded_edges(n, 300_000);
+    let weights: Vec<f64> = (0..src.len()).map(|e| 0.1 + (e % 7) as f64).collect();
+    // A grid that wraps round, 200 by 200: the flows.
+    let side = 200u32;
+    let (from, to): (Vec<u32>, Vec<u32>) = (0..side * side)
+        .flat_map(|v| {
+            let (r, c) = (v / side, v % side);
+            [
+                (v, r * side + (c + 1) % side),
+                (v, (r + 1) % side * side + c),
+            ]
+        })
+        .unzip();
+    let run = || {
+        let t = Topology::build(n, src.clone(), dst.clone());
+        let grid = Topology::build((side * side) as usize, from.clone(), to.clone());
+        (
+            global_min_cut(&t, None, None, |_| true, u64::MAX),
+            global_min_cut(&t, None, Some(&weights), |_| true, u64::MAX),
+            global_min_cut(&grid, None, None, |_| true, 100_000_000),
+            min_node_cut(&t, None, &[0, 1, 2], &[10, 11], Direction::Out),
+            min_node_cut(&grid, None, &[0], &[4100], Direction::Both),
+        )
+    };
+    let reference = on_pool(1, run);
+    assert_eq!(reference.2.as_ref().unwrap().weight, Some(4.0));
+    assert_eq!(reference.4.as_ref().unwrap().len(), 4);
+    for &threads in &THREADS {
+        assert!(
+            on_pool(threads, run) == reference,
+            "a cut diverged at {threads} threads"
+        );
+    }
+}

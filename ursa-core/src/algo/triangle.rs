@@ -339,9 +339,15 @@ pub(super) fn ranks(n: usize, min: usize, degree: impl Fn(u32) -> usize) -> (Vec
 impl Forward {
     /// The oriented lists of the undirected adjacency `adj`.
     fn build(adj: &UndirectedCsr) -> Forward {
+        Forward::ranked(adj).0
+    }
+
+    /// The oriented lists of `adj`, and each node's rank plus one, or 0 for a
+    /// node of degree under 2, which has none.
+    pub(super) fn ranked(adj: &UndirectedCsr) -> (Forward, Vec<u32>) {
         let n = adj.offsets.len().saturating_sub(1);
         let (order, rank1) = ranks(n, 2, |v| adj.degree(v));
-        Forward::oriented(adj, order, &rank1)
+        (Forward::oriented(adj, order, &rank1), rank1)
     }
 
     /// The oriented lists of `adj` under a ranking of the caller's: `order`
@@ -431,6 +437,52 @@ impl Forward {
             offsets,
             lists,
         }
+    }
+
+    /// As [`Forward::gather`] with every node of an edge ranked by its ends,
+    /// but an entry of a list is the rank of its node doubled, plus one if
+    /// the two are joined both ways: still ascending. `None` for a graph with
+    /// too many nodes for that.
+    pub(super) fn gather_ways(topo: &Topology, mask: Option<&EdgeMask>) -> Option<Forward> {
+        if topo.n_nodes() > 1 << 31 {
+            return None;
+        }
+        let (order, rank1) = {
+            let ends = topo.edge_ends(mask);
+            ranks(topo.n_nodes(), 1, |v| ends[v as usize] as usize)
+        };
+        // Until both ways are seen, the low bit is which way the row runs.
+        let lists = topo.gather_lists(mask, order.len(), |u, w| {
+            let (ru, rw) = (rank1[u as usize] - 1, rank1[w as usize] - 1);
+            [
+                Some((ru.min(rw), ru.max(rw) << 1 | u32::from(ru < rw))),
+                None,
+            ]
+        });
+        drop(rank1);
+        let (mut offsets, mut lists) = lists.compact();
+        let mut write = 0;
+        for r in 0..order.len() {
+            let list = offsets[r] as usize..offsets[r + 1] as usize;
+            offsets[r] = write as u64;
+            let first = write;
+            for at in list {
+                let entry = lists[at];
+                if write > first && lists[write - 1] >> 1 == entry >> 1 {
+                    lists[write - 1] = entry | 1;
+                } else {
+                    lists[write] = entry & !1;
+                    write += 1;
+                }
+            }
+        }
+        offsets[order.len()] = write as u64;
+        lists.truncate(write);
+        Some(Forward {
+            order,
+            offsets,
+            lists,
+        })
     }
 
     /// The degree of each of the `n` nodes in the undirected view these
@@ -537,7 +589,7 @@ pub(super) fn common(a: &[u32], b: &[u32], mut hit: impl FnMut(usize, usize) -> 
 /// binary search of the last step, so the cost grows with the log of the
 /// distance moved, not of the list.
 #[inline]
-fn lower_bound(list: &[u32], from: usize, x: u32) -> usize {
+pub(super) fn lower_bound(list: &[u32], from: usize, x: u32) -> usize {
     let (mut lo, mut hi, mut step) = (from, from, 1usize);
     // Every value before `lo` is below `x`.
     while hi < list.len() && list[hi] < x {

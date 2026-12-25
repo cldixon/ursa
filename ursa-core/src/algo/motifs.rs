@@ -13,6 +13,7 @@
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 
+use super::triangle::common;
 use crate::blocks::Blocks;
 use crate::topology::{Direction, EdgeMask, Topology};
 
@@ -24,13 +25,22 @@ const IN: u8 = 2;
 const MUTUAL: u8 = OUT | IN;
 
 /// The neighbours of `u` over the rows `mask` keeps, itself left out, into
-/// `near`: ascending, each once, as `neighbour << 2 | code`.
-fn pairs_of(topo: &Topology, mask: Option<&EdgeMask>, u: u32, near: &mut Vec<u64>) {
+/// `near`, those that `number` gives a number: ascending by it, each once,
+/// as `number << 2 | code`.
+fn pairs_of(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    u: u32,
+    near: &mut Vec<u64>,
+    number: impl Fn(u32) -> Option<u32>,
+) {
     near.clear();
     for (dir, code) in [(Direction::Out, OUT), (Direction::In, IN)] {
         topo.for_each_neighbor(u, dir, mask, |v| {
             if v != u {
-                near.push(u64::from(v) << 2 | u64::from(code));
+                if let Some(v) = number(v) {
+                    near.push(u64::from(v) << 2 | u64::from(code));
+                }
             }
         });
     }
@@ -42,55 +52,6 @@ fn pairs_of(topo: &Topology, mask: Option<&EdgeMask>, u: u32, near: &mut Vec<u64
         }
         same
     });
-}
-
-/// The pairs at each node, as [`pairs_of`] reads them, one slice per node.
-struct Pairs {
-    offsets: Vec<u64>,
-    near: Vec<u32>,
-    code: Vec<u8>,
-}
-
-impl Pairs {
-    fn build(topo: &Topology, mask: Option<&EdgeMask>) -> Pairs {
-        let blocks = blocks(topo);
-        let mut lens = vec![0u32; topo.n_nodes()];
-        let parts = blocks.map_mut(&mut lens, |nodes, lens| {
-            let (mut near, mut code, mut of_node) = (Vec::new(), Vec::new(), Vec::new());
-            for (u, len) in nodes.zip(lens) {
-                pairs_of(topo, mask, u as u32, &mut of_node);
-                *len = of_node.len() as u32;
-                near.extend(of_node.iter().map(|&p| (p >> 2) as u32));
-                code.extend(of_node.iter().map(|&p| p as u8 & MUTUAL));
-            }
-            (near, code)
-        });
-        let total = parts.iter().map(|(near, _)| near.len()).sum();
-        let (mut near, mut code) = (Vec::with_capacity(total), Vec::with_capacity(total));
-        for (n, c) in parts {
-            near.extend(n);
-            code.extend(c);
-        }
-        Pairs {
-            offsets: offsets_of(&lens),
-            near,
-            code,
-        }
-    }
-
-    fn n_nodes(&self) -> usize {
-        self.offsets.len() - 1
-    }
-
-    fn degree(&self, u: usize) -> usize {
-        (self.offsets[u + 1] - self.offsets[u]) as usize
-    }
-
-    /// The neighbours of `u`, ascending, and the code of each pair from `u`.
-    fn of(&self, u: usize) -> (&[u32], &[u8]) {
-        let at = self.offsets[u] as usize..self.offsets[u + 1] as usize;
-        (&self.near[at.clone()], &self.code[at])
-    }
 }
 
 fn offsets_of(lens: &[u32]) -> Vec<u64> {
@@ -121,7 +82,7 @@ pub fn node_reciprocity(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<Option<
     blocks(topo).for_each_mut(&mut share, |nodes, share| {
         let mut near = Vec::new();
         for (u, share) in nodes.zip(share) {
-            pairs_of(topo, mask, u as u32, &mut near);
+            pairs_of(topo, mask, u as u32, &mut near, Some);
             let mutual = near.iter().filter(|&&p| p as u8 & MUTUAL == MUTUAL).count();
             // A mutual pair is two edges, any other one.
             let edges = near.len() + mutual;
@@ -156,9 +117,10 @@ pub fn dyad_census(topo: &Topology, mask: Option<&EdgeMask>, n_nodes: usize) -> 
         let (mut mutual, mut asymmetric) = (0u64, 0u64);
         let mut near = Vec::new();
         for u in nodes {
-            pairs_of(topo, mask, u as u32, &mut near);
             // Each pair at the lower of its ends.
-            for &p in near.iter().filter(|&&p| p >> 2 > u as u64) {
+            let above = |v: u32| (v as usize > u).then_some(v);
+            pairs_of(topo, mask, u as u32, &mut near, above);
+            for &p in &near {
                 match p as u8 & MUTUAL {
                     MUTUAL => mutual += 1,
                     _ => asymmetric += 1,
@@ -235,92 +197,144 @@ fn triad_type(ab: u8, ac: u8, bc: u8) -> usize {
 /// The triad census: how many of the triples of a graph's `n_nodes` nodes
 /// (as [`dyad_census`]'s) are of each type, in the order of [`TRIADS`].
 ///
-/// Batagelj and Mrvar's algorithm ("A subquadratic triad census algorithm
-/// for large sparse networks", 2001), as NetworkX's `triadic_census`: each
-/// joined pair `v < u` is merged with the neighbours of both, which finds
-/// every triple with an edge, a triple with several joined pairs being
-/// counted at one of them; the empty triples are what is left of `C(n, 3)`.
-/// O(m · largest degree). The counts are sums of integers, so they do not
-/// depend on the threads.
+/// Only the triples with all three pairs joined are listed, one by one, as
+/// [`directed_triangles`] finds them; the rest are counted. The joined pairs
+/// at a node, taken two at a time, are the triples with (at least) two joined
+/// pairs centred there, and `n - 2` times the joined pairs of the graph are
+/// those with (at least) one: each less the triples already counted with
+/// more pairs, by the pairs of their type. The empty triples are what is
+/// left of `C(n, 3)`. That is the forward algorithm's O(m^1.5), where
+/// merging the neighbours of both ends of every pair (Batagelj and Mrvar
+/// 2001, NetworkX's `triadic_census`) reads a hub's list once per neighbour.
+/// The counts are sums of integers, so they do not depend on the threads.
 ///
 /// `C(n, 3)` passes a `u64` from about 4.8 million nodes, so the counts are
-/// `u128`. Those of the pass itself fit a `u64`: each joined pair adds under
-/// `n < 2^32`, and there are under 2^32 of them.
+/// `u128`. The closed triples alone fit a `u64`: there are under `m^1.5` of
+/// them, and `m < 2^32`.
 pub fn triad_census(topo: &Topology, mask: Option<&EdgeMask>, n_nodes: usize) -> [u128; 16] {
-    let pairs = Pairs::build(topo, mask);
-    let n = n_nodes as u64;
-    // A node's cost: the lists merged at it.
-    let blocks = Blocks::of_costs(pairs.n_nodes(), |v| {
-        let near = pairs.of(v).0;
-        let above = near.iter().rev().take_while(|&&u| u as usize > v);
-        above
-            .map(|&u| (near.len() + pairs.degree(u as usize)) as u64)
-            .sum()
-    });
-    let parts = blocks.map(|nodes| {
-        // By the three codes: `vu << 4 | vw << 2 | uw`.
-        let mut seen = [0u64; 64];
-        for v in nodes {
-            let (near, codes) = pairs.of(v);
-            for (&u, &vu) in near.iter().zip(codes) {
-                if u as usize > v {
-                    let joined = count_pair(&pairs, v as u32, u, vu, &mut seen);
-                    // The nodes joined to neither.
-                    seen[usize::from(vu) << 4] += n - 2 - joined;
-                }
+    let upper = Upper::build(topo, mask);
+    let closed = closed_triads(&upper);
+    let ends = upper.ends();
+    drop(upper);
+
+    let mut census = [0u128; 16];
+    // Twos of joined pairs by the codes from the node they share, then those
+    // of them left open, the lower code first.
+    let mut twos = [[0u128; 4]; 4];
+    let mut joined = [0u128; 4];
+    for at in &ends {
+        // The pairs of the node of code `x`, `x` being 1 to 3.
+        let of = |x: u8| u128::from(at[usize::from(x) - 1]);
+        for x in OUT..=MUTUAL {
+            joined[usize::from(x)] += of(x);
+            twos[usize::from(x)][usize::from(x)] += of(x) * of(x).saturating_sub(1) / 2;
+            for y in x + 1..=MUTUAL {
+                twos[usize::from(x)][usize::from(y)] += of(x) * of(y);
             }
         }
-        seen
-    });
-    let mut census = [0u128; 16];
-    for (codes, count) in parts.iter().flat_map(|seen| seen.iter().enumerate()) {
-        if *count > 0 {
-            let code = |shift: usize| (codes >> shift) as u8 & MUTUAL;
-            census[triad_type(code(4), code(2), code(0))] += u128::from(*count);
+    }
+    let shared = |x: u8, y: u8| (usize::from(x.min(y)), usize::from(x.max(y)));
+    for (codes, &count) in closed.iter().enumerate() {
+        if count == 0 {
+            continue;
+        }
+        let count = u128::from(count);
+        let code = |shift: usize| (codes >> shift) as u8 & MUTUAL;
+        let (ab, ac, bc) = (code(4), code(2), code(0));
+        census[triad_type(ab, ac, bc)] += count;
+        // Its three twos, at `a`, `b` and `c`, are not open.
+        for (x, y) in [(ab, ac), (turned(ab), bc), (turned(ac), turned(bc))] {
+            let (x, y) = shared(x, y);
+            twos[x][y] -= count;
         }
     }
-    let n = u128::from(n);
+    for x in OUT..=MUTUAL {
+        for y in x..=MUTUAL {
+            census[triad_type(x, y, 0)] += twos[usize::from(x)][usize::from(y)];
+        }
+    }
+    // Each pair with each other node, less the triples found with two pairs
+    // or three, once for each of their pairs of that kind. A mutual pair is
+    // one from both of its ends, any other is `OUT` from one end alone.
+    let n = n_nodes as u128;
+    let mutual = joined[usize::from(MUTUAL)] / 2;
+    for (code, pairs) in [(OUT, joined[usize::from(OUT)]), (MUTUAL, mutual)] {
+        let more: u128 = (TRIADS.iter().zip(&census))
+            .map(|(name, &count)| {
+                // A MAN name begins with its mutual and asymmetric pairs.
+                let digit = usize::from(code == OUT);
+                u128::from(name.as_bytes()[digit] - b'0') * count
+            })
+            .sum();
+        if pairs > 0 {
+            census[triad_type(code, 0, 0)] = pairs * (n - 2) - more;
+        }
+    }
     let triples = n * n.saturating_sub(1) * n.saturating_sub(2) / 6;
     census[0] = triples - census.iter().sum::<u128>();
     census
 }
 
-/// Merges the neighbours of `v` and `u`, `v < u`, joined by a pair of code
-/// `vu`: how many other nodes are joined to either, those whose triple is
-/// counted at this pair added to `seen`.
-#[inline]
-fn count_pair(pairs: &Pairs, v: u32, u: u32, vu: u8, seen: &mut [u64; 64]) -> u64 {
-    let ((of_v, codes_v), (of_u, codes_u)) = (pairs.of(v as usize), pairs.of(u as usize));
-    let (mut i, mut j, mut joined) = (0, 0, 0u64);
-    while i < of_v.len() || j < of_u.len() {
-        // No node is `u64::MAX`.
-        let a = of_v.get(i).map_or(u64::MAX, |&w| u64::from(w));
-        let b = of_u.get(j).map_or(u64::MAX, |&w| u64::from(w));
-        let w = a.min(b);
-        let (mut vw, mut uw) = (0, 0);
-        if a == w {
-            vw = codes_v[i];
-            i += 1;
+/// The code of a pair read from its other end.
+fn turned(code: u8) -> u8 {
+    (code & OUT) << 1 | (code & IN) >> 1
+}
+
+/// How many triples have all three pairs joined, by the three codes
+/// `ab << 4 | ac << 2 | bc`, `a`, `b` and `c` in rank order.
+fn closed_triads(upper: &Upper) -> [u64; 64] {
+    let n = upper.n_ranks();
+    // For each rank, its code in the list being read, or 0: a byte a node
+    // for each thread.
+    let pool = Mutex::new(Vec::<Vec<u8>>::new());
+    let parts = upper.blocks().map(|ranks| {
+        let table = pool.lock().unwrap().pop();
+        let mut marked = table.unwrap_or_else(|| vec![0u8; n]);
+        // By `ab << 4 | ac << 2 | bc`; those with `ac` 0 are not triangles.
+        let mut seen = [0u64; 64];
+        for a in ranks {
+            let (near, codes) = upper.of(a);
+            if near.len() < 2 {
+                continue;
+            }
+            for (&b, &ab) in near.iter().zip(codes) {
+                marked[b as usize] = ab;
+            }
+            for (i, (&b, &ab)) in near.iter().zip(codes).enumerate() {
+                let seen: &mut [u64; 16] = (&mut seen[usize::from(ab & MUTUAL) << 4..][..16])
+                    .try_into()
+                    .expect("16 of 64");
+                let (of_b, codes_b) = upper.of(b as usize);
+                if of_b.len() >= SEARCH_RATIO * (near.len() - i) {
+                    common(&near[i + 1..], of_b, |k, j| {
+                        seen[usize::from((codes[i + 1 + k] << 2 | codes_b[j]) & 15)] += 1;
+                        true
+                    });
+                    continue;
+                }
+                for (&c, &bc) in of_b.iter().zip(codes_b) {
+                    seen[usize::from((marked[c as usize] << 2 | bc) & 15)] += 1;
+                }
+            }
+            for &b in near {
+                marked[b as usize] = 0;
+            }
         }
-        if b == w {
-            uw = codes_u[j];
-            j += 1;
-        }
-        // `u` in `v`'s list and `v` in `u`'s.
-        if w == u64::from(u) || w == u64::from(v) {
-            continue;
-        }
-        joined += 1;
-        // A triple is counted at its first joined pair, in the order of the
-        // lower end, then the upper. That is this one unless `w` makes an
-        // earlier: with either, if it is below `v`, or with `v`, if it is
-        // below `u`.
-        if w > u64::from(u) || (w > u64::from(v) && vw == 0) {
-            seen[usize::from(vu << 4 | vw << 2 | uw)] += 1;
+        pool.lock().unwrap().push(marked);
+        seen
+    });
+    let mut closed = [0u64; 64];
+    for (codes, &count) in parts.iter().flat_map(|seen| seen.iter().enumerate()) {
+        if codes >> 2 & 3 != 0 {
+            closed[codes] += count;
         }
     }
-    joined
+    closed
 }
+
+/// A list this many times longer than what is left of the marked one is
+/// searched for its entries, not read through.
+const SEARCH_RATIO: usize = 16;
 
 /// The directed triangles each node is in, by [`directed_triangles`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -355,17 +369,13 @@ fn triangles_on(ab: u8, ac: u8, bc: u8) -> (u64, u64) {
 /// O(√m) long.
 pub fn directed_triangles(topo: &Topology, mask: Option<&EdgeMask>) -> DirectedTriangles {
     let n = topo.n_nodes();
-    let upper = Upper::build(&Pairs::build(topo, mask));
+    let upper = Upper::build(topo, mask);
     let zeros = || -> Vec<AtomicU64> { (0..n).map(|_| AtomicU64::new(0)).collect() };
     let (cycles, feed_forward) = (zeros(), zeros());
     // For each rank, its place in the list being read, plus one: 4 bytes a
     // node for each thread.
     let pool = Mutex::new(Vec::<Vec<u32>>::new());
-    let blocks = Blocks::of_costs(n, |a| {
-        let near = upper.of(a).0;
-        near.iter().map(|&b| upper.degree(b as usize)).sum::<u64>()
-    });
-    blocks.for_each(|ranks| {
+    upper.blocks().for_each(|ranks| {
         let table = pool.lock().unwrap().pop();
         let mut place = table.unwrap_or_else(|| vec![0u32; n]);
         // What the node being read found, by entry of its list.
@@ -423,46 +433,47 @@ pub fn directed_triangles(topo: &Topology, mask: Option<&EdgeMask>) -> DirectedT
     }
 }
 
-/// The pairs of the nodes ranked by `(degree, id)`, each at its lower rank.
+/// The joined pairs, each at the end of lower rank, the nodes ranked by
+/// their edge ends ([`Topology::edge_ends`]), then by id.
 struct Upper {
     /// The node of each rank.
     order: Vec<u32>,
     offsets: Vec<u64>,
     /// The higher rank of each pair, ascending in each list.
     near: Vec<u32>,
+    /// The code of each pair, read from the lower rank.
     code: Vec<u8>,
 }
 
 impl Upper {
-    fn build(pairs: &Pairs) -> Upper {
-        let n = pairs.n_nodes();
+    fn build(topo: &Topology, mask: Option<&EdgeMask>) -> Upper {
+        let n = topo.n_nodes();
+        let ends = topo.edge_ends(mask);
         let mut order: Vec<u32> = (0..n as u32).collect();
-        order.sort_by_key(|&v| pairs.degree(v as usize));
+        order.sort_by_key(|&v| ends[v as usize]);
         let mut rank = vec![0u32; n];
         for (r, &v) in order.iter().enumerate() {
             rank[v as usize] = r as u32;
         }
-        let blocks = Blocks::of_costs(n, |r| pairs.degree(order[r] as usize) as u64);
+        // The transpose, built before the loop that reads it.
+        topo.incoming();
+        let blocks = Blocks::of_costs(n, |r| u64::from(ends[order[r] as usize]));
         let mut lens = vec![0u32; n];
         let parts = blocks.map_mut(&mut lens, |ranks, lens| {
             let (mut near, mut code) = (Vec::new(), Vec::new());
-            let mut list: Vec<(u32, u8)> = Vec::new();
+            let mut list: Vec<u64> = Vec::new();
             for (r, len) in ranks.zip(lens) {
-                let (of_node, codes) = pairs.of(order[r] as usize);
-                let above = of_node.iter().zip(codes);
-                list.clear();
-                list.extend(
-                    above
-                        .map(|(&v, &c)| (rank[v as usize], c))
-                        .filter(|&(v, _)| v as usize > r),
-                );
-                list.sort_unstable();
+                pairs_of(topo, mask, order[r], &mut list, |v| {
+                    let v = rank[v as usize];
+                    (v as usize > r).then_some(v)
+                });
                 *len = list.len() as u32;
-                near.extend(list.iter().map(|p| p.0));
-                code.extend(list.iter().map(|p| p.1));
+                near.extend(list.iter().map(|&p| (p >> 2) as u32));
+                code.extend(list.iter().map(|&p| p as u8 & MUTUAL));
             }
             (near, code)
         });
+        drop((ends, rank));
         let total = parts.iter().map(|(near, _)| near.len()).sum();
         let (mut near, mut code) = (Vec::with_capacity(total), Vec::with_capacity(total));
         for (v, c) in parts {
@@ -475,6 +486,31 @@ impl Upper {
             near,
             code,
         }
+    }
+
+    fn n_ranks(&self) -> usize {
+        self.order.len()
+    }
+
+    /// Blocks of the ranks, by the lists read for the triangles at each.
+    fn blocks(&self) -> Blocks {
+        Blocks::of_costs(self.n_ranks(), |a| {
+            let near = self.of(a).0;
+            near.iter().map(|&b| self.degree(b as usize)).sum::<u64>()
+        })
+    }
+
+    /// The pairs at each rank, in both directions, by code less one.
+    fn ends(&self) -> Vec<[u32; 3]> {
+        let mut ends = vec![[0u32; 3]; self.n_ranks()];
+        for a in 0..self.n_ranks() {
+            let (near, codes) = self.of(a);
+            for (&b, &code) in near.iter().zip(codes) {
+                ends[a][usize::from(code) - 1] += 1;
+                ends[b as usize][usize::from(turned(code)) - 1] += 1;
+            }
+        }
+        ends
     }
 
     fn degree(&self, r: usize) -> u64 {
@@ -532,6 +568,8 @@ mod tests {
             (25, 60, 2),
             (30, 300, 3),
             (40, 900, 4),
+            // Long lists that meet short ones.
+            (150, 1_500, 5),
         ] {
             let (topo, mask) = random_graph(n, m, seed);
             for mask in [None, Some(&mask)] {
