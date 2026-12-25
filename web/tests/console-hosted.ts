@@ -16,6 +16,8 @@
 // - the month slider and the freight toggle draw another month and measure;
 // - an example of the Shell's runs, and a story the address does not name is
 //   the first;
+// - opened again in the same browser (a reload, then a second tab), when it may
+//   have kept the data files, a story and the airlines example still draw;
 // - on a phone nothing is wider than the screen;
 // - and on every page: no error, no refused request (the Content Security
 //   Policy), and no request to another origin.
@@ -155,6 +157,28 @@ const example = () =>
     check(/Next: /.test(await step(page)), "example: and the next one", await step(page));
   });
 
+/** A browser that has read the data before: on the live Shell, a second read of a kept sample stopped the engine. */
+const again = (name: string, query: string) => () =>
+  visit(name, query, async (page) => {
+    const opened = async (p: Page, how: string) => {
+      const ready = await p.waitForFunction(() => document.documentElement.dataset.demo === "ready", null, { timeout: 60_000 }).then(() => true, () => false);
+      const entries: any[] = ready ? await p.evaluate(() => (window as any).ursaConsole.record.entries()) : [];
+      const bad = entries.map((e) => e.error).filter(Boolean);
+      const nodes = ready && !bad.length ? await drawn(p) : 0;
+      check(entries.length > 0 && nodes > 0, `${name}: ${how}, it is set up and drawn`, bad.join(" | ") || `${nodes} nodes`);
+    };
+    await opened(page, "opened");
+    await page.reload();
+    await opened(page, "loaded again");
+    const second = await page.context().newPage();
+    const errors: string[] = [];
+    second.on("pageerror", (e) => errors.push(e.message));
+    second.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    await second.goto(page.url());
+    await opened(second, "in a second tab");
+    check(errors.length === 0, `${name}: no error in the second tab`, errors.slice(0, 3).join(" | "));
+  });
+
 const phone = () =>
   visit("phone", "?story=nope&step-ms=50", async (page) => {
     await page.locator(".demo-act", { hasText: "Ask" }).waitFor({ timeout: 60_000 });
@@ -167,7 +191,7 @@ const phone = () =>
   }, { width: 390, height: 844 });
 
 // Two at a time: each is an engine of its own.
-const all: Record<string, () => Promise<void>> = { airport, pause, seasons: () => params("seasons"), freight: () => params("freight"), example, phone };
+const all: Record<string, () => Promise<void>> = { airport, pause, seasons: () => params("seasons"), freight: () => params("freight"), example, again: again("again", "?story=seasons"), "again-example": again("again-example", "?example=airlines"), phone };
 const visits = Object.entries(all).filter(([name]) => !only || only.includes(name)).map(([, v]) => v);
 await Promise.all([0, 1].map(async () => { for (let v; (v = visits.shift()); ) await v(); }));
 await browser.close();
