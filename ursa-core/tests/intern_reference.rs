@@ -556,13 +556,13 @@ fn partitioned_interning_numbers_ids_as_one_table_does() {
     assert_alike(&skewed, "skewed");
 }
 
-/// Ids past the 2 GiB a `Utf8` id column holds are an error, partitioned or
-/// not: 2,100 distinct ids of 1 MiB each, views into one buffer, in a chunk
+/// Ids past the 2 GiB that `i32` offsets reach are kept under `i64` ones,
+/// partitioned or not (URSA-45; `wide_ids.rs` tests that at a lower limit): 2,100 distinct ids of 1 MiB each, views into one buffer, in a chunk
 /// long enough to be partitioned. Ignored by default: it peaks at about
 /// 3 GB; run it with `cargo test -p ursa-core --test intern_reference -- --ignored`.
 #[test]
 #[ignore = "peaks at about 3 GB of memory"]
-fn ids_past_two_gib_are_an_error_either_way() {
+fn ids_past_two_gib_are_kept_either_way() {
     const MIB: usize = 1 << 20;
     // Random letters, so that no two of the ids are the same.
     let mut rng = Rng(2);
@@ -582,10 +582,19 @@ fn ids_past_two_gib_are_an_error_either_way() {
     let small: StringArray = (0..rows).map(|_| Some("x")).collect();
     for partitioned in [false, true] {
         let mut interner = EdgeInterner::with_capacity(0).partitioned(partitioned);
-        assert_eq!(
-            interner.push(&ids, &small),
-            Err(IdError::IdBytesOverflow),
-            "partitioned {partitioned}"
-        );
+        interner.push(&ids, &small).expect("any bytes of ids");
+        let (map, src, _) = interner.finish();
+        let column = map.user_id_array();
+        let column = column
+            .as_any()
+            .downcast_ref::<arrow::array::LargeStringArray>()
+            .expect("ids past 2 GiB have 64-bit offsets");
+        assert_eq!(map.len(), 2102, "partitioned {partitioned}");
+        assert!(column.values().len() > i32::MAX as usize);
+        for r in [0, 1, 2047, 2048, 2100, rows - 1] {
+            assert_eq!(column.value(src[r] as usize), ids.value(r));
+        }
+        let found = map.dense_from_array(&ids.slice(2000, 101)).unwrap();
+        assert!(found.iter().zip(&src[2000..]).all(|(f, s)| *f == Some(*s)));
     }
 }

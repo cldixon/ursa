@@ -114,9 +114,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use datafusion::arrow::array::{new_empty_array, BooleanArray, StringArray, UInt32Array};
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, Float64Array, Int64Array};
-use datafusion::arrow::compute::{cast, concat, nullif, take};
+use datafusion::arrow::array::{StringArray, UInt32Array};
+use datafusion::arrow::buffer::{NullBuffer, ScalarBuffer};
+use datafusion::arrow::compute::{cast, take};
 use datafusion::arrow::datatypes::{DataType, Field, Float64Type, Schema};
 use datafusion::arrow::error::ArrowError;
 use datafusion::arrow::record_batch::RecordBatch;
@@ -148,6 +149,7 @@ use super::functions::{
     direction_arg, expected_text, plan, range_text, sql_value, takes, unknown_param_text, Given,
     Literal, VALUES_QUERY,
 };
+use super::id_batches::{as_type, concat_wide, Column, GraphRows, Ids};
 use super::projection::Columns;
 use super::provenance;
 use super::times;
@@ -3279,6 +3281,10 @@ pub fn batch(
     edge_row: &dyn Fn(u32) -> u64,
     schema: Arc<Schema>,
 ) -> Result<RecordBatch> {
+    let from = Ids {
+        ids,
+        order: topology.nodes_in_original_order(),
+    };
     let columns = Columns::all(schema);
     let edge_columns: Vec<&[f64]> = weights.into_iter().collect();
     batch_masked(
@@ -3294,7 +3300,7 @@ pub fn batch(
         None,
         &mut || {},
     )
-    .map(|(batch, _)| batch)
+    .and_then(|(rows, _)| rows.one(from))
 }
 
 /// [`batch`], of the columns `columns` gives: the traversal is the same, and
@@ -3302,8 +3308,8 @@ pub fn batch(
 /// URSA-76). It runs over the graph without what `left_out` leaves out
 /// (`exclude =>`, `exclude_edges =>`, URSA-131): the traversal follows only
 /// the edges its mask keeps, and an excluded node is as an id not in the
-/// graph, so a seed, source or target that is one gives no rows. Beside the
-/// batch, what a front end should say about it: a run that stopped at its
+/// graph, so a seed, source or target that is one gives no rows. Its rows are
+/// given in as many batches as their ids take (URSA-45). Beside them, what a front end should say about it: a run that stopped at its
 /// `max_iter` (`personalized_pagerank`) or `max_paths`
 /// (`all_shortest_paths`). `labels` are those of a call that takes them
 /// ([`TraversalParamType::Labels`]), and `node_weights` one weight per id of
@@ -3325,13 +3331,29 @@ pub(crate) fn batch_masked(
     columns: &Columns,
     left_out: Option<&Masked>,
     searched: &mut dyn FnMut(),
-) -> Result<(RecordBatch, Vec<Caveat>)> {
+) -> Result<(GraphRows, Vec<Caveat>)> {
     let mut caveats = Vec::new();
     let weights = edge_columns.first().copied();
     // A column, built when it is asked for.
-    type Build<'a> = Box<dyn FnOnce() -> ArrayRef + 'a>;
-    let node = |dense: Vec<u32>| -> Build { Box::new(move || ids.gather_user(&dense)) };
-    let int = |values: Vec<i64>| -> Build { Box::new(move || Arc::new(Int64Array::from(values))) };
+    enum Build<'a> {
+        Array(Box<dyn FnOnce() -> ArrayRef + 'a>),
+        /// Node ids, read once the rows are cut into batches.
+        Nodes(Box<dyn FnOnce() -> UInt32Array + 'a>),
+    }
+    let node = |dense: Vec<u32>| Build::Nodes(Box::new(move || UInt32Array::from(dense)));
+    // Each row's predecessor; null for a row with none.
+    let before = |before: Vec<Option<u32>>, node: &[u32]| {
+        // Under a null, the row's own node.
+        let nulls: NullBuffer = before.iter().map(Option::is_some).collect();
+        let rows = before.iter().zip(node).map(|(p, v)| p.unwrap_or(*v));
+        let nodes = UInt32Array::new(rows.collect(), Some(nulls));
+        Build::Nodes(Box::new(move || nodes))
+    };
+    let int = |values: Vec<i64>| {
+        Build::Array(Box::new(move || {
+            Arc::new(Int64Array::from(values)) as ArrayRef
+        }))
+    };
     let mask = left_out.map(|l| &l.mask);
     // An excluded node is not in the graph.
     let kept: Vec<Vec<Option<u32>>>;
@@ -3370,21 +3392,21 @@ pub(crate) fn batch_masked(
             let seeds = known(0);
             let (reached, distance) =
                 k_hop_from_set_masked(topology, mask, &seeds, steps, direction);
-            let reached = Rc::new(reached);
+            let reached = ScalarBuffer::from(reached);
             let steps_out: Vec<i64> = distance.iter().map(|&d| i64::from(d)).collect();
-            let nodes = Rc::clone(&reached);
+            let nodes = reached.clone();
             (
                 reached.len(),
                 vec![
                     // Which seed is nearest takes a second pass over the
                     // edges, made only when the column is read.
-                    Box::new(move || {
+                    Build::Nodes(Box::new(move || {
                         let nearest = nearest_seeds_masked(
                             topology, mask, &seeds, &nodes, &distance, direction,
                         );
-                        ids.gather_user(&nearest)
-                    }),
-                    Box::new(move || ids.gather_user(&reached)),
+                        UInt32Array::from(nearest)
+                    })),
+                    Build::Nodes(Box::new(move || UInt32Array::new(reached, None))),
                     int(steps_out),
                 ],
             )
@@ -3435,7 +3457,7 @@ pub(crate) fn batch_masked(
                     node(src),
                     node(dst),
                     int(step),
-                    Box::new(move || Arc::new(Float64Array::from(cost))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(cost)))),
                 ],
             )
         }
@@ -3452,29 +3474,16 @@ pub(crate) fn batch_masked(
                 direction,
             );
             let hops: Vec<i64> = reached.hops.iter().map(|&h| i64::from(h)).collect();
-            // A source's predecessor is null: its own id, nulled.
-            let is_source: BooleanArray = reached
-                .predecessor
-                .iter()
-                .map(|p| Some(p.is_none()))
-                .collect();
-            let before: Vec<u32> = reached
-                .predecessor
-                .iter()
-                .zip(&reached.node)
-                .map(|(p, v)| p.unwrap_or(*v))
-                .collect();
+            // A source's predecessor is null.
+            let predecessor = before(reached.predecessor, &reached.node);
             let distance = reached.distance;
             (
                 hops.len(),
                 vec![
                     node(reached.node),
-                    Box::new(move || Arc::new(Float64Array::from(distance))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(distance)))),
                     int(hops),
-                    Box::new(move || {
-                        nullif(&ids.gather_user(&before), &is_source)
-                            .expect("a mask as long as the column")
-                    }),
+                    predecessor,
                 ],
             )
         }
@@ -3553,32 +3562,19 @@ pub(crate) fn batch_masked(
                 end: window.end,
             };
             let found = temporal_reach(topology, mask, &known(0), direction, &table);
-            // A seed's predecessor is null: its own id, nulled. So is its
-            // arrival, without a start.
-            let is_seed: BooleanArray = found
-                .predecessor
-                .iter()
-                .map(|p| Some(p.is_none()))
-                .collect();
+            // A seed's predecessor is null. So is its arrival, without a
+            // start.
             let arrival = found.arrival.iter().zip(&found.predecessor);
             let arrival = arrival.map(|(&t, p)| p.map_or(window.start, |_| Some(t)));
             let arrival = times::column(arrival, &ty)?;
-            let before: Vec<u32> = found
-                .predecessor
-                .iter()
-                .zip(&found.node)
-                .map(|(p, v)| p.unwrap_or(*v))
-                .collect();
+            let predecessor = before(found.predecessor, &found.node);
             (
                 found.node.len(),
                 vec![
                     node(found.node),
-                    Box::new(move || arrival),
+                    Build::Array(Box::new(move || arrival)),
                     int(found.hops.into_iter().map(i64::from).collect()),
-                    Box::new(move || {
-                        nullif(&ids.gather_user(&before), &is_seed)
-                            .expect("a mask as long as the column")
-                    }),
+                    predecessor,
                 ],
             )
         }
@@ -3614,8 +3610,8 @@ pub(crate) fn batch_masked(
                     node(path.dst),
                     int(rows),
                     int(step),
-                    Box::new(move || departure),
-                    Box::new(move || arrival),
+                    Build::Array(Box::new(move || departure)),
+                    Build::Array(Box::new(move || arrival)),
                 ],
             )
         }
@@ -3649,7 +3645,11 @@ pub(crate) fn batch_masked(
             };
             (
                 nodes.len(),
-                vec![node(nodes), Box::new(share), Box::new(step)],
+                vec![
+                    node(nodes),
+                    Build::Array(Box::new(share)),
+                    Build::Array(Box::new(step)),
+                ],
             )
         }
         Traversal::CascadeSize {
@@ -3668,8 +3668,8 @@ pub(crate) fn batch_masked(
             (
                 1,
                 vec![
-                    Box::new(move || Arc::new(Float64Array::from(vec![mean]))),
-                    Box::new(move || Arc::new(Float64Array::from(vec![stddev]))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(vec![mean])))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(vec![stddev])))),
                     int(end(sizes.iter().min())),
                     int(end(sizes.iter().max())),
                 ],
@@ -3704,7 +3704,9 @@ pub(crate) fn batch_masked(
             }
             let mut builds = vec![int((0..rows as i64).collect())];
             for state in states {
-                builds.push(Box::new(move || Arc::new(Float64Array::from(state))));
+                builds.push(Build::Array(Box::new(move || {
+                    Arc::new(Float64Array::from(state))
+                })));
             }
             (rows, builds)
         }
@@ -3742,8 +3744,8 @@ pub(crate) fn batch_masked(
                 vec![
                     int((1..=gain.len() as i64).collect()),
                     node(found.node),
-                    Box::new(move || Arc::new(Float64Array::from(gain))),
-                    Box::new(move || Arc::new(Float64Array::from(spread))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(gain)))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(spread)))),
                 ],
             )
         }
@@ -3780,7 +3782,7 @@ pub(crate) fn batch_masked(
                 vec![
                     int((1..=top.node.len() as i64).collect()),
                     node(top.node),
-                    Box::new(move || Arc::new(Float64Array::from(top.score))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(top.score)))),
                 ],
             )
         }
@@ -3837,7 +3839,7 @@ pub(crate) fn batch_masked(
                 nodes.len(),
                 vec![
                     node(nodes),
-                    Box::new(move || Arc::new(Float64Array::from(scores))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(scores)))),
                 ],
             )
         }
@@ -3864,7 +3866,7 @@ pub(crate) fn batch_masked(
                 nodes.len(),
                 vec![
                     node(nodes),
-                    Box::new(move || Arc::new(Float64Array::from(scores))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(scores)))),
                 ],
             )
         }
@@ -3887,7 +3889,7 @@ pub(crate) fn batch_masked(
                     node(rows.src),
                     node(rows.dst),
                     int(edges),
-                    Box::new(move || Arc::new(Float64Array::from(scores))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(scores)))),
                 ],
             )
         }
@@ -3915,7 +3917,9 @@ pub(crate) fn batch_masked(
             };
             (
                 1,
-                vec![Box::new(move || Arc::new(Float64Array::from(vec![score])))],
+                vec![Build::Array(Box::new(move || {
+                    Arc::new(Float64Array::from(vec![score]))
+                }))],
             )
         }
         Traversal::TopologicalSort { direction } => {
@@ -3957,7 +3961,7 @@ pub(crate) fn batch_masked(
                     node(src),
                     node(dst),
                     int(step),
-                    Box::new(move || Arc::new(Float64Array::from(cost))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(cost)))),
                 ],
             )
         }
@@ -4001,7 +4005,7 @@ pub(crate) fn batch_masked(
                     int(step),
                     node(src),
                     node(dst),
-                    Box::new(move || Arc::new(Float64Array::from(cost))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(cost)))),
                 ],
             )
         }
@@ -4048,7 +4052,7 @@ pub(crate) fn batch_masked(
                 vec![
                     node(found.node),
                     node(found.other),
-                    Box::new(move || Arc::new(Float64Array::from(similarity))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(similarity)))),
                     int(found.shared.into_iter().map(i64::from).collect()),
                 ],
             )
@@ -4067,7 +4071,7 @@ pub(crate) fn batch_masked(
                 vec![
                     node(pairs.src),
                     node(pairs.dst),
-                    Box::new(move || Arc::new(Float64Array::from(weight))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(weight)))),
                     int(pairs.shared.into_iter().map(i64::from).collect()),
                 ],
             )
@@ -4101,9 +4105,13 @@ pub(crate) fn batch_masked(
             (
                 1,
                 vec![
-                    Box::new(move || Arc::new(Float64Array::from(vec![modularity]))),
+                    Build::Array(Box::new(move || {
+                        Arc::new(Float64Array::from(vec![modularity]))
+                    })),
                     int(vec![partition.communities as i64]),
-                    Box::new(move || Arc::new(Float64Array::from(vec![coverage]))),
+                    Build::Array(Box::new(move || {
+                        Arc::new(Float64Array::from(vec![coverage]))
+                    })),
                 ],
             )
         }
@@ -4122,13 +4130,13 @@ pub(crate) fn batch_masked(
             (
                 rows.len(),
                 vec![
-                    Box::new(move || {
+                    Build::Array(Box::new(move || {
                         take(values, &label, None).expect("every label is one of the values")
-                    }),
+                    })),
                     int(size),
-                    Box::new(move || Arc::new(Float64Array::from(internal))),
-                    Box::new(move || Arc::new(Float64Array::from(cut))),
-                    Box::new(move || Arc::new(Float64Array::from(conductance))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(internal)))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(cut)))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(conductance)))),
                 ],
             )
         }
@@ -4160,9 +4168,9 @@ pub(crate) fn batch_masked(
             let value = |ranks: Vec<u32>| -> Build {
                 let rows = ranks.iter().map(|&r| in_order[r as usize]);
                 let rows = UInt32Array::from_iter_values(rows);
-                Box::new(move || {
+                Build::Array(Box::new(move || {
                     take(&labels.values, &rows, None).expect("every label is one of the values")
-                })
+                }))
             };
             (
                 found.count.len(),
@@ -4170,7 +4178,7 @@ pub(crate) fn batch_masked(
                     value(found.source),
                     value(found.target),
                     int(found.count.iter().map(|&c| c as i64).collect()),
-                    Box::new(move || Arc::new(Float64Array::from(share))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(share)))),
                 ],
             )
         }
@@ -4184,7 +4192,7 @@ pub(crate) fn batch_masked(
                     int((0..coefficient.len() as i64).collect()),
                     counts(found.nodes),
                     counts(found.edges),
-                    Box::new(move || Arc::new(Float64Array::from(coefficient))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(coefficient)))),
                 ],
             )
         }
@@ -4259,7 +4267,7 @@ pub(crate) fn batch_masked(
                 vec![
                     node(nodes),
                     int(sides),
-                    Box::new(move || Arc::new(Float64Array::from(weight))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(weight)))),
                 ],
             )
         }
@@ -4269,7 +4277,9 @@ pub(crate) fn batch_masked(
             (
                 pairs.len(),
                 vec![
-                    Box::new(|| Arc::new(StringArray::from(vec!["mutual", "asymmetric", "null"]))),
+                    Build::Array(Box::new(|| {
+                        Arc::new(StringArray::from(vec!["mutual", "asymmetric", "null"]))
+                    })),
                     int(pairs.iter().map(|&p| p as i64).collect()),
                 ],
             )
@@ -4286,8 +4296,8 @@ pub(crate) fn batch_masked(
             (
                 TRIADS.len(),
                 vec![
-                    Box::new(|| Arc::new(StringArray::from(TRIADS.to_vec()))),
-                    Box::new(move || Arc::new(Int64Array::from(triads))),
+                    Build::Array(Box::new(|| Arc::new(StringArray::from(TRIADS.to_vec())))),
+                    Build::Array(Box::new(move || Arc::new(Int64Array::from(triads)))),
                 ],
             )
         }
@@ -4312,8 +4322,8 @@ pub(crate) fn batch_masked(
                     node(flows.src),
                     node(flows.dst),
                     int(rows),
-                    Box::new(move || Arc::new(Float64Array::from(capacity))),
-                    Box::new(move || Arc::new(Float64Array::from(flow))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(capacity)))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(flow)))),
                 ],
             )
         }
@@ -4341,10 +4351,9 @@ pub(crate) fn batch_masked(
                     let value: Vec<f64> = flow.iter().map(|f| f.value).collect();
                     (
                         value.len(),
-                        vec![
-                            Box::new(move || Arc::new(Float64Array::from(value)) as ArrayRef)
-                                as Build,
-                        ],
+                        vec![Build::Array(Box::new(move || {
+                            Arc::new(Float64Array::from(value))
+                        }))],
                     )
                 }
                 _ => {
@@ -4357,7 +4366,7 @@ pub(crate) fn batch_masked(
                             node(cut.src),
                             node(cut.dst),
                             int(rows),
-                            Box::new(move || Arc::new(Float64Array::from(capacity))),
+                            Build::Array(Box::new(move || Arc::new(Float64Array::from(capacity)))),
                         ],
                     )
                 }
@@ -4366,13 +4375,16 @@ pub(crate) fn batch_masked(
     };
     searched();
     let mut builds: Vec<Option<Build>> = builds.into_iter().map(Some).collect();
-    let batch = columns.batch(rows, |i| {
+    let rows = columns.rows(rows, |i| {
         let build = builds.get_mut(i).and_then(Option::take).ok_or_else(|| {
             DataFusionError::Internal(format!("a traversal has no column {i} to give"))
         })?;
-        Ok(build())
+        Ok(match build {
+            Build::Array(build) => Column::Array(build()),
+            Build::Nodes(build) => Column::Nodes(build()),
+        })
     })?;
-    Ok((batch, caveats))
+    Ok((rows, caveats))
 }
 
 /// The graph a function that counts shortest paths walks: the stored rows, the
@@ -4437,12 +4449,18 @@ pub(crate) struct NodeLabels {
 pub(crate) enum LabelError {
     /// The node has more than one row.
     Twice(u32),
-    Arrow(ArrowError),
+    Failed(DataFusionError),
 }
 
 impl From<ArrowError> for LabelError {
     fn from(e: ArrowError) -> LabelError {
-        LabelError::Arrow(e)
+        LabelError::Failed(e.into())
+    }
+}
+
+impl From<DataFusionError> for LabelError {
+    fn from(e: DataFusionError) -> LabelError {
+        LabelError::Failed(e)
     }
 }
 
@@ -4456,7 +4474,9 @@ impl LabelError {
                 "{argument} gives node {} more than one {word}; give each node one row",
                 sql_text(&ids.gather_user(&[node]), 0).unwrap_or_else(|| "?".into())
             ),
-            LabelError::Arrow(e) => format!("{argument}: {e}"),
+            // An Arrow error in its own words, as before.
+            LabelError::Failed(DataFusionError::ArrowError(e, _)) => format!("{argument}: {e}"),
+            LabelError::Failed(e) => format!("{argument}: {e}"),
         })
     }
 }
@@ -4473,12 +4493,7 @@ impl NodeLabels {
         n: usize,
     ) -> std::result::Result<NodeLabels, LabelError> {
         let mut of_node = vec![None; n];
-        let refs: Vec<&dyn Array> = labels.iter().map(AsRef::as_ref).collect();
-        if refs.is_empty() {
-            let values = new_empty_array(ty);
-            return Ok(NodeLabels { of_node, values });
-        }
-        let all = concat(&refs)?;
+        let all = concat_wide(&labels, ty)?;
         let converter = RowConverter::new(vec![SortField::new(all.data_type().clone())])?;
         let rows = converter.convert_columns(&[Arc::clone(&all)])?;
         let nulls = all.logical_nulls();
@@ -4500,6 +4515,7 @@ impl NodeLabels {
             of_node[node as usize] = Some(code);
         }
         let values = take(&all, &UInt32Array::from(firsts), None)?;
+        let values = as_type(values, ty)?;
         Ok(NodeLabels { of_node, values })
     }
 

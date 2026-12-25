@@ -4845,6 +4845,7 @@ version = "0.18.0-dev"
 dependencies = [
  "async-trait",
  "datafusion",
+ "futures",
  "regex",
  "tempfile",
  "tokio",

@@ -102,23 +102,25 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use datafusion::arrow::array::{
-    Array, ArrayBuilder, ArrayRef, AsArray, Int64Array, Int64Builder, ListArray, UInt32Array,
+    Array, ArrayBuilder, ArrayRef, Int64Array, Int64Builder, ListArray, UInt32Array,
 };
 use datafusion::arrow::buffer::OffsetBuffer;
-use datafusion::arrow::compute::{cast, interleave, take};
+use datafusion::arrow::compute::{interleave, take};
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::{DFSchema, DFSchemaRef, ScalarValue};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::logical_expr::{Expr, LogicalPlan, UserDefinedLogicalNodeCore};
 use rustc_hash::FxHashMap;
-use ursa_core::id_map::string_views;
+use ursa_core::id_map::{gather_ids, string_views, IdColumn};
 use ursa_core::{EdgeMask, IdMap, Topology};
 
+use super::id_batches::{id_error, key_at, split};
 use super::node::{check_vertices, endpoint_id_type};
 use super::pattern::{Direction, Mode, Quantifier, Selector};
 use super::projection::Columns;
@@ -861,81 +863,59 @@ impl<'a> Rows<'a> {
             .is_ok_and(|i| *full.field(i).data_type() == DataType::Utf8View)
     }
 
-    /// The start keys of rows `rows`: indexes into the starts.
-    fn take_starts(&self, rows: Vec<u32>) -> Result<ArrayRef> {
-        if self.views() {
-            if let Some(starts) = self.starts.as_string_opt::<i32>() {
-                return Ok(Arc::new(string_views(&[starts], rows.len(), |r| {
-                    (0, rows[r] as usize)
-                })));
-            }
-            let taken = take(self.starts.as_ref(), &UInt32Array::from(rows), None)?;
-            return Ok(cast(&taken, &DataType::Utf8View)?);
-        }
-        Ok(take(self.starts.as_ref(), &UInt32Array::from(rows), None)?)
-    }
-
     /// The user ids of `nodes`: indexes into the starts, then into the
     /// index's ids after them. As views into the starts' and the index's
     /// buffers where the rows give views (URSA-78): no id byte is copied.
-    fn gather(&self, nodes: Vec<u32>) -> Result<ArrayRef> {
-        if !self.views() {
-            return self.gather_strings(nodes);
-        }
-        let n = self.starts.len() as u32;
-        let ids = self.ids.as_ref().and_then(|ids| ids.as_string_opt::<i32>());
-        match (self.starts.as_string_opt::<i32>(), ids) {
-            (Some(starts), Some(ids)) => Ok(Arc::new(string_views(
-                &[starts, ids],
-                nodes.len(),
-                |r| match nodes[r].checked_sub(n) {
-                    Some(d) => (1, d as usize),
-                    None => (0, nodes[r] as usize),
-                },
-            ))),
-            (Some(starts), None) => Ok(Arc::new(string_views(&[starts], nodes.len(), |r| {
-                (0, nodes[r] as usize)
-            }))),
-            _ => Ok(cast(&self.gather_strings(nodes)?, &DataType::Utf8View)?),
-        }
+    /// More strings than a `Utf8` column holds are an error that
+    /// [`super::id_batches::split`] halves the rows for.
+    fn gather(&self, nodes: &[u32]) -> Result<ArrayRef> {
+        gather_keys(self.starts, self.ids.as_ref(), nodes, self.views())
     }
 
-    /// The user ids of `nodes`, as [`Self::gather`], in the starts' and the
-    /// index's own type.
-    fn gather_strings(&self, nodes: Vec<u32>) -> Result<ArrayRef> {
-        let n = self.starts.len() as u32;
-        let Some(ids) = &self.ids else {
-            return Ok(take(self.starts.as_ref(), &UInt32Array::from(nodes), None)?);
-        };
-        if nodes.iter().all(|&i| i >= n) {
-            let nodes: Vec<u32> = nodes.into_iter().map(|i| i - n).collect();
-            return Ok(take(ids.as_ref(), &UInt32Array::from(nodes), None)?);
-        }
-        let at: Vec<(usize, usize)> = nodes
-            .into_iter()
-            .map(|i| match i.checked_sub(n) {
-                Some(d) => (1, d as usize),
-                None => (0, i as usize),
-            })
-            .collect();
-        Ok(interleave(&[self.starts.as_ref(), ids.as_ref()], &at)?)
-    }
-
+    /// The rows held, as a batch: as several where their ids do not fit one
+    /// (URSA-45).
     fn flush(&mut self) -> Result<()> {
         if self.start_rows.is_empty() {
             return Ok(());
         }
-        let mut start_rows = std::mem::take(&mut self.start_rows);
-        let rows = start_rows.len();
-        let mut ends = std::mem::take(&mut self.ends);
-        let mut lengths = std::mem::take(&mut self.lengths);
-        let vertex_offsets = std::mem::replace(&mut self.vertex_offsets, vec![0]);
-        let vertex_values = std::mem::take(&mut self.vertex_values);
-        let edge_offsets = std::mem::replace(&mut self.edge_offsets, vec![0]);
-        let edge_values = std::mem::take(&mut self.edge_values);
+        let mut built = Vec::new();
+        split(
+            0..self.start_rows.len(),
+            &mut |rows| self.batch(rows),
+            &mut built,
+        )?;
+        self.batches.append(&mut built);
+        self.start_rows.clear();
+        self.ends.clear();
+        self.lengths.clear();
+        self.vertex_offsets.truncate(1);
+        self.vertex_values.clear();
+        self.edge_offsets.truncate(1);
+        self.edge_values.clear();
+        Ok(())
+    }
+
+    /// Rows `rows` of those held, as a batch.
+    fn batch(&self, rows: Range<usize>) -> Result<RecordBatch> {
+        // Those rows' part of a list column: its offsets, from 0, and where
+        // its values are.
+        let part = |offsets: &[i32]| -> (Vec<i32>, Range<usize>) {
+            if offsets.len() == 1 {
+                return (vec![0], 0..0);
+            }
+            let offsets = &offsets[rows.start..=rows.end];
+            let (first, last) = (offsets[0], offsets[rows.len()]);
+            (
+                offsets.iter().map(|o| o - first).collect(),
+                first as usize..last as usize,
+            )
+        };
+        let (vertex_offsets, vertices) = part(&self.vertex_offsets);
+        let (edge_offsets, edges) = part(&self.edge_offsets);
+        let edge_values = &self.edge_values[edges];
         // The ids of the paths' nodes, for either list of them.
         let vertex_values = match self.columns.vertices || self.columns.elements {
-            true => Some(self.gather(vertex_values)?),
+            true => Some(self.gather(&self.vertex_values[vertices])?),
             false => None,
         };
         let full = self.given.full();
@@ -946,11 +926,11 @@ impl<'a> Rows<'a> {
         let missing = || DataFusionError::Internal("a path's nodes were not kept".into());
         // A column that is not given is not built: the ids of the paths'
         // ends are not read for a count of the paths (URSA-76).
-        let batch = self.given.batch(rows, |i| {
+        self.given.batch(rows.len(), |i| {
             Ok(match full.field(i).name().as_str() {
-                START => self.take_starts(std::mem::take(&mut start_rows))?,
-                END => self.gather(std::mem::take(&mut ends))?,
-                LENGTH => Arc::new(Int64Array::from(std::mem::take(&mut lengths))),
+                START => self.gather(&self.start_rows[rows.clone()])?,
+                END => self.gather(&self.ends[rows.clone()])?,
+                LENGTH => Arc::new(Int64Array::from(self.lengths[rows.clone()].to_vec())),
                 VERTICES => Arc::new(ListArray::try_new(
                     field(i),
                     OffsetBuffer::new(vertex_offsets.clone().into()),
@@ -960,7 +940,7 @@ impl<'a> Rows<'a> {
                 EDGES => Arc::new(ListArray::try_new(
                     field(i),
                     OffsetBuffer::new(edge_offsets.clone().into()),
-                    Arc::new(Int64Array::from(edge_values.clone())),
+                    Arc::new(Int64Array::from(edge_values.to_vec())),
                     None,
                 )?),
                 _ => {
@@ -993,10 +973,43 @@ impl<'a> Rows<'a> {
                     )?)
                 }
             })
-        })?;
-        self.batches.push(batch);
-        Ok(())
+        })
     }
+}
+
+/// The keys of `nodes`: indexes into `starts`, then into `ids` (every node of
+/// the index, if it has any) after them. Strings are `Utf8View` if `views`,
+/// else `Utf8` whatever offsets they are held under; an error that
+/// [`super::id_batches::split`] knows if they do not fit it.
+pub(super) fn gather_keys(
+    starts: &ArrayRef,
+    ids: Option<&ArrayRef>,
+    nodes: &[u32],
+    views: bool,
+) -> Result<ArrayRef> {
+    let n = starts.len() as u32;
+    let at = |r: usize| match nodes[r].checked_sub(n) {
+        Some(d) => (1, d as usize),
+        None => (0, nodes[r] as usize),
+    };
+    let held = std::iter::once(starts).chain(ids);
+    let strings: Option<Vec<IdColumn<'_>>> = held.map(|c| IdColumn::of(c.as_ref())).collect();
+    if let Some(strings) = strings {
+        return Ok(match views {
+            true => Arc::new(string_views(&strings, nodes.len(), at)),
+            false => Arc::new(gather_ids(&strings, nodes.len(), at).map_err(id_error)?),
+        });
+    }
+    let Some(ids) = ids else {
+        let nodes = UInt32Array::from(nodes.to_vec());
+        return Ok(take(starts.as_ref(), &nodes, None)?);
+    };
+    if nodes.iter().all(|&i| i >= n) {
+        let nodes = UInt32Array::from_iter_values(nodes.iter().map(|&i| i - n));
+        return Ok(take(ids.as_ref(), &nodes, None)?);
+    }
+    let at: Vec<(usize, usize)> = (0..nodes.len()).map(at).collect();
+    Ok(interleave(&[starts.as_ref(), ids.as_ref()], &at)?)
 }
 
 /// The lists a search keeps for the columns `given`: a list that is not
@@ -1035,7 +1048,7 @@ impl Goals {
                     slots.entry(*d).or_insert(next);
                 }
                 None => {
-                    unknown.insert(ScalarValue::try_from_array(targets.as_ref(), row)?);
+                    unknown.insert(key_at(targets, row)?);
                 }
             }
         }
@@ -1459,9 +1472,7 @@ impl<'a, T: States> Walker<'a, T> {
             // A node with no edges: only the path of no edges.
             let ends_at_a_target = match plan.goals {
                 None => true,
-                Some(g) => g
-                    .unknown
-                    .contains(&ScalarValue::try_from_array(plan.starts.as_ref(), row)?),
+                Some(g) => g.unknown.contains(&key_at(plan.starts, row)?),
             };
             if min == 0 && !plan.known_only && ends_at_a_target {
                 let f = &mut self.found;

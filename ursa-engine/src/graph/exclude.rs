@@ -26,14 +26,15 @@
 //! An id from a query that is not a node is skipped, and a notice says how
 //! many were; a literal one is an error, as for `seeds =>` (#416).
 
-use datafusion::arrow::array::{new_empty_array, Array, ArrayRef};
-use datafusion::arrow::compute::{cast_with_options, concat, CastOptions};
+use datafusion::arrow::array::{Array, ArrayRef};
+use datafusion::arrow::compute::{cast_with_options, CastOptions};
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::without_nodes;
 use ursa_core::catalog::{Range, Value};
 use ursa_core::topology::EdgeMask;
 
 use super::exec::{first_uncast, not_nodes, sql_text};
+use super::id_batches::concat_wide;
 use super::index::GraphIndex;
 use super::kernels::Exclusion;
 use super::node::Excluded;
@@ -237,11 +238,7 @@ impl Excluding<'_> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let refs: Vec<&dyn Array> = arrays.iter().map(|a| a.as_ref()).collect();
-        let ids = match refs.as_slice() {
-            [] => new_empty_array(&id_type),
-            _ => concat(&refs)?,
-        };
+        let ids = concat_wide(&arrays, &id_type)?;
         let dense = index
             .ids
             .dense_from_array(ids.as_ref())
