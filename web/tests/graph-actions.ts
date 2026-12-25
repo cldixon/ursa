@@ -37,7 +37,8 @@ export async function graphActions(p: Page, check: Check, shots?: string) {
       { timeout: 60_000, polling: 50 },
     );
   };
-  const until = (what: string) =>
+  // (A function, not a string: the page's policy refuses eval.)
+  const until = (what: () => unknown) =>
     p.waitForFunction(what, null, { timeout: 10_000, polling: 30 }).then(
       () => true,
       () => false,
@@ -54,7 +55,7 @@ export async function graphActions(p: Page, check: Check, shots?: string) {
   const near = (a: [number, number], b: [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
   await run(`.graph ${HOP}`);
-  await until("window.ursaShell.graph()?.notShownKnown === true");
+  await until(() => (window as any).ursaShell.graph()?.notShownKnown === true);
   // (Again after each `.graph`: the lines over the canvas can change its height.)
   let box = (await canvas.boundingBox())!;
   const at = async (id: number) => {
@@ -76,7 +77,7 @@ export async function graphActions(p: Page, check: Check, shots?: string) {
   // Towards the middle of the view, so that it stays in it.
   const by: [number, number] = [start.x > box.x + box.width / 2 ? -90 : 90, start.y > box.y + box.height / 2 ? -60 : 60];
   await drag(start, by);
-  await until("window.ursaShell.graph()?.pinned.length === 1");
+  await until(() => (window as any).ursaShell.graph()?.pinned.length === 1);
   await settled();
   const dropped = await placement();
   {
@@ -118,7 +119,7 @@ export async function graphActions(p: Page, check: Check, shots?: string) {
   {
     const p31 = await at(31);
     await drag(p31, [2, 1]);
-    await until("window.ursaShell.graph()?.selection.length === 1");
+    await until(() => (window as any).ursaShell.graph()?.selection.length === 1);
     const same = (await selected()).join() === "31" && (await info()).pinned.join() === "5";
     check(same, "a click on a node that slips by a pixel or two still selects it", JSON.stringify(await selected()));
     await settled();
@@ -214,7 +215,7 @@ export async function graphActions(p: Page, check: Check, shots?: string) {
   check((await info()).pinned.map(Number).includes(7), "keyboard: p pins the selection", JSON.stringify((await info()).pinned));
   const at7 = (await placement())[7];
   await p.keyboard.press("p");
-  await until("window.ursaShell.graph()?.pinned.length === 1");
+  await until(() => (window as any).ursaShell.graph()?.pinned.length === 1);
   await settled();
   check(!(await info()).pinned.map(Number).includes(7) && near((await placement())[7], at7) === 0, "keyboard: p again lets it go, where it is");
   await press("u");
@@ -317,7 +318,7 @@ export async function graphActions(p: Page, check: Check, shots?: string) {
     did(/\.path 32 5\s+[+-]\d+ nodes?, /.test(await screen()) && (await info()).nodes >= n, "Path");
     await p.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
     await choose("Copy id");
-    await until("/^Copied/.test(window.ursaShell.graph()?.said)");
+    await until(() => /^Copied/.test((window as any).ursaShell.graph()?.said));
     did((await p.evaluate(() => navigator.clipboard.readText())) === "5" && /^Copied 5$/.test((await info()).said), "Copy id");
     await choose("Inspect");
     did(await p.evaluate(() => !!document.activeElement?.closest(".graph-inspector")), "Inspect");

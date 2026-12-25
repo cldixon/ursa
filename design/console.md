@@ -334,7 +334,7 @@ C4's additions (URSA-88; the design is the Linear document *Console design: huma
   - `.hide others ID…` keeps only the nodes named. The pane fills in the selection when none is named, so the command kept in the Record can be replayed.
   - A right click, the menu key or Shift+F10 opens the menu (`graph-menu.js`): of the selection, or of the view on empty space. `?` lists the keys; `GRAPH_KEYS` is that list. Up to 200 nodes are also a listbox after the canvas, with the same keys.
   - None of these moves the camera, but for the keys that select a node out of view, which bring it in.
-  - A delta that does not fit the drawing leaves it as it was, with the pane open, and the error is said over the view.
+  - A delta that does not fit the drawing leaves it as it was, with the pane open, and the error is said over the view. When that is a proposal just applied, the Console draws the tab again from the session.
 - `.path FROM TO [in|out|both]` adds one shortest path between two nodes to a tab and highlights it, keeping the drawing: the path's hidden nodes are shown, the ones not drawn are added with the graph's edges among every node (as `.expand` adds them), and `.undo` takes it back. Either end may be a key that is not drawn. The Inspector's "path between" and "path from here" buttons run it.
 
 **Notes and findings** (capability `record`). They are entries in the Record: the `history` op gives them, and `activity` sends them, with `op` `note` or `finding`.

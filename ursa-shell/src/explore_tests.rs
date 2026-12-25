@@ -849,7 +849,7 @@ async fn pins_stay_through_expansions_and_are_undone() {
     );
 
     // New nodes are not pinned, and the pin is where it was.
-    host.says(".expand 32").await;
+    host.says(".expand 31").await;
     assert_eq!(pinned(&host), [(2, -12.5, 40.0)]);
     host.shows(&host.nodes()).await;
 

@@ -1507,8 +1507,9 @@ export function createResults({ mount, session }) {
       await tab.pending;
     } else {
       const tab = tabOfGraph(proposal.graph);
-      if (tab && drawnFor === tab && pane?.isOpen() && !tab.behind) await pane.applyExplored(r, proposal.command, { theirs: ownerKind(proposal.by) !== "you" });
-      else if (tab) {
+      const drew = tab && drawnFor === tab && pane?.isOpen() && !tab.behind && (!r.delta || (await pane.applyExplored(r, proposal.command, { theirs: ownerKind(proposal.by) !== "you" })));
+      // Not drawn, or a step this page never had is under it: drawn again from the session.
+      if (tab && !drew) {
         tab.saved = null;
         if (shownNow(tab) || tab === selected) await drawGraph(tab, { fresh: true });
       }

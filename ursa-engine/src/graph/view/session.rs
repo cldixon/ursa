@@ -139,6 +139,9 @@ impl Direction {
     }
 }
 
+/// What `.pin` pins: a node's id, and the place if the command says one.
+pub type Pin = (String, Option<(f32, f32)>);
+
 /// An explore command, read from its line.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -161,7 +164,7 @@ pub enum Command {
     /// The ids to show; none for `.show all`.
     Show(Vec<String>),
     /// Each id to pin, and the place it is pinned at if the command says.
-    Pin(Vec<(String, Option<(f32, f32)>)>),
+    Pin(Vec<Pin>),
     /// The ids to unpin; none for `.unpin all`.
     Unpin(Vec<String>),
     Undo,
@@ -396,7 +399,7 @@ impl Command {
 }
 
 /// `.pin`'s arguments: ids, each with `AT x y` or without.
-fn pins(args: Vec<String>) -> Result<Vec<(String, Option<(f32, f32)>)>> {
+fn pins(args: Vec<String>) -> Result<Vec<Pin>> {
     const USAGE: &str = "usage: .pin ID [AT x y]…";
     let mut out = Vec::new();
     let mut args = args.into_iter().peekable();
@@ -1050,7 +1053,7 @@ impl Session {
     }
 
     /// `.pin ID [AT x y]…`.
-    fn pin(&mut self, command: &str, pins: &[(String, Option<(f32, f32)>)]) -> Result<Outcome> {
+    fn pin(&mut self, command: &str, pins: &[Pin]) -> Result<Outcome> {
         if self.groups.is_some() {
             return plan_err(
                 "this drawing is grouped by GROUP BY, and its groups are placed clear of each \

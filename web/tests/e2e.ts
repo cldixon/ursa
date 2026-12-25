@@ -3691,17 +3691,17 @@ for (const phone of [false, true]) {
       const first = await client.call("graph.explore", { command: ".expand 32" });
       const second = await client.call("graph.explore", { command: ".expand 5" });
       const before = now();
-      const errors: string[] = [];
-      const error = console.error;
-      console.error = (m: any) => void errors.push(String(m));
+      const warnings: string[] = [];
+      const warn = console.warn;
+      console.warn = (m: any) => void warnings.push(String(m));
       const drew = await pane.applyExplored(second, ".expand 5");
-      console.error = error;
+      console.warn = warn;
       const said = document.querySelector("#host .graph-said")?.textContent;
       const kept = pane.isOpen() && now() === before;
       const inOrder = [await pane.applyExplored(first, ".expand 32"), await pane.applyExplored(second, ".expand 5")];
-      return { drew, kept, said, errors, inOrder, nodes: pane.view().info().nodes, engine: [first.nodes, second.nodes, second.out, second.err] };
+      return { drew, kept, said, warnings, inOrder, nodes: pane.view().info().nodes, engine: [first.nodes, second.nodes, second.out, second.err] };
     });
-    check(r.drew === false && r.kept && /could not draw the change/.test(r.said ?? "") && r.errors.length === 1, "a delta that does not fit leaves the drawing as it was, with the pane open, and the error is said", JSON.stringify(r));
+    check(r.drew === false && r.kept && /could not draw the change/.test(r.said ?? "") && r.warnings.length === 1, "a delta that does not fit leaves the drawing as it was, with the pane open, and the error is said", JSON.stringify(r));
     check(r.inOrder.join() === "true,true" && r.nodes > 21, "and the deltas in order are drawn after it", JSON.stringify([r.inOrder, r.nodes, r.engine]));
     await settled();
   }

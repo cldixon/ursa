@@ -328,7 +328,8 @@ export function createPane({ container, engine, commands, status: report, focus 
       (await load()).applyDelta(r.delta, { kind: "step", command, at, engine: 0, theirs });
     } catch (e) {
       const why = `The graph view could not draw the change (${String(e?.message ?? e)}). It shows the graph before it: draw it again.`;
-      console.error(why);
+      // (A warning: the host is told, and can draw the graph again.)
+      console.warn(why);
       view?.say(why, { error: true });
       return false;
     }
