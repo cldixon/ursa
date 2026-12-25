@@ -178,6 +178,8 @@ A file's size and ETag are trusted for `ursa.remote_metadata_ttl` seconds (300 b
 
 The cache lives in `URSA_CACHE_DIR` if it is set, else in `ursa/remote` under your cache directory (`~/.cache` on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows). Deleting it is always safe. Local files are never cached.
 
+The Ursa Shell in a browser has no disk to keep a cache on, so these settings do nothing there. It keeps remote files of up to 8 MiB in memory instead, 128 MiB at most, until the page is closed, and asks for each file's size and ETag once per statement, so a file that changed is read again.
+
 ## Output formats
 
 The shell prints tables. `--format` sets the format on the command line, and `.mode` in the shell or a script: `table` (the default), `csv`, `tsv`, `json`, `ndjson`, `markdown`, `line` and `arrow`. DuckDB's names `duckbox`, `box` and `jsonlines` work too.
