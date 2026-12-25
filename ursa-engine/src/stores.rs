@@ -59,6 +59,11 @@ pub async fn ensure_object_store(runtime: &RuntimeEnv, url: &Url) -> Result<()> 
         store,
         &url[..Position::BeforePath],
     ));
+    // The browser has no disk for that cache: it keeps what it read in memory,
+    // for the session (see [`crate::session_cache`]).
+    #[cfg(target_arch = "wasm32")]
+    let store: Arc<dyn ObjectStore> =
+        Arc::new(crate::session_cache::SessionCachedStore::new(store));
     runtime.register_object_store(&store_base(url)?, store);
     Ok(())
 }
@@ -69,6 +74,7 @@ pub fn start_statement(config: &datafusion::prelude::SessionConfig) {
     sync_cache_settings(config);
     #[cfg(not(target_arch = "wasm32"))]
     crate::remote_cache::new_statement();
+    crate::session_cache::new_statement();
 }
 
 /// [`start_statement`] without starting one: the settings only.
