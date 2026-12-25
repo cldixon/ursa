@@ -1,6 +1,6 @@
 # Provenance of these files
 
-A year of US air traffic, which the hosted Console opens on
+A year of US air traffic, one of the hosted Console's datasets
 (https://console.ursagraph.dev, `web/demo/`). Built by `../prepare.py --t100`
 from the four BTS T-100 Domestic Segment exports that `../README.md` names
 (July 2025 to September 2026); `setup.sql` there says what each table is for.

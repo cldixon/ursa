@@ -8,17 +8,16 @@
 // The URL is the hosted page's: /console/ on scripts/preview.ts (after `bun run
 // build`) or a preview, or https://console.ursagraph.dev/. It checks:
 //
-// - "An airport closes", start to finish by the bar's own buttons: Denver
-//   selected and the question typed; the finding (15 towns, 216,439 passengers:
-//   the demo README's numbers, from BTS); its proposal applied; O'Hare added
-//   (24 towns, 359,296); no step of the agent's failed;
+// - every dataset (demo/datasets.ts): it opens drawn, each of its examples
+//   runs, the scripted agent answers its question about it, rightly, and the
+//   page has the same controls as for every other;
+// - the person's own work: SQL in the editor, and a question about a node they
+//   chose; a note with nothing selected gets what the agent can answer;
 // - Pause holds the agent's work, and Resume runs it;
-// - the month slider and the freight toggle draw another month and measure;
-// - an example of the Shell's runs, and a story the address does not name is
-//   the first;
+// - the log layout, where an example goes through the composer;
 // - opened again in the same browser (a reload, then a second tab), when it may
-//   have kept the data files, a story and the airlines example still draw;
-// - on a phone nothing is wider than the screen;
+//   have kept the data files;
+// - on a phone nothing is wider than the screen, and the menus work;
 // - and on every page: no error, no refused request (the Content Security
 //   Policy), and no request to another origin.
 import { chromium, type Page } from "playwright";
@@ -27,7 +26,7 @@ import { join } from "node:path";
 
 const base = Bun.argv[2] ?? "http://localhost:8788/console/";
 const shots = Bun.argv[3];
-/** Just these, by name: ONLY=airport,phone. */
+/** Just these, by name: ONLY=karate,phone. */
 const only = process.env.ONLY?.split(",");
 if (shots) mkdirSync(shots, { recursive: true });
 const failures: string[] = [];
@@ -63,12 +62,25 @@ async function visit(name: string, query: string, drive: (page: Page) => Promise
   await context.close();
 }
 
-const step = (page: Page) => page.locator(".demo-step").innerText();
-const act = (page: Page, label: string) => page.locator(".demo-act", { hasText: label }).click({ timeout: 60_000 });
-const claims = (page: Page): Promise<string[]> =>
-  page.evaluate(() => (window as any).ursaConsole.record.entries().filter((e: any) => e.op === "finding" && e.finding.state !== "drafting").map((e: any) => e.finding.claim));
+const ready = (page: Page) => page.waitForFunction(() => document.documentElement.dataset.demo === "ready", null, { timeout: 60_000 });
+const entries = (page: Page): Promise<any[]> => page.evaluate(() => (window as any).ursaConsole.record.entries());
+const errors = async (page: Page) => (await entries(page)).map((e) => e.error).filter(Boolean);
+const claims = async (page: Page): Promise<string[]> => (await entries(page)).filter((e) => e.op === "finding" && e.finding.state !== "drafting").map((e) => e.finding.claim);
 const said = (page: Page, n: number) =>
   page.waitForFunction((n) => (window as any).ursaConsole.record.entries().filter((e: any) => e.op === "finding" && e.finding.state !== "drafting").length >= n, n, { timeout: 60_000 });
+/** Pick the menu's `n`th example (-1: the last, the question for the agent), and wait until it has run. */
+const pick = async (page: Page, n: number) => {
+  await page.locator("#demo-examples-button").click();
+  const items = page.locator("#demo-examples .demo-item");
+  await (n < 0 ? items.last() : items.nth(n)).click();
+  await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>("#demo-examples-button")!.disabled, null, { timeout: 60_000 });
+};
+/** Post a note, as typed in the Record's composer. */
+const post = async (page: Page, words: string) => {
+  await page.locator("#history .hx-input").fill(words);
+  await page.locator("#history .hx-input").press("Enter");
+};
+const notes = async (page: Page) => (await entries(page)).filter((e) => e.op === "note" && e.client?.kind === "agent").length;
 /** The drawing shown: how many nodes, once it rests. */
 const drawn = async (page: Page) => {
   await page.waitForFunction(() => {
@@ -81,117 +93,136 @@ const drawn = async (page: Page) => {
   });
 };
 
-const airport = () =>
-  visit("airport", "?step-ms=50", async (page) => {
-    await page.locator(".demo-act", { hasText: "Ask" }).waitFor({ timeout: 60_000 });
-    const before = await drawn(page);
-    check(before === 609, "airport: the map is drawn", before);
-    check((await page.locator("#history .hx-input").inputValue()) === "What if this closed?" && /Denver/.test(await page.locator("#history .hx-attach").innerText()), "airport: Denver is selected, and the question typed");
-    check((await page.locator(".presence-name").innerText()) === "Scripted agent", "airport: the agent is named as the script it is");
-    if (shots) await page.screenshot({ path: join(shots, "airport-opened.png") });
-    await act(page, "Ask");
+/** What the agent finds on each: checked against articulation_points by hand. */
+const ANSWERS: Record<string, string> = {
+  karate: "Without member 0, 6 members would be cut off from the rest",
+  lesmis: "Without Valjean, 15 characters would be cut off from the rest",
+  florentine: "Without Medici, 3 families would be cut off from the rest",
+  airlines: "Without DEN (Denver, CO), 15 airports would be cut off from the rest",
+  ownership: "Without STANDARD CHARTERED HOLDINGS LIMITED, 120 companies would be cut off from the rest",
+  crates: "Without serde, 11 packages would be cut off from the rest",
+};
+let controls = "";
+
+const dataset = (id: string) => () =>
+  visit(id, `?dataset=${id}&step-ms=0`, async (page) => {
+    await ready(page);
+    const { title, examples } = await page.evaluate(() => (window as any).ursaDemo.dataset);
+    check((await page.locator("#demo-datasets-button b").innerText()) === title && (await drawn(page)) > 10, `${id}: it opens drawn`, `${title}, ${await drawn(page)} nodes`);
+    if (shots) await page.screenshot({ path: join(shots, `${id}-opened.png`) });
+    // The tool is the same whatever the data: the same controls, by id.
+    const now = await page.evaluate(() => [...document.querySelectorAll("header button, .demo > button, .demo > a, #editor-body button, #rail button, .panel-toggle")].map((b) => b.id || b.textContent!.trim()).join());
+    controls ||= now;
+    check(now === controls, `${id}: the page has the controls every dataset has`, now === controls ? "" : now);
+    const before = (await entries(page)).length;
+    for (let i = 0; i < examples.length; i++) await pick(page, i);
+    const ran = (await entries(page)).length - before;
+    check(ran >= examples.length && !(await errors(page)).length, `${id}: its examples run`, (await errors(page)).join(" | ") || `${ran} statements`);
+    await pick(page, -1);
     await said(page, 1);
-    check((await claims(page))[0] === "Closing DEN strands 15 towns and 216,439 passengers a year", "airport: the finding is right", (await claims(page))[0]);
-    const proposal = page.locator("#history .hx-proposal").last();
-    await proposal.getByRole("button", { name: "Preview", exact: true }).click({ timeout: 30_000 });
-    await page.waitForFunction(() => (window as any).ursaConsole.results.pane()?.previewCounts()?.nodes > 0, null, { timeout: 20_000 });
-    if (shots) await page.waitForTimeout(1000).then(() => page.screenshot({ path: join(shots, "airport-previewed.png") }));
-    await page.locator(".rs-preview button", { hasText: "Apply" }).click();
-    await page.locator(".demo-act", { hasText: "O'Hare" }).waitFor({ timeout: 30_000 });
-    const applied = await page.waitForFunction((n) => (window as any).ursaConsole.paired.graphs.some((g: any) => g.nodes === n && g.owner.kind === "human"), before + 15, { timeout: 10_000 }).then(() => true, () => false);
-    check(applied, "airport: Apply draws the 15 towns on the map", await drawn(page));
-    await act(page, "O'Hare");
-    await said(page, 2);
-    check((await claims(page))[1] === "Closing DEN and ORD strands 24 towns and 359,296 passengers a year", "airport: with O'Hare closed too, 24", (await claims(page))[1]);
-    const steps: string[] = await page.evaluate(() => (window as any).ursaDemo.steps);
-    const bad = steps.filter((l) => /← [a-z]+: |names nothing/.test(l));
-    check(steps.length > 20 && bad.length === 0, "airport: every step of the agent's ran", bad.join(" | "));
-    await page.waitForFunction(() => /next story/.test(document.querySelector(".demo-step")!.textContent!), null, { timeout: 10_000 });
+    check((await claims(page))[0] === ANSWERS[id], `${id}: the agent answers about it`, (await claims(page))[0]);
+    await page.waitForFunction(() => { const f = [...document.querySelectorAll("#history .hx-finding")].at(-1)?.getBoundingClientRect(); return f && f.top < innerHeight && f.bottom > 100; }, null, { timeout: 5_000 });
+    const bad = (await page.evaluate(() => (window as any).ursaDemo.steps as string[])).filter((l) => /← [a-z]+: |names nothing/.test(l));
+    check(bad.length === 0 && !(await errors(page)).length, `${id}: every step of the agent's ran`, bad.join(" | "));
+  });
+
+const own = () =>
+  visit("own", "?step-ms=0", async (page) => {
+    await ready(page);
+    await page.locator("#editor .cm-content").click();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type("SELECT count(*) AS answer FROM friendships;");
+    await page.keyboard.press("Control+Enter");
+    await page.waitForFunction(() => (window as any).ursaConsole.record.entries().some((e: any) => /count\(\*\) AS answer/.test(e.summary) && e.state === "done"), null, { timeout: 10_000 });
+    check(!(await errors(page)).length, "own: SQL typed in the editor runs");
+    await page.waitForFunction(() => (window as any).ursaConsole.record.entries().some((e: any) => e.op === "note" && e.client?.kind === "agent"));
+    check((await notes(page)) === 1 && /a script, not a model, and I answer one question/.test(await page.locator("#history").innerText()), "own: the agent has said what it can answer");
+    await post(page, "Which member should I invite to dinner?");
+    await page.waitForFunction(() => (window as any).ursaConsole.record.entries().filter((e: any) => e.op === "note" && e.client?.kind === "agent").length === 2, null, { timeout: 20_000 });
+    check((await claims(page)).length === 0, "own: asked with nothing selected, it says so again, and claims nothing");
+    // Two nodes of the person's choosing, neither the example's.
+    await page.evaluate(async () => {
+      const { results, paired, record } = (window as any).ursaConsole;
+      await results.showGraph(paired.graphs.find((g: any) => paired.isMe(g.owner)).id);
+      await results.command(".find WHERE id IN (11, 12)");
+      await new Promise((done) => setTimeout(done, 500));
+      await record.compose("and without these?", { run: true, withSelection: true });
+    });
+    await said(page, 1);
+    check((await claims(page))[0] === "Without member 11 and member 12, nothing would be cut off", "own: asked about two others, it answers about them", (await claims(page))[0]);
   });
 
 const pause = () =>
   visit("pause", "?step-ms=300", async (page) => {
-    await page.locator(".demo-act", { hasText: "Ask" }).waitFor({ timeout: 60_000 });
+    await ready(page);
     await page.locator(".presence-pause").click();
     await page.locator(".presence-pause", { hasText: "Resume" }).waitFor();
-    await act(page, "Ask");
+    const ran = async () => (await entries(page)).filter((e) => e.client?.kind === "agent" && !["read", "note"].includes(e.op)).length;
+    await pick(page, -1);
     await page.waitForTimeout(2_000);
-    const ran = () => page.evaluate(() => (window as any).ursaConsole.record.entries().filter((e: any) => e.client?.kind === "agent" && e.op !== "read").length);
     check((await ran()) === 0, "pause: paused, the agent does nothing");
     // The person's own work still runs.
-    await page.locator("#history .hx-input").fill("SELECT 6 * 7 AS answer;");
-    await page.locator("#history .hx-input").press("Control+Enter");
-    await page.waitForFunction(() => (window as any).ursaConsole.record.entries().some((e: any) => /6 \* 7/.test(e.summary) && e.state === "done"), null, { timeout: 10_000 });
+    await pick(page, 0);
+    check(!(await errors(page)).length && (await ran()) === 0, "pause: the person's work still runs");
     check((await page.locator(".presence-cancel:visible").count()) === 0, "pause: no Cancel, which this engine has not got");
     await page.locator(".presence-pause").click();
     await said(page, 1);
-    check((await claims(page))[0]?.startsWith("Closing DEN strands 15 towns"), "pause: resumed, it answers");
+    check((await claims(page))[0] === ANSWERS.karate, "pause: resumed, it answers");
   });
 
-const params = (story: "seasons" | "freight") =>
-  visit(story, `?story=${story}`, async (page) => {
-    await page.waitForFunction(() => document.documentElement.dataset.demo === "ready", null, { timeout: 60_000 });
-    const nodes = await drawn(page);
-    const values = () => page.evaluate(() => `${document.querySelector(".params-value")?.textContent} ${document.querySelector(".params-toggle input:checked + span")?.textContent}`);
-    check(nodes > 400 && (await values()) === "2026-01 passengers", `${story}: January's passengers are drawn`, `${nodes} airports, ${await values()}`);
-    if (story === "seasons") {
-      const slider = page.locator("input[data-param='month']");
-      await slider.focus();
-      for (let i = 0; i < 6; i++) await slider.press("ArrowRight");
-    } else await page.locator(".params-toggle label", { hasText: "freight" }).click();
-    const want = story === "seasons" ? "2026-07" : "freight";
-    const ok = await page.waitForFunction((want) => (window as any).ursaConsole.record.entries().some((e: any) => e.op === "graph.open" && e.state === "done" && e.id > 3 && JSON.stringify(e).includes(want)), want, { timeout: 30_000 }).then(() => true, () => false);
-    await drawn(page);
-    check(ok && (await values()).includes(want), `${story}: and then ${want}'s`, await values());
-    check((await page.locator(".presence-name").count()) === 0, `${story}: with no agent in it`);
-  });
-
-const example = () =>
-  visit("example", "?example=ownership", async (page) => {
-    await page.waitForFunction(() => document.documentElement.dataset.demo === "ready", null, { timeout: 60_000 });
-    const entries: any[] = await page.evaluate(() => (window as any).ursaConsole.record.entries());
-    check(entries.length >= 2 && entries.every((e) => !e.error), "example: it is set up, and its first query runs", entries.map((e) => e.error).filter(Boolean));
-    const n = entries.length;
-    await act(page, "Run");
-    await page.waitForFunction((n) => (window as any).ursaConsole.record.entries().length > n, n, { timeout: 30_000 });
-    check(/Next: /.test(await step(page)), "example: and the next one", await step(page));
+const log = () =>
+  visit("log", "?dataset=lesmis&layout=log&step-ms=0", async (page) => {
+    await ready(page);
+    check((await page.evaluate(() => document.documentElement.dataset.layout)) === "log" && (await drawn(page)) === 77, "log: a dataset opens in the log layout too");
+    await pick(page, 0);
+    await pick(page, -1);
+    await said(page, 1);
+    check((await claims(page))[0] === ANSWERS.lesmis && !(await errors(page)).length, "log: its examples and the agent work there", (await errors(page)).join(" | "));
   });
 
 /** A browser that has read the data before: on the live Shell, a second read of a kept sample stopped the engine. */
-const again = (name: string, query: string) => () =>
-  visit(name, query, async (page) => {
+const again = () =>
+  visit("again", "?dataset=airlines", async (page) => {
     const opened = async (p: Page, how: string) => {
-      const ready = await p.waitForFunction(() => document.documentElement.dataset.demo === "ready", null, { timeout: 60_000 }).then(() => true, () => false);
-      const entries: any[] = ready ? await p.evaluate(() => (window as any).ursaConsole.record.entries()) : [];
-      const bad = entries.map((e) => e.error).filter(Boolean);
-      const nodes = ready && !bad.length ? await drawn(p) : 0;
-      check(entries.length > 0 && nodes > 0, `${name}: ${how}, it is set up and drawn`, bad.join(" | ") || `${nodes} nodes`);
+      const ok = await ready(p).then(() => true, () => false);
+      const bad = ok ? await errors(p) : [];
+      const nodes = ok && !bad.length ? await drawn(p) : 0;
+      check(nodes > 0, `again: ${how}, it is set up and drawn`, bad.join(" | ") || `${nodes} nodes`);
     };
     await opened(page, "opened");
     await page.reload();
     await opened(page, "loaded again");
     const second = await page.context().newPage();
-    const errors: string[] = [];
-    second.on("pageerror", (e) => errors.push(e.message));
-    second.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    const wrong: string[] = [];
+    second.on("pageerror", (e) => wrong.push(e.message));
+    second.on("console", (m) => m.type() === "error" && wrong.push(m.text()));
     await second.goto(page.url());
     await opened(second, "in a second tab");
-    check(errors.length === 0, `${name}: no error in the second tab`, errors.slice(0, 3).join(" | "));
+    check(wrong.length === 0, "again: no error in the second tab", wrong.slice(0, 3).join(" | "));
   });
 
 const phone = () =>
-  visit("phone", "?story=nope&step-ms=50", async (page) => {
-    await page.locator(".demo-act", { hasText: "Ask" }).waitFor({ timeout: 60_000 });
-    const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
-    check(wide <= 0, "phone: nothing is wider than the screen", wide);
-    const seen = await page.evaluate(() => ["#results-graph-stage canvas", "#history .hx-input", ".demo-act"].map((s) => { const b = document.querySelector(s)!.getBoundingClientRect(); return Math.round(Math.min(b.bottom, innerHeight) - b.top); }));
-    check(seen[0] >= 200 && seen[1] > 10 && seen[2] > 10, "phone: the map, the composer and the button are on it", seen);
-    await act(page, "Ask");
+  visit("phone", "?dataset=nope&step-ms=0", async (page) => {
+    await ready(page);
+    check((await page.locator("#demo-datasets-button b").innerText()) === "Karate club", "phone: a dataset the page does not know is the first");
+    const wide = () => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    const seen = await page.evaluate(() => ["#results-graph-stage canvas", "#history .hx-input", "#demo-examples-button"].map((s) => { const b = document.querySelector(s)!.getBoundingClientRect(); return Math.round(Math.min(b.bottom, innerHeight) - b.top); }));
+    check((await wide()) <= 0 && seen[0] >= 200 && seen[1] > 10 && seen[2] > 10, "phone: the graph, the composer and the menus are on it, and nothing is wider", seen);
+    if (shots) await page.screenshot({ path: join(shots, "phone-opened.png") });
+    await page.locator("#demo-datasets-button").click();
+    const list = (await page.locator("#demo-datasets").boundingBox())!;
+    check(list.x >= 0 && list.x + list.width <= 390 && list.y + list.height <= 844 && (await page.locator("#demo-datasets .demo-item").count()) === 6, "phone: the menu of datasets fits", list);
+    if (shots) await page.screenshot({ path: join(shots, "phone-datasets.png") });
+    await page.locator("#demo-datasets .demo-item", { hasText: "Florentine" }).click();
+    await page.waitForURL(/dataset=florentine/);
+    await ready(page);
+    await pick(page, -1);
     await said(page, 1);
+    check((await claims(page))[0] === ANSWERS.florentine && (await wide()) <= 0, "phone: another dataset, picked there, and the agent on it");
   }, { width: 390, height: 844 });
 
 // Two at a time: each is an engine of its own.
-const all: Record<string, () => Promise<void>> = { airport, pause, seasons: () => params("seasons"), freight: () => params("freight"), example, again: again("again", "?story=seasons"), "again-example": again("again-example", "?example=airlines"), phone };
+const all: Record<string, () => Promise<void>> = { ...Object.fromEntries(Object.keys(ANSWERS).map((id) => [id, dataset(id)])), own, pause, log, again, phone };
 const visits = Object.entries(all).filter(([name]) => !only || only.includes(name)).map(([, v]) => v);
 await Promise.all([0, 1].map(async () => { for (let v; (v = visits.shift()); ) await v(); }));
 await browser.close();

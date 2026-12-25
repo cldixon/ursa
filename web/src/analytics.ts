@@ -18,9 +18,9 @@
  *   plain short word is counted as `dataset:other`. A shared link's commands
  *   are in the URL's fragment (`#…`), which browsers never send, so they never
  *   reach the Worker.
- *   On the Console, `console:airport`, `console:seasons` or `console:freight`
- *   for a story, `console:example` for any example, `console:other` for a
- *   story it does not know.
+ *   On the Console, `console:` and the dataset opened (`console:karate`, the
+ *   first, for an address that names none), or `console:other` for one it
+ *   does not know.
  * - blob2, the country, from Cloudflare (`request.cf.country`), or `XX`.
  * - blob3, the referring site's host name (`ursagraph.dev`, `github.com`), or
  *   `direct`. Only the host: never its path or query.
@@ -42,8 +42,8 @@
 export const SHELL_HOST = "shell.ursagraph.dev";
 export const CONSOLE_HOST = "console.ursagraph.dev";
 
-/** The hosted Console's stories (demo/stories.ts), and its examples, one word for all. */
-const STORIES = new Set(["airport", "seasons", "freight"]);
+/** The hosted Console's datasets (demo/datasets.ts), the first the one it opens without a name. */
+const CONSOLE_DATASETS = ["karate", "lesmis", "florentine", "airlines", "ownership", "crates"];
 
 /** The dataset names the shell links to: a plain short word. */
 const DATASET_NAME = /^[a-z0-9_-]{1,32}$/;
@@ -76,9 +76,8 @@ function shellEntry(params: URLSearchParams): string {
 }
 
 function consoleEntry(params: URLSearchParams): string {
-	if (params.has("example")) return "console:example";
-	const story = params.get("story") ?? "airport";
-	return `console:${STORIES.has(story) ? story : "other"}`;
+	const dataset = params.get("dataset") ?? CONSOLE_DATASETS[0]!;
+	return `console:${CONSOLE_DATASETS.includes(dataset) ? dataset : "other"}`;
 }
 
 /** The referring site's host name, or "direct". */

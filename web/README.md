@@ -920,12 +920,16 @@ static assets and an R2 bucket.
 - `demo/`: the hosted Console, https://console.ursagraph.dev (live, but not
   linked from the site, and `noindex`, until it is announced), which this Worker
   serves too (`/` on that host, `/console/` on a preview or `bun run preview`).
-  It is `console/`'s page over the wasm engine, with a bar of stories
-  (`demo.ts`, `stories.ts`) and `hub.ts`, which has the person and a scripted
-  agent share the tab's one session, as `ursa serve` does for its clients.
-  `scripts/demo.ts` builds it into `dist/console/`; `ursa serve`'s own page has
-  none of it. The data is `usecases/airlines/console-demo/year/` (0.9 MB). There
-  is no Cancel (the engine is one thread): **Start over** loads the page again.
+  It is `console/`'s page over the wasm engine, the same for every dataset, with
+  one row added (`demo.ts`): which dataset is open and a menu of examples on it.
+  `datasets.ts` has all that differs (`?dataset=`; to add one, add it there and
+  its files to `FILES` in `scripts/demo.ts`, under 5 MB, from the repository).
+  A scripted agent (`agent.ts`: one script for every dataset) answers one
+  question about the nodes selected, what is cut off without them, and says so;
+  `hub.ts` has it and the person share the tab's one session, as `ursa serve`
+  does for its clients. `scripts/demo.ts` builds it into `dist/console/`; `ursa
+  serve`'s own page has none of it. There is no Cancel (the engine is one
+  thread): reload the page for a fresh session.
   `bun test tests/hub.test.ts tests/demo.test.ts`, and, with `bun run preview`
   up, `bun run test:console-hosted http://localhost:8788/console/ [shots]`.
 - `console/`: the Ursa Console (`design/console.md` §6), `ursa serve`'s

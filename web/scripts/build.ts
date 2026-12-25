@@ -68,6 +68,6 @@ cpSync(join(WEB, "node_modules", "simple-icons", "LICENSE.md"), join(dist, "vend
 console.log(withEngine ? "built dist/" : "built dist/, without the wasm engine (for ursa serve)");
 
 // The console (`ursa serve`'s page), in dist-console/; and in dist/console/,
-// which is deployed, the hosted one: the same with the demo's stories.
+// which is deployed, the hosted one: the same with example data.
 await buildConsole();
 if (withEngine) await buildDemo();

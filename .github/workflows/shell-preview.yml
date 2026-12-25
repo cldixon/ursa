@@ -29,6 +29,7 @@ on:
       - "Cargo.lock"
       - "Cargo.toml"
       - "rust-toolchain.toml"
+      - "datasets/**"
       - "usecases/*/usecase.toml"
       - "usecases/*/setup.sql"
       - "usecases/*/queries/**"
