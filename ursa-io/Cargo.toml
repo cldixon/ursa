@@ -3,7 +3,7 @@ name = "ursa-io"
 description = "Source-side helpers for Ursa's SQL engine: edge columns to a graph index, node-id rules, and a Parquet footer check."
 # Released with ursa-engine, ursa-sql and ursa-cli, in lockstep at the CLI's
 # version (release-cli.yml checks).
-version = "0.17.0"
+version = "0.18.0-dev"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -16,7 +16,7 @@ categories = ["database", "encoding"]
 [dependencies]
 # `ursa-core`'s `rayon` feature is native only (below): in the browser the
 # kernels take their serial path, whose results are bit-identical (#278).
-ursa-core = { path = "../ursa-core", version = "0.17.0", default-features = false }
+ursa-core = { path = "../ursa-core", version = "0.18.0-dev", default-features = false }
 arrow = { workspace = true }
 datafusion = { workspace = true }
 object_store = { workspace = true }
@@ -25,7 +25,7 @@ async-trait = "0.1"
 
 # Native only: ursa-core's parallel kernels. They do not build for wasm32 (#278).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-ursa-core = { path = "../ursa-core", version = "0.17.0", features = ["rayon"] }
+ursa-core = { path = "../ursa-core", version = "0.18.0-dev", features = ["rayon"] }
 
 # wasm32 (the browser): DataFusion's tree carries `getrandom` 0.2, 0.3 and 0.4,
 # and each needs its JavaScript backend chosen on wasm32-unknown-unknown. 0.3
