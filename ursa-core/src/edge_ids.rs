@@ -194,6 +194,12 @@ impl RowSource for SpilledRows {
 pub(crate) enum Rebuild {
     /// Built at construction: nothing to rebuild.
     Built,
+    /// None: the adjacency was made without them, for a kernel that reads
+    /// only neighbours ([`Topology::in_neighbors_for_call`]). Asking for them
+    /// panics.
+    ///
+    /// [`Topology::in_neighbors_for_call`]: crate::topology::Topology::in_neighbors_for_call
+    Absent,
     /// `edge_ids[k] == k`.
     Identity,
     /// The out-adjacency's: a stable counting sort of the rows by source,
@@ -424,6 +430,7 @@ impl EdgeIds {
         match &self.0.rebuild {
             // `built` was set at construction.
             Rebuild::Built => unreachable!("built edge ids are always held"),
+            Rebuild::Absent => panic!("this adjacency was made without edge ids"),
             Rebuild::Identity => (0..len as u32).collect::<Vec<u32>>(),
             Rebuild::Sorted {
                 offsets,
@@ -516,6 +523,7 @@ impl fmt::Debug for EdgeIds {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let how = match &self.0.rebuild {
             Rebuild::Built => "built",
+            Rebuild::Absent => "absent",
             Rebuild::Identity => "identity",
             Rebuild::Rows { .. } => "from rows",
             Rebuild::Transpose { .. } => "transpose",

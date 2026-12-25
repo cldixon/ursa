@@ -23,8 +23,9 @@ use ursa_core::algo::{
     closeness_weighted_directed, clustering_coefficient, connected_components_strong,
     connected_components_weak, harmonic, harmonic_weighted, label_propagation, layout_fa2,
     layout_fa2_multilevel, layout_fr, louvain, louvain_weighted, pagerank, pagerank_pull,
-    pagerank_weighted, pagerank_with_budget, symmetric_view_weighted, triangle_count,
-    Fa2Multilevel, Fa2Params, LayoutParams, MultilevelParams, PageRankParams,
+    pagerank_weighted, pagerank_with_budget, personalized_pagerank, personalized_pagerank_serial,
+    symmetric_view_weighted, triangle_count, Fa2Multilevel, Fa2Params, LayoutParams,
+    MultilevelParams, PageRankParams,
 };
 use ursa_core::algo::{
     bfs_distances, fa2_grow, layout_layers, layout_rings, Fa2State, LayersParams, RingsParams,
@@ -81,6 +82,33 @@ fn pagerank_is_thread_count_independent() {
             reference,
             "pagerank diverged at {threads} threads"
         );
+    }
+}
+
+/// Personalized PageRank gives the serial kernel's bits on any thread count
+/// (URSA-236), in every direction, weighted or not.
+#[test]
+fn personalized_pagerank_is_thread_count_independent() {
+    let t = seeded_graph(20_000, 150_000);
+    let weights: Vec<f64> = (0..t.n_edges())
+        .map(|e| (e * 7919 % 1000) as f64 / 7.0)
+        .collect();
+    let params = PageRankParams {
+        damping: 0.85,
+        max_iter: 100,
+        tol: 1e-9,
+    };
+    for direction in [Direction::Out, Direction::In, Direction::Both] {
+        for w in [None, Some(&weights[..])] {
+            let seeds = [3, 1999];
+            let want = personalized_pagerank_serial(&t, None, w, &seeds, None, params, direction);
+            for threads in [1, 2, 3, 4, 8] {
+                let got = on_pool(threads, || {
+                    personalized_pagerank(&t, None, w, &seeds, None, params, direction)
+                });
+                assert_eq!(got, want, "{direction:?} at {threads} threads");
+            }
+        }
     }
 }
 

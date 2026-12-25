@@ -21,8 +21,9 @@
 //! run can start from the labels known for some nodes instead of one of its
 //! own per node ([`label_propagation_from`], URSA-193).
 
+use std::borrow::Cow;
 use std::ops::AddAssign;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI32, AtomicU8, Ordering::Relaxed};
 use std::sync::Mutex;
 
 use crate::parallel::*;
@@ -89,9 +90,7 @@ pub fn label_propagation(
     if topo.n_nodes() == 0 {
         return Labels::empty();
     }
-    // Read for this call only, so a stored index is not grown by an
-    // in-adjacency (URSA-158).
-    let inc = topo.incoming_for_call();
+    let inc = in_side(topo, mask.is_some());
     let linked = linked_nodes(topo, &inc, mask);
     let linked = linked.worth_it().then_some(&linked);
     let run = if parallel {
@@ -122,7 +121,7 @@ pub fn label_propagation_weighted(
     if topo.n_nodes() == 0 {
         return Labels::empty();
     }
-    let inc = topo.incoming_for_call();
+    let inc = in_side(topo, true);
     let linked = linked_nodes(topo, &inc, mask);
     let linked = linked.worth_it().then_some(&linked);
     let edges = Weighted::new(topo, &inc, mask, weights);
@@ -184,7 +183,7 @@ pub fn label_propagation_from(
     if n == 0 {
         return Labels::empty();
     }
-    let inc = topo.incoming_for_call();
+    let inc = in_side(topo, mask.is_some() || weights.is_some());
     let linked = linked_nodes(topo, &inc, mask);
     let linked = linked.worth_it().then_some(&linked);
     let known = Known {
@@ -208,6 +207,15 @@ pub fn label_propagation_from(
 /// each edge with what its vote counts for (above 0).
 trait Ballots: Sync {
     type Count: Copy + Default + PartialOrd + AddAssign + Send;
+
+    /// Whether [`lead`](Self::lead) can be more than 1, so that a vote finds
+    /// the next label's count for it.
+    const LEADS: bool;
+
+    /// How much a node's neighbours may change before it must vote again,
+    /// when its winner has `most` votes and the next label `second`: at least
+    /// 1, in the units of [`cost`].
+    fn lead(most: Self::Count, second: Self::Count) -> i32;
 
     /// The most neighbours node `u` can have votes from.
     fn degree(&self, u: u32) -> usize;
@@ -237,6 +245,12 @@ impl<'a> OneEach<'a> {
 /// Every edge counts 1.
 impl Ballots for OneEach<'_> {
     type Count = u32;
+    const LEADS: bool = true;
+
+    #[inline(always)]
+    fn lead(most: u32, second: u32) -> i32 {
+        (most - second).clamp(1, i32::MAX as u32) as i32
+    }
 
     #[inline(always)]
     fn degree(&self, u: u32) -> usize {
@@ -275,6 +289,13 @@ impl<'a> Weighted<'a> {
 
 impl Ballots for Weighted<'_> {
     type Count = f64;
+    const LEADS: bool = false;
+
+    /// Any change: a sum of weights rounds, so a lead over it proves nothing.
+    #[inline(always)]
+    fn lead(_: f64, _: f64) -> i32 {
+        1
+    }
 
     #[inline(always)]
     fn degree(&self, u: u32) -> usize {
@@ -341,6 +362,122 @@ impl Start {
 #[inline(always)]
 fn beats<C: PartialOrd>((l, c): (u32, C), (best, most): (u32, C), cur: u32, keep: bool) -> bool {
     c > most || (c == most && ((l < best && !(keep && best == cur)) || (keep && l == cur)))
+}
+
+/// What a neighbour's move from label `old` to `new` takes, at most, from the
+/// lead of a node that holds `held`, per edge between them.
+///
+/// The lead is the votes of the node's label less those of the next one
+/// ([`Ballots::lead`]). A neighbour that leaves the node's label takes a vote
+/// from it and may give one to its rival: 2. One that goes from another label
+/// to another gives a rival one: 1. One that takes the node's label only
+/// strengthens it: 0. While the sum of these is below the lead, the node's
+/// label still has more votes than any other, so a vote would change nothing
+/// and is skipped (URSA-234). A hub whose label leads by a million votes so
+/// does not count its millions of neighbours again because one of them moved.
+#[inline(always)]
+fn cost(held: u32, old: u32, new: u32) -> i32 {
+    i32::from(held != new) * (1 + i32::from(held == old))
+}
+
+/// What is left of each node's lead since its last vote ([`cost`]): a node
+/// with nothing left votes.
+///
+/// A byte a node, since every change reads its neighbours' at random; a lead
+/// of [`Leads::FAR`] or more, which few nodes have, is counted in an array of
+/// its own.
+struct Leads {
+    /// The lead left, or `FAR` for one counted in `far`, until that is used
+    /// up.
+    near: Vec<AtomicU8>,
+    far: Vec<AtomicI32>,
+}
+
+impl Leads {
+    const FAR: u8 = u8::MAX;
+
+    /// For `width` nodes, of which `votes` says which ever vote: those have
+    /// nothing left. The others must not be charged. Without `wide` no lead
+    /// is above 1.
+    fn new(width: usize, wide: bool, votes: impl Fn(u32) -> bool) -> Leads {
+        Leads {
+            near: (0..width as u32)
+                .map(|u| AtomicU8::new(u8::from(!votes(u))))
+                .collect(),
+            far: (0..if wide { width } else { 0 })
+                .map(|_| AtomicI32::new(0))
+                .collect(),
+        }
+    }
+
+    /// Whether node `u` has nothing left.
+    #[inline(always)]
+    fn spent(&self, u: u32) -> bool {
+        self.near[u as usize].load(Relaxed) == 0
+    }
+
+    /// Give node `u` the lead `lead`, 0 or more. Not while others charge it.
+    #[inline(always)]
+    fn set(&self, u: u32, lead: i32) {
+        let near = if lead < i32::from(Self::FAR) {
+            lead as u8
+        } else {
+            self.far[u as usize].store(lead, Relaxed);
+            Self::FAR
+        };
+        self.near[u as usize].store(near, Relaxed);
+    }
+
+    /// Take `c` from node `u`'s lead; whether that used it up. Of the threads
+    /// that take from one lead one is told so, and which nodes are used up
+    /// does not depend on their order.
+    #[inline(always)]
+    fn charge(&self, u: u32, c: i32) -> bool {
+        let near = &self.near[u as usize];
+        let mut left = near.load(Relaxed);
+        loop {
+            if left == 0 || c == 0 {
+                return false;
+            }
+            if left == Self::FAR {
+                return self.charge_far(u, c);
+            }
+            let less = left.saturating_sub(c as u8);
+            match near.compare_exchange_weak(left, less, Relaxed, Relaxed) {
+                Ok(_) => return less == 0,
+                Err(now) => left = now,
+            }
+        }
+    }
+
+    /// [`charge`](Self::charge) of a lead counted in `far`. It cannot wrap:
+    /// once it is used up only the threads already here still take from it.
+    fn charge_far(&self, u: u32, c: i32) -> bool {
+        let before = self.far[u as usize].fetch_sub(c, Relaxed);
+        let used_up = before > 0 && before <= c;
+        if used_up {
+            self.near[u as usize].store(0, Relaxed);
+        }
+        used_up
+    }
+
+    /// [`charge`](Self::charge) with no other thread at it, so without
+    /// atomic updates.
+    #[inline(always)]
+    fn charge_alone(&self, u: u32, c: i32) {
+        let near = &self.near[u as usize];
+        let left = near.load(Relaxed);
+        if left != Self::FAR {
+            near.store(left.saturating_sub(c as u8), Relaxed);
+        } else {
+            let far = &self.far[u as usize];
+            let less = far.load(Relaxed) - c;
+            far.store(less, Relaxed);
+            if less <= 0 {
+                near.store(0, Relaxed);
+            }
+        }
+    }
 }
 
 /// [`label_propagation_from`] over `edges`.
@@ -421,7 +558,9 @@ fn spread<B: Ballots>(edges: &B, label: &mut [u32], n_labels: usize) {
                         votes.add(label[v as usize], c);
                     }
                 });
-                votes.take_best(NO_LABEL, false).unwrap_or(NO_LABEL)
+                votes
+                    .take_best(NO_LABEL, false)
+                    .map_or(NO_LABEL, |(l, _, _)| l)
             })
             .collect();
         for (&u, l) in next.iter().zip(taken) {
@@ -466,6 +605,17 @@ fn sweeps_of<B: Ballots>(
     }
 }
 
+/// The in-adjacency, read for this call only, so a stored index is not grown
+/// by one (URSA-158). Without a mask or weights (`rows` false) nothing reads
+/// an edge's row, and a vote does not depend on the order it is counted in,
+/// so the neighbours alone do, at half the memory (URSA-234).
+fn in_side(topo: &Topology, rows: bool) -> Cow<'_, Adjacency> {
+    match rows {
+        true => topo.incoming_for_call(),
+        false => topo.in_neighbors_for_call(),
+    }
+}
+
 /// The nodes with an edge `mask` keeps.
 fn linked_nodes(topo: &Topology, inc: &Adjacency, mask: Option<&EdgeMask>) -> Linked {
     match mask {
@@ -490,10 +640,11 @@ fn in_original_ids(topo: &Topology, mut run: Labels) -> Labels {
 
 /// [`label_propagation`], compact over `linked` when given.
 ///
-/// A node votes again only once a neighbour's label has changed since its
-/// last vote (#453): otherwise it would vote for the label it holds. So late
-/// sweeps, which change few labels, read few adjacencies, and the labels are
-/// those of voting every node every sweep.
+/// A node votes again only once enough of its neighbours' labels have changed
+/// since its last vote to change its winner (#453, [`cost`]): otherwise it
+/// would vote for the label it holds. So late sweeps, which change few labels,
+/// read few adjacencies, and the labels are those of voting every node every
+/// sweep.
 fn label_propagation_over(
     topo: &Topology,
     inc: &Adjacency,
@@ -521,13 +672,14 @@ fn sweeps_serial<B: Ballots>(
     // The node of compact node `u`, and the compact node of node `v`.
     let node = |u: u32| linked.map_or(u, |l| l.nodes()[u as usize]);
     let at = |v: u32| linked.map_or(v, |l| l.compact(v));
-    // Whether a neighbour's label has changed since the node last voted (every
-    // node before its first vote). A vote depends only on the neighbours'
-    // labels, and a node holds the label it last voted for, so a node whose
-    // neighbours have not changed would vote for the label it holds: it is
-    // skipped, with the same labels. A fixed node, or one no label reaches,
-    // never votes.
-    let mut stale: Vec<bool> = (0..width as u32).map(|u| start.votes(u)).collect();
+    // How much each node's neighbours may still change before it must vote
+    // again: its winner's lead at its last vote less what their changes since
+    // took from it ([`cost`]); with nothing left it votes (as every node
+    // before its first vote). A vote depends only on the neighbours' labels, and a
+    // node holds the label it last voted for, so a node with some of its lead
+    // left would vote for the label it holds: it is skipped, with the same
+    // labels. A fixed node, or one no label reaches, never votes.
+    let leads = Leads::new(width, B::LEADS, |u| start.votes(u));
     let mut label = std::mem::take(&mut start.label);
     let order = shuffled_order(n, seed.unwrap_or(DEFAULT_SEED));
     let order = match linked {
@@ -546,7 +698,7 @@ fn sweeps_serial<B: Ballots>(
         sweeps += 1;
         let mut changed = false;
         for &u in &order {
-            if !std::mem::replace(&mut stale[u as usize], false) {
+            if !leads.spent(u) {
                 continue;
             }
             // Tally each neighbour's label.
@@ -559,6 +711,7 @@ fn sweeps_serial<B: Ballots>(
                 *count += c;
             });
             if touched.is_empty() {
+                leads.set(u, 1);
                 continue; // isolated node keeps its own label
             }
             // Plurality label; ties resolved toward the smallest label id so the
@@ -566,23 +719,32 @@ fn sweeps_serial<B: Ballots>(
             let cur = label[u as usize];
             let mut best_label = cur;
             let mut best_count = B::Count::default();
+            let mut second = B::Count::default();
             for &lab in &touched {
                 let c = std::mem::take(&mut counts[lab as usize]);
-                if beats((lab, c), (best_label, best_count), cur, start.keep) {
+                let better = beats((lab, c), (best_label, best_count), cur, start.keep);
+                // The one of the two that is not the best so far.
+                let other = if better { best_count } else { c };
+                if B::LEADS && other > second {
+                    second = other;
+                }
+                if better {
                     best_count = c;
                     best_label = lab;
                 }
             }
             touched.clear();
+            leads.set(u, B::lead(best_count, second));
             if best_label != cur {
                 label[u as usize] = best_label;
                 changed = true;
-                // A neighbour that holds the new label still votes for it: it
-                // gains a vote and its winner does not change.
                 edges.each(node(u), |v, _| {
                     let v = at(v);
-                    if label[v as usize] != best_label && !start.is_fixed(v) {
-                        stale[v as usize] = true;
+                    let held = label[v as usize];
+                    // Most hold the new label already, late in a run: their
+                    // leads are not read.
+                    if held != best_label && !start.is_fixed(v) {
+                        leads.charge_alone(v, cost(held, cur, best_label));
                     }
                 });
             }
@@ -613,9 +775,16 @@ const DENSE_RUN: usize = 16;
 /// wake.
 const VOTE_CHUNK: usize = 256;
 
-/// What a piece of a run's vote keeps: its nodes whose label changes, with
-/// their new label, and the nodes those changes wake.
-type Voted = (Vec<(u32, u32)>, Vec<u32>);
+/// What a piece of a run's vote keeps.
+#[derive(Default)]
+struct Voted {
+    /// Its nodes whose label changes, with their new label.
+    movers: Vec<(u32, u32)>,
+    /// The neighbours of those in the same run, one entry an edge.
+    beside: Vec<u32>,
+    /// The places of the nodes its changes woke.
+    woken: Vec<u32>,
+}
 
 /// Label propagation in parallel sub-rounds (#453), compact over `linked` when
 /// given.
@@ -641,11 +810,13 @@ type Voted = (Vec<(u32, u32)>, Vec<u32>);
 /// as in the serial run.
 ///
 /// **Skipping.** A node votes again only when its vote may have changed: when
-/// a neighbour took a label other than the one the node holds (a neighbour
-/// that took the node's own label only adds a vote to its winner), when a
-/// neighbour of its own run changed (the node's label may change in the same
-/// run, so which label it holds is not known yet), or when its own label rose (the guard then reads more of
-/// its run). Every other node would vote for the label it holds, so the
+/// its neighbours' changes since its last vote have used up its winner's lead
+/// over the next label ([`cost`]), or when its own label rose (the guard then
+/// reads more of its run; when it falls, the guard only drops votes for other
+/// labels). A neighbour in another run is charged as the change is made: its
+/// label is frozen while this run votes. One of this run may change its own
+/// label with it, so it is charged the most a change can cost, once the run
+/// has voted. Every other node would vote for the label it holds, so the
 /// labels are those of every node voting in every sweep; late sweeps, which
 /// change few labels, read few adjacencies.
 ///
@@ -696,12 +867,10 @@ fn sweeps_parallel<B: Ballots>(
             run[u as usize] = r as u8;
         }
     }
-    let active: Vec<AtomicBool> = (0..width as u32)
-        .map(|u| AtomicBool::new(start.votes(u)))
-        .collect();
+    let leads = Leads::new(width, B::LEADS, |u| start.votes(u));
     let mut label = std::mem::take(&mut start.label);
     let start = &start;
-    // The places (in `order`) of the nodes activated in each run since it last
+    // The places (in `order`) of the nodes woken in each run since it last
     // ran.
     let mut listed: Vec<Vec<u32>> = vec![Vec::new(); RUNS];
     let votes: Vec<Mutex<Votes<B::Count>>> = (0..current_num_threads().max(1))
@@ -732,8 +901,7 @@ fn sweeps_parallel<B: Ballots>(
             // Vote, in parallel, against the labels at the start of the run,
             // in fixed chunks of the run's nodes: each chunk keeps its nodes
             // whose label changes, with their new label, and the nodes their
-            // change may wake. A node that has voted is no longer active
-            // (nothing marks nodes while the run votes).
+            // change wakes. Nothing charges a node of the run while it votes.
             let voted: Vec<Voted> = {
                 let (label, run) = (label.as_slice(), run.as_slice());
                 nodes
@@ -742,13 +910,11 @@ fn sweeps_parallel<B: Ballots>(
                         let mut votes = votes[worker_index() % votes.len()]
                             .lock()
                             .unwrap_or_else(|e| e.into_inner());
-                        let (mut movers, mut wake) = (Vec::new(), Vec::new());
+                        let mut voted = Voted::default();
                         for &u in chunk {
-                            let flag = &active[u as usize];
-                            if !flag.load(Relaxed) {
+                            if !leads.spent(u) {
                                 continue;
                             }
-                            flag.store(false, Relaxed);
                             let cur = label[u as usize];
                             let x = node(u);
                             votes.begin(edges.degree(x), start.n_labels);
@@ -764,55 +930,61 @@ fn sweeps_parallel<B: Ballots>(
                                     votes.add(lv, c);
                                 }
                             });
-                            let best = votes.take_best(cur, start.keep).unwrap_or(cur);
-                            if best == cur {
-                                continue;
-                            }
-                            movers.push((u, best));
+                            let (best, most, second) = votes
+                                .take_best(cur, start.keep)
+                                .unwrap_or((cur, B::Count::default(), B::Count::default()));
                             // The node's own vote changes only if its label
                             // rose: the guard then reads more of its run.
                             if best > cur {
-                                wake.push(u);
+                                leads.set(u, 0);
+                                voted.woken.push(place[u as usize]);
+                            } else {
+                                leads.set(u, B::lead(most, second));
                             }
-                            // A neighbour in another run that holds the new
-                            // label still votes for it (it gains a vote, and
-                            // its winner does not change); one of this run
-                            // may change its label in this run, so it is woken
-                            // whatever it holds now.
+                            if best == cur {
+                                continue;
+                            }
+                            voted.movers.push((u, best));
                             edges.each(x, |v, _| {
                                 let v = at(v);
-                                if (label[v as usize] != best || usize::from(run[v as usize]) == r)
+                                if usize::from(run[v as usize]) == r {
+                                    voted.beside.push(v);
+                                    return;
+                                }
+                                // Its label is read only if it has some
+                                // lead to lose.
+                                if !leads.spent(v)
                                     && !start.is_fixed(v)
+                                    && leads.charge(v, cost(label[v as usize], cur, best))
                                 {
-                                    wake.push(v);
+                                    voted.woken.push(place[v as usize]);
                                 }
                             });
                         }
-                        (movers, wake)
+                        voted
                     })
                     .collect()
             };
             drop(list);
 
             // Write the new labels.
-            for (movers, _) in &voted {
-                for &(u, l) in movers {
+            for v in &voted {
+                for &(u, l) in &v.movers {
                     label[u as usize] = l;
                 }
-                changed += movers.len();
+                changed += v.movers.len();
             }
 
-            // Mark the woken nodes active, in parallel; each is listed once,
-            // in its own run.
-            let (active, place) = (&active, &place);
+            // Charge the neighbours in the run, in parallel, now that all of
+            // it has voted. Each node woken is listed once, in its own run.
+            let (leads, place) = (&leads, &place);
             let marked: Vec<Vec<u32>> = voted
-                .par_iter()
-                .map(|(_, wake)| {
-                    let mut woken = Vec::new();
-                    for &v in wake {
-                        let flag = &active[v as usize];
-                        if !flag.load(Relaxed) && !flag.swap(true, Relaxed) {
-                            woken.push(place[v as usize]);
+                .into_par_iter()
+                .map(|v| {
+                    let mut woken = v.woken;
+                    for u in v.beside {
+                        if !start.is_fixed(u) && leads.charge(u, 2) {
+                            woken.push(place[u as usize]);
                         }
                     }
                     woken
@@ -910,18 +1082,23 @@ impl<C: Copy + Default + PartialOrd + AddAssign> Votes<C> {
     /// The label of most votes for a node that holds `cur`, by the serial
     /// rule ([`beats`]: the smallest of those tied, or with `keep` first
     /// `cur`), which does not depend on the order the votes were counted in;
-    /// or `None` without votes; and free the slots.
-    fn take_best(&mut self, cur: u32, keep: bool) -> Option<u32> {
+    /// with its votes and the most any other label has; or `None` without
+    /// votes; and free the slots.
+    fn take_best(&mut self, cur: u32, keep: bool) -> Option<(u32, C, C)> {
         let mut best: Option<(u32, C)> = None;
+        let mut second = C::default();
         for &slot in &self.touched {
             let (l, c) = (self.keys[slot as usize], self.counts[slot as usize]);
             self.keys[slot as usize] = EMPTY;
             if best.is_none_or(|best| beats((l, c), best, cur, keep)) {
+                second = best.map_or(second, |(_, c)| c);
                 best = Some((l, c));
+            } else if c > second {
+                second = c;
             }
         }
         self.touched.clear();
-        best.map(|(l, _)| l)
+        best.map(|(l, c)| (l, c, second))
     }
 }
 
@@ -1143,6 +1320,94 @@ mod tests {
                             mask.is_some()
                         );
                     }
+                }
+            }
+        }
+    }
+
+    /// Noisy communities with a fringe of paths, whose labels move along for
+    /// many sweeps, and hubs that much of both follows: hubs keep a lead while
+    /// their neighbours change, and lose it now and then. With parallel edges
+    /// and self-loops, and a mask.
+    fn hubs(seed: u64) -> (Topology, EdgeMask) {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
+        let (hubs, core, fringe) = (6u32, 600u32, 300u32);
+        let mut edges: Vec<(u32, u32)> = Vec::new();
+        for _ in 0..1500 {
+            let u = rng.gen_range(0..core);
+            let v = match rng.gen_bool(0.7) {
+                true => u / 30 * 30 + rng.gen_range(0..30),
+                false => rng.gen_range(0..core),
+            };
+            edges.push((u, v));
+        }
+        edges.extend((core..core + fringe - 1).map(|u| (u, u + 1)));
+        for h in 0..hubs {
+            let share = 0.1 * f64::from(h + 1);
+            let follows = (0..core + fringe).filter(|_| rng.gen_bool(share));
+            edges.extend(follows.map(|u| (u, core + fringe + h)));
+        }
+        // Numbered at random, so that ties fall either way.
+        let n = core + fringe + hubs;
+        let name = shuffled_order(n as usize, seed);
+        let (src, dst) = edges
+            .iter()
+            .map(|&(u, v)| (name[u as usize], name[v as usize]))
+            .unzip();
+        let keep: Vec<bool> = edges.iter().map(|_| rng.gen_bool(0.8)).collect();
+        (
+            Topology::build(n as usize, src, dst),
+            EdgeMask::from_bools(&keep),
+        )
+    }
+
+    /// A node whose winner keeps a lead over what its neighbours' changes can
+    /// take is not voted, with the labels, sweeps and end of voting every node
+    /// in every sweep (URSA-234).
+    #[test]
+    fn skipping_nodes_with_a_lead_changes_no_label() {
+        for seed in 0..24 {
+            let (t, mask) = hubs(seed);
+            for mask in [None, Some(&mask)] {
+                for iters in [2, 5, 100] {
+                    for (parallel, runs) in [(false, None), (true, Some(RUNS))] {
+                        assert_eq!(
+                            label_propagation(&t, mask, iters, Some(seed), parallel),
+                            every_node_votes(&t, mask, iters, seed, runs),
+                            "graph {seed}, masked {}, {iters} iterations, parallel {parallel}",
+                            mask.is_some()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same from known labels, against unit weights, which count no lead:
+    /// there a node votes after any change.
+    #[test]
+    fn known_labels_with_a_lead_are_those_of_unit_weights() {
+        for seed in 0..24 {
+            let (t, mask) = hubs(seed);
+            let ones = vec![1.0; t.n_edges()];
+            let known: Vec<Option<u32>> = (0..t.n_nodes() as u32)
+                .map(|u| (u % 7 == 0).then_some(u % 5))
+                .collect();
+            for mask in [None, Some(&mask)] {
+                for (fixed, parallel) in
+                    [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let run = |weights| {
+                        let s = Some(seed);
+                        label_propagation_from(&t, weights, mask, &known, fixed, 100, s, parallel)
+                    };
+                    assert_eq!(
+                        run(None),
+                        run(Some(&ones)),
+                        "graph {seed}, masked {}, fixed {fixed}, parallel {parallel}",
+                        mask.is_some()
+                    );
                 }
             }
         }

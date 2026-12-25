@@ -186,6 +186,8 @@ pub use pagerank::{pagerank, pagerank_weighted, PageRank, PageRankParams};
 #[doc(hidden)]
 pub use pagerank::{pagerank_pull, pagerank_with_budget};
 pub use personalized::personalized_pagerank;
+#[doc(hidden)]
+pub use personalized::personalized_pagerank_serial;
 pub use random_walk::{random_walk, random_walk_masked, random_walk_with, WalkOptions, Walks};
 pub use reaching::{reaching_centrality, Reaching, REACHING_EXACT_WORK, REACHING_SAMPLE};
 pub use rewire::rewire;

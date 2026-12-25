@@ -2987,6 +2987,38 @@ impl Topology {
         }
     }
 
+    /// Each node's in-neighbours for one call, as [`Self::incoming_for_call`]
+    /// gives them, for a kernel that reads neither edge rows nor the order of
+    /// a node's neighbours (unmasked, unweighted label propagation, URSA-234).
+    ///
+    /// Without a cached or stored in-adjacency this transposes the targets
+    /// alone: each in-segment lists its sources in ascending order, not in row
+    /// order, and there are no edge ids (asking for them panics). Beside the
+    /// result it needs only the per-chunk counts, where the full transpose of
+    /// an index read from storage also gathers the rows, another 4 bytes an
+    /// edge, and sorts each segment by them. A compressed graph's is plain.
+    pub(crate) fn in_neighbors_for_call(&self) -> std::borrow::Cow<'_, Adjacency> {
+        if self.incoming_is_cheap() {
+            return std::borrow::Cow::Borrowed(self.incoming());
+        }
+        let (out, n) = (&self.out, self.n_nodes);
+        let (offsets, targets) = if out.is_packed() {
+            let (offsets, targets, _) = transpose_packed_parts(out, n, true, None);
+            (offsets, targets)
+        } else {
+            let (offsets, targets, _) =
+                transpose_parts(&out.offsets, &out.targets, TransposeIds::None, n);
+            (offsets, targets)
+        };
+        let edge_ids = EdgeIds::lazy(targets.len(), Rebuild::Absent);
+        std::borrow::Cow::Owned(Adjacency {
+            offsets: offsets.into(),
+            targets: targets.into(),
+            edge_ids,
+            packed: None,
+        })
+    }
+
     /// The reversed graph: every row `u -> v` read as `v -> u`, so a directed
     /// kernel run over it follows in-edges (`direction='in'` for `pagerank` and
     /// `betweenness`, #415). Its out-adjacency is this topology's in-adjacency
@@ -3599,6 +3631,35 @@ pub(crate) mod tests {
             assert_eq!(got.offsets, expect.offsets, "n={n} m={m}");
             assert_eq!(got.targets, expect.targets, "n={n} m={m}");
             assert_eq!(got.edge_ids, expect.edge_ids, "n={n} m={m}");
+        }
+    }
+
+    /// The in-neighbours for one call are the in-adjacency's, each segment in
+    /// ascending order, of a plain and a compressed graph, and none is kept;
+    /// a kept one is given as it is (URSA-234).
+    #[test]
+    fn in_neighbors_for_a_call_are_the_in_adjacency_s() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(12);
+        for (n, m) in [(7usize, 40usize), (1_000, 70_000)] {
+            let src: Vec<u32> = (0..m).map(|_| rng.gen_range(0..n as u32)).collect();
+            let dst: Vec<u32> = (0..m).map(|_| rng.gen_range(0..n as u32)).collect();
+            let mut expect = vec![Vec::new(); n];
+            for (&s, &d) in src.iter().zip(&dst) {
+                expect[d as usize].push(s);
+            }
+            expect.iter_mut().for_each(|v| v.sort_unstable());
+            let plain = Topology::build(n, src.clone(), dst.clone());
+            let packed = Topology::build(n, src, dst).compressed(None);
+            for t in [plain, packed] {
+                let inc = t.in_neighbors_for_call();
+                for v in 0..n as u32 {
+                    assert_eq!(inc.neighbors(v), expect[v as usize], "node {v} of {n}");
+                }
+                assert!(t.incoming_if_built().is_none());
+                let kept = t.incoming();
+                assert!(std::ptr::eq(kept, &*t.in_neighbors_for_call()));
+            }
         }
     }
 
