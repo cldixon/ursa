@@ -553,15 +553,30 @@ on the Bluesky graph yet.
   (URSA-210) was already bound by memory speed; its undirected default uses
   about 10% less memory.
 
-- **`GRAPH_TABLE` patterns no longer join whole node tables to each other**
-  (URSA-215). A pattern whose first node is bound by `IN (SELECT ...)`, one
-  with several nodes read by key alone, and a path pattern after `ANY
-  SHORTEST` planned cross joins of the node tables and filtered afterwards:
-  10 to 13 s and 7 GB for a three-edge chain over 30,000 aircraft, and out
-  of memory on larger data. The pattern's tables are now joined along its
-  edges, starting from the bound node, and a subquery on one node filters
-  that node's table: the same queries take 0.06 to 0.4 s in about 0.2 GB.
-  Only a pattern whose parts share no node still plans a cross join.
+### Fixed
+
+- **Wrong rows from some joins, `GROUP BY`, `DISTINCT` and `ORDER BY`**
+  (URSA-219). These came from DataFusion's planner, which Ursa now corrects,
+  and gave no error:
+  - A join condition over three or more tables could be dropped when the
+    query also had a `CROSS JOIN` (`JOIN y ON y.v = x.v + s.k`).
+  - In a query grouped over a join of a grouped subquery, a `GROUP BY` key
+    could be taken for unique, or for deciding the other keys. Sorting by it
+    ignored the later keys, `SELECT DISTINCT` of it kept repeats, joining to
+    it lost rows, and grouping by it again merged groups.
+  - The same happened after `unnest` of a grouped subquery, and in a table
+    with a `UNIQUE` column that holds NULLs.
+  - `=` and `IS NOT DISTINCT FROM` in one chain of joins could both compare
+    NULLs the way the last join does.
+- **The browser build no longer hangs on some joins** of files with a `UNION
+  ALL`. The join's dynamic filter waited for the union's second part, which
+  the browser reads only after the first.
+- **A view over `GRAPH_TABLE` works after its database is reopened**
+  (URSA-213). It was unavailable, with "expected the graph's name". Views
+  already stored work again without being created again.
+- **Aggregating over a `UNION ALL` of `GRAPH_TABLE`s** (URSA-214), and a
+  `UNION` of them, no longer fail with an internal error when their patterns
+  differ. The union's result has the metadata its branches agree on.
 
 ## [0.16.0] — 2026-12-19
 

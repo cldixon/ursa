@@ -3736,7 +3736,15 @@ for (const phone of [false, true]) {
     let seen = "";
     for (const [i, q] of u.queries.entries()) {
       const t = Date.now();
-      if (i > 0) await type(`.example ${u.id} ${q.number}`, p);
+      if (i > 0) {
+        // A query that never ends in the browser fails here, by name, and not
+        // as the whole job's time limit an hour later.
+        const done = await Promise.race([type(`.example ${u.id} ${q.number}`, p).then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 180_000))]);
+        if (!done) {
+          check(false, `use case ${u.id}: ${q.name} runs`, "not finished after 180 s; the use case's other queries were not run");
+          break;
+        }
+      }
       const text = await screen(p);
       const said = text.slice(seen.length);
       const [error] = said.match(/^Error: .*$/m) ?? [];
@@ -3801,8 +3809,12 @@ for (const phone of [false, true]) {
   const part = await fetch(sample, { headers: { range: "bytes=0-3" } });
   const tail = await fetch(sample, { headers: { range: `bytes=${size - 4}-` } });
   const past = await fetch(sample, { headers: { range: `bytes=${size}-` } });
-  const said = [head.status, size > 0, part.status, await part.text(), part.headers.get("content-range"), tail.status, await tail.text(), past.status].join(" ");
-  check(said === `200 true 206 PAR1 bytes 0-3/${size} 206 PAR1 416`, "a use case's sample answers HEAD and byte ranges", said);
+  // And is not kept by the browser, with no validator: a copy checked again
+  // on every read gave the second page to read it a range of the wrong length.
+  const kept = `${part.headers.get("cache-control")} ${part.headers.get("etag")}`;
+  const said = [head.status, size > 0, part.status, await part.text(), part.headers.get("content-range"), tail.status, await tail.text(), past.status, kept].join(" ");
+  // (`ursa serve` sends its page files with no-cache: the native engine reads them, not the browser.)
+  check(said === `200 true 206 PAR1 bytes 0-3/${size} 206 PAR1 416 no-store null` || said === `200 true 206 PAR1 bytes 0-3/${size} 206 PAR1 416 no-cache null`, "a use case's sample answers HEAD and byte ranges, and is not kept", said);
 }
 
 // The security headers, on every kind of response.
