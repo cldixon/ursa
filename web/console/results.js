@@ -65,6 +65,7 @@
 import { tableFromIPC } from "./vendor/arrow.mjs";
 import { createTable, PAGE } from "./table.js";
 import { createPane, PANE_COMMANDS } from "/graph-pane.js";
+import { besideBox } from "/graph-labels.js";
 import { paired } from "./paired.js";
 import { filled, firstValues, holdPicture, holdPlaces, loadChoices, mountParams, parseParams, valuesText } from "./params.js";
 import { drawingOf } from "/graph-data.js";
@@ -1274,7 +1275,11 @@ export function createResults({ mount, session }) {
   banner.append(el("span", "rs-preview-mark", { "aria-hidden": "true" }), bannerText, bannerApply, bannerExit);
   const looking = el("div", "rs-looking", { hidden: "", "aria-hidden": "true" });
   const legend = el("div", "rs-legend", { hidden: "", "aria-label": "What the rings mean" });
-  overlay.append(behindBar, banner, looking, legend);
+  const figure = el("div", "rs-figure", { hidden: "", role: "note" });
+  const figureValue = el("span", "rs-figure-value");
+  const figureLabel = el("span", "rs-figure-label");
+  figure.append(figureValue, figureLabel);
+  overlay.append(behindBar, banner, figure, looking, legend);
 
   /** How many nodes the user has selected in the drawing shown. */
   let mine = 0;
@@ -1285,9 +1290,13 @@ export function createResults({ mount, session }) {
     if (!pane?.isOpen()) return;
     pane.element.querySelector(".graph-stage")?.append(overlay);
     offFrame();
-    offFrame = pane.onFrame(placeLooking);
-    showOthers();
+    offFrame = pane.onFrame(() => {
+      placeFigure();
+      placeLooking();
+    });
     showBehind();
+    showFigure();
+    showOthers();
     showLegend();
   }
   function overlayGone() {
@@ -1295,6 +1304,7 @@ export function createResults({ mount, session }) {
     offFrame = () => {};
     looking.hidden = true;
     behindBar.hidden = true;
+    figure.hidden = true;
   }
 
   /** The user's selection changed: the page knows at once, the session (selection.set) once it settles. */
@@ -1350,7 +1360,8 @@ export function createResults({ mount, session }) {
     const box = pane?.otherSelectionBox();
     const wide = box && (box.width > overlay.clientWidth / 3 || box.height > overlay.clientHeight / 2);
     // (A finding's graph shows what was found: its legend says so, and how many.)
-    const name = box?.count && !(wide && findingOn(drawnFor?.graph)) ? lookerName() : null;
+    // So does its key number, over the same nodes.
+    const name = box?.count && !((wide || !figure.hidden) && findingOn(drawnFor?.graph)) ? lookerName() : null;
     if (!name) {
       looking.hidden = true;
       return;
@@ -1372,6 +1383,66 @@ export function createResults({ mount, session }) {
 
   /** Whether graph tab `id` is the one an agent's finding shows: what is lit up there is the finding. */
   const findingOn = (id) => Boolean(id) && [...paired.findings.values()].some((f) => f.graph === id && !["drafting", "dismissed"].includes(f.state));
+
+  // ---------------------------------------------------------------- a finding's key number
+
+  // A finding's `figure` ({value, label, nodes?}) on the graph that shows it:
+  // the finding the log has focused, else the last one on the tab drawn.
+  // Beside the nodes it names while they stand close together, as each frame
+  // draws them; else (far apart, out of view, none named, or a drawing too
+  // large to look them up in for each frame) at the canvas's corner.
+  /** The finding the log's canvas shows, by id, or null. */
+  let annotated = null;
+  /** The figure drawn, or null. */
+  let figured = null;
+  /** The most node keys compared in a frame to place it. */
+  const LOOKUPS = 50_000;
+
+  /** Draw the key number that belongs to the tab drawn, if one does. */
+  function showFigure() {
+    const graph = pane?.isOpen() ? drawnFor?.graph : null;
+    const on = graph ? [...paired.findings.values()].filter((f) => f.graph === graph && f.figure?.value && !["drafting", "dismissed"].includes(f.state)) : [];
+    figured = (on.find((f) => f.id === annotated) ?? on.at(-1))?.figure ?? null;
+    if (figured) {
+      figureValue.textContent = figured.value;
+      figureLabel.textContent = figured.label ?? "";
+    }
+    placeFigure();
+  }
+
+  /** The box of the nodes the figure names, as drawn now; null where they cannot be looked up, undefined while they still move. */
+  function figureBox() {
+    const keys = figured.nodes ?? [];
+    const view = pane.view();
+    const about = keys.length ? view?.info() : null;
+    if (!about || about.level > 0 || keys.length * about.nodes > LOOKUPS) return null;
+    if (!about.layoutDone || about.pending) return undefined;
+    const places = keys.map((key) => view.nodePlace(key)).filter((p) => p && !p.hidden);
+    if (!places.length) return null;
+    const [xs, ys] = [places.map((p) => p.x), places.map((p) => p.y)];
+    // (Clear of the discs and the rings around them.)
+    return { left: Math.min(...xs) - 12, right: Math.max(...xs) + 12, top: Math.min(...ys) - 12, bottom: Math.max(...ys) + 12 };
+  }
+
+  function placeFigure() {
+    const box = figured && pane?.isOpen() ? figureBox() : undefined;
+    figure.hidden = box === undefined;
+    if (figure.hidden) return;
+    const { top } = covers();
+    const [w, h] = [overlay.clientWidth, overlay.clientHeight];
+    const size = { width: figure.offsetWidth, height: figure.offsetHeight };
+    let at = box && besideBox(box, size, { w, h, ...covers() });
+    if (at) {
+      // Under or over them where there is room: their names are at their right.
+      const x = (box.left + box.right - size.width) / 2;
+      const room = (y) => x >= 6 && x + size.width <= w - 6 && y >= top + 6 && y + size.height <= h - covers().bottom - 6;
+      const y = [box.bottom + 6, box.top - 6 - size.height].find(room);
+      if (y !== undefined) at = { x, y };
+    }
+    figure.classList.toggle("docked", !at);
+    const { x, y } = at ?? { x: 16, y: top + 14 };
+    figure.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  }
 
   /** The legend: only what applies. */
   function showLegend() {
@@ -1413,7 +1484,18 @@ export function createResults({ mount, session }) {
     // The connection this page had before a reload has gone: what it opened is this page's.
     if (paired.graphs.some((g) => paired.wasMe(g.owner) && !tabOfGraph(g.id))) syncGraphs();
   });
-  paired.on("finding", () => showLegend());
+  paired.on("finding", () => {
+    showFigure();
+    placeLooking();
+    showLegend();
+  });
+  // The previewed proposal's graph changed under it (or it was withdrawn): the
+  // ghosts are of a delta that is no longer the one it would make.
+  paired.on("proposal", ({ proposal }) => {
+    if (previewing?.proposal.id !== proposal.id || !["pending", "stale", "withdrawn", "declined"].includes(proposal.state)) return;
+    endPreview();
+    if (proposal.state === "pending") say("The graph changed: the preview ended, and the proposal still applies. Preview it again to see what it does now");
+  });
 
   // ---------------------------------------------------------------- proposals (URSA-94)
 
@@ -1481,16 +1563,22 @@ export function createResults({ mount, session }) {
 
   /** End the preview: the ghosts and the banner go, and the session hears it (proposal.preview {on: false}). */
   async function exitPreview({ goBack = true } = {}) {
-    const p = previewing;
+    const p = endPreview({ goBack });
     if (!p) return false;
+    await paired.preview(p.proposal.id, false).catch(() => {});
+    return true;
+  }
+  /** What exitPreview does here, for one the session has ended itself: gives what was previewed, or null. */
+  function endPreview({ goBack = true } = {}) {
+    const p = previewing;
+    if (!p) return null;
     previewing = null;
     banner.hidden = true;
     if (p.temp) closeTab(p.tab, { next: goBack ? p.back : null });
     else pane?.exitPreview();
     showLegend();
     emitPreview(null);
-    await paired.preview(p.proposal.id, false).catch(() => {});
-    return true;
+    return p;
   }
 
   /**
@@ -1684,6 +1772,12 @@ export function createResults({ mount, session }) {
     exitPreview: () => exitPreview(),
     applyProposal,
     showGraph,
+    /** The finding the log shows, by id (null: none): its key number is the one drawn on its graph. */
+    annotate(id) {
+      annotated = id;
+      showFigure();
+      placeLooking();
+    },
     nodeName,
     /** The controls of graph tab `id`'s parameters (params.js), or null. */
     paramsOf: (id) => tabOfGraph(id)?.params ?? null,
@@ -1691,12 +1785,13 @@ export function createResults({ mount, session }) {
     titleOf: (id) => tabOfGraph(id)?.label ?? null,
     /** The proposal previewed now, or null. */
     previewing: () => previewing?.proposal ?? null,
-    /** For tests: the layer over the drawing ({behind, banner, looking, legend}: their text, or null when hidden). */
+    /** For tests: the layer over the drawing ({behind, banner, looking, legend, figure}: their text, or null when hidden; the figure's `docked` is its place). */
     overlay: () => ({
       behind: behindBar.hidden || !overlay.isConnected ? null : behindBar.textContent,
       banner: banner.hidden ? null : banner.textContent,
       looking: !overlay.isConnected ? null : looking.hidden ? lookingInLegend : looking.textContent,
       legend: legend.hidden || !overlay.isConnected ? null : legend.textContent,
+      figure: figure.hidden || !overlay.isConnected ? null : { value: figureValue.textContent, label: figureLabel.textContent, docked: figure.classList.contains("docked") },
     }),
     /** The graph pane, once made. */
     pane: () => pane,

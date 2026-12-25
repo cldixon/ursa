@@ -120,7 +120,7 @@ SELECT * FROM pagerank(karate, dampnig => 0.9);
 ```
 
 ```text
-Error: pagerank() has no parameter 'dampnig'; did you mean 'damping'? Its parameters are: damping, max_iter, tol, weight, direction
+Error: pagerank() has no parameter 'dampnig'; did you mean 'damping'? Its parameters are: damping, max_iter, tol, weight, direction, exclude, exclude_edges, partition
  --> <command>:3:32
   |
 3 | SELECT * FROM pagerank(karate, dampnig => 0.9);

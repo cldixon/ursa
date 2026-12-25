@@ -23,9 +23,10 @@
 // - a finding: drafting (no actions), new (announced, unread, not taking the
 //   keyboard), opened, kept ("by you"); another dismissed, then Undo;
 // - a proposal: pending (announced), Preview (previewing, with its counts)
-//   and Esc, Dismiss (declined) and Undo; stale once the human changes the
-//   graph, and Ask claude to redo (a note anchored to it); a fresh one
-//   applied, whose step credits both;
+//   and Esc, Dismiss (declined) and Undo; pending on the graph as it is after a
+//   step that leaves it applying, with its preview's counts anew; stale once
+//   the human takes its step, and Ask claude to redo (a note anchored to it);
+//   a fresh one applied, whose step credits both;
 // - Copy as SQL: the applied step and the kept finding (`-- finding:`), and
 //   no note, no dismissed finding, no declined proposal;
 // - no page errors.
@@ -306,10 +307,14 @@ check(
   `${JSON.stringify(note?.note)} ${JSON.stringify(noteText)}`,
 );
 check(claude.events.some((e) => e.event === "activity" && e.op === "note" && e.note?.anchor?.selection), "the agent hears the note, with its anchor");
+await claude.ok("read", { notes: [note.id] });
+await page.waitForFunction((id) => document.querySelector(`#history .hx-item[data-id="${id}"] .hx-read`), note.id, { timeout: 5_000 }).catch(() => {});
+const readText = await item(note.id).innerText().then(flat);
+check(/· read by claude/.test(readText) && (await page.locator('#history .hx-item[data-op="read"]').count()) === 0, "once the agent has read it, the note says so, with no row of its own", JSON.stringify(readText));
 
 // ---------------------------------------------------------------- findings
 
-const steps = (await entries()).filter((e) => e.client?.kind === "agent" && e.state === "done" && !e.error).map((e) => e.id);
+const steps = (await entries()).filter((e) => e.client?.kind === "agent" && e.op !== "read" && e.state === "done" && !e.error).map((e) => e.id);
 const draft = await claude.ok("finding.post", { state: "drafting", steps: steps.slice(0, 1), graph: agentGraph });
 const draftEntry = draft.entry;
 await item(draftEntry).waitFor({ timeout: 10_000 }).catch(() => {});
@@ -323,13 +328,15 @@ if (shots) await item(draftEntry).screenshot({ path: join(shots, "record-finding
 // It becomes new: announced, unread, and it takes neither the keyboard nor the graph.
 await page.locator("#history .hx-input").focus();
 const CLAIM = "Member 0 and member 33 lead the two factions";
-await claude.ok("finding.set", { id: draft.id, claim: CLAIM, body: "Their communities barely touch: two bridges carry every path between them.", steps, state: "new" });
+await claude.ok("finding.set", { id: draft.id, claim: CLAIM, body: "Their communities barely touch: two bridges carry every path between them.", steps, state: "new", figure: { value: "2 leaders", label: "hold the club together", nodes: [0, 33] } });
 const announcedFinding = await said(/claude found: Member 0/);
 const newCard = item(draftEntry);
 await page.waitForFunction((id) => document.querySelector(`#history .hx-item[data-id="${id}"]`)?.classList.contains("state-new"), draftEntry, { timeout: 5_000 }).catch(() => {});
 const keyboard = await page.evaluate(() => document.activeElement?.classList.contains("hx-input"));
 check(announcedFinding && (await newCard.locator(".hx-unread").count()) === 1 && (await newCard.locator(".hx-open").innerText().then(flat)).includes("Open") && Boolean(keyboard), "a new finding: announced politely, unread, with Open, the keyboard left where it was", `${await live()} ${keyboard}`);
 check((await newCard.locator(".hx-claim").innerText().then(flat)) === CLAIM && /\d+ steps? · snapshot/.test(await newCard.innerText().then(flat)), "it shows its claim and its steps", await newCard.innerText().then(flat));
+const keyNumber = () => newCard.locator(".hx-key").innerText().then(flat).catch(() => "");
+check(/^2 leaders\s+hold the club together$/.test(await keyNumber()), "its key number heads it", JSON.stringify(await keyNumber()));
 if (shots) await newCard.screenshot({ path: join(shots, "record-finding-new-dark.png") });
 await newCard.locator(".hx-open").click();
 const openedState = await page.waitForFunction((id) => (window as any).ursaConsole.paired.findings.get(id)?.state === "opened", draft.id, { timeout: 5_000 }).then(() => true, () => false);
@@ -341,6 +348,7 @@ await newCard.locator(".hx-act", { hasText: "Keep" }).click();
 const kept = await page.waitForFunction((id) => (window as any).ursaConsole.paired.findings.get(id)?.state === "kept", draft.id, { timeout: 5_000 }).then(() => true, () => false);
 await page.waitForFunction((id) => document.querySelector(`#history .hx-item[data-id="${id}"]`)?.classList.contains("state-kept"), draftEntry, { timeout: 5_000 }).catch(() => {});
 check(kept && (await newCard.locator(".hx-kept-by").innerText().then(flat)) === "by you" && /claude found it · \d+ steps?/.test(await newCard.innerText().then(flat)), "Keep keeps it: by you, claude found it", await newCard.innerText().then(flat));
+check(/^2 leaders/.test(await keyNumber()), "and its key number", await keyNumber());
 
 // Another, dismissed and then brought back.
 const other = await claude.ok("finding.post", { claim: "Member 5 is a dead end", steps: steps.slice(0, 1), graph: agentGraph });
@@ -400,18 +408,42 @@ await card.locator("button", { hasText: "Undo" }).click();
 const restored = await page.waitForFunction((id) => (window as any).ursaConsole.paired.proposals.get(id)?.state === "pending", p1.id, { timeout: 5_000 }).then(() => true, () => false);
 check(restored, "Undo restores it (proposal.restore)");
 
-// Stale: the human changes the graph first.
-const hideSlot = slot === 2 ? 3 : 2;
-const hidden = await page.evaluate(([g, n]) => (window as any).ursaConsole.session.run("graph.explore", { graph: g, command: `.hide ${n}` }).then((r: any) => r.err || "ok"), [myGraph, hideSlot] as const);
+// The human changes the graph while it is previewed: it still applies, so it
+// waits on the graph as it is now, and its preview is another.
+// (As typed in the Console: the drawing on the page takes the step too.)
+const explore = (command: string) => page.evaluate((c) => (window as any).ursaConsole.results.command(c).then(() => "ok", (e: any) => String(e?.message ?? e)), command);
+const proposalNow = () => page.evaluate((id) => (window as any).ursaConsole.paired.proposals.get(id), p1.id) as Promise<any>;
+await page.waitForFunction((id) => document.querySelector(`#history .hx-item[data-id="${id}"]`)?.classList.contains("state-pending"), p1.entry, { timeout: 5_000 }).catch(() => {});
+await card.locator(".hx-act", { hasText: "Preview" }).click();
+await page.waitForFunction((id) => document.querySelector(`#history .hx-item[data-id="${id}"] .hx-delta`), p1.entry, { timeout: 10_000 }).catch(() => {});
+const versionBefore = (await proposalNow()).version;
+const others = await page.evaluate(async ([g, not]) => {
+  const { counts } = await (window as any).ursaConsole.session.client.call("graph.notShown", { graph: g });
+  return Array.from(counts as Uint32Array).flatMap((n, i) => (i > 0 && i !== not && n > 0 ? [i] : []));
+}, [myGraph, slot] as const);
+const expanded = await explore(`.expand ${others[0]}`);
+await page.waitForFunction((id) => document.querySelector(`#history .hx-item[data-id="${id}"]`)?.classList.contains("state-pending"), p1.entry, { timeout: 5_000 }).catch(() => {});
+const rebased = await proposalNow();
+const bannerGone = await page.evaluate(() => (window as any).ursaConsole.results.overlay().banner === null);
+check(expanded === "ok" && rebased.state === "pending" && rebased.version > versionBefore && bannerGone && (await card.locator(".hx-delta").count()) === 0, "a step that leaves it applying: pending on the graph as it is now, its preview over", `${expanded} ${JSON.stringify(rebased)} ${bannerGone}`);
+await card.locator(".hx-act", { hasText: "Preview" }).click();
+await page.waitForFunction((id) => document.querySelector(`#history .hx-item[data-id="${id}"] .hx-delta`), p1.entry, { timeout: 10_000 }).catch(() => {});
+const delta2 = await card.locator(".hx-delta").innerText().then(flat).catch(() => "");
+const fresh = await page.evaluate((id) => (window as any).ursaConsole.session.client.call("proposal.preview", { id }).then((r: any) => ({ nodes: r.nodes, edges: r.edges })), p1.id);
+check(delta2.startsWith(`+${fresh.nodes} nodes · +${fresh.edges} edges`) && delta2 !== delta, "previewed again, it says what it adds to the graph as it is now", `${delta} → ${delta2}, ${JSON.stringify(fresh)}`);
+
+// Stale: the human takes the step first.
+const hidden = await explore(`.expand ${slot}`);
 const stale = await page.waitForFunction((id) => (window as any).ursaConsole.paired.proposals.get(id)?.state === "stale", p1.id, { timeout: 5_000 }).then(() => true, () => false);
 await page.waitForFunction((id) => document.querySelector(`#history .hx-item[data-id="${id}"]`)?.classList.contains("state-stale"), p1.entry, { timeout: 5_000 }).catch(() => {});
-check(stale && hidden === "ok" && /Out of date · the graph changed/.test(await card.innerText().then(flat)) && (await card.locator(".hx-act", { hasText: "Ask claude to redo" }).count()) === 1, "once the human changes the graph, it is out of date, with Ask claude to redo", `${hidden} ${await card.innerText().then(flat)}`);
+check(stale && hidden === "ok" && /Out of date · the graph changed/.test(await card.innerText().then(flat)) && (await card.locator(".hx-act", { hasText: "Ask claude to redo" }).count()) === 1, "once it no longer applies (the human took the step), it is out of date, with Ask claude to redo", `${hidden} ${await card.innerText().then(flat)}`);
 if (shots) await card.screenshot({ path: join(shots, "record-proposal-stale-dark.png") });
 await card.locator(".hx-act", { hasText: "Ask claude to redo" }).click();
 const redo = await until((es, id) => es.some((e) => e.op === "note" && e.note?.anchor?.proposal === id && /redo this/.test(e.note.text)), p1.id);
 check(redo, "Ask claude to redo posts a note anchored to the proposal");
 
 // A fresh one, applied: its step credits both.
+await explore(".undo");
 const p2 = await claude.ok("proposal.post", { summary: SUMMARY, command: `.expand ${slot}`, graph: myGraph });
 await item(p2.entry).waitFor({ timeout: 10_000 }).catch(() => {});
 const later = await claude.ok("note.post", { text: "Take your time." });

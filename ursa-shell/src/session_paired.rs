@@ -1,6 +1,6 @@
 //! Paired mode (`design/console.md` §4.8): a session's clients and who is
 //! doing what, its graph tabs, each client's selection, and the notes,
-//! findings and proposals in its Record.
+//! findings and proposals in its Record, under the session's title.
 //!
 //! A human and an agent are clients of one session as equals, with one rule
 //! that keeps the human in control of what they look at (the design's
@@ -13,6 +13,7 @@
 //! the explore commands, `.find` and inspect run as they always have, on
 //! whichever tab the request names.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use arrow::array::{BooleanArray, RecordBatch, StringArray};
@@ -30,6 +31,9 @@ const VIEWS: [&str; 3] = ["explorer.nodes", "explorer.edges", "explorer.selectio
 /// How many graph tabs a session keeps open.
 pub const GRAPH_LIMIT: usize = 8;
 
+/// The longest title a session is given (`title.set`), in characters.
+const TITLE_MAX: usize = 200;
+
 /// The capabilities paired mode adds to `hello`'s.
 pub(super) const CAPABILITIES: &[&str] = &[
     "clients",
@@ -38,6 +42,8 @@ pub(super) const CAPABILITIES: &[&str] = &[
     "record",
     "proposals",
     "pause",
+    "title",
+    "read",
 ];
 
 /// A client attached to the session, and what it is doing.
@@ -52,6 +58,10 @@ struct Presence {
     /// An agent that is waiting to hear from the human
     /// ([`Session::listening`]).
     listening: bool,
+    /// What an agent has said it read ([`Session::read`]): the notes, by
+    /// entry, and the selections it last looked at.
+    read_notes: HashSet<u64>,
+    read_selections: Vec<Value>,
 }
 
 /// One graph tab.
@@ -64,6 +74,8 @@ struct Slot {
     /// The kept result it draws, if it draws one.
     result: Option<String>,
     version: u64,
+    /// The version its drawing began at: later ones are steps on it.
+    drawn: u64,
     /// Its explore session, while it is not the shell's open graph.
     explorer: Option<view::Session>,
     /// When it was last used, by [`Paired::tick`].
@@ -94,6 +106,9 @@ struct Proposal {
 pub(super) struct Paired {
     clients: Vec<Presence>,
     next_client: u64,
+    /// The session's title (the question it is about), and who wrote it.
+    title: String,
+    titled_by: Value,
     paused: bool,
     graphs: Vec<Slot>,
     /// The tab that is the shell's open graph now.
@@ -102,6 +117,9 @@ pub(super) struct Paired {
     tick: u64,
     findings: Vec<Finding>,
     proposals: Vec<Proposal>,
+    /// The graph tabs a step changed since their open proposals were last
+    /// checked against them ([`Session::recheck`]).
+    moved: Vec<String>,
     /// Events to send after the request: `graph`, `selection`, `finding`,
     /// `proposal`.
     events: Vec<Event>,
@@ -121,12 +139,13 @@ impl Paired {
     pub(super) fn restarted(mut self) -> Paired {
         let had = !self.graphs.is_empty();
         self.graphs.clear();
+        self.moved.clear();
         self.active = None;
         for c in &mut self.clients {
             c.graph = None;
         }
         for p in &mut self.proposals {
-            if matches!(p.value["state"].as_str(), Some("pending" | "previewing")) {
+            if is_open(&p.value) {
                 p.value["state"] = json!("stale");
             }
         }
@@ -206,13 +225,11 @@ impl Paired {
         })
     }
 
-    /// The proposals on graph `graph` that its new `version` (or its
-    /// closing, `None`) makes stale.
-    fn stale(&mut self, graph: &str, version: Option<u64>, history: &mut super::history::History) {
+    /// The open proposals on graph `graph`, which closed, are stale.
+    fn stale(&mut self, graph: &str, history: &mut super::history::History) {
+        self.moved.retain(|g| g != graph);
         for p in &mut self.proposals {
-            let open = matches!(p.value["state"].as_str(), Some("pending" | "previewing"));
-            let moved = version.is_none_or(|v| p.value["version"] != v);
-            if open && p.value["graph"] == graph && moved {
+            if is_open(&p.value) && p.value["graph"] == graph {
                 p.value["state"] = json!("stale");
                 history.update(p.entry, "proposal", p.value.clone());
                 self.events.push(Event {
@@ -270,6 +287,8 @@ impl Session {
                 doing: None,
                 graph: None,
                 listening: false,
+                read_notes: HashSet::new(),
+                read_selections: Vec::new(),
             }),
         }
         self.paired.membership_dirty = true;
@@ -343,6 +362,7 @@ impl Session {
     /// The paired-mode events the request caused: `graphs`, `graph`,
     /// `selection`, `finding`, `proposal`, then `presence`.
     pub(super) async fn take_paired_events(&mut self) -> Vec<Event> {
+        self.recheck().await;
         let mut events = Vec::new();
         if std::mem::take(&mut self.paired.graphs_dirty) {
             events.push(Event {
@@ -363,6 +383,9 @@ impl Session {
         args: &Value,
     ) -> Option<Result<Reply, Error>> {
         let a = Args(args);
+        if op.starts_with("proposal.") {
+            self.recheck().await;
+        }
         let outcome = match op {
             "clients" => Ok(Reply::json(self.paired.presences())),
             "agent.pause" | "agent.resume" => self.human("pause or resume the agents").map(|_| {
@@ -376,14 +399,17 @@ impl Session {
             "graph.close" => self.graph_close(args),
             "selection.set" => self.selection_set(args),
             "selections" => self.selections(args),
+            "title" => Ok(Reply::json(self.title_json())),
+            "title.set" => self.title_set(args),
+            "read" => self.read_op(args),
             "note.post" => self.note_post(args),
             "finding.post" => self.finding_post(args),
             "finding.set" => self.finding_set(args),
-            "proposal.post" => self.proposal_post(args),
+            "proposal.post" => self.proposal_post(args).await,
             "proposal.preview" => self.proposal_preview(args).await,
             "proposal.apply" => self.proposal_apply(args).await,
-            "proposal.decline" => self.proposal_decide(args, "declined"),
-            "proposal.restore" => self.proposal_decide(args, "restore"),
+            "proposal.decline" => self.proposal_decide(args, "declined").await,
+            "proposal.restore" => self.proposal_decide(args, "restore").await,
             "proposal.withdraw" => self.proposal_withdraw(args),
             _ => return None,
         };
@@ -498,15 +524,17 @@ impl Session {
         Ok(())
     }
 
-    /// Graph tab `id` changed: a new version, its stale proposals, and the
-    /// `graph` event.
+    /// Graph tab `id` changed: a new version, its proposals to check again
+    /// ([`Self::recheck`]), and the `graph` event.
     fn changed(&mut self, id: &str) -> Result<u64, Error> {
         let me = self.me();
         let shown = self.explorer_of(id).map_or((0, 0), |e| e.shown());
         let slot = self.paired.slot_mut(id)?;
         slot.version += 1;
         let version = slot.version;
-        self.paired.stale(id, Some(version), &mut self.history);
+        if !self.paired.moved.iter().any(|g| g == id) {
+            self.paired.moved.push(id.to_string());
+        }
         self.paired.events.push(Event {
             name: "graph",
             fields: json!({
@@ -615,6 +643,7 @@ impl Session {
                 slot.title = title;
                 slot.result = result;
                 slot.explorer = None;
+                slot.drawn = slot.version + 1;
                 self.changed(&g)?;
                 g
             }
@@ -631,6 +660,7 @@ impl Session {
                     title,
                     result,
                     version: 1,
+                    drawn: 1,
                     explorer: None,
                     used: self.paired.tick,
                     drawing: 0,
@@ -696,7 +726,7 @@ impl Session {
                 self.paired.presence_dirty = true;
             }
         }
-        self.paired.stale(id, None, &mut self.history);
+        self.paired.stale(id, &mut self.history);
         self.paired.graphs_dirty = true;
         self.paired.selections_dirty = true;
     }
@@ -976,6 +1006,97 @@ impl Session {
         Ok(())
     }
 
+    // --- The title, and what an agent read -------------------------------
+
+    fn title_json(&self) -> Value {
+        json!({"title": self.paired.title, "by": self.paired.titled_by})
+    }
+
+    /// `title.set`: any client writes the title, the human's as the agent's:
+    /// it moves nothing on the page, and `by` says whose it is. One line, cut
+    /// to [`TITLE_MAX`] characters; empty takes it away.
+    fn title_set(&mut self, args: &Value) -> Result<Reply, Error> {
+        let me = self.me();
+        let title = Args(args).str("title")?;
+        let line = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let title: String = line.chars().take(TITLE_MAX).collect();
+        if title != self.paired.title {
+            self.paired.titled_by = if title.is_empty() {
+                Value::Null
+            } else {
+                me.client
+            };
+            self.paired.title = title;
+            self.paired.events.push(Event {
+                name: "title",
+                fields: self.title_json(),
+            });
+        }
+        Ok(Reply::json(self.title_json()))
+    }
+
+    /// `read`: an agent says what of the human's it read.
+    fn read_op(&mut self, args: &Value) -> Result<Reply, Error> {
+        if !self.me().agent {
+            return Err(Error::forbidden(
+                "only an agent says what it read: a human's reading is their own",
+            ));
+        }
+        Ok(Reply::json(json!({"entry": self.read(args)})))
+    }
+
+    /// The current client, an agent, read `what`: `{notes?: [entry ids],
+    /// selections?: [{graph, nodes}]}`, humans' notes and what humans have
+    /// selected. It is a light entry in the Record, `op: "read"`, for what is
+    /// new to it: a note it read before, or the same selection again, makes
+    /// none. A note about a selection carries the selection. Gives the
+    /// entry's id. Its host says so for an agent whose reading is no request
+    /// of the session's (`ursa serve`'s `wait_for_human`).
+    pub fn read(&mut self, what: &Value) -> Option<u64> {
+        let me = self.me();
+        let list = |key: &str| what[key].as_array().cloned().unwrap_or_default();
+        let c = self.paired.client_mut(&me.id)?;
+        let mut notes = Vec::new();
+        let mut selected = None;
+        for id in list("notes").iter().filter_map(Value::as_u64) {
+            let Some(anchor) = self.history.note_by_human(id) else {
+                continue;
+            };
+            if c.read_notes.insert(id) {
+                notes.push(id);
+                if let Some(nodes) = anchor["selection"]["nodes"].as_array() {
+                    selected = Some(selected.unwrap_or(0) + nodes.len());
+                }
+            }
+        }
+        let selections = list("selections");
+        let looked = selections
+            .iter()
+            .filter_map(|s| s["nodes"].as_array())
+            .map(Vec::len)
+            .sum::<usize>();
+        if looked > 0 && c.read_selections != selections {
+            c.read_selections = selections;
+            selected = Some(looked);
+        }
+        let mut read = json!({});
+        let mut words = Vec::new();
+        if !notes.is_empty() {
+            words.push(if notes.len() == 1 { "note" } else { "notes" });
+            read["notes"] = json!(notes);
+        }
+        if let Some(n) = selected {
+            words.push("selection");
+            read["selection"] = json!(n);
+        }
+        if words.is_empty() {
+            return None;
+        }
+        let summary = format!("read {}", words.join(" and "));
+        let fields = Map::from_iter([("read".into(), read)]);
+        Some(self.history.record_item("read", summary, fields))
+    }
+
     // --- Notes and findings ---------------------------------------------
 
     fn note_post(&mut self, args: &Value) -> Result<Reply, Error> {
@@ -1021,7 +1142,7 @@ impl Session {
             None => None,
         };
         let id = format!("f{}", self.paired.findings.len() + 1);
-        let value = json!({
+        let mut value = json!({
             "id": id,
             "claim": claim,
             "body": a.str_opt("body"),
@@ -1030,6 +1151,9 @@ impl Session {
             "state": state,
             "by": me.client,
         });
+        if let Some(figure) = figure(args.get("figure"))? {
+            value["figure"] = figure;
+        }
         let entry = self.history.record_item(
             "finding",
             claim,
@@ -1050,7 +1174,7 @@ impl Session {
             .position(|f| f.value["id"] == id)
             .ok_or_else(|| Error::not_found(format!("no finding {id}")))?;
         let author = self.paired.findings[i].value["by"]["id"] == me.id.as_str();
-        let edits = ["claim", "body", "steps", "graph"]
+        let edits = ["claim", "body", "steps", "graph", "figure"]
             .iter()
             .any(|k| args.get(*k).is_some());
         if edits && !author {
@@ -1073,6 +1197,13 @@ impl Session {
                 self.paired.slot(g)?;
             }
             value["graph"] = json!(graph.as_str());
+        }
+        if let Some(given) = args.get("figure") {
+            match (figure(Some(given))?, value.as_object_mut()) {
+                (Some(figure), _) => value["figure"] = figure,
+                (None, Some(finding)) => drop(finding.remove("figure")),
+                (None, None) => {}
+            }
         }
         if let Some(state) = a.str_opt("state") {
             let from = value["state"].as_str().unwrap_or("");
@@ -1118,7 +1249,7 @@ impl Session {
         for id in steps.as_array().into_iter().flatten() {
             let id = id.as_u64().unwrap_or(0);
             match self.history.op_of(id) {
-                Some("note" | "finding" | "proposal") => {
+                Some("note" | "finding" | "proposal" | "read") => {
                     return Err(Error::protocol(format!(
                         "entry {id} is no step: a finding's steps are queries and graph steps"
                     )))
@@ -1156,7 +1287,68 @@ impl Session {
         self.paired.presence_dirty = true;
     }
 
-    fn proposal_post(&mut self, args: &Value) -> Result<Reply, Error> {
+    /// Whether proposal `value` still applies to its tab as the tab is now: its
+    /// step, run on a copy, does something there. A key that is no longer
+    /// drawn, a node that is hidden, a step already taken: it does not. Nor
+    /// does one made for another drawing, where the same key may be another
+    /// node, nor an `.undo` or `.redo`, which would now be of another step. A
+    /// `.graph` draws a tab of its own, whatever this one shows.
+    async fn applies(&self, value: &Value) -> bool {
+        let command = value["command"].as_str().unwrap_or("");
+        let graph = value["graph"].as_str().unwrap_or("");
+        let (Ok(slot), Some(explorer)) = (self.paired.slot(graph), self.explorer_of(graph)) else {
+            return false;
+        };
+        if is_graph_command(command) {
+            return true;
+        }
+        if value["version"].as_u64().unwrap_or(0) < slot.drawn {
+            return false;
+        }
+        if let Ok(Some(parsed)) = view::Command::parse(command) {
+            if matches!(parsed.command, view::Command::Undo | view::Command::Redo) {
+                return false;
+            }
+        }
+        let ctx = self.shell.context().clone();
+        let outcome = explorer.clone().run(&ctx, &ursa_sql::Sql, command).await;
+        outcome.is_ok_and(|o| o.delta.is_some())
+    }
+
+    /// Check the open proposals of the tabs that changed against what they
+    /// draw now. One that still applies is pending on the tab's new version
+    /// (a preview of it was of the old one, and is over); one that does not
+    /// is stale. Either way a `proposal` event says so.
+    ///
+    /// It runs after the request that changed the tab, with its events, and
+    /// before any request on a proposal, rather than in the step itself: a
+    /// step cancelled as it ends has still changed the tab.
+    async fn recheck(&mut self) {
+        while let Some(graph) = self.paired.moved.first().cloned() {
+            for i in 0..self.paired.proposals.len() {
+                let mut value = self.paired.proposals[i].value.clone();
+                if !is_open(&value) || value["graph"] != graph.as_str() {
+                    continue;
+                }
+                let Ok(version) = self.paired.slot(&graph).map(|s| s.version) else {
+                    continue;
+                };
+                if value["version"] == version {
+                    continue;
+                }
+                if self.applies(&value).await {
+                    value["version"] = json!(version);
+                    value["state"] = json!("pending");
+                } else {
+                    value["state"] = json!("stale");
+                }
+                self.set_proposal(i, value);
+            }
+            self.paired.moved.retain(|g| *g != graph);
+        }
+    }
+
+    async fn proposal_post(&mut self, args: &Value) -> Result<Reply, Error> {
         let a = Args(args);
         let me = self.me();
         if !me.agent {
@@ -1181,20 +1373,24 @@ impl Session {
             .and_then(Value::as_u64)
             .unwrap_or(current);
         let id = format!("p{}", self.paired.proposals.len() + 1);
-        let state = if version == current {
-            "pending"
-        } else {
-            "stale"
-        };
-        let value = json!({
+        let mut value = json!({
             "id": id,
             "summary": summary,
             "command": command,
             "graph": graph,
             "version": version,
-            "state": state,
+            "state": "pending",
             "by": me.client,
         });
+        // Made for a drawing that has changed since: it may still apply.
+        if version != current {
+            if self.applies(&value).await {
+                value["version"] = json!(current);
+            } else {
+                value["state"] = json!("stale");
+            }
+        }
+        let state = value["state"].clone();
         let entry = self.history.record_item(
             "proposal",
             summary,
@@ -1213,7 +1409,7 @@ impl Session {
         match value["state"].as_str() {
             Some("pending" | "previewing") => Ok(value),
             Some("stale") => Err(Error::protocol(
-                "this proposal is out of date: its graph changed since it was made",
+                "this proposal is out of date: its graph changed, and the step no longer applies",
             )),
             Some(state) => Err(Error::protocol(format!("this proposal is {state}"))),
             None => Err(Error::protocol("this proposal has no state")),
@@ -1363,7 +1559,7 @@ impl Session {
         Ok(Reply::json(json!({"proposal": value})))
     }
 
-    fn proposal_decide(&mut self, args: &Value, how: &str) -> Result<Reply, Error> {
+    async fn proposal_decide(&mut self, args: &Value, how: &str) -> Result<Reply, Error> {
         let me = self.human("decline or restore a proposal")?;
         let a = Args(args);
         let i = self.proposal(a.str("id")?)?;
@@ -1387,7 +1583,14 @@ impl Session {
             let graph = value["graph"].as_str().unwrap_or("");
             let current = self.paired.slot(graph).ok().map(|s| s.version);
             let fresh = current.is_some_and(|v| value["version"] == v);
-            value["state"] = json!(if fresh { "pending" } else { "stale" });
+            if fresh {
+                value["state"] = json!("pending");
+            } else if !self.applies(&value).await {
+                value["state"] = json!("stale");
+            } else {
+                value["state"] = json!("pending");
+                value["version"] = json!(current);
+            }
             if let Some(o) = value.as_object_mut() {
                 o.remove("decided_by");
                 o.remove("note");
@@ -1396,6 +1599,11 @@ impl Session {
         self.set_proposal(i, value.clone());
         Ok(Reply::json(json!({"proposal": value})))
     }
+}
+
+/// Whether proposal `value` is still to be decided on.
+fn is_open(value: &Value) -> bool {
+    matches!(value["state"].as_str(), Some("pending" | "previewing"))
 }
 
 /// Whether `command` opens a drawing (`.graph …`) rather than changing one.
@@ -1428,6 +1636,65 @@ fn steps(steps: Option<&Value>) -> Result<Value, Error> {
             "steps is an array of the history's entry ids, not {other}"
         ))),
     }
+}
+
+/// The longest `value` and `label` of a finding's figure, in characters, and
+/// the most nodes it names.
+const FIGURE: (usize, usize, usize) = (24, 120, 100);
+
+/// A finding's `figure`: `{value, label, nodes?}`, its key number as it is
+/// written, what it counts, and the keys of the nodes it is about, as text.
+/// `None` for none.
+fn figure(given: Option<&Value>) -> Result<Option<Value>, Error> {
+    let Some(given) = given.filter(|g| !g.is_null()) else {
+        return Ok(None);
+    };
+    let shape = || {
+        Error::protocol(
+            "figure is {value, label, nodes?}: the number as text (\"71%\"), what it is \
+             (\"of the paths run through these 3\"), and the keys of the nodes it is about",
+        )
+    };
+    let fields = given.as_object().ok_or_else(shape)?;
+    if fields
+        .keys()
+        .any(|k| !matches!(k.as_str(), "value" | "label" | "nodes"))
+    {
+        return Err(shape());
+    }
+    let text = |name: &str, most: usize| -> Result<String, Error> {
+        let text = given[name].as_str().map(str::trim).ok_or_else(shape)?;
+        match text.chars().count() {
+            0 => Err(shape()),
+            n if n > most => Err(Error::protocol(format!(
+                "a figure's {name} is at most {most} characters, and this is {n}: the rest \
+                 belongs in the finding's body"
+            ))),
+            _ => Ok(text.to_string()),
+        }
+    };
+    let mut figure = json!({"value": text("value", FIGURE.0)?, "label": text("label", FIGURE.1)?});
+    if let Some(nodes) = given.get("nodes").filter(|n| !n.is_null()) {
+        let keys: Option<Vec<String>> = nodes.as_array().and_then(|nodes| {
+            let key = |n: &Value| match n {
+                Value::String(s) => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            };
+            nodes.iter().map(key).collect()
+        });
+        let keys = keys.ok_or_else(shape)?;
+        if keys.len() > FIGURE.2 {
+            return Err(Error::protocol(format!(
+                "a figure names at most {} nodes: leave nodes out for more",
+                FIGURE.2
+            )));
+        }
+        if !keys.is_empty() {
+            figure["nodes"] = json!(keys);
+        }
+    }
+    Ok(Some(figure))
 }
 
 /// `explorer.nodes`' columns, as they are gathered.

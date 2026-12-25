@@ -896,7 +896,7 @@ async fn hello_comes_first_and_speaks_protocol_1() {
             "protocol": 1,
             "version": env!("CARGO_PKG_VERSION"),
             "transport": "native",
-            "capabilities": ["clients", "graphs", "selection", "record", "proposals", "pause"],
+            "capabilities": ["clients", "graphs", "selection", "record", "proposals", "pause", "title", "read"],
             "session": {"kind": "new"},
             "client": {"id": "c1", "name": "test", "kind": "human"},
         })

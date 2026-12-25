@@ -33,7 +33,9 @@
 //!   proposal an applied step came from;
 //! - notes, findings and proposals are entries too (`op` `note`, `finding`,
 //!   `proposal`), whose `finding` and `proposal` objects change in place as
-//!   their state does.
+//!   their state does;
+//! - so is what an agent read of the human's (`op` `read`): `read` has the
+//!   entries of the notes, and how many nodes the selection had.
 
 use std::collections::VecDeque;
 
@@ -249,6 +251,14 @@ impl History {
     pub(super) fn op_of(&self, id: u64) -> Option<&str> {
         let entry = self.entries.iter().find(|e| e["id"] == id)?;
         entry["op"].as_str()
+    }
+
+    /// If entry `id` is a note a human posted, what it is about (`null` for
+    /// nothing in particular).
+    pub(super) fn note_by_human(&self, id: u64) -> Option<Value> {
+        let entry = self.entries.iter().find(|e| e["id"] == id)?;
+        (entry["op"] == "note" && entry["client"]["kind"] != "agent")
+            .then(|| entry["note"]["anchor"].clone())
     }
 
     /// Whether entry `id` was here and went, to keep to [`HISTORY_LIMIT`].

@@ -399,9 +399,16 @@ if (shots) {
   await shot("light");
   await ev(() => (document.documentElement.dataset.theme = "dark"));
 }
+const theirs = await joinSession(link!, { name: "Another page", kind: "human" });
+check((await theirs.session.call("title", {})).title === "Who ties the two sides together?", "the question is the session's: every client has it");
+await theirs.session.call("title.set", { title: "Who holds the club together?" });
+check(await until(() => (document.querySelector(".hx-question") as HTMLInputElement).value === "Who holds the club together?"), "and one written elsewhere shows here");
+await theirs.session.call("title.set", { title: "Who ties the two sides together?" });
+theirs.session.close();
 await page.reload();
 await connected();
 await page.locator("#history .hx-finding .hx-row").waitFor();
+await until(() => (document.querySelector(".hx-question") as HTMLInputElement).value !== "");
 check((await page.locator(".hx-question").inputValue()) === "Who ties the two sides together?", "the question is kept across a reload");
 check(await until(() => (window as any).ursaConsole.log.state().kind === "Finding" && (window as any).ursaConsole.log.state().view === "graph"), "and the canvas shows the entry it did", JSON.stringify(await canvas()));
 check((await page.locator("#history .hx-item.by-you").count()) > 5 && (await page.locator("#history .hx-item.by-other").count()) === 0, "what you ran before it is still yours");

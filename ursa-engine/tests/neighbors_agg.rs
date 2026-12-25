@@ -439,7 +439,7 @@ async fn errors_say_what_to_write() {
         (
             "SELECT * FROM neighbors_agg(hub, value => (SELECT id, capacity FROM people))",
             "neighbors_agg() has no parameter 'value'; did you mean 'values'? Its parameters \
-             are: values, direction, attribute, agg",
+             are: values, direction, attribute, agg, exclude, exclude_edges, partition",
         ),
         (
             "SELECT * FROM algorithms(hub, degree(), neighbors_agg(agg => 'sum'))",

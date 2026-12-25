@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, oneshot, watch, Notify};
 use ursa_shell::session::{Error, Reply};
 
 use crate::security::new_token;
-use crate::session::{crash, Job, SessionHandle, JOIN, LEAVE, LISTENING};
+use crate::session::{crash, Job, SessionHandle, JOIN, LEAVE, LISTENING, READ};
 use crate::wire::{notify_session, Outgoing};
 use crate::Shared;
 
@@ -258,6 +258,23 @@ impl Agent {
         Ok(handle)
     }
 
+    /// The session's title, `{title, by}`, for what the agent is told as it
+    /// joins.
+    pub(super) async fn title(&self, shared: &Shared) -> Result<Value, Error> {
+        let handle = self.attach(shared).await?;
+        let (_cancel, cancelled) = watch::channel(false);
+        let (reply, answer) = oneshot::channel();
+        handle.send(Job {
+            client: Some(self.client.clone()),
+            op: "title".into(),
+            args: json!({}),
+            parts: Vec::new(),
+            cancel: cancelled,
+            reply,
+        });
+        Ok(answer.await.unwrap_or_else(|_| Err(crash()))?.result)
+    }
+
     /// It does something else than listen for the human, or nothing.
     fn stop_listening(&self, handle: &SessionHandle) {
         let was = std::mem::replace(&mut *lock(&self.listening), Listening::No);
@@ -409,7 +426,25 @@ impl Turn {
         }
         let heard = self.agent.inbox.take();
         ears.nothing = heard.items.is_empty();
+        let notes = heard.items.iter().filter(|i| i.get("note").is_some());
+        let notes: Vec<&Value> = notes.map(|note| &note["entry"]).collect();
+        if !notes.is_empty() {
+            notify_session(
+                &ears.handle,
+                &self.agent.client,
+                READ,
+                json!({"notes": notes}),
+            );
+        }
         Ok(heard)
+    }
+
+    /// The agent was given `what` of the human's to read (the session's
+    /// [`read`](ursa_shell::session::Session::read)): the Record says so.
+    pub(super) async fn read(&self, what: Value) -> Result<(), Error> {
+        let handle = self.agent.attach(&self.shared).await?;
+        notify_session(&handle, &self.agent.client, READ, what);
+        Ok(())
     }
 
     /// How much the human said that the agent has not read.
