@@ -14,6 +14,7 @@
 // - `record`: tests/console-record.ts (the Record in paired mode: an agent,
 //   its running steps, notes, findings and proposals);
 // - `inspector`: tests/console-inspector.ts (the Inspector panel);
+// - `metrics`: tests/console-metrics.ts (the view's metrics, in the Inspector);
 // - `paired`: tests/console-paired.ts (paired mode: a human and the scripted
 //   agent, scripts/agent.ts, on one session);
 // - `workspace`: tests/console-workspace.ts (the paired workspace in the
@@ -21,14 +22,19 @@
 //   proposals previewed and applied, with scripts/agent.ts as the agent);
 // - `log`: tests/console-log.ts (the log layout: the log, its composer and
 //   the canvas, with scripts/agent.ts's demo);
+// - `graph-actions`: tests/console-graph-actions.ts (dragging, the menu and the
+//   keys of a Graph view, as the Record and the session have them);
 // - `demo-airlines`: tests/console-demo-airlines.ts (the demo of
 //   usecases/airlines/console-demo, start to finish, in the log layout and in
 //   the workspace, on the in-repo sample;
 //   it needs python3);
 // - `demo-airlines-params`: tests/console-demo-airlines-params.ts (that demo's
-//   month slider and passengers / freight toggle: query parameters).
+//   month slider and passengers / freight toggle: query parameters);
+// - `demo-ownership`: tests/console-demo-ownership.ts (the demo of
+//   usecases/ownership/console-demo, start to finish, in both layouts, on the
+//   in-repo cut of GLEIF; it needs python3).
 //
-// Each starts `ursa serve` itself (eight of them on a root of their own), so
+// Each starts `ursa serve` itself (nine of them on a root of their own), so
 // each runs as a process of its own, on a port of its own: the first on PORT,
 // the next on PORT + 1, and so on. The binary is a build with `--features
 // serve` (by default $CARGO_TARGET_DIR/release/ursa; URSA_BIN= also names
@@ -54,11 +60,14 @@ const SUITES: Record<string, string> = {
   history: "console-history.ts",
   record: "console-record.ts",
   inspector: "console-inspector.ts",
+  metrics: "console-metrics.ts",
   paired: "console-paired.ts",
   workspace: "console-workspace.ts",
   log: "console-log.ts",
+  "graph-actions": "console-graph-actions.ts",
   "demo-airlines": "console-demo-airlines.ts",
   "demo-airlines-params": "console-demo-airlines-params.ts",
+  "demo-ownership": "console-demo-ownership.ts",
 };
 /** A suite that has not finished in this long has hung. */
 const TIMEOUT_MS = 15 * 60_000;

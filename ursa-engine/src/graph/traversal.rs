@@ -2744,8 +2744,16 @@ impl Traversal {
 }
 
 /// "hop() has no parameter 'n'; did you mean 'steps'? ...": `given` is the
-/// argument's shape, if known, so the suggestion can take it (#415).
-pub fn unknown_param(spec: &TraversalSpec, name: &str, given: Option<Given>) -> DataFusionError {
+/// argument's shape, if known, so the suggestion can take it (#415). `also`
+/// are the parameters the call takes besides the function's own
+/// ([`super::exclude::EXCLUSIONS`]; none for a generator, which reads no
+/// graph).
+pub fn unknown_param(
+    spec: &TraversalSpec,
+    name: &str,
+    given: Option<Given>,
+    also: &[&TraversalParam],
+) -> DataFusionError {
     // The sample is of the sources, which these are given (URSA-192).
     if name == "sample" && ["betweenness_subset", "edge_betweenness_subset"].contains(&spec.name) {
         return plan(format!(
@@ -2756,14 +2764,11 @@ pub fn unknown_param(spec: &TraversalSpec, name: &str, given: Option<Given>) -> 
             spec.name.trim_end_matches("_subset")
         ));
     }
-    let takers: Vec<Box<dyn Fn(Given) -> bool>> = spec
-        .params
-        .iter()
+    let params = || spec.params.iter().chain(also.iter().copied());
+    let takers: Vec<Box<dyn Fn(Given) -> bool>> = params()
         .map(|p| Box::new(move |g| p.takes(g)) as Box<dyn Fn(Given) -> bool>)
         .collect();
-    let entries: Vec<(&str, &dyn Fn(Given) -> bool)> = spec
-        .params
-        .iter()
+    let entries: Vec<(&str, &dyn Fn(Given) -> bool)> = params()
         .zip(&takers)
         .map(|(p, t)| (p.name, t.as_ref()))
         .collect();
@@ -4856,7 +4861,12 @@ mod tests {
     #[test]
     fn suggests_the_name_to_use() {
         let hint = |function: &str, name: &str, given: Given| {
-            crate::user_message(&unknown_param(lookup(function).unwrap(), name, Some(given)))
+            crate::user_message(&unknown_param(
+                lookup(function).unwrap(),
+                name,
+                Some(given),
+                &[],
+            ))
         };
         for (function, name, given, want) in [
             ("hop", "n", Given::Integer, "steps"),

@@ -84,7 +84,7 @@ use futures::FutureExt;
 use ursa_core::algo::AggKind;
 use ursa_core::catalog::{Call, FunctionSpec, ParamType};
 
-use super::exclude::{EDGES_QUERY, EXCLUDE, EXCLUDE_EDGES};
+use super::exclude::{EDGES_QUERY, EXCLUDE, EXCLUDE_EDGES, EXCLUSIONS};
 use super::functions::{
     self, did_you_mean, is_per_node, nested_signature, plan, signature, DuckPgqName, Given,
     Literal, ALGORITHMS, VALUES_QUERY,
@@ -758,7 +758,12 @@ fn traversal_node(
         };
         let name = context.normalize_ident(name);
         let Some(param) = spec.param(&name) else {
-            return Err(traversal::unknown_param(spec, &name, Some(given(&arg))));
+            return Err(traversal::unknown_param(
+                spec,
+                &name,
+                Some(given(&arg)),
+                EXCLUSIONS,
+            ));
         };
         if !seen.insert(name.clone()) {
             return Err(plan(format!("{f}() was given '{name}' more than once")));
@@ -917,7 +922,12 @@ fn generator_scan(
         };
         let name = context.normalize_ident(name);
         let Some(param) = spec.param(&name) else {
-            return Err(traversal::unknown_param(spec, &name, Some(given(&arg))));
+            return Err(traversal::unknown_param(
+                spec,
+                &name,
+                Some(given(&arg)),
+                &[],
+            ));
         };
         if arguments.iter().any(|(n, _)| *n == name) {
             return Err(plan(format!("{f}() was given '{name}' more than once")));
@@ -1720,10 +1730,16 @@ fn resolve_call(
                 // An unknown name is the better message than its value's form.
                 let known = name == "dtype" || functions::sql_params(spec).any(|p| p.name == name);
                 if !known {
+                    // Inside `algorithms()` they are the outer call's.
+                    let also = match prefix {
+                        "" => partition::CALL_PARAMS,
+                        _ => &[],
+                    };
                     return Err(in_context(functions::unknown_param(
                         spec,
                         &name,
                         Some(given(&arg)),
+                        also,
                     )));
                 }
                 let takes_list = spec
@@ -1798,7 +1814,21 @@ fn algorithms(
                     {
                         format!(" (write {}())", context.normalize_ident(i.clone()))
                     }
-                    _ => String::new(),
+                    // `excludes => [...]`: near a parameter of the call.
+                    _ => key
+                        .as_deref()
+                        .and_then(|k| {
+                            let near = |p: &&TraversalParam| {
+                                functions::suggest(
+                                    k,
+                                    Some(given(inner)),
+                                    &[(p.name, &|g| p.takes(g))],
+                                )
+                            };
+                            partition::CALL_PARAMS.iter().find_map(near)
+                        })
+                        .map(|name| format!("; did you mean '{name}'?"))
+                        .unwrap_or_default(),
                 };
                 return Err(plan(format!(
                     "{prefix}each argument after the graph is a call to a per-node graph \

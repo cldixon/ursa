@@ -23,7 +23,10 @@
 //     the same nodes, new ones after them, and the edges shown now. The new
 //     nodes start beside their neighbours and the layout runs warm, the old
 //     nodes held or slow (Layout.grow); what is left of an earlier schedule
-//     is dropped. -> "positions" ..., then "done", as after "start"
+//     is dropped. -> "positions" ..., then "done", as after "start".
+//     `pinned`, node indexes, do not move at all; `xy`, if given, is where
+//     the page draws the nodes there were (one was dragged, or pinned): the
+//     layout starts from those places, not its own
 //   {type: "place", epoch, n, src, dst, xy} the graph is at these positions
 //     (an undo restored them): the layout is there, with nothing to run,
 //     for the next "grow". -> "done"
@@ -185,7 +188,14 @@ async function handle(data) {
       postCut(data);
     } else if (data.type === "grow") {
       if (!layout) throw new Error("no layout to grow");
-      layout.grow(data.n, data.src, data.dst);
+      if (data.xy) {
+        const { Layout } = await loaded;
+        // Its edges are of the grown graph, which grow() is given.
+        const placed = Layout.fromPositions(data.xy.length / 2, new Uint32Array(0), new Uint32Array(0), data.xy);
+        layout.free();
+        layout = placed;
+      }
+      layout.grow(data.n, data.src, data.dst, undefined, data.pinned);
       // A grown layout has no levels: every node has its place.
       coarse = false;
       epoch = data.epoch;

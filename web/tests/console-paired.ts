@@ -115,7 +115,7 @@ async function outcome(p: Promise<unknown>): Promise<{ kind: string; message: st
 const human = await joinSession(link!, { name: "You", kind: "human" });
 const you = human.session;
 const youHeard = listen(you);
-const CAPABILITIES = ["clients", "graphs", "selection", "record", "proposals", "pause"];
+const CAPABILITIES = ["clients", "graphs", "selection", "record", "proposals", "pause", "title", "read"];
 const caps: string[] = human.hello.capabilities;
 check(CAPABILITIES.every((c) => caps.includes(c)), "hello names paired mode's capabilities", caps.join(" "));
 check(human.me.kind === "human" && /^c\d+$/.test(human.me.id), "the human has an id from the server", JSON.stringify(human.me));

@@ -428,7 +428,8 @@ async fn errors_say_what_to_write() {
         ),
         (
             "SELECT * FROM reciprocity(small, direction => 'both')",
-            "reciprocity() takes no parameters besides the graph; got 'direction'",
+            "reciprocity() has no parameter 'direction'. Its parameters are: exclude, exclude_edges, \
+             partition",
         ),
         (
             "SELECT * FROM dyad_census(small, exclude => ['z'])",

@@ -640,7 +640,8 @@ async fn it_checks_its_arguments() {
         (
             ", topk => 3",
             "node_similarity() has no parameter 'topk'; did you mean 'top_k'? Its parameters \
-             are: seeds, pairs, metric, top_k, min_similarity, degree_cutoff, weight, direction"
+             are: seeds, pairs, metric, top_k, min_similarity, degree_cutoff, weight, direction, \
+             exclude, exclude_edges"
                 .to_string(),
         ),
     ] {

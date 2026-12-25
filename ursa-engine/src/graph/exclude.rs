@@ -61,6 +61,9 @@ pub const EXCLUDE_EDGES: TraversalParam = TraversalParam {
           direction. NULL leaves none out.",
 };
 
+/// The parameters every graph function and traversal takes besides its own.
+pub const EXCLUSIONS: &[&TraversalParam] = &[&EXCLUDE, &EXCLUDE_EDGES];
+
 /// The form of an `exclude_edges =>` argument, for messages.
 pub const EDGES_QUERY: &str = "(SELECT src, dst FROM ...)";
 

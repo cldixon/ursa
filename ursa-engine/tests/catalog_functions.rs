@@ -350,7 +350,8 @@ async fn statistics_return_one_row() {
         ),
         (
             "SELECT * FROM density(karate, weight => weight)",
-            "density() has no parameter 'weight'. Its parameters are: direction",
+            "density() has no parameter 'weight'. Its parameters are: direction, exclude, \
+             exclude_edges, partition",
         ),
     ] {
         assert_eq!(error(&ctx, sql).await, expected, "{sql}");
@@ -486,11 +487,13 @@ async fn weight_errors() {
         ),
         (
             "SELECT * FROM triangle_count(lesmis, weight => weight)",
-            "triangle_count() takes no parameters besides the graph; got 'weight'",
+            "triangle_count() has no parameter 'weight'. Its parameters are: exclude, exclude_edges, \
+             partition",
         ),
         (
             "SELECT * FROM degree(lesmis, weight => weight)",
-            "degree() has no parameter 'weight'. Its parameters are: direction, normalized",
+            "degree() has no parameter 'weight'. Its parameters are: direction, normalized, \
+             exclude, exclude_edges, partition",
         ),
         (
             "SELECT * FROM pagerank(karate, weight => weight)",
