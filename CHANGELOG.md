@@ -543,6 +543,16 @@ on the Bluesky graph yet.
   (URSA-210) was already bound by memory speed; its undirected default uses
   about 10% less memory.
 
+- **`GRAPH_TABLE` patterns no longer join whole node tables to each other**
+  (URSA-215). A pattern whose first node is bound by `IN (SELECT ...)`, one
+  with several nodes read by key alone, and a path pattern after `ANY
+  SHORTEST` planned cross joins of the node tables and filtered afterwards:
+  10 to 13 s and 7 GB for a three-edge chain over 30,000 aircraft, and out
+  of memory on larger data. The pattern's tables are now joined along its
+  edges, starting from the bound node, and a subquery on one node filters
+  that node's table: the same queries take 0.06 to 0.4 s in about 0.2 GB.
+  Only a pattern whose parts share no node still plans a cross join.
+
 ## [0.16.0] — 2026-12-19
 
 ### Added
