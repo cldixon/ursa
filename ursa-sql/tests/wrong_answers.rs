@@ -681,3 +681,100 @@ async fn a_stored_index_shows_the_keys_were_counted() {
     );
     assert_eq!(vertex_key_counts(&ctx), 1);
 }
+
+// ---- URSA-220 ------------------------------------------------------------
+
+/// The right side of `IS [NOT] DISTINCT FROM` ends at a following `AND` or
+/// `OR`. It ran to the end of the condition: a wrong count where it was a
+/// boolean, a type error where it was not. Expected rows from DuckDB 2.0.1.
+#[tokio::test]
+async fn is_distinct_from_ends_at_and_and_or() {
+    let ctx = school().await;
+    ok(
+        &ctx,
+        "CREATE TABLE b AS SELECT * FROM (VALUES
+           (true, false, 1), (true, true, 2), (null, null, 3), (null, true, 4)) t(p, q, k);
+         CREATE TABLE u AS SELECT * FROM (VALUES (1, 1), (null, 2), (3, 3)) t(x, y);
+         CREATE TABLE w AS SELECT * FROM (VALUES (1, 1), (null, 2), (3, 4)) t(x, y);",
+    )
+    .await;
+    for (condition, ks) in [
+        ("p IS DISTINCT FROM q AND k = 9", ""),
+        ("p IS DISTINCT FROM q AND k = 4", "4"),
+        ("p IS DISTINCT FROM q OR k = 2", "1,2,4"),
+        ("p IS NOT DISTINCT FROM q OR k = 9 AND k = 8", "2,3"),
+        ("NOT p IS DISTINCT FROM q AND k > 2", "3"),
+        ("p IS DISTINCT FROM (q AND k = 9)", "1,2,3,4"),
+        ("p IS DISTINCT FROM k > 1 AND k < 3", "1"),
+        ("k BETWEEN 1 AND 3 AND p IS NOT DISTINCT FROM q", "2,3"),
+        ("k IS DISTINCT FROM 1 + 1 AND k < 4", "1,3"),
+        ("q IS DISTINCT FROM k BETWEEN 2 AND 3 AND k > 2", "3,4"),
+        (
+            "CASE WHEN p IS DISTINCT FROM q AND k = 1 THEN 'a' ELSE 'b' END = 'a'",
+            "1",
+        ),
+    ] {
+        assert_eq!(
+            ok(
+                &ctx,
+                &format!(
+                    "SELECT coalesce(string_agg(CAST(k AS VARCHAR), ',' ORDER BY k), '') AS ks \
+                     FROM b WHERE {condition}"
+                )
+            )
+            .await,
+            ok(&ctx, &format!("SELECT '{ks}' AS ks")).await,
+            "{condition}"
+        );
+    }
+    // Two keys that match NULLs, in ON.
+    assert_eq!(
+        ok(
+            &ctx,
+            "SELECT u.x, u.y FROM u JOIN w \
+             ON u.x IS NOT DISTINCT FROM w.x AND u.y = w.y ORDER BY u.y"
+        )
+        .await,
+        ok(
+            &ctx,
+            "SELECT * FROM (VALUES (1, 1), (NULL, 2)) t(x, y) ORDER BY y"
+        )
+        .await,
+    );
+}
+
+/// URSA-220 in a pattern: in `WHERE`, in a node's and an edge's own
+/// condition, and in `COLUMNS`.
+#[tokio::test]
+async fn is_distinct_from_ends_at_and_in_a_pattern() {
+    let ctx = school().await;
+    let ids = "COLUMNS (a.id AS a, b.id AS b)";
+    let expected = ok(&ctx, "SELECT * FROM (VALUES (0, 3)) t(a, b)").await;
+    for sql in [
+        knows(&format!(
+            "WHERE a.id IS NOT DISTINCT FROM 0 AND b.id = 3 {ids}"
+        )),
+        format!(
+            "SELECT * FROM GRAPH_TABLE (pg MATCH \
+             (a:Person WHERE a.id IS DISTINCT FROM 1 AND a.id < 2)-[k:knows]->\
+             (b:Person WHERE b.id IS NOT DISTINCT FROM 3 AND b.name = 'Peter') {ids})"
+        ),
+        format!(
+            "SELECT * FROM GRAPH_TABLE (pg MATCH (a:Person)-\
+             [k:knows WHERE k.createDate IS NOT DISTINCT FROM 12 AND k.src = 0]->(b:Person) {ids})"
+        ),
+    ] {
+        assert_eq!(ok(&ctx, &sql).await, expected, "{sql}");
+    }
+    assert_eq!(
+        ok(
+            &ctx,
+            &knows(
+                "WHERE a.id = 4 COLUMNS (a.id IS DISTINCT FROM 4 OR b.id = 3 AS x, \
+                 a.id IS DISTINCT FROM 0 AND b.id = 2 AS y)"
+            )
+        )
+        .await,
+        ok(&ctx, "SELECT true AS x, false AS y").await,
+    );
+}

@@ -189,6 +189,32 @@ A selector, after `p =`, says which paths to keep for each first and last node:
 
 A path mode says what a path may repeat: `WALK` (the default) anything, `TRAIL` no edge, `ACYCLIC` no node, `SIMPLE` no node except where it started. Without a selector, a path of unbounded length needs one of the last three.
 
+A condition in the edge must hold for every edge of the path. In Les Misérables, `weight` counts how often two characters appear together. Mlle Baptistine is two ties from Marius, but her tie to Valjean has weight 3. Along ties of weight 5 or more, the way goes through the Bishop, Myriel:
+
+```sql
+CREATE VIEW scenes AS SELECT * FROM 'lesmis_edges.csv';
+CREATE PROPERTY GRAPH novel
+  EDGE TABLES (scenes SOURCE KEY (src) DESTINATION KEY (dst));
+
+SELECT *
+FROM GRAPH_TABLE (novel
+  MATCH p = ANY SHORTEST
+    (a WHERE a.id = 'Marius')-[e WHERE e.weight >= 5]-*(b WHERE b.id = 'MlleBaptistine')
+  COLUMNS (vertices(p) AS characters)
+);
+```
+
+```text
+┌───────────────────────────────────────────┐
+│                characters                 │
+│            List(non-null Utf8)            │
+├───────────────────────────────────────────┤
+│ [Marius, Valjean, Myriel, MlleBaptistine] │
+└───────────────────────────────────────────┘
+```
+
+The condition reads one edge at a time, by the edge's own columns. It cannot compare an edge with the one before it, read a node or hold a subquery.
+
 **What is fast.** A match is fast when it starts from a few nodes named by their key, as `a.id = 16` does above, or `a.id IN (0, 33)`. From such a node, Ursa follows the graph's index outward one edge at a time instead of joining the whole edge table. A pattern with no bound node is planned as joins, except a triangle, `(a)-[]->(b)-[]->(c)-[]->(a)` with its edges either way, which Ursa finds in the index too. Counting walks, as `SELECT len, count(*) … GROUP BY len` over `-[e]->{1,3}` does, lists none of them. Either way, the rows are the same.
 
 ## Statements Ursa adds
@@ -224,6 +250,8 @@ SELECT round(haversine(40.6413, -73.7781, 33.9416, -118.4085), 1) AS jfk_lax_km;
 
 A NULL argument gives NULL. A latitude beyond ±90 is an error, since it usually means the latitude and longitude are swapped; a longitude may be any number. DuckDB's spatial extension has the same distance as `ST_Distance_Sphere(p1, p2)`, in metres: multiply by 1000.
 
+DuckDB's functions of one part of a date or timestamp `t` work too, each giving a `BIGINT`: `year(t)`, `quarter`, `month`, `week` (or `weekofyear`), `day` (or `dayofmonth`), `dayofyear`, `dayofweek` (or `weekday`, Sunday is 0), `isodow` (Monday is 1, Sunday 7), `isoyear`, `yearweek`, `hour`, `minute`, `second`, `millisecond` and `microsecond`. `monthname(t)` and `dayname(t)` give the English name, and `epoch(t)` the seconds since 1970-01-01, a `DOUBLE`. The last two of the parts count the whole minute, as DuckDB's do: `millisecond` of `…:56.789` is 56789.
+
 ## Coming from DuckDB
 
 Ursa's SQL works like DuckDB's in the ways you use most: you name a file in `FROM`, `read_csv` and friends take DuckDB's options, and the shell takes the same flags and dot-commands. The engine underneath is DataFusion, though, so some things differ:
@@ -231,6 +259,7 @@ Ursa's SQL works like DuckDB's in the ways you use most: you name a file in `FRO
 - **Column names.** An expression without an alias is named the way DataFusion writes it: `SELECT 42` gives a column named `Int64(42)`. Name the columns you keep with `AS`.
 - **Case.** Unquoted names are folded to lower case, as in PostgreSQL.
 - **The catalog.** The default catalog and schema are `datafusion` and `public`, not `memory` and `main`.
+- **Division.** `/` of two whole numbers is a whole number: `7 / 2` is 3. DuckDB's `7 // 2` gives the same, and is the clearer way to ask for it; for 3.5, write `7.0 / 2`.
 - **CSV and JSON.** CSV files are read with a header line and a comma, unless `header` or `delim` says otherwise. A `.json` file is read as one object per line; for one JSON array, use `read_json(path, format => 'array')`.
 - **Tables.** A database file stores views and graphs, not rows, so `CREATE TABLE … AS` is refused in a database session. In memory, it works.
 

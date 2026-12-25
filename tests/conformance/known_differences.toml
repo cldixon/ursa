@@ -61,13 +61,6 @@ reason = "ONE ROW PER VERTEX and ONE ROW PER STEP (#414, B6)."
 error  = "ONE ROW PER VERTEX and ONE ROW PER STEP are not supported yet"
 
 [[difference]]
-id     = "errors/2"
-kind   = "unsupported"
-issue  = 414
-reason = "A subquery inside the pattern sees only the tables the statement names (#414, B4)."
-error  = "a subquery inside the pattern reads table 'student', which the statement does not name"
-
-[[difference]]
 id     = "errors/3"
 kind   = "unsupported"
 issue  = 414
