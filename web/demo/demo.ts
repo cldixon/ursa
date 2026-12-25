@@ -178,8 +178,14 @@ async function askAgent() {
   // In the stage, where the answer will be read.
   if (ui().layout.layout() === "stage") ui().layout.showTab("ask", { keep: false });
   const { key, name } = dataset.ask;
-  await ui().results.command(`.find WHERE ${dataset.key} = ${typeof key === "number" ? key : `'${key}'`}`);
-  await when(() => [...paired.selections.values()].some((by: any) => by.get(paired.me?.id)?.length));
+  // (A graph brought back from behind a table may not have its nodes yet when the search runs, and
+  // then selects nothing: search again until the selection is there.)
+  const selected = () => [...paired.selections.values()].some((by: any) => by.get(paired.me?.id)?.length);
+  for (let tries = 0; tries < 10 && !selected(); tries++) {
+    await ui().results.command(`.find WHERE ${dataset.key} = ${typeof key === "number" ? key : `'${key}'`}`).catch(() => {});
+    await Promise.race([when(selected), new Promise((done) => setTimeout(done, 1500))]);
+  }
+  await when(selected);
   const answers = () => [...paired.findings.values()].filter((f: any) => f.state !== "drafting" && f.by?.kind !== "human").length;
   const before = answers();
   await ui().record.compose(`What if ${name} were gone?`, { run: true, withSelection: true });

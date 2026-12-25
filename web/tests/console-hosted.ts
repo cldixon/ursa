@@ -69,7 +69,21 @@ async function visit(name: string, query: string, drive: (page: Page) => Promise
       await page.screenshot({ path: join(shots, `${name}.png`) });
     }
   } catch (e: any) {
-    check(false, `${name}: it ran to its end`, e.message.split("\n")[0]);
+    // What the page was at, for whoever reads the failure.
+    const at = await page
+      .evaluate(() => {
+        const w = window as any;
+        const entries = w.ursaConsole?.record?.entries?.() ?? [];
+        return {
+          menuBusy: document.querySelector<HTMLButtonElement>("#demo-examples-button")?.disabled ?? null,
+          said: w.ursaConsole?.results?.pane?.()?.view?.()?.info?.()?.said ?? null,
+          selected: w.ursaConsole?.results?.pane?.()?.view?.()?.info?.()?.selection?.length ?? null,
+          last: entries.slice(-4).map((e: any) => `${e.client?.kind}:${e.op}:${e.state ?? ""}:${String(e.summary ?? e.note?.text ?? "").slice(0, 60)}`),
+          agent: (w.ursaDemo?.steps ?? []).slice(-3),
+        };
+      })
+      .catch((x) => `no page: ${x.message.split("\n")[0]}`);
+    check(false, `${name}: it ran to its end`, `${e.message.split("\n")[0]} ${JSON.stringify(at)}`);
     if (shots) await page.screenshot({ path: join(shots, `${name}-failed.png`) });
   }
   check(wrong.length === 0, `${name}: no error, and nothing leaves the page`, wrong.slice(0, 3).join(" | "));
