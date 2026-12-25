@@ -2,8 +2,8 @@
 // beside dist/: `bun run build` calls it. `ursa serve` serves dist-console/
 // before dist/ (and builds both into its binary with the `embed` feature), so
 // the console is at /console/ and the shell at /. The console's files sit in
-// a directory of their own so that the deployed shell, dist/, has none of
-// them.
+// a directory of their own: what is deployed is the hosted Console,
+// dist/console/, which scripts/demo.ts makes from them.
 //
 //   dist-console/console/index.html                web/console/console.html
 //   dist-console/console/*.js, *.css               web/console/, as they are

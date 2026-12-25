@@ -918,6 +918,21 @@ static assets and an R2 bucket.
   script and one stylesheet under `/assets/`): the shell's theme is its
   `<html data-theme="dark">`, and the console's is set before the first paint
   by `public/theme.js`.
+- `demo/`: the hosted Console, https://console.ursagraph.dev (live, but not
+  linked from the site, and `noindex`, until it is announced), which this Worker
+  serves too (`/` on that host, `/console/` on a preview or `bun run preview`).
+  It is `console/`'s page over the wasm engine, the same for every dataset, with
+  one row added (`demo.ts`): which dataset is open and a menu of examples on it.
+  `datasets.ts` has all that differs (`?dataset=`; to add one, add it there and
+  its files to `FILES` in `scripts/demo.ts`, under 5 MB, from the repository).
+  A scripted agent (`agent.ts`: one script for every dataset) answers one
+  question about the nodes selected, what is cut off without them, and says so;
+  `hub.ts` has it and the person share the tab's one session, as `ursa serve`
+  does for its clients. `scripts/demo.ts` builds it into `dist/console/`; `ursa
+  serve`'s own page has none of it. There is no Cancel (the engine is one
+  thread): reload the page for a fresh session.
+  `bun test tests/hub.test.ts tests/demo.test.ts`, and, with `bun run preview`
+  up, `bun run test:console-hosted http://localhost:8788/console/ [shots]`.
 - `console/`: the Ursa Console (`design/console.md` §6), `ursa serve`'s
   page at `/console/` (the shell stays at `/`). Plain modules, no framework:
   `console.html` (the page), `layout.js` (three columns of panels, the
@@ -972,7 +987,7 @@ static assets and an R2 bucket.
   `vendor/arrow.mjs` and CodeMirror (MIT, pinned in `package.json`, from
   `scripts/codemirror.ts`) as `vendor/codemirror.mjs`, their licences
   beside them, into
-  `dist-console/console/`: never into `dist/`, which is deployed. `bun run
+  `dist-console/console/`; what is deployed is `dist/console/`, the hosted one. `bun run
   preview` serves it too, over the wasm engine (no Cancel there).
 - `scripts/`: building the engine, assembling `dist/`, and uploading to R2.
   `build.ts` first builds the page with Vite (`vite.config.ts`), which

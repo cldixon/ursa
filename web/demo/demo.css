@@ -1,0 +1,88 @@
+/* The hosted Console's row (demo.ts), under the Console's header: the dataset
+   that is open, the examples on it, and the way to one's own data. */
+.demo {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px 14px;
+  min-height: 44px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--ursa-surface);
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+.demo-menu {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.demo-menu::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin: -3px 2px 0;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.demo-menu:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 7%, transparent); }
+.demo-menu:disabled { opacity: 0.55; cursor: default; }
+.demo-menu b, .demo-item b { font-weight: 500; }
+.demo-label { color: var(--muted); }
+.demo-note { flex: 1; min-width: 0; margin: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.demo[data-state="stopped"] .demo-note { color: var(--fg); white-space: normal; }
+.demo-install { flex: none; color: var(--accent); white-space: nowrap; }
+
+.demo-list {
+  position: fixed;
+  inset: auto;
+  width: min(380px, calc(100vw - 16px));
+  max-height: calc(100dvh - 120px);
+  margin: 0;
+  padding: 5px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--ursa-surface);
+  color: var(--fg);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.35);
+}
+.demo-item {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.4;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.demo-item b, .demo-item span { display: block; }
+.demo-item span { color: var(--muted); font-size: 12.5px; }
+.demo-item:hover, .demo-item[aria-current] { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+
+/* A phone: the menus and the link in one row, what the data is under them. */
+@media (max-width: 720px) {
+  .demo { flex-wrap: wrap; padding: 6px 10px; }
+  .demo-note { order: 1; flex-basis: 100%; white-space: normal; }
+  .demo-install { margin-left: auto; }
+}
+@media (max-width: 420px) {
+  .demo-label { display: none; }
+}

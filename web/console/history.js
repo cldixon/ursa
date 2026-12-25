@@ -1696,9 +1696,10 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     input.focus();
   }
 
-  /** Put `text` in the composer, to run or edit; with `run`, run it. */
-  async function compose(value, { run = false } = {}) {
+  /** Put `text` in the composer, to run or edit; with `run`, run it; with `withSelection`, a note carries the selection. */
+  async function compose(value, { run = false, withSelection = false } = {}) {
     input.value = value;
+    attach = withSelection;
     renderComposer();
     input.focus();
     if (run) await submit();

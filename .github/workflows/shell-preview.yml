@@ -29,10 +29,12 @@ on:
       - "Cargo.lock"
       - "Cargo.toml"
       - "rust-toolchain.toml"
+      - "datasets/**"
       - "usecases/*/usecase.toml"
       - "usecases/*/setup.sql"
       - "usecases/*/queries/**"
       - "usecases/*/sample/**"
+      - "usecases/airlines/console-demo/**"
       - ".github/actions/shell-build/**"
       - ".github/workflows/shell-preview.yml"
       - ".github/workflows/shell-deploy.yml"
@@ -100,6 +102,7 @@ jobs:
           test -n "$wasm"
           curl -sf -o /dev/null -H 'Accept-Encoding: br' "$URL$wasm"
           curl -sf -o /dev/null "$URL/data/karate_edges.csv"
+          curl -sf "$URL/console/" | grep /console/demo.js >/dev/null
 
       # One comment per PR, edited on each push.
       - name: Comment the preview URL on the PR
@@ -110,7 +113,7 @@ jobs:
           script: |
             const marker = "<!-- ursa-shell-preview -->";
             const sha = context.payload.pull_request.head.sha.slice(0, 7);
-            const body = `${marker}\n**Ursa Shell preview:** ${process.env.URL}\n\nBuilt from ${sha}. It updates on every push to this PR; production is unchanged until merge.`;
+            const body = `${marker}\n**Ursa Shell preview:** ${process.env.URL}\n**Hosted Console preview:** ${process.env.URL}/console/\n\nBuilt from ${sha}. It updates on every push to this PR; production is unchanged until merge.`;
             const { owner, repo } = context.repo;
             const issue_number = context.payload.pull_request.number;
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });

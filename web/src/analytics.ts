@@ -1,5 +1,5 @@
 /**
- * Visitor analytics for the Ursa Shell, counted by the Worker, not the page.
+ * Visitor analytics for the Ursa Shell and the hosted Console, counted by the Worker, not the page.
  *
  * The page runs no analytics script: its Content Security Policy (headers.ts)
  * loads code from this origin only, and the terminal holds whatever a visitor
@@ -9,8 +9,8 @@
  * for each page load, and nothing else.
  *
  * A page load is a GET of the page itself (`/` or `/index.html`) that a
- * browser navigates to (`Sec-Fetch-Dest: document`), on the production host
- * only: previews, workers.dev and local runs are not counted. Its fields are
+ * browser navigates to (`Sec-Fetch-Dest: document`), on the production hosts
+ * (shell.ursagraph.dev, console.ursagraph.dev) only: previews, workers.dev and local runs are not counted. Its fields are
  * coarse, and none of them can carry what a visitor typed:
  *
  * - index1 and blob1, the entry: `shell`, `tour`, or `dataset:<name>` for a
@@ -18,6 +18,9 @@
  *   plain short word is counted as `dataset:other`. A shared link's commands
  *   are in the URL's fragment (`#…`), which browsers never send, so they never
  *   reach the Worker.
+ *   On the Console, `console:` and the dataset opened (`console:karate`, the
+ *   first, for an address that names none), or `console:other` for one it
+ *   does not know.
  * - blob2, the country, from Cloudflare (`request.cf.country`), or `XX`.
  * - blob3, the referring site's host name (`ursagraph.dev`, `github.com`), or
  *   `direct`. Only the host: never its path or query.
@@ -35,8 +38,12 @@
  *   GROUP BY day, entry ORDER BY day
  */
 
-/** The host whose page loads are counted. */
-export const PRODUCTION_HOST = "shell.ursagraph.dev";
+/** The hosts whose page loads are counted. */
+export const SHELL_HOST = "shell.ursagraph.dev";
+export const CONSOLE_HOST = "console.ursagraph.dev";
+
+/** The hosted Console's datasets (demo/datasets.ts), the first the one it opens without a name. */
+const CONSOLE_DATASETS = ["karate", "lesmis", "florentine", "airlines", "ownership", "crates"];
 
 /** The dataset names the shell links to: a plain short word. */
 const DATASET_NAME = /^[a-z0-9_-]{1,32}$/;
@@ -48,21 +55,29 @@ export type PageView = { indexes: [string]; blobs: [string, string, string, stri
 export function pageView(request: Request, country: string | undefined): PageView | null {
 	if (request.method !== "GET") return null;
 	const url = new URL(request.url);
-	if (url.hostname !== PRODUCTION_HOST) return null;
-	if (url.pathname !== "/" && url.pathname !== "/index.html") return null;
+	const pages = { [SHELL_HOST]: ["/", "/index.html"], [CONSOLE_HOST]: ["/", "/console/"] }[url.hostname];
+	if (!pages?.includes(url.pathname)) return null;
 	// A browser's navigation, not a prefetch by a script, a curl or a crawler
 	// that does not say what it fetches.
 	if (request.headers.get("sec-fetch-dest") !== "document") return null;
 
-	const dataset = url.searchParams.get("dataset");
-	const entry =
-		dataset === null ? "shell" : dataset === "tour" ? "tour" : `dataset:${DATASET_NAME.test(dataset) ? dataset : "other"}`;
 	const device = /Mobi/.test(request.headers.get("user-agent") ?? "") ? "phone" : "desktop";
+	const entry = url.hostname === CONSOLE_HOST ? consoleEntry(url.searchParams) : shellEntry(url.searchParams);
 	return {
 		indexes: [entry],
 		blobs: [entry, country && /^[A-Z]{2}$/.test(country) ? country : "XX", referrerHost(request), device],
 		doubles: [1],
 	};
+}
+
+function shellEntry(params: URLSearchParams): string {
+	const dataset = params.get("dataset");
+	return dataset === null ? "shell" : dataset === "tour" ? "tour" : `dataset:${DATASET_NAME.test(dataset) ? dataset : "other"}`;
+}
+
+function consoleEntry(params: URLSearchParams): string {
+	const dataset = params.get("dataset") ?? CONSOLE_DATASETS[0]!;
+	return `console:${CONSOLE_DATASETS.includes(dataset) ? dataset : "other"}`;
 }
 
 /** The referring site's host name, or "direct". */

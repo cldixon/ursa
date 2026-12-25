@@ -16,6 +16,9 @@
  * - /usecases/<slug>/<file> serves a use case's sample, a static asset, with
  *   HEAD and byte ranges as /data/ has them: static assets themselves answer a
  *   `Range` with 200 and the whole file, which the engine refuses.
+ * - / on console.ursagraph.dev is the hosted Console (dist/console/, web/demo/);
+ *   /console/ is too, on every host but shell.ursagraph.dev, which sends its
+ *   visitors there.
  * - everything else is a static asset (dist/: the page, the engine's JS glue
  *   and engine.json, which names the current .wasm).
  *
@@ -24,14 +27,14 @@
  * cross-origin isolated). A path that does not decode (a
  * malformed `%` escape) is not found.
  *
- * Each page load on shell.ursagraph.dev is counted in a Workers Analytics
+ * Each page load on either site is counted in a Workers Analytics
  * Engine dataset (analytics.ts): no analytics script runs on the page.
  *
  * `Env` (the `ASSETS`, R2 `DATA` and Analytics Engine `ANALYTICS` bindings) is generated from
  * cloudflare.config.ts by `cf workers types` into .cloudflare/types/.
  */
 
-import { pageView } from "./analytics";
+import { CONSOLE_HOST, pageView, SHELL_HOST } from "./analytics";
 import { withSecurityHeaders } from "./headers";
 
 const DATA_PREFIX = "/data/";
@@ -189,6 +192,12 @@ function decodePath(pathname: string): string | null {
 
 async function route(request: Request, env: Env): Promise<Response> {
 	const url = new URL(request.url);
+	if (url.hostname === CONSOLE_HOST && url.pathname === "/") {
+		return env.ASSETS.fetch(new Request(new URL("/console/", url), request));
+	}
+	if (url.hostname === SHELL_HOST && /^\/console\/?$/.test(url.pathname)) {
+		return new Response(null, { status: 302, headers: { location: `https://${CONSOLE_HOST}/${url.search}` } });
+	}
 	const path = decodePath(url.pathname);
 	if (path === null) return new Response("Not found\n", { status: 404 });
 	if (path.startsWith(DATA_PREFIX)) return serveData(request, env, path.slice(DATA_PREFIX.length));

@@ -1,7 +1,7 @@
 name: Ursa Shell deploy
 
 # Deploys the Ursa Web Shell (web/) to its Cloudflare Worker, `ursa-shell`, at
-# https://shell.ursagraph.dev, with the engine in the R2 bucket
+# https://shell.ursagraph.dev and https://console.ursagraph.dev, with the engine in the R2 bucket
 # `ursa-graph`. Pull requests get preview URLs instead (shell-preview.yml).
 #
 # When: after "Ursa Shell e2e" passes on a push to main, so only a commit
@@ -46,6 +46,7 @@ env:
   CARGO_TERM_COLOR: always
   PLAYWRIGHT_VERSION: "1.63.0"
   SITE: https://shell.ursagraph.dev
+  CONSOLE: https://console.ursagraph.dev
 
 jobs:
   deploy:
@@ -115,6 +116,18 @@ jobs:
         run: |
           mkdir -p e2e-out
           bun run test:e2e "$SITE" e2e-out 2>&1 | tee e2e-out/e2e.log
+
+      # The hosted Console, on its own host. (A new domain's certificate can
+      # take some minutes after its first deploy.)
+      - name: Check the live Console
+        if: ${{ !cancelled() }}
+        run: |
+          for _ in $(seq 60); do
+            curl -sf -o /dev/null "$CONSOLE/" && break
+            sleep 10
+          done
+          mkdir -p e2e-out/hosted
+          bun run test:console-hosted "$CONSOLE/" e2e-out/hosted 2>&1 | tee e2e-out/hosted.log
 
       - name: Upload the live check's screenshots and logs
         if: failure()
