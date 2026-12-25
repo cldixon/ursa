@@ -64,6 +64,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The workspace's test binaries need more disk than the runner has free
+      # (see the env note above and the step after the engine tests): when
+      # one more test file arrived, the engine tests themselves ran out of
+      # space. These preinstalled toolchains are not used by this job and
+      # hold some 20 GB.
+      - name: free disk (preinstalled toolchains this job does not use)
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
       # Pinned to match rust-toolchain.toml so clippy's lint set never drifts.
       # wasm32 target is added for the ursa-core portability check (#118).
       - name: Install Rust toolchain
