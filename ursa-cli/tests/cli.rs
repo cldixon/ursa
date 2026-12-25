@@ -1351,15 +1351,20 @@ local_bridges,algorithm,3,\"\"
 strength,algorithm,5,out in both
 eigenvector,algorithm,7,out in both
 katz,algorithm,8,out in both
+fiedler,algorithm,7,\"\"
 robustness,algorithm,7,\"\"
 hits,algorithm,6,\"\"
 avg_neighbor_degree,algorithm,5,out in both
 eccentricity,algorithm,4,out in both
 node_reciprocity,algorithm,3,\"\"
 directed_triangles,algorithm,3,\"\"
+trophic_level,algorithm,6,\"\"
+reaching_centrality,algorithm,5,out in
 constraint,algorithm,4,\"\"
 effective_size,algorithm,4,\"\"
 local_efficiency,algorithm,3,\"\"
+coloring,algorithm,4,\"\"
+independent_set,algorithm,4,\"\"
 fastrp,algorithm,9,out in both
 layout_fa2,layout,12,\"\"
 layout_fr,layout,7,\"\"
@@ -1369,8 +1374,12 @@ avg_path_length,statistic,5,out in both
 diameter,statistic,5,out in both
 transitivity,statistic,3,\"\"
 assortativity,statistic,7,out both
+algebraic_connectivity,statistic,7,\"\"
 efficiency,statistic,5,out in both
 reciprocity,statistic,3,\"\"
+trophic_incoherence,statistic,6,\"\"
+flow_hierarchy,statistic,4,\"\"
+global_reaching_centrality,statistic,5,out in
 describe,statistic,6,out in both
 hop,traversal,6,out in both
 shortest_path,traversal,6,out in both
@@ -1404,6 +1413,13 @@ edge_betweenness_subset,traversal,6,out in both
 group_betweenness,traversal,6,out in both
 maximal_cliques,traversal,4,\"\"
 rewire,traversal,5,out both
+temporal_reach,traversal,7,out in both
+earliest_arrival,traversal,11,out in both
+cascade,traversal,8,out in both
+cascade_size,traversal,8,out in both
+sir,traversal,9,out in both
+influence_maximization,traversal,8,out in both
+voterank,traversal,4,out in both
 algorithms,combinator,3,\"\"
 erdos_renyi,generator,5,\"\"
 barabasi_albert,generator,3,\"\"

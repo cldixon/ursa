@@ -14,6 +14,83 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **Paths that respect time: `temporal_reach` and `earliest_arrival`**
+  (URSA-197). Over edges with a time (a number, a date, a timestamp or a time
+  of day), only the paths whose times never decrease. NetworkX, igraph and GDS
+  have neither; checked against an exhaustive search
+  (`ursa-engine/tests/round14_temporal.rs`):
+  - `temporal_reach(g, seeds => ..., time => ..., start => NULL, end => NULL,
+    direction => 'out')`: one `(id, arrival, hops, predecessor)` row per node
+    reached, at its earliest arrival. Edges at the same time can follow each
+    other. `start` and `end` bound the edges used, inclusive.
+  - `earliest_arrival(g, source => ..., target => ..., time => ... | departs
+    => ..., arrives => ..., min_transfer => 0, start, end, direction)`: that
+    path as `(src, dst, edge, step, departure, arrival)` rows, for edges that
+    take time to cross too, with a least wait between two of them.
+- **Spread on a network: `cascade`, `cascade_size`, `sir`,
+  `influence_maximization` and `voterank`** (URSA-198). The first functions
+  that simulate something moving through a graph. One `seed` gives the same
+  result on any number of threads, and the same draws for the same edges
+  across calls. Checked against exact enumeration, a plain simulation and
+  NetworkX 3.7 (`ursa-engine/tests/round14_spread.rs`):
+  - `cascade(g, seeds => ..., probability => 0.1, weight => ..., direction =>
+    'out', runs => 1000, seed => NULL)`: the independent cascade, `(id,
+    reached_share, mean_step)` per node. `weight` is a probability per edge;
+    one outside 0 to 1 is an error.
+  - `cascade_size(g, ...)`, same parameters: one `(mean_size, stddev_size,
+    min_size, max_size)` row over the same runs.
+  - `sir(g, seeds => ..., beta => ..., gamma => ..., steps => ..., direction,
+    runs => 1000, seed)`: the epidemic curve, `(step, susceptible, infected,
+    recovered)`, averaged over the runs.
+  - `influence_maximization(g, k => 10, probability, weight, direction, runs,
+    seed)`: the seeds with the largest expected cascade, by CELF, as `(rank,
+    id, marginal_gain, expected_spread)`.
+  - `voterank(g, k => 10, direction => 'out')`: `(rank, id)`, as
+    `nx.voterank`, ties included.
+
+- **Graph colouring and independent sets: `coloring` and `independent_set`**
+  (URSA-200). Both read the graph as undirected, parallel rows one edge and
+  self-loops ignored. Checked against NetworkX 3.7
+  (`ursa-engine/tests/round13_coloring.rs`):
+  - `coloring(g, strategy => 'largest_first' | 'smallest_last' | 'dsatur')`:
+    `(id, color)`, colours from 0 such that no edge joins two nodes of one
+    colour, as `nx.greedy_color`. `max(color) + 1` is the number used.
+  - `independent_set(g, seed => NULL)`: `(id, independent_set)`, true for the
+    nodes of a maximal independent set: fewest neighbours first, or a random
+    one by `seed`. The nodes left out are a vertex cover.
+
+- **How hierarchical a directed graph is** (URSA-199), with cycles or
+  without. Checked against NetworkX 3.7
+  (`ursa-engine/tests/round13_hierarchy.rs`):
+  - `trophic_level(g, weight => ..., max_iter => 1000, tol => 1e-12)`: 1 for a
+    node with no incoming edge, else 1 more than the weighted mean level of
+    the nodes that point at it, as `nx.trophic_levels`. Where NetworkX
+    raises, on a cycle nothing enters, that cycle and the nodes after it are
+    NULL, with a notice.
+  - `trophic_incoherence(g, weight => ..., max_iter, tol)`: the standard
+    deviation of the levels an edge climbs, self-loops left out, as
+    `nx.trophic_incoherence_parameter`.
+  - `flow_hierarchy(g, weight => ...)`: the share of the edges, or of their
+    weight, on no cycle, as `nx.flow_hierarchy`.
+  - `reaching_centrality(g, sample => NULL, direction => 'out')`: the share of
+    the other nodes each node reaches, as `nx.local_reaching_centrality`, and
+    `global_reaching_centrality(g, ...)`, as the NetworkX function of that
+    name. Exact, but on a graph so large and with so few cycles that the
+    count could take minutes an estimate, with a notice; `sample => 1.0` is
+    always exact.
+- **Spectral measures: `algebraic_connectivity` and `fiedler`** (URSA-201).
+  Both read the graph as undirected, the rows between two nodes added up, and
+  take `weight => ..., max_iter => 1000, tol => 1e-6, seed => NULL`. Checked
+  against NetworkX 3.7 and closed forms
+  (`ursa-engine/tests/round13_spectral.rs`):
+  - `algebraic_connectivity(g)`: one row, the second-smallest eigenvalue of
+    the graph's Laplacian, as `nx.algebraic_connectivity`: how hard the graph
+    is to cut in two. Exactly 0 when it is not connected.
+  - `fiedler(g)`: the eigenvector of it per node, as `nx.fiedler_vector`, with
+    a fixed sign. `fiedler > 0` is `nx.spectral_bisection` and `ORDER BY
+    fiedler` is `nx.spectral_ordering`. A graph in several components has a
+    vector for each, with a notice, where NetworkX raises.
+
 - **The Console: a query can carry a slider or a toggle** (URSA-166). A
   `-- @param month slider … FROM (query)` or `-- @param measure toggle
   passengers|freight` comment above a `.graph` or SQL statement puts a
@@ -24,6 +101,7 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   passengers and freight and two presenter sections: a year of seasons by
   month, and passengers against freight. Covered by
   `web/tests/console-demo-airlines-params.ts` and `web/tests/params.test.ts`.
+
 - **The Console: an agent joins for real, the log layout, and a readable
   graph** (URSA-26, URSA-27, URSA-95, URSA-166).
   - `ursa serve` has an MCP endpoint, `/mcp` (Streamable HTTP, the run's
@@ -55,6 +133,7 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   - Fixed: a `.graph NAME` typed in the Console's editor reported success
     and drew nothing; a finding's Copy as SQL left out the `.graph` its
     steps need.
+
 - **Node embeddings: `fastrp`** (URSA-196). `fastrp(g, dimensions => 128,
   iteration_weights => [0.0, 1.0, 1.0], normalization_strength => 0.0, weight
   => ..., direction => 'both', seed => ...)` returns `(id, embedding)`, a

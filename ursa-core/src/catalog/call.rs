@@ -169,9 +169,39 @@ pub enum Call {
     EdgeSupport,
     TrussNumber,
     LocalBridges,
+    TrophicLevel {
+        max_iter: u32,
+        tol: f64,
+    },
+    ReachingCentrality {
+        /// `Out`: the share of the nodes it reaches; `In`: of those that
+        /// reach it.
+        direction: Direction,
+        /// The share of the nodes to look for; `None` is every one, unless
+        /// the graph is too large ([`crate::algo::reaching_centrality`]).
+        sample: Option<f64>,
+    },
+    TrophicIncoherence {
+        max_iter: u32,
+        tol: f64,
+    },
+    FlowHierarchy,
+    GlobalReachingCentrality {
+        /// As [`Call::ReachingCentrality`]'s.
+        direction: Direction,
+        sample: Option<f64>,
+    },
     Constraint,
     EffectiveSize,
     LocalEfficiency,
+    Coloring {
+        /// `'largest_first'`, `'smallest_last'` or `'dsatur'`.
+        strategy: &'static str,
+    },
+    IndependentSet {
+        /// `None`: by increasing degree, not a fixed random order.
+        seed: Option<u64>,
+    },
     Closeness {
         /// Which way distance is measured: from the node (`Out`), to it (`In`),
         /// or ignoring direction (`Both`).
@@ -297,6 +327,16 @@ pub enum Call {
         /// As [`Call::Eigenvector`]'s.
         direction: Direction,
     },
+    Fiedler {
+        max_iter: u32,
+        tol: f64,
+        seed: Option<u64>,
+    },
+    AlgebraicConnectivity {
+        max_iter: u32,
+        tol: f64,
+        seed: Option<u64>,
+    },
     Robustness {
         /// `'degree'`, `'adaptive'` or `'random'` (node values, when given,
         /// set the order instead).
@@ -379,9 +419,16 @@ impl Call {
             Call::EdgeSupport => "edge_support",
             Call::TrussNumber => "truss_number",
             Call::LocalBridges => "local_bridges",
+            Call::TrophicLevel { .. } => "trophic_level",
+            Call::ReachingCentrality { .. } => "reaching_centrality",
+            Call::TrophicIncoherence { .. } => "trophic_incoherence",
+            Call::FlowHierarchy => "flow_hierarchy",
+            Call::GlobalReachingCentrality { .. } => "global_reaching_centrality",
             Call::Constraint => "constraint",
             Call::EffectiveSize => "effective_size",
             Call::LocalEfficiency => "local_efficiency",
+            Call::Coloring { .. } => "coloring",
+            Call::IndependentSet { .. } => "independent_set",
             Call::Closeness { .. } => "closeness",
             Call::Harmonic { .. } => "harmonic",
             Call::Betweenness { .. } => "betweenness",
@@ -400,6 +447,8 @@ impl Call {
             Call::Strength { .. } => "strength",
             Call::Eigenvector { .. } => "eigenvector",
             Call::Katz { .. } => "katz",
+            Call::Fiedler { .. } => "fiedler",
+            Call::AlgebraicConnectivity { .. } => "algebraic_connectivity",
             Call::Robustness { .. } => "robustness",
             Call::Transitivity => "transitivity",
             Call::Assortativity { .. } => "assortativity",
@@ -473,6 +522,8 @@ impl Call {
                 | Call::AvgNeighborDegree { direction }
                 | Call::Efficiency { direction, .. }
                 | Call::Eccentricity { direction }
+                | Call::ReachingCentrality { direction, .. }
+                | Call::GlobalReachingCentrality { direction, .. }
                 | Call::FastRp { direction, .. },
                 "direction",
             ) => dir(*direction),
@@ -488,13 +539,23 @@ impl Call {
             | (Call::LabelPropagation { max_iter, .. }, "max_iter")
             | (Call::Eigenvector { max_iter, .. }, "max_iter")
             | (Call::Katz { max_iter, .. }, "max_iter")
+            | (
+                Call::TrophicLevel { max_iter, .. } | Call::TrophicIncoherence { max_iter, .. },
+                "max_iter",
+            )
+            | (Call::Fiedler { max_iter, .. }, "max_iter")
+            | (Call::AlgebraicConnectivity { max_iter, .. }, "max_iter")
             | (Call::Hits { max_iter, .. }, "max_iter") => Value::UInt(u64::from(*max_iter)),
             (Call::PageRank { tol, .. }, "tol")
             | (Call::Eigenvector { tol, .. }, "tol")
             | (Call::Katz { tol, .. }, "tol")
+            | (Call::TrophicLevel { tol, .. } | Call::TrophicIncoherence { tol, .. }, "tol")
+            | (Call::Fiedler { tol, .. }, "tol")
+            | (Call::AlgebraicConnectivity { tol, .. }, "tol")
             | (Call::Hits { tol, .. }, "tol") => Value::Float(*tol),
             (Call::Katz { alpha, .. }, "alpha") => Value::Float(*alpha),
             (Call::Robustness { order, .. }, "order") => Value::Str(order),
+            (Call::Coloring { strategy }, "strategy") => Value::Str(strategy),
             (Call::Assortativity { kind, .. }, "kind") => Value::Str(kind),
             (Call::ConnectedComponents { strong }, "mode") => {
                 Value::Str(if *strong { "strong" } else { "weak" })
@@ -505,6 +566,11 @@ impl Call {
             (Call::Betweenness { sample, .. }, "sample")
             | (Call::EdgeBetweenness { sample, .. }, "sample")
             | (Call::AvgPathLength { sample, .. }, "sample")
+            | (
+                Call::ReachingCentrality { sample, .. }
+                | Call::GlobalReachingCentrality { sample, .. },
+                "sample",
+            )
             | (Call::Efficiency { sample, .. }, "sample") => opt_f64(*sample),
             (
                 Call::Betweenness { seed, .. }
@@ -514,7 +580,10 @@ impl Call {
                 | Call::Leiden { seed, .. }
                 | Call::LayoutFa2 { seed, .. }
                 | Call::LayoutFr { seed, .. }
+                | Call::Fiedler { seed, .. }
+                | Call::AlgebraicConnectivity { seed, .. }
                 | Call::Robustness { seed, .. }
+                | Call::IndependentSet { seed }
                 | Call::FastRp { seed, .. },
                 "seed",
             ) => opt_u64(*seed),

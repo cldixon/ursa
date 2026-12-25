@@ -896,8 +896,9 @@ static assets and an R2 bucket.
   module's comment has a query for page loads per day. `tests/analytics.test.ts`.
 - `src/index.ts`: the Worker. `/data/<file>` serves `datasets/<file>` from the
   bucket with HEAD, byte ranges and validators; `/usecases/<slug>/<file>` serves
-  a use case's sample the same way from the static assets, which by themselves
-  answer a `Range` with 200 and the whole file; `/engine/<hash>.wasm` serves the
+  a use case's sample with HEAD and byte ranges from the static assets, which by
+  themselves answer a `Range` with 200 and the whole file, and with `no-store`
+  and no validator, so the browser keeps no copy to check again; `/engine/<hash>.wasm` serves the
   engine; everything else is a static asset. A path that does not decode is
   404. `src/headers.ts` holds the security headers every response carries, from
   the Worker and `bun run preview` alike: a Content Security Policy (the page's

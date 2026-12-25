@@ -344,6 +344,7 @@ fn append_outputs(outs: &mut StructBuilder, spec: &TraversalSpec) {
             OutputType::Id => "Int64 or Utf8".to_string(),
             OutputType::Label if spec.name == "mixing_matrix" => "the values' type".to_string(),
             OutputType::Label => "the labels' type".to_string(),
+            OutputType::Time => "the times' type".to_string(),
             other => other.data_type(&DataType::Null, None).to_string(),
         };
         outs.field_builder::<StringBuilder>(0)
@@ -368,6 +369,9 @@ fn append_param(params: &mut StructBuilder, p: &TraversalParam) {
         TraversalParamType::Node => ("node id", &[]),
         TraversalParamType::Pairs | TraversalParamType::Labels => ("query", &[]),
         TraversalParamType::Integers => ("list of integers", &[]),
+        TraversalParamType::Time => ("expression", &[]),
+        TraversalParamType::TimeBound => ("time or NULL", &[]),
+        TraversalParamType::Wait => ("number or interval", &[]),
         TraversalParamType::Param(ty) => (functions::sql_type(p.name, *ty), ty.choices()),
     };
     params
