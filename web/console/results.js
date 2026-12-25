@@ -28,7 +28,8 @@
 //   setInspector(element) docks the graph pane's inspector there (given before
 //   the first drawing), and on("row", fn) hears a table's selected row,
 //   fn({tab, row, view, ready, fields}), and on("close", fn) a tab's closing,
-//   fn(tab).
+//   fn(tab). on("drawing", fn) hears that the graph shown may be another, or
+//   changed: a drawing, a step, another tab or view (its metrics, URSA-30).
 // - Export writes the whole result with `export {format, result}`, as CSV,
 //   Parquet, JSON or Arrow, downloaded as a file.
 // - The session keeps 16 results, within 256 MB: a tab whose result has gone
@@ -153,8 +154,9 @@ function rovingTabs(list, show, { remove } = {}) {
 
 /** The Results panel in `mount`: see the top of this file. */
 export function createResults({ mount, session }) {
-  // What other panels hear: "row" (a table's selected row) and "close" (a tab closed).
-  const listeners = { row: new Set(), close: new Set(), redrawn: new Set() };
+  // What other panels hear: "row" (a table's selected row), "close" (a tab closed),
+  // "redrawn" and "drawing" (the graph shown may be another, or changed).
+  const listeners = { row: new Set(), close: new Set(), redrawn: new Set(), drawing: new Set() };
   const emit = (name, value) => listeners[name].forEach((fn) => fn(value));
   /** Where the graph pane docks its inspector (setInspector), or null: it floats. */
   let inspectorDock = null;
@@ -451,6 +453,7 @@ export function createResults({ mount, session }) {
     }
     tab.button.scrollIntoView({ block: "nearest", inline: "nearest" });
     showView(tab, tab.view);
+    emit("drawing");
   }
 
   /** Show `tab` as its table, its graph or its plan. */
@@ -471,6 +474,7 @@ export function createResults({ mount, session }) {
     }
     countTab(tab);
     if (tab !== selected) return Promise.resolve(false);
+    emit("drawing");
     if (name === "plan") showPlan(tab);
     return name === "graph" ? openGraph(tab) : Promise.resolve(false);
   }
@@ -986,6 +990,8 @@ export function createResults({ mount, session }) {
       return await pane.exec(command);
     } catch (e) {
       return { ok: false, out: "", err: "", error: e.message, replay: null };
+    } finally {
+      emit("drawing");
     }
   }
 
@@ -1032,6 +1038,7 @@ export function createResults({ mount, session }) {
       overlayGone();
       if (drawnFor && !drawing) idleSay(drawnFor, closedText ?? "The graph is closed.", false);
       closedText = null;
+      emit("drawing");
     }).observe(pane.element, { attributes: true, attributeFilter: ["hidden"] });
     return pane;
   }
@@ -1077,6 +1084,7 @@ export function createResults({ mount, session }) {
   function drawGraph(tab, { fresh = false } = {}) {
     const run = drawTab(tab, fresh).finally(() => {
       if (tab.pending === run) tab.pending = null;
+      emit("drawing");
     });
     tab.pending = run;
     return run;
@@ -1240,8 +1248,10 @@ export function createResults({ mount, session }) {
     // The human's view never changes by another's act alone: the tab is
     // behind until its user asks for the change (Update).
     tab.behind = { by: e.by, version: e.version };
-    if (shownNow(tab)) showBehind();
-    else markUnread(tab);
+    if (shownNow(tab)) {
+      showBehind();
+      emit("drawing");
+    } else markUnread(tab);
   }
 
   // The layer over the drawing (in the pane's stage): the bar saying the
@@ -1514,6 +1524,7 @@ export function createResults({ mount, session }) {
       }
     }
     showLegend();
+    emit("drawing");
     say(`Applied ${proposal.by?.name ?? "the agent"}'s proposal`);
     return r;
   }
@@ -1661,7 +1672,7 @@ export function createResults({ mount, session }) {
       if (pane) throw new Error("setInspector: the graph pane is made already");
       inspectorDock = element;
     },
-    /** Hear "row" (fn({tab, row, view, ready, fields})) or "close" (fn(tab)); returns how to stop. */
+    /** Hear "row" (fn({tab, row, view, ready, fields})), "close" (fn(tab)) or "drawing" (fn()); returns how to stop. */
     on: (name, fn) => {
       const set = name === "preview" ? previewListeners : listeners[name];
       set.add(fn);
@@ -1690,5 +1701,7 @@ export function createResults({ mount, session }) {
     pane: () => pane,
     /** The tab the pane draws, or null. */
     drawn: () => (drawnFor ? api(drawnFor) : null),
+    /** The tab whose graph is drawn and shown now, or null. */
+    shownGraph: () => (drawnFor && shownNow(drawnFor) ? api(drawnFor) : null),
   };
 }

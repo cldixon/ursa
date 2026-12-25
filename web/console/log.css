@@ -338,15 +338,21 @@
     right: 12px;
     bottom: 16px;
     max-width: 55%;
-    padding: 4px 8px;
-    border: 0;
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--bg) 78%, transparent);
+    padding: 6px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
     font-size: 11.5px;
     pointer-events: none;
   }
   [data-layout="log"] .graph-pane { position: relative; }
-  [data-layout="log"] #main:has(.graph-legend:not([hidden])) #inspector { bottom: 52px !important; }
+  [data-layout="log"] #main:has(.graph-legend:not([hidden])) #inspector { bottom: 60px !important; }
+}
+/* With the Inspector's card open, beside it: two lines of categories would go under it. */
+@media (min-width: 1280px) {
+  [data-layout="log"] #main:has(#inspector.open .ix:is([data-showing="graph"], [data-showing="metrics"])) .graph-legend:not([hidden]) { right: 328px; max-width: calc(100% - 344px); }
+  [data-layout="log"] #main:has(#inspector.open .ix:is([data-showing="graph"], [data-showing="metrics"])):has(.graph-legend:not([hidden])) .rs-legend { bottom: 80px; }
+  [data-layout="log"] #main:has(.graph-legend:not([hidden])) #inspector.open { bottom: 16px !important; }
 }
 
 /* The Inspector: a card over the canvas, while something is selected. */

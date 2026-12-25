@@ -14,6 +14,14 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **The Console: rank a graph by a metric, in the Inspector** (URSA-30).
+  With nothing selected, pick degree, PageRank, betweenness, closeness, core
+  number, communities or components and run it on the graph of the tab shown.
+  It runs as plain SQL and is in the Record like any query. The ranked list
+  selects a node at a click, and "Size nodes" or "Colour nodes" gives the
+  drawing its values without laying it out again. Under it are the view's
+  own figures (nodes, edges, density, components, degrees, categories), each
+  with its SQL to copy. Covered by `web/tests/console-metrics.ts`.
 - **The Console: a query can carry a slider or a toggle** (URSA-166). A
   `-- @param month slider … FROM (query)` or `-- @param measure toggle
   passengers|freight` comment above a `.graph` or SQL statement puts a

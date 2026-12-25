@@ -26,6 +26,159 @@
 .ix-empty-art { display: flex; justify-content: center; gap: 8px; margin-bottom: 10px; color: var(--faint); }
 .ix-empty-art svg { width: 18px; height: 18px; }
 
+/* ---------------------------------------------------------------- nothing selected: the view's metrics (metrics.js) */
+
+.ix-idle { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; scrollbar-color: var(--scrollbar) transparent; }
+/* With a graph shown its metrics are the panel; what to select is a line under them. */
+.ix-idle.with-metrics .ix-view { order: -1; }
+.ix-idle.with-metrics .ix-empty { margin: 0; padding: 10px 14px 14px; border-top: 1px solid var(--ix-line); font-size: 11.5px; text-align: left; }
+.ix-idle.with-metrics .ix-empty p { display: inline; }
+.ix-idle.with-metrics .ix-empty-what { color: var(--muted); font-weight: 500; }
+.ix-idle.with-metrics .ix-empty-what::after { content: ". "; }
+.ix-idle.with-metrics .ix-empty-art { display: none; }
+
+.mx { padding: 0 0 6px; }
+.mx-head { margin: 0; font-size: 12.5px; font-weight: 500; }
+.mx-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  padding: 0 14px 0 12px;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+.mx-toggle:focus-visible { outline-offset: -2px; }
+.mx-toggle .chevron { width: 12px; height: 12px; color: var(--muted); transition: transform 0.12s; }
+.mx-toggle[aria-expanded="false"] .chevron { transform: rotate(-90deg); }
+.mx-lines { margin: 0; padding: 0; }
+.mx-line { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px 0 14px; }
+.mx-line dt { flex: 1; color: var(--muted); }
+.mx-line dd { margin: 0; color: var(--fg); font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mx-of { color: var(--muted); }
+.mx-line:hover, .mx-group-head:hover { background: var(--ix-hover); }
+/* The SQL of a figure: there for all, and quiet until its line is pointed at. */
+.mx-copy {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--faint);
+  cursor: pointer;
+}
+.mx-copy svg { width: 13px; height: 13px; }
+:is(.mx-line, .mx-group-head):hover .mx-copy { color: var(--muted); }
+.mx-copy:is(:hover, :focus-visible) { background: var(--ix-chip); color: var(--fg) !important; }
+.mx-copy.copied { color: var(--state-ok) !important; }
+.mx-link {
+  margin: 2px 14px 4px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--chip-fg);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.mx-link:hover { text-decoration: underline; }
+.mx-link:disabled { color: var(--muted); cursor: default; text-decoration: none; }
+.mx-note { margin: 6px 14px; color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+
+.mx-group { margin-top: 6px; padding-top: 4px; border-top: 1px solid var(--ix-line); }
+.mx-group-head { display: flex; align-items: center; justify-content: space-between; height: 24px; margin: 0; padding: 0 8px 0 14px; color: var(--muted); font-size: 12.5px; font-weight: 400; }
+/* One column of names and one of counts, as wide as the widest. */
+.mx-bars { display: grid; grid-template-columns: fit-content(45%) minmax(0, 1fr) max-content; column-gap: 8px; margin: 0; padding: 0 38px 4px 14px; list-style: none; font-family: var(--mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+.mx-bars li { position: relative; grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; height: 15px; color: var(--fg); }
+.mx-name { overflow: hidden; color: var(--muted); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.mx-count { text-align: right; }
+.mx-bars .none .mx-count { color: var(--faint); }
+.mx-track { height: 7px; }
+.mx-bar { display: block; height: 100%; min-width: 2px; border-radius: 0 2px 2px 0; background: color-mix(in srgb, var(--graph-node) 70%, var(--bg)); }
+.mx-bars .none .mx-bar { display: none; }
+/* (Coloured by a ranking, the drawing no longer has the colours of its own categories.) */
+.rk[data-coloured] ~ .mx .mx-bar.swatch, .rk-swatch.other, .mx-bar.swatch.other { background: var(--graph-other); }
+
+/* A metric of the whole graph, ranked (rank.js): over the view's figures. */
+.rk { padding: 8px 0 6px; border-bottom: 1px solid var(--ix-line); }
+.rk-form { display: flex; align-items: center; gap: 8px; padding: 0 14px; }
+.rk-label { flex: none; font-size: 12.5px; font-weight: 500; }
+.rk-select, .rk-run, .rk-mark {
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+}
+.rk-select { flex: 1; min-width: 0; padding: 0 6px; }
+.rk-run, .rk-mark { flex: none; padding: 0 10px; cursor: pointer; }
+:is(.rk-run, .rk-mark):hover { background: var(--ix-hover); }
+:is(.rk-select, .rk-run, .rk-mark):disabled { color: var(--muted); cursor: default; }
+.rk-mark { height: 22px; padding: 0 8px; font-size: 11.5px; }
+.rk-mark[aria-pressed="true"] { border-color: var(--chip-fg); background: var(--ix-chip); color: var(--chip-fg); }
+.rk-head { display: flex; align-items: center; gap: 6px; padding: 8px 8px 4px 14px; }
+.rk-title { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.rk-list { margin: 0; padding: 0; list-style: none; }
+.rk-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 24px;
+  padding: 0 14px;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.rk-row:hover { background: var(--ix-hover); }
+.rk-row:focus-visible { outline-offset: -2px; }
+.rk-row[aria-disabled="true"] { color: var(--muted); cursor: default; }
+.rk-n { flex: none; min-width: 16px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; }
+.rk-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rk-key { flex: none; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.rk-value { flex: none; margin-left: auto; font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+.rk-swatch { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+.rk-error { color: var(--error); }
+
+/* In the log layout, the Inspector's line at the canvas's corner is there for
+   the view too, and opens to its metrics (log.css has it for a selection). */
+[data-layout="log"] [data-canvas="graph"] #inspector:has(.ix[data-showing="metrics"]) {
+  position: absolute;
+  z-index: 4;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  width: auto;
+  max-width: min(400px, calc(100% - 32px));
+  min-height: 0;
+  max-height: min(60%, 460px);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: 0 8px 28px #0000003d;
+}
+[data-layout="log"] [data-canvas="graph"] #inspector.open:has(.ix[data-showing="metrics"]) { width: 300px; }
+[data-layout="log"] #inspector:not(.open):has(.ix[data-showing="metrics"]) { box-shadow: none; }
+[data-layout="log"] #inspector:not(.open):has(.ix[data-showing="metrics"]) .canvas-about-name { color: var(--muted); font-weight: 400; }
+@media (prefers-reduced-motion: reduce) {
+  .mx-toggle .chevron { transition: none; }
+}
+
 /* ---------------------------------------------------------------- the head (a row's, and the graph's) */
 
 .ix-row, .ix-graph { flex: 1; min-height: 0; display: flex; flex-direction: column; }

@@ -80,7 +80,7 @@
 // layout. What this module knows of the graph (ids, degrees, the legend) is
 // read again from the view's result after each delta.
 
-import { drawingOf } from "./graph-data.js";
+import { drawingOf, dressed } from "./graph-data.js";
 import { calledOf, createInspector, degreeOf } from "./graph-inspector.js";
 import { createLevels } from "./graph-levels.js";
 import { DISC_RADIUS, LABEL_RADIUS, MAX_LABELS, REST_MS, SEPARATION, aggregatedText, countLabel, createCuts } from "./graph-cut.js";
@@ -583,6 +583,8 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     epoch: 0,
     // Deltas applied so far.
     deltas: 0,
+    // The page's own sizes and colours, over the result's (mark), or null.
+    marks: null,
     // For each node, how many of its edges in the property graph lead to
     // something not shown (the engine's count: setNotShown), or null.
     notShown: null,
@@ -1869,7 +1871,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     trimSaved();
 
     // What is drawn now, as this module reads it: from the view's result.
-    graph = drawingOf(readResult(view.resultBytes()), graph.skipped);
+    graph = dressed(drawingOf(readResult(view.resultBytes()), graph.skipped), state.marks);
     state.graph = graph;
     state.ids = graph.ids;
     state.degree = degreesOf(graph);
@@ -1945,7 +1947,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     const stats = view.applyDelta(bytes);
     const uploaded = stats.bytesUploaded;
     stats.free();
-    graph = drawingOf(readResult(view.resultBytes()), graph.skipped);
+    graph = dressed(drawingOf(readResult(view.resultBytes()), graph.skipped), state.marks);
     state.graph = graph;
     state.ids = graph.ids;
     state.degree = degreesOf(graph);
@@ -2094,6 +2096,20 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     selectionChanged();
     redraw(false);
     return true;
+  };
+  // The page's own sizes and colours (mark): the drawing read again with
+  // them, and nothing else of it changed.
+  state.mark = (marks) => {
+    state.marks = marks;
+    graph = dressed(drawingOf(readResult(view.resultBytes()), graph.skipped), marks);
+    state.graph = graph;
+    state.ids = graph.ids;
+    plain = null;
+    style(state.degree);
+    renderLegend(legend, graph);
+    describeCanvas(state.nodes, state.edges);
+    showTip();
+    redraw(false);
   };
   state.setNotShown = (counts) => {
     if (counts.length !== view.nodeCount) return false;
@@ -2388,6 +2404,37 @@ export function exactly(typed) {
   const { graph, ids } = current;
   if (graph.grouped) return [];
   return exactMatches(typed, current.view.nodeCount, { key: (i) => String(ids.get(i)), name: graph.nameOf, shown: (i) => !(graph.removed[i] & 1) });
+}
+
+/**
+ * Size and colour the nodes by the page's own values (graph-data.js's
+ * dressed: {size, color}), or by the result's again with null. They stay
+ * through each step of this drawing, and go with it: a drawing put back has
+ * to be marked again.
+ */
+export function mark(marks) {
+  current?.mark?.(marks);
+}
+
+/** What mark() acts on: {graph (the property graph's name, or null), labelBy (what its nodes are named by, or null), grouped, marks, categories (the coloured ones, or null)}; null with nothing drawn. */
+export function marked() {
+  if (!current?.mark) return null;
+  const { graph, marks } = current;
+  return { graph: graph.name ?? null, labelBy: graph.labelBy ?? null, grouped: Boolean(graph.grouped), marks, categories: graph.categories ?? null };
+}
+
+/** The nodes shown whose keys are among `keys`: key → {slot, name (or null)}. */
+export function nodesOf(keys) {
+  const out = new Map();
+  if (!current || current.graph.grouped) return out;
+  const { graph, ids } = current;
+  const wanted = new Set(keys);
+  for (let i = 0; i < graph.n; i++) {
+    if (graph.removed[i] & 1) continue;
+    const key = String(ids.get(i));
+    if (wanted.has(key)) out.set(key, { slot: i, name: graph.nameOf(i) });
+  }
+  return out;
 }
 
 /** What node `i` is called: "Denver International Airport (DEN)". */
