@@ -3736,7 +3736,15 @@ for (const phone of [false, true]) {
     let seen = "";
     for (const [i, q] of u.queries.entries()) {
       const t = Date.now();
-      if (i > 0) await type(`.example ${u.id} ${q.number}`, p);
+      if (i > 0) {
+        // A query that never ends in the browser fails here, by name, and not
+        // as the whole job's time limit an hour later.
+        const done = await Promise.race([type(`.example ${u.id} ${q.number}`, p).then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 180_000))]);
+        if (!done) {
+          check(false, `use case ${u.id}: ${q.name} runs`, "not finished after 180 s; the use case's other queries were not run");
+          break;
+        }
+      }
       const text = await screen(p);
       const said = text.slice(seen.length);
       const [error] = said.match(/^Error: .*$/m) ?? [];
