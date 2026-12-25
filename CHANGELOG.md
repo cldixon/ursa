@@ -14,6 +14,18 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **A second Console demo, "Who really controls this company?"**, on company
+  ownership (`usecases/ownership/console-demo`), offline, from the committed cut
+  of GLEIF: eight steps from a fund in Mauritius to Standard Chartered PLC, the
+  120 of its 220 companies that hang on one holding company, and the group level
+  by level under a slider. With a scripted agent and a brief for a real one.
+  Covered by `web/tests/console-demo-ownership.ts`. It needed these changes to
+  the Console, for any data:
+  - `-- @title` above a statement works without a `-- @param`, and stays on its
+    tab in the workspace.
+  - In the log layout, the line about the graph stands clear of a legend of
+    several lines.
+  - Rank by gives long keys less room than names.
 - **The Console: rank a graph by a metric, in the Inspector** (URSA-30).
   With nothing selected, pick degree, PageRank, betweenness, closeness, core
   number, communities or components and run it on the graph of the tab shown.

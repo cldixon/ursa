@@ -186,6 +186,11 @@ gleif-sample` after `fetch.py`.
 - **Not run:** the download of the UK register or OpenSanctions, and `prep.py` on
   a real file from either. Their addresses are unchecked.
 
+## In the Console
+
+[`console-demo/`](console-demo/README.md) is a demo of the Ursa Console on the
+real cut: a person and an agent ask who controls a company, and what hangs on it.
+
 ## Data, licences and people
 
 - **GLEIF golden copy**, Level 1, Level 2 and the reporting exceptions: CC0 1.0.

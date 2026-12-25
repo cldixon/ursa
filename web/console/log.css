@@ -352,7 +352,8 @@
     pointer-events: none;
   }
   [data-layout="log"] .graph-pane { position: relative; }
-  [data-layout="log"] #main:has(.graph-legend:not([hidden])) #inspector { bottom: 60px !important; }
+  /* Above it, however many lines of categories it has (log.js measures it). */
+  [data-layout="log"] #main:has(.graph-legend:not([hidden])) #inspector { bottom: calc(28px + var(--graph-legend-height, 32px)) !important; }
 }
 /* With the Inspector's card open, beside it: two lines of categories would go under it. */
 @media (min-width: 1280px) {
