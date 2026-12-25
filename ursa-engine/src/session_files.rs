@@ -36,7 +36,7 @@ use datafusion::dataframe::DataFrame;
 use datafusion::datasource::file_format::arrow::ArrowFormat;
 use datafusion::datasource::file_format::csv::{CsvFormat, CsvSerializer};
 use datafusion::datasource::file_format::file_type_to_format;
-use datafusion::datasource::file_format::json::{JsonFormat, JsonSerializer};
+use datafusion::datasource::file_format::json::JsonFormat;
 use datafusion::datasource::file_format::parquet::ParquetFormat;
 use datafusion::datasource::file_format::write::BatchSerializer;
 use datafusion::datasource::listing::ListingTable;
@@ -50,7 +50,6 @@ use datafusion::parquet::arrow::arrow_writer::ArrowWriterOptions;
 use datafusion::parquet::arrow::ArrowWriter;
 use datafusion::parquet::file::properties::WriterPropertiesBuilder;
 use datafusion::prelude::{SessionConfig, SessionContext};
-use futures::TryStreamExt;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
 use url::Url;
@@ -238,9 +237,8 @@ pub async fn copy_to(ctx: &SessionContext, copy: &CopyTo) -> Result<DataFrame> {
         )));
     };
 
-    let schema: SchemaRef = Arc::clone(copy.input.schema().inner());
     let frame = DataFrame::new(state, copy.input.as_ref().clone());
-    let batches: Vec<RecordBatch> = frame.execute_stream().await?.try_collect().await?;
+    let (schema, batches) = crate::rows::collect(frame).await?;
     let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
     let bytes = writer.write(&schema, batches)?;
 
@@ -323,9 +321,9 @@ impl Writer {
                     bytes.extend_from_slice(&serializer.serialize(batch, i == 0)?);
                 }
             }
-            // One object a line, as DataFusion writes JSON.
+            // One object a line, with every column.
             Writer::Json => {
-                let serializer = JsonSerializer::new();
+                let serializer = crate::json_nulls::JsonLines;
                 for (i, batch) in batches.into_iter().enumerate() {
                     bytes.extend_from_slice(&serializer.serialize(batch, i == 0)?);
                 }

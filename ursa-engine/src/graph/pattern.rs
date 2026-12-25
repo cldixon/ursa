@@ -45,7 +45,9 @@
 //!
 //! A quantified edge, and the edge of a path with a path variable, a selector
 //! or a mode, is not joined: it is a [`Segment`], searched on the graph index
-//! (see [`super::path_search`]), and joined to the nodes at its ends. A path
+//! (see [`super::path_search`]), and joined to the nodes at its ends. A
+//! condition in such an edge, `-[e WHERE e.amount > 100]->{1,3}`, is read of
+//! each edge by itself, and every edge of the path must satisfy it. A path
 //! with a variable, a selector or a mode is one edge between two nodes for
 //! now, and its edge has one edge table. Label expressions with `&`, `!` or
 //! parentheses, and parenthesized path patterns, are refused with a message.
@@ -509,7 +511,8 @@ enum Sql {
 /// `sql` followed by something else. A syntax error in the SQL itself is
 /// left to the planner, which reports it when it parses the text.
 fn check_sql(text: &str, from: usize, sql: Sql) -> Result<()> {
-    let Ok(mut parser) = Parser::new(&GenericDialect {}).try_with_sql(text) else {
+    let dialect = crate::UrsaDialect::default();
+    let Ok(mut parser) = Parser::new(&dialect).try_with_sql(text) else {
         return Ok(());
     };
     let parsed = match sql {
@@ -1329,6 +1332,19 @@ pub struct Segment {
     /// conditions name ([`Starts::Node`]: it is bound, see [`Usage::bound`]),
     /// or the keys an earlier segment reached. The search's targets.
     pub targets: Option<Starts>,
+    /// The condition written in the edge, `-[e WHERE …]->*`, which every edge
+    /// of a path must satisfy.
+    pub condition: Option<EdgeCondition>,
+}
+
+/// A condition on the edges of a searched path. It reads one edge, by
+/// itself: the edge's own properties.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EdgeCondition {
+    /// The condition, as written.
+    pub sql: String,
+    /// The edge's properties, as [`Source::columns`] lists them.
+    pub columns: Option<Vec<(String, String)>>,
 }
 
 /// A pattern of three edges between three nodes, one for each pair, matched
@@ -2092,11 +2108,6 @@ fn lower_one(
         let b = &bindings[&step.edge];
         let e = b.edge.expect("resolved");
         let edge = describe_var(&step.edge, true);
-        if !b.conditions.is_empty() {
-            return pattern_err(format!(
-                "{edge} is quantified or in a searched path, so it stands for several edges; a condition on it is not supported yet"
-            ));
-        }
         if *selector == Selector::All && *mode == Mode::Walk && quantifier.max.is_none() {
             return pattern_err(format!(
                 "{edge} has no upper bound, so its walks are endless; give it one, as {{1,3}}, keep the shortest with ANY SHORTEST, or use TRAIL, SIMPLE or ACYCLIC"
@@ -2322,6 +2333,17 @@ fn lower_one(
             Some(&(after @ Starts::After { .. }, when)) if when <= segments.len() => Some(after),
             _ => None,
         };
+        // An edge with a condition that is not searched is joined.
+        let condition = match bindings[&step.edge].conditions.as_slice() {
+            [sql] => {
+                let needed = [e.source.as_str(), e.destination.as_str()];
+                Some(EdgeCondition {
+                    sql: sql.clone(),
+                    columns: properties(&e.table, &e.labels(), &needed, schema_of)?,
+                })
+            }
+            _ => None,
+        };
         segments.push(Segment {
             var,
             path,
@@ -2345,6 +2367,7 @@ fn lower_one(
             fixed: search.is_none(),
             starts,
             targets,
+            condition,
         });
     }
 
@@ -2489,8 +2512,12 @@ fn lower_one(
         }
         branches.push(joins);
     }
+    // A searched edge's condition is the search's ([`Segment::condition`]).
+    let of_a_search =
+        |var: &String| (0..steps.len()).any(|i| is_searched(i) && &steps[i].edge == var);
     let mut conditions: Vec<String> = order
         .iter()
+        .filter(|var| !of_a_search(var))
         .flat_map(|var| bindings[var].conditions.iter().cloned())
         .collect();
     conditions.extend(pattern.condition.clone());

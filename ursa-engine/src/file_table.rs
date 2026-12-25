@@ -19,10 +19,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
 
 use async_trait::async_trait;
+use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::catalog::Session;
 use datafusion::catalog::{TableProvider, TableProviderFactory, UrlTableFactory};
 use datafusion::common::parsers::CompressionTypeVariant;
-use datafusion::common::GetExt;
+use datafusion::common::{DFSchema, GetExt};
+use datafusion::datasource::file_format::csv::CsvFormat;
 use datafusion::datasource::file_format::json::JsonFormatFactory;
 use datafusion::datasource::file_format::{FileFormat as DataFusionFileFormat, FileFormatFactory};
 use datafusion::datasource::listing::{
@@ -30,11 +32,13 @@ use datafusion::datasource::listing::{
 };
 use datafusion::error::{DataFusionError, Result};
 use datafusion::execution::context::SessionState;
-use datafusion::logical_expr::CreateExternalTable;
+use datafusion::logical_expr::{CreateExternalTable, ExprSchemable};
+use datafusion::sql::sqlparser::parser::Parser;
+use datafusion::sql::sqlparser::tokenizer::Token;
 use futures::StreamExt;
 use parking_lot::RwLock;
 
-use crate::error::user_message;
+use crate::error::{matched, user_message, CSV_COLUMNS_HINT};
 use crate::paths::{looks_like_location, session_table_url};
 use crate::stores::ensure_object_store;
 
@@ -134,8 +138,14 @@ pub struct FileOptions {
     pub has_header: Option<bool>,
     /// CSV: the field delimiter.
     pub delimiter: Option<u8>,
-    /// CSV: the quote character.
-    pub quote: Option<u8>,
+    /// CSV: the quote character, or `Some(None)` for no quoting.
+    pub quote: Option<Option<u8>>,
+    /// CSV: the SQL types of some columns, by name, in place of the types
+    /// inferred from the first rows.
+    pub types: Vec<(String, String)>,
+    /// CSV: the names and SQL types of all the columns, in the file's order.
+    /// Nothing is inferred, and a header line is skipped.
+    pub columns: Option<Vec<(String, String)>>,
     /// JSON: one object per line (`true`), or one array of objects (`false`).
     pub newline_delimited: Option<bool>,
     /// Whether `key=value` directories are partition columns: `None` when
@@ -220,7 +230,7 @@ pub async fn open_files(
         if let Some(delimiter) = options.delimiter {
             set("delimiter", char::from(delimiter).to_string());
         }
-        if let Some(quote) = options.quote {
+        if let Some(Some(quote)) = options.quote {
             set("quote", char::from(quote).to_string());
         }
     }
@@ -235,6 +245,18 @@ pub async fn open_files(
             DataFusionError::Internal(format!("no {} file format factory", format.factory()))
         })?
         .create(state, &format_options)?;
+    let file_format = match file_format.downcast_ref::<CsvFormat>() {
+        Some(csv) if options.quote == Some(None) => Arc::new(
+            CsvFormat::default()
+                .with_options(csv.options().clone())
+                .with_quote(NO_QUOTE),
+        ),
+        _ => file_format,
+    };
+    let columns = match &options.columns {
+        Some(columns) => Some(declared_schema(state, columns)?),
+        None => None,
+    };
     // One listing extension for all the locations: theirs if they agree
     // (`['a.jsonl', 'b.ndjson']` do not), else none.
     let extension = if extensions.windows(2).all(|w| w[0] == w[1]) {
@@ -243,6 +265,14 @@ pub async fn open_files(
         String::new()
     };
     let listing = ListingOptions::new(file_format).with_file_extension(extension);
+    let failed = |e: &DataFusionError| {
+        let e = explain(&shown, e);
+        let message = user_message(&e);
+        if format == FileFormat::Csv && message.contains(matched::MERGE_FIELD) {
+            return DataFusionError::Plan(format!("{message}; {CSV_COLUMNS_HINT}"));
+        }
+        e
+    };
     // A list of files (or one file) with the same `key=value` directories:
     // partition columns from each file's path, as DuckDB gives them (URSA-155).
     let files: Option<Vec<String>> = single_files.into_iter().collect();
@@ -250,13 +280,18 @@ pub async fn open_files(
         let paths: Vec<&str> = files.iter().map(String::as_str).collect();
         match crate::hive::shared_partitions(&paths) {
             Some((keys, values)) => {
-                let file_schema = ListingTableConfig::new_with_multi_paths(urls.clone())
-                    .with_listing_options(listing.clone())
+                let mut config = ListingTableConfig::new_with_multi_paths(urls.clone())
+                    .with_listing_options(listing.clone());
+                if let Some(columns) = &columns {
+                    config = config.with_schema(Arc::clone(columns));
+                }
+                let file_schema = config
                     .infer_schema(state)
                     .await
-                    .map_err(|e| explain(&shown, &e))?
+                    .map_err(|e| failed(&e))?
                     .file_schema
                     .ok_or_else(|| DataFusionError::Internal("no schema inferred".into()))?;
+                let file_schema = with_types(state, file_schema, &options.types)?;
                 let table = crate::hive::HiveFileTable::try_new(
                     urls,
                     &listing,
@@ -284,12 +319,16 @@ pub async fn open_files(
         config = config
             .infer_partitions_from_path(state)
             .await
-            .map_err(|e| explain(&shown, &e))?;
+            .map_err(|e| failed(&e))?;
     }
-    let mut config = config
-        .infer_schema(state)
-        .await
-        .map_err(|e| explain(&shown, &e))?;
+    if let Some(columns) = columns {
+        config = config.with_schema(columns);
+    }
+    let mut config = config.infer_schema(state).await.map_err(|e| failed(&e))?;
+    if let (Some(schema), false) = (&config.file_schema, options.types.is_empty()) {
+        let schema = with_types(state, Arc::clone(schema), &options.types)?;
+        config = config.with_schema(schema);
+    }
     // A file column with a partition's name wins, as in DuckDB (URSA-155):
     // the partition is dropped, rather than a duplicate field name.
     if let (Some(schema), Some(listing)) = (&config.file_schema, &mut config.options) {
@@ -301,6 +340,95 @@ pub async fn open_files(
     // An empty Parquet file is an error naming it, not zero rows.
     ursa_io::parquet_footer::check_listed_files(state, &table).await?;
     Ok(Arc::new(table))
+}
+
+/// The quote byte that stands for no quoting: arrow's CSV reader cannot turn
+/// it off, but this byte is never in UTF-8 text, the only text it reads.
+const NO_QUOTE: u8 = 0xFF;
+
+/// The schema `read_csv(columns => …)` declares.
+fn declared_schema(state: &SessionState, columns: &[(String, String)]) -> Result<SchemaRef> {
+    let mut fields: Vec<Field> = Vec::with_capacity(columns.len());
+    for (name, ty) in columns {
+        if fields.iter().any(|f| f.name() == name) {
+            return Err(DataFusionError::Plan(format!(
+                "read_csv(columns =>) names '{name}' twice; give each column its own name"
+            )));
+        }
+        fields.push(Field::new(
+            name,
+            column_type(state, "columns", name, ty)?,
+            true,
+        ));
+    }
+    Ok(Arc::new(Schema::new(fields)))
+}
+
+/// `schema` with the types `read_csv(types => …)` declares.
+fn with_types(
+    state: &SessionState,
+    schema: SchemaRef,
+    types: &[(String, String)],
+) -> Result<SchemaRef> {
+    if types.is_empty() {
+        return Ok(schema);
+    }
+    let mut fields: Vec<Arc<Field>> = schema.fields().iter().cloned().collect();
+    for (name, ty) in types {
+        // As written, or else in another case, as DuckDB matches them.
+        let at = fields
+            .iter()
+            .position(|f| f.name() == name)
+            .or_else(|| {
+                fields
+                    .iter()
+                    .position(|f| f.name().eq_ignore_ascii_case(name))
+            })
+            .ok_or_else(|| {
+                let names: Vec<&str> = fields.iter().map(|f| f.name().as_str()).collect();
+                DataFusionError::Plan(format!(
+                    "read_csv(types =>) names a column '{name}' that the file does not have; \
+                     its columns are {}",
+                    names.join(", ")
+                ))
+            })?;
+        let ty = column_type(state, "types", name, ty)?;
+        fields[at] = Arc::new(fields[at].as_ref().clone().with_data_type(ty));
+    }
+    Ok(Arc::new(Schema::new_with_metadata(
+        fields,
+        schema.metadata().clone(),
+    )))
+}
+
+/// The type of CSV column `name`, declared as the SQL type `ty` in `option`.
+fn column_type(state: &SessionState, option: &str, name: &str, ty: &str) -> Result<DataType> {
+    // Only a type: the text goes into an expression next.
+    let dialect = crate::UrsaDialect::default();
+    let is_type = Parser::new(&dialect)
+        .try_with_sql(ty)
+        .is_ok_and(|mut p| p.parse_data_type().is_ok() && p.peek_token_ref().token == Token::EOF);
+    let schema = DFSchema::empty();
+    is_type
+        .then(|| {
+            state
+                .create_logical_expr(&format!("CAST(NULL AS {ty})"), &schema)
+                .and_then(|e| e.get_type(&schema))
+                .ok()
+        })
+        .flatten()
+        .filter(|ty| !ty.is_nested())
+        // The type the reader gives a column of text.
+        .map(|ty| match ty {
+            DataType::Utf8View => DataType::Utf8,
+            ty => ty,
+        })
+        .ok_or_else(|| {
+            DataFusionError::Plan(format!(
+                "read_csv({option} =>) cannot read column '{name}' as '{ty}'; write a SQL type \
+                 such as 'VARCHAR', 'BIGINT', 'DOUBLE', 'BOOLEAN', 'DATE' or 'TIMESTAMP'"
+            ))
+        })
 }
 
 /// A location, resolved: its table URL, with its store registered, and the

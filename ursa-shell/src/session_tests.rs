@@ -1535,3 +1535,78 @@ fn protocol_doc_lists_the_ops() {
         std::fs::write(path, doc).unwrap();
     }
 }
+
+/// URSA-228: a result's schema is the one the plan that ran has. Type
+/// coercion can change a column's type after the statement is read (a `CASE`
+/// of a literal and a column is `Utf8` as written and `Utf8View` as run), and
+/// a stream labelled with the first gives garbled text, or 1.5 as 4609434218613702656.
+#[tokio::test]
+async fn a_result_is_labelled_with_the_types_its_rows_have() {
+    use arrow::ipc::reader::StreamReader;
+    use arrow::util::display::array_value_to_string;
+
+    let mut shell = session();
+    let out = run(
+        &mut shell,
+        "CREATE TABLE companies (levels INT, name VARCHAR); INSERT INTO companies VALUES (0, 'A'), \
+         (1, 'a name longer than twelve bytes'), (2, NULL);",
+    )
+    .await;
+    assert_eq!(out["err"], "", "{out}");
+
+    let long = "a name longer than twelve bytes";
+    let cases = [
+        (
+            "CASE WHEN levels = 0 THEN 'zero' ELSE name END",
+            ["zero", long, ""],
+        ),
+        (
+            "CASE WHEN levels = 0 THEN 7 ELSE levels * 1.5 END",
+            ["7.0", "1.5", "3.0"],
+        ),
+        (
+            "coalesce('none, or a longer text', name)",
+            ["none, or a longer text"; 3],
+        ),
+    ];
+    for (i, (expr, expected)) in cases.iter().enumerate() {
+        let sql = format!("SELECT {expr} AS x FROM companies ORDER BY levels");
+        let reply = shell
+            .handle("query", json!({"sql": sql, "rows": 10}), Vec::new())
+            .await
+            .unwrap();
+        let reader = StreamReader::try_new(reply.parts[0].bytes.as_slice(), None).unwrap();
+        let batches: Vec<_> = reader.map(|b| b.unwrap()).collect();
+        let mut rows = Vec::new();
+        for batch in &batches {
+            batch.column(0).to_data().validate_full().unwrap();
+            for row in 0..batch.num_rows() {
+                rows.push(array_value_to_string(batch.column(0), row).unwrap());
+            }
+        }
+        assert_eq!(rows, expected, "{expr}");
+
+        // COPY … TO a session file writes the same schema.
+        for ext in ["parquet", "arrow", "csv", "json"] {
+            let out = run(&mut shell, &format!("COPY ({sql}) TO 'c{i}.{ext}';")).await;
+            assert_eq!(out["err"], "", "{expr} to {ext}");
+            let out = run(&mut shell, &format!("SELECT x FROM 'c{i}.{ext}';")).await;
+            assert_eq!(out["err"], "", "{expr} from {ext}");
+            for value in expected.iter() {
+                assert!(out["out"].as_str().unwrap().contains(value), "{ext}: {out}");
+            }
+        }
+    }
+
+    // .graph over a query takes its columns by the same schema.
+    let graph = graph_of(
+        &mut shell,
+        "SELECT CASE WHEN levels = 0 THEN 'zero' ELSE name END AS src, 'hub' AS dst \
+         FROM companies WHERE name IS NOT NULL",
+    )
+    .await
+    .unwrap();
+    let mut found = ids(&graph);
+    found.sort();
+    assert_eq!(found, [long, "hub", "zero"]);
+}

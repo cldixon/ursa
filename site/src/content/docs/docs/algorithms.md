@@ -1686,7 +1686,7 @@ Traversals are table functions too, and they return rows of their own: the nodes
 
 ### hop
 
-`hop` returns the nodes within `steps` steps of a set of seed nodes, one `(seed, id, distance)` row per seed and node reached. The seeds can be a list or a query:
+`hop` returns the nodes within `steps` steps of a set of seed nodes, one `(seed, id, distance)` row per seed and node reached; a seed given twice counts once. The seeds can be a list or a query:
 
 ```sql
 SELECT count(*) AS reached

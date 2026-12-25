@@ -615,3 +615,36 @@ async fn an_external_table_whose_text_cannot_be_rewritten_exactly_is_refused() {
     assert!(catalog(&path).is_empty());
     err(&ctx, "SELECT * FROM edges").await;
 }
+
+/// URSA-220: a stored view with `IS DISTINCT FROM … AND …` gives the same
+/// rows when its database is opened again, over a pattern too.
+#[tokio::test]
+async fn a_view_with_is_distinct_from_reopens_the_same() {
+    let dir = karate_dir();
+    let file = dir.path().join("d.ursa");
+    let edges = dir.path().join("karate_edges.csv");
+    let ctx = open(&file).await;
+    ok(
+        &ctx,
+        &format!(
+            "CREATE VIEW e AS SELECT * FROM '{}';
+             CREATE PROPERTY GRAPH g EDGE TABLES (e SOURCE KEY (src) DESTINATION KEY (dst));
+             CREATE VIEW plain AS
+               SELECT * FROM e WHERE src IS NOT DISTINCT FROM 0 AND dst IS DISTINCT FROM 1 AND dst < 4;
+             CREATE VIEW matched AS SELECT * FROM GRAPH_TABLE (g MATCH (a)-[e]->(b)
+               WHERE a.id IS NOT DISTINCT FROM 0 AND b.id IS DISTINCT FROM 1 AND b.id < 4
+               COLUMNS (a.id AS src, b.id AS dst));",
+            edges.display()
+        ),
+    )
+    .await;
+    drop(ctx);
+    let ctx = open(&file).await;
+    for view in ["plain", "matched"] {
+        assert_eq!(
+            ok(&ctx, &format!("SELECT dst FROM {view} ORDER BY dst")).await,
+            ["dst", "2", "3"],
+            "{view}"
+        );
+    }
+}

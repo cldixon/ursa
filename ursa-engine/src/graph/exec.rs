@@ -108,12 +108,12 @@ use datafusion::physical_plan::{
 use datafusion::physical_planner::{DefaultPhysicalPlanner, ExtensionPlanner, PhysicalPlanner};
 use futures::{FutureExt, TryStreamExt};
 use ursa_core::catalog::Call;
-use ursa_core::{EdgeInterner, IdError, IdMap, NodeOrder, RowSource, Topology};
+use ursa_core::{EdgeInterner, EdgeMask, IdError, IdMap, NodeOrder, RowSource, Topology};
 
 use super::in_order::{in_units, read_ahead, InOrder, UNIT_BYTES};
 use super::index::{
     file_identities, fingerprint, portable_in, BuildInfo, BuildSize, FileIdentity, GraphIndex,
-    IndexCache, IndexHeld, Weights,
+    IndexCache, IndexHeld, KeptEdges, Weights,
 };
 use super::kernels;
 use super::late_ids::IndexSlot;
@@ -513,7 +513,10 @@ fn plan_path_search(
     physical_inputs: &[Arc<dyn ExecutionPlan>],
     unique: Option<KeyNames>,
 ) -> Result<PathSearchExec> {
-    let expected = 2 + usize::from(node.vertices.is_some()) + usize::from(node.targets.is_some());
+    let expected = 2
+        + usize::from(node.vertices.is_some())
+        + usize::from(node.filter.is_some())
+        + usize::from(node.targets.is_some());
     if physical_inputs.len() != expected || logical_inputs.len() != expected {
         return Err(DataFusionError::Internal(format!(
             "PathSearch has {expected} inputs; planned {}",
@@ -527,7 +530,18 @@ fn plan_path_search(
         1,
         unique,
     )?;
-    let starts = 1 + usize::from(vertices.is_some());
+    let mut starts = 1 + usize::from(vertices.is_some());
+    let filter = match &node.filter {
+        Some(filter) => {
+            let edges = weighted_input(logical_inputs[starts], &physical_inputs[starts], 1)?;
+            starts += 1;
+            Some(FilterInput {
+                edges,
+                written: filter.written.clone(),
+            })
+        }
+        None => None,
+    };
     Ok(PathSearchExec::new(
         PathShape {
             edges: Edges {
@@ -537,6 +551,7 @@ fn plan_path_search(
                 fingerprint: fingerprint(logical_inputs[0]),
                 vertices,
             },
+            filter,
             search: node.search,
             known_only: node.known_only,
             number: node.number,
@@ -550,9 +565,22 @@ fn plan_path_search(
     ))
 }
 
+/// The condition a searched path's edges must satisfy (see
+/// [`path_search::EdgeFilter`]).
+#[derive(Debug, Clone)]
+pub(super) struct FilterInput {
+    /// The edge rows, with a weight of 1 where the condition holds and 0
+    /// where it does not.
+    edges: WeightedInput,
+    /// The condition, as written.
+    written: String,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct PathShape {
     pub(super) edges: Edges,
+    /// The condition on the edges, if there is one: its plan is a child.
+    pub(super) filter: Option<FilterInput>,
     pub(super) search: Search,
     pub(super) known_only: bool,
     /// Which search of the lowered pattern it is ([`PathSearchNode`]'s).
@@ -662,11 +690,14 @@ impl PathSearchExec {
         self.shape.number
     }
 
-    /// Whether it searches the index `other` does.
+    /// Whether it searches the index `other` does, and every edge of it: a
+    /// search with a condition on its edges is like no other.
     pub(super) fn same_index(&self, other: &Self) -> bool {
         let (a, b) = (&self.shape.edges, &other.shape.edges);
         let keys = |e: &Edges| e.vertices.as_ref().map(|v| v.fingerprint.clone());
-        a.graph == b.graph
+        self.shape.filter.is_none()
+            && other.shape.filter.is_none()
+            && a.graph == b.graph
             && a.endpoints == b.endpoints
             && a.fingerprint.is_some()
             && a.fingerprint == b.fingerprint
@@ -740,6 +771,9 @@ impl PathSearchExec {
             });
             input
         };
+        if let Some(filter) = &mut shape.filter {
+            filter.edges.plan = children.next().expect("checked above");
+        }
         let starts = children.next().expect("checked above");
         let targets = self.targets.as_ref().and_then(|_| children.next());
         let mut exec = Self::new(shape, input, starts, targets);
@@ -797,6 +831,9 @@ impl DisplayAs for PathSearchExec {
                 ""
             }
         )?;
+        if let Some(filter) = &self.shape.filter {
+            write!(f, ", where={}", filter.written)?;
+        }
         write!(f, "{}", self.shape.columns)?;
         if self.shared.is_some() {
             write!(f, ", shared")?;
@@ -820,6 +857,7 @@ impl ExecutionPlan for PathSearchExec {
             children.push(&self.input);
             children.extend(self.shape.edges.vertices.as_ref().map(|v| &v.plan));
         }
+        children.extend(self.shape.filter.as_ref().map(|f| &f.edges.plan));
         children.push(&self.starts);
         children.extend(self.targets.as_ref());
         children
@@ -931,7 +969,7 @@ impl PathSearchExec {
         let max_paths = crate::options::max_paths(context.session_config());
         let notifier = crate::notices::Notifier::of(context.session_config());
         async move {
-            let index = unweighted_index(&shape.edges, input, &context).await?;
+            let (index, kept) = searched_index(&shape, input, &context).await?;
             if let Some(notice) =
                 path_search::floor_notice(&shape.search, index.topology.n_nodes(), max_paths)
             {
@@ -947,6 +985,7 @@ impl PathSearchExec {
                     &index.topology,
                     &index.ids,
                     &|e| index.edge_row(e),
+                    kept.as_ref().map(|k| &k.mask),
                     &shape.search,
                     &starts,
                     targets.as_ref(),
@@ -2097,6 +2136,7 @@ impl PhysicalOptimizerRule for KeepEdgeOrder {
                     }
                     let mut keys = vec![endpoint_keys(exec.shape.edges.endpoints)];
                     keys.extend(exec.shape.edges.vertices.as_ref().map(|_| vec![0]));
+                    keys.extend(exec.shape.filter.as_ref().map(|f| weighted_keys(&f.edges)));
                     keys.push(vec![0]);
                     // The targets are a set: their order does not matter.
                     keys.extend(exec.targets.as_ref().map(|_| vec![]));
@@ -2356,6 +2396,56 @@ pub(super) async fn unweighted_index(
         }
         None => build.await.map(Arc::new),
     }
+}
+
+/// The index a path search runs on, that of every edge of its edge table,
+/// and the edges its condition keeps, if it has one.
+///
+/// The edges kept are held on the index, under a key of the condition's own
+/// (the plan that evaluates it and the files it reads): the same condition
+/// again reads no edges, and no other query mistakes them for the graph. They
+/// are not stored in a database; there the condition is read again by each
+/// process, over the stored index.
+pub(super) async fn searched_index(
+    shape: &PathShape,
+    input: Arc<dyn ExecutionPlan>,
+    context: &Arc<TaskContext>,
+) -> Result<(Arc<GraphIndex>, Option<Arc<KeptEdges>>)> {
+    let Some(filter) = &shape.filter else {
+        let index = unweighted_index(&shape.edges, input, context).await?;
+        return Ok((index, None));
+    };
+    let key = match &filter.edges.fingerprint {
+        Some(f) => Some(format!(
+            "{f}\n{:?}\n{}",
+            file_identities(&filter.edges.plan, context).await?,
+            filter.written
+        )),
+        None => None,
+    };
+    if let (Some(cache), Some(key)) = (context.session_config().get_extension::<IndexCache>(), &key)
+    {
+        if let Some(index_key) = index_key(&shape.edges, &input, context).await? {
+            if let Some(index) = cache.get(&index_key) {
+                if let Some(kept) = index.kept_edges(key) {
+                    return Ok((index, Some(kept)));
+                }
+            }
+        }
+    }
+    // Read as a weight is, so it lines up with the index's edges, but not
+    // kept or stored as one.
+    let weighted = WeightedInput {
+        fingerprint: None,
+        ..filter.edges.clone()
+    };
+    let (index, weights) = weighted_index(&shape.edges, input, weighted, context).await?;
+    let keep: Vec<bool> = weights[0].iter().map(|&w| w != 0.0).collect();
+    let kept = Arc::new(KeptEdges::new(EdgeMask::from_bools(&keep)));
+    if let Some(key) = key {
+        index.keep_edges(key, Arc::clone(&kept));
+    }
+    Ok((index, Some(kept)))
 }
 
 /// The index and the weight columns, for a node that reads weights (see the

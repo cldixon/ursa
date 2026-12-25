@@ -352,10 +352,6 @@ async fn refusals() {
             "must be one edge between two nodes for now",
         ),
         (
-            "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person)-[k:knows WHERE k.createdate > 1]->{1,2}(b) COLUMNS (a.id))",
-            "a condition on it is not supported yet",
-        ),
-        (
             "SELECT * FROM GRAPH_TABLE (pg MATCH (a:person)-[s:studyat]->{1,2}(b) COLUMNS (a.id))",
             "joins two vertex tables (student and school)",
         ),

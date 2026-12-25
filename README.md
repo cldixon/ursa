@@ -106,7 +106,7 @@ SELECT * FROM GRAPH_TABLE (club
 
 ## Status
 
-Ursa is pre-1.0. The newest release is `ursa-cli` 0.16.0. The SQL surface may still change between minor versions. The [changelog](CHANGELOG.md) records every change.
+Ursa is pre-1.0. The newest release is `ursa-cli` 0.17.0. The SQL surface may still change between minor versions. The [changelog](CHANGELOG.md) records every change.
 
 ## How it is built
 
