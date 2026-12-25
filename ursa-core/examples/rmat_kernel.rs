@@ -125,6 +125,11 @@
 //!     --kernel closeness --edges 10000000 --scale 20 --sample 256
 //! ```
 //!
+//! `--kernel closeness-top-k` and `harmonic-top-k` (URSA-218) are the `--k K`
+//! (10) nodes of highest closeness and harmonic centrality, by weight with
+//! `--weighted`. They print how many nodes reach another, how many were
+//! searched from and how many of those searches ran to the end.
+//!
 //! `--keep P` runs `closeness`, `betweenness` and their weighted forms on a
 //! filtered graph: a mask that keeps P% of the edge rows, seeded (URSA-101).
 //!
@@ -183,16 +188,16 @@ use std::time::Instant;
 
 use ursa_core::algo::{
     algebraic_connectivity, betweenness, betweenness_weighted, bfs_distances, cascade,
-    closeness_directed, closeness_sampled, closeness_weighted_directed, clustering_coefficient,
-    coloring, connected_components_weak, constraint, core_number, dijkstra_distances,
-    distances_masked, edge_support, effective_size, fastrp, fiedler, flow_hierarchy,
-    global_min_cut, independent_set, influence_maximization, k_hop_distances_masked,
-    label_propagation, label_propagation_weighted, leiden, local_bridges, local_efficiency,
-    louvain, maximal_cliques, min_node_cut, random_walk_with, reaching_centrality, rewire,
-    shortest_path, shortest_path_counted, shortest_path_weighted, sir, temporal_reach, trace,
-    triad_census, triangle_count, trophic_incoherence, trophic_levels, truss_number, voterank,
-    Chance, ColoringStrategy, FastRpParams, LeidenObjective, Rmat, SpectralParams, Timetable,
-    WalkOptions,
+    closeness_directed, closeness_sampled, closeness_top_k, closeness_weighted_directed,
+    clustering_coefficient, coloring, connected_components_weak, constraint, core_number,
+    dijkstra_distances, distances_masked, edge_support, effective_size, fastrp, fiedler,
+    flow_hierarchy, global_min_cut, harmonic_top_k, independent_set, influence_maximization,
+    k_hop_distances_masked, label_propagation, label_propagation_weighted, leiden, local_bridges,
+    local_efficiency, louvain, maximal_cliques, min_node_cut, random_walk_with,
+    reaching_centrality, rewire, shortest_path, shortest_path_counted, shortest_path_weighted, sir,
+    temporal_reach, trace, triad_census, triangle_count, trophic_incoherence, trophic_levels,
+    truss_number, voterank, Chance, ColoringStrategy, FastRpParams, LeidenObjective, Rmat,
+    SpectralParams, Timetable, WalkOptions,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, EdgeMask, Topology};
@@ -817,6 +822,16 @@ fn main() {
                 let hash = fnv(e.infections.iter().chain(&e.recoveries).copied());
                 let mean = e.infections.iter().sum::<u64>() as f64 / f64::from(runs);
                 format!("{dir:?}, {runs} runs, {mean} infected, result hash {hash:016x}")
+            }
+            "closeness-top-k" | "harmonic-top-k" => {
+                let (w, k) = (weighted.then_some(&w[..]), k as usize);
+                let top = match kernel.as_str() {
+                    "harmonic-top-k" => harmonic_top_k(&t, w, mask, k, dir),
+                    _ => closeness_top_k(&t, w, mask, k, dir, true),
+                };
+                let score = top.score.iter().map(|s| s.to_bits());
+                let hash = fnv(top.node.iter().map(|&v| u64::from(v)).chain(score));
+                format!("{dir:?}, k {k}, {:?}, result hash {hash:016x}", top.work)
             }
             "voterank" => {
                 let found = voterank(&t, mask, vertices, Some(k), dir);

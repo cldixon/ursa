@@ -31,7 +31,7 @@ use super::slot_weights::{SlotWeighted, WeightedNeighbors};
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// Sources per unweighted pass: one bit of a `u64` each (#422).
-const BATCH: usize = 64;
+pub(super) const BATCH: usize = 64;
 
 /// Where a kernel keeps a node's scratch: one slot per node, at the node's id
 /// ([`EveryNode`]), or one per linked node, at its compact id ([`Linked`]),
@@ -109,7 +109,7 @@ impl<T> ScratchPool<T> {
 }
 
 /// The graph the unweighted passes walk: nodes named by scratch slot.
-trait PassGraph: Sync {
+pub(super) trait PassGraph: Sync {
     /// How many slots there are.
     fn n_slots(&self) -> usize;
     /// Call `f` with the slot of each neighbour of the node at slot `v`.
@@ -117,10 +117,10 @@ trait PassGraph: Sync {
 }
 
 /// The topology as it is: a slot per node, at the node's id.
-struct Whole<'a> {
-    topo: &'a Topology,
-    mask: Option<&'a EdgeMask>,
-    dir: Direction,
+pub(super) struct Whole<'a> {
+    pub(super) topo: &'a Topology,
+    pub(super) mask: Option<&'a EdgeMask>,
+    pub(super) dir: Direction,
 }
 
 impl PassGraph for Whole<'_> {
@@ -142,14 +142,14 @@ impl PassGraph for Whole<'_> {
 /// own work on each edge, and the passes visit each edge many times, so the
 /// ids are looked up once and kept: 4 bytes per edge, used when that is less
 /// than the scratch it saves ([`copy_pays`], URSA-82).
-struct CompactAdjacency {
+pub(super) struct CompactAdjacency {
     offsets: Vec<usize>,
     targets: Vec<u32>,
 }
 
 impl CompactAdjacency {
     /// `edges` is how many neighbours there are to copy, or more.
-    fn of(
+    pub(super) fn of(
         topo: &Topology,
         mask: Option<&EdgeMask>,
         dir: Direction,
@@ -183,7 +183,7 @@ impl PassGraph for CompactAdjacency {
 
 /// How many neighbours the passes read along `dir`: the kept edges, twice over
 /// for `Both`.
-fn pass_edges(topo: &Topology, mask: Option<&EdgeMask>, dir: Direction) -> usize {
+pub(super) fn pass_edges(topo: &Topology, mask: Option<&EdgeMask>, dir: Direction) -> usize {
     let kept = mask.map_or(topo.n_edges(), |m| m.n_kept());
     kept * if dir == Direction::Both { 2 } else { 1 }
 }
@@ -192,7 +192,7 @@ fn pass_edges(topo: &Topology, mask: Option<&EdgeMask>, dir: Direction) -> usize
 /// 4 bytes per neighbour and 8 per linked node, and scratch per linked node
 /// saves 16 bytes per isolated node on every thread. The results are the same
 /// either way, so the thread count may decide.
-fn copy_pays(linked: &Linked, edges: usize) -> bool {
+pub(super) fn copy_pays(linked: &Linked, edges: usize) -> bool {
     let copy = 4 * edges + 8 * linked.len();
     let saved = 16 * linked.n_isolated() * current_num_threads();
     saved > copy
@@ -266,7 +266,7 @@ pub(super) enum Fold {
 
 impl Fold {
     /// Closeness over `topo`, scaled when `wf_improved`.
-    fn closeness(topo: &Topology, wf_improved: bool) -> Fold {
+    pub(super) fn closeness(topo: &Topology, wf_improved: bool) -> Fold {
         if wf_improved {
             Fold::Scaled {
                 others: topo.n_nodes().saturating_sub(1) as f64,
@@ -513,7 +513,7 @@ const COUNT_PLAIN: usize = 16;
 /// holds bit `j` of every counter), so one word costs a few word operations
 /// however many of its bits are set, and the counts are read out once per
 /// level (URSA-82). The counts are the same integers either way.
-fn count_bits(level: &[(u32, u64)], found: &mut [u32; BATCH]) {
+pub(super) fn count_bits(level: &[(u32, u64)], found: &mut [u32; BATCH]) {
     if level.len() < COUNT_PLAIN {
         for &(_, word) in level {
             let mut bits = word;
@@ -782,7 +782,7 @@ fn closeness_weighted_one<S: NodeSlots>(
 /// eventually settled), so sorting it visits the same nodes in the same order.
 /// When most nodes were reached, the plain scan is cheaper than the sort; which
 /// of the two runs changes no bit, so the slot count may decide it.
-fn for_each_reached(
+pub(super) fn for_each_reached(
     dist: &TentativeDistances,
     touched: &mut [u32],
     u: u32,

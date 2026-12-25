@@ -37,7 +37,7 @@ Parameters are named, and every one has a default: `pagerank(karate, damping => 
 
 What there is:
 
-- **Centrality:** `pagerank`, `degree`, `strength` (weighted degree), `betweenness`, `closeness`, `harmonic`, `eigenvector`, `katz`, `hits` (hubs and authorities), and `edge_betweenness` for edges (below). `betweenness_subset` and `edge_betweenness_subset` count only the paths between two sets of nodes, and `group_betweenness` scores a set as one ([below](#betweenness-between-two-sets)). [Normalized scores](#normalized-scores) compare across graphs.
+- **Centrality:** `pagerank`, `degree`, `strength` (weighted degree), `betweenness`, `closeness`, `harmonic`, `eigenvector`, `katz`, `hits` (hubs and authorities), and `edge_betweenness` for edges (below). `closeness_top_k` and `harmonic_top_k` find only the highest scores, on graphs too large to score every node ([below](#the-most-central-nodes-of-a-large-graph)). `betweenness_subset` and `edge_betweenness_subset` count only the paths between two sets of nodes, and `group_betweenness` scores a set as one ([below](#betweenness-between-two-sets)). [Normalized scores](#normalized-scores) compare across graphs.
 - **Communities and components:** `leiden`, `louvain`, `label_propagation` and `connected_components`, and two that score communities from anywhere, `modularity` and `community_stats` ([below](#communities)).
 - **Structure:** `triangle_count`, `clustering_coefficient` (weighted too) and `avg_neighbor_degree`.
 - **Dense groups:** `edge_support` and `truss_number` for edges, `core_number` for nodes, and `maximal_cliques` ([below](#dense-groups)).
@@ -111,7 +111,7 @@ LIMIT 3;
 
 The weight can be any expression over the edge columns, such as `weight => log10(1 + weight)`. Weights must be non-negative and not null. The graph index does not depend on the weight, so trying several weightings reuses one index.
 
-What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz`, `louvain`, `leiden`, `label_propagation`, `constraint`, `effective_size`, `algebraic_connectivity`, `fiedler`, `trophic_level`, `trophic_incoherence`, `modularity`, `community_stats` and `fastrp` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `betweenness_subset`, `edge_betweenness_subset`, `group_betweenness`, `closeness`, `harmonic`, `shortest_path`, `k_shortest_paths`, `all_shortest_paths` and `distances`. `flow_hierarchy` adds up what flows along the edges on no cycle. `cascade`, `cascade_size` and `influence_maximization` read it as a probability, between 0 and 1. `spanning_tree` adds its edges' weights up: a cost to keep low, or with `objective => 'max'` a strength to keep high. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
+What a weight means depends on the function. PageRank, `strength`, `eigenvector`, `katz`, `louvain`, `leiden`, `label_propagation`, `constraint`, `effective_size`, `algebraic_connectivity`, `fiedler`, `trophic_level`, `trophic_incoherence`, `modularity`, `community_stats` and `fastrp` read it as a strength: a heavier edge is a stronger tie. The functions that add weights up along paths read it as a distance: a heavier edge is a longer one. These are `betweenness`, `edge_betweenness`, `betweenness_subset`, `edge_betweenness_subset`, `group_betweenness`, `closeness`, `harmonic`, `closeness_top_k`, `harmonic_top_k`, `shortest_path`, `k_shortest_paths`, `all_shortest_paths` and `distances`. `flow_hierarchy` adds up what flows along the edges on no cycle. `cascade`, `cascade_size` and `influence_maximization` read it as a probability, between 0 and 1. `spanning_tree` adds its edges' weights up: a cost to keep low, or with `objective => 'max'` a strength to keep high. A co-appearance count is a strength, so for betweenness turn it into a distance with `1.0 / weight`:
 
 ```sql
 SELECT id, round(betweenness, 1) AS betweenness
@@ -366,6 +366,37 @@ ursa: closeness() is an estimate from 39 of 77 nodes: at 95% confidence, a node 
 - **Close scores can swap places.** On a network where most of the leading scores are within a percent or two of each other, a sample of 1,000 finds about two thirds of the exact top 100. To rank the most central nodes, take more candidates from the estimate than you need.
 
 `sample => 1.0` is the exact score, without a notice.
+
+### The most central nodes of a large graph
+
+`closeness` searches the graph from every node, which on millions of nodes takes hours. Often only the top of the list matters. `closeness_top_k` returns the `k` nodes of highest closeness with their exact scores, and gives up on a node as soon as its score cannot be among the `k` best:
+
+```sql
+SELECT rank, id, round(closeness, 4) AS closeness
+FROM closeness_top_k(karate, k => 5, direction => 'both')
+ORDER BY rank;
+```
+
+```text
+┌───────┬───────┬───────────┐
+│ rank  │  id   │ closeness │
+│ Int64 │ Int64 │  Float64  │
+├───────┼───────┼───────────┤
+│     1 │     0 │     0.569 │
+│     2 │     2 │    0.5593 │
+│     3 │    33 │      0.55 │
+│     4 │    31 │     0.541 │
+│     5 │     8 │    0.5156 │
+└───────┴───────┴───────────┘
+```
+
+These are the rows of `closeness(karate, direction => 'both')` ordered by score, down to the last bit of each. A tie goes to the first in the graph's node order, so the rows are the same on every run and any number of threads. `harmonic_top_k` does the same for `harmonic`. Both take their function's `weight`, `direction` and, for closeness, `wf_improved`.
+
+- **When to use which.** For the most central nodes, use `closeness_top_k`: it is exact. For a score for every node of a large graph, to join, average or plot, use `closeness(g, sample => ...)` (above): it is an estimate, and near the top, where scores are close together, its order can be wrong. On a graph of up to some ten thousand nodes, plain `closeness` is quick enough for both.
+- **How much it saves** depends on the graph. Where a few nodes stand out, as in most social and web networks, nearly every node is ruled out by its neighbourhood alone: on a random graph with hubs (R-MAT, 1 million nodes, 10 million edges, read both ways) the top 10 take 15 seconds on 4 cores and the top 100 take 16, where `closeness` takes 47 minutes. Where most nodes score about the same, much less is ruled out, and it can take minutes or, at worst, about as long as `closeness`: a grid, a road network, or a large directed graph with edges placed evenly at random. With a `weight` less is ruled out too.
+- **A disconnected graph:** the scores are `closeness`' own, so with the default scaling a node of a small component ranks low. With `wf_improved => false` it can come first.
+- **Isolated nodes** score 0 and come last: they appear only when `k` is larger than the number of nodes that reach another. With `k` at the number of nodes or above, every node has a row.
+- **Self-loops and parallel edges** change nothing. With a weight, the lightest of parallel edges counts.
 
 ## Strength, eigenvector and Katz
 

@@ -8,7 +8,8 @@
 //! `triad_census`, `betweenness_subset`, `edge_betweenness_subset`,
 //! `group_betweenness`, `maximal_cliques`, `rewire`, `temporal_reach`,
 //! `earliest_arrival`, `cascade`, `cascade_size`, `sir`,
-//! `influence_maximization` and `voterank`.
+//! `influence_maximization`, `voterank`, `closeness_top_k` and
+//! `harmonic_top_k`.
 //!
 //! A traversal returns rows of its own (reached pairs, path edges, walk
 //! steps), not one row per node, and some of its parameters are sets of node
@@ -104,6 +105,10 @@
 //! simulate something moving through the graph, from seeds or to find them;
 //! the first and the last draw the same edges for one seed. `voterank` ranks
 //! spreaders without a simulation, and returns only those it elects.
+//!
+//! `closeness_top_k` and `harmonic_top_k` (URSA-218) return the first rows of
+//! the catalog's `closeness` and `harmonic`, ordered, without scoring every
+//! node. They are not an option of those, whose rows are one per node.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -119,16 +124,17 @@ use datafusion::arrow::row::{Row, RowConverter, SortField};
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::{
     all_shortest_paths, betweenness_subset, bipartite_projection, bipartite_sets, cascade,
-    cascade_sizes, community_totals, distances_from_set_masked, dyad_census, earliest_arrival,
-    edge_betweenness_subset, edge_rows, find_cycle, global_min_cut, group_betweenness,
-    induced_edges, influence_maximization, k_hop_distances_masked, k_hop_from_set_masked,
-    k_shortest_paths, longest_path, max_flow_between, max_flow_edges_between, max_matching,
-    maximal_cliques, min_node_cut, mixing_matrix, nearest_seeds_masked, node_similarity,
-    pair_similarity, personalized_pagerank, random_walk_with, rewire, rich_club,
-    shortest_path_masked, shortest_path_weighted_with_cost_masked, sir, symmetric_view,
-    symmetric_view_weighted, temporal_reach, topological_sort, triad_census, undirected_edge_rows,
-    voterank, Chance, Cyclic, FlowError, NotBipartite, OutOfMemory, PageRankParams,
-    ProjectionMetric, SimilarityLimits, SimilarityMetric, Timetable, TooManyCliques, WalkOptions,
+    cascade_sizes, closeness_top_k, community_totals, distances_from_set_masked, dyad_census,
+    earliest_arrival, edge_betweenness_subset, edge_rows, find_cycle, global_min_cut,
+    group_betweenness, harmonic_top_k, induced_edges, influence_maximization,
+    k_hop_distances_masked, k_hop_from_set_masked, k_shortest_paths, longest_path,
+    max_flow_between, max_flow_edges_between, max_matching, maximal_cliques, min_node_cut,
+    mixing_matrix, nearest_seeds_masked, node_similarity, pair_similarity, personalized_pagerank,
+    random_walk_with, rewire, rich_club, shortest_path_masked,
+    shortest_path_weighted_with_cost_masked, sir, symmetric_view, symmetric_view_weighted,
+    temporal_reach, topological_sort, triad_census, undirected_edge_rows, voterank, without_nodes,
+    Chance, Cyclic, FlowError, NotBipartite, OutOfMemory, PageRankParams, ProjectionMetric,
+    SimilarityLimits, SimilarityMetric, Timetable, TooManyCliques, WalkOptions,
     GLOBAL_CUT_MAX_WORK, MAX_HOPS_SUPPORTED, TRIADS,
 };
 use ursa_core::catalog::{
@@ -1958,7 +1964,72 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
         ],
         strict_ids: true,
     },
+    TraversalSpec {
+        name: "closeness_top_k",
+        summary: "The k nodes of highest closeness centrality and their exact scores, without \
+                  scoring every node: one (rank, id, closeness) row per node, ordered by rank, \
+                  from 1. The rows are the first k of closeness() with the same options, ordered \
+                  by score: the same values to the bit, a tie going to the first in the graph's \
+                  node order. A node's search stops as soon as its score cannot be among the k \
+                  best. Fewer than k rows when the graph has fewer nodes; a node that reaches \
+                  nothing scores 0 and comes last.",
+        networkx: Some(
+            "nx.closeness_centrality(G.reverse()) (in: on G; both: on U), the k largest",
+        ),
+        params: &[
+            TOP_K,
+            LENGTH,
+            DIRECTION,
+            param(
+                "wf_improved",
+                TraversalParamType::Param(ParamType::Bool),
+                Some(Value::Bool(true)),
+                "Scale by the share of the other nodes reached; false gives reachable / sum of \
+                 distances, under which a node that reaches one neighbour scores 1.",
+            ),
+        ],
+        outputs: &[
+            out("rank", OutputType::Int64, None),
+            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+            out(
+                "closeness",
+                OutputType::Float64,
+                Some(provenance::ROLE_METRIC),
+            ),
+        ],
+        strict_ids: true,
+    },
+    TraversalSpec {
+        name: "harmonic_top_k",
+        summary: "The k nodes of highest harmonic centrality and their exact scores, without \
+                  scoring every node: one (rank, id, harmonic) row per node, ordered by rank, \
+                  from 1. The rows are the first k of harmonic() with the same options, ordered \
+                  by score, as closeness_top_k()'s are of closeness().",
+        networkx: Some(
+            "nx.harmonic_centrality(G.reverse()) (in: on G; both: on U), the k largest",
+        ),
+        params: &[TOP_K, LENGTH, DIRECTION],
+        outputs: &[
+            out("rank", OutputType::Int64, None),
+            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+            out(
+                "harmonic",
+                OutputType::Float64,
+                Some(provenance::ROLE_METRIC),
+            ),
+        ],
+        strict_ids: true,
+    },
 ];
+
+/// How many rows `closeness_top_k` and `harmonic_top_k` return.
+const TOP_K: TraversalParam = param(
+    "k",
+    TraversalParamType::Param(ParamType::Count),
+    Some(Value::UInt(10)),
+    "How many nodes to return.",
+)
+.within(Range::at_least(1.0));
 
 /// The window of the functions over timestamped edges.
 const WINDOW_START: TraversalParam = param(
@@ -2298,6 +2369,15 @@ pub enum Traversal {
         k: Option<u32>,
         direction: Direction,
     },
+    ClosenessTopK {
+        k: u32,
+        direction: Direction,
+        wf_improved: bool,
+    },
+    HarmonicTopK {
+        k: u32,
+        direction: Direction,
+    },
     TemporalReach {
         direction: Direction,
         window: Window,
@@ -2404,6 +2484,8 @@ impl Traversal {
             Traversal::Sir { .. } => "sir",
             Traversal::InfluenceMaximization { .. } => "influence_maximization",
             Traversal::VoteRank { .. } => "voterank",
+            Traversal::ClosenessTopK { .. } => "closeness_top_k",
+            Traversal::HarmonicTopK { .. } => "harmonic_top_k",
         };
         lookup(name).expect("every traversal has a spec")
     }
@@ -2446,7 +2528,9 @@ impl Traversal {
             | (Traversal::CascadeSize { direction, .. }, "direction")
             | (Traversal::Sir { direction, .. }, "direction")
             | (Traversal::InfluenceMaximization { direction, .. }, "direction")
-            | (Traversal::VoteRank { direction, .. }, "direction") => {
+            | (Traversal::VoteRank { direction, .. }, "direction")
+            | (Traversal::ClosenessTopK { direction, .. }, "direction")
+            | (Traversal::HarmonicTopK { direction, .. }, "direction") => {
                 Value::Str(direction_name(*direction))
             }
             (Traversal::GroupBetweenness { normalized, .. }, "normalized") => {
@@ -2533,7 +2617,12 @@ impl Traversal {
             | (Traversal::CascadeSize { runs: n, .. }, "runs")
             | (Traversal::Sir { runs: n, .. }, "runs")
             | (Traversal::InfluenceMaximization { runs: n, .. }, "runs")
-            | (Traversal::InfluenceMaximization { k: n, .. }, "k") => Value::UInt(u64::from(*n)),
+            | (Traversal::InfluenceMaximization { k: n, .. }, "k")
+            | (Traversal::ClosenessTopK { k: n, .. }, "k")
+            | (Traversal::HarmonicTopK { k: n, .. }, "k") => Value::UInt(u64::from(*n)),
+            (Traversal::ClosenessTopK { wf_improved, .. }, "wf_improved") => {
+                Value::Bool(*wf_improved)
+            }
             (Traversal::Cascade { seed: s, .. }, "seed")
             | (Traversal::CascadeSize { seed: s, .. }, "seed")
             | (Traversal::Sir { seed: s, .. }, "seed")
@@ -3148,6 +3237,15 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             k: optional_count("k"),
             direction: direction("direction"),
         },
+        "closeness_top_k" => Traversal::ClosenessTopK {
+            k: count("k"),
+            direction: direction("direction"),
+            wf_improved: get("wf_improved") == Value::Bool(true),
+        },
+        "harmonic_top_k" => Traversal::HarmonicTopK {
+            k: count("k"),
+            direction: direction("direction"),
+        },
         other => unreachable!("no traversal {other}"),
     })
 }
@@ -3653,6 +3751,38 @@ pub(crate) fn batch_masked(
             let elected = voterank(topology, mask, n_kept(), k, direction);
             let rank = (1..=elected.len() as i64).collect();
             (elected.len(), vec![int(rank), node(elected)])
+        }
+        Traversal::ClosenessTopK { k, direction, .. }
+        | Traversal::HarmonicTopK { k, direction } => {
+            let run = |t: &Topology, w: Option<&[f64]>, m: Option<&EdgeMask>| match *traversal {
+                Traversal::ClosenessTopK { wf_improved, .. } => {
+                    closeness_top_k(t, w, m, k as usize, direction, wf_improved)
+                }
+                _ => harmonic_top_k(t, w, m, k as usize, direction),
+            };
+            let top = match left_out.and_then(|l| l.keep.as_ref()) {
+                // The graph closeness() runs over, so that a score counts the
+                // same nodes and adds in the same order.
+                Some(keep) => {
+                    let sub = without_nodes(topology, keep, mask);
+                    let weights: Option<Vec<f64>> =
+                        weights.map(|w| sub.edges.iter().map(|&e| w[e as usize]).collect());
+                    let mut top = run(&sub.topology, weights.as_deref(), None);
+                    for v in &mut top.node {
+                        *v = sub.nodes[*v as usize];
+                    }
+                    top
+                }
+                None => run(topology, weights, mask),
+            };
+            (
+                top.node.len(),
+                vec![
+                    int((1..=top.node.len() as i64).collect()),
+                    node(top.node),
+                    Box::new(move || Arc::new(Float64Array::from(top.score))),
+                ],
+            )
         }
         Traversal::PersonalizedPageRank {
             damping,

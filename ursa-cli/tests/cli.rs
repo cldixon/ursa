@@ -1421,6 +1421,8 @@ cascade_size,traversal,8,out in both
 sir,traversal,9,out in both
 influence_maximization,traversal,8,out in both
 voterank,traversal,4,out in both
+closeness_top_k,traversal,6,out in both
+harmonic_top_k,traversal,5,out in both
 algorithms,combinator,3,\"\"
 erdos_renyi,generator,5,\"\"
 barabasi_albert,generator,3,\"\"
