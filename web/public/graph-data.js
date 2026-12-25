@@ -212,6 +212,54 @@ export function drawingOf(result, skipped = 0) {
 }
 
 /**
+ * `graph` (drawingOf's) with the marks the page gives it over the result's
+ * own (URSA-30: a metric run beside the drawing), and itself: {size: {by,
+ * values: key → number}, color: {by, values: key → category, nameOf(category)}},
+ * each or null. They take the place of SIZE BY's and COLOR BY's, legend and
+ * all; the inspector says them with the node's other values. `categories` is
+ * the coloured ones, in the legend's order. A grouped drawing keeps its own.
+ */
+export function dressed(graph, marks) {
+  if (!marks || graph.grouped) return graph;
+  const { size, color } = marks;
+  const keyOf = (i) => String(graph.ids.get(i));
+  if (size) {
+    graph.sizeBy = size.by;
+    graph.size = Float32Array.from({ length: graph.n }, (_, i) => size.values.get(keyOf(i)) ?? NaN);
+  }
+  if (color) {
+    // The largest categories first, of the nodes shown.
+    const counts = new Map();
+    let missing = 0;
+    for (let i = 0; i < graph.n; i++) {
+      if (graph.removed[i] & 1) continue;
+      const c = color.values.get(keyOf(i));
+      if (c === undefined) missing++;
+      else counts.set(c, (counts.get(c) ?? 0) + 1);
+    }
+    const order = [...counts].sort((a, b) => b[1] - a[1]);
+    const top = order.slice(0, MAX_CATEGORIES);
+    const at = new Map(top.map(([c], i) => [c, i]));
+    graph.colorBy = color.by;
+    graph.color = Uint32Array.from({ length: graph.n }, (_, i) => at.get(color.values.get(keyOf(i))) ?? MAX_CATEGORIES);
+    graph.categories = top.map(([c]) => c);
+    graph.colorLabels = top.map(([c]) => color.nameOf?.(c) ?? c);
+    graph.colorCounts = top.map(([, n]) => n);
+    graph.colorOther = order.slice(MAX_CATEGORIES).reduce((n, [, m]) => n + m, 0);
+    graph.colorMissing = missing;
+  }
+  const own = graph.valuesOf;
+  graph.valuesOf = (i) => {
+    const said = own(i).filter(([name]) => name !== size?.by && name !== color?.by);
+    const [s, c] = [size?.values.get(keyOf(i)), color?.values.get(keyOf(i))];
+    if (s !== undefined) said.push([size.by, String(Number(s.toPrecision(6)))]);
+    if (c !== undefined) said.push([color.by, color.nameOf?.(c) ?? c]);
+    return said;
+  };
+  return graph;
+}
+
+/**
  * What `result` was drawn as, by its provenance: the rule, the graph, the
  * columns read and the rule's notes. "a path on karate (members, ties)",
  * "nodes of karate (id, pagerank, community)", "edges (src, dst)", "the graph

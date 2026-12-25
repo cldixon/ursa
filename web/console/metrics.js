@@ -283,6 +283,20 @@ const plural = (n, one) => `${number(n)} ${n === 1 ? one : `${one}s`}`;
 /** A density: three significant digits, and no exponent until it needs one. */
 const dense = (d) => (d === null ? "–" : d === 0 ? "0" : d < 1e-6 ? d.toExponential(2) : String(Number(d.toPrecision(3))));
 
+/** A button that copies `sql`, the query of `what`, and says so with `say(text)`; "" where there is none. */
+export function copier(what, sql, say) {
+  if (!sql) return "";
+  const b = el("button", "mx-copy", { type: "button", "aria-label": `Copy SQL: ${what}`, title: `Copy SQL\n\n${sql}`, "data-figure": what });
+  b.innerHTML = COPY;
+  b.addEventListener("click", async () => {
+    const done = await navigator.clipboard.writeText(`${sql};`).then(() => true, () => false);
+    say(done ? `Copied the SQL for ${what}` : "Could not copy");
+    b.classList.toggle("copied", done);
+    setTimeout(() => b.classList.remove("copied"), 1400);
+  });
+  return b;
+}
+
 /**
  * The section in `mount`, hidden while no graph is shown: see the top of
  * this file. `onChange({nodes, edges} | null)` hears what is shown, as soon
@@ -380,26 +394,14 @@ export function mountMetrics(mount, { results, paired, session, onChange = () =>
 
   // ---------------------------------------------------------------- drawing it
 
-  /** A button that copies `sql`, the query of `what`; nothing where there is none. */
-  function copier(what, sql) {
-    if (!sql) return "";
-    const b = el("button", "mx-copy", { type: "button", "aria-label": `Copy SQL: ${what}`, title: `Copy SQL\n\n${sql}`, "data-figure": what });
-    b.innerHTML = COPY;
-    b.addEventListener("click", async () => {
-      const done = await navigator.clipboard.writeText(`${sql};`).then(() => true, () => false);
-      live.textContent = done ? `Copied the SQL for ${what}` : "Could not copy";
-      b.classList.toggle("copied", done);
-      setTimeout(() => b.classList.remove("copied"), 1400);
-    });
-    return b;
-  }
+  const said = (text) => (live.textContent = text);
 
   /** One figure's line: its name, its value (and what is beside it), its SQL. */
   function line(name, value, { note = "", sql = null, title = "" } = {}) {
     const row = el("div", "mx-line", { "data-figure": name });
     const dd = el("dd");
     dd.append(el("span", "mx-value", {}, value), note);
-    row.append(el("dt", "", title ? { title } : {}, name), dd, copier(name, sql));
+    row.append(el("dt", "", title ? { title } : {}, name), dd, copier(name, sql, said));
     return row;
   }
 
@@ -427,7 +429,7 @@ export function mountMetrics(mount, { results, paired, session, onChange = () =>
   function group(name, sql, ...content) {
     const box = el("div", "mx-group", { "data-figure": name });
     const head = el("h4", "mx-group-head");
-    head.append(el("span", "", {}, name), copier(name, sql));
+    head.append(el("span", "", {}, name), copier(name, sql, said));
     box.append(head, ...content);
     return box;
   }

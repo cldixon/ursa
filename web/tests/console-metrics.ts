@@ -17,6 +17,10 @@
 //   tabs open, coloured by a query's column, a table's and an algorithm;
 // - none of it is in the Record, and what the graph has beyond the view is
 //   counted when asked for, as the user's own query;
+// - a metric of the whole graph (rank.js) runs as the user's own query, once,
+//   is listed in the order its SQL gives, selects a node, sizes and colours
+//   the drawing (with its legend) without drawing it again, through an
+//   expand, an undo and another tab; its error and its Cancel are said;
 // - it hides when a node is selected, folds, and stays folded across a
 //   reload; the keyboard reaches it with `i`;
 // - in the log layout, the canvas's corner line says the counts and opens to it;
@@ -215,6 +219,81 @@ await ev(() => (window as any).ursaConsole.results.tabs()[0].select());
 await settled();
 check((await figures()).graph === "g1" && (await read()).lines.nodes === "34 of 34" && Boolean((await read()).bars.club), "with several graph tabs, the figures are of the one shown", JSON.stringify((await figures()).graph));
 
+// ---------------------------------------------------------------- a metric of the graph, ranked
+
+const rank = page.locator("#inspector .rk");
+const ranked = (): Promise<any> => ev(() => (window as any).ursaConsole.inspector.rank.state());
+const rows = () => ev(() => [...document.querySelectorAll("#inspector .rk-row")].map((r) => [(r.querySelector(".rk-key") ?? r.querySelector(".rk-name"))!.textContent, r.querySelector(".rk-value")!.textContent, r.getAttribute("aria-disabled") ?? "", r.getAttribute("aria-label")]));
+const runMetric = async (id: string) => {
+  await rank.locator(".rk-select").selectOption(id);
+  await rank.locator(".rk-run").click();
+  await until((id) => {
+    const s = (window as any).ursaConsole.inspector.rank.state();
+    return s && !s.running && (s.metric === id || s.error);
+  }, id);
+};
+const legendText = () => ev(() => (document.querySelector("#results-graph-legend") as HTMLElement).innerText.replace(/\s+/g, " ").trim());
+const looks = (): Promise<any> => ev(() => { const v = (window as any).ursaConsole.results.pane().view(); const s = v.snapshotState(); return { camera: [...s.camera].join(), at: [...s.positions.slice(0, 4)].join(), n: s.nodes }; });
+const sizeMark = rank.locator(".rk-mark");
+
+const unranked = (await recorded()).length;
+await runMetric("pagerank");
+const ranking = (await recorded()).slice(unranked);
+check(ranking.length === 1 && /^query SELECT id, pagerank FROM pagerank\(karate/.test(ranking[0]), "a metric runs once, as your own query in the Record", JSON.stringify(ranking));
+await ev(() => navigator.clipboard.writeText(""));
+await rank.locator(".mx-copy").click();
+await until(async () => (await navigator.clipboard.readText()) !== "", undefined, 5_000);
+const sqlRows = await rowsOf(await ev(() => navigator.clipboard.readText()));
+const listed = await rows();
+check(listed.length === 10 && JSON.stringify(listed.map((r) => r[0])) === JSON.stringify(sqlRows.slice(0, 10).map((r) => String(r.id))) && Number(listed[0][1]) === Number(sqlRows[0].pagerank.toPrecision(3)), "its list is what its SQL gives, in order", JSON.stringify(listed.slice(0, 3)));
+await rank.locator(".mx-link").click();
+check((await rows()).length === 34, "and shows the rest when asked");
+
+const beforeMark = await looks();
+const marking = (await recorded()).length;
+await sizeMark.click();
+check((await ranked()).size === "pagerank" && /size: pagerank/.test(await legendText()) && (await sizeMark.getAttribute("aria-pressed")) === "true", "it sizes the nodes, and the legend says so", await legendText());
+check(JSON.stringify(await looks()) === JSON.stringify(beforeMark) && (await recorded()).length === marking, "with nothing drawn again, nor recorded");
+await runMetric("betweenness");
+check(/size: betweenness/.test(await legendText()), "another metric takes its place", await legendText());
+const own = await legendText();
+await runMetric("community");
+check(/colour: club/.test(await legendText()) && /size: betweenness/.test(await legendText()), "communities leave the colours be until asked", await legendText());
+await sizeMark.click();
+const groupsListed = await rows();
+const louvain = await rowsOf("SELECT louvain, count(*) AS n FROM louvain(karate, seed => 1) GROUP BY louvain ORDER BY n DESC");
+check(/colour: community/.test(await legendText()) && JSON.stringify(groupsListed.map((r) => r[1])) === JSON.stringify(louvain.map((r) => String(r.n))), "then colour the nodes, listed by size", `${await legendText()} ${JSON.stringify(groupsListed.map((r) => r[3]))}`);
+await sizeMark.click();
+check((await legendText()) === own, "and pressed again, give the drawing's own back", await legendText());
+await sizeMark.click();
+
+// Through the steps of the drawing, and another tab.
+await ev(() => (window as any).ursaConsole.results.tabs()[1].select());
+await settled();
+check((await ranked()) === null && !/community|betweenness/.test(await legendText()) && (await rows()).length === 0, "another tab has its own metric", await legendText());
+await runMetric("degree");
+await sizeMark.click();
+const beyond = (await rows()).filter((r) => r[2]);
+const inView = nodesOf(await read());
+check(/size: degree/.test(await legendText()), "which can size it too");
+await draw(".hide 0");
+await draw(".undo");
+check(/size: degree/.test(await legendText()) && nodesOf(await read()) === inView, "its sizes stay through a step and its undo", await legendText());
+check(beyond.every((r) => /not in this view$/.test(r[3]!)), "a node that is not drawn says so", JSON.stringify(beyond));
+await ev(() => (window as any).ursaConsole.results.tabs()[0].select());
+await settled();
+await until(() => /community/.test((document.querySelector("#results-graph-legend") as HTMLElement).innerText));
+check(/size: betweenness/.test(await legendText()) && /colour: community/.test(await legendText()), "and the first tab gets its own back", await legendText());
+
+await runMetric("degree");
+const [hub] = await rows();
+await rank.locator(".rk-row").first().click();
+check(await ev((key) => { const i = (window as any).ursaConsole.results.pane().view().info(); return i.selection.length === 1 && String(i.picked.id) === key && document.activeElement?.tagName === "CANVAS"; }, hub[0]!), "a row selects its node, and the keyboard goes to the view", JSON.stringify(hub));
+const inspectorText = await page.locator("#inspector").innerText();
+check(/degree/.test(inspectorText) && !(await rank.isVisible()), "whose own panel is shown");
+await page.keyboard.press("Escape");
+check(await until(() => (document.querySelector("#inspector .rk") as HTMLElement).checkVisibility()) && (await rows()).length === 10, "and cleared, the list is back");
+
 // ---------------------------------------------------------------- the whole graph, counted when asked for
 
 // (karate's are known: it was drawn whole. Another graph's are not.)
@@ -234,7 +313,7 @@ check(counted.nodes === `${nodesOf(hop)} of 34` && counted.edges.endsWith(" of 7
 const canvas = page.locator("#results-graph-stage canvas");
 await canvas.focus();
 await page.keyboard.press("i");
-check(await ev(() => document.activeElement?.classList.contains("mx-toggle") ?? false), "i in the graph goes to the metrics");
+check(await ev(() => document.activeElement?.classList.contains("rk-select") ?? false), "i in the graph goes to the metrics");
 await page.keyboard.press("Escape");
 check(await ev(() => document.activeElement?.tagName === "CANVAS"), "and Esc goes back");
 await draw(".find 16");
@@ -301,6 +380,22 @@ const large = await read();
 check(large.lines.edges === "200,001" && large.lines.density === undefined && !large.bars.degree, "over 200,000 edges, only the counts are there", JSON.stringify(large));
 await link2.click();
 check(await until(() => Boolean((window as any).ursaConsole.inspector.metrics.state()?.figures), undefined, 60_000) && Boolean((await read()).lines.components), "until the rest is asked for", JSON.stringify((await read()).lines));
+
+check(await rank.locator(".rk-run").isDisabled() && /property graph/.test(await rank.innerText()), "a query's edges have no metric to run, and it says why", await rank.innerText());
+
+// Cancelled, and failed: on a graph large enough to be caught at it.
+await rowsOf("CREATE VIEW spots AS SELECT value AS id FROM generate_series(0, 29999)");
+await rowsOf("CREATE PROPERTY GRAPH big VERTEX TABLES (spots KEY (id)) EDGE TABLES (more SOURCE KEY (src) REFERENCES spots (id) DESTINATION KEY (dst) REFERENCES spots (id))");
+await ev(() => (window as any).ursaConsole.results.command(".graph SELECT * FROM hop(big, seeds => [1], steps => 1, direction => 'both')"));
+await settled();
+await rank.locator(".rk-select").selectOption("betweenness");
+await rank.locator(".rk-run").click();
+check(await until(() => document.querySelector("#inspector .rk-run")!.textContent === "Cancel"), "while it runs, Run is Cancel");
+await rank.locator(".rk-run").click();
+check((await until(() => (window as any).ursaConsole.inspector.rank.state()?.running === false)) && (await rows()).length === 0 && (await ranked()).error === null, "cancelled, it lists nothing", JSON.stringify(await ranked()));
+await rowsOf("DROP PROPERTY GRAPH big");
+await runMetric("degree");
+check(/Could not run Degree: /.test(await rank.innerText()) && (await rank.locator(".rk-run").innerText()) === "Run", "one that fails says why, and can be run again", await rank.innerText());
 
 check(errors.length === 0, "no page errors", errors.join(" | "));
 await browser.close();

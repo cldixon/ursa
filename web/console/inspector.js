@@ -15,7 +15,8 @@
 //   in full, wrapped; NULL dimmed). Numbers are shown as the table shows
 //   them (numbers.js), the whole value in their tooltip (URSA-92).
 // - Nothing selected: what to select, and, while a graph is shown, the
-//   view's metrics (metrics.js, URSA-30). The dock then hears an
+//   metrics of its graph, ranked (rank.js), and the view's own
+//   figures (metrics.js, URSA-30). The dock then hears an
 //   "inspectorchange" too, on the metrics' own element, whose title is what
 //   is shown ("34 nodes · 78 edges"): the log layout's line at the canvas's
 //   corner (log.js) says it.
@@ -26,6 +27,7 @@
 //   arrows); the graph's buttons are buttons, `i` in the graph view moves
 //   here (to the metrics, with nothing selected) and Esc goes back. What it shows is announced politely.
 import { mountMetrics } from "./metrics.js";
+import { mountRank } from "./rank.js";
 import { shownNumber } from "./numbers.js";
 
 const svg = (inner) => `<svg viewBox="0 0 16 16" aria-hidden="true">${inner}</svg>`;
@@ -103,6 +105,7 @@ export function mountInspector(mount, { results, paired, session }) {
     named = title;
     if (title) view.dispatchEvent(new CustomEvent("inspectorchange", { detail: { kind: "metrics", title } }));
   }
+  const rank = mountRank(view, { results, session });
   metrics = mountMetrics(view, {
     results,
     paired,
@@ -117,7 +120,7 @@ export function mountInspector(mount, { results, paired, session }) {
   document.getElementById("results").addEventListener("keydown", (e) => {
     if (e.key !== "i" || e.ctrlKey || e.metaKey || e.altKey || showing !== null || !drawn || !e.target.matches?.("canvas") || !view.checkVisibility()) return;
     e.preventDefault();
-    metrics.focus();
+    if (!rank.focus()) metrics.focus();
   });
   view.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented) return;
@@ -200,6 +203,8 @@ export function mountInspector(mount, { results, paired, session }) {
     showing: () => showing,
     /** The view's metrics (metrics.js), shown while nothing is selected. */
     metrics,
+    /** A metric of the whole graph, ranked (rank.js), over them. */
+    rank,
     /**
      * What it shows, for tests: {showing, title, fields: [[name, value]]
      * (a row's), text (the panel's text)}.

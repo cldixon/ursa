@@ -11,7 +11,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readResult } from "../../ursa-viz/ui/ugr.js";
-import { drawingOf, MAX_CATEGORIES } from "../public/graph-data.js";
+import { drawingOf, dressed, MAX_CATEGORIES } from "../public/graph-data.js";
 
 const fixtures = join(import.meta.dir, "../../ursa-engine/tests/fixtures");
 // A buffer of its own, as the engine worker's transfer gives.
@@ -149,4 +149,19 @@ test("paths: the union of the rows, in layers by step", () => {
     [[0, 1, 2], [0, 1]],
     [[0, 3, 2], [2, 3]],
   ]);
+});
+
+test("the page's own marks take the place of the result's, and of nothing else", () => {
+  const plain: any = drawingOf(readResult(ugr("graph_view_karate")), 0);
+  const keys = Array.from({ length: plain.n }, (_, i) => String(plain.ids.get(i)));
+  // Two categories, the second the larger; the last node has neither value.
+  const size = { by: "score", values: new Map(keys.slice(0, -1).map((k, i) => [k, i / 2])) };
+  const color = { by: "group", values: new Map(keys.slice(0, -1).map((k, i) => [k, i < 3 ? "few" : "many"])), nameOf: (c: string) => `the ${c}` };
+  const g: any = dressed(drawingOf(readResult(ugr("graph_view_karate")), 0), { size, color });
+  expect([g.sizeBy, g.size[2], Number.isNaN(g.size[g.n - 1])]).toEqual(["score", 1, true]);
+  expect([g.categories, g.colorLabels, g.colorCounts, g.colorOther, g.colorMissing]).toEqual([["many", "few"], ["the many", "the few"], [g.n - 4, 3], 0, 1]);
+  expect([g.color[0], g.color[3], g.color[g.n - 1]]).toEqual([1, 0, MAX_CATEGORIES]);
+  expect(g.valuesOf(2).slice(-2)).toEqual([["score", "1"], ["group", "the few"]]);
+  expect([g.n, g.src, g.name]).toEqual([plain.n, plain.src, plain.name]);
+  expect(dressed(plain, null)).toBe(plain);
 });

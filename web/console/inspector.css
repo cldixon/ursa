@@ -105,7 +105,55 @@
 .mx-track { height: 7px; }
 .mx-bar { display: block; height: 100%; min-width: 2px; border-radius: 0 2px 2px 0; background: color-mix(in srgb, var(--graph-node) 70%, var(--bg)); }
 .mx-bars .none .mx-bar { display: none; }
-.mx-bar.swatch.other { background: var(--graph-other); }
+/* (Coloured by a ranking, the drawing no longer has the colours of its own categories.) */
+.rk[data-coloured] ~ .mx .mx-bar.swatch, .rk-swatch.other, .mx-bar.swatch.other { background: var(--graph-other); }
+
+/* A metric of the whole graph, ranked (rank.js): over the view's figures. */
+.rk { padding: 8px 0 6px; border-bottom: 1px solid var(--ix-line); }
+.rk-form { display: flex; align-items: center; gap: 8px; padding: 0 14px; }
+.rk-label { flex: none; font-size: 12.5px; font-weight: 500; }
+.rk-select, .rk-run, .rk-mark {
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+}
+.rk-select { flex: 1; min-width: 0; padding: 0 6px; }
+.rk-run, .rk-mark { flex: none; padding: 0 10px; cursor: pointer; }
+:is(.rk-run, .rk-mark):hover { background: var(--ix-hover); }
+:is(.rk-select, .rk-run, .rk-mark):disabled { color: var(--muted); cursor: default; }
+.rk-mark { height: 22px; padding: 0 8px; font-size: 11.5px; }
+.rk-mark[aria-pressed="true"] { border-color: var(--chip-fg); background: var(--ix-chip); color: var(--chip-fg); }
+.rk-head { display: flex; align-items: center; gap: 6px; padding: 8px 8px 4px 14px; }
+.rk-title { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.rk-list { margin: 0; padding: 0; list-style: none; }
+.rk-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 24px;
+  padding: 0 14px;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.rk-row:hover { background: var(--ix-hover); }
+.rk-row:focus-visible { outline-offset: -2px; }
+.rk-row[aria-disabled="true"] { color: var(--muted); cursor: default; }
+.rk-n { flex: none; min-width: 16px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; }
+.rk-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rk-key { flex: none; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.rk-value { flex: none; margin-left: auto; font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+.rk-swatch { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+.rk-error { color: var(--error); }
 
 /* In the log layout, the Inspector's line at the canvas's corner is there for
    the view too, and opens to its metrics (log.css has it for a selection). */
