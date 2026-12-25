@@ -1216,7 +1216,7 @@ layout_fr(graph, iterations => 300, k => 1.0, gravity => 0.02, seed => NULL)
 
 ### hop
 
-The nodes within steps of each seed: one (seed, id, distance) row per seed and node reached, distance the fewest steps from the seed to it. A seed is not its own row; a repeated seed repeats its rows. With per_seed => false the seeds act as one source, in one search however many they are: one row per node reached, distance the fewest steps from any seed and seed the nearest one (of several, the first in the graph's node order); no seed is a row, not even one another seed reaches. The rows come in no particular order; use ORDER BY for one.
+The nodes within steps of each seed: one (seed, id, distance) row per seed and node reached, distance the fewest steps from the seed to it. A seed is not its own row, and a repeated seed counts once. With per_seed => false the seeds act as one source, in one search however many they are: one row per node reached, distance the fewest steps from any seed and seed the nearest one (of several, the first in the graph's node order); no seed is a row, not even one another seed reaches. The rows come in no particular order; use ORDER BY for one.
 
 ```text
 hop(graph, seeds => …, steps => 1, direction => 'out', per_seed => true)
@@ -1285,7 +1285,7 @@ distances(graph, source => …, weight => NULL, direction => 'out', max_distance
 
 ### random_walk
 
-Random walks from each seed: one (walk_id, step, id) row per step, step 0 the seed. Each step follows one of the node's edges, an out-edge unless direction says otherwise, all as likely, or with a weight in proportion to it; parallel edges add up and an edge of weight 0 is never taken. return_factor and in_out_factor are node2vec's p and q: from node v, reached from t, a step to x weighs the edge's weight times 1 / return_factor if x is t, 1 if x is a neighbour of t (one the walk could step to from t: t -> x for 'out', x -> t for 'in', either for 'both', whatever its weight), and 1 / in_out_factor otherwise. With restart, each step jumps back to the seed with that probability instead: a row like any other, whose id is the seed, after which the walk has no previous node. A walk stops early at a node with no edge to follow. For GDS's gds.randomWalk, igraph's random_walk(weights=, mode=) and node2vec.
+Random walks from each seed: one (walk_id, step, id) row per step, step 0 the seed. A repeated seed counts once: walks_per_node is how many walks start at each. Each step follows one of the node's edges, an out-edge unless direction says otherwise, all as likely, or with a weight in proportion to it; parallel edges add up and an edge of weight 0 is never taken. return_factor and in_out_factor are node2vec's p and q: from node v, reached from t, a step to x weighs the edge's weight times 1 / return_factor if x is t, 1 if x is a neighbour of t (one the walk could step to from t: t -> x for 'out', x -> t for 'in', either for 'both', whatever its weight), and 1 / in_out_factor otherwise. With restart, each step jumps back to the seed with that probability instead: a row like any other, whose id is the seed, after which the walk has no previous node. A walk stops early at a node with no edge to follow. For GDS's gds.randomWalk, igraph's random_walk(weights=, mode=) and node2vec.
 
 ```text
 random_walk(graph, seeds => …, steps => …, walks_per_node => 1, random_seed => NULL, weight => NULL, direction => 'out', return_factor => 1.0, in_out_factor => 1.0, restart => 0.0)

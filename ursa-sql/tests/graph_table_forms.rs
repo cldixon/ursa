@@ -457,11 +457,6 @@ async fn path_features_not_supported_yet_say_what_to_write() {
              return vertices(p) or edges(p) in COLUMNS and unnest them",
         ),
         (
-            format!("{knows} WHERE a.id = (SELECT min(id) FROM Student) COLUMNS (b.id)"),
-            "in GRAPH_TABLE: a subquery inside the pattern reads table 'student', which the \
-             statement does not name outside the GRAPH_TABLE",
-        ),
-        (
             "(a:Person {name: 'Daniel'}) COLUMNS (a.id)".to_string(),
             "in GRAPH_TABLE: property maps ({…}) are Cypher; write the condition with WHERE, as \
              (a:Person WHERE a.name = 'Daniel')",

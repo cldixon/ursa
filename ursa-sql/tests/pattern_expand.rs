@@ -217,7 +217,7 @@ async fn chains(ctx: &SessionContext, ids: Ids, graph: &str) {
         );
         assert!(!same(ctx, &query, true).await.is_empty(), "{query}");
         if graph == "v" {
-            // The vertex table of the last node is cross-joined to an edge.
+            // The vertex table of the last node, and of every node.
             for kept in [
                 "d.name AS d",
                 "a.name AS a, b.name AS b, c.grp AS c, d.name AS d",
@@ -325,7 +325,8 @@ async fn other_patterns_keep_their_searches() {
         ("-[]->(b)-[]->(c)-[]->(a)", true, false),
         ("-[]->(b), (a)-[]->(c)", false, false),
         ("-[]->(b)-[]->{1,2}(c)", false, true),
-        ("-[]->(b)-[]->(c WHERE c.name <> b.name)", false, true),
+        // The two edges are a chain; the condition is on its join with `c`.
+        ("-[]->(b)-[]->(c WHERE c.name <> b.name)", true, false),
     ] {
         let matched = format!("(a WHERE a.id IN ('n0', 'n1', 'n3')){rest}");
         let query = graph_table("v", &matched, "b.id AS b, c.id AS c");
@@ -447,11 +448,12 @@ async fn properties_are_read_by_row_number() {
                 let c: Vec<&str> = row.split('|').collect();
                 assert_eq!(c[3], format!("name {}", c[2].trim_start_matches('n')));
             }
-            // Planned as a cross join of the vertex table and the first edge.
+            // The last node's table is joined to the edges that reach it (it
+            // was a cross join with the first edge before URSA-215).
             let query3 = graph_table("v", &format!("{matched}-[]->(d)"), "d.id AS d, d.name AS n");
             set(&ctx, "ursa.pattern_expand", false).await;
             let lowered = plan(&ctx, &query3).await;
-            assert!(lowered.contains("CrossJoinExec"), "{lowered}");
+            assert!(!lowered.contains("CrossJoinExec"), "{lowered}");
             assert!(!same(&ctx, &query3, true).await.is_empty());
             let query3 = query3.replace("->(d)", "->(d WHERE d.name <> 'name 1')");
             assert!(!same(&ctx, &query3, true).await.is_empty());

@@ -553,7 +553,8 @@ fn read_functions() {
     assert_eq!(
         headline(e.clone()),
         "Error: read_csv() has no option 'qoute'; did you mean 'quote'? (it takes header, \
-         delim, sep, delimiter, quote, compression, hive_partitioning)\n"
+         delim, sep, delimiter, quote, types, dtypes, column_types, columns, compression, \
+         hive_partitioning)\n"
     );
     // The option is marked (URSA-24).
     let marked = e.lines().nth(4).unwrap();
@@ -2355,4 +2356,27 @@ fn errors_point_at_the_query() {
     let e = err(ursa(&["--format", "json", "-c", ".nope"]));
     let value: serde_json::Value = serde_json::from_str(e.trim()).expect(&e);
     assert!(value["error"].get("span").is_none(), "{value}");
+}
+
+/// URSA-216: SQL that starts with a comment is SQL, not an option, in the
+/// order given among the other sources.
+#[test]
+fn a_command_may_start_with_a_comment() {
+    for option in ["-c", "--command"] {
+        let out = ok(ursa(&[
+            "--format",
+            "csv",
+            option,
+            "-- the first\nSELECT 1 AS x;",
+            "-c",
+            "--no space\nSELECT 2 AS x",
+        ]));
+        assert_eq!(out.replace('\r', ""), "x\n1\nx\n2\n", "{option}");
+    }
+    // An option where the SQL should be is still an error.
+    let e = err(ursa(&["-c", "--format", "csv"]));
+    assert!(
+        e.contains("a value is required for '--command <SQL>'"),
+        "{e}"
+    );
 }

@@ -110,7 +110,7 @@
 //! the catalog's `closeness` and `harmonic`, ordered, without scoring every
 //! node. They are not an option of those, whose rows are one per node.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -546,7 +546,7 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
         name: "hop",
         summary: "The nodes within steps of each seed: one (seed, id, distance) row per seed \
                   and node reached, distance the fewest steps from the seed to it. A seed is not \
-                  its own row; a repeated seed repeats its rows. With per_seed => false the \
+                  its own row, and a repeated seed counts once. With per_seed => false the \
                   seeds act as one source, in one search however many they are: one row per \
                   node reached, distance the fewest steps from any seed and seed the nearest \
                   one (of several, the first in the graph's node order); no seed is a row, not \
@@ -691,7 +691,8 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
     TraversalSpec {
         name: "random_walk",
         summary: "Random walks from each seed: one (walk_id, step, id) row per step, step 0 the \
-                  seed. Each step follows one of the node's edges, an out-edge unless direction \
+                  seed. A repeated seed counts once: walks_per_node is how many walks start at \
+                  each. Each step follows one of the node's edges, an out-edge unless direction \
                   says otherwise, all as likely, or with a weight in proportion to it; parallel \
                   edges add up and an edge of weight 0 is never taken. return_factor and \
                   in_out_factor are node2vec's p and q: from node v, reached from t, a step to x \
@@ -3346,6 +3347,15 @@ pub(crate) fn batch_masked(
     };
     // An id not in the graph reaches nothing (#225).
     let known = |i: usize| -> Vec<u32> { nodes[i].iter().flatten().copied().collect() };
+    // The same as a set, in the order given: a seed the caller's list or query
+    // repeats has its rows once. (The kernels that read their nodes as one
+    // set ignore repeats themselves.)
+    let distinct = |i: usize| -> Vec<u32> {
+        let mut seen = HashSet::new();
+        let mut set = known(i);
+        set.retain(|&v| seen.insert(v));
+        set
+    };
     let (rows, builds): (usize, Vec<Build>) = match *traversal {
         Traversal::Hop {
             steps,
@@ -3380,7 +3390,7 @@ pub(crate) fn batch_masked(
             per_seed: true,
         } => {
             let (seed, reached, distance) =
-                k_hop_distances_masked(topology, mask, &known(0), steps, direction);
+                k_hop_distances_masked(topology, mask, &distinct(0), steps, direction);
             let distance: Vec<i64> = distance.into_iter().map(i64::from).collect();
             (
                 distance.len(),
@@ -3477,7 +3487,7 @@ pub(crate) fn batch_masked(
                 topology,
                 mask,
                 weights,
-                &known(0),
+                &distinct(0),
                 steps,
                 walks_per_node,
                 random_seed,

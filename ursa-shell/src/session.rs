@@ -1386,9 +1386,7 @@ impl Session {
             let ran = async {
                 let frame =
                     ursa_sql::execute_with_text(&ctx, parsed.statement, &parsed.text).await?;
-                let schema: SchemaRef = Arc::clone(frame.schema().inner());
-                let batches = frame.collect().await?;
-                Ok::<_, DataFusionError>((schema, batches))
+                ursa_engine::rows::collect(frame).await
             };
             last = Some(ran.await.map_err(|e| located(e, Some(range)))?);
         }

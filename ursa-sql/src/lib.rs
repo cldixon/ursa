@@ -42,7 +42,9 @@ mod row_in;
 mod settings;
 mod source_map;
 pub mod span;
+mod subquery_names;
 mod summarize;
+mod top_name;
 
 pub use database::{open_database, open_session};
 pub use parser::{
@@ -50,15 +52,19 @@ pub use parser::{
     UrsaStatement, DEFAULT_RECURSION_LIMIT,
 };
 pub use ursa_engine::database::OpenOptions;
+pub use ursa_engine::UrsaDialect;
+
+/// The session's configured dialect, as Ursa parses it ([`UrsaDialect`]).
+fn dialect_for(name: impl AsRef<str> + std::fmt::Display) -> Result<UrsaDialect> {
+    UrsaDialect::named(&name)
+        .ok_or_else(|| DataFusionError::Configuration(format!("unknown SQL dialect '{name}'")))
+}
 
 /// Parse `sql` with the session's configured dialect and recursion limit.
 pub fn parse_sql_for(ctx: &SessionContext, sql: &str) -> Result<Vec<UrsaStatement>> {
     let options = ctx.state().config().options().sql_parser.clone();
-    let dialect = datafusion::sql::sqlparser::dialect::dialect_from_str(options.dialect)
-        .ok_or_else(|| {
-            DataFusionError::Configuration(format!("unknown SQL dialect '{}'", options.dialect))
-        })?;
-    UrsaParser::new(sql, dialect.as_ref(), options.recursion_limit.get())?.parse_statements()
+    let dialect = dialect_for(options.dialect)?;
+    UrsaParser::new(sql, &dialect, options.recursion_limit.get())?.parse_statements()
 }
 
 /// [`parse_sql_for`], with each statement's text as written (see
@@ -68,12 +74,8 @@ pub fn parse_sql_with_text_for(
     sql: &str,
 ) -> Result<Vec<(UrsaStatement, String)>> {
     let options = ctx.state().config().options().sql_parser.clone();
-    let dialect = datafusion::sql::sqlparser::dialect::dialect_from_str(options.dialect)
-        .ok_or_else(|| {
-            DataFusionError::Configuration(format!("unknown SQL dialect '{}'", options.dialect))
-        })?;
-    UrsaParser::new(sql, dialect.as_ref(), options.recursion_limit.get())?
-        .parse_statements_with_text()
+    let dialect = dialect_for(options.dialect)?;
+    UrsaParser::new(sql, &dialect, options.recursion_limit.get())?.parse_statements_with_text()
 }
 
 /// [`parse_sql_for`], with each statement's text as written (see
@@ -81,12 +83,8 @@ pub fn parse_sql_with_text_for(
 /// it is ([`span::locate`]).
 pub fn parse_sql_located_for(ctx: &SessionContext, sql: &str) -> Result<Vec<Parsed>> {
     let options = ctx.state().config().options().sql_parser.clone();
-    let dialect = datafusion::sql::sqlparser::dialect::dialect_from_str(options.dialect)
-        .ok_or_else(|| {
-            DataFusionError::Configuration(format!("unknown SQL dialect '{}'", options.dialect))
-        })?;
-    UrsaParser::new(sql, dialect.as_ref(), options.recursion_limit.get())?
-        .parse_statements_located()
+    let dialect = dialect_for(options.dialect)?;
+    UrsaParser::new(sql, &dialect, options.recursion_limit.get())?.parse_statements_located()
 }
 
 /// Run one statement on `ctx`. The returned frame is lazy for a query, and
@@ -152,8 +150,7 @@ impl ursa_engine::graph::view::RunSql for Sql {
                 "no query to draw; .graph SELECT src, dst FROM …".into(),
             ));
         };
-        let schema = std::sync::Arc::new(frame.schema().as_arrow().clone());
-        Ok((schema, frame.collect().await?))
+        ursa_engine::rows::collect(frame).await
     }
 }
 
@@ -217,6 +214,8 @@ pub(crate) async fn run(ctx: &SessionContext, statement: UrsaStatement) -> Resul
             }
             // DuckDB's `SET threads` and `CREATE TEMP TABLE` (#417).
             duckdb::accept(&mut statement)?;
+            // `SELECT (SELECT …), EXISTS (…)`, named by their text (URSA-179).
+            subquery_names::name(&mut statement);
             // `(a, b) [NOT] IN (SELECT x, y …)` (URSA-165).
             let row_in = row_in::rewrite(&mut statement)?;
             // DuckPGQ's `summarize_property_graph('g')` (see `summarize`).
