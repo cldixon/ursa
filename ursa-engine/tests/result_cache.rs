@@ -253,7 +253,9 @@ async fn a_kept_result_serves_every_reader_of_it() {
         "SELECT * FROM pagerank(g)",
         "SELECT * FROM pagerank(g) ORDER BY pagerank DESC LIMIT 10",
         "SELECT id FROM pagerank(g)",
-        "SELECT sum(pagerank) FROM pagerank(g)",
+        // Not `sum`: the engine adds a float column in the order its
+        // partitions finish, so two runs of one query differ in the last bit.
+        "SELECT min(pagerank), max(pagerank), count(*) FROM pagerank(g)",
         "SELECT * FROM algorithms(g, p => pagerank(), d => degree(), q => pagerank())",
     ] {
         let (rows, hits, misses) = counted(&on, sql).await;
