@@ -225,6 +225,14 @@ pub const N_DROPPED_EDGES: OutputSpec = OutputSpec {
     nullable: false,
 };
 
+/// `describe`'s count of the bytes of algorithm results the session keeps for
+/// the graph (URSA-99, `super::result_cache`).
+pub const RESULT_CACHE_BYTES: OutputSpec = OutputSpec {
+    name: "result_cache_bytes",
+    ty: ColumnType::Int64,
+    nullable: false,
+};
+
 /// `articulation_points`' weight stranded (URSA-163): the total of the node
 /// values over the nodes `stranded` counts. A column only when the call
 /// gives node values.
@@ -235,13 +243,14 @@ pub const STRANDED_WEIGHT: OutputSpec = OutputSpec {
 };
 
 /// The columns a call to `spec` returns in SQL, besides `id`: the catalog's,
-/// then for `describe` [`N_DROPPED_EDGES`] and for `articulation_points`
-/// [`STRANDED_WEIGHT`]. An output's `field` indexes this list; past the
+/// then for `describe` [`N_DROPPED_EDGES`] and [`RESULT_CACHE_BYTES`], and for
+/// `articulation_points` [`STRANDED_WEIGHT`]. An output's `field` indexes this list; past the
 /// catalog's own, the engine computes it (`kernels`).
 pub fn outputs(spec: &FunctionSpec) -> Vec<OutputSpec> {
     let mut outputs = spec.outputs.to_vec();
     if spec.name == "describe" {
         outputs.push(N_DROPPED_EDGES);
+        outputs.push(RESULT_CACHE_BYTES);
     }
     if spec.name == "articulation_points" {
         outputs.push(STRANDED_WEIGHT);

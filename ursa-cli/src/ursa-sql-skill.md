@@ -357,6 +357,7 @@ Write the standard form first; Ursa's additions are extensions, and a query that
 - Relative paths are stored relative to the database's directory.
 - One writer at a time. Use `--readonly` to read a database another process has open. A read-only process stores no indexes, so run a big graph's first query without it.
 - Stored indexes are capped by `ursa.index_storage_limit`: by default 25% of the free space on the database's disk, rounded down to a multiple of 4GiB, at least 4GiB and at most 64GiB; `SHOW ursa.index_storage_limit` says the limit in effect, and `SHOW ursa.index_storage_limit VERBOSE` says why. `SET` lasts for the session, as in DuckDB, and is never stored in the database: pass it with `-init settings.sql` (or `~/.ursarc` for the shell) in every process that should obey it. Lowering it never removes stored indexes; it only stops new ones being stored.
+- Within one process, the results of recent algorithm calls are kept in memory: the same call over the same graph again (same function and arguments) is not computed again, so repeat `pagerank(g)` in a later query rather than saving it to a table. At most `ursa.result_cache_limit` (default 512MiB) for the session; `SET ursa.result_cache = false` turns it off, and `describe(g)`'s `result_cache_bytes` says what is held. Not kept: `degree`, `strength`, `density`, functions with a row per edge, `fastrp`, traversals, and calls with `exclude`, node values or labels.
 - A database always opens. A view, table or graph whose definition fails when it opens (a data file moved or deleted) is unavailable: one notice says why, and using it fails with that message; everything else works. `SHOW TABLES` still lists it, and `SHOW GRAPHS` lists a graph with `status` `unavailable` and the `reason`; `ok` means usable. Repair it with `DROP VIEW v` or `CREATE OR REPLACE VIEW v AS ...`, or restore the file and open the database again; its statement stays in the catalog until then.
 - Notices go to stderr, never stdout, as lines starting `ursa: `: a slow index build, an index not stored or evicted, a PageRank that did not converge, a diameter that is a lower bound. A `not stored` notice says the next process builds it again, and how to keep it. `--quiet` or `SET ursa.notices = 'off'` silences them; `'all'` reports every build and load, and where a point query (`hop`, `shortest_path`, …) spent its time.
 
@@ -495,10 +496,10 @@ SELECT * FROM describe(karate, direction => 'both', full => true);
 ```
 
 ```text
-┌─────────┬─────────┬─────────────────────┬───────────────────┬──────────────┬─────────────────┐
-│ n_nodes │ n_edges │       density       │    avg_degree     │ n_components │ n_dropped_edges │
-│  Int64  │  Int64  │       Float64       │      Float64      │    Int64     │      Int64      │
-├─────────┼─────────┼─────────────────────┼───────────────────┼──────────────┼─────────────────┤
-│      34 │      78 │ 0.13903743315508021 │ 4.588235294117647 │            1 │               0 │
-└─────────┴─────────┴─────────────────────┴───────────────────┴──────────────┴─────────────────┘
+┌─────────┬─────────┬─────────────────────┬───────────────────┬──────────────┬─────────────────┬────────────────────┐
+│ n_nodes │ n_edges │       density       │    avg_degree     │ n_components │ n_dropped_edges │ result_cache_bytes │
+│  Int64  │  Int64  │       Float64       │      Float64      │    Int64     │      Int64      │       Int64        │
+├─────────┼─────────┼─────────────────────┼───────────────────┼──────────────┼─────────────────┼────────────────────┤
+│      34 │      78 │ 0.13903743315508021 │ 4.588235294117647 │            1 │               0 │                  0 │
+└─────────┴─────────┴─────────────────────┴───────────────────┴──────────────┴─────────────────┴────────────────────┘
 ```

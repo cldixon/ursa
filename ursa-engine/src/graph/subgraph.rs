@@ -665,6 +665,11 @@ impl fmt::Debug for Views {
 }
 
 impl Views {
+    /// Whether `weights` is a column held for one of the views.
+    pub(super) fn holds_weights(&self, weights: &Arc<Vec<f64>>) -> bool {
+        self.weights.holds(weights)
+    }
+
     fn cell(&self, key: &str) -> Cell {
         let mut views = self.cells.lock().unwrap_or_else(|e| e.into_inner());
         let found = views.iter().position(|(k, _)| k == key);

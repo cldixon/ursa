@@ -205,6 +205,9 @@ async fn session(path: &Path, filter: &str) -> SessionContext {
     .await;
     put(&ctx, "g", "edges", None);
     put(&ctx, "sub", "kept", None);
+    // Every call computed: `tests/result_cache.rs` has the kept results of a
+    // masked graph, whose bytes `describe` would tell from its own index's.
+    run(&ctx, "SET ursa.result_cache = false").await;
     ctx
 }
 

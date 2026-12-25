@@ -82,6 +82,7 @@ mod predicates;
 mod projection;
 pub mod provenance;
 mod relation;
+mod result_cache;
 mod schema_metadata;
 mod session;
 mod shared_search;
@@ -101,8 +102,8 @@ pub use exec::{
     GraphAlgorithmExec, GraphPlanner, GraphTraversalExec, KeepEdgeOrder, UrsaQueryPlanner,
 };
 pub use index::{
-    index_builds, index_loads, BuildInfo, BuildSize, FileIdentity, GraphIndex, IndexCache,
-    IndexHeld, Weights,
+    index_builds, index_loads, obey_result_cache_settings, result_cache_stats, BuildInfo,
+    BuildSize, FileIdentity, GraphIndex, IndexCache, IndexHeld, ResultCacheStats, Weights,
 };
 pub use node::{GraphAlgorithmNode, GraphTraversalNode, Output};
 pub(crate) use session::{

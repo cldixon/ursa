@@ -1437,6 +1437,10 @@ impl ExecutionPlan for GraphAlgorithmExec {
             }
             .exclusion(&index, nodes, edges)?
             .or(view.map(kernels::Exclusion::Filtered));
+            let result_limit = crate::options::result_cache_limit(context.session_config());
+            if let Some(results) = index.results() {
+                results.session().obey(result_limit);
+            }
             // The kernels are CPU-bound and parallel (rayon): keep them off
             // the async workers (inline in the browser, which has none).
             let batch = crate::run_blocking(move || {
@@ -1473,6 +1477,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
                         &shape.columns,
                         &said,
                         excluded.as_ref(),
+                        result_limit,
                     )
                 };
                 // A kernel's own statistics (Louvain's levels) at

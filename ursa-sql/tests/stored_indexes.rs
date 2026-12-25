@@ -2119,6 +2119,9 @@ async fn a_subgraph_masks_the_stored_index_of_the_whole_table() {
         "SELECT * FROM describe(part)",
     ];
     let second = open(&fixture.db()).await;
+    // Every call computed, as the bytes kept, which `describe` says, are not
+    // the same through a mask.
+    ok(&second, "SET ursa.result_cache = false").await;
     let mut masked = Vec::new();
     for sql in queries {
         masked.push(ok(&second, sql).await);
@@ -2128,6 +2131,7 @@ async fn a_subgraph_masks_the_stored_index_of_the_whole_table() {
     // Only the whole table's index is in the store, with what was built late.
     let third = open(&fixture.db()).await;
     ok(&third, "SET ursa.subgraph_mask = false").await;
+    ok(&third, "SET ursa.result_cache = false").await;
     for (sql, masked) in queries.iter().zip(&masked) {
         assert_eq!(&ok(&third, sql).await, masked, "{sql}");
     }

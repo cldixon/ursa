@@ -421,13 +421,15 @@ async fn sql_matches_the_fixture() {
             format!("SELECT {columns} FROM {function}({dataset}, {args})")
         };
         let frame = ctx.sql(&sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
-        // describe's n_dropped_edges came after the fixture: compare the
-        // columns it has.
+        // describe's n_dropped_edges and result_cache_bytes came after the
+        // fixture: compare the columns it has.
         let frame = match frame
             .schema()
             .index_of_column_by_name(None, "n_dropped_edges")
         {
-            Some(_) if function == "describe" => frame.drop_columns(&["n_dropped_edges"]).unwrap(),
+            Some(_) if function == "describe" => frame
+                .drop_columns(&["n_dropped_edges", "result_cache_bytes"])
+                .unwrap(),
             _ => frame,
         };
         let schema = Arc::new(frame.schema().as_arrow().clone());
