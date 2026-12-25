@@ -8,15 +8,46 @@ register of legal entities and their parents, the UK register of people with
 significant control (PSC), and OpenSanctions.
 
 > **What is real here.** The `mid` run is all of GLEIF, published on 2026-12-24:
-> 3,539,787 entities. The UK register and OpenSanctions have not been run, as
-> their hosts were out of reach, so sanctions exposure and hidden groups
-> (queries 07 to 12) have only been tested on invented data. The committed sample
+> 3,539,787 entities. OpenSanctions was added to it on 2026-12-25 (queries 07 to
+> 10, [below](#what-opensanctions-adds)). The UK register has not been run, so
+> hidden groups (queries 11 and 12) have only been tested on invented data. The
+> committed sample
 > has two parts: `sample/` is invented, with planted answers, and `sample/gleif/`
 > is a small real cut of GLEIF.
 
 > **OpenSanctions is free for non-commercial use only** (CC BY-NC 4.0). Using
 > it, or a `mid` built with it, in a business needs a licence from them. GLEIF
 > alone has no such limit.
+
+## What OpenSanctions adds
+
+Data from [OpenSanctions.org](https://www.opensanctions.org/), CC BY-NC 4.0: its
+`default` collection as published on 2026-12-25 (3,969,890 entities). One run,
+with `ursa 0.18.0-dev (4e31214b9)` on 4 CPUs. Only counts are given here, and
+its report is not committed, so that taking the source out leaves no row of it
+behind ([how](#taking-opensanctions-out)).
+
+- It has 112,316 current ownership records (101,876 more have ended and are
+  left out). They bring in 87,603 companies that GLEIF does not hold and 18,406
+  people. 851 entities in GLEIF are themselves sanctioned.
+- 38,588 sanctioned entities matched no company and have no ownership record,
+  so the graph cannot say anything about them.
+- **How far exposure reaches** (query 07), counting entities by their shortest
+  distance to a sanctioned party:
+
+  | | 1 step | 2 steps | 3 steps |
+  |---|---:|---:|---:|
+  | Held by a sanctioned party | 19,566 | 8,226 | 1,227 |
+  | Holds a sanctioned party | 6,694 | 836 | 65 |
+
+- Queries 07 to 10 each took 0.3 to 0.5 s and under 0.4 GB. `prep.py` took 133 s
+  for GLEIF and OpenSanctions together.
+- Not checked: no other engine or reference was run on these four queries at
+  this size. On the invented sample they match the planted answers.
+
+A person is never identified. OpenSanctions' id for a person often is a
+Wikidata id, so `prep.py` keeps a keyed hash of it, as it does for the UK
+register. A company keeps its `os:` id.
 
 ## What GLEIF shows
 
@@ -85,7 +116,7 @@ four LEIs have lapsed, and the fourth is retired (read by hand).
 
 | File | Columns |
 |---|---|
-| `nodes.parquet` | `id`, `key` (`lei:`, `gb:` a UK company number, `os:` an OpenSanctions id, `person:` a hash, `psc:` a holder that matched nothing), `kind` (`company` or `person`), `name` (only of companies that hold another), `country`, `status`, `sanctioned`, `registration` (the LEI's: `ISSUED`, `LAPSED`, ...), `no_direct_parent` and `no_ultimate_parent` (the reason GLEIF has for there being none) |
+| `nodes.parquet` | `id`, `key` (`lei:`, `gb:` a UK company number, `os:` an OpenSanctions id of a company, `person:` a hash, `psc:` a holder that matched nothing), `kind` (`company` or `person`), `name` (only of companies that hold another), `country`, `status`, `sanctioned`, `registration` (the LEI's: `ISSUED`, `LAPSED`, ...), `no_direct_parent` and `no_ultimate_parent` (the reason GLEIF has for there being none) |
 | `edges.parquet` | `src` (owned), `dst` (owner), `relation` (`direct`, `ultimate`, `branch`, `fund`, `psc`, `owner`), `source`, `share_min` and `share_max` (percent, where the source gives one) |
 
 ### What the graph simplifies
@@ -183,8 +214,10 @@ gleif-sample` after `fetch.py`.
 - **Run:** both samples, and the GLEIF half of `fetch.py`, `prep.py --size mid`
   and `run.py --size mid`, on the real files. The comparison, on the samples and
   on `mid`: see [`compare/README.md`](compare/README.md).
-- **Not run:** the download of the UK register or OpenSanctions, and `prep.py` on
-  a real file from either. Their addresses are unchecked.
+- **Run once, on 2026-12-25:** OpenSanctions: its download, `prep.py --size mid`
+  with it, and queries 07 to 10.
+- **Not run:** the download of the UK register, and `prep.py` on a real file
+  from it. Its address is unchecked.
 
 ## In the Console
 
@@ -200,7 +233,28 @@ real cut: a person and an agent ask who controls a company, and what hangs on it
   publishing.
 - **Companies House PSC snapshot**: public data that names people, with their
   month and year of birth.
-- **OpenSanctions**: CC BY-NC 4.0, non-commercial use only.
+- **OpenSanctions**: CC BY-NC 4.0, non-commercial use only. Anything published
+  from it must credit it: "Data from OpenSanctions.org, CC BY-NC 4.0", with a
+  link to <https://www.opensanctions.org/>. Their
+  [free use page](https://www.opensanctions.org/docs/commercial/exemption/)
+  says "any use inside a for-profit business requires a data license" (read on
+  2026-12-25).
+
+### Taking OpenSanctions out
+
+It is an optional source, so the rest of the study does not depend on it.
+Nothing from it is committed: `fetch.py` downloads it only with
+`--accept-non-commercial`, and it stays in the cache. If the terms stop
+fitting, for example because Ursa is used commercially, remove:
+
+1. the cache's `raw/entities.ftm.json` and any `mid` built with them (build
+   `mid` again without the flag);
+2. queries 07 to 10 and their `expected/` files, the `opensanctions` source and
+   its `[needs]` lines in `usecase.toml`, and the flag in `fetch.py`;
+3. any report under `reports/`, and any part of `post.md` or of a published
+   post, that was made from a run with OpenSanctions.
+
+The invented sample only copies the format, and holds no OpenSanctions row.
 
 No person's name from the UK register or OpenSanctions is written to any output.
 `prep.py` keeps a keyed hash in its place; for `mid` the key is random and stays

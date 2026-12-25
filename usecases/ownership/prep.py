@@ -284,8 +284,12 @@ def cut(g: Graph, seeds: list[str]) -> Graph:
     return small
 
 
-def add_sanctions(g: Graph, path: Path) -> None:
-    """Ownership records and sanction flags. Names in the file are not read."""
+def add_sanctions(g: Graph, path: Path, key: bytes) -> None:
+    """Ownership records and sanction flags. Names in the file are not read.
+
+    A person's OpenSanctions id names them (many are Wikidata ids), so it is not
+    kept either: a person's key is a keyed hash of it, as for the UK register.
+    """
     keys: dict[str, tuple[str, ...]] = {}  # entities matched to a company
     sanctioned: set[str] = set()
     people: set[str] = set()
@@ -314,9 +318,15 @@ def add_sanctions(g: Graph, path: Path) -> None:
             if found:
                 keys[e["id"]] = tuple(found)
 
+    seen: set[str] = set()  # entities that became a node
+
     def nodes(id: str) -> list[int]:
-        kind = "person" if id in people else "company"
-        out = [g.node(k, kind) for k in keys.get(id, (f"os:{id}",))]
+        seen.add(id)
+        if id in people:
+            digest = hmac.new(key, f"os|{id}".encode(), hashlib.sha256).hexdigest()[:16]
+            out = [g.node(f"person:{digest}", "person")]
+        else:
+            out = [g.node(k, "company") for k in keys.get(id, (f"os:{id}",))]
         for i in out:
             g.nodes[i][5] = g.nodes[i][5] or id in sanctioned
         return out
@@ -329,7 +339,7 @@ def add_sanctions(g: Graph, path: Path) -> None:
         if id in keys:
             nodes(id)
     g.left_out["sanctioned entities with no match and no ownership record"] = sum(
-        id not in keys and f"os:{id}" not in g.ids for id in sanctioned
+        id not in keys and id not in seen for id in sanctioned
     )
 
 
@@ -516,7 +526,7 @@ def main() -> int:
         text = GLEIF_CUT.format(groups="\n".join(f"- `{k}`: {v}" for k, v in CUT.items()))
     else:
         if ftm.exists():
-            add_sanctions(g, ftm)
+            add_sanctions(g, ftm, b"fixture" if a.size == "sample" else person_key(a.cache))
             sources.append("opensanctions")
         if psc:
             add_psc(g, psc, b"fixture" if a.size == "sample" else person_key(a.cache))

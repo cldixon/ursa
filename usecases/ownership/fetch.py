@@ -22,7 +22,8 @@ Usage::
     python3 usecases/ownership/fetch.py [--publish YYYYMMDD-HHMM] [--cache DIR] \\
         [--date YYYY-MM-DD] [--psc-parts N] [--accept-non-commercial]
 
-Standard library only. The GLEIF part has been run; the other two have not.
+Standard library only. The GLEIF and OpenSanctions parts have been run; the
+Companies House part has not.
 """
 
 from __future__ import annotations

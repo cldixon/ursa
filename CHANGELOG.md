@@ -23,6 +23,11 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   1024px; `?layout=stage` or the header's button opens it anywhere, and
   `?layout=workspace` has every panel at once, as before.
 
+- **The ownership use case runs with OpenSanctions on real data** (queries 07
+  to 10, `usecases/ownership`), and its README says how to take that source
+  out. It no longer keeps a person's OpenSanctions id: a person's key is a
+  keyed hash, as for the UK register.
+
 - **The most central nodes of a large graph: `closeness_top_k` and
   `harmonic_top_k`** (URSA-218). The first k rows of `closeness` and
   `harmonic`, ordered by score, without scoring every node: a node's search
