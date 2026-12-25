@@ -2416,11 +2416,11 @@ export function mark(marks) {
   current?.mark?.(marks);
 }
 
-/** What mark() acts on: {graph (the property graph's name, or null), grouped, marks, categories (the coloured ones, or null)}; null with nothing drawn. */
+/** What mark() acts on: {graph (the property graph's name, or null), labelBy (what its nodes are named by, or null), grouped, marks, categories (the coloured ones, or null)}; null with nothing drawn. */
 export function marked() {
   if (!current?.mark) return null;
   const { graph, marks } = current;
-  return { graph: graph.name ?? null, grouped: Boolean(graph.grouped), marks, categories: graph.categories ?? null };
+  return { graph: graph.name ?? null, labelBy: graph.labelBy ?? null, grouped: Boolean(graph.grouped), marks, categories: graph.categories ?? null };
 }
 
 /** The nodes shown whose keys are among `keys`: key → {slot, name (or null)}. */

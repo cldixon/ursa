@@ -2,7 +2,7 @@
 // Inspector while nothing is selected, over the view's figures (metrics.js).
 //
 //   import { mountRank } from "/console/rank.js";
-//   const rank = mountRank(element, { results, session });
+//   const rank = mountRank(element, { results, session, say });
 //
 // - The person picks a metric (degree, PageRank, betweenness, …) and runs it
 //   on the property graph of the tab shown. It is one of the engine's graph
@@ -20,7 +20,7 @@
 //   default_call), so the two give the same values.
 import { tableFromIPC } from "./vendor/arrow.mjs";
 import { quoteIdent } from "./actions.js";
-import { copier } from "./metrics.js";
+import { columnsOf, copier } from "./metrics.js";
 
 /** The most nodes a metric is fetched for: the highest, should there be more. */
 const MOST_ROWS = 200_000;
@@ -28,15 +28,24 @@ const MOST_ROWS = 200_000;
 const FIRST = 10;
 const MORE = 100;
 
-const by = (fn) => (g) => `SELECT id, ${fn} FROM ${fn}(${g}, direction => 'both') ORDER BY ${fn} DESC, id`;
-const groups = (column, call) => (g) => `SELECT id, ${column}, degree FROM algorithms(${g}, ${column} => ${call}, degree => degree(direction => 'both')) ORDER BY degree DESC, id`;
-/** What can be run: `sql(graph)`'s columns are the id, then the value. `groups`: it is a category. */
+/**
+ * `call`'s rows, the id and then `column`, by `order`, the highest first. With
+ * `name`, a column of the nodes' table, what each is called comes last: most
+ * of the ranking may not be in the view, which knows only its own nodes' names.
+ */
+const rows = (graph, name, column, call, order = column) =>
+  name === null || [column, order].includes(name)
+    ? `SELECT id, ${column} FROM ${call} ORDER BY ${order} DESC, id`
+    : `SELECT id, ${column}, n.${quoteIdent(name)} FROM ${call} JOIN ${graph}.nodes n USING (id) ORDER BY ${order} DESC, id`;
+const by = (fn, args = ", direction => 'both'") => (g, name) => rows(g, name, fn, `${fn}(${g}${args})`);
+const groups = (column, call) => (g, name) => rows(g, name, column, `algorithms(${g}, ${column} => ${call}, degree => degree(direction => 'both'))`, "degree");
+/** What can be run: `sql(graph, name)`'s columns are the id, the value and, asked for, the name. `groups`: it is a category. */
 export const METRICS = [
   { id: "degree", name: "Degree", about: "How many edges a node has", sql: by("degree") },
   { id: "pagerank", name: "PageRank", about: "Linked to by nodes that are themselves well linked", sql: by("pagerank") },
   { id: "betweenness", name: "Betweenness", about: "On the shortest paths between other nodes. Exact, so slow on a large graph", sql: by("betweenness") },
   { id: "closeness", name: "Closeness", about: "Few steps from every other node", sql: by("closeness") },
-  { id: "core_number", name: "Core number", about: "In a part where every node has at least this many neighbours", sql: (g) => `SELECT id, core_number FROM core_number(${g}) ORDER BY core_number DESC, id` },
+  { id: "core_number", name: "Core number", about: "In a part where every node has at least this many neighbours", sql: by("core_number", "") },
   { id: "community", name: "Communities", about: "Louvain: groups with more edges inside than between", groups: true, sql: groups("community", "louvain(seed => 1)") },
   { id: "component", name: "Components", about: "The parts of the graph with no edge between them", groups: true, sql: groups("component", "connected_components()") },
 ];
@@ -69,7 +78,7 @@ export function rankingOf(metric, rows) {
 }
 
 /** The section in `mount`, hidden while no graph is shown: see the top of this file. */
-export function mountRank(mount, { results, session }) {
+export function mountRank(mount, { results, session, say }) {
   const section = el("section", "rk", { hidden: "", "aria-label": "Rank the graph by a metric" });
   const form = el("form", "rk-form");
   const select = el("select", "rk-select", { "aria-label": "Metric" });
@@ -77,8 +86,7 @@ export function mountRank(mount, { results, session }) {
   const go = el("button", "rk-run", { type: "submit" }, "Run");
   form.append(el("label", "rk-label", {}, "Rank by"), select, go);
   const body = el("div", "rk-body");
-  const live = el("span", "visually-hidden", { "aria-live": "polite" });
-  section.append(form, body, live);
+  section.append(form, body);
   mount.append(section);
 
   /** Graph tab → {graph, metric, sql, ranking, more, all, running, error, size, color}. */
@@ -117,13 +125,22 @@ export function mountRank(mount, { results, session }) {
 
   // ---------------------------------------------------------------- running one
 
+  /** The column that names `graph`'s nodes, if the one the view names them by is their table's; else null. */
+  async function nameColumn(graph, labelBy) {
+    if (!labelBy || labelBy === "id") return null;
+    const catalog = await session.client?.call("catalog", {}).catch(() => null);
+    const vertices = catalog?.graphs?.find((g) => g.name === graph)?.vertices ?? [];
+    return vertices.length === 1 && columnsOf(catalog, vertices[0].table)?.includes(labelBy) ? labelBy : null;
+  }
+
   async function run() {
     const now = current();
     if (!now?.drawn.graph) return;
     const metric = METRICS.find((m) => m.id === select.value);
     const { key } = now;
-    const { graph } = now.drawn;
-    const sql = metric.sql(quoteIdent(graph));
+    const { graph, labelBy } = now.drawn;
+    const sql = metric.sql(quoteIdent(graph), await nameColumn(graph, labelBy));
+    if (kept.get(key)?.running) return;
     const before = kept.get(key);
     const reply = session.run("query", { sql, rows: MOST_ROWS }, { label: `${metric.name} of ${graph}` });
     const running = { reply, metric };
@@ -135,13 +152,15 @@ export function mountRank(mount, { results, session }) {
       const table = tableFromIPC(r.arrow);
       const [ids, values] = [table.getChildAt(0), table.getChildAt(1)];
       const rows = Array.from({ length: table.numRows }, (_, i) => [String(ids.get(i)), metric.groups ? String(values.get(i)) : Number(values.get(i))]);
+      const called = table.getChildAt(2);
+      const names = new Map(called ? rows.flatMap(([id], i) => (called.get(i) ? [[id, String(called.get(i))]] : [])) : []);
       if (r.result) session.client?.call("close", { result: r.result }).catch(() => {});
-      next = { metric, sql, ranking: rankingOf(metric, rows), more: r.more, all: false };
-      live.textContent = `${metric.name} of ${graph}: ${number(next.ranking.list.length)} ${metric.groups ? "groups" : "nodes"}, ranked`;
+      next = { metric, sql, names, ranking: rankingOf(metric, rows), more: r.more, all: false };
+      say(`${metric.name} of ${graph}: ${number(next.ranking.list.length)} ${metric.groups ? "groups" : "nodes"}, ranked`);
     } catch (e) {
       const cancelled = e.kind === "cancelled";
       next = { error: cancelled ? null : `Could not run ${metric.name}: ${e.message}` };
-      live.textContent = next.error ?? `${metric.name} cancelled`;
+      say(next.error ?? `${metric.name} cancelled`);
     }
     const state = kept.get(key);
     // Its tab closed, or draws another graph, meanwhile.
@@ -201,7 +220,7 @@ export function mountRank(mount, { results, session }) {
       mark(key, toggle.getAttribute("aria-pressed") !== "true");
       update();
     });
-    head.append(el("span", "rk-title", { title: metric.about }, `${metric.name} in all of ${graph}`), toggle, copier(metric.name, sql, (text) => (live.textContent = text)));
+    head.append(el("span", "rk-title", { title: metric.about }, `${metric.name} in all of ${graph}`), toggle, copier(metric.name, sql, say));
 
     const shown = ranking.list.slice(0, state.all ? MORE : FIRST);
     const found = view().nodesOf(shown.flatMap((r) => (metric.groups ? r.keys : r.keys.slice(0, 1))));
@@ -209,10 +228,10 @@ export function mountRank(mount, { results, session }) {
     shown.forEach((r, i) => {
       const first = found.get(r.keys[0]);
       const slots = r.keys.map((k) => found.get(k)?.slot).filter((s) => s !== undefined);
-      const name = first?.name ?? r.keys[0];
+      const name = first?.name ?? state.names.get(r.keys[0]) ?? r.keys[0];
       const value = metric.groups ? `${number(r.value)} ${r.value === 1 ? "node" : "nodes"}` : shownValue(r.value);
       const row = el("button", "rk-row", { type: "button", "data-key": `row ${r.group ?? r.keys[0]}` });
-      const called = first?.name && first.name !== r.keys[0] ? `${name} (${r.keys[0]})` : name;
+      const called = name !== r.keys[0] ? `${name} (${r.keys[0]})` : name;
       row.setAttribute("aria-label", `${i + 1}. ${metric.groups ? "The group of " : ""}${called}: ${value}${slots.length ? "" : ", not in this view"}`);
       row.title = slots.length ? (metric.groups ? `The group of ${called}. Select the ${number(slots.length)} in this view` : called) : `${called} is not in this view`;
       const at = drawn.categories?.indexOf(r.group) ?? -1;

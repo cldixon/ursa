@@ -240,6 +240,7 @@ const unranked = (await recorded()).length;
 await runMetric("pagerank");
 const ranking = (await recorded()).slice(unranked);
 check(ranking.length === 1 && /^query SELECT id, pagerank FROM pagerank\(karate/.test(ranking[0]), "a metric runs once, as your own query in the Record", JSON.stringify(ranking));
+check(await until(() => /PageRank of karate: 34 nodes, ranked/.test(document.querySelector('#inspector [aria-live="polite"]')!.textContent!), undefined, 5_000), "and is announced politely, in the panel's one live region");
 await ev(() => navigator.clipboard.writeText(""));
 await rank.locator(".mx-copy").click();
 await until(async () => (await navigator.clipboard.readText()) !== "", undefined, 5_000);

@@ -105,11 +105,12 @@ export function mountInspector(mount, { results, paired, session }) {
     named = title;
     if (title) view.dispatchEvent(new CustomEvent("inspectorchange", { detail: { kind: "metrics", title } }));
   }
-  const rank = mountRank(view, { results, session });
+  const rank = mountRank(view, { results, session, say });
   metrics = mountMetrics(view, {
     results,
     paired,
     session,
+    say,
     onChange(now) {
       drawn = now;
       idle.classList.toggle("with-metrics", Boolean(drawn));

@@ -2,7 +2,7 @@
 // shown, in the Inspector while nothing is selected.
 //
 //   import { mountMetrics } from "/console/metrics.js";
-//   const metrics = mountMetrics(element, { results, paired, session });
+//   const metrics = mountMetrics(element, { results, paired, session, say });
 //
 // - It shows how many nodes and edges are shown, and are in the graph; their
 //   density; the components of the view; a histogram of their degrees (20
@@ -254,7 +254,7 @@ ORDER BY nodes DESC`;
 }
 
 /** The columns of `table` (as the catalog's graphs name it: `members`, `db.main.members`), or null. */
-function columnsOf(catalog, table) {
+export function columnsOf(catalog, table) {
   const parts = table.split(".");
   const name = parts.at(-1);
   const schema = parts.at(-2);
@@ -302,7 +302,7 @@ export function copier(what, sql, say) {
  * this file. `onChange({nodes, edges} | null)` hears what is shown, as soon
  * as the drawing says (before any figure is worked out).
  */
-export function mountMetrics(mount, { results, paired, session, onChange = () => {} }) {
+export function mountMetrics(mount, { results, paired, session, say, onChange = () => {} }) {
   const section = el("section", "mx", { hidden: "", "aria-label": "Metrics of the view" });
   const toggle = el("button", "mx-toggle", { type: "button", "aria-controls": "metrics-body" });
   toggle.innerHTML = CHEVRON;
@@ -310,8 +310,7 @@ export function mountMetrics(mount, { results, paired, session, onChange = () =>
   const heading = el("h3", "mx-head");
   heading.append(toggle);
   const body = el("div", "mx-body", { id: "metrics-body" });
-  const live = el("span", "visually-hidden", { "aria-live": "polite" });
-  section.append(heading, body, live);
+  section.append(heading, body);
   mount.append(section);
 
   let open = true;
@@ -394,14 +393,13 @@ export function mountMetrics(mount, { results, paired, session, onChange = () =>
 
   // ---------------------------------------------------------------- drawing it
 
-  const said = (text) => (live.textContent = text);
-
+  
   /** One figure's line: its name, its value (and what is beside it), its SQL. */
   function line(name, value, { note = "", sql = null, title = "" } = {}) {
     const row = el("div", "mx-line", { "data-figure": name });
     const dd = el("dd");
     dd.append(el("span", "mx-value", {}, value), note);
-    row.append(el("dt", "", title ? { title } : {}, name), dd, copier(name, sql, said));
+    row.append(el("dt", "", title ? { title } : {}, name), dd, copier(name, sql, say));
     return row;
   }
 
@@ -429,7 +427,7 @@ export function mountMetrics(mount, { results, paired, session, onChange = () =>
   function group(name, sql, ...content) {
     const box = el("div", "mx-group", { "data-figure": name });
     const head = el("h4", "mx-group-head");
-    head.append(el("span", "", {}, name), copier(name, sql, said));
+    head.append(el("span", "", {}, name), copier(name, sql, say));
     box.append(head, ...content);
     return box;
   }
@@ -503,10 +501,10 @@ export function mountMetrics(mount, { results, paired, session, onChange = () =>
       const row = tableFromIPC(reply.arrow).get(0);
       totals.set(name, { nodes: Number(row.nodes), edges: Number(row.edges) });
       if (reply.result) session.client?.call("close", { result: reply.result }).catch(() => {});
-      live.textContent = `${name} has ${plural(Number(row.nodes), "node")} and ${plural(Number(row.edges), "edge")}`;
+      say(`${name} has ${plural(Number(row.nodes), "node")} and ${plural(Number(row.edges), "edge")}`);
       if (shown?.figures) render();
     } catch (e) {
-      live.textContent = `Could not count ${name}: ${e.message}`;
+      say(`Could not count ${name}: ${e.message}`);
       button.disabled = false;
       button.textContent = `Could not count ${name}. Try again`;
       button.title = e.message;
