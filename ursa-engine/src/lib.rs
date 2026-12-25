@@ -36,6 +36,7 @@ pub mod read_functions;
 pub mod remote_cache;
 pub mod rows;
 pub mod serial;
+pub mod session_cache;
 pub mod session_files;
 pub mod stores;
 
