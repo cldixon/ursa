@@ -497,6 +497,10 @@ export function createPane({ container, engine, commands, status: report, focus 
     preview: (deltaBytes, options) => (isOpen() ? (view?.preview(deltaBytes, options) ?? null) : null),
     /** End the preview: whether there was one. {accept: true}: its delta is applied next. */
     exitPreview: (options) => view?.exitPreview(options) ?? false,
+    /** Fit the whole drawing in what is clear of it. */
+    fit: () => isOpen() && view?.fitAll(),
+    /** What the host lays over the canvas (its `--graph-clear-*` lengths) has changed. */
+    clearChanged: () => isOpen() && view?.clearChanged(),
     previewCounts: () => view?.previewCounts() ?? null,
     /** The drawing's positions, camera and selections ({result: true}: its UGR too), or null. */
     snapshotState: (options) => (isOpen() ? (view?.snapshotState(options) ?? null) : null),

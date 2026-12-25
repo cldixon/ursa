@@ -1,0 +1,489 @@
+/* The stage layout (stage.js; design/console.md §6): the graph has the page,
+   and one panel stands beside it, or under it on a narrow screen. The canvas's
+   parts and the conversation's cards are the log's (log.css: [data-log],
+   [data-drawn="log"]); here is where they stand. After log.css. */
+
+.entry-head, .entry-sql, .record-drawer, .drawer-head, .canvas-key, .stage-menu, .rail-button.stage-only { display: none; }
+.head-slot { display: none; }
+
+[data-layout="stage"] {
+  --rail-width: 48px;
+  --chrome-bg: color-mix(in srgb, var(--bg) 86%, transparent);
+}
+
+/* ---------------------------------------------------------------- the one bar */
+
+[data-layout="stage"] .console-head { display: flex; gap: 10px; height: 48px; padding: 0 12px 0 16px; }
+[data-layout="stage"] .console-head-side:not(.right), [data-layout="stage"] .console-head .label-rest { display: none; }
+[data-layout="stage"] .console-head-side.right { flex: none; margin-left: auto; }
+[data-layout="stage"] .head-slot { display: flex; flex: 1; min-width: 0; }
+[data-layout="stage"] .head-slot:empty { display: none; }
+[data-layout="stage"] .identity { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 12px; border-left: 1px solid var(--border); white-space: nowrap; }
+[data-layout="stage"] .icon-button { width: 32px; height: 32px; padding: 6px; }
+[data-layout="stage"] #toggle-right { position: relative; }
+/* An agent has answered, out of sight. */
+[data-layout="stage"]:has(.console[data-unread="true"]) #toggle-right[aria-expanded="false"]::after,
+.console[data-unread="true"] #tab-ask::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ursa-actor-agent);
+}
+
+/* ---------------------------------------------------------------- the rail */
+
+[data-layout="stage"] .rail {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: var(--rail-width);
+  padding: 8px 0;
+  border: 0;
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg);
+}
+[data-layout="stage"] .rail-button.stage-only { display: grid; }
+[data-layout="stage"] #rail-log { display: none; }
+[data-layout="stage"] #rail-graph { margin-top: auto; }
+.rail-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--state-wait); }
+[data-state="connected"] > .rail-dot { background: var(--state-ok); }
+[data-state="reconnecting"] > .rail-dot { background: var(--state-down); }
+
+/* ---------------------------------------------------------------- the canvas */
+
+[data-layout="stage"] .column.main { position: relative; min-width: 0; }
+[data-layout="stage"] .column > .panel { border: 0; }
+[data-layout="stage"] :is(#history, #results, #editor, #inspector) > .panel-head { display: none; }
+[data-layout="stage"] :is(#main, .rail, #right, #history, .entry-sql, .record-drawer):focus-visible { outline: 0; box-shadow: inset 0 0 0 1px var(--muted); }
+
+/* Its head is over the drawing's top corners: what is shown, and Graph / Table / SQL. Over rows or text it is a row. */
+[data-layout="stage"] .canvas-head { flex-wrap: wrap; gap: 4px 8px; height: auto; min-height: 48px; padding: 8px 12px; }
+[data-layout="stage"] .canvas-title { flex: 0 1 auto; margin-right: auto; }
+[data-layout="stage"] [data-canvas="graph"] > .canvas-head {
+  position: absolute;
+  z-index: 5;
+  top: 0;
+  right: 0;
+  left: 0;
+  border: 0;
+  pointer-events: none;
+}
+[data-layout="stage"] [data-canvas="graph"] > .canvas-head > * { pointer-events: auto; }
+[data-layout="stage"] [data-canvas="graph"] > .canvas-head > :is(.canvas-kind, .canvas-title) { text-shadow: 0 0 4px var(--bg), 0 0 8px var(--bg), 0 0 2px var(--bg); }
+/* A drawer beside the canvas covers none of what stands over it. */
+[data-layout="stage"] [data-canvas="graph"] > .canvas-head { left: var(--drawer-width, 0px); }
+[data-layout="stage"] .canvas-head .params { padding: 0 8px; border-radius: 8px; background: var(--chrome-bg); }
+[data-layout="stage"] [data-canvas="empty"] > .canvas-head { display: none; }
+/* The pane's search, while it is open, is under the head, over the drawing. */
+[data-layout="stage"] .graph-pane { position: relative; }
+[data-layout="stage"] .graph-head:has(.graph-search:not([hidden])) {
+  position: absolute;
+  z-index: 5;
+  top: 52px;
+  left: 12px;
+  width: min(420px, calc(100% - 24px));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+[data-layout="stage"] .graph-found:not([hidden]) { position: absolute; z-index: 4; top: 96px; left: 12px; max-width: min(420px, calc(100% - 24px)); border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+[data-layout="stage"] .rs-message[data-elsewhere] { display: none; }
+[data-layout="stage"] :is(.rs-preview, .rs-behind) { top: 52px; }
+
+/* What sizes and colours mean: at the bottom left; what is drawn, at the right. */
+[data-layout="stage"] .graph-legend:not([hidden]) {
+  position: absolute;
+  z-index: 3;
+  bottom: 12px;
+  left: calc(12px + var(--drawer-width, 0px));
+  max-width: min(560px, calc(100% - 260px - var(--drawer-width, 0px)));
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--chrome-bg);
+  font-size: 11.5px;
+  pointer-events: none;
+}
+[data-layout="stage"] .rs-legend { left: calc(12px + var(--drawer-width, 0px)); bottom: 12px; }
+[data-layout="stage"] #main:has(.graph-legend:not([hidden])) .rs-legend { bottom: calc(20px + var(--graph-legend-height, 32px)); }
+[data-layout="stage"] [data-canvas="graph"] .graph-said { bottom: 60px; }
+
+/* The Inspector, closed: its line at the corner. Opened, it is a drawer. */
+[data-layout="stage"] #inspector { display: none; }
+[data-layout="stage"] [data-canvas="graph"] #inspector:not(.drawer):has(.ix:is([data-showing="graph"], [data-showing="metrics"])) {
+  position: absolute;
+  z-index: 4;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex: none;
+  width: auto;
+  max-width: min(300px, calc(100% - 24px));
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--chrome-bg);
+}
+[data-layout="stage"] #inspector:not(.drawer) > .panel-body { display: none; }
+[data-layout="stage"] .canvas-about {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--fg);
+  font: 500 12.5px/1 var(--ursa-font-sans);
+  cursor: pointer;
+}
+[data-layout="stage"] #inspector:has(.ix[data-showing="metrics"]) .canvas-about-name { color: var(--muted); font-weight: 400; }
+[data-layout="stage"] #inspector.drawer .canvas-about { display: none; }
+
+/* ---------------------------------------------------------------- the drawers: over the canvas, beside the rail */
+
+[data-layout="stage"] :is(.column.left, .record-drawer, #inspector.drawer) {
+  position: absolute;
+  z-index: 20;
+  top: 0;
+  bottom: 0;
+  left: var(--rail-width);
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  min-height: 0;
+  max-height: none;
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--side-bg);
+  box-shadow: 0 10px 32px #00000038;
+}
+/* (The Inspector is within the canvas's column, which starts at the rail.) */
+[data-layout="stage"] #inspector.drawer { left: 0; }
+[data-layout="stage"] :is(.column.left, .record-drawer, .drawer) > .drawer-head { flex: none; display: flex; align-items: center; justify-content: space-between; height: 48px; padding: 0 8px 0 16px; }
+.drawer-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.drawer-close, .entry-button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+:is(.drawer-close, .entry-button) svg { width: 16px; height: 16px; }
+:is(.drawer-close, .entry-button):hover { background: color-mix(in srgb, var(--fg) 7%, transparent); color: var(--fg); }
+.record-body { flex: 1; min-height: 0; display: flex; flex-direction: column; font-size: 13px; }
+.record-body .hx-title { display: flex; flex: 1 0 100%; min-width: 0; }
+.record-body .hx-question { padding-left: 4px; }
+/* With no folder to browse, the Sources say so in their own height: the Catalog has the rest. */
+[data-layout="stage"] #sources:has(.sources-off:not([hidden])) { flex: none !important; min-height: 0; }
+[data-layout="stage"] #sources:has(.sources-off:not([hidden])) ~ #catalog:not(.folded) { flex-grow: 1 !important; }
+
+/* ---------------------------------------------------------------- the panel */
+
+[data-layout="stage"] .column.right { width: var(--right-width, 376px); background: var(--side-bg); }
+[data-layout="stage"] .entry-head { flex: none; display: flex; align-items: center; gap: 6px; height: 48px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--border); }
+.entry-tabs { display: flex; padding: 2px; border: 1px solid var(--border); border-radius: 9px; background: var(--ursa-surface); }
+.entry-tab {
+  position: relative;
+  height: 28px;
+  min-width: 62px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+  font: 500 13px/1 var(--ursa-font-sans);
+  cursor: pointer;
+}
+.entry-tab:hover { color: var(--fg); }
+.entry-tab[aria-selected="true"] { background: color-mix(in srgb, var(--fg) 11%, var(--ursa-surface)); color: var(--fg); }
+.entry-peek, #entry-size { display: none; }
+#entry-close { margin-left: auto; }
+
+/* Ask: the Record's conversation. */
+[data-layout="stage"] #history-body { font-size: 13.5px; }
+[data-layout="stage"] #history-body .hx-tools { display: none; }
+[data-layout="stage"] #history-body .hx-scroll { padding: 12px 4px 6px 8px; }
+[data-layout="stage"] #history-body .hx-note-text { font-size: 14px; line-height: 20px; }
+[data-layout="stage"] #history-body .hx-claim { font-size: 16px; line-height: 22px; letter-spacing: -0.01em; }
+[data-layout="stage"] #history-body .hx-key + .hx-claim { font-size: 14.5px; line-height: 20px; }
+[data-layout="stage"] #history-body .hx-key-value { font-size: 24px; line-height: 30px; }
+[data-layout="stage"] #history-body .hx-actions { flex-wrap: wrap; justify-content: flex-start; }
+[data-layout="stage"] #history-body .hx-compose { margin: 6px 12px calc(12px + env(safe-area-inset-bottom)); }
+[data-layout="stage"] #history-body .hx-input::placeholder { font-family: var(--ursa-font-sans); }
+[data-layout="stage"] #history-body .hx-compose[data-kind="note"] .hx-input { font-family: var(--ursa-font-sans); font-size: 14px; }
+/* What an agent ran: a line of plain words each, and its SQL under it. */
+.hx-did-item { display: flex; gap: 12px; padding: 8px; }
+.hx-did-body { flex: 1; min-width: 0; }
+.hx-did-body > .hx-meta { min-height: 24px; align-items: center; flex-wrap: nowrap; white-space: nowrap; }
+.hx-did-body .hx-read { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.hx-did-list { margin: 2px 0 0 -6px; padding: 0; list-style: none; }
+[data-drawn="log"] .hx-did-line { align-items: center; gap: 7px; min-height: 28px; padding: 4px 6px; border-radius: 7px; font-size: 13px; line-height: 18px; }
+[data-drawn="log"] .hx-did-line::before { display: none; }
+.hx-did-line > svg { flex: none; width: 12px; height: 12px; color: var(--muted); transition: transform 0.12s; }
+.hx-did-line[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.hx-did-words { flex: 1; min-width: 0; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.hx-did-line[aria-expanded="true"] .hx-did-words { -webkit-line-clamp: none; }
+.hx-did-totals { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.hx-did.failed .hx-did-totals { color: var(--error); }
+.hx-did-earlier .hx-did-words { color: var(--muted); }
+.hx-sql { margin: 2px 0 8px 25px; }
+.hx-card > .hx-sql { margin: 0 13px 10px 43px; }
+.hx-sql-code {
+  max-height: 220px;
+  margin: 0;
+  padding: 9px 11px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  font: 12px/1.55 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[data-drawn="log"] .hx-sql > .hx-actions { padding: 6px 0 0; }
+.hx-sql > .hx-error { margin: 6px 0 0; }
+[data-layout="stage"] #history-body .hx-actions > .hx-sql-toggle { margin-left: auto; }
+
+/* SQL: the editor, and what the person ran with it. */
+[data-layout="stage"] .entry-sql { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+[data-layout="stage"] #editor { flex: 0 1 46% !important; min-height: 150px; }
+[data-layout="stage"] .editor-bar { padding: 8px 12px; }
+[data-layout="stage"] .editor-run:not(.all) { border-color: var(--ursa-primary); background: var(--ursa-primary); color: var(--ursa-on-primary); }
+[data-layout="stage"] .editor-run:not(.all) svg { color: inherit; }
+[data-layout="stage"] .yours { flex: 1 1 54%; display: flex; flex-direction: column; min-height: 0; border-top: 1px solid var(--border); font-size: 13px; }
+.yours .hx-scroll { padding: 6px 6px calc(10px + env(safe-area-inset-bottom)); }
+.hx-yours { display: flex; align-items: center; }
+.hx-yours > .hx-row { flex: 1; min-width: 0; }
+.hx-yours > .hx-row[aria-current] { background: var(--hx-hover); box-shadow: inset 0 0 0 1px var(--border); }
+.hx-yours .hx-statement { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hx-yours > .hx-actions { flex: none; padding: 0 4px; }
+.hx-act.hx-icon { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--muted); cursor: pointer; }
+.hx-act.hx-icon:hover { background: var(--hx-hover); color: var(--fg); }
+.hx-act.hx-icon svg { width: 15px; height: 15px; }
+
+/* ---------------------------------------------------------------- the status bar, when it has something to say */
+
+[data-layout="stage"] .statusbar {
+  position: fixed;
+  z-index: 25;
+  bottom: 12px;
+  left: calc(var(--rail-width) + 8px);
+  display: none;
+  max-width: calc(100vw - 32px);
+  min-height: 34px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: 0 6px 20px #00000030;
+}
+[data-layout="stage"] .statusbar:is(.open, :not([data-state="connected"]), :has(.status-running:not([hidden]))) { display: flex; }
+/* Most requests are done before one could read that they run. */
+[data-layout="stage"] .statusbar[data-state="connected"]:not(.open) { animation: stage-late 0.7s step-end; }
+@keyframes stage-late { from { visibility: hidden; } }
+[data-layout="stage"] .statusbar:not(.open)[data-state="connected"] :is(.status-connection, .status-session) { display: none; }
+
+/* ---------------------------------------------------------------- narrow: the panel is a sheet, the rail a menu */
+
+@media (max-width: 840px) {
+  [data-layout="stage"] { --rail-width: 0px; --bar-height: 60px; }
+  [data-layout="stage"] body { height: 100dvh; }
+  [data-layout="stage"] .console-head {
+    gap: 6px;
+    height: calc(52px + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+  }
+  [data-layout="stage"] #toggle-right { display: none; }
+  [data-layout="stage"] .stage-menu { display: block; width: 44px; height: 44px; padding: 11px; border-color: transparent; }
+  [data-layout="stage"] .stage-menu svg { width: 22px; height: 22px; }
+  [data-layout="stage"] .identity { padding-left: 8px; }
+  [data-layout="stage"] .identity-path { display: none; }
+  [data-layout="stage"] .identity-name { overflow: hidden; text-overflow: ellipsis; }
+  /* The agents, as one button: Pause, in their colour. */
+  [data-layout="stage"] .presence { margin: 0; }
+  [data-layout="stage"] .presence-chip { height: 44px; padding: 0; border: 0; background: none; }
+  [data-layout="stage"] :is(.presence-agents, .presence-you, .presence-pause span) { display: none; }
+  [data-layout="stage"] .presence-pause { justify-content: center; width: 36px; height: 36px; margin: 4px; padding: 0; background: var(--ursa-actor-agent-tint); color: var(--ursa-actor-agent); }
+  [data-layout="stage"] .presence-pause::after { content: ""; position: absolute; width: 44px; height: 44px; }
+  [data-layout="stage"] .presence-pause[data-paused="true"] { background: var(--ursa-actor-agent-fill); color: var(--ursa-on-actor-agent); }
+  [data-layout="stage"] .presence-pause svg { width: 16px; height: 16px; }
+
+  /* The menu. */
+  [data-layout="stage"] .rail:not(:popover-open) { display: none; }
+  [data-layout="stage"] .rail {
+    position: fixed;
+    inset: calc(52px + env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) auto auto;
+    align-items: stretch;
+    gap: 0;
+    width: 230px;
+    margin: 0;
+    padding: 6px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--ursa-surface);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 0.35);
+  }
+  [data-layout="stage"] .rail :is(.rail-button, .theme) {
+    display: grid;
+    grid-template-columns: 24px 1fr;
+    gap: 12px;
+    justify-items: start;
+    place-items: center start;
+    width: 100%;
+    height: 44px;
+    margin: 0;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 8px;
+    color: var(--fg);
+    font: 14px/1 var(--ursa-font-sans);
+    text-align: left;
+  }
+  [data-layout="stage"] .rail #rail-log { display: none; }
+  [data-layout="stage"] .rail :is(.rail-button, .theme)::after { content: attr(aria-label); white-space: nowrap; }
+  [data-layout="stage"] .rail .theme::after { content: "Light or dark"; }
+  [data-layout="stage"] .rail :is(.rail-button, .theme) > :is(svg, .rail-dot) { justify-self: center; color: var(--muted); }
+  [data-layout="stage"] .rail .theme svg { width: 19px; height: 19px; }
+
+  /* The canvas is all there is above the sheet's bar. */
+  [data-layout="stage"] .console { display: block; }
+  [data-layout="stage"] .column.main { position: absolute; inset: 0 0 calc(var(--bar-height) + env(safe-area-inset-bottom)); }
+  [data-layout="stage"] .canvas-head { flex-wrap: nowrap; min-height: 56px; padding: 6px 8px 6px 14px; }
+  [data-layout="stage"] .canvas-head:has(.params:not([hidden])) { flex-wrap: wrap; }
+  [data-layout="stage"] .canvas-title { flex: 1 1 0; }
+  [data-layout="stage"] .canvas-kind { display: none; }
+  [data-layout="stage"] .canvas-views { padding: 0; }
+  [data-layout="stage"] .canvas-view { min-width: 44px; height: 42px; padding: 0 10px; }
+  [data-layout="stage"] .canvas-head .params { order: 1; flex: 1 0 100%; flex-wrap: wrap; justify-content: space-between; min-height: 44px; margin: 0; }
+  [data-layout="stage"] .params-slider input { width: 130px; height: 44px; }
+  [data-layout="stage"] .params-toggle span { line-height: 38px; }
+  [data-layout="stage"] .graph-head:has(.graph-search:not([hidden])) { top: 58px; height: 52px; }
+  [data-layout="stage"] .graph-search input { height: 44px; font-size: 16px; }
+  [data-layout="stage"] .graph-found:not([hidden]) { top: 114px; }
+  [data-layout="stage"] :is(.rs-preview, .rs-behind) { top: 58px; max-width: calc(100% - 16px); }
+  [data-layout="stage"] :is(.rs-preview, .rs-behind) :is(.rs-button, .rs-link) { min-height: 40px; }
+  [data-layout="stage"] :is(.canvas-tools, .rs-tools) .rs-button { height: 44px; }
+
+  /* The legend folds to a button; the line about the graph keeps its corner. */
+  [data-layout="stage"] [data-canvas="graph"]:has(.graph-legend:not([hidden])) > .canvas-key {
+    position: absolute;
+    z-index: 4;
+    bottom: 8px;
+    left: 8px;
+    display: block;
+    height: 44px;
+    padding: 0 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--chrome-bg);
+    color: var(--fg);
+    font: 500 13px/1 var(--ursa-font-sans);
+  }
+  [data-layout="stage"] #main .canvas-key[aria-expanded="true"] { background: color-mix(in srgb, var(--fg) 12%, var(--bg)); }
+  [data-layout="stage"] #main:not([data-key="open"]) .graph-legend { display: none; }
+  [data-layout="stage"] .graph-legend:not([hidden]) { right: 8px; bottom: 60px; left: 8px; max-width: none; max-height: 40%; overflow: auto; background: var(--bg); font-size: 12px; pointer-events: auto; }
+  [data-layout="stage"] [data-canvas="graph"] #inspector:not(.drawer):has(.ix:is([data-showing="graph"], [data-showing="metrics"])) { right: 8px; bottom: 8px; max-width: calc(100% - 84px); border-radius: 10px; }
+  [data-layout="stage"] .canvas-about { height: 42px; font-size: 13px; }
+  [data-layout="stage"] .rs-legend, [data-layout="stage"] #main:has(.graph-legend:not([hidden])) .rs-legend { left: 8px; bottom: 60px; }
+  [data-layout="stage"] #main[data-key="open"] .rs-legend { display: none; }
+
+  /* The drawers, over all of it but an edge. */
+  [data-layout="stage"] :is(.column.left, .record-drawer) { width: min(360px, calc(100% - 44px)); padding-bottom: env(safe-area-inset-bottom); }
+  [data-layout="stage"] #inspector.drawer { z-index: 20; bottom: calc(-1 * (var(--bar-height) + env(safe-area-inset-bottom))); width: min(360px, calc(100% - 44px)); }
+  [data-layout="stage"] .column.main:has(#inspector.drawer) { z-index: 19; }
+  [data-layout="stage"] .scrim:not([hidden]) { display: block; position: absolute; z-index: 18; inset: 0; background: color-mix(in srgb, var(--bg) 45%, transparent); }
+  [data-layout="stage"] .column.main:has(#inspector.drawer)::after { content: ""; position: absolute; z-index: 19; inset: 0 0 calc(-1 * (var(--bar-height) + env(safe-area-inset-bottom))); background: color-mix(in srgb, var(--bg) 45%, transparent); pointer-events: none; }
+  [data-layout="stage"] :is(.column.left, .record-drawer, .drawer) > .drawer-head { height: 52px; }
+  [data-layout="stage"] :is(.drawer-close, .entry-button) { width: 44px; height: 44px; }
+
+  /* The sheet. */
+  [data-layout="stage"] .column.right {
+    position: absolute;
+    z-index: 10;
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: auto;
+    height: calc(var(--bar-height) + env(safe-area-inset-bottom));
+    border: 0;
+    border-top: 1px solid var(--border);
+    background: var(--ursa-surface);
+    box-shadow: none;
+    transition: height 0.18s ease-out;
+  }
+  [data-layout="stage"] [data-sheet="half"] > .column.right { height: 50%; }
+  [data-layout="stage"] [data-sheet="full"] > .column.right { height: 100%; }
+  [data-layout="stage"] :is([data-sheet="half"], [data-sheet="full"]) > .column.right { border-radius: 14px 14px 0 0; background: var(--side-bg); box-shadow: 0 -8px 28px #00000040; }
+  [data-layout="stage"] .column.right.dragging { transition: none; }
+  [data-layout="stage"] .entry-head { position: relative; height: var(--bar-height); padding: 4px 8px 0; border: 0; touch-action: none; }
+  /* The grip: that it can be pulled. */
+  [data-layout="stage"] .entry-head::before { content: ""; position: absolute; top: 5px; left: 50%; width: 34px; height: 4px; margin-left: -17px; border-radius: 2px; background: color-mix(in srgb, var(--fg) 24%, transparent); }
+  [data-layout="stage"] .entry-tabs { padding: 0; }
+  [data-layout="stage"] .entry-tab { height: 42px; min-width: 52px; padding: 0 12px; font-size: 14px; }
+  [data-layout="stage"] #entry-size { display: grid; margin-left: auto; }
+  [data-layout="stage"] #entry-close { margin-left: 0; }
+  [data-layout="stage"] [data-sheet="full"] #entry-size svg { transform: rotate(180deg); }
+  [data-layout="stage"] [data-sheet="peek"] :is(#entry-size, #entry-close) { display: none; }
+  [data-layout="stage"] [data-sheet="peek"] > .column.right > :not(.entry-head) { display: none !important; }
+  [data-layout="stage"] [data-sheet="peek"] .entry-peek {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    height: 44px;
+    padding: 0 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg);
+    color: var(--muted);
+    font: 15px/1 var(--ursa-font-sans);
+    text-align: left;
+  }
+  .entry-peek span { display: block; overflow: hidden; text-overflow: ellipsis; line-height: 1.4; white-space: nowrap; }
+  [data-layout="stage"] .entry-peek.news { border-color: var(--ursa-actor-agent-rule); background: var(--ursa-actor-agent-tint); color: var(--fg); }
+
+  [data-layout="stage"] #history-body .hx-scroll.more-above { mask-image: linear-gradient(to bottom, transparent, #000 10px); }
+
+  /* A finger's sizes; and under 16px iOS zooms into what it types in. */
+  [data-layout="stage"] #history-body .hx-input, [data-layout="stage"] #history-body .hx-compose[data-kind="note"] .hx-input, [data-layout="stage"] #editor .cm-editor { font-size: 16px; }
+  [data-layout="stage"] #history-body .hx-compose { grid-template: "chips chips" auto "text run" auto / minmax(0, 1fr) auto; align-items: center; gap: 0 8px; margin: 4px 8px calc(8px + env(safe-area-inset-bottom)); padding: 4px 4px 4px 12px; }
+  [data-layout="stage"] #history-body .hx-chips[hidden] { display: none !important; }
+  [data-layout="stage"] #history-body :is(.hx-send, .hx-act, .hx-link, .hx-kind) { min-height: 44px; }
+  /* (Small to look at, and a finger's size to press.) */
+  [data-layout="stage"] #history-body .hx-chip.hx-attach { position: relative; min-height: 32px; margin: 4px 0; }
+  [data-layout="stage"] #history-body .hx-chip.hx-attach::after { content: ""; position: absolute; inset: -6px 0; }
+  [data-layout="stage"] #history-body .hx-send { min-width: 60px; justify-content: center; font-size: 14px; }
+  [data-layout="stage"] :is(.hx-send kbd) { display: none; }
+  [data-drawn="log"] .hx-did-line { min-height: 44px; }
+  .hx-act.hx-icon { width: 44px; height: 44px; }
+  [data-layout="stage"] .editor-run { height: 44px; padding: 0 16px 0 12px; font-size: 14px; }
+  [data-layout="stage"] #editor { min-height: 170px; }
+  [data-layout="stage"] :is(.record-body .hx-filter, .record-body .hx-copy) { min-height: 40px; }
+
+  [data-layout="stage"] .statusbar { bottom: calc(var(--bar-height) + 62px + env(safe-area-inset-bottom)); left: 8px; }
+}
+@media (max-width: 840px) and (max-height: 560px) {
+  /* Little height: half of it would show nothing of the conversation. */
+  [data-layout="stage"] [data-sheet="half"] > .column.right { height: 78%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="stage"] .column.right, .hx-did-line > svg { transition: none; }
+}
+/* In the other layouts the page keeps clear of a phone's edges as a whole. */
+:root:not([data-layout="stage"]) .console-page { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }

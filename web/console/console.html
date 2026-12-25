@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <!-- The Ursa Console (design/console.md §6): `ursa serve`'s page, at
        /console/. The frame (URSA-12): the panels, the layout, the status bar
        and the session; each panel's body is a mount point the issue named in
@@ -24,6 +24,7 @@
   <link rel="stylesheet" href="/console/history.css">
   <link rel="stylesheet" href="/console/inspector.css">
   <link rel="stylesheet" href="/console/log.css">
+  <link rel="stylesheet" href="/console/stage.css">
   <link rel="modulepreload" href="/console/vendor/codemirror.mjs">
   <script type="module" src="/console/console.js"></script>
   <script type="module" src="/console/editor.js"></script>
@@ -48,12 +49,18 @@
       <button id="to-log" type="button" class="icon-button" aria-label="Switch to the log layout" title="The log: the Record beside a large canvas">
         <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4.5h8l3 3v12h-11Z"/><path d="M9.5 10.5h5M9.5 13.5h5M9.5 16.5h3"/></g></svg>
       </button>
+      <!-- The stage layout (stage.js); its rail comes back here. -->
+      <button id="to-stage" type="button" class="icon-button" aria-label="Switch to the stage layout" title="The stage: the graph, with one panel to ask or write SQL">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4.5H4.5V9M15 4.5h4.5V9M9 19.5H4.5V15M15 19.5h4.5V15"/></g></svg>
+      </button>
     </div>
     <a class="brand" href="/console/" title="Ursa Console">
       <span class="label"><b>Ursa</b> <span class="label-rest">Console</span></span>
     </a>
     <!-- What the session is of: its root's name and path (the log layout's header). -->
     <div id="identity" class="identity" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6"><ellipse cx="12" cy="6" rx="7" ry="2.8"/><path d="M5 6v12c0 1.5 3.1 2.8 7 2.8s7-1.3 7-2.8V6M5 12c0 1.5 3.1 2.8 7 2.8s7-1.3 7-2.8"/></g></svg><span id="identity-name" class="identity-name"></span><bdi id="identity-path" class="identity-path"></bdi></div>
+    <!-- What a host puts in the stage layout's one bar (the hosted demo's menus). -->
+    <div id="head-slot" class="head-slot"></div>
     <div class="console-head-side right">
       <!-- Paired mode (§4.8): the agents in the session, what each does, and
            Pause; then you (presence.js). Hidden with no agent. -->
@@ -65,6 +72,10 @@
       <button id="theme" type="button" class="theme" title="Switch between light and dark" aria-label="Switch between light and dark">
         <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
         <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></g></svg>
+      </button>
+      <!-- A narrow screen has no room for the stage's rail: it is this button's menu. -->
+      <button id="stage-menu" type="button" class="icon-button stage-menu" popovertarget="rail" aria-label="More" title="More: the catalog, the inspector, the Record and the layout">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14M5 12h14M5 16h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
       </button>
     </div>
   </header>
@@ -89,8 +100,19 @@
       <button id="rail-search" type="button" class="rail-button" aria-label="Search the graph" title="Search: find nodes in the graph shown (/)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="11" cy="11" r="5.5"/><path d="M15.2 15.2 19.5 19.5"/></g></svg>
       </button>
+      <!-- The stage layout's alone. -->
+      <button id="rail-inspector" type="button" class="rail-button stage-only" aria-label="Inspector" aria-expanded="false" aria-controls="inspector" title="Inspector: what is selected, or the graph's figures and rankings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.5 7h9M17.5 7h2M4.5 12h3M11.5 12h8M4.5 17h7M15.5 17h4"/><circle cx="15.5" cy="7" r="1.9"/><circle cx="9.5" cy="12" r="1.9"/><circle cx="13.5" cy="17" r="1.9"/></g></svg>
+      </button>
+      <button id="rail-record" type="button" class="rail-button stage-only" aria-label="Record" aria-expanded="false" aria-controls="record" title="Record: everything that ran in the session, by whom">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 9.5A8 8 0 1 1 4 12.6M4.2 5.5v4.2h4.2"/><path d="M12 8v4.4l3 1.8"/></g></svg>
+      </button>
+      <button id="rail-status" type="button" class="rail-button stage-only" aria-label="Connection" aria-expanded="false" aria-controls="status" title="The connection and the engine">
+        <span class="rail-dot" aria-hidden="true"></span>
+      </button>
     </nav>
     <aside id="left" class="column side left" aria-label="Sources and catalog">
+      <div class="drawer-head"><h2>Data</h2><button type="button" class="drawer-close" aria-label="Close data"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7m0-7-7 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button></div>
       <section id="sources" class="panel" aria-labelledby="sources-title" tabindex="-1" data-panel="sources">
         <h2 class="panel-head"><button type="button" id="sources-title" class="panel-toggle" aria-expanded="true" aria-controls="sources-body"><svg class="chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Sources</button></h2>
         <div id="sources-body" class="panel-body" data-mount="sources">
@@ -150,7 +172,18 @@
          aria-label="Resize the inspector and history" data-split="right-width"></div>
 
     <aside id="right" class="column side right" aria-label="Inspector and history">
+      <!-- The stage layout's panel: two ways in, one shown at a time (stage.js). -->
+      <div id="entry-head" class="entry-head">
+        <div class="entry-tabs" role="tablist" aria-label="Ask, or write SQL">
+          <button id="tab-ask" type="button" role="tab" class="entry-tab" data-tab="ask" aria-controls="history" aria-selected="true">Ask</button>
+          <button id="tab-sql" type="button" role="tab" class="entry-tab" data-tab="sql" aria-controls="entry-sql" aria-selected="false" tabindex="-1">SQL</button>
+        </div>
+        <button id="entry-peek" type="button" class="entry-peek"><span></span></button>
+        <button id="entry-size" type="button" class="entry-button" aria-label="Make the panel taller"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10 8 6l4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button id="entry-close" type="button" class="entry-button" aria-label="Close the panel"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7m0-7-7 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+      </div>
       <section id="inspector" class="panel" aria-labelledby="inspector-title" tabindex="-1" data-panel="inspector">
+        <div class="drawer-head"><h2>Inspector</h2><button type="button" class="drawer-close" aria-label="Close inspector"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7m0-7-7 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button></div>
         <h2 class="panel-head"><button type="button" id="inspector-title" class="panel-toggle" aria-expanded="true" aria-controls="inspector-body"><svg class="chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Inspector</button></h2>
         <div id="inspector-body" class="panel-body" data-mount="inspector">
           <div class="placeholder">
@@ -172,6 +205,15 @@
           </div>
         </div>
       </section>
+      <!-- The editor stands here in the stage layout, over what the person ran. -->
+      <section id="entry-sql" class="entry-sql" aria-label="SQL" tabindex="-1">
+        <div id="yours" class="yours"></div>
+      </section>
+    </aside>
+    <!-- The whole Record, in the stage layout: a drawer. -->
+    <aside id="record" class="record-drawer" aria-label="Record" tabindex="-1">
+      <div class="drawer-head"><h2>Record</h2><button type="button" class="drawer-close" aria-label="Close record"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7m0-7-7 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button></div>
+      <div id="record-body" class="record-body"></div>
     </aside>
     <div class="scrim" hidden></div>
   </div>

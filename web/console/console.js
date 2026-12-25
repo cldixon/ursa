@@ -19,6 +19,7 @@ import { mountCatalog } from "./catalog.js";
 import { mountSources } from "./sources.js";
 import { mountRecord } from "./history.js";
 import { mountLog } from "./log.js";
+import { mountStage } from "./stage.js";
 import { mountInspector } from "./inspector.js";
 import { paired } from "./paired.js";
 import { mountPresence } from "./presence.js";
@@ -165,3 +166,6 @@ const log = (window.ursaConsole.log = mountLog({ layout, results, paired, sessio
 window.ursaConsole.record = window.ursaConsole.history = mountRecord(layout.panels.history, { session, results, paired, onFocus: log.show });
 log.attach(window.ursaConsole.record);
 results.setCommandsSink(window.ursaConsole.history.sink);
+// The stage layout's own parts: its panel's two tabs, its drawers, and the
+// two other views of the Record in them (stage.js).
+window.ursaConsole.stage = mountStage({ layout, results, paired, session, record: window.ursaConsole.record, mountRecord });

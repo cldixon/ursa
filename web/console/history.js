@@ -76,6 +76,14 @@
 //   entries, and a finding after the steps it rests on. An entry chosen there
 //   is focused: `onFocus` (log.js's canvas) shows what it points at, and
 //   nothing else moves the canvas.
+// - The stage layout (stage.js) has the Record three times, drawn from one set
+//   of entries: this one, as the conversation of its Ask tab
+//   (setLayout("stage"): the notes, the findings and proposals, and each
+//   thing an agent ran in a line of plain words that opens to its SQL); and
+//   two that follow it (`follow`: this one): the whole of it in a drawer, as
+//   the workspace has it, and what the person ran, newest first
+//   (`list: "yours"`), under the editor. What is chosen or pressed in those
+//   is this one's to do.
 import { shorten } from "./results.js";
 import { statements } from "./statements.js";
 import { intent } from "./intent.js";
@@ -255,10 +263,59 @@ export function stepName(e) {
   return from(summary) ?? summary.split(/\s+/)[0].toLowerCase();
 }
 
+/** The words the author of `sql` put over it: its first comment, unless it is a `-- @param` line. */
+function saidOver(sql) {
+  const m = sql.match(/^\s*(?:--[ \t]*(?:@title[ \t]+)?(?!@)(\S[^\n]*)|\/\*\s*([\s\S]*?)\s*\*\/)/);
+  return (m?.[1] ?? m?.[2] ?? "").replace(/\s+/g, " ").trim().replace(/[.:;]$/, "");
+}
+/** `sql` without its comments, on one line. */
+const uncommented = (sql) =>
+  String(sql ?? "")
+    .replace(/'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === "'" ? m : " "))
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** What a dot-command did, by its name; with what it acted on after it, where that is short. */
+const DID = { graph: "Drew a graph", find: "Selected nodes", expand: "Expanded", collapse: "Collapsed", hide: "Hid", show: "Showed again", pin: "Pinned", unpin: "Unpinned", undo: "Undid a step", redo: "Redid a step" };
+
+/**
+ * What `e` did, in plain words, whatever the data: what its author wrote over
+ * the statement, where they wrote something, else what the statement is.
+ * `title` is what its graph is called, for a drawing, and `on` which graph a
+ * search was on: "your graph".
+ */
+export function didWords(e, title = null, on = null) {
+  const sql = e.summary ?? "";
+  const said = saidOver(sql);
+  if (said) return said;
+  const bare = uncommented(sql);
+  const command = bare.match(/^\.(\w+)\s*(.*)$/);
+  if (command) {
+    const [, name, rest] = command;
+    // (A graph with no title of its own is called by its statement.)
+    if (name === "graph" && title && !bare.includes(title.replace(/…$/, ""))) return `Drew “${title}”`;
+    if (name === "find" && on) return `Selected nodes on ${on}`;
+    const did = DID[name.toLowerCase()];
+    if (!did) return `Ran .${name}`;
+    return / /.test(did) || !rest ? did : `${did} ${rest.length <= 24 ? rest : "nodes"}`;
+  }
+  if (/\bexplorer\.selection\b/i.test(bare)) return "Read what is selected";
+  if (/\bgraph_table\s*\(/i.test(bare)) {
+    const graph = bare.match(/\bgraph_table\s*\(\s*([\w.$"]+)/i)?.[1];
+    return `Matched a pattern${graph ? ` in ${graph}` : ""}`;
+  }
+  const call = callIn(bare);
+  if (call) return `Ran ${call.name}`;
+  const made = bare.match(/^(create|drop|alter)\s+(?:or\s+replace\s+)?(?:temp(?:orary)?\s+)?(table|view|property\s+graph|schema)\s+(?:if\s+(?:not\s+)?exists\s+)?([\w.$"]+)/i);
+  if (made) return `${{ create: "Created", drop: "Dropped", alter: "Changed" }[made[1].toLowerCase()]} the ${made[2].toLowerCase().replace(/^property\s+/, "")} ${made[3]}`;
+  const from = bare.match(/\b(?:from|into|update)\s+([a-z_][\w.$]*)/i)?.[1];
+  return from ? `${/^\s*(insert|update|delete|copy)\b/i.test(bare) ? "Changed" : "Queried"} ${from}` : "Ran a statement";
+}
+
 /** A step a finding rests on, in a line: the call it makes, where it makes one, else its statement. */
 function evidenceOf(e) {
   const summary = (e.summary ?? "").replace(/\s+/g, " ").trim();
-  return (e.op === "query" && callIn(e.summary ?? "")?.call) || summary;
+  return (e.op === "query" && callIn(uncommented(e.summary))?.call) || summary;
 }
 
 /** Two letters for a client's disc: "Claude" C, "Chris Lee" CL. */
@@ -269,7 +326,7 @@ function initials(name) {
 }
 
 /** The Record in `mount`: see the top of this file. */
-export function mountRecord(mount, { session, results = null, paired = sessionPaired, onFocus = null } = {}) {
+export function mountRecord(mount, { session, results = null, paired = sessionPaired, onFocus = null, follow = null, list: which = "all" } = {}) {
   mount.replaceChildren();
   mount.classList.add("history-panel", "record-panel");
 
@@ -324,10 +381,13 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   /** Why what was sent did not run (the workspace: the log's canvas says it there). */
   const problem = el("p", "hx-problem", { role: "alert", hidden: "" });
   composer.append(chips, field, problem);
-  mount.append(tools, scroller, composer, live);
+  if (follow) mount.append(...(which === "yours" ? [] : [tools]), scroller, live);
+  else mount.append(tools, scroller, composer, live);
 
+  /** What the page has of the Record, once: the Records that follow this one draw from the same. */
+  const data = follow?.data ?? { entries: new Map(), previews: new Map(), printed: new Map(), followers: new Set() };
   /** Every entry, by id. */
-  const entries = new Map();
+  const { entries } = data;
   /** The session the entries are of (hello's session id), and the highest id seen. */
   let sessionId;
   let highest = 0;
@@ -336,7 +396,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   /** The pane commands this page is running, waiting for their entries: [{command, via}]. */
   const pendingVia = [];
   /** A proposal's preview counts, by its id: {nodes, edges}. */
-  const previews = new Map();
+  const { previews } = data;
   /** The proposal this page previews, by id, or null. */
   let previewing = null;
   /** What the next note replies to: {finding} or {proposal}, or null. */
@@ -346,10 +406,12 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   /** What the composer's author chose its text to be ("note" or "sql"), or null: intent.js says. */
   let forced = null;
   /** What this page's dot-commands printed, by their entry's id: the session's entries do not carry it. */
-  const printed = new Map();
-  /** Which layout the Record is drawn for: "workspace" or "log". */
+  const { printed } = data;
+  /** Which layout the Record is drawn for: "workspace", "log" or "stage". */
   let layout = "workspace";
-  const inLog = () => layout === "log";
+  /** Beside a canvas, whose entry it marks: the log, and the stage's conversation. */
+  const inLog = () => layout !== "workspace";
+  const inStage = () => layout === "stage";
   /** The entry the canvas shows (the log's), by id, and the agents' runs of steps opened. */
   let focusedId = null;
   const opened = new Set();
@@ -411,7 +473,8 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   /** The entries, oldest first. */
   const ordered = () => [...entries.values()].sort((a, b) => a.id - b.id);
 
-  session.onEvent("activity", (event) => {
+  // (One that follows another hears nothing itself: that one keeps the entries for both.)
+  if (!follow) session.onEvent("activity", (event) => {
     const { event: _, ...entry } = event;
     add(entry, { announce: true });
   });
@@ -422,7 +485,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     return null;
   }
 
-  paired.on("finding", ({ finding }) => {
+  if (!follow) paired.on("finding", ({ finding }) => {
     const e = itemEntry("finding", finding.id);
     if (!e) return;
     const was = e.finding?.state;
@@ -431,7 +494,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     if (was === "drafting" && finding.state === "new") say(spoken(e, true));
     schedule();
   });
-  paired.on("proposal", ({ proposal }) => {
+  if (!follow) paired.on("proposal", ({ proposal }) => {
     const e = itemEntry("proposal", proposal.id);
     if (proposal.state !== "previewing" && previewing === proposal.id) previewing = null;
     if (!e) return;
@@ -503,8 +566,8 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
       if (e?.id) sessionStorage.setItem(SHOWN_KEY, JSON.stringify({ id: e.id, at: e.at }));
     } catch {}
   };
-  session.on("connect", load);
-  if (session.client && session.hello) load(session.hello);
+  if (!follow) session.on("connect", load);
+  if (!follow && session.client && session.hello) load(session.hello);
 
   // ---------------------------------------------------------------- what shows
 
@@ -587,9 +650,13 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   addEventListener("pointerup", release, true);
   addEventListener("pointercancel", release, true);
   function schedule() {
+    // The one that gathers tells those that follow it; they draw themselves alone.
+    if (!follow) for (const draw of data.followers) draw();
     if (frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
+      // (One that follows and is out of sight is drawn when it comes: refresh.)
+      if (follow && !mount.checkVisibility()) return;
       if (pressed) waiting = true;
       else render();
     });
@@ -670,7 +737,8 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     if (e.op === "graph.open" && e.summary === ".graph" && e.result) {
       statement.append(text("code", "", ".graph"), text("span", "hx-of", ` of ${e.result}`));
     } else {
-      statement.append(text("code", "", e.summary ?? ""));
+      // (On one line with it, a comment above the statement would read as part of it.)
+      statement.append(text("code", "", (e.summary ?? "").replace(/^(?:\s*--[^\n]*\n)+\s*(?=\S)/, "")));
     }
     if (e.truncated) statement.append(text("span", "hx-of", " (cut)"));
     if (e.via) statement.append(text("span", "hx-via", ` · ${VIA[e.via] ?? e.via}`));
@@ -715,6 +783,121 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
 
   // ---------------------------------------------------------------- the log's entries
 
+  /** What a person ran, for the list under the stage's editor: newest first, a result's drawing with its query. */
+  function yours() {
+    const items = new Map();
+    for (const e of ordered()) {
+      if (!mine(e.client) || ITEMS.has(e.op) || isRead(e) || e.proposed) continue;
+      const query = e.op === "graph.open" && e.result ? items.get(`r${e.result}`) : null;
+      if (query && !e.error) query.drawing = e;
+      else items.set(e.op === "query" && e.result ? `r${e.result}` : e.id, { entry: e });
+    }
+    return [...items.values()].reverse();
+  }
+  /** One of them: its statement on a line, and what it gave. */
+  function yoursItem({ entry: e, drawing }) {
+    const li = row(e, 0);
+    li.classList.add("hx-yours");
+    const said = saidOver(e.summary ?? "");
+    const code = uncommented(e.summary);
+    const statement = li.querySelector(".hx-statement");
+    if (said) statement.replaceChildren(text("span", "hx-said", said));
+    else if (!(e.op === "graph.open" && e.summary === ".graph")) statement.replaceChildren(text("code", "", code));
+    if (e.state !== "running") {
+      const drawn = drawing && typeof drawing.nodes === "number" ? `drawn as ${count(drawing.nodes, "node")}` : null;
+      li.querySelector(".hx-meta").replaceChildren(text("span", "hx-outcome", [outcome(e), drawn, duration(e.ms)].filter(Boolean).join(" · ")), sep(), time(e.at));
+    }
+    if (window.ursaConsole?.editor?.insert) {
+      const edit = el("button", "hx-act hx-icon", { type: "button", tabindex: "-1", "aria-label": `Put in the editor: ${shorten(code, 60)}`, title: "Put it in the editor, to change or run again" });
+      edit.innerHTML = ICON.edit;
+      edit.addEventListener("click", () => window.ursaConsole.editor.insert(e.summary, { statement: true }));
+      const actions = el("div", "hx-actions");
+      actions.append(edit);
+      li.append(actions);
+    }
+    return li;
+  }
+
+  // ---------------------------------------------------------------- the stage's conversation
+
+  /** The most of an agent's lines in a row that show before the earlier ones fold into one. */
+  const LINES = 6;
+  /** What an agent ran in a row: who and when, and a line for each. */
+  function didList(steps) {
+    const first = steps[0];
+    const key = `steps-${first.id}`;
+    const words = readWords(steps.filter(isRead));
+    const ran = steps.filter((e) => !isRead(e));
+    if (!ran.length) return readLine(first, key, words);
+    const li = el("li", `hx-item depth-0 hx-did-item by-${actor(first.client)}`, { "data-id": key, "data-op": "steps" });
+    const head = el("span", "hx-meta");
+    head.append(author(first.client), sep(), time(first.at));
+    // (The note says what was selected: here there is room for the one.)
+    if (words) head.append(sep(), text("span", "hx-read", words.replace(/(note|notes) and selection$/, "$1"), { title: words }));
+    const of = el("ol", "hx-did-list", { "aria-label": `What ${who(first.client)} ran` });
+    const folds = ran.length > LINES && !opened.has(key);
+    if (folds) {
+      const more = el("li", "hx-item");
+      const button = el("button", "hx-row hx-did-line hx-did-earlier", { type: "button", tabindex: "-1", "data-key": key, "aria-expanded": "false" });
+      button.innerHTML = ICON.chevron;
+      button.append(text("span", "hx-did-words", `${count(ran.length - LINES + 1, "earlier step")}`));
+      more.dataset.id = key;
+      more.append(button);
+      of.append(more);
+    }
+    of.append(...(folds ? ran.slice(1 - LINES) : ran).map(didLine));
+    const body = el("div", "hx-did-body");
+    body.append(head, of);
+    li.append(text("span", "hx-disc", initials(first.client?.name), { "aria-hidden": "true" }), body);
+    return li;
+  }
+  /** Something that ran, in a line of plain words that opens to its exact SQL. */
+  function didLine(e) {
+    const key = `did-${e.id}`;
+    const isOpen = opened.has(key);
+    const li = el("li", "hx-item hx-did", { "data-id": key, "data-op": e.op });
+    if (e.state === "running") li.classList.add("running");
+    if (e.error) li.classList.add(e.error === "cancelled" ? "cancelled" : "failed");
+    const graph = e.graph ? paired.graph(e.graph) : null;
+    const named = graph?.title && !graph.title.startsWith(".") && !/^select\b/i.test(graph.title);
+    const words = didWords(e, graph?.title ?? null, !graph ? null : paired.isMe(graph.owner) ? "your graph" : named ? `“${graph.title}”` : null);
+    const button = el("button", "hx-row hx-did-line", { type: "button", tabindex: "-1", "data-key": key, "aria-expanded": String(isOpen), "aria-controls": isOpen ? `hx-${key}` : null, title: isOpen ? "Hide its SQL" : "Show its SQL" });
+    button.innerHTML = ICON.chevron;
+    button.append(text("span", "hx-did-words", words));
+    if (e.state === "running") button.append(text("span", "hx-did-totals hx-elapsed", `running ${elapsed(Date.now() - e.at)}`, { "data-at": String(e.at) }));
+    else button.append(text("span", "hx-did-totals", [
+      // (A search's nodes and edges are its whole drawing's.)
+      e.op === "graph.find" && !e.error ? null : outcome(e), duration(e.ms)].filter(Boolean).join(" · ")));
+    li.append(button);
+    if (e.state === "running" && cancellable(e)) {
+      const cancel = text("button", "hx-link hx-cancel", "Cancel", { type: "button", tabindex: "-1", "aria-label": `Cancel: ${words}` });
+      cancel.addEventListener("click", () => cancelEntry(e, cancel));
+      const actions = el("div", "hx-actions");
+      actions.append(cancel);
+      li.append(actions);
+    }
+    if (isOpen) li.append(theSql(e.summary ?? "", { id: `hx-${key}`, error: e.error && e.error !== "cancelled" ? e.error : null, show: e.error || e.state === "running" ? null : () => focusEntry(e) }));
+    return li;
+  }
+  /** `sql` as it ran, with Copy, and `show` (its result on the canvas) where there is one. */
+  function theSql(sql, { id, error = null, show = null }) {
+    const box = el("div", "hx-sql", { id });
+    box.append(text("pre", "hx-sql-code", sql.trim(), { tabindex: "0", "aria-label": "Its SQL" }));
+    if (error) box.append(text("p", "hx-error", error));
+    const actions = el("div", "hx-actions");
+    actions.append(
+      actionButton("Copy", "", async (b) => {
+        const done = await toClipboard(sql.trim());
+        b.textContent = done ? "Copied" : "Could not copy";
+        say(done ? "Copied its SQL" : "Could not copy it");
+        setTimeout(() => (b.textContent = "Copy"), 1600);
+      }),
+    );
+    if (show) actions.append(actionButton("Show the result", "", show));
+    box.append(actions);
+    return box;
+  }
+
   /** Something an agent ran, on its own account: what its collapsed line gathers. */
   const agentStep = (e) => !ITEMS.has(e.op) && e.client?.kind === "agent" && !mine(e.client);
 
@@ -735,6 +918,11 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     all.sort((a, b) => place(a) - place(b) || a.id - b.id);
     const items = [];
     const queries = new Map();
+    // The stage's conversation: what a person ran is under the editor, and in the whole Record.
+    if (inStage()) {
+      const talk = all.filter((e) => ITEMS.has(e.op) || e.proposed || agentStep(e));
+      all.splice(0, all.length, ...talk);
+    }
     for (const e of all) {
       const last = items.at(-1);
       if (agentStep(e)) {
@@ -756,10 +944,37 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   }
 
   function logItem(item) {
-    if (item.steps) return stepsLine(item.steps);
+    if (item.steps) return inStage() ? didList(item.steps) : stepsLine(item.steps);
     const e = item.entry;
+    if (inStage() && e.proposed) {
+      // An agent's step the person applied: the same line, credited to both.
+      const li = didList([e]);
+      const by = author(e.proposed.client);
+      by.textContent = `${who(e.proposed.client)} proposed`;
+      const applied = author(e.client);
+      applied.textContent = `${mine(e.client) ? "you" : who(e.client)} applied`;
+      li.querySelector(".hx-meta").replaceChildren(by, sep(), applied, sep(), time(e.at));
+      return li;
+    }
     const li = e.op === "note" ? noteCard(e) : e.op === "finding" ? findingCard(e) : e.op === "proposal" ? proposalCard(e) : e.op === "query" && (e.result || e.error || e.state === "running") ? queryCard(e, item.drawing) : row(e, 0);
-    if (e.op === "proposal" && li.querySelector(".hx-act")) {
+    if (inStage() && e.op === "proposal") {
+      // What it would run is tucked away, as what ran is.
+      const p = e.proposal;
+      const key = `sql-${e.id}`;
+      li.querySelector("code.hx-command")?.remove();
+      const line = li.querySelector(".hx-command-line");
+      if (line && !line.childElementCount) line.remove();
+      const actions = li.querySelector(":scope > .hx-actions");
+      if (actions && p?.command) {
+        const isOpen = opened.has(key);
+        const toggle = actionButton("SQL", "hx-link hx-sql-toggle", () => {
+          if (!opened.delete(key)) opened.add(key);
+          render();
+        }, { "aria-expanded": String(isOpen), "aria-controls": isOpen ? `hx-${key}` : null, title: "What it would run" });
+        actions.append(toggle);
+        if (isOpen) actions.before(theSql(p.command, { id: `hx-${key}` }));
+      }
+    } else if (e.op === "proposal" && li.querySelector(".hx-act")) {
       // What it runs, and its buttons, on one line.
       const command = li.querySelector(".hx-command-line") ?? li.querySelector(".hx-command");
       if (command) li.querySelector(":scope > .hx-actions").prepend(command);
@@ -864,9 +1079,12 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
 
   /** In the log, focus `e`: it is marked, and the canvas shows what it points at. The human's act only. */
   function focusEntry(e, view = null) {
+    if (follow) return follow.focusEntry(e, view);
     focusedId = e?.id ?? null;
     keepShown(e);
     render();
+    // The one that gathers tells those that follow it; they draw themselves alone.
+    if (!follow) for (const draw of data.followers) draw();
     return e ? onFocus?.(e, view) : undefined;
   }
   /** Name `e` as what the canvas shows, which it does already (a preview, an applied step). */
@@ -1033,7 +1251,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
           for (const id of steps) {
             const s = entries.get(id);
             const item = el("li", "");
-            const parts = [text("code", "", !s ? `entry ${id}` : inLog() ? evidenceOf(s) : s.summary), text("span", "hx-figure", !s ? "gone from the Record" : inLog() ? outcome(s) : [outcome(s), duration(s.ms)].filter(Boolean).join(" · "))];
+            const parts = [text(inStage() ? "span" : "code", "", !s ? `entry ${id}` : inStage() ? didWords(s, paired.graph(s.graph)?.title) : inLog() ? evidenceOf(s) : s.summary), text("span", "hx-figure", !s ? "gone from the Record" : inLog() ? outcome(s) : [outcome(s), duration(s.ms)].filter(Boolean).join(" · "))];
             if (inLog() && s) {
               // In the log, each step it rests on opens in the canvas.
               const show = el("button", "hx-evidence-step", { type: "button", tabindex: "-1", title: `Show in the canvas (${[outcome(s), duration(s.ms)].filter(Boolean).join(", ")}):\n${s.summary ?? ""}`, "aria-current": focusedId === s.id ? "true" : null });
@@ -1049,7 +1267,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
         actions.append(
           actionButton("Keep", "solid", () => act(() => paired.setFinding(f.id, { state: "kept" }), `Kept: ${f.claim}`)),
           actionButton("Dismiss", "", () => act(() => paired.setFinding(f.id, { state: "dismissed" }), "Dismissed the finding")),
-          actionButton("Replay", "", () => replay(f), { title: `Put its steps in the ${inLog() ? "composer" : "editor"}, to run them again` }),
+          actionButton("Replay", "", () => replay(f), { title: `Put its steps in the ${inLog() && !inStage() ? "composer" : "editor"}, to run them again` }),
           actionButton("Copy as SQL", "", () => copy(reproduces(f), f)),
           actionButton("Reply with a note", "hx-link", () => reply({ finding: f.id })),
         );
@@ -1181,6 +1399,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   }
 
   function openFinding(f) {
+    if (follow) return follow.acts.openFinding(f);
     act(() => paired.setFinding(f.id, { state: "opened" }), `Opened the finding: ${f.claim}`);
     if (inLog()) return void focusEntry(itemEntry("finding", f.id));
     showGraph(f.graph);
@@ -1203,13 +1422,15 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   }
 
   function replay(f) {
+    if (follow) return follow.acts.replay(f);
     const { script } = scriptOf(reproduces(f));
     if (!script) return say("Nothing to replay: its steps have gone from the Record");
-    if (inLog()) {
+    if (inLog() && !inStage()) {
       compose(script.trimEnd());
       say("Its steps are in the composer");
     } else if (window.ursaConsole?.editor?.insert) {
-      window.ursaConsole.editor.insert(script.trimEnd(), {});
+      if (inStage()) window.ursaConsole.layout.showTab("sql");
+      window.ursaConsole.editor.insert(script.trimEnd(), inStage() ? { statement: true } : {});
       say("Its steps are in the editor");
     } else {
       input.value = script.split("\n")[0];
@@ -1218,6 +1439,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   }
 
   async function preview(p) {
+    if (follow) return follow.acts.preview(p);
     try {
       let counts;
       if (typeof results?.previewProposal === "function") counts = await results.previewProposal(p);
@@ -1234,6 +1456,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     }
   }
   async function endPreview(p = null) {
+    if (follow) return follow.acts.endPreview(p);
     const id = p?.id ?? previewing ?? [...paired.proposals.values()].find((x) => x.state === "previewing")?.id;
     previewing = null;
     if (typeof results?.exitPreview === "function") {
@@ -1248,6 +1471,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     say("Ended the preview");
   }
   async function apply(p) {
+    if (follow) return follow.acts.apply(p);
     try {
       if (typeof results?.applyProposal === "function") await results.applyProposal(p);
       else await paired.apply(p.id);
@@ -1259,13 +1483,14 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     }
   }
   async function decline(p) {
+    if (follow) return follow.acts.decline(p);
     if (p.state === "previewing" || previewing === p.id) await endPreview(p);
     act(() => paired.decline(p.id), "Dismissed the proposal");
   }
 
   // Esc ends a preview this page started: in the Record, or anywhere that has not taken it.
   document.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Escape" || ev.defaultPrevented || !previewing) return;
+    if (follow || ev.key !== "Escape" || ev.defaultPrevented || !previewing) return;
     const t = ev.target;
     if (t?.closest?.("input, textarea, [contenteditable], dialog, .cm-editor") && !mount.contains(t)) return;
     ev.preventDefault();
@@ -1338,6 +1563,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   }
 
   async function runAgain(e) {
+    if (follow) return follow.acts.runAgain(e);
     const target = runnable(e);
     close();
     if (!target) return;
@@ -1365,13 +1591,24 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
 
   // ---------------------------------------------------------------- render
 
+  /** Where the list's end is read from: its last item's top, in the stage, where that is taller than what is seen. */
+  function endAt() {
+    const end = scroller.scrollHeight - scroller.clientHeight;
+    const last = inStage() && which !== "yours" ? list.lastElementChild : null;
+    if (!last) return end;
+    return Math.min(end, scroller.scrollTop + last.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 4);
+  }
+  const atEnd = () => scroller.scrollTop > endAt() - 24;
+  const toEnd = () => (scroller.scrollTop = endAt());
+
   function render() {
+    if (follow) highest = Math.max(0, ...entries.keys());
     const focused = mount.contains(document.activeElement) && list.contains(document.activeElement) ? document.activeElement : null;
     const focusKey = focused?.closest(".hx-item")?.dataset.id ?? null;
     const focusWasRow = focused?.classList.contains("hx-row");
     const focusLabel = focused && !focusWasRow ? focused.textContent : null;
-    const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24;
-    const top = inLog() ? [] : tree();
+    const atBottom = which !== "yours" && atEnd();
+    const top = inLog() || which === "yours" ? [] : tree();
     const build = (nodes, depth, into) => {
       for (const n of nodes) {
         const e = n.entry;
@@ -1386,7 +1623,8 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
       }
     };
     const fresh = document.createDocumentFragment();
-    if (inLog()) {
+    if (which === "yours") fresh.append(...yours().map(yoursItem));
+    else if (inLog()) {
       // An applied proposal is its step from now on, in the canvas too.
       const was = entries.get(focusedId);
       const step = was?.proposal?.state === "applied" ? appliedStep(was.proposal) : null;
@@ -1394,12 +1632,15 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
       fresh.append(...logItems().map(logItem));
     } else build(top, 0, fresh);
     list.replaceChildren(fresh);
-    if (inLog() && focusedId !== null) list.querySelector(`.hx-row[data-key="${focusedId}"]`)?.setAttribute("aria-current", "true");
+    const marked = follow ? follow.focusedId() : inLog() ? focusedId : null;
+    if (marked !== null) list.querySelector(`.hx-row[data-key="${marked}"], .hx-row[data-key="did-${marked}"]`)?.setAttribute("aria-current", "true");
     const n = ordered().filter((e) => !isRead(e)).length;
     const shown = list.querySelectorAll(".hx-item").length;
     empty.hidden = shown > 0;
     list.hidden = shown === 0;
-    empty.innerHTML = n
+    if (inStage()) empty.innerHTML = askWords();
+    else if (which === "yours") empty.innerHTML = "<p>What you run shows here. Choose one to see its result again.</p>";
+    else empty.innerHTML = n
       ? `<p class="hx-empty-what">Nothing here</p><p>${filter === "findings" ? "No findings yet: when an agent finds something, it shows here." : "Nothing in the Record is theirs yet."}</p>`
       : `<div class="hx-empty-art" aria-hidden="true">${ICON.query}${ICON.graph}${ICON.step}</div>
          <p class="hx-empty-what">Nothing has run yet</p>
@@ -1423,20 +1664,27 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
       const target = focusWasRow ? item?.querySelector(".hx-row") : (sameButton ?? item?.querySelector(".hx-offer button") ?? item?.querySelector(".hx-row"));
       target?.focus({ preventScroll: true });
     }
-    if (atBottom) scroller.scrollTop = scroller.scrollHeight;
+    if (atBottom) toEnd();
     faded();
     shownUpTo = Math.max(shownUpTo, highest);
     renderComposer();
     tick();
+  }
+  /** The conversation with nothing in it: who there is to ask. */
+  function askWords() {
+    const agents = paired.agents;
+    return agents.length
+      ? `<p class="hx-empty-what">Ask about this graph</p><p>What you post here, ${agents.length === 1 ? "the agent in this session" : "the agents in this session"} can read, with what you have selected.</p>`
+      : `<p class="hx-empty-what">No agent is here yet</p><p>An agent that joins this session reads the notes you post, and what it runs and finds shows here. To work on your own, write SQL.</p>`;
   }
   /** The log fades at its top while there is more above. */
   const faded = () => scroller.classList.toggle("more-above", scroller.scrollTop > 4);
   scroller.addEventListener("scroll", faded, { passive: true });
   // The log stays at its end when its room changes (the composer grows, the window does).
   let ended = true;
-  scroller.addEventListener("scroll", () => (ended = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24), { passive: true });
+  scroller.addEventListener("scroll", () => (ended = atEnd()), { passive: true });
   new ResizeObserver(() => {
-    if (inLog() && ended) scroller.scrollTop = scroller.scrollHeight;
+    if (inLog() && ended) toEnd();
   }).observe(scroller);
   let current = null;
   /** The highest id drawn so far: newer entries flash once. */
@@ -1466,6 +1714,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
       localStorage.setItem(FILTER_KEY, key);
     } catch {}
     render();
+    if (which === "yours") return;
     const label = key === "agent" ? agentName() : FILTERS.find(([k]) => k === key)[1];
     say(`Showing ${key === "all" ? "everything" : label === "You" ? "yours" : key === "findings" ? "the findings" : `${label}'s`}: ${count(list.querySelectorAll(".hx-item").length, "entry", "entries")}`);
   }
@@ -1473,6 +1722,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   // ---------------------------------------------------------------- choosing
 
   function choose(e) {
+    if (follow) return follow.choose(e.id);
     const key = String(e.id);
     if (inLog()) {
       if (e.op === "finding" && e.finding?.state === "new") return openFinding(e.finding);
@@ -1524,7 +1774,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
   list.addEventListener("click", (ev) => {
     const button = ev.target.closest(".hx-row");
     if (!button) return;
-    if (button.classList.contains("hx-steps-toggle")) {
+    if (button.matches(".hx-steps-toggle, .hx-did-line")) {
       const { key } = button.dataset;
       if (!opened.delete(key)) opened.add(key);
       setCurrent(button);
@@ -1532,6 +1782,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
       const top = scroller.scrollTop;
       render();
       scroller.scrollTop = top;
+      if (inStage()) list.querySelector(`.hx-row[data-key="${key}"]`)?.closest(".hx-item").scrollIntoView({ block: "nearest" });
       return;
     }
     const e = entries.get(Number(button.dataset.key));
@@ -1620,10 +1871,12 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     const what = intent(input.value, forced);
     const note = typed && what.kind === "note";
     composer.dataset.kind = typed ? what.kind : "empty";
-    fill(send, text("span", "", note ? "Post" : "Run"), text("kbd", "", note ? "↵" : "⌘↵"));
-    send.setAttribute("aria-label", note ? "Post the note" : "Run it");
+    // In the stage an empty composer is for a note: the editor is a tab away.
+    const post = note || (inStage() && !typed);
+    fill(send, text("span", "", post ? "Post" : "Run"), text("kbd", "", post ? "↵" : "⌘↵"));
+    send.setAttribute("aria-label", post ? "Post the note" : "Run it");
     send.disabled = !typed || (note && !can);
-    input.placeholder = can ? "SQL, a .command, or # a note" : "SQL or a .command";
+    input.placeholder = !can ? "SQL or a .command" : !inStage() ? "SQL, a .command, or # a note" : paired.agents.length ? "Ask a question" : "Write a note";
     // Which it is taken for, where it could be either.
     kindSwitch.hidden = !(typed && can && what.ambiguous);
     if (!kindSwitch.hidden) {
@@ -1691,9 +1944,19 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
 
   /** Reply to a finding or proposal: the composer, anchored to it. */
   function reply(anchor) {
+    if (follow) return follow.acts.reply(anchor);
     replyTo = anchor;
+    if (inStage()) window.ursaConsole.layout.showTab("ask");
     renderComposer();
     input.focus();
+  }
+
+  /** Copy `words`; whether it could. */
+  async function toClipboard(words) {
+    return navigator.clipboard?.writeText(words).then(
+      () => true,
+      () => false,
+    ) ?? false;
   }
 
   /** Put `text` in the composer, to run or edit; with `run`, run it; with `withSelection`, a note carries the selection. */
@@ -1701,7 +1964,8 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     input.value = value;
     attach = withSelection;
     renderComposer();
-    input.focus();
+    // (On a phone the keyboard would come up over the answer.)
+    if (!(run && inStage())) input.focus();
     if (run) await submit();
   }
 
@@ -1769,7 +2033,7 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     problem.hidden = true;
     renderComposer();
     // What you post or run is read at the log's end.
-    if (inLog()) scroller.scrollTop = scroller.scrollHeight;
+    if (inLog()) toEnd();
     try {
       if (what.kind === "note") {
         const selection = attach && !replyTo ? mySelection() : null;
@@ -1934,21 +2198,23 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     requestAnimationFrame(() => (live.textContent = words));
   }
 
-  /** Draw the Record for `next`: "workspace" (the panel) or "log" (the log beside the canvas). */
+  /** Draw the Record for `next`: "workspace" (the panel), "log" (the log beside the canvas) or "stage" (its conversation). */
   function setLayout(next) {
     if (next === layout) return;
     layout = next;
+    // (log.css draws a log by this.)
+    mount.dataset.drawn = inLog() ? "log" : "panel";
     offering = null;
-    list.setAttribute("aria-label", inLog() ? "Log: queries, agents' steps, notes, findings and proposals, oldest first" : "Record: queries, graph steps, notes, findings and proposals, oldest first");
+    list.setAttribute("aria-label", inStage() ? "Conversation: notes, what agents ran, findings and proposals, oldest first" : inLog() ? "Log: queries, agents' steps, notes, findings and proposals, oldest first" : "Record: queries, graph steps, notes, findings and proposals, oldest first");
     showQuestion();
     render();
     // It opens at its end, as it is read.
-    scroller.scrollTop = scroller.scrollHeight;
+    toEnd();
   }
 
   // The Results panel's preview, where it has one: a preview it ends, ends here.
   try {
-    results?.on?.("preview", (proposal) => {
+    if (!follow) results?.on?.("preview", (proposal) => {
       previewing = proposal?.id ?? null;
       schedule();
     });
@@ -1956,10 +2222,23 @@ export function mountRecord(mount, { session, results = null, paired = sessionPa
     // A Results panel without previews.
   }
 
+  mount.dataset.drawn = "panel";
+  if (follow) data.followers.add(schedule);
   render();
+  if (which === "yours") {
+    list.setAttribute("aria-label", "What you ran, newest first");
+    scroller.scrollTop = 0;
+  }
 
   return {
     sink,
+    // For the Records that follow this one (`follow`).
+    data,
+    focusEntry,
+    focusedId: () => focusedId,
+    acts: { openFinding, replay, preview, endPreview, apply, decline, runAgain, reply },
+    /** Draw it now: a Record that follows another is not drawn while it is out of sight. */
+    refresh: render,
     /** The entries, oldest first. */
     entries: ordered,
     /** The script Copy as SQL copies: {script, commands}. */

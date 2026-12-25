@@ -33,6 +33,11 @@ export async function useQuery(text, { label, run = false } = {}) {
     await ursa.record.compose(text, { run });
     return { how: run ? "ran in the log" : "composed" };
   }
+  // The stage's editor is in its panel's SQL tab, which may not be the one shown.
+  if (ursa.layout?.layout() === "stage") {
+    ursa.layout.setDrawer(ursa.layout.sheet() ? null : ursa.layout.drawer(), { focus: false });
+    ursa.layout.reveal("editor");
+  }
   const editor = ursa.editor;
   if (editor && typeof editor.insert === "function") {
     // A statement of its own: on its own line at the end, selected, and

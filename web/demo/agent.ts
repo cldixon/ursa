@@ -44,6 +44,7 @@ export function agentFor({ graph, key, names, noun }: Dataset): Script {
             op: "query",
             args: {
               sql: [
+                "-- Looked up what you selected",
                 "WITH asked AS (",
                 "  SELECT CAST(id AS VARCHAR) AS id, graph FROM explorer.selection",
                 "  WHERE client = ${sql:asked.client.id}",
@@ -62,6 +63,7 @@ export function agentFor({ graph, key, names, noun }: Dataset): Script {
             when: "$picked.table[0]",
             args: {
               sql: [
+                "-- Worked out what is cut off without it",
                 ...pieces,
                 "SELECT n.id, n.name FROM after a JOIN sizes s ON s.piece = a.piece",
                 `JOIN (${names}) n ON n.id = a.id WHERE s.place > 1 ORDER BY n.name`,
@@ -72,7 +74,7 @@ export function agentFor({ graph, key, names, noun }: Dataset): Script {
           {
             op: "query",
             when: "$picked.table[0]",
-            args: { sql: [...pieces, "SELECT count(*) AS others FROM after"] },
+            args: { sql: ["-- Counted what it was connected to", ...pieces, "SELECT count(*) AS others FROM after"] },
             save: "total",
           },
           {
@@ -80,6 +82,7 @@ export function agentFor({ graph, key, names, noun }: Dataset): Script {
             when: [...cut, "!$picked.table[1]"],
             args: {
               sql: [
+                `-- Compared it with every other ${one}`,
                 `SELECT CASE count(*) WHEN 0 THEN 'No other ${one} would cut off more.'`,
                 `       WHEN 1 THEN '1 other ${one} would cut off more.'`,
                 `       ELSE count(*) || ' other ${many} would each cut off more.' END AS verdict`,
@@ -101,6 +104,7 @@ export function agentFor({ graph, key, names, noun }: Dataset): Script {
             when: [...cut, "$picked.row.tab"],
             args: {
               sql: [
+                "-- Checked which of them your graph shows",
                 "WITH shown AS (SELECT CAST(id AS VARCHAR) AS id FROM explorer.nodes WHERE graph = ${sql:picked.row.tab}),",
                 `near AS (SELECT DISTINCT id FROM hop(${graph}, seeds => [\${sql:picked.row.id}], steps => 1, direction => 'both')`,
                 `         WHERE id <> \${sql:picked.row.id} AND CAST(id AS VARCHAR) NOT IN (SELECT id FROM shown))`,
