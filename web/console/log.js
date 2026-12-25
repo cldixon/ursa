@@ -17,6 +17,9 @@
 //   result's rows (a finding's: the last query it rests on), read from the
 //   session, whoever ran it; and the statements that reproduce it, to copy or
 //   run again. One an entry has not got is disabled, and says why.
+// - Where the graph shown has parameters (params.js), their controls are in
+//   the head; the head follows each change to its entry, and choosing an
+//   earlier one turns them back to it.
 // - The rail: Log (this layout), Graph (the workspace), Files (the sources
 //   and the catalog, in a drawer; what is chosen there goes to the composer)
 //   and Search (the graph's own search).
@@ -151,6 +154,25 @@ export function mountLog({ layout, results, paired, session }) {
 
   // ---------------------------------------------------------------- showing it
 
+  /** The parameters' controls in the head, or null. */
+  let headParams = null;
+  /** Those of the graph (or the result) `e` shows, or null. */
+  function paramsOf(e) {
+    const g = graphOf(e);
+    return (g?.tab ?? tabOf(e.result))?.params ?? (g?.graph ? results.paramsOf(g.graph) : null);
+  }
+  /** `params`'s controls in the head, and the last ones back on their tab. */
+  function putParams(params) {
+    if (headParams && headParams !== params) headParams.tab.panel.querySelector(".rs-tools").prepend(headParams.element);
+    if (params && headParams !== params) views.before(params.element);
+    headParams = params;
+  }
+  results.on("redrawn", (tab) => {
+    if (!inLog() || !record) return;
+    const of = record.entries().findLast((e) => paired.isMe(e.client) && !e.error && (tab.id ? e.op === "query" && e.result === tab.id : e.op === "graph.open" && e.graph === tab.graphTab));
+    if (of) record.focusShown(of, tab.view === "table" ? "table" : "graph");
+  });
+
   /** Draw the head, and which view shows. */
   function render() {
     const main = $("main");
@@ -166,6 +188,10 @@ export function mountLog({ layout, results, paired, session }) {
       title.textContent = name;
       title.title = name;
     }
+    // The parameters of what it shows; the last's go back to their tab.
+    const params = inLog() && entry ? paramsOf(entry) : null;
+    putParams(params);
+    if (params?.template.title && !["finding", "note", "proposal"].includes(entry.op)) title.textContent = params.template.title;
     const can = entry ? { graph: Boolean(graphOf(entry)), table: Boolean(tableOf(entry)), sql: Boolean(sqlOf(entry)) } : {};
     const no = { graph: "It has no graph to show", table: "It has no rows to show", sql: "There is no SQL to it" };
     for (const [name, label] of VIEWS) {
@@ -231,6 +257,9 @@ export function mountLog({ layout, results, paired, session }) {
         if (!g) throw Object.assign(new Error("Its graph has been closed in the session."), { kind: "not_found" });
         if (g.tab) await g.tab.show("graph");
         else await results.showGraph(g.graph);
+        // An earlier entry of a graph with parameters: as they were then.
+        const values = mine === turn && paramsOf(e)?.ran.get(oneLine(e.summary));
+        if (values) await paramsOf(e).set(values);
         ownEscape();
       } else {
         const q = tableOf(e);
@@ -350,6 +379,7 @@ export function mountLog({ layout, results, paired, session }) {
     record.setLayout(layout.layout());
     if (!inLog()) {
       turn++;
+      putParams(null);
       return;
     }
     if (results.pane()) nameAbout();

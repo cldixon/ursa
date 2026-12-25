@@ -529,6 +529,13 @@ function label(text) {
  */
 async function runOne(s) {
   const results = window.ursaConsole?.run;
+  if (s.params) {
+    // With `-- @param` lines (params.js): the Results panel fills them in.
+    const reply = await window.ursaConsole.results.runParams(s.text, { errorShownBy: "editor" });
+    if (reply?.error) throw reply.error;
+    output({ kind: "query", text: s.text, reply, shown: true });
+    return reply;
+  }
   if (s.command) {
     // A graph command is the page's to run: `feed` only hands it back.
     const panel = window.ursaConsole?.results;
