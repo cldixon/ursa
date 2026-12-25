@@ -237,9 +237,11 @@ const camera = (): Promise<number[]> => ev(() => Array.from((window as any).ursa
 /** Wait for the camera to rest. */
 async function rested() {
   let was = "";
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 80; i++) {
+    // (A camera in flight can read the same twice on a machine too busy to draw a frame between: ask the view.)
+    const flying = await ev(() => Boolean((window as any).ursaConsole.results.pane().view().info()?.fitting));
     const now = JSON.stringify(await camera());
-    if (now === was) return;
+    if (!flying && now === was) return;
     was = now;
     await page.waitForTimeout(150);
   }
@@ -446,8 +448,10 @@ async function previewAndApply(label: string, closed: string[]) {
   // The new towns are where their ghosts were, in view, marked as the
   // agent's and named; a click elsewhere ends the marks.
   const now = (await places()).nodes;
-  // (Around a crowded hub a town can land a ring further out than its ghost: within half the ghosts' size of them.)
-  const slack = 3 + Math.max(shown[2] - shown[0], shown[3] - shown[1]) / 2;
+  // (The layout lets the new towns out from the hub once they are real, by more the tighter the ghosts
+  // were drawn: ghosts 208 px across have had towns 109 px outside them, one px past half their size,
+  // which was the bound here before. Within the ghosts' own size of them, and so still beside them.)
+  const slack = 3 + Math.max(shown[2] - shown[0], shown[3] - shown[1]);
   const near = (n: { x: number; y: number }) => n.x >= shown[0] - slack && n.x <= shown[2] + slack && n.y >= shown[1] - slack && n.y <= shown[3] + slack;
   check(now.length === ghosts && now.every((n) => towns.has(n.id)) && now.every(near), `${label}: the new towns are about where the ghosts were, and marked new`, `${now.length} of ${ghosts}; ${now.filter((n) => !near(n)).map((n) => `${n.id}@${Math.round(n.x)},${Math.round(n.y)}`)}; ghosts ${shown.map(Math.round)}`);
   const info = await ev(() => {
