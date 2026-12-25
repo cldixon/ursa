@@ -1,0 +1,44 @@
+/* The controls of a statement's parameters (params.js): in the head of the
+   log's canvas, or first in the workspace tab's tools. */
+
+.params { flex: none; display: flex; align-items: center; gap: 14px; min-width: 0; }
+.canvas-head .params { margin: 0 6px; }
+
+.params-slider { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
+.params-value { color: var(--fg); font-family: var(--mono); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.params-slider input {
+  --track: color-mix(in srgb, var(--fg) 20%, var(--bg));
+  appearance: none;
+  width: clamp(90px, 10vw, 150px);
+  height: 24px;
+  margin: 0;
+  background: none;
+  cursor: pointer;
+}
+/* The track is filled to the thumb's centre: 14px of it are the thumb's. */
+.params-slider input::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--ursa-primary) calc(7px + (100% - 14px) * var(--at, 0)), var(--track) 0);
+}
+.params-slider input::-moz-range-track { height: 4px; border-radius: 2px; background: var(--track); }
+.params-slider input::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--ursa-primary); }
+.params-slider input::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; margin-top: -5px; border: 0; border-radius: 50%; background: var(--fg); }
+.params-slider input::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--fg); }
+.params-slider input:focus-visible { outline: 2px solid var(--ursa-actor-you); outline-offset: 1px; border-radius: 6px; }
+
+.params-toggle { flex: none; display: flex; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--ursa-surface, var(--bg)); }
+.params-toggle label { position: relative; }
+.params-toggle input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.params-toggle span { display: block; padding: 0 11px; border-radius: 6px; color: var(--muted); font: 500 12.5px/24px var(--ursa-font-sans); white-space: nowrap; }
+.params-toggle label:hover span { color: var(--fg); }
+.params-toggle input:checked + span { background: color-mix(in srgb, var(--fg) 10%, var(--ursa-surface, var(--bg))); color: var(--fg); }
+.params-toggle input:focus-visible + span { outline: 2px solid var(--ursa-actor-you); outline-offset: 1px; }
+
+/* The last drawing, held while the next is made, and faded into it. */
+.params-still { position: absolute; z-index: 2; overflow: hidden; background: var(--graph-bg, var(--bg)); pointer-events: none; transition: opacity 240ms ease-out; }
+.params-still.lifting { opacity: 0; }
+.params-still canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+@media (prefers-reduced-motion: reduce) { .params-still { transition: none; } }
+
+@media (max-width: 1100px) { .params-name { display: none; } }
