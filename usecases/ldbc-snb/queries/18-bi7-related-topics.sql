@@ -2,12 +2,12 @@
 WITH about AS (
   SELECT message_id FROM GRAPH_TABLE (snb
     MATCH (m:message)-[:has_tag]->(t:tag) COLUMNS (m.id AS message_id, t.name AS tag))
-  WHERE tag = (SELECT bi_tag FROM params)
+  WHERE tag = (SELECT bi7_tag FROM params)
 )
 SELECT name, count(*) AS replies
 FROM GRAPH_TABLE (snb
   MATCH (given:tag)<-[:has_tag]-(m:message)<-[:reply_of]-(c:message)-[:has_tag]->(t:tag)
   COLUMNS (given.name AS given, c.id AS comment_id, t.name))
-WHERE given = (SELECT bi_tag FROM params) AND comment_id NOT IN (SELECT message_id FROM about)
+WHERE given = (SELECT bi7_tag FROM params) AND comment_id NOT IN (SELECT message_id FROM about)
 GROUP BY name
 ORDER BY replies DESC, name LIMIT 100;

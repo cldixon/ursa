@@ -2,7 +2,9 @@
 
 A case that no longer does is good news: remove it, and write the query it held
 back in its natural form. Each case runs on a fresh database over ``sample/``.
-The plan cases are explained, never run, because they run out of memory.
+The plan cases are explained, never run, because they run out of memory. The
+hang case is stopped after its time limit; {work} in its SQL is a scratch
+directory, for files too big to commit.
 
 Usage::
 
@@ -29,13 +31,17 @@ sys.path.insert(0, str(USECASE.parent / "_runner"))
 
 from usecase import default_ursa, fill  # noqa: E402
 
+SQL = ("before", "sql")
+HANG_TRIES = 5
 
-def ursa(binary: str, db: Path, sql: str) -> subprocess.CompletedProcess:
+
+def ursa(binary: str, db: Path, sql: str, timeout: float = 300) -> subprocess.CompletedProcess:
     cmd = [binary, "--no-init", str(db), "--format", "json"]
-    return subprocess.run(cmd, input=sql, capture_output=True, text=True, timeout=300)
+    return subprocess.run(cmd, input=sql, capture_output=True, text=True, timeout=timeout)
 
 
 def outcome(binary: str, db: Path, gap: dict) -> tuple[bool, str]:
+    gap = {k: v.replace("{work}", str(db.parent)) if k in SQL else v for k, v in gap.items()}
     if "before" in gap:
         p = ursa(binary, db, gap["before"])
         if p.returncode != 0:
@@ -47,6 +53,16 @@ def outcome(binary: str, db: Path, gap: dict) -> tuple[bool, str]:
         plans = {r["plan_type"]: r["plan"] for r in json.loads(p.stdout)}
         n = plans.get("physical_plan", "").count(gap["plan"])
         return n > 0, f"{gap['plan']} x{n} in the plan"
+    if "hang" in gap:
+        # A race, so one quick answer does not prove it gone.
+        for _ in range(HANG_TRIES):
+            try:
+                p = ursa(binary, db, gap["sql"], gap["hang"])
+            except subprocess.TimeoutExpired:
+                return True, f"no answer after {gap['hang']} s"
+            if p.returncode != 0:
+                return False, p.stderr.strip()[:300]
+        return False, f"it answered {HANG_TRIES} times out of {HANG_TRIES}"
     p = ursa(binary, db, gap["sql"])
     if p.returncode == 0:
         return False, "it runs now"

@@ -12,22 +12,29 @@ columns for every size:
 
 ``--size sample`` generates the graph first (``fixture.py``; needs
 ``networkx`` and ``scipy``) and writes the committed ``sample/`` with its
-``PROVENANCE.md``. ``--size mid`` reads the domain graph that ``fetch.py`` put
-in the cache, ``--size full`` the host graph.
+``PROVENANCE.md``. ``--size mid`` makes the cut of the real domain graph that the
+study runs on: the 1,000,000 domains with the best published harmonic centrality
+(``--keep N`` for another number) and every link among them. ``--size mid
+--whole`` converts the whole domain graph, into ``<cache>/domain``.
+``--size full`` converts the host graph.
+
+``mid`` needs the vertices and ranks files ``fetch.py`` downloads. If the edges
+file is not beside them, it is read from data.commoncrawl.org as a stream, which
+costs its 6.2 GiB of traffic each time and no disk.
 
 The gzipped text goes through one ``ursa`` process per file, which reads it as
 a stream: nothing is unpacked to disk, and memory does not grow with the edge
-file. Node and link counts are checked against the ones Common Crawl publishes
-(``usecase.toml``) and every id against the vertices' own.
+file. For a whole graph, node and link counts are checked against the ones
+Common Crawl publishes (``usecase.toml``) and every id against the vertices' own.
+For a cut, ``--count`` reads the edges a second time and checks the number of
+links in the source, and says how many of them touch the cut.
 
-``--keep N`` keeps only the N nodes with the best harmonic centrality position
-and the links among them, for a machine that cannot hold the whole graph.
 Ranks computed on a cut are not the published ones; the README says what that
 does to the rank check.
 
 Usage::
 
-    python3 usecases/common-crawl/prep.py --size mid [--keep N] [--cache DIR] [--ursa PATH]
+    python3 usecases/common-crawl/prep.py --size mid [--keep N | --whole] [--count] [--ursa PATH]
     python  usecases/common-crawl/prep.py --size sample
 
 Standard library only (3.11 or later) for ``mid`` and ``full``, plus ``ursa``.
@@ -52,6 +59,7 @@ import tomllib
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 LEVEL = {"sample": "domain", "mid": "domain", "full": "host"}
+KEEP = 1_000_000
 TOP = {"sample": 1000, "mid": 50_000, "full": 50_000}
 
 
@@ -90,14 +98,29 @@ def sql_list(paths: list[Path]) -> str:
     return "[" + ", ".join("'" + p.as_posix().replace("'", "''") + "'" for p in paths) + "]"
 
 
-def convert(ursa: str, raw: Path, level: str, out: Path, top: int, keep: int | None) -> dict:
+def edge_source(raw: Path, level: str, spec: dict, release: str) -> str:
+    """The edges as a SQL list: the files on disk, or the domain graph's one
+    file at its URL when it was not downloaded."""
+    if level == "host" or list(raw.glob(f"*-{level}-edges.txt.gz")) or (raw / "edges").is_dir():
+        return sql_list(files(raw, level, "edges"))
+    url = next(s["url"] for s in spec["sources"] if s.get("stream"))
+    print("the edges file is not in the cache: reading it as a stream", flush=True)
+    return f"['{url.replace('{release}', release)}']"
+
+
+def convert(
+    ursa: str, raw: Path, level: str, out: Path, top: int, keep: int | None, edges: str
+) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     o = out.as_posix()
     # A name never holds a quote, and a stray one must not swallow lines.
     text = "header => false, delim => '\t', quote => '\x01', compression => 'gzip'"
     ranks = files(raw, level, "ranks")
     n_hosts = "CAST(column_3 AS INT)" if level == "domain" else "CAST(NULL AS INT)"
-    kept = f"JOIN '{o}/kept.parquet' k ON k.name = v.column_2" if keep else ""
+    best = f" AND TRY_CAST(column_1 AS BIGINT) <= {keep}" if keep else ""
+    # In a join of a text file and a cut, the cut comes first: ursa holds the
+    # first side in memory when it does not know how many rows a text file has.
+    kept, on = (f"'{o}/ranks.parquet' k JOIN", "ON k.name = v.column_2") if keep else ("", "")
 
     def step(what: str, sql: str) -> None:
         t0 = time.monotonic()
@@ -111,33 +134,21 @@ def convert(ursa: str, raw: Path, level: str, out: Path, top: int, keep: int | N
              CAST(column_3 AS BIGINT) AS pr_pos, CAST(column_4 AS DOUBLE) AS pr_val,
              column_5 AS name
       FROM read_csv({sql_list(ranks)}, {text})
-      WHERE column_1 NOT LIKE '#%') TO '{o}/ranks.parquet'""",
+      WHERE column_1 NOT LIKE '#%'{best}) TO '{o}/ranks.parquet'""",
     )
-    if keep:
-        step(
-            "kept names",
-            f"COPY (SELECT name FROM '{o}/ranks.parquet' WHERE hc_pos <= {keep})"
-            f" TO '{o}/kept.parquet'",
-        )
     step(
         "nodes",
         f"""COPY (SELECT CAST(v.column_1 AS BIGINT) AS id, v.column_2 AS name,
              split_part(v.column_2, '.', 1) AS tld, {n_hosts} AS n_hosts
-      FROM read_csv({sql_list(files(raw, level, "vertices"))}, {text}) v {kept})
+      FROM {kept} read_csv({sql_list(files(raw, level, "vertices"))}, {text}) v {on})
       TO '{o}/nodes.parquet'""",
     )
-    both = (
-        f"JOIN '{o}/nodes.parquet' s ON s.id = e.src JOIN '{o}/nodes.parquet' t ON t.id = e.dst"
-        if keep
-        else ""
-    )
-    step(
-        "edges",
-        f"""COPY (SELECT e.src, e.dst FROM (
-        SELECT CAST(column_1 AS BIGINT) AS src, CAST(column_2 AS BIGINT) AS dst
-        FROM read_csv({sql_list(files(raw, level, "edges"))}, {text})) e {both})
-      TO '{o}/edges.parquet'""",
-    )
+    links = f"""(SELECT CAST(column_1 AS BIGINT) AS src, CAST(column_2 AS BIGINT) AS dst
+      FROM read_csv({edges}, {text})) e"""
+    if keep:
+        links = f"""'{o}/nodes.parquet' t JOIN (SELECT e.src, e.dst FROM '{o}/nodes.parquet' s
+      JOIN {links} ON s.id = e.src) e ON t.id = e.dst"""
+    step("edges", f"COPY (SELECT e.src, e.dst FROM {links}) TO '{o}/edges.parquet'")
     step(
         "top nodes",
         f"""COPY (SELECT n.id, n.name, n.tld, r.hc_pos, r.hc_val, r.pr_pos, r.pr_val
@@ -152,7 +163,6 @@ def convert(ursa: str, raw: Path, level: str, out: Path, top: int, keep: int | N
       JOIN '{o}/top_nodes.parquet' t ON t.id = e.dst ORDER BY e.src, e.dst)
       TO '{o}/top_edges.parquet'""",
     )
-    (out / "kept.parquet").unlink(missing_ok=True)
     row = run_ursa(
         ursa,
         f"""SELECT n.nodes, n.lo, n.hi, e.links, e.lo, e.hi, r.ranked, t.top_nodes, l.top_links
@@ -168,8 +178,8 @@ CROSS JOIN (SELECT count(*) AS top_links FROM '{o}/top_edges.parquet') l""",
 
 
 def check(got: dict, want: dict | None, top: int, keep: int | None) -> None:
-    """Stop on a graph that is not whole: a truncated download reads as a
-    shorter file, not as an error."""
+    """Stop on a graph that is not whole: a missing part file, or the wrong
+    release, reads as a smaller graph and not as an error."""
     bad = []
     if keep:
         if got["nodes"] != min(keep, got["ranked"]):
@@ -190,6 +200,28 @@ def check(got: dict, want: dict | None, top: int, keep: int | None) -> None:
         sys.exit("prep.py: this graph is not right:\n  " + "\n  ".join(bad))
     if not want and not keep:
         print("no published counts for this release in usecase.toml: counts not checked")
+
+
+def count(ursa: str, out: Path, edges: str, kept: int, want: dict | None) -> None:
+    """Read the source's edges once more: how many there are, and how many
+    start or end in the cut."""
+    o, t0 = out.as_posix(), time.monotonic()
+    [row] = run_ursa(
+        ursa,
+        f"""SELECT count(*), count(e.s_id), count(t.id), count(e.s_id + t.id)
+FROM '{o}/nodes.parquet' t RIGHT JOIN (
+  SELECT e.src, e.dst, s.id AS s_id FROM '{o}/nodes.parquet' s RIGHT JOIN (
+    SELECT CAST(column_1 AS BIGINT) AS src, CAST(column_2 AS BIGINT) AS dst
+    FROM read_csv({edges}, header => false, delim => '\t', quote => '\x01',
+                  compression => 'gzip')) e ON s.id = e.src) e ON t.id = e.dst""",
+    )
+    links, start, end, both = map(int, row)
+    print(f"source: {links:,} links, {time.monotonic() - t0:.1f}s")
+    print(f"  start in the cut: {start:,} ({start / links:.2%})")
+    print(f"  end in the cut:   {end:,} ({end / links:.2%})")
+    print(f"  both (the cut):   {both:,} ({both / links:.2%})")
+    if both != kept or (want and links != want["links"]):
+        sys.exit(f"prep.py: {kept:,} links were kept; Common Crawl publishes {want}")
 
 
 PROVENANCE = """# Provenance
@@ -237,22 +269,25 @@ def main() -> int:
     )
     ap.add_argument("--raw", type=Path, help="read this directory instead of the cache's")
     ap.add_argument("--out", type=Path, help="default: <cache>/<size>, or sample/")
-    ap.add_argument("--keep", type=int, help="keep only the N best-ranked nodes")
+    ap.add_argument("--keep", type=int, help=f"mid: nodes in the cut (default {KEEP})")
+    ap.add_argument("--whole", action="store_true", help="mid: every domain, no cut")
+    ap.add_argument("--count", action="store_true", help="mid: also count the links cut from")
     ap.add_argument("--top", type=int, help="nodes in the cut (default 50000; sample 1000)")
     ap.add_argument("--ursa", default=default_ursa())
     a = ap.parse_args()
     top, level = a.top or TOP[a.size], LEVEL[a.size]
 
     if a.size == "sample":
-        if a.keep or a.raw:
-            ap.error("--keep and --raw are for mid and full")
+        if a.keep or a.raw or a.whole or a.count:
+            ap.error("--keep, --whole, --count and --raw are not for the sample")
         sys.path.insert(0, str(HERE))
         import fixture
 
         out = (a.out or HERE / "sample").resolve()
         with tempfile.TemporaryDirectory() as tmp:
             raw = fixture.write_release(Path(tmp), level, 1)
-            got = convert(a.ursa, raw, level, out, top, None)
+            edges = sql_list(files(raw, level, "edges"))
+            got = convert(a.ursa, raw, level, out, top, None, edges)
         check(got, None, top, None)
         (out / "PROVENANCE.md").write_text(
             PROVENANCE.format(
@@ -261,10 +296,14 @@ def main() -> int:
         )
     else:
         raw = (a.raw or a.cache / "raw" / a.release / level).resolve()
-        out = (a.out or a.cache / a.size).resolve()
-        got = convert(a.ursa, raw, level, out, top, a.keep)
+        keep = a.keep or (KEEP if a.size == "mid" and not a.whole else None)
+        out = (a.out or a.cache / ("domain" if a.whole else a.size)).resolve()
         published = spec["published"].get(a.release, {}).get(level) if not a.raw else None
-        check(got, published, top, a.keep)
+        edges = edge_source(raw, level, spec, a.release)
+        got = convert(a.ursa, raw, level, out, top, keep, edges)
+        check(got, published, top, keep)
+        if a.count and keep:
+            count(a.ursa, out, edges, got["links"], published)
     print(f"wrote {out}: {got['nodes']:,} nodes, {got['links']:,} links")
     return 0
 

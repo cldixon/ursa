@@ -1,0 +1,12 @@
+who,way,followers,within_1,within_2,within_3,share_within_3
+1 most followed,followers,388,388,1095,2207,0.9177
+1 most followed,follows,388,300,934,1771,0.7364
+2 top 0.1%,followers,252,252,688,2011,0.8362
+2 top 0.1%,follows,252,178,567,1525,0.6341
+3 top 1%,followers,80,80,509,1417,0.5892
+3 top 1%,follows,80,46,485,1205,0.501
+4 top 10%,followers,32,32,522,1877,0.7805
+4 top 10%,follows,32,15,412,1372,0.5705
+5 middle,followers,15,15,205,542,0.2254
+5 middle,follows,15,7,136,996,0.4141
+6 all five together,followers,,688,1798,2365,0.9834

@@ -9,19 +9,21 @@ does (``graphalytics-core/.../validation`` at commit
 
 - the same number of rows and the same vertices;
 - BFS: equal, with 9223372036854775807 for a vertex that is not reached;
+- CDLP: equal, label by label;
 - WCC: equivalent, the same groups under any labels;
 - PR, LCC, SSSP: ``|expected - actual| <= 0.0001 * expected``; unreached is
   ``Infinity`` on both sides.
 
-Two things are not covered, and are reported so: CDLP, because Ursa's
-``label_propagation`` is another variant (Graphalytics' votes all at once and
-takes the smallest label on a tie), and LCC on a directed graph, because
-``clustering_coefficient`` ignores direction.
+Two of them have no function in Ursa and are written in SQL here, which the
+detail says: CDLP, because ``label_propagation`` is another variant
+(Graphalytics' votes all at once and takes the smallest label on a tie), and LCC
+on a directed graph, because ``clustering_coefficient`` ignores direction.
 
 Usage::
 
     python3 usecases/standard-graphs/validate.py                    # the graphs in sample/
-    python3 usecases/standard-graphs/validate.py --size wiki-Talk   # after fetch.py, prep.py
+    python3 usecases/standard-graphs/validate.py --size wiki-Talk --report
+        # after fetch.py and prep.py; --report writes the table to reports/
 
 Standard library only, plus ``ursa``.
 """
@@ -32,6 +34,7 @@ import argparse
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -49,16 +52,95 @@ from prep import (  # noqa: E402
     run_ursa,
 )
 
-RULES = {"BFS": "exact", "WCC": "equivalence", "PR": "epsilon", "LCC": "epsilon", "SSSP": "epsilon"}
-EPSILON = 0.0001
-NOT_COVERED = {
-    "CDLP": "Ursa has no synchronous label propagation with the smallest label on a tie",
-    "LCC": "clustering_coefficient ignores direction; Graphalytics' LCC does not",
+sys.path.insert(0, str(HERE.parent / "_runner"))
+
+from ursa_runner import host_info  # noqa: E402
+from usecase import machine_label, release  # noqa: E402
+
+RULES = {
+    "BFS": "exact",
+    "CDLP": "exact",
+    "WCC": "equivalence",
+    "PR": "epsilon",
+    "LCC": "epsilon",
+    "SSSP": "epsilon",
 }
+EPSILON = 0.0001
+
+# Directed LCC: of the ordered pairs of a node's neighbours (either direction),
+# the share joined by an edge. Every triangle is found once, from its corner
+# with the fewest neighbours, and gives each corner the edges between the other two.
+LCC_DIRECTED = """
+CREATE TABLE pairs AS SELECT least(src, dst) AS a, greatest(src, dst) AS b, count(*) AS m
+  FROM edges GROUP BY least(src, dst), greatest(src, dst);
+CREATE TABLE near AS SELECT id, count(*) AS d
+  FROM (SELECT a AS id FROM pairs UNION ALL SELECT b FROM pairs) GROUP BY id;
+CREATE TABLE up AS
+  SELECT CASE WHEN p.d < q.d OR (p.d = q.d AND a < b) THEN a ELSE b END AS x,
+         CASE WHEN p.d < q.d OR (p.d = q.d AND a < b) THEN b ELSE a END AS y, m
+  FROM pairs JOIN near p ON p.id = a JOIN near q ON q.id = b;
+CREATE TABLE triangles AS
+  SELECT p.x AS x, p.y AS y, q.y AS z, r.m AS mx, q.m AS my, p.m AS mz
+  FROM up p JOIN up q ON q.x = p.x JOIN up r ON r.x = p.y AND r.y = q.y;
+CREATE TABLE inside AS SELECT id, sum(m) AS m FROM (
+    SELECT x AS id, mx AS m FROM triangles
+    UNION ALL SELECT y, my FROM triangles
+    UNION ALL SELECT z, mz FROM triangles) GROUP BY id;
+"""
+
+# One round of CDLP: everybody takes the label most of its neighbours had in the
+# round before, the smallest on a tie. A pair linked both ways votes twice. The
+# nodes go in slices, because counting votes for all at once does not fit in
+# memory on a large graph.
+CDLP_SLICE = """
+  SELECT o.id, coalesce(w.label, o.label) AS label
+  FROM (SELECT * FROM labels{before} WHERE id % {slices} = {slice}) o LEFT JOIN (
+    SELECT id, label FROM (
+      SELECT id, label, row_number() OVER (PARTITION BY id ORDER BY votes DESC, label) AS place
+      FROM (SELECT t.id, l.label, count(*) AS votes
+            FROM ties t JOIN labels{before} l ON l.id = t.other
+            WHERE t.id % {slices} = {slice} GROUP BY t.id, l.label))
+    WHERE place = 1) w ON w.id = o.id;
+"""
+VOTES_A_SLICE = 16_000_000
+
+
+def in_sql(algo: str, p: dict[str, str]) -> bool:
+    """Whether Ursa has no function for this and it is written out in SQL."""
+    return algo == "CDLP" or (algo == "LCC" and p["directed"] == "true")
+
+
+def before(algo: str, p: dict[str, str]) -> str:
+    """The statements that ``question`` needs first."""
+    if not in_sql(algo, p):
+        return ""
+    if algo == "LCC":
+        return LCC_DIRECTED
+    ties = "SELECT src AS id, dst AS other FROM edges"
+    if p["directed"] == "true":  # an undirected graph has each edge both ways already
+        ties += " UNION ALL SELECT dst, src FROM edges"
+    first = (
+        f"CREATE VIEW ties AS {ties}; CREATE TABLE labels0 AS SELECT id, id AS label FROM nodes;"
+    )
+    slices = 1 + 2 * int(p["meta.edges"]) // VOTES_A_SLICE
+    out = [first]
+    for i in range(1, int(p["cdlp.max-iterations"]) + 1):
+        for s in range(slices):
+            out.append(f"CREATE TABLE labels{i} AS" if s == 0 else f"INSERT INTO labels{i}")
+            out.append(CDLP_SLICE.format(before=i - 1, slices=slices, slice=s))
+        out.append(f"DROP TABLE labels{i - 1};")
+    return "\n".join(out)
 
 
 def question(algo: str, p: dict[str, str]) -> str:
     """Ursa's SQL for an algorithm: ``v`` and ``x``, a row for every vertex."""
+    if algo == "CDLP":
+        return f"SELECT id AS v, label AS x FROM labels{int(p['cdlp.max-iterations'])}"
+    if algo == "LCC" and p["directed"] == "true":
+        return (
+            "SELECT n.id AS v, coalesce(CAST(i.m AS DOUBLE) / (d.d * (d.d - 1)), 0.0) AS x"
+            " FROM nodes n LEFT JOIN near d ON d.id = n.id LEFT JOIN inside i ON i.id = n.id"
+        )
     if algo == "BFS":
         return (
             "SELECT n.id AS v, coalesce(CAST(d.distance AS BIGINT), 9223372036854775807) AS x"
@@ -88,6 +170,7 @@ def answer(ursa: str, data: Path, algo: str, p: dict[str, str], out: Path) -> No
     run_ursa(
         ursa,
         (HERE / "setup.sql").read_text().replace("{data}", d)
+        + before(algo, p)
         + f"COPY ({question(algo, p)} ORDER BY v) TO {quoted(out)}"
         " (FORMAT csv, HEADER false, DELIMITER ' ')",
     )
@@ -140,15 +223,22 @@ def validate(ursa: str, raw: Path, data: Path | None = None) -> list[dict]:
         for algo in sorted(x.strip().upper() for x in p["algorithms"].split(",")):
             rec = {"graph": name, "algorithm": algo}
             reference = base / f"{name}-{algo}"
-            if algo not in RULES or (algo == "LCC" and p["directed"] == "true"):
-                rec.update(status="not covered", detail=NOT_COVERED[algo])
+            if algo not in RULES:
+                rec.update(status="not covered", detail="not an algorithm this script knows")
             elif not reference.exists():
                 rec.update(status="no reference", detail=f"{reference.name} is not in the data")
             else:
                 # Without an extension, COPY writes a directory of parts.
                 out = Path(work) / f"{reference.name}.csv"
-                answer(ursa, data, algo, p, out)
+                try:
+                    answer(ursa, data, algo, p, out)
+                except SystemExit as e:  # one that does not fit must not hide the others
+                    why = str(e).partition("--- SQL ---")[0].strip().replace("\n", " ")
+                    rec.update(status="error", detail=why[:300])
+                    rows.append(rec)
+                    continue
                 ok, detail = compare(ursa, reference, out, RULES[algo])
+                detail += "; written in SQL" if in_sql(algo, p) else ""
                 rec.update(status="pass" if ok else "FAIL", detail=detail)
                 out.unlink()
             rows.append(rec)
@@ -157,6 +247,20 @@ def validate(ursa: str, raw: Path, data: Path | None = None) -> list[dict]:
 
 def line(r: dict) -> str:
     return f"{r['graph']:20} {r['algorithm']:5} {r['status']:12} {r['detail']}"
+
+
+def report_md(version: str, rows: list[dict]) -> str:
+    """The table alone: no times, they would only say how busy the machine was."""
+    out = [
+        f"## Against LDBC Graphalytics' reference outputs: {rows[0]['graph']}, {version}",
+        "",
+        "The rules are LDBC's own: see `validate.py`. Pass or fail only, no timings.",
+        "",
+        "| Algorithm | Result | |",
+        "|---|---|---|",
+        *(f"| {r['algorithm']} | {r['status']} | {r['detail']} |" for r in rows),
+    ]
+    return "\n".join(out) + "\n"
 
 
 def samples() -> list[Path]:
@@ -168,6 +272,7 @@ def main() -> int:
     ap.add_argument("--size", help="a Graphalytics graph in the cache; default: those in sample/")
     ap.add_argument("--cache", type=Path, default=CACHE, help=f"default {CACHE}")
     ap.add_argument("--ursa", default=default_ursa())
+    ap.add_argument("--report", action="store_true", help="also write a table to reports/")
     a = ap.parse_args()
     jobs: list[tuple[Path, Path | None]] = [(d, None) for d in samples()]
     if a.size:
@@ -177,16 +282,23 @@ def main() -> int:
             if spec["sizes"][size]["format"] != "graphalytics":
                 ap.error(f"{size} does not come with Graphalytics reference outputs")
             jobs.append((a.cache / "raw" / size / "unpacked", a.cache / size))
-    print(subprocess.check_output([a.ursa, "--version"], text=True).strip())
+    version = subprocess.check_output([a.ursa, "--version"], text=True).strip()
+    print(version)
     rows = []
     for raw, data in jobs:
-        for rec in validate(a.ursa, raw, data):
-            rows.append(rec)
-            print(line(rec), flush=True)
-    bad = [r for r in rows if r["status"] in ("FAIL", "no reference")]
+        got = validate(a.ursa, raw, data)
+        rows += got
+        print("\n".join(map(line, got)), flush=True)
+        if a.report:
+            label = machine_label(host_info())
+            name = f"{time.strftime('%Y-%m-%d', time.gmtime())}-{label}-{got[0]['graph']}"
+            path = HERE / "reports" / f"{name}-{release(version)}-validate.md"
+            path.write_text(report_md(version, got))
+            print(f"wrote reports/{path.name}", flush=True)
+    bad = [r for r in rows if r["status"] in ("FAIL", "error", "no reference")]
     print(
-        f"{sum(r['status'] == 'pass' for r in rows)} pass, {len(bad)} fail or have no reference,"
-        f" {sum(r['status'] == 'not covered' for r in rows)} not covered"
+        f"{sum(r['status'] == 'pass' for r in rows)} pass, {len(bad)} fail, stop or have no"
+        f" reference, {sum(r['status'] == 'not covered' for r in rows)} not covered"
     )
     return 1 if bad else 0
 

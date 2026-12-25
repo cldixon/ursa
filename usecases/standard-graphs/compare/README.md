@@ -34,10 +34,25 @@ The parameters, the two clocks and the rules for "the same answer" are in
 - **Louvain on a directed graph is not like for like.** Ursa counts a pair
   linked both ways as two edges. The shared engines give the libraries one edge
   per pair, and score everybody on that graph, so Ursa is scored on something it
-  was not maximizing. On the sample it scores 0.328 where igraph scores 0.357.
-  Given one edge per pair, Ursa scores 0.350 to 0.351 over three seeds, and
-  NetworkX 0.349 to 0.364. On an undirected graph (LiveJournal, Orkut, ca-GrQc)
-  every pair is stored both ways, so there is no difference.
+  was not maximizing. On the made-up sample that costs it: 0.328 where igraph
+  scores 0.357, and 0.350 to 0.351 when Ursa is given one edge per pair. On the
+  real graphs it hardly matters:
+
+  | Graph | Pairs linked both ways | Ursa on the edges as given | Ursa on one edge per pair |
+  |---|---:|---:|---:|
+  | `email-Eu-core`, 5 seeds | 55.2% | 0.4104 to 0.4141 | 0.4134 to 0.4148 |
+  | `web-Google`, 5 seeds | 18.1% | 0.9775 to 0.9777 | 0.9777 |
+  | `wiki-Talk`, 3 seeds | 7.8% | 0.5763 to 0.5808 | 0.5768 to 0.5799 |
+
+  Both columns are scored on one edge per pair. On an undirected graph
+  (LiveJournal, Orkut, `ca-GrQc`) every pair is stored both ways, so there is no
+  difference.
+- **GAP's PageRank on `wiki-Talk`** is at the edge of the rule and can fail on one
+  run and pass on the next: see "What the real graphs show" in
+  [`../README.md`](../README.md).
+- **Memory.** Preparing the graph and checking answers happen in NumPy, outside
+  the engines. If that runs out of memory the cell says `memory`; if the graph
+  cannot be prepared at all, nothing runs.
 - **Triangles** are counted for the whole graph, because GAP does nothing else.
   igraph only lists triangles, so it has no cell.
 - **Betweenness** on an undirected graph is twice the usual value, in every engine.
