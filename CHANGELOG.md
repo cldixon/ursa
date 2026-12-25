@@ -92,6 +92,14 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   and `partition` with the function's own parameters, and suggests them:
   `excludes => …` gets "did you mean 'exclude'?".
 
+### Fixed
+
+- **A graph drawing stopped by the next one closed that next graph.** In the
+  Console and the shell's graph pane, starting a drawing while another was
+  still being drawn could close the pane and the newer graph's tab in the
+  session. A stopped drawing now leaves the pane alone, and closing a tab
+  whose drawing is still on its way closes its graph tab too.
+
 ## [0.17.0] — 2026-12-25
 
 ### Added
