@@ -63,7 +63,7 @@ pub fn new_session() -> SessionContext {
 /// in DataFusion's own `wasmtest` crate (#278).
 pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
     #[cfg(target_arch = "wasm32")]
-    let config = config.with_target_partitions(1);
+    let config = serial::single_task_config(config);
     let config = graph::with_algorithms(graph::with_registry(config.with_information_schema(true)));
     let config = database::with_database_slot(options::with_options(config));
     let config = notices::with_notice_slot(config);

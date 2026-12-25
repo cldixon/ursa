@@ -558,6 +558,9 @@ on the Bluesky graph yet.
     with a `UNIQUE` column that holds NULLs.
   - `=` and `IS NOT DISTINCT FROM` in one chain of joins could both compare
     NULLs the way the last join does.
+- **The browser build no longer hangs on some joins** of files with a `UNION
+  ALL`. The join's dynamic filter waited for the union's second part, which
+  the browser reads only after the first.
 - **A view over `GRAPH_TABLE` works after its database is reopened**
   (URSA-213). It was unavailable, with "expected the graph's name". Views
   already stored work again without being created again.
