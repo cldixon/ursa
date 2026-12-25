@@ -404,7 +404,8 @@ impl FunctionSpec {
                 | "label_propagation"
                 | "louvain"
                 | "leiden"
-                | "biconnected_components" => OutputKind::Category,
+                | "biconnected_components"
+                | "coloring" => OutputKind::Category,
                 "fastrp" => OutputKind::Vector,
                 _ => OutputKind::Metric,
             }),
@@ -527,6 +528,21 @@ const SEED: ParamSpec = param(
     Value::Null,
     "Seed for the deterministic random stream; null is a fixed default.",
 );
+const SPECTRAL_MAX_ITER: ParamSpec = param(
+    "max_iter",
+    ParamType::Count,
+    Value::UInt(1000),
+    "Iteration cap; a run that reaches it before converging says so in a notice.",
+)
+.within(Range::at_least(1.0));
+const SPECTRAL_TOL: ParamSpec = param(
+    "tol",
+    ParamType::Float,
+    Value::Float(1e-6),
+    "Converged once the residual |Lx - ax| of the unit vector x is at most tol times the \
+     eigenvalue a.",
+)
+.within(Range::at_least(0.0));
 const LAYOUT_K: ParamSpec = param(
     "k",
     ParamType::Float,
@@ -534,6 +550,39 @@ const LAYOUT_K: ParamSpec = param(
     "Ideal edge length; sets the units of the positions.",
 )
 .within(Range::above(0.0));
+const TROPHIC_MAX_ITER: ParamSpec = param(
+    "max_iter",
+    ParamType::Count,
+    Value::UInt(1000),
+    "Iteration cap for each strongly connected group of nodes; a run that reaches it before \
+     converging says so in a notice. A graph without cycles takes none.",
+)
+.within(Range::at_least(1.0));
+const TROPHIC_TOL: ParamSpec = param(
+    "tol",
+    ParamType::Float,
+    Value::Float(1e-12),
+    "Converged once every level is within tol times the largest level of the exact one, or as \
+     near as rounding allows.",
+)
+.within(Range::at_least(0.0));
+/// The way a node reaches others: an edge followed either way would only find
+/// its connected component.
+const REACHING_DIRECTION: ParamSpec = param(
+    "direction",
+    ParamType::Direction(&["out", "in"]),
+    Value::Str("out"),
+    "'out' for the nodes a node reaches, 'in' for the nodes that reach it.",
+);
+const REACHING_SAMPLE: ParamSpec = param(
+    "sample",
+    ParamType::OptionalFloat,
+    Value::Null,
+    "Estimate from which of this fraction of the nodes, evenly spaced, a node reaches; 1 is \
+     always exact. NULL (the default) is exact, but on a graph so large that it could take \
+     minutes an estimate from 4,096 nodes, with a notice.",
+)
+.within(Range::above_up_to(0.0, 1.0));
 const XY: &[OutputSpec] = &[out("x", ColumnType::Float32), out("y", ColumnType::Float32)];
 
 /// Every graph function, besides the traversals (`ursa-engine`'s `traversal`).
@@ -1225,6 +1274,37 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         },
     },
     FunctionSpec {
+        name: "fiedler",
+        family: Family::Algorithm,
+        summary: "The Fiedler vector: the unit eigenvector of the graph Laplacian's \
+                  second-smallest eigenvalue, the graph's algebraic connectivity. Nodes that \
+                  are near each other get near values, and the sign (fiedler > 0) splits the \
+                  graph in two parts with few edges between them: spectral bisection. Reads \
+                  edges as undirected; the rows between two nodes, either way, add up, and \
+                  self-loops do not count. The first node, in the graph's node order, whose \
+                  value is not small is positive. A graph in several connected components has a vector for each, \
+                  with a notice, and a node alone has NULL. Where the second eigenvalue is \
+                  repeated (a cycle, a square grid, a complete graph) the vector is one of \
+                  many. The solver and its stop are algebraic_connectivity's.",
+        networkx: Some(
+            "nx.fiedler_vector(nx.MultiGraph(rows), weight=w), up to its sign, on a connected graph; \
+             nx.spectral_bisection(..., weight=w) is fiedler > 0, and \
+             nx.spectral_ordering(..., weight=w) is ORDER BY fiedler",
+        ),
+        params: &[WEIGHT, SPECTRAL_MAX_ITER, SPECTRAL_TOL, SEED],
+        outputs: &[OutputSpec {
+            name: "fiedler",
+            ty: ColumnType::Float64,
+            nullable: true,
+        }],
+        shape: Shape::PerNode,
+        build: |v| Call::Fiedler {
+            max_iter: v.count("max_iter"),
+            tol: v.float("tol"),
+            seed: v.seed("seed"),
+        },
+    },
+    FunctionSpec {
         name: "robustness",
         family: Family::Algorithm,
         summary: "The attack curve: nodes are removed one at a time, and after each removal the \
@@ -1378,6 +1458,52 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         build: |_| Call::DirectedTriangles,
     },
     FunctionSpec {
+        name: "trophic_level",
+        family: Family::Algorithm,
+        summary: "Where a node sits in a hierarchy, which need not be free of cycles: 1 for a \
+                  node with no incoming edge, and otherwise 1 more than the mean level of the \
+                  nodes that point at it, each counted by the edge's weight. Without cycles or \
+                  shortcuts it is the node's layer. NULL, with a notice, where there is no such \
+                  number: on a cycle that no path enters from a node with no incoming edge, and \
+                  on every node after one. Every row is an edge, so parallel rows count each \
+                  time; a self-loop is an incoming edge too, which raises the node's level, and \
+                  leaves it without one if it has no other; an edge of weight 0 is none.",
+        networkx: Some(
+            "nx.trophic_levels(G, weight=w), an edge weighing its rows' total; where that \
+             raises, some levels are NULL",
+        ),
+        params: &[WEIGHT, TROPHIC_MAX_ITER, TROPHIC_TOL],
+        outputs: &[OutputSpec {
+            name: "trophic_level",
+            ty: ColumnType::Float64,
+            nullable: true,
+        }],
+        shape: Shape::PerNode,
+        build: |v| Call::TrophicLevel {
+            max_iter: v.count("max_iter"),
+            tol: v.float("tol"),
+        },
+    },
+    FunctionSpec {
+        name: "reaching_centrality",
+        family: Family::Algorithm,
+        summary: "The share of the other nodes that a node reaches along edges ('in': that reach \
+                  it), at any distance: 1 for one that reaches them all, 0 for one that reaches \
+                  none. Every node counts, isolated ones too; self-loops and parallel edges \
+                  change nothing. Unweighted. Quick where one strongly connected group holds \
+                  much of the graph; on a large graph with few cycles (citations) the exact \
+                  count grows with the square of its size, so there the default is an estimate, \
+                  with a notice.",
+        networkx: Some("nx.local_reaching_centrality(G, v) at each node v (in: on G.reverse())"),
+        params: &[REACHING_SAMPLE, REACHING_DIRECTION],
+        outputs: &[out("reaching_centrality", ColumnType::Float64)],
+        shape: Shape::PerNode,
+        build: |v| Call::ReachingCentrality {
+            direction: v.direction("direction"),
+            sample: v.optional_float("sample"),
+        },
+    },
+    FunctionSpec {
         name: "constraint",
         family: Family::Algorithm,
         summary: "Burt's constraint: how far a node's ties all lead back to one group. Low for a \
@@ -1452,6 +1578,66 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         outputs: &[out("local_efficiency", ColumnType::Float64)],
         shape: Shape::PerNode,
         build: |_| Call::LocalEfficiency,
+    },
+    FunctionSpec {
+        name: "coloring",
+        family: Family::Algorithm,
+        summary: "A graph colouring: a color per node, numbered from 0, such that no edge joins \
+                  two nodes of the same color, reading edges as undirected. Exams that share a \
+                  student get different time slots, tasks that clash different workers. \
+                  max(color) + 1 is the number of colors used, not always the fewest possible, \
+                  which is hard to find. Greedy: the nodes are taken in the strategy's order, \
+                  and each gets the smallest color no neighbour has yet. Parallel rows are one \
+                  edge and self-loops are ignored; a node with no edge has color 0.",
+        networkx: Some(
+            "nx.greedy_color(U, strategy=strategy) with self-loops removed ('dsatur': \
+             'saturation_largest_first'; 'smallest_last' may break ties otherwise) (igraph: \
+             vertex_coloring_greedy; GDS: gds.k1coloring)",
+        ),
+        params: &[param(
+            "strategy",
+            ParamType::Choice(&["largest_first", "smallest_last", "dsatur"]),
+            Value::Str("largest_first"),
+            "'largest_first' (most neighbours first), 'smallest_last' (the last node is one with \
+             the fewest neighbours, the one before it has the fewest among the rest, and so on; \
+             at most the largest core_number + 1 colors) or 'dsatur' (next, the node with the \
+             most distinct colors around it, then the most neighbours; often the fewest colors, \
+             and 2 on a bipartite graph). Ties go to the node first in the graph.",
+        )],
+        // A label, not a quantity: a color is no more than another.
+        outputs: &[out("color", ColumnType::UInt32)],
+        shape: Shape::PerNode,
+        build: |v| Call::Coloring {
+            strategy: v.str("strategy"),
+        },
+    },
+    FunctionSpec {
+        name: "independent_set",
+        family: Family::Algorithm,
+        summary: "A maximal independent set: true for nodes no two of which share an edge, \
+                  chosen so that no other node could be added, reading edges as undirected. \
+                  Which jobs can run at once? Nodes are taken fewest neighbours first, ties by \
+                  node order, or with a seed in a random order, and each joins unless a \
+                  neighbour has. It is not always the largest such set, which is hard to find. \
+                  The nodes left out are a vertex cover: every edge has an end among them. \
+                  Parallel rows are one edge and self-loops are ignored; a node with no edge is \
+                  in the set.",
+        networkx: Some(
+            "nx.maximal_independent_set(U, seed=seed), another such set (igraph: \
+             maximal_independent_vertex_sets, all of them)",
+        ),
+        params: &[param(
+            "seed",
+            ParamType::Seed,
+            Value::Null,
+            "Take the nodes in a random order drawn from this seed; null takes those with the \
+             fewest neighbours first, which tends to give a larger set.",
+        )],
+        outputs: &[out("independent_set", ColumnType::Boolean)],
+        shape: Shape::PerNode,
+        build: |v| Call::IndependentSet {
+            seed: v.seed("seed"),
+        },
     },
     FunctionSpec {
         name: "fastrp",
@@ -1786,6 +1972,31 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         },
     },
     FunctionSpec {
+        name: "algebraic_connectivity",
+        family: Family::Statistic,
+        summary: "How well the graph holds together: the second-smallest eigenvalue of its \
+                  Laplacian L = D - A. 0 exactly when the graph is not connected, small when a \
+                  few edges hold two large parts together, the number of nodes on a complete \
+                  graph. Reads edges as undirected; the rows between two nodes, either way, \
+                  add up, and self-loops do not count. fiedler is its eigenvector. Found by \
+                  iteration (LOBPCG), which stops once the residual |Lx - ax| is at most tol \
+                  times the eigenvalue a; a notice says so if max_iter comes first, and the \
+                  value is then too large. NULL for a graph of fewer than two nodes.",
+        networkx: Some("nx.algebraic_connectivity(nx.MultiGraph(rows), weight=w)"),
+        params: &[WEIGHT, SPECTRAL_MAX_ITER, SPECTRAL_TOL, SEED],
+        outputs: &[OutputSpec {
+            name: "algebraic_connectivity",
+            ty: ColumnType::Float64,
+            nullable: true,
+        }],
+        shape: Shape::OneRow,
+        build: |v| Call::AlgebraicConnectivity {
+            max_iter: v.count("max_iter"),
+            tol: v.float("tol"),
+            seed: v.seed("seed"),
+        },
+    },
+    FunctionSpec {
         name: "efficiency",
         family: Family::Statistic,
         summary: "Global efficiency: the mean of 1 / (shortest-path length) over every ordered \
@@ -1827,6 +2038,65 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         }],
         shape: Shape::OneRow,
         build: |_| Call::Reciprocity,
+    },
+    FunctionSpec {
+        name: "trophic_incoherence",
+        family: Family::Statistic,
+        summary: "How far a directed graph is from clean layers: the standard deviation, over \
+                  its edges, of how many trophic levels an edge climbs. 0 when every edge climbs \
+                  exactly one. Self-loops are left out before the levels are found; every other \
+                  row counts once, its weight affecting only the levels. NULL when no edge is \
+                  left, and, with a notice, when a node has no level (see trophic_level).",
+        networkx: Some(
+            "nx.trophic_incoherence_parameter(G, weight=w, cannibalism=False) with no repeated \
+             row",
+        ),
+        params: &[WEIGHT, TROPHIC_MAX_ITER, TROPHIC_TOL],
+        outputs: &[OutputSpec {
+            name: "trophic_incoherence",
+            ty: ColumnType::Float64,
+            nullable: true,
+        }],
+        shape: Shape::OneRow,
+        build: |v| Call::TrophicIncoherence {
+            max_iter: v.count("max_iter"),
+            tol: v.float("tol"),
+        },
+    },
+    FunctionSpec {
+        name: "flow_hierarchy",
+        family: Family::Statistic,
+        summary: "The share of the edges, or of their weight, that are on no cycle: 1 for a \
+                  graph without cycles, 0 when every edge is on one. An edge is on a cycle when \
+                  its two ends are in one strongly connected component, so a self-loop is, and \
+                  parallel rows count each time. NULL when the graph has no edge, or none with \
+                  a weight above 0.",
+        networkx: Some("nx.flow_hierarchy(G, weight=w), G an nx.MultiDiGraph if rows repeat"),
+        params: &[WEIGHT],
+        outputs: &[OutputSpec {
+            name: "flow_hierarchy",
+            ty: ColumnType::Float64,
+            nullable: true,
+        }],
+        shape: Shape::OneRow,
+        build: |_| Call::FlowHierarchy,
+    },
+    FunctionSpec {
+        name: "global_reaching_centrality",
+        family: Family::Statistic,
+        summary: "How unequal the nodes are in what they reach (Mones et al. 2012): the sum, \
+                  over the nodes, of how far each one's reaching_centrality is below the \
+                  largest, over the number of other nodes. 1 for a star whose centre points at \
+                  every other node, 0 when all reach as many. Its cost and its sample are \
+                  reaching_centrality's.",
+        networkx: Some("nx.global_reaching_centrality(G) (in: on G.reverse())"),
+        params: &[REACHING_SAMPLE, REACHING_DIRECTION],
+        outputs: &[out("global_reaching_centrality", ColumnType::Float64)],
+        shape: Shape::OneRow,
+        build: |v| Call::GlobalReachingCentrality {
+            direction: v.direction("direction"),
+            sample: v.optional_float("sample"),
+        },
     },
     FunctionSpec {
         name: "describe",

@@ -85,6 +85,7 @@ fn the_catalog_lists_every_function() {
     assert_eq!(
         got,
         [
+            "algebraic_connectivity",
             "articulation_points",
             "assortativity",
             "avg_neighbor_degree",
@@ -94,6 +95,7 @@ fn the_catalog_lists_every_function() {
             "bridges",
             "closeness",
             "clustering_coefficient",
+            "coloring",
             "connected_components",
             "constraint",
             "core_number",
@@ -109,8 +111,12 @@ fn the_catalog_lists_every_function() {
             "efficiency",
             "eigenvector",
             "fastrp",
+            "fiedler",
+            "flow_hierarchy",
+            "global_reaching_centrality",
             "harmonic",
             "hits",
+            "independent_set",
             "katz",
             "label_propagation",
             "layout_fa2",
@@ -122,12 +128,15 @@ fn the_catalog_lists_every_function() {
             "neighbors_agg",
             "node_reciprocity",
             "pagerank",
+            "reaching_centrality",
             "reciprocity",
             "robustness",
             "spanning_tree",
             "strength",
             "transitivity",
             "triangle_count",
+            "trophic_incoherence",
+            "trophic_level",
             "truss_number",
         ]
     );
@@ -252,6 +261,7 @@ fn weights_directions_and_dtypes_are_where_listed() {
     assert_eq!(
         with(|s| s.weighted()),
         [
+            "algebraic_connectivity",
             "avg_neighbor_degree",
             "betweenness",
             "closeness",
@@ -261,6 +271,8 @@ fn weights_directions_and_dtypes_are_where_listed() {
             "effective_size",
             "eigenvector",
             "fastrp",
+            "fiedler",
+            "flow_hierarchy",
             "harmonic",
             "hits",
             "katz",
@@ -269,7 +281,9 @@ fn weights_directions_and_dtypes_are_where_listed() {
             "louvain",
             "pagerank",
             "spanning_tree",
-            "strength"
+            "strength",
+            "trophic_incoherence",
+            "trophic_level"
         ]
     );
     assert_eq!(
@@ -307,6 +321,9 @@ fn weights_directions_and_dtypes_are_where_listed() {
     ] {
         assert_eq!(lookup(name).unwrap().directions(), ALL_DIRECTIONS, "{name}");
     }
+    for name in ["reaching_centrality", "global_reaching_centrality"] {
+        assert_eq!(lookup(name).unwrap().directions(), ["out", "in"], "{name}");
+    }
     for name in [
         "triangle_count",
         "louvain",
@@ -326,6 +343,13 @@ fn weights_directions_and_dtypes_are_where_listed() {
         "effective_size",
         "local_efficiency",
         "local_bridges",
+        "coloring",
+        "independent_set",
+        "trophic_level",
+        "trophic_incoherence",
+        "flow_hierarchy",
+        "fiedler",
+        "algebraic_connectivity",
     ] {
         assert!(lookup(name).unwrap().directions().is_empty(), "{name}");
     }
@@ -374,15 +398,22 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             ("eigenvector", Some(Metric)),
             ("katz", Some(Metric)),
             // Its removal order and the size left are both quantities.
+            ("fiedler", Some(Metric)),
             ("robustness", Some(Metric)),
             ("hits", Some(Metric)),
             ("avg_neighbor_degree", Some(Metric)),
             ("eccentricity", Some(Metric)),
             ("node_reciprocity", Some(Metric)),
             ("directed_triangles", Some(Metric)),
+            ("trophic_level", Some(Metric)),
+            ("reaching_centrality", Some(Metric)),
             ("constraint", Some(Metric)),
             ("effective_size", Some(Metric)),
             ("local_efficiency", Some(Metric)),
+            // A color is a label: its number says nothing.
+            ("coloring", Some(Category)),
+            // A boolean, as articulation_points' first column.
+            ("independent_set", Some(Metric)),
             ("fastrp", Some(Vector)),
             ("layout_fa2", None),
             ("layout_fr", None),
@@ -392,8 +423,12 @@ fn every_per_node_value_is_a_metric_or_a_category() {
             ("diameter", None),
             ("transitivity", None),
             ("assortativity", None),
+            ("algebraic_connectivity", None),
             ("efficiency", None),
             ("reciprocity", None),
+            ("trophic_incoherence", None),
+            ("flow_hierarchy", None),
+            ("global_reaching_centrality", None),
             ("describe", None),
         ]
     );
@@ -408,8 +443,9 @@ fn outputs_and_their_types() {
             assert_eq!(spec.outputs[0].ty, ColumnType::Float64, "{}", spec.name);
         }
         // A single-output function's column is named after it; `fastrp` is
-        // the name of a method, not of what it gives.
-        if spec.outputs.len() == 1 && spec.name != "fastrp" {
+        // the name of a method, not of what it gives, and `coloring` gives
+        // each node a color.
+        if spec.outputs.len() == 1 && !["fastrp", "coloring"].contains(&spec.name) {
             assert_eq!(spec.outputs[0].name, spec.name);
         }
         // Statistics are one row; everything else is per node.
@@ -1742,11 +1778,20 @@ fn a_run_that_stops_at_max_iter_is_a_caveat() {
 /// The function reference is generated from these docs, so a parameter's
 /// text is the one place that says what it does (URSA-150): every iterative
 /// function's `tol` states Ursa's own stop, the unscaled L1 change, and
-/// names NetworkX's node count × tol only as NetworkX's.
+/// names NetworkX's node count × tol only as NetworkX's. The trophic
+/// functions solve a linear system, and bound the error instead.
 #[test]
 fn every_tol_states_the_unscaled_stop() {
     for spec in FUNCTIONS {
+        if spec.name.starts_with("trophic") {
+            continue;
+        }
         for p in spec.params.iter().filter(|p| p.name == "tol") {
+            // An eigenpair's stop is its residual's, not a change's.
+            if matches!(spec.name, "fiedler" | "algebraic_connectivity") {
+                assert!(p.doc.contains("at most tol times the eigenvalue"));
+                continue;
+            }
             assert!(
                 p.doc.contains("less than tol in total (L1)"),
                 "{}: {}",

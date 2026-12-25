@@ -118,8 +118,8 @@ use super::index::{
 use super::kernels;
 use super::late_ids::IndexSlot;
 use super::node::{
-    weight_column, Excluded, GraphAlgorithmNode, GraphTraversalNode, Output, WEIGHTED_DESTINATION,
-    WEIGHTED_SOURCE,
+    time_column, weight_column, Excluded, GraphAlgorithmNode, GraphTraversalNode, Output,
+    WEIGHTED_DESTINATION, WEIGHTED_SOURCE,
 };
 use super::path_search::{self, PathSearchNode, Search};
 use super::pattern_expand::PatternExpandExec;
@@ -127,6 +127,7 @@ use super::projection::{self, Columns};
 use super::schema_metadata::{SchemaMetadataExec, SchemaMetadataNode};
 use super::shared_search::SharedSearch;
 use super::subgraph::{self, Subgraph};
+use super::times;
 use super::traversal::{self, NodeLabels, Traversal, TraversalParam, TraversalParamType};
 use super::triangles::{TriangleExec, TriangleNode};
 use super::walk_count::{WalkCountExec, WalkCountNode};
@@ -388,13 +389,27 @@ fn weighted_input(
     physical: &Arc<dyn ExecutionPlan>,
     n_weights: usize,
 ) -> Result<WeightedInput> {
+    edge_columns(logical, physical, n_weights, EdgeValues::Weights)
+}
+
+/// The edge plan `physical` (planned from `logical`), with `n` columns of
+/// `values`.
+fn edge_columns(
+    logical: &LogicalPlan,
+    physical: &Arc<dyn ExecutionPlan>,
+    n: usize,
+    values: EdgeValues,
+) -> Result<WeightedInput> {
     let schema = logical.schema();
     let column = |name: &str| schema.index_of_column_by_name(None, name);
     let missing =
         |name: &str| DataFusionError::Internal(format!("the weighted edge plan has no {name}"));
-    let weights = (0..n_weights)
+    let weights = (0..n)
         .map(|i| {
-            let name = weight_column(i);
+            let name = match values {
+                EdgeValues::Weights => weight_column(i),
+                EdgeValues::Times => time_column(i),
+            };
             column(&name).ok_or_else(|| missing(&name))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -403,6 +418,7 @@ fn weighted_input(
         source: column(WEIGHTED_SOURCE).ok_or_else(|| missing(WEIGHTED_SOURCE))?,
         destination: column(WEIGHTED_DESTINATION).ok_or_else(|| missing(WEIGHTED_DESTINATION))?,
         weights,
+        values,
         fingerprint: fingerprint(logical),
     })
 }
@@ -431,7 +447,14 @@ fn plan_traversal(
     let weighted = match node.weighted {
         Some(_) => {
             next += 1;
-            Some(weighted_input(logical_inputs[1], &physical_inputs[1], 1)?)
+            let values = match node.traversal.spec().takes_times() {
+                true => EdgeValues::Times,
+                false => EdgeValues::Weights,
+            };
+            // Every column after the two endpoints.
+            let n = logical_inputs[1].schema().fields().len() - 2;
+            let (logical, physical) = (logical_inputs[1], &physical_inputs[1]);
+            Some(edge_columns(logical, physical, n, values)?)
         }
         None => None,
     };
@@ -1061,6 +1084,15 @@ struct Shape {
     index_slot: Option<Arc<IndexSlot>>,
 }
 
+/// What the columns of a weighted edge plan hold beside the endpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EdgeValues {
+    /// Numbers, at least 0.
+    Weights,
+    /// Times, read as ticks ([`super::times`]).
+    Times,
+}
+
 /// The weighted edge plan, and where its columns are.
 #[derive(Debug, Clone)]
 pub(super) struct WeightedInput {
@@ -1069,6 +1101,8 @@ pub(super) struct WeightedInput {
     destination: usize,
     /// One column per weight expression, in the node's order.
     pub(super) weights: Vec<usize>,
+    /// What those columns hold.
+    pub(super) values: EdgeValues,
     /// The weighted plan's fingerprint, or `None` if it cannot be cached.
     pub(super) fingerprint: Option<String>,
 }
@@ -1775,7 +1809,10 @@ impl ExecutionPlan for GraphTraversalExec {
             };
             let call = format!("{} on {}", shape.traversal.name(), shape.edges.graph);
             let (batch, phases) = crate::run_blocking(move || {
-                let weights = weights.as_ref().map(|w| w[0].as_slice());
+                let edge_columns: Vec<&[f64]> = weights
+                    .iter()
+                    .flat_map(|w| w.iter().map(|c| c.as_slice()))
+                    .collect();
                 let batch = traversal::batch_masked(
                     &index.topology,
                     &index.ids,
@@ -1783,7 +1820,7 @@ impl ExecutionPlan for GraphTraversalExec {
                     &nodes,
                     labels.as_ref(),
                     node_weights.as_deref(),
-                    weights,
+                    &edge_columns,
                     &|e| index.edge_row(e),
                     &shape.columns,
                     left_out.as_ref(),
@@ -2385,8 +2422,7 @@ async fn weighted_index(
             match built_here {
                 Some(weights) => (index, weights, true),
                 None => {
-                    let mut weights =
-                        WeightReader::new(&weighted.weights, index.topology.n_edges());
+                    let mut weights = WeightReader::of(&weighted, index.topology.n_edges());
                     if read_aligned(&index, &weighted, shape, context, &mut weights).await? {
                         (index, weights, true)
                     } else {
@@ -2436,7 +2472,7 @@ async fn build_weighted(
     weighted: &WeightedInput,
     context: &Arc<TaskContext>,
 ) -> Result<(GraphIndex, WeightReader)> {
-    let mut weights = WeightReader::new(&weighted.weights, weight_rows_hint(&weighted.plan));
+    let mut weights = WeightReader::of(weighted, weight_rows_hint(&weighted.plan));
     let endpoints = (weighted.source, weighted.destination);
     let index = build_streamed(shape, &weighted.plan, endpoints, context, &mut weights).await?;
     Ok((index, weights))
@@ -2516,6 +2552,7 @@ fn between_nodes(index: &GraphIndex, src: &ArrayRef, dst: &ArrayRef) -> Result<B
 /// rows, as when the weights were evaluated after the build.
 pub(super) struct WeightReader {
     columns: Vec<usize>,
+    kind: EdgeValues,
     values: Vec<Vec<f64>>,
     error: Option<DataFusionError>,
 }
@@ -2525,8 +2562,17 @@ impl WeightReader {
     pub(super) fn new(columns: &[usize], rows: usize) -> Self {
         Self {
             columns: columns.to_vec(),
+            kind: EdgeValues::Weights,
             values: columns.iter().map(|_| Vec::with_capacity(rows)).collect(),
             error: None,
+        }
+    }
+
+    /// A reader of `weighted`'s columns, of what they hold.
+    fn of(weighted: &WeightedInput, rows: usize) -> Self {
+        Self {
+            kind: weighted.values,
+            ..Self::new(&weighted.weights, rows)
         }
     }
 
@@ -2534,8 +2580,12 @@ impl WeightReader {
         if self.error.is_some() {
             return;
         }
+        let extend = match self.kind {
+            EdgeValues::Weights => extend_weights,
+            EdgeValues::Times => times::extend_ticks,
+        };
         for (&c, values) in self.columns.iter().zip(&mut self.values) {
-            if let Err(e) = extend_weights(batch.column(c), values) {
+            if let Err(e) = extend(batch.column(c), values) {
                 self.error = Some(e);
                 return;
             }
