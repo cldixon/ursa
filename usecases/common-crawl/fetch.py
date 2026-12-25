@@ -1,6 +1,8 @@
 """Download one Common Crawl web graph release into the cache, once.
 
-``--size mid`` gets the domain graph: three files (vertices, edges, ranks).
+``--size mid`` gets the domain graph's vertices and ranks. Its edges file (6.2
+GiB) is left where it is, because ``prep.py`` can read it from there as a stream
+and keep only the links of the cut; ``--edges`` downloads it too.
 ``--size full`` gets the host graph: the ranks file, and two ``*.paths.gz``
 listings whose lines name the vertices and edges part files, which are then
 downloaded too. ``--listings`` stops after the listings, to see what a full
@@ -103,6 +105,7 @@ def main() -> int:
         help=f"default ~/.cache/ursa-usecases/{HERE.name}",
     )
     ap.add_argument("--listings", action="store_true", help="full: only the lists of part files")
+    ap.add_argument("--edges", action="store_true", help="mid: download the edges file too")
     a = ap.parse_args()
     if not re.fullmatch(r"cc-main-[0-9a-z-]+", a.release):
         ap.error("--release looks like cc-main-2026-oct-nov-dec, without -domain or -host")
@@ -136,6 +139,9 @@ def main() -> int:
 
     for src in spec["sources"]:
         if src["size"] != a.size or (a.listings and not src.get("listing")):
+            continue
+        if src.get("stream") and not a.edges:
+            print(f"{src['name']}: not downloaded, prep.py reads it as a stream")
             continue
         url, name = (src[k].replace("{release}", a.release) for k in ("url", "file"))
         # The recorded hashes are the default release's.

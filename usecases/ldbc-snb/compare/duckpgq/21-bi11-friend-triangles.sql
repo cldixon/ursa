@@ -8,5 +8,5 @@ FROM GRAPH_TABLE (snb
   WHERE a.id < b.id AND b.id < c.id
   COLUMNS (home.name AS country, x.created AS xc, y.created AS yc, z.created AS zc))
 CROSS JOIN params
-WHERE country = bi_country AND xc BETWEEN bi_start AND bi_end
-  AND yc BETWEEN bi_start AND bi_end AND zc BETWEEN bi_start AND bi_end;
+WHERE country = bi11_country AND xc BETWEEN bi11_start AND bi11_end
+  AND yc BETWEEN bi11_start AND bi11_end AND zc BETWEEN bi11_start AND bi11_end;

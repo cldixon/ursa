@@ -107,7 +107,7 @@ CREATE VIEW forum_ties AS
            sum(CASE WHEN m.is_post THEN 1.0 ELSE 0.5 END) AS score
     FROM message c JOIN message m ON m.id = c.reply_of JOIN threads th ON th.id = c.id
     JOIN forum f ON f.id = th.forum_id CROSS JOIN params
-    WHERE f.created BETWEEN bi_start AND bi_recent
+    WHERE f.created BETWEEN bi15_start AND bi15_end
     GROUP BY 1, 2) t ON t.lo = least(k.src, k.dst) AND t.hi = greatest(k.src, k.dst);
 CREATE PROPERTY GRAPH forum_trust
   VERTEX TABLES (person KEY (id))

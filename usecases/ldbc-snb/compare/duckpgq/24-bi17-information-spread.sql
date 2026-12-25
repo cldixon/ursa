@@ -21,7 +21,7 @@ WITH thread AS (
 SELECT m1.creator_id AS id, count(DISTINCT m2.id) AS messages
 FROM about m1
 JOIN discussed d ON d.forum_id = m1.forum_id
-JOIN about m2 ON m2.id = d.message_id AND m2.forum_id <> m1.forum_id AND m2.created > m1.created + INTERVAL '4 hours'
+JOIN about m2 ON m2.id = d.message_id AND m2.forum_id <> m1.forum_id AND epoch_ms(m2.created) - epoch_ms(m1.created) > (SELECT bi17_hours FROM params) * 3600000
 LEFT JOIN has_member x ON x.forum_id = m2.forum_id AND x.person_id = m1.creator_id
 WHERE x.person_id IS NULL
 GROUP BY m1.creator_id

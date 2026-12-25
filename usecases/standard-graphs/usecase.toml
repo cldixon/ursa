@@ -11,6 +11,8 @@
 #             repeats (it sorts and groups every edge otherwise)
 #   nodes, edges   what the publisher says; prep.py refuses a file that differs.
 #             `edges` counts lines in the file, before anything is left out
+#   edges_misstated   a wrong count in the publisher's own properties file, looked
+#             into and explained beside it; any other difference is still an error
 #   laptop    part of `--size laptop`: meant for 32 GB. Nobody has measured it yet
 #   instance, max_hours   for a run on AWS: the EC2 type and its time limit
 #   skip      queries run.py leaves out by default
@@ -33,7 +35,7 @@ file = "ca-GrQc.txt.gz"
 page = "https://snap.stanford.edu/data/ca-GrQc.html"
 licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
 snapshot = "as served when fetched; SNAP does not version its files"
-sha256 = ""
+sha256 = "a254442cdf5d684712578b630c2e0d7543518ab154ef2341cabb607572ce7230"
 manual = false
 
 [[sources]]
@@ -44,7 +46,7 @@ file = "email-Eu-core.txt.gz"
 page = "https://snap.stanford.edu/data/email-Eu-core.html"
 licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
 snapshot = "as served when fetched; SNAP does not version its files"
-sha256 = ""
+sha256 = "4b47acdb80197b085fe63c819c357ae488131ee904ed93d1b219a68b0f9e245f"
 manual = false
 
 [[sources]]
@@ -55,7 +57,7 @@ file = "web-Google.txt.gz"
 page = "https://snap.stanford.edu/data/web-Google.html"
 licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
 snapshot = "as served when fetched; SNAP does not version its files"
-sha256 = ""
+sha256 = "bcac0af0471d749f4a8c010bca92b61cf2868a0570741de06892fc062f265ea6"
 manual = false
 
 [[sources]]
@@ -66,7 +68,7 @@ file = "com-lj.ungraph.txt.gz"
 page = "https://snap.stanford.edu/data/com-LiveJournal.html"
 licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
 snapshot = "as served when fetched; SNAP does not version its files"
-sha256 = ""
+sha256 = "e0e8996341b963ecbe0a572c71446c03fd6e93a6c521578eaae7566c68ff608e"
 manual = false
 
 [[sources]]
@@ -87,6 +89,17 @@ url = "https://snap.stanford.edu/data/twitter-2010.txt.gz"
 file = "twitter-2010.txt.gz"
 page = "https://snap.stanford.edu/data/twitter-2010.html"
 licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
+snapshot = "as served when fetched; SNAP does not version its files"
+sha256 = ""
+manual = false
+
+[[sources]]
+name = "Roads of Pennsylvania"
+size = "roadNet-PA"
+url = "https://snap.stanford.edu/data/roadNet-PA.txt.gz"
+file = "roadNet-PA.txt.gz"
+page = "https://snap.stanford.edu/data/roadNet-PA.html"
+licence = "@@SNAP"
 snapshot = "as served when fetched; SNAP does not version its files"
 sha256 = ""
 manual = false
@@ -143,7 +156,7 @@ file = "wiki-Talk.tar.zst"
 page = "https://ldbcouncil.org/benchmarks/graphalytics/datasets"
 licence = "No licence read for the data: the page could not be opened. The graph's own origin also applies (`page`)"
 snapshot = "the March 2023 fix or later: LDBC says earlier archives had wrong or missing reference outputs"
-sha256 = ""
+sha256 = "a575c04743a3511b917a7d1cbd9357b79c04b5262b3d6241ac38ca4d82e3ca60"
 manual = false
 
 [[sources]]
@@ -154,7 +167,7 @@ file = "cit-Patents.tar.zst"
 page = "https://ldbcouncil.org/benchmarks/graphalytics/datasets"
 licence = "No licence read for the data: the page could not be opened. The graph's own origin also applies (`page`)"
 snapshot = "the March 2023 fix or later: LDBC says earlier archives had wrong or missing reference outputs"
-sha256 = ""
+sha256 = "6e27f218ecc9604df59f4904f71958de74da0395dd0e9d9c2f7a7d322101684c"
 manual = false
 
 [[sources]]
@@ -165,7 +178,7 @@ file = "datagen-7_5-fb.tar.zst"
 page = "https://ldbcouncil.org/benchmarks/graphalytics/datasets"
 licence = "No licence read for the data: the page could not be opened. The graph's own origin also applies (`page`)"
 snapshot = "the March 2023 fix or later: LDBC says earlier archives had wrong or missing reference outputs"
-sha256 = ""
+sha256 = "a097944b06cfea8bf044d083408d92bbd85457de57e204faf5af1fe0fd10ae30"
 manual = false
 
 [[sources]]
@@ -300,6 +313,17 @@ edges = 117185083
 laptop = true
 skip = ["09-sssp", "10-betweenness"]
 
+[sizes.roadNet-PA]
+what = "The roads of Pennsylvania, without lengths: stands in for road-NY, whose site no longer serves it"
+data = "<cache>/roadNet-PA"
+machine = "any laptop; not measured"
+format = "snap"
+files = ["roadNet-PA.txt.gz"]
+directed = false
+nodes = 1088092
+laptop = true
+skip = ["09-sssp", "10-betweenness"]
+
 [sizes.road-NY]
 what = "The streets of New York City, by distance: try the road format here first"
 data = "<cache>/road-NY"
@@ -338,7 +362,10 @@ machine = "a 32 GB laptop; not measured"
 format = "graphalytics"
 files = ["cit-Patents.tar.zst"]
 nodes = 3774768
-edges = 16518948
+# LDBC's properties file says 16,518,948, which is SNAP's count. SNAP's file has one
+# self-loop (patent 5489070 cites itself); LDBC took it out and kept the count.
+edges = 16518947
+edges_misstated = 16518948
 laptop = true
 skip = ["09-sssp", "10-betweenness"]
 

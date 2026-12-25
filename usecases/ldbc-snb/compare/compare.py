@@ -4,8 +4,9 @@ answer checked against Ursa's.
 Every cell (engine x question) is its own process with a time limit, so its
 time is its own and a failure is recorded, not dropped. ``ursa`` is measured
 end to end by the shared runner, with its views and graphs already defined;
-the others are this same script with ``--cell``, which times ingest and the
-query apart and leaves imports outside the clock.
+the others are this same script with ``--cell``, which times the query and
+leaves start-up, imports and loading outside the clock. DuckDB and DuckPGQ each
+load the tables once, into a database file that every cell then opens.
 
 - ``duckdb`` is the correctness oracle: ``duckdb/NN-*.sql``, no graph syntax,
   written from LDBC's own reference SQL. A difference fails the run.
@@ -13,14 +14,14 @@ query apart and leaves imports outside the clock.
   paths) a third way. A difference fails the run.
 - ``duckpgq`` runs ``duckpgq/NN-*.sql``. Its extension is installed from
   DuckDB's community repository. Where that cannot be reached its cells say
-  ``unsupported here``. Its cells never fail the run: those files were written
-  without a DuckPGQ to test them on.
+  ``unsupported here``. Its cells never fail the run, so that a new version of
+  the extension cannot either; a difference is shown in the table.
 
 Usage::
 
     python compare.py --out /tmp/snb-cmp --python .venv/bin/python \\
         [--data usecases/ldbc-snb/sample] [--ursa PATH] [--timeout 600] \\
-        [--memory-limit 8GB]
+        [--memory-limit 8GB] [--only 03-ic3-friends-in-two-countries,...]
 
 Needs ``duckdb``, ``networkx`` and ``pyarrow`` in ``--python`` (the versions
 pinned in ``usecase.toml``).
@@ -33,6 +34,7 @@ import csv
 import datetime
 import io
 import json
+import resource
 import shutil
 import subprocess
 import sys
@@ -78,33 +80,52 @@ def oracle_file(engine: str, question: str) -> Path:
     return HERE / engine / f"{ORACLE.get(question, question)}.sql"
 
 
-def duckdb_cell(engine: str, question: str, data: Path, memory: str | None) -> dict:
+def connect(engine: str, db: Path, memory: str | None):
+    """A connection to the engine's database file; for DuckPGQ, with it loaded."""
     import duckdb
 
-    con = duckdb.connect()
+    con = duckdb.connect(str(db))
     if memory:
         con.execute(f"SET memory_limit = '{memory}'")
     if engine == "duckpgq":
-        try:
-            con.execute("INSTALL duckpgq FROM community")
-            con.execute("LOAD duckpgq")
-        except duckdb.Error as e:
-            return {"status": "unsupported here", "error": str(e).strip()}
+        con.execute("INSTALL duckpgq FROM community")
+        con.execute("LOAD duckpgq")
+        con.execute("SET active_grammar_extensions = ['duckpgq']")
+    return con
+
+
+def load_cell(engine: str, db: Path, data: Path, memory: str | None) -> dict:
+    """Load the tables, and for DuckPGQ define the graph, in a database file."""
+    import duckdb
+
+    try:
+        con = connect(engine, db, memory)
+    except duckdb.Error as e:
+        return {"status": "unsupported here", "error": str(e).strip()}
+    version = duckdb.__version__
     t0 = time.perf_counter()
     if engine == "duckpgq":
         setup = (HERE / "duckpgq" / "setup.sql").read_text().replace("{data}", data.as_posix())
         con.execute(setup)
+        build = con.execute(
+            "SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'duckpgq'"
+        ).fetchone()
+        version = f"{build[0]} on DuckDB {version}"
     else:
         for f in sorted(data.glob("*.parquet")):
             con.execute(f"CREATE TABLE {f.stem} AS FROM '{f.as_posix()}'")
-    t1 = time.perf_counter()
-    rows = con.execute(oracle_file(engine, question).read_text()).fetchall()
-    t2 = time.perf_counter()
+    con.close()
+    return {"status": "ok", "version": version, "load_s": time.perf_counter() - t0}
+
+
+def duckdb_cell(engine: str, question: str, db: Path, memory: str | None) -> dict:
+    con = connect(engine, db, memory)
+    sql = oracle_file(engine, question).read_text()
+    t0 = time.perf_counter()
+    rows = con.execute(sql).fetchall()
     return {
         "status": "ok",
-        "version": duckdb.__version__,
-        "ingest_s": t1 - t0,
-        "kernel_s": t2 - t1,
+        "query_s": time.perf_counter() - t0,
         "rows": [[text(v) for v in r] for r in rows],
     }
 
@@ -163,8 +184,8 @@ def networkx_cell(question: str, data: Path) -> dict:
     return {
         "status": "ok",
         "version": nx.__version__,
-        "ingest_s": t1 - t0,
-        "kernel_s": t2 - t1,
+        "load_s": t1 - t0,
+        "query_s": t2 - t1,
         "rows": [[text(v) for v in r] for r in rows],
         "trust": {f"{a};{b}": w for a, b, w in trust.edges.data("weight")}
         if question in COSTS_ONLY
@@ -172,24 +193,23 @@ def networkx_cell(question: str, data: Path) -> dict:
     }
 
 
-def run_cell(engine: str, question: str, data: Path, a: argparse.Namespace) -> dict:
+def run_cell(engine: str, question: str, source: Path, a: argparse.Namespace) -> dict:
+    """``source`` is the data directory, or the engine's database file."""
     rec = {"engine": engine, "question": question}
     with tempfile.TemporaryDirectory() as work:
         ans = Path(work) / "answer.json"
-        cmd = [a.python, __file__, "--cell", engine, question, "--data", str(data)]
-        cmd += ["--answer", str(ans)]
+        cmd = [a.python, __file__, "--cell", engine, question, "--source", str(source)]
+        cmd += ["--data", str(a.data), "--answer", str(ans)]
         if a.memory_limit:
             cmd += ["--memory-limit", a.memory_limit]
-        t0 = time.monotonic()
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=a.timeout)
         except subprocess.TimeoutExpired:
             return rec | {"status": "timeout"}
         if p.returncode != 0:
-            return rec | {"status": "error", "error": "\n".join(p.stderr.splitlines()[-6:])}
-        rec |= json.loads(ans.read_text())
-        rec["process_s"] = time.monotonic() - t0
-        return rec
+            said = p.stderr.splitlines()[-6:]
+            return rec | {"status": "error", "error": "\n".join(said) or f"exit {p.returncode}"}
+        return rec | json.loads(ans.read_text())
 
 
 def same(x: str, y: str) -> bool:
@@ -226,9 +246,8 @@ def fmt(rec: dict | None) -> str:
         return "-"
     if rec["status"] != "ok":
         return rec["status"]
-    if "kernel_s" in rec:
-        return f"{rec['ingest_s'] + rec['kernel_s']:.3f} ({rec['kernel_s']:.3f})"
-    return f"{rec['end_to_end_s']:.3f}"
+    peak = rec.get("peak_rss_bytes")
+    return f"{rec['query_s']:.2f}" + (f" / {peak / 1e9:.2f}" if peak else "")
 
 
 def main() -> int:
@@ -239,70 +258,79 @@ def main() -> int:
     ap.add_argument("--ursa", default=shutil.which("ursa") or "ursa")
     ap.add_argument("--timeout", type=float, default=600)
     ap.add_argument("--memory-limit", help="DuckDB's memory limit, such as 8GB (default: its own)")
+    ap.add_argument("--only", help="comma-separated questions (default: all)")
+    ap.add_argument("--source", type=Path, help=argparse.SUPPRESS)
     ap.add_argument("--cell", nargs=2, metavar=("ENGINE", "QUESTION"), help=argparse.SUPPRESS)
     ap.add_argument("--answer", type=Path, help=argparse.SUPPRESS)
     a = ap.parse_args()
-    data = a.data.resolve()
+    a.data = data = a.data.resolve()
     if a.cell:
         engine, question = a.cell
         if engine == "networkx":
             rec = networkx_cell(question, data)
+        elif question == "load":
+            rec = load_cell(engine, a.source, data, a.memory_limit)
         else:
-            rec = duckdb_cell(engine, question, data, a.memory_limit)
+            rec = duckdb_cell(engine, question, a.source, a.memory_limit)
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        rec["peak_rss_bytes"] = peak * (1 if sys.platform == "darwin" else 1024)
         a.answer.write_text(json.dumps(rec))
         return 0
     if not a.out:
         ap.error("--out is required")
+    asked = {q: p for q, p in QUERIES.items() if not a.only or q in a.only.split(",")}
 
     version = subprocess.check_output([a.ursa, "--version"], text=True).strip()
     cells: dict[tuple[str, str], dict] = {}
     bad = []
-    duckpgq_down = None
-    with tempfile.TemporaryDirectory() as work:
+    a.out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=a.out) as work:
+        loads = {e: run_cell(e, "load", Path(work) / f"{e}.db", a) for e in ("duckdb", "duckpgq")}
+        for engine, load in loads.items():
+            print(f"load {engine}: {load['status']} {load.get('load_s', 0):.2f} s", flush=True)
+        if loads["duckdb"]["status"] != "ok":
+            sys.exit(f"compare.py: DuckDB could not load the tables:\n{loads['duckdb']}")
         db = Path(work) / "cmp.ursa"
         setup = (USECASE / "setup.sql").read_text().replace("{data}", data.as_posix())
         r, _ = run_ursa(a.ursa, db, setup, a.timeout)
         if r.status != "ok":
             sys.exit(f"compare.py: setup.sql failed:\n{r.error}")
-        for q, path in QUERIES.items():
+        for q, path in asked.items():
             r, out = run_ursa(a.ursa, db, path.read_text(), a.timeout)
-            rec = {"engine": "ursa", "question": q, "status": r.status, "end_to_end_s": r.wall_s}
+            rec = {"engine": "ursa", "question": q, "status": r.status, "query_s": r.wall_s}
             rec |= {"peak_rss_bytes": r.peak_rss_bytes, "error": r.error}
             cells["ursa", q] = rec
+            print(f"{q:34} ursa      {fmt(rec)}", flush=True)
             if r.status != "ok":
                 bad.append(f"ursa {q}")
-                print(f"{q:34} ursa      {r.status}", flush=True)
-                continue
-            want = list(csv.reader(io.StringIO(out)))[1:]
+            want = list(csv.reader(io.StringIO(out)))[1:] if r.status == "ok" else None
             engines = [e for e in ("duckdb", "duckpgq") if oracle_file(e, q).exists()]
             engines += ["networkx"] if q in NETWORKX else []
             for engine in engines:
-                if engine == "duckpgq" and duckpgq_down:
-                    c = {"engine": engine, "question": q} | duckpgq_down
+                if engine in loads and loads[engine]["status"] != "ok":
+                    c = {"engine": engine, "question": q, "status": loads[engine]["status"]}
                 else:
-                    c = run_cell(engine, q, data, a)
-                if c["status"] == "unsupported here":
-                    duckpgq_down = {k: c[k] for k in ("status", "error")}
-                if c["status"] == "ok":
+                    c = run_cell(engine, q, Path(work) / f"{engine}.db", a)
+                if c["status"] == "ok" and want is not None:
                     c["check"], c["detail"] = check(q, want, c)
                 c.pop("rows", None)
                 c.pop("trust", None)
                 cells[engine, q] = c
                 if engine != "duckpgq" and c.get("check") != "pass":
                     bad.append(f"{engine} {q}")
-                note = f"{c.get('check', '')} {c.get('detail', '')}".strip()
+                note = f"{c.get('check', '')} {c.get('detail', c.get('error', ''))}".strip()
                 print(f"{q:34} {engine:9} {fmt(c):18} {note}", flush=True)
 
     host = host_info()
     versions = {"ursa": version.removeprefix("ursa ")}
+    versions |= {e: c["version"] for e, c in loads.items() if "version" in c}
     versions |= {c["engine"]: c["version"] for c in cells.values() if "version" in c}
-    a.out.mkdir(parents=True, exist_ok=True)
     try:
         shown = str(data.relative_to(USECASE.parent.parent))
     except ValueError:
         shown = str(data)
     meta = {"data": shown, "versions": versions, "host": host}
-    body = {"meta": meta, "cells": list(cells.values())}
+    body = {"meta": meta, "loads": loads, "cells": list(cells.values())}
     (a.out / "results.json").write_text(json.dumps(body, indent=2) + "\n")
     lines = [
         "## LDBC SNB reads: Ursa, DuckDB, DuckPGQ and NetworkX",
@@ -311,20 +339,33 @@ def main() -> int:
         f"- Host: {host_name(host)}, {host['cpus']} CPUs, {gb(host.get('mem_bytes', 0))} GB",
         "- Versions: " + ", ".join(f"{k} {v}" for k, v in versions.items()),
         "",
-        "Seconds. Ursa: the whole process, with the views and graphs already"
-        " defined. The others: file to answer, the query alone in brackets,"
-        " Python's start and imports not timed. `-`: not asked.",
+        "Seconds / peak memory in GB, rough: one run each on a shared machine."
+        " Ursa: the whole process, reading Parquet, with the views and graphs"
+        " already defined. DuckDB and DuckPGQ: the query alone, on tables already"
+        " loaded in a database file. NetworkX: the algorithm alone, on a graph"
+        " already in memory; its peak includes that graph. `-`: not asked.",
+        "",
+        "Loading took "
+        + ", ".join(f"{e} {c['load_s']:.1f} s" for e, c in loads.items() if "load_s" in c)
+        + f". Limit per question: {a.timeout:g} s"
+        + (f"; DuckDB's memory limit: {a.memory_limit}." if a.memory_limit else "."),
         "",
         "| Question | ursa | duckdb | duckpgq | networkx | checked against Ursa |",
         "|---|---:|---:|---:|---:|---|",
     ]
-    for q in QUERIES:
+    for q in asked:
         row = [cells.get((e, q)) for e in ("ursa", "duckdb", "duckpgq", "networkx")]
         notes = [f"{c['engine']} {c['check']} ({c['detail']})" for c in row if c and "check" in c]
         lines.append(f"| {q} | " + " | ".join(map(fmt, row)) + f" | {'; '.join(notes)} |")
-    if duckpgq_down:
-        lines += ["", "DuckPGQ could not be installed on this machine:", "", "```text"]
-        lines += [duckpgq_down["error"], "```"]
+    if loads["duckpgq"]["status"] != "ok":
+        lines += ["", "DuckPGQ could not be installed or loaded on this machine:", "", "```text"]
+        lines += [loads["duckpgq"].get("error", loads["duckpgq"]["status"]), "```"]
+    failed = [c for c in cells.values() if c["status"] == "error"]
+    if failed:
+        lines += ["", "Errors:", ""]
+        for c in failed:
+            said = " ".join(str(c.get("error") or "none given").split())
+            lines.append(f"- {c['engine']}, {c['question']}: `{said[-300:]}`")
     (a.out / "summary.md").write_text("\n".join(lines) + "\n")
     print(f"wrote {a.out / 'results.json'} and {a.out / 'summary.md'}")
     if bad:

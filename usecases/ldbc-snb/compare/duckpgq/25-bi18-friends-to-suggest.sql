@@ -4,7 +4,7 @@ WITH pairs AS (
     MATCH (t:tag)<-[e1:has_interest]-(a:person)-[e2:knows]->(n1:person)<-[e3:knows]-(b:person)-[e4:has_interest]->(t:tag)
     WHERE a.id <> b.id
     COLUMNS (a.id AS person1, b.id AS person2, t.name AS tag))
-  WHERE tag = (SELECT bi_interest FROM params)
+  WHERE tag = (SELECT bi18_tag FROM params)
   GROUP BY person1, person2
 )
 SELECT p.* FROM pairs p LEFT JOIN knows k ON k.src = p.person1 AND k.dst = p.person2

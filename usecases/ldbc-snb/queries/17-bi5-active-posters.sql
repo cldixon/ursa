@@ -3,7 +3,7 @@ WITH about AS (
   SELECT * FROM GRAPH_TABLE (snb
     MATCH (b:person)<-[:has_creator]-(m:message)-[:has_tag]->(t:tag)
     COLUMNS (b.id, m.id AS message_id, t.name AS tag))
-  WHERE tag = (SELECT bi_tag FROM params)
+  WHERE tag = (SELECT bi5_tag FROM params)
 ), replies AS (
   SELECT message_id, count(*) AS n FROM GRAPH_TABLE (snb
     MATCH (m:message)<-[:reply_of]-(c:message) COLUMNS (m.id AS message_id))

@@ -15,26 +15,62 @@ licence = "Apache License 2.0; https://github.com/ldbc/ldbc_snb_interactive_v1_i
 snapshot = "commit of 2026-03-26"
 file = "ldbc_snb_interactive_v1_impls"
 
-# The larger sizes. Not downloaded yet: the host was not reachable from the
-# session that wrote this, so sha256 is empty. fetch.py checks LDBC's MD5 and
-# prints the SHA-256 to pin here.
+# The larger sizes, from LDBC's own host. The links are in LDBC's
+# snb-bi-pre-generated-data-sets.md (https://github.com/ldbc/ldbc_snb_bi).
+# md5sums has the sum of every file inside the archive; sha256 is ours, of the
+# archive. Scale factor 10 has not been downloaded, so its sha256 is empty.
 [[sources]]
 name = "LDBC SNB BI, scale factor 1, composite-merged-fk CSV"
 url = "https://datasets.ldbcouncil.org/bi-pre-audit/bi-sf1-composite-merged-fk.tar.zst"
 md5sums = "https://datasets.ldbcouncil.org/bi-pre-audit/bi-composite-merged-fk-md5sums.tar.zst"
-licence = "Apache License 2.0 for the generator (https://github.com/ldbc/ldbc_snb_datagen_spark); the data page states no separate licence that we could check"
-snapshot = "bi-pre-audit"
-sha256 = ""
+licence = "LDBC's data set licence (https://ldbcouncil.org/licensing/ldbc-data-set-license.txt, 2022/03/15): \"you are not licensed to refer to any presentation of the results of running benchmark tests using these datasets using the words \\\"LDBC benchmark\\\" or anything that is likely to be reasonably construed as being equivalent in meaning\". It grants and forbids nothing else in writing, so nothing made from these files is committed"
+snapshot = "bi-pre-audit, last modified 2023-01-03, downloaded 2026-12-24"
+sha256 = "a72938e244e6aa9d99632fcd5065e50c669ecf4d00f60bd162b266df4a7aba13"
 file = "bi-sf1"
 
 [[sources]]
 name = "LDBC SNB BI, scale factor 10, composite-merged-fk CSV"
 url = "https://datasets.ldbcouncil.org/bi-pre-audit/bi-sf10-composite-merged-fk.tar.zst"
 md5sums = "https://datasets.ldbcouncil.org/bi-pre-audit/bi-composite-merged-fk-md5sums.tar.zst"
-licence = "Apache License 2.0 for the generator (https://github.com/ldbc/ldbc_snb_datagen_spark); the data page states no separate licence that we could check"
+licence = "LDBC's data set licence (https://ldbcouncil.org/licensing/ldbc-data-set-license.txt, 2022/03/15): \"you are not licensed to refer to any presentation of the results of running benchmark tests using these datasets using the words \\\"LDBC benchmark\\\" or anything that is likely to be reasonably construed as being equivalent in meaning\". It grants and forbids nothing else in writing, so nothing made from these files is committed"
 snapshot = "bi-pre-audit"
 sha256 = ""
 file = "bi-sf10"
+
+[[sources]]
+name = "LDBC SNB BI substitution parameters, scale factors 1 to 30000"
+url = "https://datasets.ldbcouncil.org/snb-bi/ldbc-snb-bi-parameters-sf1-to-sf30000.zip"
+licence = "LDBC's data set licence (https://ldbcouncil.org/licensing/ldbc-data-set-license.txt, 2022/03/15): \"you are not licensed to refer to any presentation of the results of running benchmark tests using these datasets using the words \\\"LDBC benchmark\\\" or anything that is likely to be reasonably construed as being equivalent in meaning\". It grants and forbids nothing else in writing, so nothing made from these files is committed"
+snapshot = "downloaded 2026-12-24"
+sha256 = "5552f840729afa2b29e1f78a6bc58c987d081d22e077543b17ee7767d1f74445"
+file = "bi-parameters"
+
+# The Interactive data set is a different one from the BI data set of the same
+# scale factor. It is here because LDBC publishes expected answers for it
+# (compare/validate.py). The links are on LDBC's data sets page.
+[[sources]]
+name = "LDBC SNB Interactive v1, scale factor 1, CsvMergeForeign, StringDateFormatter"
+url = "https://datasets.ldbcouncil.org/snb-interactive-v1/social_network-sf1-CsvMergeForeign-StringDateFormatter.tar.zst"
+licence = "LDBC's data set licence (https://ldbcouncil.org/licensing/ldbc-data-set-license.txt, 2022/03/15): \"you are not licensed to refer to any presentation of the results of running benchmark tests using these datasets using the words \\\"LDBC benchmark\\\" or anything that is likely to be reasonably construed as being equivalent in meaning\". It grants and forbids nothing else in writing, so nothing made from these files is committed"
+snapshot = "Datagen v1.0.0, downloaded 2026-12-24"
+sha256 = "bfa76cb798e507e931e1bc46830ade8f22d0096bcd7ec820856252c5ec17f6c2"
+file = "interactive-sf1"
+
+[[sources]]
+name = "LDBC SNB Interactive v1 substitution parameters, scale factor 1"
+url = "https://datasets.ldbcouncil.org/snb-interactive-v1-parameters/substitution_parameters-sf1.tar.zst"
+licence = "LDBC's data set licence (https://ldbcouncil.org/licensing/ldbc-data-set-license.txt, 2022/03/15): \"you are not licensed to refer to any presentation of the results of running benchmark tests using these datasets using the words \\\"LDBC benchmark\\\" or anything that is likely to be reasonably construed as being equivalent in meaning\". It grants and forbids nothing else in writing, so nothing made from these files is committed"
+snapshot = "Datagen v1.0.0, downloaded 2026-12-24"
+sha256 = "35ed6bd8d86e9911b826421a0d514a764b2141c09e6a0df087239ae0b1d595cb"
+file = "interactive-sf1-parameters"
+
+[[sources]]
+name = "LDBC SNB Interactive v1 validation parameters: LDBC's own expected answers, scale factors 0.1 to 10"
+url = "https://datasets.ldbcouncil.org/interactive-v1/validation_params-interactive-v1.0.0-sf0.1-to-sf10.tar.zst"
+licence = "LDBC's data set licence (https://ldbcouncil.org/licensing/ldbc-data-set-license.txt, 2022/03/15): \"you are not licensed to refer to any presentation of the results of running benchmark tests using these datasets using the words \\\"LDBC benchmark\\\" or anything that is likely to be reasonably construed as being equivalent in meaning\". It grants and forbids nothing else in writing, so nothing made from these files is committed"
+snapshot = "Datagen v1.0.0, downloaded 2026-12-24"
+sha256 = "1fc17c19426c2ea04e4b2119b28a8813323b8d0b4f7a6731bb7b8445dd9cf707"
+file = "interactive-validation"
 
 [sizes.sample]
 what = "LDBC's official test data set, whole: 222 persons, 8,142 messages"

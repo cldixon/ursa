@@ -10,6 +10,6 @@ JOIN GRAPH_TABLE (snb
   MATCH (root:message)-[e1:has_creator]->(b:person)
   COLUMNS (root.id AS root_id, root.created AS started, b.id, b.first_name, b.last_name)) b USING (root_id)
 CROSS JOIN params
-WHERE started BETWEEN bi_recent AND bi_end AND m.created BETWEEN bi_recent AND bi_end
+WHERE started BETWEEN bi9_start AND bi9_end AND m.created BETWEEN bi9_start AND bi9_end
 GROUP BY b.id, first_name, last_name
 ORDER BY messages DESC, b.id LIMIT 100;
