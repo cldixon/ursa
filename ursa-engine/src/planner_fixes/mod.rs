@@ -15,7 +15,8 @@
 //! - [`union_schema`]: an internal error aggregating over a `UNION ALL` of
 //!   relations whose schemas have different metadata (URSA-214).
 //! - [`filter_pushdown`]: a filter pushed below a join to another table's
-//!   column of the same name, which dropped rows.
+//!   column of the same name, which dropped rows (URSA-222), and a join that
+//!   waited for ever for a partition no one reads (URSA-230).
 //! - [`subqueries`]: `EXISTS`, `IN (SELECT …)` and correlated subqueries
 //!   refused outside `WHERE` (URSA-179), and wrong in some conditions of it.
 

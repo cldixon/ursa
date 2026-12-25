@@ -15,6 +15,15 @@
 //! operator's own filter, by the *position* of each column
 //! ([`columns_below`]). What an operator lets through, and what it does with
 //! it, is still for the operator to say.
+//!
+//! It also keeps a join from waiting for ever (URSA-230). A hash join that
+//! collects its build side once for all partitions makes its dynamic filter
+//! when every one of its partitions has started, and each waits for that. But
+//! a partitioned join above it does not read a partition for which its own
+//! build side is empty, so that partition never starts. (DataFusion counts
+//! such a partition out for a partitioned join, not for a collected one.) A
+//! collected join in that place makes no dynamic filter
+//! ([`may_skip_partitions`]).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -28,14 +37,17 @@ use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_expr_common::physical_expr::is_volatile;
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
 use datafusion::physical_plan::aggregates::AggregateExec;
+use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
 use datafusion::physical_plan::execution_plan::replace_children_if_necessary;
 use datafusion::physical_plan::filter::FilterExec;
 use datafusion::physical_plan::filter_pushdown::{
     ChildFilterPushdownResult, ChildPushdownResult, FilterPushdownPhase, FilterPushdownPropagation,
     PushedDown,
 };
-use datafusion::physical_plan::joins::HashJoinExec;
+use datafusion::physical_plan::joins::{HashJoinExec, PartitionMode, SortMergeJoinExec};
 use datafusion::physical_plan::projection::ProjectionExec;
+use datafusion::physical_plan::repartition::RepartitionExec;
+use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
 use datafusion::physical_plan::union::UnionExec;
 use datafusion::physical_plan::ExecutionPlan;
 
@@ -72,7 +84,7 @@ impl PhysicalOptimizerRule for FilterPushdown {
         plan: Arc<dyn ExecutionPlan>,
         config: &ConfigOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let pushed = push_down(&plan, vec![], config, self.phase)?;
+        let pushed = push_down(&plan, vec![], config, self.phase, false)?;
         Ok(pushed.updated_node.unwrap_or(plan))
     }
 
@@ -86,20 +98,30 @@ impl PhysicalOptimizerRule for FilterPushdown {
 }
 
 /// Offer `filters`, on the columns of `node`, to `node` and what is below it,
-/// with the filters that the nodes there have to push down.
+/// with the filters that the nodes there have to push down. `skipped` says
+/// that an operator above may leave some of `node`'s partitions unread while
+/// it reads others.
 fn push_down(
     node: &Arc<dyn ExecutionPlan>,
     filters: Vec<Filter>,
     config: &ConfigOptions,
     phase: FilterPushdownPhase,
+    skipped: bool,
 ) -> Result<FilterPushdownPropagation<Arc<dyn ExecutionPlan>>> {
     let children = node.children();
+    let mut without_dynamic_filter = None;
+    if skipped && waits_for_all_partitions(node) {
+        let mut config = config.clone();
+        config.optimizer.enable_join_dynamic_filter_pushdown = false;
+        without_dynamic_filter = Some(config);
+    }
+    let own_config = without_dynamic_filter.as_ref().unwrap_or(config);
     // Positions in `filters` of those that may move: not a volatile one.
     let movable: Vec<usize> = (0..filters.len())
         .filter(|&i| may_move(&filters[i]))
         .collect();
     let offered = movable.iter().map(|&i| Arc::clone(&filters[i])).collect();
-    let description = node.gather_filters_for_pushdown(phase, offered, config)?;
+    let description = node.gather_filters_for_pushdown(phase, offered, own_config)?;
     let (from_above, own) = (description.parent_filters(), description.self_filters());
     if from_above.len() != children.len()
         || own.len() != children.len()
@@ -130,7 +152,8 @@ fn push_down(
             }
         }
         let expected = offers.len();
-        let result = push_down(child, offers, config, phase)?;
+        let skipped = may_skip_partitions(node, at, skipped);
+        let result = push_down(child, offers, config, phase, skipped)?;
         if result.filters.len() != expected {
             return internal_err!("{} answered for other filters", child.name());
         }
@@ -169,6 +192,41 @@ fn push_down(
         answer.updated_node = Some(updated);
     }
     Ok(answer)
+}
+
+/// Whether each partition of `node` waits, for a dynamic filter, until all of
+/// them have started, with no way to be counted out.
+fn waits_for_all_partitions(node: &Arc<dyn ExecutionPlan>) -> bool {
+    node.downcast_ref::<HashJoinExec>()
+        .is_some_and(|join| *join.partition_mode() == PartitionMode::CollectLeft)
+}
+
+/// Whether some partitions of `node`'s input number `at` may stay unread
+/// while others are read, when `skipped` says so of `node`'s own.
+fn may_skip_partitions(node: &Arc<dyn ExecutionPlan>, at: usize, skipped: bool) -> bool {
+    // These read every partition of their input, whichever of their own are
+    // read.
+    if node.is::<RepartitionExec>()
+        || node.is::<CoalescePartitionsExec>()
+        || node.is::<SortPreservingMergeExec>()
+    {
+        return false;
+    }
+    if let Some(join) = node.downcast_ref::<HashJoinExec>() {
+        return match (join.partition_mode(), at) {
+            // A partition with nothing to match may end without its probe side.
+            (PartitionMode::Partitioned, 1) => {
+                skipped || join.join_type().empty_build_side_produces_empty_result()
+            }
+            (PartitionMode::Partitioned, _) => skipped,
+            // One build side, of one partition: nothing to match for one
+            // partition is nothing for all.
+            (_, 0) => false,
+            _ => skipped,
+        };
+    }
+    // A merge join ends a partition when either side of it does.
+    skipped || node.is::<SortMergeJoinExec>()
 }
 
 /// Whether `filter` gives the same answer wherever it is evaluated.
