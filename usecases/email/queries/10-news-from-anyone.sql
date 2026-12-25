@@ -2,8 +2,8 @@
 -- News starts on the first day, and each email passes on everything its sender has heard.
 -- The last column takes away the wait until the listener first received any email at all: many are not there from the start.
 WITH linked AS (
-  SELECT s.id AS source, r.id AS target, r.distance AS steps
-  FROM senders s, LATERAL distances(post, source => s.id) r WHERE r.distance > 0
+  SELECT s.id AS source, r.id AS target, r.hops AS steps
+  FROM senders s, LATERAL distances(post, source => s.id) r WHERE r.hops > 0
 ), timed AS (
   SELECT s.id AS source, r.id AS target, r.arrival / 86400.0 AS days, r.hops AS steps
   FROM senders s, LATERAL temporal_reach(post, seeds => s.id, time => second, start => 0) r WHERE r.hops > 0

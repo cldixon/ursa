@@ -9,20 +9,30 @@ a time limit.
 - **NetworkX**: IC13, both versions of IC14 and the five best routes, computed
   a third way. A difference fails the run.
 - **DuckPGQ** (`duckpgq/`): the same patterns in DuckDB's graph extension. Its
-  cells never fail the run, because nobody has run these files on DuckPGQ yet.
+  cells never fail the run, so that a new version of the extension, or a machine
+  that cannot download it, does not either.
+
+`validate.py` is a separate check: IC1 to IC14 against the expected answers LDBC
+publishes for its Interactive data set.
 
 ```bash
 uv venv /tmp/cmp -p 3.12 && uv pip install -p /tmp/cmp/bin/python \
   duckdb==2.0.1 networkx==3.7 pyarrow
 /tmp/cmp/bin/python usecases/ldbc-snb/compare/compare.py --out /tmp/snb-cmp \
   --python /tmp/cmp/bin/python                          # the sample
-/tmp/cmp/bin/python usecases/ldbc-snb/compare/compare.py --out /tmp/snb-cmp-mid \
-  --python /tmp/cmp/bin/python --data ~/.cache/ursa-usecases/ldbc-snb/mid \
-  --timeout 1800 --memory-limit 24GB
+/tmp/cmp/bin/python usecases/ldbc-snb/compare/compare.py --out /tmp/snb-cmp-sf1 \
+  --python /tmp/cmp/bin/python --data ~/.cache/ursa-usecases/ldbc-snb/sf1 \
+  --memory-limit 3GB                                    # scale factor 1
+
+python3 usecases/ldbc-snb/fetch.py --sizes interactive-sf1
+python3 usecases/ldbc-snb/prep.py --size interactive
+/tmp/cmp/bin/python usecases/ldbc-snb/compare/validate.py --out /tmp/snb-validate \
+  --rounds 60 --memory-limit 3GB
 ```
 
-Only the sample has been run. NetworkX holds the graph in Python objects, so
-expect to raise the time limit or lose its cells at scale factor 10.
+The sample and scale factor 1 have been run, and every answer agreed. Scale
+factor 10 has not. NetworkX holds the graph in Python objects, so expect to raise
+the time limit or lose its cells there.
 
 ## How the DuckDB answers were checked
 
@@ -35,21 +45,32 @@ BI17 and BI20 never returned a row, so for them only the committed parameters
 test a non-empty answer. These checks were done once by hand; their scripts
 are not in the repository.
 
+At scale factor 1, `validate.py` compared the oracle with LDBC's answers in 60
+rounds of IC1 to IC14 and Ursa in 5 of them. All agreed. LDBC publishes no
+answers for the BI queries that we found, so those rest on the oracle. By hand,
+Ursa and the oracle were also compared on 15 lines of LDBC's BI parameters:
+no answer differed, and 3 of the 195 runs hung (BI10, see
+[`../coverage/README.md`](../coverage/README.md)).
+
 ## Quirks
 
-- **DuckPGQ could not be installed here.** `INSTALL duckpgq FROM community`
-  on DuckDB 2.0.1 failed with:
-
-  ```text
-  IO Error: Failed to download extension "duckpgq" at URL "http://community-extensions.duckdb.org/v2.0.1/linux_amd64/duckpgq.duckdb_extension.gz"
-  (ERROR Could not establish connection)
-  ```
-
-  The network this was written on does not allow that host. We do not know
-  whether a build for DuckDB 2.0.1 exists.
-- **DuckPGQ, no file for a question.** IC14 v1 needs every shortest path.
-  IC14 v2, BI15, BI19, BI20 and the five best routes need weighted paths. We
-  wrote no DuckPGQ form for these.
+- **DuckPGQ installs on DuckDB 2.0.1** from the community repository (build
+  `7e300af593`). Its syntax is off until `SET active_grammar_extensions =
+  ['duckpgq']`.
+- **DuckPGQ, long threads.** Finding the first post of every message
+  (`ANY SHORTEST (m)-[reply_of]->*(root)`) pairs every message with every post
+  and searches once for each pair. At scale factor 1 that ran out of memory or
+  time, so BI3, BI9 and BI17 use a recursive query for that step. BI11's pattern
+  ran out of memory with the country tested outside it, and is fast with the
+  people of the country chosen first. The forms that failed are in
+  [`../coverage/duckpgq-natural`](../coverage/duckpgq-natural).
+- **DuckPGQ, no file for a question.** IC14 v1 needs every shortest path: DuckPGQ
+  says `ALL SHORTEST has not been implemented yet`. IC14 v2, BI15, BI19, BI20 and
+  the five best routes need a cheapest path, which its patterns do not have.
+- **DuckPGQ accepts two things Ursa does not**: a searched path followed by more
+  edges in one pattern, and a subquery inside the pattern on a table that is
+  named only there. It needs a label on every mention of a node, where Ursa
+  takes `(a)` the second time.
 - **LDBC's DuckDB SQL for IC14 v1 does not work on DuckDB 2.0.1.** It reads
   lists from position 0, and DuckDB's start at 1, so it returned NULL paths
   with weight 0. Read from position 1, it agrees with Ursa.
@@ -57,6 +78,6 @@ are not in the repository.
   cost, so costs are compared. Where NetworkX runs, each of Ursa's paths is
   also checked to be made of real edges that add up to its cost. On the sample
   three routes tie at the lowest cost, 116.
-- **Times.** Ursa's time is a whole process, including its start. The others
-  exclude Python's start and imports but include reading the files. On a
-  sample this small the times say nothing about either engine at size.
+- **Times.** Ursa's time is a whole process that reads Parquet. DuckDB and
+  DuckPGQ run on tables already loaded into a database file, and only the query
+  is timed. So the columns are not a like-for-like race.

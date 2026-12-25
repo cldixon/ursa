@@ -1,18 +1,18 @@
 ---
 title: "Ursa on the graphs everybody measures"
-description: "LiveJournal, Orkut, Twitter and the roads of the USA: Ursa next to GAP, NetworKit and igraph, including where it loses."
+description: "LiveJournal, Orkut, Twitter and a road network: Ursa next to GAP, NetworKit and igraph, including where it loses."
 usecase: standard-graphs
 draft: true
 ---
 
-<!-- DRAFT. The leaderboard and every sentence about speed wait on CL's laptop
-run: no real graph has been downloaded and nothing has been timed. Do not fill a
+<!-- DRAFT, on hold. The answers have been checked on eight real graphs. The
+leaderboard and every sentence about speed wait on CL's laptop run: do not fill a
 gap from a run on a shared machine. "WAITING" marks each one. -->
 
 If you want to know how fast a graph engine is, its own benchmark will not tell
 you much. The authors chose the graph. So the field settled on a few graphs that
 everybody reports: friendships on LiveJournal and Orkut, who follows whom on
-Twitter, the road network of the USA. We ran Ursa on them, next to the engines
+Twitter, a road network. We ran Ursa on them, next to the engines
 people already trust, and this is what came out.
 
 ## Why these graphs
@@ -51,20 +51,20 @@ On the two small example graphs in LDBC's own repository, Ursa's PageRank,
 breadth-first search, components and shortest paths all pass LDBC's rules, and
 so does its clustering coefficient on the undirected one.
 
-Two things we do not claim. Graphalytics has a sixth algorithm, a particular
-form of label propagation, which Ursa does not have. And its clustering
-coefficient for directed graphs takes direction into account, where Ursa's does
-not.
+Then the real ones. LDBC publishes answers for wiki-Talk, cit-Patents and a
+generated social network of 34 million edges. That is 16 answers, one value for
+every vertex in each, and Ursa's pass on all 16.
 
-WAITING: the same check on wiki-Talk, cit-Patents and datagen-7_5-fb, which have
-millions of edges and published answers.
+Two of the algorithms are not functions in Ursa. Graphalytics has a particular
+form of label propagation, and a clustering coefficient that takes direction
+into account. We wrote both out in SQL, and those are the answers that pass.
 
 ## The leaderboard
 
 WAITING on CL's laptop run (`compare/compare.py --threads 1,all --report`). One
 table per graph, from the committed reports: PageRank, weak and strong
 components, triangles, Louvain, breadth-first search, and weighted shortest
-paths on the roads. Kernel seconds, with one thread and with all of them.
+paths where the graph has weights. Kernel seconds, with one thread and with all of them.
 
 The engines are:
 
@@ -124,7 +124,6 @@ python3 usecases/standard-graphs/prep.py --size com-LiveJournal
 python3 usecases/standard-graphs/run.py --size com-LiveJournal
 ```
 
-The graphs come from SNAP at Stanford, the 9th DIMACS Implementation Challenge
-and LDBC. The code, the parameters and the raw reports are in the repository. If
+The graphs come from SNAP at Stanford and LDBC. The code, the parameters and the raw reports are in the repository. If
 we have set your engine up badly, tell us how to do it better and we will run it
 again.

@@ -5,10 +5,10 @@ usecase: ldbc-snb
 draft: true
 ---
 
-<!-- DRAFT. Everything here comes from the committed sample, which is LDBC's
-own synthetic test data: 222 made-up persons. The section "At size" waits on
-the scale factor 10 run, and the DuckPGQ comparison on a machine that can
-install the extension. Do not publish before both are filled in. -->
+<!-- DRAFT, on hold. The examples come from the committed sample, which is
+LDBC's own synthetic test data: 222 made-up persons. "At size" and "Against
+DuckPGQ and DuckDB" are from scale factor 1 (reports/2026-12-25-*). Scale factor
+10 has not been run. -->
 
 If you have compared graph databases, you have met the LDBC Social Network
 Benchmark. It is a set of questions over a made-up social network: which topics
@@ -19,7 +19,7 @@ vendor's own language.
 SQL now has graph syntax of its own, called SQL/PGQ. You describe a pattern in a
 `GRAPH_TABLE` and get rows back. We wrote the benchmark's reads in it to find out
 how far it gets you in Ursa today. This is a coverage study and not a benchmark
-result: nothing was audited, and we did not use the benchmark's data sizes.
+result: nothing was audited.
 
 ## The data
 
@@ -105,17 +105,22 @@ The full table, with the exact error for each read, is in the use case's
 
 ## At size
 
-**Waiting on the scale factor 10 run.** This section will have the time and
-memory of each read, and which ones do not finish.
+At scale factor 1 there are 10,295 persons and 2.9 million messages. All 29
+queries finish with 4.5 GB of memory each, and their answers match plain SQL or
+NetworkX. The fourteen interactive reads also match the answers LDBC publishes
+for its Interactive data set.
+
+It did not go that way the first time. Four queries that passed on the sample ran
+out of memory and one took about a minute, so we rewrote them. And one query,
+BI10, still hangs for some of LDBC's parameters. The cause is a deadlock between
+joins.
 
 ## Against DuckPGQ and DuckDB
 
-**Waiting on a machine that can install DuckPGQ.** The SQL for 22 of the reads is
-written in its form and has not been run on it.
-
-On the sample, plain DuckDB took less time than Ursa on most of the questions.
-The sample is far too small for those times to mean much, and Ursa's include
-starting the process.
+DuckPGQ, the graph extension of DuckDB, answers 22 of the reads, all correctly.
+For three of them we had to find the start of each thread with a recursive query.
+It has no form for the five that need every shortest path or a cheapest path.
+Plain SQL in DuckDB answers every one.
 
 ## Run it yourself
 
@@ -125,11 +130,10 @@ The sample ships with Ursa's repository:
 python3 usecases/ldbc-snb/run.py --size sample
 ```
 
-Scale factor 10 is a download from LDBC. These commands are written but have not
-been run on LDBC's files yet:
+Scale factor 1 is a download of 218 MB from LDBC:
 
 ```bash
-python3 usecases/ldbc-snb/fetch.py --sizes sf10
-python3 usecases/ldbc-snb/prep.py --size mid
-python3 usecases/ldbc-snb/run.py --size mid --report
+python3 usecases/ldbc-snb/fetch.py --sizes sf1
+python3 usecases/ldbc-snb/prep.py --size mid --sf 1
+python3 usecases/ldbc-snb/run.py --size mid --data ~/.cache/ursa-usecases/ldbc-snb/sf1
 ```

@@ -76,6 +76,8 @@ ENGINES = ("networkx", "igraph", "python")
 TOLERANCE = dict.fromkeys(QUESTIONS, 1e-9) | {"news in time": 0, "mixing": 0, "triad census": 0}
 RANDOM = ("rewired copies", "spread")
 MODULARITY_GAP = 0.02
+TRIADS = ["003", "012", "102", "021D", "021U", "021C", "111D", "111U", "030T", "030C", "201"]
+TRIADS += ["120D", "120U", "120C", "210", "300"]
 
 
 class Unsupported(Exception):
@@ -117,8 +119,15 @@ def cell_networkx(q: str, data: Path):
         ans = {"department": nx.attribute_assortativity_coefficient(g, "department")}
     elif q == "constraint":
         ans = {k: v for k, v in nx.constraint(g).items() if v == v}
-    elif q == "effective size":  # nodes= avoids a fault in 3.7's matrix path
-        ans = {k: v for k, v in nx.effective_size(g, nodes=g).items() if v == v}
+    elif q == "effective size":
+        # Without nodes=, NetworkX 3.7 with SciPy 1.18 gives wrong sizes; with it,
+        # about two seconds a person at mid, so 25 or so people spread over the ids. A
+        # digraph makes someone who only receives NaN, so the ties go in undirected.
+        h = nx.Graph()
+        h.add_nodes_from(g)
+        h.add_edges_from((a, b, {"tie": 1 + g.has_edge(b, a)}) for a, b in links)
+        some = sorted(h)[:: max(1, len(h) // 25)]
+        ans = {k: v for k, v in nx.effective_size(h, nodes=some, weight="tie").items() if v == v}
     elif q == "betweenness":
         ans = nx.betweenness_centrality(g, normalized=False)
     elif q == "reciprocity":
@@ -157,8 +166,7 @@ def cell_igraph(q: str, data: Path):
         ans = {"office": g.reciprocity()}
     elif q == "triad census":
         c = g.triad_census()
-        ans = {k: getattr(c, f"t{k}") for k in "003 012 102 021D 021U 021C 111D 111U 030T 030C 201"
-               " 120D 120U 120C 210 300".split()}  # fmt: skip
+        ans = {k: getattr(c, f"t{k}") for k in TRIADS}
     elif q == "rewired copies":
         rec, cyc = [], []
         for _ in range(COPIES):
@@ -225,6 +233,21 @@ def cell_python(q: str, data: Path):
                     told |= new
                 sizes.append(len(told))
             ans |= summary(str(p), sizes)
+    elif q == "effective size":  # the definition, on dense matrices, for everyone
+        import numpy as np
+
+        dept, links = tables(data)
+        ids = sorted(dept)
+        at = {v: i for i, v in enumerate(ids)}
+        ties = np.zeros((len(ids), len(ids)))
+        for a, b in links:
+            ties[at[a], at[b]] += 1
+            ties[at[b], at[a]] += 1
+        t1 = time.perf_counter()
+        p = ties / np.maximum(ties.sum(axis=1, keepdims=True), 1)
+        m = ties / np.maximum(ties.max(axis=1, keepdims=True), 1)
+        size = ((ties > 0) * (1 - p @ m.T)).sum(axis=1)
+        ans = {i: size[at[i]] for i in ids if ties[at[i]].any()}
     else:
         raise Unsupported(q)
     return ans, t0, t1, time.perf_counter()
@@ -299,6 +322,8 @@ def check(q: str, want: dict | None, got: dict | None, data: Path) -> tuple[str,
         return "", ""
     if q == "mixing":  # NetworkX lists some empty pairs
         want, got = ({k: v for k, v in d.items() if v} for d in (want, got))
+    if q == "effective size" and got and set(got) < set(want):  # NetworkX: some people
+        want = {k: want[k] for k in got}
     if set(got) != set(want):
         return "fail", f"{len(set(got) ^ set(want))} members differ"
     if q == "leiden":

@@ -32,7 +32,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -195,7 +194,7 @@ def main() -> int:
     ap.add_argument(
         "--sizes",
         default="sample,sf10",
-        help="of sample, sf1, sf10, interactive-sf1 (default sample,sf10)"
+        help="of sample, sf1, sf10, interactive-sf1 (default sample,sf10)",
     )
     a = ap.parse_args()
     with open(HERE / "usecase.toml", "rb") as f:

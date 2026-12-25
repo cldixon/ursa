@@ -34,6 +34,7 @@ import csv
 import datetime
 import io
 import json
+import re
 import resource
 import shutil
 import subprocess
@@ -207,7 +208,9 @@ def run_cell(engine: str, question: str, source: Path, a: argparse.Namespace) ->
         except subprocess.TimeoutExpired:
             return rec | {"status": "timeout"}
         if p.returncode != 0:
-            said = p.stderr.splitlines()[-6:]
+            said = p.stderr.splitlines()
+            raised = [i for i, ln in enumerate(said) if re.match(r"[\w.]+(Error|Exception)\b", ln)]
+            said = said[raised[-1] :][:3] if raised else said[-6:]
             return rec | {"status": "error", "error": "\n".join(said) or f"exit {p.returncode}"}
         return rec | json.loads(ans.read_text())
 

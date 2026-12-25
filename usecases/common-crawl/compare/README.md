@@ -19,6 +19,22 @@ git clone https://github.com/sbeamer/gapbs /tmp/gapbs && make -C /tmp/gapbs pr c
 Without `--gap`, or without NetworKit, those cells say `not installed` and the
 run still passes: CI's Python has NetworkX and no NetworKit.
 
+On the real cut, with every process held to 4.5 GB of address space:
+
+```bash
+export OMP_NUM_THREADS=1 MALLOC_ARENA_MAX=1; ulimit -v 4500000
+/tmp/cmp/bin/python usecases/common-crawl/compare/compare.py --index-first --timeout 900 \
+  --data ~/.cache/ursa-usecases/common-crawl/mid --out /tmp/cc-cmp-mid \
+  --python /tmp/cmp/bin/python --gap /tmp/gapbs
+/tmp/cmp/bin/python usecases/common-crawl/compare/cut.py \
+  --data ~/.cache/ursa-usecases/common-crawl/mid --out /tmp/answers.md
+```
+
+`--index-first` builds Ursa's stored index in a process of its own and counts
+its time. Without it Louvain does not fit under that cap. `cut.py` writes the
+whole answer to each query on the cut and works out the main ones again with
+SciPy and NumPy.
+
 `verify.py` is a different check. It recomputes every checked answer in
 `expected/` with NetworkX and plain Python, and holds the communities against
 the topics that `fixture.py` planted.
@@ -42,10 +58,16 @@ Quirks:
 - **Harmonic centrality.** Common Crawl measures the distance to a node, as
   NetworkX does. NetworKit measures from it, so its cell gets the graph
   reversed.
+- **Loading 93 million links.** NetworKit gets them in batches read straight
+  from Parquet. Handed over in one call, or with four threads each keeping its
+  own malloc arena, they do not fit under the cap. NetworkX fails on every
+  question there: it runs out of memory while adding the links.
 - **Louvain** is randomised and may split the graph differently, so the check
   is modularity on the undirected graph, within 0.02 of Ursa's.
 - **Threads.** NetworKit and GAP use OpenMP, whose threads wait by spinning.
   On a busy machine with four threads NetworKit's PageRank on the sample took
   seconds instead of a hundredth of one. The committed report set
   `OMP_NUM_THREADS=1` for them, and the summary says so. Unset it on a quiet
-  machine for `mid`.
+  machine. The run on the cut set it for another reason, memory: one
+  thread for them and every core for Ursa is not a fair race, so read no
+  ranking into those times.

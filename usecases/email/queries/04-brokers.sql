@@ -14,7 +14,7 @@ WITH a AS (
   FROM a WHERE "constraint" IS NOT NULL
 )
 SELECT place, r.id, round("constraint", 4) AS "constraint", round(effective_size, 1) AS effective_size,
-       round(efficiency, 3) AS efficiency, links, departments, round(betweenness, 0) AS betweenness,
+       round(efficiency, 3) AS efficiency, links, departments, round(betweenness, 1) AS betweenness,
        betweenness_rank, links_rank
 FROM r JOIN n ON n.id = r.id
 WHERE place <= 10

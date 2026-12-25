@@ -1,8 +1,8 @@
 -- BI17: whose message on a tag seems to have travelled from their forum into another one they are not in?
-WITH thread AS (
-  SELECT * FROM GRAPH_TABLE (snb
-    MATCH ANY SHORTEST (m:message)-[e1:reply_of]->*(root:message WHERE root.is_post)
-    COLUMNS (m.id AS message_id, root.id AS root_id))
+WITH RECURSIVE thread AS (
+  SELECT id AS message_id, id AS root_id FROM message WHERE is_post
+  UNION ALL
+  SELECT c.src, t.root_id FROM thread t JOIN reply_of c ON c.dst = t.message_id
 ), about AS (
   SELECT message_id AS id, writer AS creator_id, written AS created, root.forum_id FROM GRAPH_TABLE (snb
     MATCH (m:message)-[e1:has_tag]->(t:tag)

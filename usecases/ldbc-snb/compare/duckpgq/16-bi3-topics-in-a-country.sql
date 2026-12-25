@@ -1,8 +1,8 @@
 -- BI3: which forums run by someone in a given country have the most messages on a kind of topic?
-WITH thread AS (
-  SELECT * FROM GRAPH_TABLE (snb
-    MATCH ANY SHORTEST (m:message)-[e1:reply_of]->*(root:message WHERE root.is_post)
-    COLUMNS (m.id AS message_id, root.id AS root_id))
+WITH RECURSIVE thread AS (
+  SELECT id AS message_id, id AS root_id FROM message WHERE is_post
+  UNION ALL
+  SELECT c.src, t.root_id FROM thread t JOIN reply_of c ON c.dst = t.message_id
 ), on_topic AS (
   SELECT DISTINCT message_id FROM GRAPH_TABLE (snb
     MATCH (m:message)-[e1:has_tag]->(n1:tag)-[e2:has_type]->(k:tagclass)

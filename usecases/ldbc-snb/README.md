@@ -13,8 +13,8 @@ syntax cannot say. **The result is the table in
 interactive complex reads (IC1 to IC14, with both versions of IC14) and twelve
 of the business intelligence reads (BI).
 
-This is not an LDBC benchmark result. Nothing here was audited, and the
-parameters and data size are not the ones the benchmark asks for.
+This is not an LDBC benchmark result. Nothing here was audited, and each query
+is run once with one set of parameters, which is not how the benchmark is run.
 
 ## The graph
 
@@ -80,16 +80,25 @@ rows as the pattern in query 25.
 
 ## What we found out about Ursa
 
-- Every read listed above gives the right answer on the sample.
-- Of the 27 LDBC queries, thirteen ran as first written. Ten needed a rewrite,
-  because the first form failed or used gigabytes of memory. Four cannot be
-  written as a pattern at all and call a function. The twelve gaps we met
-  each have their smallest SQL in `coverage/gaps.toml`.
-- The one to know about when you write your own queries: a long pattern that
-  starts at one known person can join the node tables with each other before it
-  looks at the edges. On 8,142 messages, four first forms ran out of memory on
-  a machine with 16.87 GB. **Put the search for people in one `GRAPH_TABLE`,
-  what they did in a second one, and join the two**, as `queries/03` does.
+- **The answers are right.** All 29 queries run at scale factor 1 (10,295
+  persons, 2.9 million messages) within 4.5 GB of memory each, and match plain
+  SQL in DuckDB or NetworkX. On LDBC's Interactive data set, IC1 to IC14 (first
+  version) also match the expected answers LDBC publishes.
+- **One query can hang.** BI10 gave no answer for 3 of the 15 lines of LDBC's
+  parameters we tried: every thread sleeps, for ever. It is a deadlock between
+  joins, and `coverage/gaps.toml` has it in plain SQL without LDBC's data.
+- **How you name the starting person matters most.** Write
+  `(a:person WHERE a.id = (SELECT ... FROM params))`. With `IN` instead of `=`
+  the engine joins node tables with each other first. On IC7 at scale factor 1,
+  `=` took 0.4 s, joining on the person outside the pattern took 8 s, and `IN`
+  ran out of memory. The committed queries do not use `=` yet.
+- **The sample hid problems.** Five queries that passed on the sample's 8,142
+  messages ran out of memory or took a minute at scale factor 1, and were
+  rewritten.
+- Of the 27 LDBC queries, thirteen ran as first written on the sample. Ten
+  needed a rewrite and four cannot be written as a pattern at all and call a
+  function. The fourteen gaps we met each have their smallest SQL in
+  `coverage/gaps.toml`.
 
 ## Run it
 
@@ -97,25 +106,30 @@ rows as the pattern in query 25.
 python3 usecases/ldbc-snb/run.py --size sample           # the committed sample, checked
 python3 usecases/ldbc-snb/coverage/check.py              # the gaps, checked
 
-python3 usecases/ldbc-snb/fetch.py --sizes sf1,sf10      # download once; needs zstd
-python3 usecases/ldbc-snb/prep.py --size mid --sf 1      # scale factor 1, a first try
+python3 usecases/ldbc-snb/fetch.py --sizes sf1           # 218 MB, once; needs zstd
+python3 usecases/ldbc-snb/prep.py --size mid --sf 1      # scale factor 1
 python3 usecases/ldbc-snb/run.py --size mid --data ~/.cache/ursa-usecases/ldbc-snb/sf1
+python3 usecases/ldbc-snb/fetch.py --sizes sf10
 python3 usecases/ldbc-snb/prep.py --size mid             # scale factor 10
 python3 usecases/ldbc-snb/run.py --size mid --report
 ```
 
 The comparison with DuckDB, NetworkX and DuckPGQ is in
-[`compare/README.md`](compare/README.md).
+[`compare/README.md`](compare/README.md), and the runs are in
+[`reports/`](reports).
 
 ### What has been run and what has not
 
 | Path | Run? |
 |---|---|
-| `fetch.py --sizes sample`, `prep.py --size sample`, `run.py --size sample`, `coverage/check.py` | Yes |
-| `compare/compare.py` on the sample | Yes for DuckDB and NetworkX. DuckPGQ could not be installed |
-| `fetch.py --sizes sf1` and `sf10` | **No.** `datasets.ldbcouncil.org` was not reachable, so the download, the MD5 check and the unpacking are untested |
-| `prep.py --size mid` | **Not on LDBC's files.** The reader for their layout was tested on the sample's data rewritten into that layout, plain and gzipped, and gave identical tables |
-| `run.py --size mid` | **No.** There are no results at scale factor 1 or 10 |
+| `fetch.py`, `prep.py`, `run.py` and `compare/compare.py` on the sample; `coverage/check.py` | Yes |
+| The same at scale factor 1 | Yes, on 24 and 25 December 2026. Every unpacked file matched LDBC's MD5 sums |
+| `compare/validate.py`, on LDBC's Interactive data set at scale factor 1 | Yes |
+| Scale factor 10 (`--size mid` without `--sf 1`) | **No.** Its archive has no SHA-256 in `usecase.toml` yet |
+
+At scale factor 1 the parameters of the BI queries are LDBC's own. LDBC
+publishes no parameters of the Interactive queries for the BI data set, so there
+they come from the rule in `prep_params.sql`.
 
 ## Data and licence
 
@@ -123,10 +137,15 @@ The comparison with DuckDB, NetworkX and DuckPGQ is in
   [`ldbc/ldbc_snb_interactive_v1_impls`](https://github.com/ldbc/ldbc_snb_interactive_v1_impls)
   at the commit in `usecase.toml`. Apache License 2.0. What was converted and
   left out is in `sample/PROVENANCE.md`.
-- **Scale factors 1 and 10:** LDBC's pre-generated BI data sets. The generator
-  is under the Apache License 2.0. We could not open the data page to see
-  whether it states a licence for the files, so check that before
-  redistributing anything made from them.
+- **Scale factor 1 and 10:** LDBC's pre-generated data sets, from
+  `datasets.ldbcouncil.org`. [LDBC's data set
+  licence](https://github.com/ldbc/ldbc.github.io/blob/gh-pages/licensing/ldbc-data-set-license.txt)
+  is about its trademark: "you are not licensed to refer to any presentation of
+  the results of running benchmark tests using these datasets using the words
+  "LDBC benchmark" or anything that is likely to be reasonably construed as
+  being equivalent in meaning to the words "LDBC benchmark"." It says nothing
+  about passing the files on, so none are committed. The reports show the start
+  of each answer's first row.
 
 **All of it is synthetic.** The people, e-mail addresses, IP addresses,
 friendships and messages come from LDBC's generator, so no answer here says

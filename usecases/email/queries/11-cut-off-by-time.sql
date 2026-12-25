@@ -2,7 +2,7 @@
 -- The ten lowest shares of the people they lead to by links that they could reach in time.
 WITH linked AS (
   SELECT s.id, count(*) AS by_links
-  FROM senders s, LATERAL distances(post, source => s.id) r WHERE r.distance > 0 GROUP BY s.id
+  FROM senders s, LATERAL distances(post, source => s.id) r WHERE r.hops > 0 GROUP BY s.id
 ), timed AS (
   SELECT s.id, count(*) AS in_time
   FROM senders s, LATERAL temporal_reach(post, seeds => s.id, time => second) r WHERE r.hops > 0 GROUP BY s.id

@@ -13,7 +13,7 @@
 #             `edges` counts lines in the file, before anything is left out
 #   edges_misstated   a wrong count in the publisher's own properties file, looked
 #             into and explained beside it; any other difference is still an error
-#   laptop    part of `--size laptop`: meant for 32 GB. Nobody has measured it yet
+#   laptop    part of `--size laptop`: meant for 32 GB. com-Orkut has not been run
 #   instance, max_hours   for a run on AWS: the EC2 type and its time limit
 #   skip      queries run.py leaves out by default
 
@@ -21,11 +21,11 @@ slug = "standard-graphs"
 name = "The standard graphs"
 story = "How fast is Ursa on the graphs everybody measures, next to GAP, NetworKit and igraph, and are its answers right by LDBC's own rules."
 
-# No SHA-256 is filled in: snap.stanford.edu, www.diag.uniroma1.it and
-# ldbcouncil.org are blocked from the session that wrote this, so nobody has
-# hashed these files. fetch.py prints each digest as NOT PINNED; paste it here.
-# For the same reason the URLs are written from the publishers' naming and have
-# not been requested once. Where one is wrong, `page` is where to find it.
+# A SHA-256 is pinned for every file that has been downloaded (2026-12-24). The
+# empty ones are too large for the machine that did it (com-Orkut, twitter-2010,
+# twitter_mpi: the URLs answer, nothing was downloaded) or cannot be had: the
+# DIMACS challenge's pages and files all answer 404 on www.diag.uniroma1.it, the
+# only home known for them, so those are `manual` and roadNet-PA is the road graph.
 
 [[sources]]
 name = "General relativity co-authorship (arXiv)"
@@ -33,7 +33,7 @@ size = "ca-GrQc"
 url = "https://snap.stanford.edu/data/ca-GrQc.txt.gz"
 file = "ca-GrQc.txt.gz"
 page = "https://snap.stanford.edu/data/ca-GrQc.html"
-licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
+licence = "None stated on `page`, the dataset index or the citing page (read 2026-12-25), so no row of it is committed here. SNAP asks for a citation: 'We encourage you to cite our work if you have used our libraries, tools or datasets.'"
 snapshot = "as served when fetched; SNAP does not version its files"
 sha256 = "a254442cdf5d684712578b630c2e0d7543518ab154ef2341cabb607572ce7230"
 manual = false
@@ -44,7 +44,7 @@ size = "email-Eu-core"
 url = "https://snap.stanford.edu/data/email-Eu-core.txt.gz"
 file = "email-Eu-core.txt.gz"
 page = "https://snap.stanford.edu/data/email-Eu-core.html"
-licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
+licence = "None stated on `page`, the dataset index or the citing page (read 2026-12-25), so no row of it is committed here. SNAP asks for a citation: 'We encourage you to cite our work if you have used our libraries, tools or datasets.'"
 snapshot = "as served when fetched; SNAP does not version its files"
 sha256 = "4b47acdb80197b085fe63c819c357ae488131ee904ed93d1b219a68b0f9e245f"
 manual = false
@@ -55,7 +55,7 @@ size = "web-Google"
 url = "https://snap.stanford.edu/data/web-Google.txt.gz"
 file = "web-Google.txt.gz"
 page = "https://snap.stanford.edu/data/web-Google.html"
-licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
+licence = "None stated on `page`, the dataset index or the citing page (read 2026-12-25), so no row of it is committed here. SNAP asks for a citation: 'We encourage you to cite our work if you have used our libraries, tools or datasets.'"
 snapshot = "as served when fetched; SNAP does not version its files"
 sha256 = "bcac0af0471d749f4a8c010bca92b61cf2868a0570741de06892fc062f265ea6"
 manual = false
@@ -66,7 +66,7 @@ size = "com-LiveJournal"
 url = "https://snap.stanford.edu/data/bigdata/communities/com-lj.ungraph.txt.gz"
 file = "com-lj.ungraph.txt.gz"
 page = "https://snap.stanford.edu/data/com-LiveJournal.html"
-licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
+licence = "None stated on `page`, the dataset index or the citing page (read 2026-12-25), so no row of it is committed here. SNAP asks for a citation: 'We encourage you to cite our work if you have used our libraries, tools or datasets.'"
 snapshot = "as served when fetched; SNAP does not version its files"
 sha256 = "e0e8996341b963ecbe0a572c71446c03fd6e93a6c521578eaae7566c68ff608e"
 manual = false
@@ -77,7 +77,7 @@ size = "com-Orkut"
 url = "https://snap.stanford.edu/data/bigdata/communities/com-orkut.ungraph.txt.gz"
 file = "com-orkut.ungraph.txt.gz"
 page = "https://snap.stanford.edu/data/com-Orkut.html"
-licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
+licence = "None stated on `page`, the dataset index or the citing page (read 2026-12-25), so no row of it is committed here. SNAP asks for a citation: 'We encourage you to cite our work if you have used our libraries, tools or datasets.'"
 snapshot = "as served when fetched; SNAP does not version its files"
 sha256 = ""
 manual = false
@@ -88,7 +88,7 @@ size = "twitter-2010"
 url = "https://snap.stanford.edu/data/twitter-2010.txt.gz"
 file = "twitter-2010.txt.gz"
 page = "https://snap.stanford.edu/data/twitter-2010.html"
-licence = "No licence read: the page could not be opened. SNAP asks to be cited; read `page` before redistributing anything"
+licence = "None stated on `page`, the dataset index or the citing page (read 2026-12-25), so no row of it is committed here. SNAP asks for a citation: 'We encourage you to cite our work if you have used our libraries, tools or datasets.'"
 snapshot = "as served when fetched; SNAP does not version its files"
 sha256 = ""
 manual = false
@@ -99,9 +99,9 @@ size = "roadNet-PA"
 url = "https://snap.stanford.edu/data/roadNet-PA.txt.gz"
 file = "roadNet-PA.txt.gz"
 page = "https://snap.stanford.edu/data/roadNet-PA.html"
-licence = "@@SNAP"
+licence = "None stated on `page`, the dataset index or the citing page (read 2026-12-25), so no row of it is committed here. SNAP asks for a citation: 'We encourage you to cite our work if you have used our libraries, tools or datasets.'"
 snapshot = "as served when fetched; SNAP does not version its files"
-sha256 = ""
+sha256 = "450b8733635d887466a2b96b26411f6e62caf7006f8a264f59cf9b5d75cdf549"
 manual = false
 
 [[sources]]
@@ -110,10 +110,10 @@ size = "road-NY"
 url = "https://www.diag.uniroma1.it/challenge9/data/USA-road-d/USA-road-d.NY.gr.gz"
 file = "USA-road-d.NY.gr.gz"
 page = "https://www.diag.uniroma1.it/challenge9/download.shtml"
-licence = "Public domain, as quoted by a web search from https://www.diag.uniroma1.it/challenge9/download.shtml; the page itself could not be opened"
+licence = "Not read: `page` answers 404. A web search quoted it as saying public domain, which nobody could confirm"
 snapshot = "9th DIMACS Implementation Challenge (2006)"
 sha256 = ""
-manual = false
+manual = true
 
 [[sources]]
 name = "Road network of New York City: coordinates"
@@ -121,10 +121,10 @@ size = "road-NY"
 url = "https://www.diag.uniroma1.it/challenge9/data/USA-road-d/USA-road-d.NY.co.gz"
 file = "USA-road-d.NY.co.gz"
 page = "https://www.diag.uniroma1.it/challenge9/download.shtml"
-licence = "Public domain, as quoted by a web search from https://www.diag.uniroma1.it/challenge9/download.shtml; the page itself could not be opened"
+licence = "Not read: `page` answers 404. A web search quoted it as saying public domain, which nobody could confirm"
 snapshot = "9th DIMACS Implementation Challenge (2006)"
 sha256 = ""
-manual = false
+manual = true
 
 [[sources]]
 name = "Road network of the whole USA: arcs, by distance"
@@ -132,10 +132,10 @@ size = "road-USA"
 url = "https://www.diag.uniroma1.it/challenge9/data/USA-road-d/USA-road-d.USA.gr.gz"
 file = "USA-road-d.USA.gr.gz"
 page = "https://www.diag.uniroma1.it/challenge9/download.shtml"
-licence = "Public domain, as quoted by a web search from https://www.diag.uniroma1.it/challenge9/download.shtml; the page itself could not be opened"
+licence = "Not read: `page` answers 404. A web search quoted it as saying public domain, which nobody could confirm"
 snapshot = "9th DIMACS Implementation Challenge (2006)"
 sha256 = ""
-manual = false
+manual = true
 
 [[sources]]
 name = "Road network of the whole USA: coordinates"
@@ -143,10 +143,10 @@ size = "road-USA"
 url = "https://www.diag.uniroma1.it/challenge9/data/USA-road-d/USA-road-d.USA.co.gz"
 file = "USA-road-d.USA.co.gz"
 page = "https://www.diag.uniroma1.it/challenge9/download.shtml"
-licence = "Public domain, as quoted by a web search from https://www.diag.uniroma1.it/challenge9/download.shtml; the page itself could not be opened"
+licence = "Not read: `page` answers 404. A web search quoted it as saying public domain, which nobody could confirm"
 snapshot = "9th DIMACS Implementation Challenge (2006)"
 sha256 = ""
-manual = false
+manual = true
 
 [[sources]]
 name = "Wikipedia talk pages, with Graphalytics' reference outputs"
@@ -154,8 +154,8 @@ size = "wiki-Talk"
 url = "https://datasets.ldbcouncil.org/graphalytics/wiki-Talk.tar.zst"
 file = "wiki-Talk.tar.zst"
 page = "https://ldbcouncil.org/benchmarks/graphalytics/datasets"
-licence = "No licence read for the data: the page could not be opened. The graph's own origin also applies (`page`)"
-snapshot = "the March 2023 fix or later: LDBC says earlier archives had wrong or missing reference outputs"
+licence = "Not read: ldbcouncil.org was blocked and the archive holds no licence file. The graph's own origin also applies. No row of it is committed here"
+snapshot = "the archive the server dates 2022-07-22"
 sha256 = "a575c04743a3511b917a7d1cbd9357b79c04b5262b3d6241ac38ca4d82e3ca60"
 manual = false
 
@@ -165,8 +165,8 @@ size = "cit-Patents"
 url = "https://datasets.ldbcouncil.org/graphalytics/cit-Patents.tar.zst"
 file = "cit-Patents.tar.zst"
 page = "https://ldbcouncil.org/benchmarks/graphalytics/datasets"
-licence = "No licence read for the data: the page could not be opened. The graph's own origin also applies (`page`)"
-snapshot = "the March 2023 fix or later: LDBC says earlier archives had wrong or missing reference outputs"
+licence = "Not read: ldbcouncil.org was blocked and the archive holds no licence file. The graph's own origin also applies. No row of it is committed here"
+snapshot = "the archive the server dates 2022-07-22"
 sha256 = "6e27f218ecc9604df59f4904f71958de74da0395dd0e9d9c2f7a7d322101684c"
 manual = false
 
@@ -176,8 +176,8 @@ size = "datagen-7_5-fb"
 url = "https://datasets.ldbcouncil.org/graphalytics/datagen-7_5-fb.tar.zst"
 file = "datagen-7_5-fb.tar.zst"
 page = "https://ldbcouncil.org/benchmarks/graphalytics/datasets"
-licence = "No licence read for the data: the page could not be opened. The graph's own origin also applies (`page`)"
-snapshot = "the March 2023 fix or later: LDBC says earlier archives had wrong or missing reference outputs"
+licence = "Not read: ldbcouncil.org was blocked and the archive holds no licence file. The graph's own origin also applies. No row of it is committed here"
+snapshot = "the archive the server dates 2022-07-22"
 sha256 = "a097944b06cfea8bf044d083408d92bbd85457de57e204faf5af1fe0fd10ae30"
 manual = false
 
@@ -187,8 +187,8 @@ size = "twitter_mpi"
 url = "https://datasets.ldbcouncil.org/graphalytics/twitter_mpi.tar.zst"
 file = "twitter_mpi.tar.zst"
 page = "https://ldbcouncil.org/benchmarks/graphalytics/datasets"
-licence = "No licence read for the data: the page could not be opened. The graph's own origin also applies (`page`)"
-snapshot = "the March 2023 fix or later: LDBC says earlier archives had wrong or missing reference outputs"
+licence = "Not read: ldbcouncil.org was blocked and the archive holds no licence file. The graph's own origin also applies. No row of it is committed here"
+snapshot = "the archive the server dates 2022-07-22"
 sha256 = ""
 manual = false
 
@@ -256,17 +256,21 @@ files = ["sample/graphalytics/example-undirected"]
 [sizes.ca-GrQc]
 what = "Who wrote papers with whom in general relativity; small, for the docs"
 data = "<cache>/ca-GrQc"
-machine = "any laptop; not measured"
+machine = "any laptop: run.py took at most 0.1 GB of memory"
 format = "snap"
 files = ["ca-GrQc.txt.gz"]
 directed = false
+nodes = 5242
+# The file's own header says 28,980, and it lists every pair both ways, 12 of them
+# self-loops. The web page says 14,496: each pair once, plus the self-loops.
+edges = 28980
 laptop = true
 skip = ["09-sssp"]
 
 [sizes.email-Eu-core]
 what = "Who emailed whom in one institution; small and dense, for the docs"
 data = "<cache>/email-Eu-core"
-machine = "any laptop; not measured"
+machine = "any laptop: run.py took at most 0.1 GB of memory"
 format = "snap"
 files = ["email-Eu-core.txt.gz"]
 directed = true
@@ -278,7 +282,7 @@ skip = ["09-sssp"]
 [sizes.web-Google]
 what = "Web pages and their links"
 data = "<cache>/web-Google"
-machine = "any laptop; not measured"
+machine = "any laptop: run.py took at most 0.4 GB of memory"
 format = "snap"
 files = ["web-Google.txt.gz"]
 directed = true
@@ -290,7 +294,7 @@ skip = ["09-sssp", "10-betweenness"]
 [sizes.com-LiveJournal]
 what = "Friendships on LiveJournal: 34,681,189 edges, stored both ways"
 data = "<cache>/com-LiveJournal"
-machine = "a 32 GB laptop; not measured"
+machine = "any laptop: run.py took at most 2.6 GB of memory"
 format = "snap"
 files = ["com-lj.ungraph.txt.gz"]
 directed = false
@@ -303,7 +307,7 @@ skip = ["09-sssp", "10-betweenness"]
 [sizes.com-Orkut]
 what = "Friendships on Orkut: 117,185,083 edges, stored both ways"
 data = "<cache>/com-Orkut"
-machine = "a 32 GB laptop; not measured"
+machine = "a 32 GB laptop; not run yet"
 format = "snap"
 files = ["com-orkut.ungraph.txt.gz"]
 directed = false
@@ -314,40 +318,40 @@ laptop = true
 skip = ["09-sssp", "10-betweenness"]
 
 [sizes.roadNet-PA]
-what = "The roads of Pennsylvania, without lengths: stands in for road-NY, whose site no longer serves it"
+what = "The roads of Pennsylvania, without lengths: long and flat, the opposite of a social graph"
 data = "<cache>/roadNet-PA"
-machine = "any laptop; not measured"
+machine = "any laptop: run.py took at most 0.6 GB of memory"
 format = "snap"
 files = ["roadNet-PA.txt.gz"]
 directed = false
+# Both ways in the file. The page counts each road once: 1,541,898.
 nodes = 1088092
+edges = 3083796
 laptop = true
 skip = ["09-sssp", "10-betweenness"]
 
 [sizes.road-NY]
-what = "The streets of New York City, by distance: try the road format here first"
+what = "The streets of New York City, by distance. Not downloadable: its site answers 404"
 data = "<cache>/road-NY"
-machine = "any laptop; not measured"
+machine = "any laptop; not run"
 format = "dimacs"
 files = ["USA-road-d.NY.gr.gz", "USA-road-d.NY.co.gz"]
-laptop = true
 skip = ["10-betweenness"]
 
 [sizes.road-USA]
-what = "The roads of the USA, by distance: long, flat, the opposite of a social graph"
+what = "The roads of the USA, by distance. Not downloadable: its site answers 404"
 data = "<cache>/road-USA"
-machine = "a 32 GB laptop; not measured"
+machine = "a 32 GB laptop; not run yet"
 format = "dimacs"
 files = ["USA-road-d.USA.gr.gz", "USA-road-d.USA.co.gz"]
 nodes = 23947347
 edges = 58333344
-laptop = true
 skip = ["10-betweenness"]
 
 [sizes.wiki-Talk]
 what = "Who wrote on whose Wikipedia talk page; checked against LDBC's outputs"
 data = "<cache>/wiki-Talk"
-machine = "any laptop; not measured"
+machine = "any laptop: run.py took at most 0.9 GB of memory"
 format = "graphalytics"
 files = ["wiki-Talk.tar.zst"]
 nodes = 2394385
@@ -358,7 +362,7 @@ skip = ["09-sssp", "10-betweenness"]
 [sizes.cit-Patents]
 what = "Which patent cites which; checked against LDBC's outputs"
 data = "<cache>/cit-Patents"
-machine = "a 32 GB laptop; not measured"
+machine = "any laptop: run.py took at most 0.9 GB of memory"
 format = "graphalytics"
 files = ["cit-Patents.tar.zst"]
 nodes = 3774768
@@ -372,7 +376,7 @@ skip = ["09-sssp", "10-betweenness"]
 [sizes.datagen-7_5-fb]
 what = "A generated social network with weights, LDBC's smallest; checked against LDBC's outputs, shortest paths too"
 data = "<cache>/datagen-7_5-fb"
-machine = "a 32 GB laptop; not measured"
+machine = "any laptop: run.py took at most 3.2 GB of memory"
 format = "graphalytics"
 files = ["datagen-7_5-fb.tar.zst"]
 nodes = 633432

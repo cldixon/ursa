@@ -12,8 +12,8 @@ Two layouts are read, told apart by what is in the directory:
 
 Every size gets the same tables (``prep.sql``) and a one-row ``params.parquet``
 with a value for every query parameter (``prep_params.sql``: a fixed rule).
-Where LDBC's own parameters are there, their first line replaces the rule's
-values: the Interactive v1 files next to the data (``substitution_parameters/``;
+Where LDBC's own parameters are there, their first line (for BI17 the fifth)
+replaces the rule's values: the Interactive v1 files next to the data (``substitution_parameters/``;
 not for IC3 and IC14, see ``RULE_ONLY``), and for ``--size mid`` the BI files
 ``fetch.py`` downloads (see ``BI_PARAMS``). LDBC publishes no Interactive
 parameters for the BI data sets, so there the ``ic*`` values are the rule's.
@@ -58,7 +58,8 @@ RULE_ONLY = (3, 14)
 # The sample's most used tag gives BI17 no rows; this one gives five.
 SAMPLE_BI17_TAG = "Hamid_Karzai"
 # LDBC's files for the BI queries, and our name for each of their columns. Where
-# there are variants, "a" is the one LDBC describes as the ordinary case.
+# there are variants, "a" is used, except for BI20: at scale factor 1 no line of
+# its "a" file that we tried (1 to 15) has an answer, and every "b" line does.
 BI_PARAMS = {
     "bi-3": {"tagClass": "bi3_tag_class", "country": "bi3_country"},
     "bi-5": {"tag": "bi5_tag"},
@@ -80,8 +81,11 @@ BI_PARAMS = {
     "bi-17": {"tag": "bi17_tag", "delta": "bi17_hours"},
     "bi-18": {"tag": "bi18_tag"},
     "bi-19a": {"city1Id": "bi19_city1", "city2Id": "bi19_city2"},
-    "bi-20a": {"company": "bi20_company", "person2Id": "bi20_person"},
+    "bi-20b": {"company": "bi20_company", "person2Id": "bi20_person"},
 }
+# BI17 has no rows for its first three lines at scale factor 1, so it starts at
+# the fifth, which has two.
+BI_FIRST_LINE = {"bi-17": 5}
 BI_TYPES = {"ID": "BIGINT", "INT": "INT", "DATE": "TIMESTAMP", "STRING": "VARCHAR"}
 
 PROVENANCE = """# Provenance
@@ -194,7 +198,8 @@ def official_bi_params(params: Path, line: int = 1) -> dict[str, str]:
     for query, names in BI_PARAMS.items():
         with open(params / f"{query}.csv", encoding="utf-8", newline="") as f:
             rows = list(csv.reader(f, delimiter="|", quoting=csv.QUOTE_NONE))
-        header, values = rows[0], rows[(line - 1) % (len(rows) - 1) + 1]
+        first = BI_FIRST_LINE.get(query, 1)
+        header, values = rows[0], rows[(first + line - 2) % (len(rows) - 1) + 1]
         for column, value in zip(header, values, strict=True):
             name, _, kind = column.partition(":")
             if name in names:
