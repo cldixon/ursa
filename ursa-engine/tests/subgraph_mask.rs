@@ -65,6 +65,7 @@ const ALL_PAIRS: &[&str] = &[
 const NOT_COVERED: &[&str] = &[
     "SELECT * FROM pagerank({g})",
     "SELECT * FROM closeness({g})",
+    "SELECT * FROM closeness({g}, wf_improved => false, sample => 0.2, seed => 1)",
     "SELECT * FROM degree({g}, normalized => true)",
     "SELECT * FROM betweenness({g})",
     "SELECT * FROM betweenness({g}, normalized => true)",

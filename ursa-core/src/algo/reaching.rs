@@ -12,14 +12,21 @@
 //! leave them out.
 //!
 //! **The other pairs** are counted by searching back from each component to
-//! those that reach it, 64 searches at a time, one bit of a word each, the
-//! passes in parallel. A pass goes through the components in reverse
+//! those that reach it, 512 searches at a time, one bit of a cache line each,
+//! the passes in parallel. A pass goes through the components in reverse
 //! topological order, so it reads each once, with every bit it will have. A
 //! component adds up the nodes of the components whose bits come to it. Counts
-//! are integers, so no order of the work changes them.
+//! are integers, so no order of the work changes them. The searches of a pass
+//! start next to one another in that order, where they share the most of the
+//! way: grouped by a component before them instead, they take up to six times
+//! as long on an R-MAT graph.
+//!
+//! **Chains and trees.** A component with one other before it is looked for
+//! along with that one ([`Search::plan`]), so a path or a tree takes one
+//! search.
 //!
 //! **Cost.** A pass reads each of the edges left at most once, so the whole is
-//! at worst the components times those edges over 64:
+//! at worst the searches times those edges over 512:
 //! next to nothing where one component dominates, and quadratic on a large
 //! graph with few cycles and long paths, such as citations. No exact method is
 //! known to be much better than quadratic. So, unless it is told what to do,
@@ -34,10 +41,11 @@ use super::hierarchy::Condensation;
 use crate::parallel::*;
 use crate::topology::{Direction, EdgeMask, Topology};
 
-/// Searches per pass: one bit of a `u64` each.
-const BATCH: usize = 64;
+/// Words of a pass, a bit per search: 512 searches to a cache line.
+const WORDS: usize = 8;
 
-/// The most work, in passes times the nodes and edges a pass can read, that
+/// The most work, in passes of 64 searches times the nodes and edges a pass can
+/// read, that
 /// [`reaching_centrality`] does to be exact when `sample` is not given.
 pub const REACHING_EXACT_WORK: u64 = 1 << 36;
 
@@ -119,6 +127,7 @@ fn reaching_within(
         None if n <= REACHING_SAMPLE => n,
         None => {
             let every = vec![1; components.len()];
+            let every = search.plan(&every);
             match search.work(&every) <= exact_work {
                 true => n,
                 false => REACHING_SAMPLE,
@@ -140,7 +149,7 @@ fn reaching_within(
         }
         wanted
     };
-    let reached = search.reached(&wanted);
+    let reached = search.reached(&wanted, &search.plan(&wanted));
     let scores = components.of.iter().enumerate().map(|(v, &c)| {
         // A node is not one of the others it reaches.
         let own = u64::from(k == n || sampled[v]);
@@ -308,24 +317,49 @@ impl Search {
         &self.before[self.starts[c]..end]
     }
 
-    /// The components with `wanted` nodes to search back from: those the
-    /// pivot reaches (`past`), or the others. One with nothing before it is
-    /// left out: only it reaches itself.
-    fn sources(&self, wanted: &[u32], past: bool) -> Vec<u32> {
-        (0..wanted.len())
-            .filter(|&c| wanted[c] > 0 && self.reached[c] == past)
-            .filter(|&c| !self.before(c, past).is_empty())
-            .map(|c| c as u32)
-            .collect()
+    /// What is left to search for `wanted` nodes in each component.
+    ///
+    /// A component with one other before it is reached by that one, by what
+    /// reaches that one, and by itself. So its nodes are looked for along with
+    /// those of the one before it, and a chain or a tree takes one search.
+    fn plan(&self, wanted: &[u32]) -> Plan {
+        let mut weight = wanted.to_vec();
+        let mut plan = Plan {
+            own: vec![0; weight.len()],
+            sources: [Vec::new(), Vec::new()],
+            weight: Vec::new(),
+        };
+        // Descending: a component has all it will be given when it is read.
+        for c in (0..weight.len()).rev() {
+            let past = self.reached[c];
+            if weight[c] == 0 {
+                continue;
+            }
+            match *self.before(c, past) {
+                // Only it reaches itself, and the pivot's count has the pivot.
+                [] if self.is_pivot(c) => {}
+                [] => plan.own[c] = weight[c],
+                // One the pivot does not reach may be reached by some that
+                // reach the pivot, and those have `c` already.
+                [d] if self.reached[d as usize] == past => {
+                    plan.own[c] = weight[c];
+                    weight[d as usize] += weight[c];
+                }
+                _ => plan.sources[usize::from(past)].push(c as u32),
+            }
+        }
+        plan.sources.iter_mut().for_each(|s| s.reverse());
+        plan.weight = weight;
+        plan
     }
 
-    /// A bound on the work of [`Search::reached`]: its passes, times the
-    /// edges and components each can come to.
-    fn work(&self, wanted: &[u32]) -> u64 {
+    /// A bound on the work of [`Search::reached`]: its passes, at 64 searches
+    /// each, times the edges and components each can come to.
+    fn work(&self, plan: &Plan) -> u64 {
         [true, false]
             .into_iter()
             .map(|past| {
-                let passes = self.sources(wanted, past).len().div_ceil(BATCH) as u64;
+                let passes = plan.sources[usize::from(past)].len().div_ceil(64) as u64;
                 let read = (0..self.splits.len())
                     .map(|c| self.before(c, past).len() as u64)
                     .filter(|&edges| edges > 0)
@@ -338,52 +372,73 @@ impl Search {
 
     /// For each component, the `wanted` nodes of the components it reaches,
     /// its own included.
-    fn reached(&self, wanted: &[u32]) -> Vec<u64> {
+    fn reached(&self, wanted: &[u32], plan: &Plan) -> Vec<u64> {
         let k = self.splits.len();
         // Through the pivot; the pivot's own nodes are among them.
         let through: u64 = (0..k)
             .filter(|&c| self.reached[c])
             .map(|c| u64::from(wanted[c]))
             .sum();
-        let counts: Vec<AtomicU64> = (0..k)
-            .map(|c| {
-                // Its own nodes, unless a search from it, or the pivot's
-                // count, has them.
-                let alone = self.before(c, self.reached[c]).is_empty() && !self.is_pivot(c);
-                let own = if alone { u64::from(wanted[c]) } else { 0 };
-                let through = if self.reaches[c] { through } else { 0 };
-                AtomicU64::new(own + through)
-            })
+        let mut counts: Vec<u64> = (0..k)
+            .map(|c| u64::from(plan.own[c]) + if self.reaches[c] { through } else { 0 })
             .collect();
-        let pool = ScratchPool::new();
         for past in [true, false] {
-            let sources = self.sources(wanted, past);
-            sources.par_chunks(BATCH).for_each(|sources| {
-                pool.with(
-                    || Scratch::new(k),
-                    |scratch| self.pass(sources, past, wanted, &counts, scratch),
-                )
-            });
+            let sources = &plan.sources[usize::from(past)];
+            if sources.len() <= 64 {
+                self.passes::<1>(sources, past, &plan.weight, &mut counts);
+            } else {
+                self.passes::<WORDS>(sources, past, &plan.weight, &mut counts);
+            }
         }
-        counts.into_iter().map(AtomicU64::into_inner).collect()
+        counts
     }
 
-    /// Searches back from `sources`, at most 64, and adds to each component
-    /// they come to the nodes `wanted` of the ones that did.
-    fn pass(
+    /// Searches back from every one of `sources`, `64 * W` in a pass, and adds
+    /// to each component's count the `weight` of the ones that come to it.
+    fn passes<const W: usize>(
         &self,
         sources: &[u32],
         past: bool,
-        wanted: &[u32],
-        counts: &[AtomicU64],
-        scratch: &mut Scratch,
+        weight: &[u32],
+        counts: &mut [u64],
     ) {
-        let Scratch { seen, found } = scratch;
-        for (i, &s) in sources.iter().enumerate() {
-            seen[s as usize] = 1 << i;
-            found[s as usize / 64] |= 1 << (s % 64);
+        let k = counts.len();
+        let pool = ScratchPool::new();
+        sources.par_chunks(64 * W).for_each(|sources| {
+            pool.with(
+                || Scratch::<W>::new(k),
+                |scratch| self.pass(sources, past, weight, scratch),
+            )
+        });
+        for scratch in pool.into_inner() {
+            for (count, more) in counts.iter_mut().zip(scratch.counts) {
+                *count += more;
+            }
         }
-        let ones = sources.iter().all(|&s| wanted[s as usize] == 1);
+    }
+
+    /// Searches back from `sources`, at most `64 * W`.
+    fn pass<const W: usize>(
+        &self,
+        sources: &[u32],
+        past: bool,
+        weight: &[u32],
+        scratch: &mut Scratch<W>,
+    ) {
+        let Scratch {
+            seen,
+            found,
+            counts,
+        } = scratch;
+        // The searches that count 1.
+        let mut ones = [0u64; W];
+        for (i, &s) in sources.iter().enumerate() {
+            let mut bits = [0; W];
+            bits[i / 64] = 1 << (i % 64);
+            seen[s as usize] = bits;
+            found[s as usize / 64] |= 1 << (s % 64);
+            ones[i / 64] |= u64::from(weight[s as usize] == 1) << (i % 64);
+        }
         // The components in descending order, those before each still to
         // come: a component is read once, with every bit it will have.
         let last = sources.iter().max().map_or(0, |&s| s as usize / 64 + 1);
@@ -392,42 +447,61 @@ impl Search {
                 let bit = found[w].ilog2();
                 found[w] ^= 1 << bit;
                 let c = w * 64 + bit as usize;
-                let mut bits = std::mem::take(&mut seen[c]);
+                let bits = seen[c];
                 for &d in self.before(c, past) {
-                    let word = &mut seen[d as usize];
-                    if *word == 0 {
-                        found[d as usize / 64] |= 1 << (d % 64);
+                    let (word, bit) = (&mut found[d as usize / 64], 1 << (d % 64));
+                    let seen = &mut seen[d as usize];
+                    if *word & bit == 0 {
+                        *word |= bit;
+                        *seen = bits;
+                    } else {
+                        seen.iter_mut().zip(&bits).for_each(|(s, b)| *s |= b);
                     }
-                    *word |= bits;
                 }
                 let mut sum = 0;
-                if ones {
-                    sum = u64::from(bits.count_ones());
-                } else {
-                    while bits != 0 {
-                        sum += u64::from(wanted[sources[bits.trailing_zeros() as usize] as usize]);
-                        bits &= bits - 1;
+                for (i, (&bits, &ones)) in bits.iter().zip(&ones).enumerate() {
+                    sum += u64::from((bits & ones).count_ones());
+                    let mut others = bits & !ones;
+                    while others != 0 {
+                        let s = sources[i * 64 + others.trailing_zeros() as usize];
+                        sum += u64::from(weight[s as usize]);
+                        others &= others - 1;
                     }
                 }
-                counts[c].fetch_add(sum, Relaxed);
+                counts[c] += sum;
             }
         }
     }
 }
 
-/// One pass's working space: all zero between passes.
-struct Scratch {
-    /// Which searches have come to each component.
-    seen: Vec<u64>,
-    /// A bit per component: whether one has and it is not read yet.
-    found: Vec<u64>,
+/// What the searches are to look for ([`Search::plan`]).
+struct Plan {
+    /// The nodes that a component reaches and no search or pivot's count has.
+    own: Vec<u32>,
+    /// The components to search back from, ascending: those the pivot does not
+    /// reach, and those it does.
+    sources: [Vec<u32>; 2],
+    /// The nodes that each source stands for.
+    weight: Vec<u32>,
 }
 
-impl Scratch {
-    fn new(k: usize) -> Scratch {
+/// One pass's working space.
+struct Scratch<const W: usize> {
+    /// Which searches have come to each component `found` has.
+    seen: Vec<[u64; W]>,
+    /// A bit per component: whether a search has come to it and it is not read
+    /// yet. All zero between passes.
+    found: Vec<u64>,
+    /// The nodes found from each component, over this space's passes.
+    counts: Vec<u64>,
+}
+
+impl<const W: usize> Scratch<W> {
+    fn new(k: usize) -> Self {
         Scratch {
-            seen: vec![0; k],
+            seen: vec![[0; W]; k],
             found: vec![0; k.div_ceil(64)],
+            counts: vec![0; k],
         }
     }
 }
@@ -524,6 +598,56 @@ mod tests {
         }
         let all = reaching_within(&t, None, Direction::Out, Some(1.0), 0);
         assert_eq!(all, exact);
+    }
+
+    /// More searches than a pass takes, and as many a pass as a word has bits.
+    #[test]
+    fn many_passes_agree() {
+        for (seed, edges) in [(1, 4000), (2, 9000), (3, 30_000)] {
+            for acyclic in [true, false] {
+                let t = random(3000, edges, seed, acyclic);
+                let components = Condensation::of(&t, None);
+                let search = Search::new(&t, None, &components, Direction::Out);
+                let wanted: Vec<u32> = (0..components.len())
+                    .map(|c| components.members(c).len() as u32)
+                    .collect();
+                let plan = search.plan(&wanted);
+                let (mut narrow, mut wide) = (vec![0; wanted.len()], vec![0; wanted.len()]);
+                for past in [true, false] {
+                    let sources = &plan.sources[usize::from(past)];
+                    search.passes::<1>(sources, past, &plan.weight, &mut narrow);
+                    search.passes::<WORDS>(sources, past, &plan.weight, &mut wide);
+                }
+                assert_eq!(narrow, wide);
+                let got = reaching_centrality(&t, None, Direction::Out, None);
+                let all = vec![true; 3000];
+                assert_eq!(got.scores, by_search(&t, None, Direction::Out, &all));
+            }
+        }
+    }
+
+    #[test]
+    fn a_tree_takes_no_more_than_one_search() {
+        // Each node below 2^12 points at two more; a path of 1000 leads in.
+        let n = 1u32 << 13;
+        let tree = (1..n / 2).flat_map(|v| [(v, 2 * v), (v, 2 * v + 1)]);
+        let path = (n..n + 999).map(|v| (v, v + 1)).chain([(n + 999, 1)]);
+        let (src, dst) = tree.chain(path).unzip();
+        let t = Topology::build(n as usize + 1000, src, dst);
+        for (dir, most) in [(Direction::Out, 1), (Direction::In, n as usize / 2)] {
+            let components = match dir {
+                Direction::In => Condensation::of(&t, None).reversed(),
+                _ => Condensation::of(&t, None),
+            };
+            let search = Search::new(&t, None, &components, dir);
+            let plan = search.plan(&vec![1; components.len()]);
+            assert!(plan.sources.iter().map(Vec::len).sum::<usize>() <= most);
+        }
+        let r = reaching_centrality(&t, None, Direction::Out, None);
+        let others = f64::from(n + 999);
+        assert_eq!(r.scores[1], f64::from(n - 2) / others);
+        assert_eq!(r.scores[n as usize], f64::from(n + 998) / others);
+        assert_eq!(r.scores[2], f64::from(n / 2 - 2) / others);
     }
 
     #[test]

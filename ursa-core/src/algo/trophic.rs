@@ -33,8 +33,15 @@
 //! the blocks run in parallel and are the same on any thread count; but where
 //! those are most of what keeps it from being exact, as in a long ring, it
 //! takes all the nodes in order. Sums are added by block too, so the levels are
-//! the same bits. What is slow is a long way that runs both ways, such as a
-//! path of ten thousand nodes joined to and fro.
+//! the same bits.
+//!
+//! What is slow for it is a long way that runs both ways, such as a path of ten
+//! thousand nodes joined to and fro: a level spreads by a few nodes an
+//! iteration. So a component that takes more than [`SLOW`] iterations goes to
+//! [`Elimination`], which solves a path, a tree or a narrow strip exactly and
+//! leaves less of anything else, and the iterations go on over what is left,
+//! with a second level in the preconditioner ([`Coarse`]) for what is slow in a
+//! wide grid. One that is well on its way at [`SLOW`] gets as many again first.
 //!
 //! **When it stops.** `A` has a nonnegative inverse and `b` is at least 1
 //! everywhere, so the inverse's row sums are at most the levels, and the error
@@ -44,11 +51,19 @@
 //! error of computing a residual if that is larger.
 
 use super::hierarchy::{node_blocks, Condensation};
+use super::trophic_eliminate::{Elimination, Factor, Row, FEW};
 use crate::parallel::*;
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// Rows of a component's system swept, multiplied and summed together.
 const BLOCK: usize = if cfg!(test) { 8 } else { 1 << 14 };
+
+/// A component not solved in so many iterations goes to [`Elimination`], or in
+/// twice as many if it is on course. Most take fewer than 20.
+const SLOW: u32 = 100;
+
+/// Nodes to a group of [`Coarse`].
+const GROUP: usize = 32;
 
 /// The levels, and how the solve ended.
 #[derive(Debug, Clone, PartialEq)]
@@ -84,6 +99,17 @@ pub fn trophic_levels(
     max_iter: u32,
     tol: f64,
 ) -> TrophicLevels {
+    levels_within(topo, weights, mask, max_iter, tol, SLOW)
+}
+
+fn levels_within(
+    topo: &Topology,
+    weights: Option<&[f64]>,
+    mask: Option<&EdgeMask>,
+    max_iter: u32,
+    tol: f64,
+    slow: u32,
+) -> TrophicLevels {
     // An edge of weight 0 joins nothing: not in the mean, nor in a component.
     let positive = weights
         .filter(|w| w.contains(&0.0))
@@ -117,7 +143,7 @@ pub fn trophic_levels(
         let Some((order, system)) = graph.system(&x, c, &mut local) else {
             continue;
         };
-        let run = solve(&system, max_iter, tol);
+        let run = solve_or_eliminate(system, max_iter, tol, slow);
         iterations = iterations.max(run.iterations);
         converged &= run.converged;
         for (&v, &level) in order.iter().zip(&run.x) {
@@ -274,7 +300,7 @@ impl Graph<'_> {
         let rows = blocks(order.len(), |rows| {
             let mut block = Rows::default();
             for &v in &order[rows] {
-                let (mut total, mut own, mut outside) = (0.0, 0.0, 0.0);
+                let (mut total, mut own, mut outside, mut exit) = (0.0, 0.0, 0.0, 0.0);
                 self.into(v, |u, w| {
                     total += w;
                     if u == v {
@@ -286,33 +312,18 @@ impl Graph<'_> {
                         }
                     } else {
                         outside += w * x[u as usize];
+                        exit += w;
                     }
                 });
                 block.ends.push(block.columns.len());
                 block.scale.push(1.0 / total);
                 block.diagonal.push(1.0 - own / total);
                 block.known.push(1.0 + outside / total);
+                block.exit.push(exit / total);
             }
             block
         });
-        // The edges a sweep by blocks leaves out, beside those that any sweep
-        // does, which run back in the order.
-        let (mut back, mut across) = (0usize, 0usize);
-        for (b, block) in rows.iter().enumerate() {
-            let mut from = 0;
-            for (i, &end) in block.ends.iter().enumerate() {
-                for &j in &block.columns[from..end] {
-                    back += usize::from(j as usize > b * BLOCK + i);
-                    across += usize::from((j as usize) < b * BLOCK);
-                }
-                from = end;
-            }
-        }
-        let system = System {
-            n: order.len(),
-            rows,
-            in_order: across > 8 * back,
-        };
+        let system = System::new(order.len(), rows);
         Some((order, system))
     }
 
@@ -410,6 +421,8 @@ struct Rows {
     scale: Vec<f64>,
     diagonal: Vec<f64>,
     known: Vec<f64>,
+    /// The share of a row's weight that is on edges from outside.
+    exit: Vec<f64>,
 }
 
 impl Rows {
@@ -434,9 +447,185 @@ struct System {
     rows: Vec<Rows>,
     /// Whether to sweep every row in order, not block by block.
     in_order: bool,
+    coarse: Option<Coarse>,
+}
+
+/// The second level of the preconditioner, for what [`Elimination`] leaves:
+/// the error that is about the same over many nodes, which a sweep, passing it
+/// on by a node or so, hardly changes. The nodes are put in groups of
+/// neighbours, a group's equations added up into one and its levels moved
+/// together, and the groups' equations solved exactly.
+struct Coarse {
+    /// The group of each node.
+    of: Vec<u32>,
+    /// What each equation is multiplied by before they are added: the weight
+    /// into the node, which makes the system of a graph walked both ways
+    /// symmetric.
+    weight: Vec<f64>,
+    groups: usize,
+    factor: Factor,
+}
+
+impl Coarse {
+    /// Of `rows`, equation `v` being taken `total[v]` times.
+    fn of(rows: &[Row], total: &[f64]) -> Option<Coarse> {
+        // Small groups, or if edges go everywhere and those are too many to
+        // eliminate, larger ones.
+        [GROUP, 8 * GROUP, rows.len().div_ceil(FEW / 2)]
+            .into_iter()
+            .find_map(|size| {
+                let (of, groups) = groups(rows, size);
+                let mut sums: Vec<Row> = (0..groups).map(|_| Row::default()).collect();
+                for ((row, &g), &total) in rows.iter().zip(&of).zip(total) {
+                    let sum = &mut sums[g as usize];
+                    sum.exit += total * row.exit;
+                    let others = row.others.iter().map(|&(u, w)| (of[u as usize], total * w));
+                    sum.others.extend(others.filter(|o| o.0 != g));
+                }
+                sums.iter_mut().for_each(|sum| add_up(&mut sum.others));
+                Some(Coarse {
+                    factor: Factor::of(sums)?,
+                    weight: rows.iter().zip(total).map(|(r, t)| r.steps * t).collect(),
+                    of,
+                    groups,
+                })
+            })
+    }
+
+    /// `out`: the levels, the same over a group, that leave none of `r` when
+    /// each group's is added up.
+    fn solve(&self, r: &[f64], out: &mut [f64]) {
+        let mut sums = vec![0.0; self.groups];
+        for ((&g, &w), &r) in self.of.iter().zip(&self.weight).zip(r) {
+            sums[g as usize] += w * r;
+        }
+        self.factor.solve(&mut sums);
+        fill(out, |b, out| {
+            for (out, &g) in out.iter_mut().zip(&self.of[b * BLOCK..]) {
+                *out = sums[g as usize];
+            }
+        });
+    }
+}
+
+/// Puts nodes that are near each other in one group, of `size` nodes or, where
+/// what is left between others is less, a few more or fewer. Returns each one's
+/// group and how many there are.
+fn groups(rows: &[Row], size: usize) -> (Vec<u32>, usize) {
+    let mut of = vec![UNSEEN; rows.len()];
+    let mut groups = 0;
+    let mut found = Vec::new();
+    for s in 0..rows.len() {
+        if of[s] != UNSEEN {
+            continue;
+        }
+        // Breadth first from `s` over the nodes in no group.
+        found.clear();
+        found.push(s as u32);
+        of[s] = groups;
+        let mut next = 0;
+        let mut beside = UNSEEN;
+        while next < found.len() && found.len() < size {
+            for &(u, _) in &rows[found[next] as usize].others {
+                match of[u as usize] {
+                    UNSEEN if found.len() < size => {
+                        of[u as usize] = groups;
+                        found.push(u);
+                    }
+                    g if g < groups => beside = g,
+                    _ => {}
+                }
+            }
+            next += 1;
+        }
+        if found.len() < size / 2 && beside != UNSEEN {
+            // Too few: to the group beside them.
+            found.iter().for_each(|&v| of[v as usize] = beside);
+        } else {
+            groups += 1;
+        }
+    }
+    (of, groups as usize)
+}
+
+/// Makes the entries for one node one.
+fn add_up(others: &mut Vec<(u32, f64)>) {
+    others.sort_by_key(|o| o.0);
+    others.dedup_by(|b, a| {
+        let same = a.0 == b.0;
+        if same {
+            a.1 += b.1;
+        }
+        same
+    });
+    others.shrink_to_fit();
 }
 
 impl System {
+    fn new(n: usize, rows: Vec<Rows>) -> System {
+        // The edges a sweep by blocks leaves out, beside those that any sweep
+        // does, which run back in the order.
+        let (mut back, mut across) = (0usize, 0usize);
+        for (b, block) in rows.iter().enumerate() {
+            let mut from = 0;
+            for (i, &end) in block.ends.iter().enumerate() {
+                for &j in &block.columns[from..end] {
+                    back += usize::from(j as usize > b * BLOCK + i);
+                    across += usize::from((j as usize) < b * BLOCK);
+                }
+                from = end;
+            }
+        }
+        System {
+            n,
+            rows,
+            in_order: across > 8 * back,
+            coarse: None,
+        }
+    }
+
+    /// Its rows one by one, parallel edges as one.
+    fn into_rows(self) -> Vec<Row> {
+        let mut all = Vec::with_capacity(self.n);
+        for block in self.rows {
+            let mut from = 0;
+            for (i, &end) in block.ends.iter().enumerate() {
+                let weight = |k: usize| block.weights.get(k).copied().unwrap_or(1.0);
+                let mut others: Vec<(u32, f64)> = (from..end)
+                    .map(|k| (block.columns[k], weight(k) * block.scale[i]))
+                    .collect();
+                add_up(&mut others);
+                all.push(Row {
+                    others,
+                    exit: block.exit[i],
+                    known: block.known[i],
+                    steps: 1.0,
+                });
+                from = end;
+            }
+        }
+        all
+    }
+
+    /// The system of `rows`, each divided by its steps: every known part is
+    /// then at least 1, which the stop rests on (see the module docs).
+    fn of_rows(rows: Vec<Row>) -> System {
+        let blocks = rows.chunks(BLOCK).map(|rows| {
+            let mut block = Rows::default();
+            for row in rows {
+                block.columns.extend(row.others.iter().map(|o| o.0));
+                block.weights.extend(row.others.iter().map(|o| o.1));
+                block.ends.push(block.columns.len());
+                block.scale.push(1.0 / row.steps);
+                block.diagonal.push(row.diagonal() / row.steps);
+                block.known.push(row.known / row.steps);
+            }
+            block
+        });
+        let blocks = blocks.collect();
+        System::new(rows.len(), blocks)
+    }
+
     /// `out = A x`.
     fn multiply(&self, x: &[f64], out: &mut [f64]) {
         fill(out, |b, out| {
@@ -458,7 +647,7 @@ impl System {
         });
     }
 
-    /// The preconditioner: a Gauss-Seidel sweep of `A out = r` from zero,
+    /// A Gauss-Seidel sweep of `A out = r` from zero,
     /// within each block, or over them all.
     fn sweep(&self, r: &[f64], out: &mut [f64]) {
         if self.in_order {
@@ -489,6 +678,24 @@ impl System {
         });
     }
 
+    /// The preconditioner: [`System::sweep`], after [`Coarse::solve`] if there
+    /// is one. `work` is overwritten.
+    fn precondition(&self, r: &[f64], out: &mut [f64], work: &mut [f64]) {
+        let Some(coarse) = &self.coarse else {
+            return self.sweep(r, out);
+        };
+        let mut moved = vec![0.0; self.n];
+        coarse.solve(r, &mut moved);
+        self.multiply(&moved, work);
+        fill(work, |b, work| {
+            for (work, r) in work.iter_mut().zip(&r[b * BLOCK..]) {
+                *work = r - *work;
+            }
+        });
+        self.sweep(work, out);
+        add(out, 1.0, &moved);
+    }
+
     /// The longest row.
     fn longest(&self) -> usize {
         let row = |ends: &[usize]| {
@@ -509,9 +716,43 @@ struct Solution {
     converged: bool,
 }
 
+/// [`solve`], and if it gives up, for what [`Elimination`] leaves of the system.
+fn solve_or_eliminate(system: System, max_iter: u32, tol: f64, slow: u32) -> Solution {
+    let run = solve(&system, max_iter, tol, slow);
+    if run.converged || run.iterations >= max_iter {
+        return run;
+    }
+    let first = run.iterations;
+    let mut x = run.x;
+    let total = system.rows.iter().flat_map(|r| &r.scale).map(|s| 1.0 / s);
+    let total: Vec<f64> = total.collect();
+    let mut elimination = Elimination::of(system.into_rows());
+    let (left, rows) = elimination.rest();
+    let (mut iterations, mut converged) = (first, true);
+    if !left.is_empty() {
+        let total: Vec<f64> = left.iter().map(|&v| total[v as usize]).collect();
+        let coarse = Coarse::of(&rows, &total);
+        let mut system = System::of_rows(rows);
+        system.coarse = coarse;
+        let run = solve(&system, max_iter - first, tol, u32::MAX);
+        iterations += run.iterations;
+        converged = run.converged;
+        for (&v, &level) in left.iter().zip(&run.x) {
+            x[v as usize] = level;
+        }
+    }
+    elimination.complete(&mut x);
+    Solution {
+        x,
+        iterations,
+        converged,
+    }
+}
+
 /// Solves `system` by BiCGSTAB, preconditioned from the right so the residual
-/// it follows is the system's own. See the module docs for the stop.
-fn solve(system: &System, max_iter: u32, tol: f64) -> Solution {
+/// it follows is the system's own. See the module docs for the stop. It gives
+/// up at `slow` iterations, or if it is on course then, at twice as many.
+fn solve(system: &System, max_iter: u32, tol: f64, slow: u32) -> Solution {
     let n = system.n;
     let zeros = || vec![0.0f64; n];
     // The rounding error of a residual: of a sum of a row's numbers, each up
@@ -520,11 +761,20 @@ fn solve(system: &System, max_iter: u32, tol: f64) -> Solution {
     let small = |r: &[f64], x: &[f64]| largest(r) <= tol.max(rounding * largest(x));
     let known: Vec<f64> = system.rows.iter().flat_map(|r| &r.known).copied().collect();
     let (mut x, mut r) = (zeros(), zeros());
-    system.sweep(&known, &mut x);
+    let mut work = if system.coarse.is_some() {
+        zeros()
+    } else {
+        Vec::new()
+    };
+    system.precondition(&known, &mut x, &mut work);
     drop(known);
     let (mut p, mut v, mut t) = (zeros(), zeros(), zeros());
     let (mut p_swept, mut r_swept) = (zeros(), zeros());
     let mut iterations = 0;
+    let mut most = 0.0f64;
+    // Whether the residual was well on its way down at `slow` iterations: past
+    // half of it on a log scale. If not, or at twice as many, it gives up.
+    let (mut on_course, mut give_up) = (false, false);
     // The best levels so far, and their largest residual: a cycle of the
     // method can end with worse ones than it began with.
     let (mut best, mut least) = (Vec::new(), f64::INFINITY);
@@ -538,11 +788,11 @@ fn solve(system: &System, max_iter: u32, tol: f64) -> Solution {
         } else {
             x.copy_from_slice(&best);
             system.residual(&x, &mut r);
-            if iterations < max_iter {
+            if iterations < max_iter && !give_up {
                 // The same start would end the same way: move on by a sweep,
                 // which alone converges, if slowly.
                 iterations += 1;
-                system.sweep(&r, &mut r_swept);
+                system.precondition(&r, &mut r_swept, &mut work);
                 add(&mut x, 1.0, &r_swept);
                 system.residual(&x, &mut r);
             }
@@ -551,7 +801,8 @@ fn solve(system: &System, max_iter: u32, tol: f64) -> Solution {
             least = start;
         }
         let converged = small(&r, &x);
-        if converged || iterations >= max_iter {
+        most = most.max(start);
+        if converged || give_up || iterations >= max_iter {
             return Solution {
                 x,
                 iterations,
@@ -563,12 +814,12 @@ fn solve(system: &System, max_iter: u32, tol: f64) -> Solution {
         p.copy_from_slice(&r);
         loop {
             iterations += 1;
-            system.sweep(&p, &mut p_swept);
+            system.precondition(&p, &mut p_swept, &mut work);
             system.multiply(&p_swept, &mut v);
             let alpha = rho / dot(&shadow, &v);
             if !alpha.is_finite() || alpha == 0.0 {
                 // It has broken down: one plain sweep, and start again.
-                system.sweep(&r, &mut r_swept);
+                system.precondition(&r, &mut r_swept, &mut work);
                 add(&mut x, 1.0, &r_swept);
                 break;
             }
@@ -577,7 +828,7 @@ fn solve(system: &System, max_iter: u32, tol: f64) -> Solution {
             if small(&r, &x) {
                 break;
             }
-            system.sweep(&r, &mut r_swept);
+            system.precondition(&r, &mut r_swept, &mut work);
             system.multiply(&r_swept, &mut t);
             let omega = dot(&t, &r) / dot(&t, &t);
             if !omega.is_finite() || omega == 0.0 {
@@ -587,8 +838,21 @@ fn solve(system: &System, max_iter: u32, tol: f64) -> Solution {
             add(&mut r, -omega, &t);
             let last = std::mem::replace(&mut rho, dot(&shadow, &r));
             let beta = rho / last * (alpha / omega);
-            let lost = largest(&r) > LOST * start;
-            if small(&r, &x) || iterations >= max_iter || !beta.is_finite() || beta == 0.0 || lost {
+            let now = largest(&r);
+            most = most.max(now);
+            let lost = now > LOST * start;
+            if iterations >= slow && !on_course {
+                on_course = now * now <= most * tol.max(rounding * largest(&x));
+                give_up = !on_course;
+            }
+            give_up |= iterations >= slow.saturating_mul(2);
+            if small(&r, &x)
+                || give_up
+                || iterations >= max_iter
+                || !beta.is_finite()
+                || beta == 0.0
+                || lost
+            {
                 break;
             }
             fill(&mut p, |b, p| {
@@ -724,19 +988,74 @@ mod tests {
         assert!(!run.converged && run.iterations == 1);
     }
 
-    /// A path walked to and fro takes thousands of iterations. Stopped before,
-    /// the levels are short of the end, but never past it or below 0.
+    /// A grid of `rows` rows of `side` nodes walked to and fro, levels climbing
+    /// from node 0, which nothing enters.
+    fn to_and_fro(side: u32, rows: u32) -> Topology {
+        let across = (0..side * rows)
+            .filter(|v| v % side + 1 < side)
+            .map(|v| (v, v + 1));
+        let down = (0..side * (rows - 1)).map(|v| (v, v + side));
+        let edges = across.chain(down).flat_map(|(u, v)| [(u, v), (v, u)]);
+        let (src, dst) = edges.filter(|e| e.1 != 0).unzip();
+        Topology::build((side * rows) as usize, src, dst)
+    }
+
+    #[test]
+    fn long_ways_both_ways_converge() {
+        for n in [1000u32, 3000, 20_000] {
+            let run = trophic_levels(&to_and_fro(n, 1), None, None, 1000, 1e-12);
+            assert!(run.converged && run.iterations <= SLOW, "{n}");
+            // x(v) = v (2 n - 2 - v) + 1.
+            for (v, x) in run.levels.iter().enumerate() {
+                let want = v as f64 * (2.0 * f64::from(n) - 2.0 - v as f64) + 1.0;
+                assert!((x.unwrap() - want).abs() <= 1e-12 * want, "{n} {v}: {x:?}");
+            }
+        }
+        check(&to_and_fro(2000, 5), None, 1e-11);
+        check(&to_and_fro(60, 60), None, 1e-11);
+    }
+
+    /// Whatever is eliminated, and whatever is left to the solver.
+    #[test]
+    fn elimination_gives_the_solvers_levels() {
+        for seed in 0..60 {
+            let n = 20 + 25 * seed;
+            let t = random(n, (2 + seed as usize % 3) * n as usize, seed, 1 + seed % 3);
+            let w: Vec<f64> = (0..t.n_edges()).map(|e| (e % 5) as f64).collect();
+            for w in [None, Some(&w[..])] {
+                let want = trophic_levels(&t, w, None, 1000, 1e-13);
+                let got = levels_within(&t, w, None, 1000, 1e-13, 0);
+                assert!(want.converged && got.converged);
+                let most = want.levels.iter().flatten().fold(1.0f64, |m, &x| m.max(x));
+                for (a, b) in want.levels.iter().zip(&got.levels) {
+                    assert_eq!(a.is_some(), b.is_some());
+                    let (a, b) = (a.unwrap_or(0.0), b.unwrap_or(0.0));
+                    assert!((a - b).abs() <= 1e-10 * most, "{seed}: {a} {b}");
+                }
+            }
+        }
+    }
+
+    /// Paths and grids walked to and fro are slow. Stopped before the end, the
+    /// levels are short of it, but never past it or below 0: in the first
+    /// iterations, and over what an elimination leaves.
     #[test]
     fn stopped_early_the_levels_are_in_range() {
-        let n = 3000u32;
-        let src = (0..n - 1).chain(2..n).collect();
-        let dst = (1..n).chain(1..n - 1).collect();
-        let t = Topology::build(n as usize, src, dst);
-        for max_iter in [5, 50, 400] {
-            let run = trophic_levels(&t, None, None, max_iter, 1e-12);
-            assert!(!run.converged && run.iterations == max_iter);
-            // The last node's, the largest, is (n - 1)^2 + 1.
-            let most = f64::from(n - 1).powi(2) + 1.0;
+        let (path, grid) = (to_and_fro(3000, 1), to_and_fro(200, 200));
+        // The path's last level, the largest, is (n - 1)^2 + 1.
+        let of_path = 2999f64.powi(2) + 1.0;
+        // A walk's expected steps to a node are at most the edges times the
+        // distance.
+        let of_grid = 1.0 + grid.n_edges() as f64 * 398.0;
+        for (t, most, max_iter) in [
+            (&path, of_path, 5),
+            (&path, of_path, 50),
+            (&path, of_path, SLOW),
+            (&grid, of_grid, SLOW + 1),
+            (&grid, of_grid, SLOW + 20),
+        ] {
+            let run = trophic_levels(t, None, None, max_iter, 1e-12);
+            assert!(!run.converged && run.iterations == max_iter, "{max_iter}");
             for x in run.levels.iter().flatten() {
                 assert!((0.0..=2.0 * most).contains(x), "{max_iter}: {x}");
             }

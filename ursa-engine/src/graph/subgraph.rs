@@ -108,6 +108,7 @@ use crate::options::IndexLayout;
 ///   in their order.
 /// - `betweenness`, `edge_betweenness`, `efficiency`, `assortativity`: sums of
 ///   floats in node (or search) order; sampled sources are drawn by number.
+/// - `closeness` sampled: the sources are drawn by number.
 /// - `closeness` scaled (the default): the share of the nodes reached; and
 ///   `degree` normalized: the share of the other nodes.
 /// - `louvain`, `label_propagation`, `robustness`, the layouts: visit orders,
@@ -148,7 +149,9 @@ pub(super) fn covers(output: &Output, layout: IndexLayout) -> bool {
         Call::ClusteringCoefficient
         | Call::Harmonic { .. }
         | Call::Closeness {
-            wf_improved: false, ..
+            wf_improved: false,
+            sample: None,
+            ..
         } => !weighted,
         Call::Strength { .. } => !weighted || in_row_order,
         Call::AvgNeighborDegree { direction } => {

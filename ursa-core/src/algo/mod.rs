@@ -33,6 +33,7 @@ mod dag;
 mod degree;
 pub(crate) mod delta_stepping;
 mod distances;
+mod draws;
 mod edge_betweenness;
 mod fastrp;
 mod flow;
@@ -71,6 +72,7 @@ mod reaching;
 mod rewire;
 mod rng;
 mod robustness;
+mod sampled_closeness;
 mod similarity;
 mod slot_weights;
 mod spanning_tree;
@@ -83,6 +85,7 @@ pub use rng::sample_indices;
 mod triangle;
 pub mod triangle_match;
 mod trophic;
+mod trophic_eliminate;
 mod undirected;
 mod voterank;
 pub mod walks;
@@ -186,6 +189,7 @@ pub use random_walk::{random_walk, random_walk_masked, random_walk_with, WalkOpt
 pub use reaching::{reaching_centrality, Reaching, REACHING_EXACT_WORK, REACHING_SAMPLE};
 pub use rewire::rewire;
 pub use robustness::{attack, Attack, AttackOrder};
+pub use sampled_closeness::{closeness_sampled, ClosenessSample};
 pub use similarity::{
     node_similarity, pair_similarity, pairs_sharing_a_neighbor, NeighborLists, SharedPair,
     Similarities, SimilarityLimits, SimilarityMetric,
