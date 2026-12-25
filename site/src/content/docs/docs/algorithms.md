@@ -166,6 +166,23 @@ ORDER BY degree DESC;
 
 All three run over one index of the graph. The query takes the five rows it wants first, and joins the club to those five: on a graph of millions of nodes, that carries far less through the sort than joining every node first.
 
+### The same call twice
+
+A session keeps the results of recent algorithm calls in memory, so a query that asks for `pagerank(g)` again, or reads it twice, does not compute it again. The numbers are kept, not the ids, and the rows are the same as if they were computed. The same call means the same graph, function and arguments, the `weight` and the `seed` included, and a data file that changes drops the results of its graph. `describe` says how many bytes are kept for a graph:
+
+```sql
+SELECT * FROM pagerank(karate, direction => 'both') ORDER BY pagerank DESC LIMIT 5;
+SELECT result_cache_bytes FROM describe(karate);
+```
+
+Together the results take at most `ursa.result_cache_limit`, 512 MiB unless you `SET` it, and the least recently used go first. `SET ursa.result_cache = false` keeps none. These are always computed:
+
+- `degree`, `strength`, `density` and `describe`, which take one pass over the edges.
+- Functions with a row per edge (`edge_betweenness`, `edge_support`, `truss_number`, `local_bridges`, `biconnected_components`), and `fastrp`.
+- Calls that read the rows of a query: `neighbors_agg`, `exclude`, `exclude_edges`, and node values or labels.
+- Traversals, `random_walk` included, and pattern matching.
+- Every call over a table in memory, whose graph is indexed again for each query.
+
 ## Communities
 
 A community is a group of nodes with more edges among themselves than to the rest. `louvain`, `leiden` and `label_propagation` each return one label per node, reading edges as undirected. Reach for `leiden` first. It is Louvain with one more phase, so every community it returns is connected, where Louvain can leave one label on two groups with no edge between them, and its communities usually score higher. `label_propagation` is the fastest and the roughest. `leiden` moves its nodes on one core, and takes about three times as long as `louvain`: 13 s against 5 on a graph of 10 million edges. From that size up `louvain` runs in parallel, so with many cores the gap is wider.
@@ -1736,13 +1753,13 @@ SELECT * FROM describe(flights, partition => ym);
 ```
 
 ```text
-┌────────┬─────────┬─────────┬─────────────────────┬────────────────────┬──────────────┬─────────────────┐
-│   ym   │ n_nodes │ n_edges │       density       │     avg_degree     │ n_components │ n_dropped_edges │
-│ Int64  │  Int64  │  Int64  │       Float64       │      Float64       │    Int64     │      Int64      │
-├────────┼─────────┼─────────┼─────────────────────┼────────────────────┼──────────────┼─────────────────┤
-│ 202601 │       6 │      11 │ 0.36666666666666664 │ 1.8333333333333333 │         NULL │               0 │
-│ 202607 │       7 │      12 │  0.2857142857142857 │ 1.7142857142857142 │         NULL │               0 │
-└────────┴─────────┴─────────┴─────────────────────┴────────────────────┴──────────────┴─────────────────┘
+┌────────┬─────────┬─────────┬─────────────────────┬────────────────────┬──────────────┬─────────────────┬────────────────────┐
+│   ym   │ n_nodes │ n_edges │       density       │     avg_degree     │ n_components │ n_dropped_edges │ result_cache_bytes │
+│ Int64  │  Int64  │  Int64  │       Float64       │      Float64       │    Int64     │      Int64      │       Int64        │
+├────────┼─────────┼─────────┼─────────────────────┼────────────────────┼──────────────┼─────────────────┼────────────────────┤
+│ 202601 │       6 │      11 │ 0.36666666666666664 │ 1.8333333333333333 │         NULL │               0 │                  0 │
+│ 202607 │       7 │      12 │  0.2857142857142857 │ 1.7142857142857142 │         NULL │               0 │                  0 │
+└────────┴─────────┴─────────┴─────────────────────┴────────────────────┴──────────────┴─────────────────┴────────────────────┘
 ```
 
 Each value's graph is indexed on its own, the first time, and the index is cached as any graph's is. A per-edge function's `edge` column numbers the rows of that value's edges, in the edge table's order. Traversals and a `LATERAL` call do not take `partition` yet.

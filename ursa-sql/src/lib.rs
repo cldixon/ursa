@@ -192,6 +192,8 @@ pub(crate) async fn run(ctx: &SessionContext, statement: UrsaStatement) -> Resul
                 statement.as_ref()
             {
                 if let Some(frame) = settings::reset(ctx, name) {
+                    // `ursa.result_cache` and its limit hold from now on.
+                    ursa_engine::graph::obey_result_cache_settings(ctx);
                     return frame;
                 }
             }
@@ -243,6 +245,11 @@ pub(crate) async fn run(ctx: &SessionContext, statement: UrsaStatement) -> Resul
                     },
                 },
             };
+            if let DFStatement::Statement(inner) = &written {
+                if matches!(inner.as_ref(), SqlStatement::Set(_)) {
+                    ursa_engine::graph::obey_result_cache_settings(ctx);
+                }
+            }
             if let (Ok(_), Some(pending)) = (&result, foreign_keys) {
                 pending.keep(ctx);
             }

@@ -125,7 +125,7 @@ async fn edges_to_or_from_no_vertex_are_dropped_and_counted() {
     // 9 is no node: its two edges are dropped, and describe says so.
     assert_eq!(
         ok(&ctx, "SELECT * FROM describe(g, full => true)").await,
-        ["5,3,0.15,0.6,3,2"]
+        ["5,3,0.15,0.6,3,2,0"]
     );
     assert_eq!(
         ok(

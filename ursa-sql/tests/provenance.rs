@@ -184,7 +184,8 @@ async fn algorithms_say_what_their_columns_are() {
             ("SELECT * FROM density(karate)", "density:"),
             (
                 "SELECT * FROM describe(karate)",
-                "n_nodes:\nn_edges:\ndensity:\navg_degree:\nn_components:\nn_dropped_edges:",
+                "n_nodes:\nn_edges:\ndensity:\navg_degree:\nn_components:\nn_dropped_edges:\n\
+                 result_cache_bytes:",
             ),
         ],
     )

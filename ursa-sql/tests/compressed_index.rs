@@ -261,6 +261,16 @@ async fn the_node_order_is_part_of_the_index_key() {
     assert_eq!(ursa_engine::graph::index_builds(&ctx), before + 2);
     rows(&ctx, "SET ursa.notices = 'all'").await;
     taken();
+    // Its result is kept (URSA-99): nothing runs, which is said instead.
+    rows(&ctx, LOUVAIN).await;
+    let said = taken();
+    assert!(
+        said.iter()
+            .any(|n| n.starts_with("louvain() was not computed again: ")),
+        "{said:?}"
+    );
+    assert!(said.iter().all(|n| !n.contains("level 0")), "{said:?}");
+    rows(&ctx, "SET ursa.result_cache = false").await;
     rows(&ctx, LOUVAIN).await;
     let said = taken();
     assert!(
