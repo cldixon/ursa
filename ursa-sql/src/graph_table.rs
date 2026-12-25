@@ -11,6 +11,10 @@
 //! string or a comment is left alone, and the matching `)` is found by counting
 //! brackets over tokens, which strings and comments cannot unbalance. Text
 //! outside each `GRAPH_TABLE ( … )` is kept byte for byte.
+//!
+//! A `graph_table('body')` already rewritten is left as it is: a database
+//! stores a view's statement rewritten, and parses it again when it is opened
+//! (URSA-213).
 
 use datafusion::sql::sqlparser::dialect::Dialect;
 use datafusion::sql::sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer};
@@ -47,6 +51,11 @@ pub(crate) fn rewrite_graph_tables_mapped(sql: &str, dialect: &dyn Dialect) -> R
         let Some(close) = matching_paren(&tokens, open) else {
             break; // unbalanced: let the parser report it
         };
+        // One string and nothing else is no body: it is the call itself.
+        if close == open + 2 && matches!(tokens[open + 1].token, Token::SingleQuotedString(_)) {
+            i = close + 1;
+            continue;
+        }
         let (Some(start), Some(body_start), Some(body_end), Some(end)) = (
             byte_offset(sql, tokens[i].span.start),
             byte_offset(sql, tokens[open].span.end),
@@ -158,6 +167,15 @@ mod tests {
             rewrite("CREATE VIEW v AS SELECT * FROM GRAPH_TABLE (g MATCH (a) COLUMNS (a.id))"),
             "CREATE VIEW v AS SELECT * FROM graph_table('g MATCH (a) COLUMNS (a.id)')"
         );
+    }
+
+    #[test]
+    fn a_rewritten_statement_is_left_as_it_is() {
+        let once = rewrite(
+            "CREATE VIEW v AS SELECT * FROM GRAPH_TABLE (g MATCH (a WHERE a.n = 'x') COLUMNS (a.n)) \
+             UNION ALL SELECT * FROM graph table (g MATCH (b) COLUMNS (b.n))",
+        );
+        assert_eq!(rewrite(&once), once);
     }
 
     #[test]

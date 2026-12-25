@@ -37,6 +37,8 @@ test("the hosted page loads the demo before the Console", () => {
   expect(html.indexOf("/console/demo.js")).toBeGreaterThan(0);
   expect(html.indexOf("/console/demo.js")).toBeLessThan(html.indexOf("/console/console.js"));
   expect(html).not.toContain("on this machine");
+  // Not linked from the site yet, so not for search engines either.
+  expect(html).toContain('<meta name="robots" content="noindex">');
 });
 
 const ask = async (url: string) => {

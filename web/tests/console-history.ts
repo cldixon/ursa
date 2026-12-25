@@ -157,7 +157,8 @@ const canvas = page.locator("#results-graph-stage canvas");
 const box = (await canvas.boundingBox())!;
 const at = await page.evaluate((id) => (window as any).ursaConsole.results.pane().view().nodePlace(id), target);
 await page.mouse.dblclick(box.x + at.x, box.y + at.y);
-const stepped = await waitEntry(page, (e) => e.op === "graph.explore" && e.state === "done" && e.summary.startsWith(".expand "), null, 30_000);
+// The entry is there from the step's start; its nodes and drawing are known once it ends.
+const stepped = await waitEntry(page, (e) => e.op === "graph.explore" && e.summary.startsWith(".expand ") && e.state !== "running", null, 30_000);
 const all = await entries(page);
 const step = all.find((e: any) => e.op === "graph.explore");
 const opened = all.find((e: any) => e.op === "graph.open");

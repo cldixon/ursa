@@ -14,13 +14,18 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
-- **The Console in the browser: https://console.ursagraph.dev.** `ursa
-  serve`'s page over the WebAssembly engine, opened on a year of US air
-  traffic with a question ready: what if this airport closed? A scripted agent
-  (a script, not a model) works beside you in the same session, with Pause,
-  findings and proposals. There are two more stories (a month slider, and
-  passengers or freight), and the Shell's examples. Nothing you type leaves the
-  page. The site's nav links it beside the Shell.
+- **A second Console demo, "Who really controls this company?"**, on company
+  ownership (`usecases/ownership/console-demo`), offline, from the committed cut
+  of GLEIF: eight steps from a fund in Mauritius to Standard Chartered PLC, the
+  120 of its 220 companies that hang on one holding company, and the group level
+  by level under a slider. With a scripted agent and a brief for a real one.
+  Covered by `web/tests/console-demo-ownership.ts`. It needed these changes to
+  the Console, for any data:
+  - `-- @title` above a statement works without a `-- @param`, and stays on its
+    tab in the workspace.
+  - In the log layout, the line about the graph stands clear of a legend of
+    several lines.
+  - Rank by gives long keys less room than names.
 - **The Console: rank a graph by a metric, in the Inspector** (URSA-30).
   With nothing selected, pick degree, PageRank, betweenness, closeness, core
   number, communities or components and run it on the graph of the tab shown.
@@ -596,6 +601,31 @@ on the Bluesky graph yet.
   seed: 19 s instead of 51 s for 10 attempts an edge on 20M edges. `fastrp`
   (URSA-210) was already bound by memory speed; its undirected default uses
   about 10% less memory.
+
+### Fixed
+
+- **Wrong rows from some joins, `GROUP BY`, `DISTINCT` and `ORDER BY`**
+  (URSA-219). These came from DataFusion's planner, which Ursa now corrects,
+  and gave no error:
+  - A join condition over three or more tables could be dropped when the
+    query also had a `CROSS JOIN` (`JOIN y ON y.v = x.v + s.k`).
+  - In a query grouped over a join of a grouped subquery, a `GROUP BY` key
+    could be taken for unique, or for deciding the other keys. Sorting by it
+    ignored the later keys, `SELECT DISTINCT` of it kept repeats, joining to
+    it lost rows, and grouping by it again merged groups.
+  - The same happened after `unnest` of a grouped subquery, and in a table
+    with a `UNIQUE` column that holds NULLs.
+  - `=` and `IS NOT DISTINCT FROM` in one chain of joins could both compare
+    NULLs the way the last join does.
+- **The browser build no longer hangs on some joins** of files with a `UNION
+  ALL`. The join's dynamic filter waited for the union's second part, which
+  the browser reads only after the first.
+- **A view over `GRAPH_TABLE` works after its database is reopened**
+  (URSA-213). It was unavailable, with "expected the graph's name". Views
+  already stored work again without being created again.
+- **Aggregating over a `UNION ALL` of `GRAPH_TABLE`s** (URSA-214), and a
+  `UNION` of them, no longer fail with an internal error when their patterns
+  differ. The union's result has the metadata its branches agree on.
 
 ## [0.16.0] — 2026-12-19
 

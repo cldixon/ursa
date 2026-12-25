@@ -411,7 +411,8 @@ export function createResults({ mount, session }) {
 
   /** A graph tab's label, count and line, from its entry in `graphs` (`g`). */
   function labelGraphTab(tab, g) {
-    tab.title = g.title ?? tab.title;
+    // (A statement's own @title stays, whatever the session calls the tab.)
+    tab.title = tab.params?.template.title ?? g.title ?? tab.title;
     tab.label = shorten(tab.title, 34);
     tab.reply.rows = g.nodes ?? tab.reply.rows;
     tab.parts.text.textContent = tab.label;

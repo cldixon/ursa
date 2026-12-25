@@ -52,7 +52,7 @@ installers (see [The installers](#the-installers)).
   Starlight's colours onto its roles, Night palette only.
 - `src/components/`: Starlight's parts the docs replace, and the home
   page's cards. The header's right is the landing page's nav, Blog (once there
-  is a post; on the blog, Docs), Shell (the beacon), Console and GitHub, in Starlight's
+  is a post; on the blog, Docs), Shell (the beacon) and GitHub, in Starlight's
   SocialIcons slot (`DocsNav.astro`), which is also the phone menu's foot. The docs are dark unless the reader
   chooses light, whatever the system's scheme (`ThemeProvider.astro`); the
   switch is at the foot of the sidebar (`Sidebar.astro`, `ThemeToggle.astro`),

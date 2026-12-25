@@ -15,13 +15,13 @@ import { CONSOLE_DIST } from "./console";
 const DEMO = join(WEB, "demo");
 const DATA = join(REPO, "usecases", "airlines", "console-demo", "year");
 
-/** `html`, the Console's page, as the hosted one: its own words in the head, and the demo before the Console's script. */
+/** `html`, the Console's page, as the hosted one: its own words in the head, out of search engines (the site does not link it yet), and the demo before the Console's script. */
 export function hostedPage(html: string): string {
   const swaps: [string | RegExp, string][] = [
     [/<title>.*?<\/title>/, "<title>Ursa Console: graph analytics in SQL, in your browser</title>"],
     [
       /<meta name="description"[^>]*>/,
-      `<meta name="description" content="Try Ursa's console in your browser: ask what breaks when an airport closes, on a year of US air traffic, in SQL.">\n  <link rel="canonical" href="https://console.ursagraph.dev/">`,
+      `<meta name="description" content="Try Ursa's console in your browser: ask what breaks when an airport closes, on a year of US air traffic, in SQL.">\n  <meta name="robots" content="noindex">`,
     ],
     ['<link rel="modulepreload"', '<link rel="stylesheet" href="/console/demo.css">\n  <link rel="modulepreload"'],
     ['<script type="module" src="/console/console.js">', '<script type="module" src="/console/demo.js"></script>\n  <script type="module" src="/console/console.js">'],

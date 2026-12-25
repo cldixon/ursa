@@ -428,8 +428,10 @@ async function previewAndApply(label: string, closed: string[]) {
   check(applied && state === "applied", `${label}: Apply adds them to the person's tab`, `${at} + ${ghosts} → ${await nodes(myTab)}, ${state}`);
   await settled();
   // Its step stands where the card was, in view; the tab counts what it shows now.
-  const step = page.locator("#history .hx-item.proposed").last();
-  const placed = await step.evaluate((li) => {
+  // (Found and measured in one go: a redraw of History replaces its entries.)
+  await page.locator("#history .hx-item.proposed").last().waitFor();
+  const placed = await page.evaluate(() => {
+    const li = [...document.querySelectorAll("#history .hx-item.proposed")].at(-1)!;
     const box = li.getBoundingClientRect();
     const view = li.closest(".hx-scroll")!.getBoundingClientRect();
     return { after: (li.previousElementSibling as HTMLElement | null)?.dataset.op ?? null, seen: box.top >= view.top - 1 && box.bottom <= view.bottom + 1 };

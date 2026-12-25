@@ -917,7 +917,8 @@ static assets and an R2 bucket.
   script and one stylesheet under `/assets/`): the shell's theme is its
   `<html data-theme="dark">`, and the console's is set before the first paint
   by `public/theme.js`.
-- `demo/`: the hosted Console, https://console.ursagraph.dev, which this Worker
+- `demo/`: the hosted Console, https://console.ursagraph.dev (live, but not
+  linked from the site, and `noindex`, until it is announced), which this Worker
   serves too (`/` on that host, `/console/` on a preview or `bun run preview`).
   It is `console/`'s page over the wasm engine, with a bar of stories
   (`demo.ts`, `stories.ts`) and `hub.ts`, which has the person and a scripted

@@ -372,6 +372,20 @@ export function mountLog({ layout, results, paired, session }) {
   session.on("connect", identity);
   identity();
 
+  // ---------------------------------------------------------------- the legend
+
+  // The line about the graph stands above its legend, whose categories may take
+  // several lines: log.css has its height from here.
+  let legend = null;
+  const legendSize = new ResizeObserver(([{ target }]) => target.offsetHeight && $("main").style.setProperty("--graph-legend-height", `${target.offsetHeight}px`));
+  results.on("drawing", () => {
+    const now = results.pane()?.element.querySelector(".graph-legend") ?? null;
+    if (now === legend) return;
+    legendSize.disconnect();
+    legend = now;
+    if (legend) legendSize.observe(legend);
+  });
+
   // ---------------------------------------------------------------- the layout
 
   /** Into the log: the canvas has what the workspace showed, under the entry it is of. */
