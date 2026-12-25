@@ -549,7 +549,7 @@ impl Adjacency {
     ///
     /// [`transpose_kept`]: crate::edge_ids::transpose_kept
     /// [`transpose_rows`]: crate::edge_ids::transpose_rows
-    fn transpose(out: &Adjacency, n_nodes: usize) -> Adjacency {
+    pub(crate) fn transpose(out: &Adjacency, n_nodes: usize) -> Adjacency {
         if out.is_packed() {
             return Self::transpose_packed(out, n_nodes);
         }

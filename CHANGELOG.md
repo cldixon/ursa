@@ -591,6 +591,36 @@ on the Bluesky graph yet.
   visits the edges (URSA-204): about 20% less CPU on 5M edges, for 16 more
   bytes an edge during the call.
 
+- **`triad_census` and `truss_number` are 8 to 40 times faster on graphs
+  with hubs** (URSA-205, URSA-206). `triad_census` lists only the closed
+  triads and counts the rest from each node's edges: 2.3 s instead of 77 s
+  on 20M R-MAT edges. `truss_number` removes every edge of the current
+  support at once, on every thread: 16 s instead of 218 s. `edge_support`
+  takes half the time and `maximal_cliques` 1.2 to 1.7 times less. The
+  rows are the same.
+
+- **`min_node_cut`, `node_connectivity` and `global_min_cut`** (URSA-207).
+  A node cut no longer builds a second network: the flow is kept on the
+  graph's own index and searched from both ends. On 16M edges, five pairs
+  take 0.01 s instead of 11 to 34 s, in a quarter of the memory.
+  `global_min_cut` is 2 to 5 times faster on random graphs in a little over
+  half the memory, and a grid of 100k edges takes 0.05 s instead of 140 s;
+  some large unweighted grids that stopped with "too large and too evenly
+  connected" now return a cut. The cuts and weights are the same.
+
+- **`local_bridges`, `effective_size`, `constraint` and `local_efficiency`
+  are 4 to 20 times faster** (URSA-208). On 20M edges `local_bridges` takes
+  2.4 s on R-MAT and 22 s on a uniform random graph, from 10 s and 150 s;
+  `effective_size` 2.4 s from 47 s (weighted: 33 s from 50 s); `constraint`
+  8.5 s from 53 s; `local_efficiency` 24 s from 121 s. Weighted `constraint`
+  and `local_efficiency` use up to 30% more memory during the call. The
+  values are the same bits.
+
+- **`rewire` is about 3 times faster** (URSA-209), with the same edges for a
+  seed: 19 s instead of 51 s for 10 attempts an edge on 20M edges. `fastrp`
+  (URSA-210) was already bound by memory speed; its undirected default uses
+  about 10% less memory.
+
 ## [0.16.0] — 2026-12-19
 
 ### Added

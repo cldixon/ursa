@@ -913,7 +913,7 @@ ORDER BY e.src, e.dst;
 
 `weight => <expr>` is what cutting each edge costs, a finite number of 0 or more. Every row is an edge: parallel rows, and the two rows of a two-way road, add up, as in [`min_cut`](#max_flow-max_flow_edges-and-min_cut) with `direction => 'both'`, and the result is the least `min_cut` between any two nodes. A self-loop is in no cut. A graph already in several components has a cut of weight 0, the first node's component against all the rest, and a node with no edge is a component. A graph of one node has no cut, and its `cut_weight` is NULL. When several cuts are the lightest, it is one of them, the same one on every run.
 
-Most graphs, of millions of edges too, take seconds. A large graph with no lightly connected part, such as a grid of a hundred thousand nodes that wraps round at its edges, can take a pass over its edges for each few nodes; the search stops with an error once it has read 10 billion edge ends, rather than run for hours. A graph of 20,000 nodes and 200,000 edges is always within the limit.
+Most graphs, of millions of edges too, take seconds. A large graph with no lightly connected part whose weights are not whole numbers, such as a grid of a hundred thousand nodes that wraps round at its edges with every edge weighing 0.1, can take a pass over its edges for each few nodes; the search stops with an error once it has read 10 billion edge ends, rather than run for hours. A graph of 20,000 nodes and 200,000 edges is always within the limit.
 
 ### algebraic_connectivity and fiedler: the graph's weakest direction
 
@@ -1410,8 +1410,6 @@ What all of them count:
 - **Isolated nodes** are in the pairs and triples of the censuses, so a node table with more nodes gives larger `null` and `003` counts. `node_reciprocity` is NULL for a node with no edge, and `directed_triangles` 0. `reciprocity` does not depend on them; it is NULL in a graph with no edge.
 - **A graph in pieces** is read as one: two nodes in different pieces are a `null` pair.
 - **Very large graphs.** The `003` count grows with the cube of the nodes, and from about 3.8 million nodes it is more than an `Int64` holds. It is then NULL, and a notice says the number. The other types are counted as ever.
-
-`triad_census` does more work at nodes with many links than the triangle counts do, so on a large graph with big hubs it is much the slower. For the cycles and feed-forward triangles alone, use `directed_triangles`.
 
 ## How hierarchical is it?
 
