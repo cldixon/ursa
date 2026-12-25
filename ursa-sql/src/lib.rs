@@ -150,8 +150,7 @@ impl ursa_engine::graph::view::RunSql for Sql {
                 "no query to draw; .graph SELECT src, dst FROM …".into(),
             ));
         };
-        let schema = std::sync::Arc::new(frame.schema().as_arrow().clone());
-        Ok((schema, frame.collect().await?))
+        ursa_engine::rows::collect(frame).await
     }
 }
 

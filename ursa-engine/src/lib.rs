@@ -34,6 +34,7 @@ mod planner_fixes;
 pub mod read_functions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod remote_cache;
+pub mod rows;
 pub mod serial;
 pub mod session_files;
 pub mod stores;

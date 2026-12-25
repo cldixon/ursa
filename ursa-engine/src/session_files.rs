@@ -50,7 +50,6 @@ use datafusion::parquet::arrow::arrow_writer::ArrowWriterOptions;
 use datafusion::parquet::arrow::ArrowWriter;
 use datafusion::parquet::file::properties::WriterPropertiesBuilder;
 use datafusion::prelude::{SessionConfig, SessionContext};
-use futures::TryStreamExt;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
 use url::Url;
@@ -238,9 +237,8 @@ pub async fn copy_to(ctx: &SessionContext, copy: &CopyTo) -> Result<DataFrame> {
         )));
     };
 
-    let schema: SchemaRef = Arc::clone(copy.input.schema().inner());
     let frame = DataFrame::new(state, copy.input.as_ref().clone());
-    let batches: Vec<RecordBatch> = frame.execute_stream().await?.try_collect().await?;
+    let (schema, batches) = crate::rows::collect(frame).await?;
     let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
     let bytes = writer.write(&schema, batches)?;
 
