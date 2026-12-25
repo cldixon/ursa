@@ -21,6 +21,8 @@
 //   proposals previewed and applied, with scripts/agent.ts as the agent);
 // - `log`: tests/console-log.ts (the log layout: the log, its composer and
 //   the canvas, with scripts/agent.ts's demo);
+// - `graph-actions`: tests/console-graph-actions.ts (dragging, the menu and the
+//   keys of a Graph view, as the Record and the session have them);
 // - `demo-airlines`: tests/console-demo-airlines.ts (the demo of
 //   usecases/airlines/console-demo, start to finish, in the log layout and in
 //   the workspace, on the in-repo sample;
@@ -28,7 +30,7 @@
 // - `demo-airlines-params`: tests/console-demo-airlines-params.ts (that demo's
 //   month slider and passengers / freight toggle: query parameters).
 //
-// Each starts `ursa serve` itself (eight of them on a root of their own), so
+// Each starts `ursa serve` itself (nine of them on a root of their own), so
 // each runs as a process of its own, on a port of its own: the first on PORT,
 // the next on PORT + 1, and so on. The binary is a build with `--features
 // serve` (by default $CARGO_TARGET_DIR/release/ursa; URSA_BIN= also names
@@ -57,6 +59,7 @@ const SUITES: Record<string, string> = {
   paired: "console-paired.ts",
   workspace: "console-workspace.ts",
   log: "console-log.ts",
+  "graph-actions": "console-graph-actions.ts",
   "demo-airlines": "console-demo-airlines.ts",
   "demo-airlines-params": "console-demo-airlines-params.ts",
 };

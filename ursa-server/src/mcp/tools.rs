@@ -104,7 +104,7 @@ const TOOLS: &[Tool] = &[
         name: "graphs",
         title: "List graph tabs",
         about: "The open graph tabs: id, title, owner, version, and how many nodes and edges each \
-                shows. SQL reads what they show: explorer.nodes (graph, id, label, selected), \
+                shows. SQL reads what they show: explorer.nodes (graph, id, label, selected, pinned), \
                 explorer.edges (graph, src, dst, edge) and explorer.selection (client, \
                 client_name, graph, id). Ids there are text: cast to join them to an integer key.",
         args: || json!({}),
@@ -262,8 +262,8 @@ const TOOLS: &[Tool] = &[
         title: "Propose a step on the human's graph",
         about: "Propose one graph step on a tab that is not yours. Nothing changes until the \
                 human applies it; they may preview or decline it. The step is one graph_explore \
-                takes (.expand, .path, .hide, .show, .collapse), or `.graph SELECT …`, which \
-                opens a tab. It goes stale if the tab changes first: propose it again. \
+                takes (.expand, .path, .hide, .show, .collapse, .pin, .unpin), or \
+                `.graph SELECT …`, which opens a tab. It goes stale if the tab changes first: propose it again. \
                 wait_for_human says what they decided.",
         args: || {
             json!({

@@ -877,8 +877,8 @@ impl Session {
     ) -> Result<Outcome> {
         let Some(parsed) = Command::parse(line)? else {
             return plan_err(format!(
-                "'{}' is not an explore command; they are .expand, .collapse, .hide, .show, .pin, \
-                 .unpin, .undo, .redo and .graph history",
+                "'{}' is not an explore command; they are .expand, .path, .collapse, .hide, .show, \
+                 .pin, .unpin, .undo, .redo and .graph history",
                 line.trim()
             ));
         };

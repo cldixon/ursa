@@ -66,8 +66,8 @@ static assets and an R2 bucket.
   - **The graph pane** (`graph-pane.js`) is the Graph view for any host:
     `createPane({container, engine, commands, status, focus?, inspector?})` adds the
     pane's markup to `container`, runs the graph commands (`pane.exec(line)`:
-    `.graph`, `.find`, `.expand`, `.collapse`, `.hide`, `.show`, `.undo`,
-    `.redo`) through the engine client, and owns the search box, the
+    `.graph`, `.find`, `.expand`, `.path`, `.collapse`, `.hide`, `.show`,
+    `.pin`, `.unpin`, `.undo`, `.redo`) through the engine client, and owns the search box, the
     not-shown counts, Esc and the theme. What the view asks to run (a
     double-click's `.expand 33`, the inspector's buttons, the search's
     `.find`) goes to the host's `commands(command, {via, current})` sink.

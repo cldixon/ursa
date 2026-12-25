@@ -466,6 +466,7 @@ export function createShell({
         return graphCommand(line);
       case ".find":
       case ".expand":
+      case ".path":
       case ".collapse":
       case ".hide":
       case ".show":

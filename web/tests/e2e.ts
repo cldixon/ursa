@@ -338,7 +338,7 @@ check((await after(".help graph")).includes("ANY SHORTEST | ALL SHORTEST | SHORT
   const first = help.split("\n.clear")[0];
   check(first.includes(".tour") && !first.includes(".graph"), ".help names .tour before the list, and not .graph", JSON.stringify(first.slice(0, 120)));
   const listed = help.split("\n").map((l) => l.split(/\s+/)[0]);
-  const offered = [".graph", ".find", ".expand", ".collapse", ".hide", ".show", ".pin", ".unpin", ".undo", ".redo"].filter((c) => listed.includes(c));
+  const offered = [".graph", ".find", ".expand", ".path", ".collapse", ".hide", ".show", ".pin", ".unpin", ".undo", ".redo"].filter((c) => listed.includes(c));
   check(offered.length === 0 && listed.includes(".graphs"), ".help hides the graph view's commands", offered.join(", "));
   check(first.includes(".example") && listed.includes(".example") && !listed.includes(".dataset"), ".help offers .example, not its older name .dataset", JSON.stringify(first.slice(0, 160)));
   check((await page.locator("#graph").count()) === 0, "the bar has no Graph button");

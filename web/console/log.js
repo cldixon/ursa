@@ -329,8 +329,8 @@ export function mountLog({ layout, results, paired, session }) {
     if (e.detail && inLog()) requestAnimationFrame(nameAbout);
     // (It does not bubble.)
   }, true);
-  // `i` in the graph goes to the Inspector: opened first.
-  $("results").addEventListener("keydown", (e) => e.key === "i" && !e.ctrlKey && !e.metaKey && !e.altKey && e.target.matches?.("canvas") && inLog() && openAbout(true), true);
+  // `i` in the graph, or its menu's Inspect, goes to the Inspector: opened first.
+  $("results").addEventListener("graphinspect", () => inLog() && openAbout(true));
 
   // ---------------------------------------------------------------- the rail
 

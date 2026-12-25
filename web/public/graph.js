@@ -1952,6 +1952,8 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     }
   };
   const inspectNow = () => {
+    // A host that keeps its inspector closed opens it first (the log layout).
+    canvas.dispatchEvent(new CustomEvent("graphinspect", { bubbles: true }));
     if (state.inspector.focus() || (!state.selection.length && !state.edge)) return;
     // Closed with its own button: open again.
     state.inspector.selectionChanged();

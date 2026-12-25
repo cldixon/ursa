@@ -215,7 +215,7 @@ pub const EXPLORE_COMMANDS: &[(&str, &str, &str)] = &[
     (
         ".undo",
         "",
-        "Undo the last .expand, .hide, .show or .pin, with no query",
+        "Undo the last step (.expand, .path, .hide, .show, .pin and the others), with no query",
     ),
     (".unpin", "ID…|all", "Let pinned nodes go"),
 ];

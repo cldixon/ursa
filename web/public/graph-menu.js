@@ -103,8 +103,9 @@ export function spoken(command, out) {
   if (!verb) return text;
   const ids = what.length > 60 ? `${what.slice(0, 59)}…` : what;
   const [, a, nodes, b, edges, rest] = m;
+  const others = name === "hide" && /^others\s/i.test(ids);
   const change = a === b || /^0 /.test(nodes) || /^0 /.test(edges) ? `${nodes} and ${edges} ${(/^0 /.test(nodes) ? b : a) === "+" ? "added" : "gone"}` : `${a}${nodes}, ${b}${edges}`;
-  return `${verb}${ids ? ` ${ids}` : ""}: ${change}${rest}`;
+  return `${others ? `Hid every node but ${ids.replace(/^others\s+/i, "")}` : `${verb}${ids ? ` ${ids}` : ""}`}: ${change}${rest}`;
 }
 
 const el = (tag, cls, text) => {

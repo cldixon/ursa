@@ -51,6 +51,7 @@ test("every key the menu names is in the list of keys", () => {
 test("what a command did is said as a sentence", () => {
   expect(spoken(".expand 2", "+4 nodes, +18 edges")).toBe("Expanded 2: 4 nodes and 18 edges added");
   expect(spoken(".hide 33", "-1 node, -17 edges\n")).toBe("Hid 33: 1 node and 17 edges gone");
+  expect(spoken(".hide others 0 33", "-32 nodes, -78 edges")).toBe("Hid every node but 0 33: 32 nodes and 78 edges gone");
   expect(spoken(".show all", "+1 node, +0 edges")).toBe("Showed all: 1 node and 0 edges added");
   // What the engine says in words already is said as it is.
   for (const said of ["Undid .hide 33: +1 node, +17 edges", "Pinned 5 at 1, 2", "Nothing to undo"]) expect(spoken(".undo", said)).toBe(said);

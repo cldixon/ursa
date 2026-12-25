@@ -55,7 +55,8 @@ export async function graphActions(p: Page, check: Check, shots?: string) {
 
   await run(`.graph ${HOP}`);
   await until("window.ursaShell.graph()?.notShownKnown === true");
-  const box = (await canvas.boundingBox())!;
+  // (Again after each `.graph`: the lines over the canvas can change its height.)
+  let box = (await canvas.boundingBox())!;
   const at = async (id: number) => {
     const q = (await place(id))!;
     return { x: box.x + q.x, y: box.y + q.y };
@@ -313,7 +314,7 @@ export async function graphActions(p: Page, check: Check, shots?: string) {
     await run(".find 5");
     await canvas.focus();
     await choose("Path to here from 32");
-    did((await screen()).includes(".path 32 5"), "Path");
+    did(/\.path 32 5\s+[+-]\d+ nodes?, /.test(await screen()) && (await info()).nodes >= n, "Path");
     await p.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
     await choose("Copy id");
     await until("/^Copied/.test(window.ursaShell.graph()?.said)");
@@ -325,8 +326,9 @@ export async function graphActions(p: Page, check: Check, shots?: string) {
   }
   {
     // A right click: on a node it selects it, and on empty space it is the view's menu.
+    // (A fresh drawing: nothing is selected.)
     await run(`.graph ${HOP}`);
-    await p.keyboard.press("Escape");
+    box = (await canvas.boundingBox())!;
     const q = await at(6);
     await p.mouse.click(q.x, q.y, { button: "right" });
     const m = await menu();

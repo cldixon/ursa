@@ -1172,7 +1172,7 @@ impl Session {
             view::Command::parse(&command)?.ok_or_else(|| {
                 Error::protocol(format!(
                     "'{command}' is not a graph step: a proposal is .expand, .path, .collapse, \
-                     .hide, .show or .graph"
+                     .hide, .show, .pin, .unpin or .graph"
                 ))
             })?;
         }

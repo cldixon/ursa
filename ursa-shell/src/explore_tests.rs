@@ -834,7 +834,10 @@ async fn pins_stay_through_expansions_and_are_undone() {
     host.says(".graph SELECT * FROM hop(karate, seeds => [0], steps => 1, direction => 'both')")
         .await;
     let first = host.session().result().to_bytes();
-    assert_eq!(host.says(".unpin 2").await, "Nothing changed: no node is pinned");
+    assert_eq!(
+        host.says(".unpin 2").await,
+        "Nothing changed: no node is pinned"
+    );
     assert_eq!(
         host.says(".pin 2 AT -12.5 40").await,
         "Pinned 2 at -12.5, 40"
@@ -857,7 +860,10 @@ async fn pins_stay_through_expansions_and_are_undone() {
         "Pinned 3 nodes"
     );
     let inf = f32::INFINITY;
-    assert_eq!(pinned(&host), [(0, 1.0, 2.0), (2, 3.0, 4.0), (33, inf, inf)]);
+    assert_eq!(
+        pinned(&host),
+        [(0, 1.0, 2.0), (2, 3.0, 4.0), (33, inf, inf)]
+    );
 
     assert_eq!(host.says(".unpin 0").await, "Unpinned 0");
     assert_eq!(
