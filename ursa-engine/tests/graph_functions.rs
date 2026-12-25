@@ -473,7 +473,7 @@ async fn planning_errors() {
              topological_sort, find_cycle, longest_path, node_similarity, \
              k_shortest_paths, all_shortest_paths, bipartite_projection, bipartite_sets, \
              max_matching, modularity, community_stats, mixing_matrix, rich_club, dyad_census, triad_census, \
-             betweenness_subset, edge_betweenness_subset, group_betweenness, maximal_cliques, rewire, temporal_reach, earliest_arrival, cascade, cascade_size, sir, influence_maximization, voterank, algorithms",
+             betweenness_subset, edge_betweenness_subset, group_betweenness, maximal_cliques, rewire, temporal_reach, earliest_arrival, cascade, cascade_size, sir, influence_maximization, voterank, closeness_top_k, harmonic_top_k, algorithms",
         ),
         (
             "SELECT * FROM dijkstra(karate)",
