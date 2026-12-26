@@ -14,10 +14,20 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **The Console's stage layout: the graph has the page.** One panel beside it
+  has two tabs: Ask, the conversation with an agent, and SQL, the editor with
+  what you ran. Each thing an agent ran is a line of words that opens to its
+  exact SQL. Sources, Catalog, the Inspector and the whole Record are drawers
+  behind a rail. On a phone the panel is a sheet that opens from a bar. The
+  hosted Console opens in it at every width, and `ursa serve` in windows under
+  1024px; `?layout=stage` or the header's button opens it anywhere, and
+  `?layout=workspace` has every panel at once, as before.
+
 - **The ownership use case runs with OpenSanctions on real data** (queries 07
   to 10, `usecases/ownership`), and its README says how to take that source
   out. It no longer keeps a person's OpenSanctions id: a person's key is a
   keyed hash, as for the UK register.
+
 - **The most central nodes of a large graph: `closeness_top_k` and
   `harmonic_top_k`** (URSA-218). The first k rows of `closeness` and
   `harmonic`, ordered by score, without scoring every node: a node's search
@@ -86,6 +96,14 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   error for an unknown named argument now lists `exclude`, `exclude_edges`
   and `partition` with the function's own parameters, and suggests them:
   `excludes => …` gets "did you mean 'exclude'?".
+
+### Fixed
+
+- **A graph drawing stopped by the next one closed that next graph.** In the
+  Console and the shell's graph pane, starting a drawing while another was
+  still being drawn could close the pane and the newer graph's tab in the
+  session. A stopped drawing now leaves the pane alone, and closing a tab
+  whose drawing is still on its way closes its graph tab too.
 
 ## [0.17.0] — 2026-12-25
 

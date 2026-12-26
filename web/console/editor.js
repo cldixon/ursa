@@ -53,6 +53,7 @@ import {
   historyKeymap,
   indentWithTab,
   autocompletion,
+  closeCompletion,
   completionKeymap,
   closeBrackets,
   closeBracketsKeymap,
@@ -467,6 +468,8 @@ let busy = null;
  */
 async function runStatements(view, list) {
   if (!list.length) return true;
+  // What it offered to complete is not what is asked for now, and would cover what follows.
+  closeCompletion(view);
   if (busy) {
     say("A statement is already running: Cancel it in the status bar first.");
     return false;

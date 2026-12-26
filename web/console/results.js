@@ -195,6 +195,8 @@ export function createResults({ mount, session }) {
     message.hidden = !m;
     if (!m) return;
     message.dataset.kind = m.kind;
+    // The whole of it is shown beside this panel: the stage layout says it once (stage.css).
+    message.toggleAttribute("data-elsewhere", Boolean(m.elsewhere));
     messageText.textContent = m.text;
     message.setAttribute("role", m.kind === "error" ? "alert" : "status");
   }
@@ -489,7 +491,11 @@ export function createResults({ mount, session }) {
     if (previewing?.tab === tab) exitPreview();
     if (drawnFor === tab) {
       // Its graph tab closes with the pane (graph.close {graph}), if it is this page's.
+      const graph = tab.graph;
+      const open = pane?.isOpen();
       pane?.close();
+      // (A drawing still on its way has no open pane yet to close its graph tab with.)
+      if (!open && graph && tabbed() && ownerKind(tab.owner) === "you") direct("graph.close", { graph }).catch(() => {});
       drawnFor = null;
       parking.append(paneWrap);
     } else if (tab.graph && ownerKind(tab.owner) === "you") {
@@ -569,7 +575,7 @@ export function createResults({ mount, session }) {
       if (cancelled) showMessage({ kind: "info", text: `Cancelled: ${label}` });
       // (The log is beside this panel, and its entry has the error in full.)
       else if (errorShownBy === "log") showMessage(null);
-      else if (errorShownBy) showMessage({ kind: "error", text: `Failed: ${label}. The error is shown in the ${errorShownBy}.` });
+      else if (errorShownBy) showMessage({ kind: "error", text: `Failed: ${label}. The error is shown in the ${errorShownBy}.`, elsewhere: true });
       else {
         showMessage({ kind: "error", text: e.message });
         say(`Error: ${e.message}`);
@@ -1378,7 +1384,14 @@ export function createResults({ mount, session }) {
     if (lookingInLegend !== (at ? null : text)) showLegend();
   }
   /** What the layer covers of the canvas at its top and its bottom, in CSS pixels. */
-  const covers = () => ({ top: banner.hidden && behindBar.hidden ? 0 : 52, bottom: 44 });
+  const bars = () => ({ top: banner.hidden && behindBar.hidden ? 0 : 52, bottom: 44 });
+  /** And with what the page lays over it (the stage layout's `--graph-clear-*`: stage.js). */
+  const covers = () => {
+    const { top, bottom } = bars();
+    const style = getComputedStyle(overlay);
+    const clear = (side) => parseFloat(style.getPropertyValue(`--graph-clear-${side}`)) || 0;
+    return { top: top + clear("top"), bottom: Math.max(bottom, clear("bottom")) };
+  };
   /** What the legend says of the others' selection in place of the label beside it, or null. */
   let lookingInLegend = null;
 
@@ -1441,7 +1454,7 @@ export function createResults({ mount, session }) {
       if (y !== undefined) at = { x, y };
     }
     figure.classList.toggle("docked", !at);
-    const { x, y } = at ?? { x: 16, y: top + 14 };
+    const { x, y } = at ?? { x: 16 + (parseFloat(getComputedStyle(overlay).getPropertyValue("--graph-clear-left")) || 0), y: top + 14 };
     figure.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
   }
 
@@ -1536,7 +1549,7 @@ export function createResults({ mount, session }) {
       previewing = { proposal, tab, temp: false, back, ...counts };
       try {
         // (The banner comes: the ghosts are brought into view under it.)
-        if (r.delta?.byteLength) pane.preview(r.delta, { covers: { ...covers(), top: 52 } });
+        if (r.delta?.byteLength) pane.preview(r.delta, { covers: { ...bars(), top: 52 } });
       } catch (e) {
         previewing = null;
         paired.preview(proposal.id, false).catch(() => {});

@@ -22,6 +22,9 @@
 //   proposals previewed and applied, with scripts/agent.ts as the agent);
 // - `log`: tests/console-log.ts (the log layout: the log, its composer and
 //   the canvas, with scripts/agent.ts's demo);
+// - `stage`: tests/console-stage.ts (the stage layout: the canvas's share, Ask
+//   and SQL, an agent's SQL behind its line, the drawers and the phone's sheet,
+//   at a desktop's size and a phone's);
 // - `graph-actions`: tests/console-graph-actions.ts (dragging, the menu and the
 //   keys of a Graph view, as the Record and the session have them);
 // - `demo-airlines`: tests/console-demo-airlines.ts (the demo of
@@ -64,6 +67,7 @@ const SUITES: Record<string, string> = {
   paired: "console-paired.ts",
   workspace: "console-workspace.ts",
   log: "console-log.ts",
+  stage: "console-stage.ts",
   "graph-actions": "console-graph-actions.ts",
   "demo-airlines": "console-demo-airlines.ts",
   "demo-airlines-params": "console-demo-airlines-params.ts",

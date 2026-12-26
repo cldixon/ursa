@@ -23,6 +23,8 @@
 // - The rail: Log (this layout), Graph (the workspace), Files (the sources
 //   and the catalog, in a drawer; what is chosen there goes to the composer)
 //   and Search (the graph's own search).
+// - The stage layout (stage.js) has the same canvas and head, over the graph's
+//   corners, and shows what the editor ran in it too.
 
 const VIEWS = [
   ["graph", "Graph"],
@@ -41,7 +43,9 @@ const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 
 export function mountLog({ layout, results, paired, session }) {
   let record = null;
-  const inLog = () => layout.layout() === "log";
+  /** Whether the canvas is this module's: in the log layout and in the stage. */
+  const inLog = () => layout.layout() !== "workspace";
+  const inStage = () => layout.layout() === "stage";
 
   // ---------------------------------------------------------------- the canvas's head
 
@@ -173,6 +177,25 @@ export function mountLog({ layout, results, paired, session }) {
     if (of) record.focusShown(of, tab.view === "table" ? "table" : "graph");
   });
 
+  // In the stage the editor is beside the canvas: what it ran shows there, as
+  // what the log's composer runs does. (A statement with no result, and one
+  // that failed, leave the canvas as it was: the editor says what went wrong.)
+  document.addEventListener("ursa:output", ({ detail }) => {
+    if (!inStage() || !record) return;
+    const tab = detail.reply?.tab ?? null;
+    const mine = (fits) => record.entries().findLast((e) => paired.isMe(e.client) && !e.error && fits(e));
+    if (tab) {
+      const of = mine((e) => (tab.id ? e.op === "query" && e.result === tab.id : e.op === "graph.open" && e.graph === tab.graphTab));
+      if (of) record.focusEntry(of);
+    } else if (detail.kind === "command") {
+      const line = detail.text.trim().replace(/;\s*$/, "");
+      const step = results.isGraphCommand(line) ? mine((e) => e.op.startsWith("graph.") && oneLine(e.summary) === oneLine(line)) : null;
+      const output = String(detail.out ?? "").replace(/\x1b\[[0-9;]*m/g, "").replace(/\r/g, "").trimEnd();
+      if (step) record.focusShown(step);
+      else if (output && !detail.err) show({ op: "feed", summary: line, client: paired.me, output }, "sql");
+    }
+  });
+
   /** Draw the head, and which view shows. */
   function render() {
     const main = $("main");
@@ -198,7 +221,7 @@ export function mountLog({ layout, results, paired, session }) {
       const b = buttons[name];
       b.setAttribute("aria-pressed", String(view === name));
       b.disabled = !can[name] && view !== name;
-      b.title = b.disabled ? (entry ? no[name] : "Choose an entry in the log first") : `Show it as ${name === "sql" ? "SQL" : `a ${label.toLowerCase()}`}`;
+      b.title = b.disabled ? (entry ? no[name] : inStage() ? "Nothing is shown yet" : "Choose an entry in the log first") : `Show it as ${name === "sql" ? "SQL" : `a ${label.toLowerCase()}`}`;
     }
     textView.hidden = !(inLog() && (view === "sql" || !view));
     if (!textView.hidden) renderText();
@@ -209,7 +232,7 @@ export function mountLog({ layout, results, paired, session }) {
     textView.classList.toggle("empty", !entry);
     if (!entry) {
       why.hidden = false;
-      why.textContent = "Choose an entry in the log and what it points at shows here: its graph, its rows or its SQL. Or run a query below the log.";
+      why.textContent = inStage() ? "What you or an agent draws shows here. Ask a question, or run a query." : "Choose an entry in the log and what it points at shows here: its graph, its rows or its SQL. Or run a query below the log.";
       why.classList.remove("error");
       code.hidden = output.hidden = tools.hidden = true;
       return;
@@ -287,7 +310,9 @@ export function mountLog({ layout, results, paired, session }) {
       if (ev.key !== "Escape" || !inLog() || ev.defaultPrevented) return;
       ev.preventDefault();
       ev.stopPropagation();
-      if (!results.pane().view()?.clearSelection()) document.querySelector("#history .hx-row[aria-current], #history .hx-row[tabindex='0']")?.focus();
+      if (results.pane().view()?.clearSelection()) return;
+      if (inStage()) return void document.querySelector(layout.sheet() === "peek" ? "#entry-peek" : layout.tab() === "ask" ? "#history .hx-input" : "#editor .cm-content")?.focus();
+      document.querySelector("#history .hx-row[aria-current], #history .hx-row[tabindex='0']")?.focus();
     });
   }
 
@@ -311,12 +336,21 @@ export function mountLog({ layout, results, paired, session }) {
   about.append(aboutName, aboutKey, aboutMore);
   inspector.prepend(about);
   function openAbout(open) {
+    // In the stage it is a drawer, one of three (layout.js).
+    if (inStage()) return layout.setDrawer(open ? "inspector" : null);
     inspector.classList.toggle("open", open);
     about.setAttribute("aria-expanded", String(open));
     aboutMore.textContent = open ? "Close" : "Details";
   }
-  openAbout(false);
+  inspector.classList.remove("open");
+  aboutMore.textContent = "Details";
   about.addEventListener("click", () => openAbout(!inspector.classList.contains("open")));
+  layout.onStage(() => {
+    if (!inStage()) return;
+    inspector.classList.toggle("open", layout.drawer() === "inspector");
+    about.setAttribute("aria-expanded", String(layout.drawer() === "inspector"));
+    aboutMore.textContent = "Details";
+  });
   function nameAbout() {
     const picked = results.pane()?.view()?.info()?.selection ?? [];
     const graph = results.drawn()?.graphTab;
@@ -391,6 +425,7 @@ export function mountLog({ layout, results, paired, session }) {
   /** Into the log: the canvas has what the workspace showed, under the entry it is of. */
   function changed() {
     record.setLayout(layout.layout());
+    if (!inStage()) openAbout(false);
     if (!inLog()) {
       turn++;
       putParams(null);

@@ -14,6 +14,9 @@
 // - the person's own work: SQL in the editor, and a question about a node they
 //   chose; a note with nothing selected gets what the agent can answer;
 // - Pause holds the agent's work, and Resume runs it;
+// - it opens in the stage layout, whatever the width (tests/console-stage.ts
+//   has that layout's own checks): the graph has most of the screen, an agent's
+//   SQL is behind its line; and the workspace, asked for, has every panel;
 // - the log layout, where an example goes through the composer;
 // - opened again in the same browser (a reload, then a second tab), when it may
 //   have kept the data files;
@@ -66,7 +69,29 @@ async function visit(name: string, query: string, drive: (page: Page) => Promise
       await page.screenshot({ path: join(shots, `${name}.png`) });
     }
   } catch (e: any) {
-    check(false, `${name}: it ran to its end`, e.message.split("\n")[0]);
+    // What the page was at, for whoever reads the failure.
+    const at = await page
+      .evaluate(() => {
+        const w = window as any;
+        const entries = w.ursaConsole?.record?.entries?.() ?? [];
+        return {
+          menuBusy: document.querySelector<HTMLButtonElement>("#demo-examples-button")?.disabled ?? null,
+          said: w.ursaConsole?.results?.pane?.()?.view?.()?.info?.()?.said ?? null,
+          selected: w.ursaConsole?.results?.pane?.()?.view?.()?.info?.()?.selection?.length ?? null,
+          last: entries.slice(-4).map((e: any) => `${e.client?.kind}:${e.op}:${e.state ?? ""}:${String(e.summary ?? e.note?.text ?? "").slice(0, 60)}`),
+          agent: (w.ursaDemo?.steps ?? []).slice(-3),
+          found: w.ursaDemo?.found ?? null,
+          note: document.querySelector(".demo-note")?.textContent ?? null,
+          shown: w.ursaConsole?.results?.shownGraph?.()?.id ?? w.ursaConsole?.results?.shownGraph?.() ?? null,
+          graphs: (w.ursaConsole?.paired?.graphs ?? []).map((g: any) => `${g.id}:${g.owner?.kind}:v${g.version}:${g.nodes}`),
+          selections: [...(w.ursaConsole?.paired?.selections ?? new Map()).entries()].map(([g, by]: any) => `${g}:${[...by.entries()].map(([c, n]: any) => `${c}=${n?.length}`)}`),
+          me: w.ursaConsole?.paired?.me?.id ?? null,
+          graphSaid: document.querySelector(".graph-said")?.textContent ?? null,
+          status: document.querySelector("#graph-status, .graph-status")?.textContent ?? null,
+        };
+      })
+      .catch((x) => `no page: ${x.message.split("\n")[0]}`);
+    check(false, `${name}: it ran to its end`, `${e.message.split("\n")[0]} ${JSON.stringify(at)}`);
     if (shots) await page.screenshot({ path: join(shots, `${name}-failed.png`) });
   }
   check(wrong.length === 0, `${name}: no error, and nothing leaves the page`, wrong.slice(0, 3).join(" | "));
@@ -121,10 +146,12 @@ const dataset = (id: string) => () =>
     const { title, examples } = await page.evaluate(() => (window as any).ursaDemo.dataset);
     check((await page.locator("#demo-datasets-button b").innerText()) === title && (await drawn(page)) > 10, `${id}: it opens drawn`, `${title}, ${await drawn(page)} nodes`);
     if (shots) await page.screenshot({ path: join(shots, `${id}-opened.png`) });
-    // The tool is the same whatever the data: the same controls, by id.
-    const now = await page.evaluate(() => [...document.querySelectorAll("header button, .demo > button, .demo > a, #editor-body button, #rail button, .panel-toggle")].map((b) => b.id || b.textContent!.trim()).join());
+    // The tool is the same whatever the data: the same controls, by id. (The menus' items are the dataset's own.)
+    const now = await page.evaluate(() => [...document.querySelectorAll("header button:not(.demo-item), .demo > button, .demo > a, #editor-body button, #rail button, .panel-toggle")].map((b) => b.id || b.textContent!.trim()).join());
     controls ||= now;
     check(now === controls, `${id}: the page has the controls every dataset has`, now === controls ? "" : now);
+    const stage = await page.evaluate(() => { const b = document.querySelector("#results-graph-stage canvas")!.getBoundingClientRect(); return { layout: document.documentElement.dataset.layout, tab: (window as any).ursaConsole.stage.state().tab, area: Math.round((100 * b.width * b.height) / innerWidth / innerHeight) }; });
+    check(stage.layout === "stage" && stage.tab === "ask" && stage.area >= 60, `${id}: in the stage, on Ask, the graph on 60% of the screen or more`, stage);
     const before = (await entries(page)).length;
     for (let i = 0; i < examples.length; i++) await pick(page, i);
     const ran = (await entries(page)).length - before;
@@ -133,6 +160,10 @@ const dataset = (id: string) => () =>
     await said(page, 1);
     check((await claims(page))[0] === ANSWERS[id], `${id}: the agent answers about it`, (await claims(page))[0]);
     await page.waitForFunction(() => { const f = [...document.querySelectorAll("#history .hx-finding")].at(-1)?.getBoundingClientRect(); return f && f.top < innerHeight && f.bottom > 100; }, null, { timeout: 5_000 });
+    const steps = page.locator("#history .hx-did-line:not(.hx-did-earlier)");
+    check((await steps.count()) >= 3 && (await page.locator("#history .hx-sql").count()) === 0, `${id}: what it ran is lines of words, their SQL out of sight`, (await steps.allInnerTexts()).join(" | ").replace(/\s+/g, " "));
+    await steps.first().click();
+    check(/SELECT/.test(await page.locator("#history .hx-sql-code").innerText()), `${id}: and one opens to it`);
     const bad = (await page.evaluate(() => (window as any).ursaDemo.steps as string[])).filter((l) => /← [a-z]+: |names nothing/.test(l));
     check(bad.length === 0 && !(await errors(page)).length, `${id}: every step of the agent's ran`, bad.join(" | "));
   });
@@ -140,6 +171,7 @@ const dataset = (id: string) => () =>
 const own = () =>
   visit("own", "?step-ms=0", async (page) => {
     await ready(page);
+    await page.locator("#tab-sql").click();
     await page.locator("#editor .cm-content").click();
     await page.keyboard.press("Control+End");
     await page.keyboard.type("SELECT count(*) AS answer FROM friendships;");
@@ -147,6 +179,7 @@ const own = () =>
     await page.waitForFunction(() => (window as any).ursaConsole.record.entries().some((e: any) => /count\(\*\) AS answer/.test(e.summary) && e.state === "done"), null, { timeout: 10_000 });
     check(!(await errors(page)).length, "own: SQL typed in the editor runs");
     await page.waitForFunction(() => (window as any).ursaConsole.record.entries().some((e: any) => e.op === "note" && e.client?.kind === "agent"));
+    await page.locator("#tab-ask").click();
     check((await notes(page)) === 1 && /a script, not a model, and I answer one question/.test(await page.locator("#history").innerText()), "own: the agent has said what it can answer");
     await post(page, "Which member should I invite to dinner?");
     await page.waitForFunction(() => (window as any).ursaConsole.record.entries().filter((e: any) => e.op === "note" && e.client?.kind === "agent").length === 2, null, { timeout: 20_000 });
@@ -179,6 +212,18 @@ const pause = () =>
     await page.locator(".presence-pause").click();
     await said(page, 1);
     check((await claims(page))[0] === ANSWERS.karate, "pause: resumed, it answers");
+  });
+
+/** The workspace, as `ursa serve` opens it: every panel at once. */
+const workspace = () =>
+  visit("workspace", "?dataset=lesmis&layout=workspace&step-ms=0", async (page) => {
+    await ready(page);
+    const panels = await page.evaluate(() => ["#catalog", "#editor", "#results", "#inspector", "#history"].filter((s) => (document.querySelector(s) as HTMLElement).checkVisibility()).length);
+    check((await page.evaluate(() => document.documentElement.dataset.layout)) === "workspace" && panels === 5 && (await drawn(page)) === 77, "workspace: a dataset opens there too, with its five panels", panels);
+    await pick(page, 0);
+    await pick(page, -1);
+    await said(page, 1);
+    check((await claims(page))[0] === ANSWERS.lesmis && !(await errors(page)).length, "workspace: its examples and the agent work there", (await errors(page)).join(" | "));
   });
 
 const log = () =>
@@ -217,8 +262,8 @@ const phone = () =>
     await ready(page);
     check((await page.locator("#demo-datasets-button b").innerText()) === "Karate club", "phone: a dataset the page does not know is the first");
     const wide = () => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
-    const seen = await page.evaluate(() => ["#results-graph-stage canvas", "#history .hx-input", "#demo-examples-button"].map((s) => { const b = document.querySelector(s)!.getBoundingClientRect(); return Math.round(Math.min(b.bottom, innerHeight) - b.top); }));
-    check((await wide()) <= 0 && seen[0] >= 200 && seen[1] > 10 && seen[2] > 10, "phone: the graph, the composer and the menus are on it, and nothing is wider", seen);
+    const seen = await page.evaluate(() => ["#results-graph-stage canvas", ".entry-peek", "#demo-examples-button"].map((s) => { const b = document.querySelector(s)!.getBoundingClientRect(); return Math.round(Math.min(b.bottom, innerHeight) - b.top); }));
+    check((await wide()) <= 0 && seen[0] >= 0.55 * 844 && seen[1] >= 44 && seen[2] >= 44, "phone: the graph has 55% of the height or more, the panel's bar and the menus are under a finger, and nothing is wider", seen);
     if (shots) await page.screenshot({ path: join(shots, "phone-opened.png") });
     await page.locator("#demo-datasets-button").click();
     const list = (await page.locator("#demo-datasets").boundingBox())!;
@@ -229,11 +274,12 @@ const phone = () =>
     await ready(page);
     await pick(page, -1);
     await said(page, 1);
+    check((await page.evaluate(() => (window as any).ursaConsole.stage.state().sheet)) === "half" && (await page.locator("#history .hx-finding").last().isVisible()), "phone: the answer is read in the sheet, over half the screen");
     check((await claims(page))[0] === ANSWERS.florentine && (await wide()) <= 0, "phone: another dataset, picked there, and the agent on it");
   }, { width: 390, height: 844 });
 
 // Two at a time: each is an engine of its own.
-const all: Record<string, () => Promise<void>> = { ...Object.fromEntries(Object.keys(ANSWERS).map((id) => [id, dataset(id)])), own, pause, log, again, phone };
+const all: Record<string, () => Promise<void>> = { ...Object.fromEntries(Object.keys(ANSWERS).map((id) => [id, dataset(id)])), own, pause, workspace, log, again, phone };
 const visits = Object.entries(all).filter(([name]) => !only || only.includes(name)).map(([, v]) => v);
 await Promise.all([0, 1].map(async () => { for (let v; (v = visits.shift()); ) await v(); }));
 await browser.close();
