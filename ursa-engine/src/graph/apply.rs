@@ -57,6 +57,7 @@ use futures::TryStreamExt;
 
 use super::id_batches::{batches_as, concat_fitting, rows_fitting};
 use super::node::{GraphAlgorithmNode, GraphTraversalNode};
+use crate::notices::without_repeats;
 
 /// The lateral side of a join: one call per distinct tuple of the left
 /// side's columns it refers to. See the module docs.
@@ -517,6 +518,18 @@ impl Run {
         };
         let n_left = left.num_columns();
         let right_fields = &self.schema.fields()[n_left..];
+        // What every call says, such as that it was given no source
+        // (URSA-244), is said once.
+        let context = Arc::new(TaskContext::new(
+            context.task_id(),
+            context.session_id(),
+            without_repeats(context.session_config().clone()),
+            context.scalar_functions().clone(),
+            context.higher_order_functions().clone(),
+            context.aggregate_functions().clone(),
+            context.window_functions().clone(),
+            context.runtime_env(),
+        ));
         // The template's rows per distinct tuple, run once each, in the
         // order the tuples first come.
         let mut results: HashMap<Vec<ScalarValue>, Vec<RecordBatch>> = HashMap::new();

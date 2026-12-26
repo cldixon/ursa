@@ -13,7 +13,7 @@ An algorithm or a statistic takes the graph as its first argument, then named pa
 
 A parameter's default is the SQL literal used when the parameter is left out. `required` means the call must give it. A `string` parameter with choices takes one of them, quoted: `direction => 'both'`. An `expression` parameter takes an expression over the edge table's columns: `weight => log10(1 + weight)`, or for an `attribute` over the node table's. A `query` parameter takes a subquery in parentheses. A `time` parameter takes a constant of the type of the edges' times, and a `number or interval` parameter a length of time: `INTERVAL '10 minutes'`, or a number where the times are numbers.
 
-A `node ids` or `node id` parameter takes integers or strings: a list, a query of one column, or one value. On a graph with integer ids, a string must be an integer, such as `'7'`; floats (even `2.0`), booleans and dates are refused. On a graph with string ids, an integer is taken as its string. A NULL, or an id not in the graph, matches no node.
+A `node ids` or `node id` parameter takes integers or strings: a list, a query of one column, or one value. On a graph with integer ids, a string must be an integer, such as `'7'`; floats (even `2.0`), booleans and dates are refused. On a graph with string ids, an integer is taken as its string. A NULL, or an id not in the graph, matches no node; a call that is given no node at all says so in a notice.
 
 Every function of a graph also takes `exclude` and `exclude_edges`, to run on the graph with some nodes or edges left out, without defining a second graph: `connected_components(flights, exclude => (SELECT id FROM airports WHERE code = 'DEN'))`. An excluded node leaves the graph with every edge at it, as NetworkX's `remove_nodes_from` removes it: it has no row in the result and counts toward nothing, and a traversal neither reaches it nor starts from it. An excluded edge is a stored row from its source to its destination, as `remove_edges_from` removes it; every node stays. The call lines below leave the two out. To run a function once per row of a table, as closing each hub in turn, call it in a `LATERAL` join: `FROM hubs h, LATERAL connected_components(flights, exclude => h.id) c`.
 
@@ -294,7 +294,7 @@ articulation_points(graph, values => NULL, attribute => NULL)
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 | `partition` | expression | `NULL` | – | An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph. |
 
-**Returns:** One row per node: `id` (the node), `articulation_point` (Boolean), `pieces` (UInt32), `stranded` (UInt32), `stranded_weight` (Float64)
+**Returns:** One row per node: `id` (the node), `articulation_point` (Boolean), `pieces` (UInt32), `stranded` (UInt32), `stranded_weight` (Float64, only with values or attribute)
 
 **NetworkX:** `nx.articulation_points(U) (pieces: how many of nx.biconnected_components(U) hold the node)`
 
@@ -1494,7 +1494,7 @@ personalized_pagerank(graph, seeds => …, damping => 0.85, max_iter => 100, tol
 
 **Directions:** `'out'`, `'in'`, `'both'`
 
-**Returns:** `id` (Int64 or Utf8), `personalized_pagerank` (Float64)
+**Returns:** `seed` (Int64 or Utf8, only with per_seed => true), `id` (Int64 or Utf8), `personalized_pagerank` (Float64)
 
 **NetworkX:** `nx.pagerank(G, alpha=damping, personalization={s: 1 for s in seeds}, max_iter=max_iter, tol=tol / n, weight=...) (in: on G.reverse(); both: on U; weighted seeds: personalization={s: w for s, w in seeds})`
 
@@ -1634,7 +1634,7 @@ all_shortest_paths(graph, source => …, target => …, weight => NULL, directio
 
 ### bipartite_projection
 
-A two-mode graph (authors and papers, customers and products) projected onto one side: one (src, dst, weight, shared) row per pair of nodes that share a neighbour, shared the number they share, so the result is an edge table to create a graph over. direction chooses the side: for edges stored left -> right, 'out' joins the sources that point to the same destination (the left side) and 'in' the destinations the same source points to (the right side). metric is the weight: 'count' (shared itself), 'jaccard' (shared over the neighbours of either), 'overlap' (over the fewer neighbours of the two) or 'newman' (the sum over the shared neighbours of 1 / (degree - 1), so a paper by many authors ties each pair of them less). Each pair is one row, src before dst in the graph's node order, ordered by src, then dst. A neighbour of degree d makes d * (d - 1) / 2 pairs, so on a graph with hubs set min_shared or degree_cutoff. A neighbour counts once however many rows join it, and a self-loop is none.
+A two-mode graph (authors and papers, customers and products) projected onto one side: one (src, dst, weight, shared) row per pair of nodes that share a neighbour, shared the number they share, so the result is an edge table to create a graph over. direction chooses the side: for edges stored left -> right, 'out' joins the sources that point to the same destination (the left side) and 'in' the destinations the same source points to (the right side). In a graph whose edges go between two vertex tables, naming one of them chooses it: bipartite_projection(<graph>, <vertex table>, <edge table>). metric is the weight: 'count' (shared itself), 'jaccard' (shared over the neighbours of either), 'overlap' (over the fewer neighbours of the two) or 'newman' (the sum over the shared neighbours of 1 / (degree - 1), so a paper by many authors ties each pair of them less). Each pair is one row, src before dst in the graph's node order, ordered by src, then dst. A neighbour of degree d makes d * (d - 1) / 2 pairs, so on a graph with hubs set min_shared or degree_cutoff. A neighbour counts once however many rows join it, and a self-loop is none.
 
 ```text
 bipartite_projection(graph, metric => 'count', min_shared => 1, degree_cutoff => NULL, direction => 'out')
@@ -1657,7 +1657,7 @@ bipartite_projection(graph, metric => 'count', min_shared => 1, degree_cutoff =>
 
 ### bipartite_sets
 
-The two sides of a bipartite graph: one (id, side) row per node, in the graph's node order, side 0 or 1, every edge joining a node of side 0 and one of side 1; reading edges as undirected. The first node of each connected component in node order is on side 0, so a node without edges is too, and in a graph of several components the same side of two of them can have different numbers. A graph with a cycle of an odd number of edges, a self-loop included, has no two sides and is an error that names a node on one.
+The two sides of a bipartite graph: one (id, side) row per node, in the graph's node order, side 0 or 1, every edge joining a node of side 0 and one of side 1; reading edges as undirected. The first node of each connected component in node order is on side 0, so a node without edges is too, and in a graph of several components the same side of two of them can have different numbers. A graph with a cycle of an odd number of edges, a self-loop included, has no two sides and is an error that names a node on one. Where the edges go between two vertex tables, those are the sides: 0 for every row of the source's, 1 for every row of the destination's.
 
 ```text
 bipartite_sets(graph)
@@ -1892,14 +1892,15 @@ maximal_cliques(graph, min_size => 3, max_cliques => 1000000)
 The graph's edges with their ends swapped at random, every node keeping its degree: a null model, to ask whether a statistic is more than the degrees alone would give. One (src, dst) row per edge of the new graph; with copies => N, one (copy, src, dst) row per edge of each of N new graphs. Each attempt picks two edges a - b and c - d and makes them a - d and c - b, unless that would make a self-loop or an edge there is already. It starts from the simple graph: parallel rows are one edge and self-loops are left out, so the result has neither. Nodes with no edge have no row; define the new graph over the same vertex table to keep them.
 
 ```text
-rewire(graph, swaps => NULL, direction => 'out', keep_reciprocal => false, copies => NULL, seed => NULL)
+rewire(graph, swaps => NULL, direction => 'out', keep_reciprocal => false, shuffle_reciprocal => false, copies => NULL, seed => NULL)
 ```
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
-| `swaps` | integer or NULL | `NULL` | – | How many swaps to try; null is 10 for each edge, igraph's default. 0 changes nothing. |
+| `swaps` | integer or NULL | `NULL` | – | How many swaps to try, refused ones included; null is 10 for each edge, igraph's default. 0 changes nothing. |
 | `direction` | string | `'out'` | `'out'`, `'both'` | 'out': edges are directed, and each node keeps its out-degree and its in-degree. 'both': edges are undirected, one for each pair of nodes joined either way, and each node keeps its number of neighbours. |
 | `keep_reciprocal` | boolean | `false` | – | Leave two nodes with an edge each way as they are, and make no other such pair, so that reciprocity stays the same. Only the other edges are swapped, and counted by swaps. Needs direction 'out'. |
+| `shuffle_reciprocal` | boolean | `false` | – | Swap pairs of nodes with an edge each way as wholes, with each other, and the                  other edges with each other: each node keeps its number of such pairs, its                  other out-edges and its other in-edges, but not whom they join. a - b and                  c - d are swapped only if a and d, and c and b, are not joined either way. One                  attempt in four at the other edges turns the middle of a path of three round                  instead, a -> b -> c -> d into a -> c -> b -> d, or a cycle of three. swaps                  counts all these attempts, picked in proportion to the edges and the pairs,                  a pair once: null is 10 for each. Needs direction 'out', and not                  keep_reciprocal, which leaves the pairs where they are. |
 | `copies` | integer or NULL | `NULL` | – | How many graphs to make, in parallel, each with its number, from 1, in a first column copy. Copy i is the graph that seed + i - 1 gives. Null is one graph and no such column. Must be at least 1. |
 | `seed` | integer or NULL | `NULL` | – | Seed of the random draws: one seed gives the same edges on any number of threads. Null draws a new seed each time the statement is planned, which EXPLAIN shows. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
@@ -1907,7 +1908,7 @@ rewire(graph, swaps => NULL, direction => 'out', keep_reciprocal => false, copie
 
 **Directions:** `'out'`, `'both'`
 
-**Returns:** `copy` (Int64), `src` (Int64 or Utf8), `dst` (Int64 or Utf8)
+**Returns:** `copy` (Int64, only with copies), `src` (Int64 or Utf8), `dst` (Int64 or Utf8)
 
 **NetworkX:** `nx.directed_edge_swap(G, nswap) (both: nx.double_edge_swap(U, nswap)), which count the swaps made, not tried, and make other draws; igraph's Graph.rewire(n) counts as Ursa does`
 
@@ -2120,19 +2121,20 @@ harmonic_top_k(graph, k => 10, weight => NULL, direction => 'out')
 
 ### brokerage_roles
 
-Gould and Fernandez's brokerage roles: what kind of go-between each node is, given a group per node (a department, a country). One (id, coordinator, itinerant, gatekeeper, representative, liaison, total) row per node, the counts of the open paths a -> b -> c it is the middle b of: three different nodes, with no edge a -> c. coordinator: all three in one group; itinerant (or consultant): a and c in one, b in another; gatekeeper: b and c in one, a in another; representative: a and b in one, c in another; liaison: three groups. total is their sum. Edges are read with their direction; parallel rows are one edge, and self-loops are left out. A node without a group (not in the query, or NULL) has NULL counts and is on no path counted, and a notice says how many there are. NetworkX has none.
+Gould and Fernandez's brokerage roles: what kind of go-between each node is, given a group per node (a department, a country). One (id, coordinator, itinerant, gatekeeper, representative, liaison, total) row per node, the counts of the open paths a -> b -> c it is the middle b of: three different nodes, with no edge a -> c. coordinator: all three in one group; itinerant (or consultant): a and c in one, b in another; gatekeeper: b and c in one, a in another; representative: a and b in one, c in another; liaison: three groups. total is their sum. Edges are read with their direction; parallel rows are one edge, and self-loops are left out. A node without a group (not in the query, or NULL) has NULL counts and is on no path counted, and a notice says how many there are. With expected => true, ten columns more: <role>_expected, the count to expect if the other nodes' groups were dealt out again at random, and <role>_z, how many standard deviations of that the count is above it (NULL where it cannot vary). NetworkX has none.
 
 ```text
-brokerage_roles(graph, groups => …)
+brokerage_roles(graph, groups => …, expected => false)
 ```
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
 | `groups` | query | `required` | – | Each node's group: a query of two columns, node ids then groups of any type, at most one row per node, such as (SELECT id, department FROM people). |
+| `expected` | boolean | `false` | – | Also give what chance would: each role's expected count and the z-score of the count, over every way to deal the groups out among the other nodes. The graph, the size of each group and the broker's own group stay as they are. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
-**Returns:** `id` (Int64 or Utf8), `coordinator` (Int64, may be NULL), `itinerant` (Int64, may be NULL), `gatekeeper` (Int64, may be NULL), `representative` (Int64, may be NULL), `liaison` (Int64, may be NULL), `total` (Int64, may be NULL)
+**Returns:** `id` (Int64 or Utf8), `coordinator` (Int64, may be NULL), `itinerant` (Int64, may be NULL), `gatekeeper` (Int64, may be NULL), `representative` (Int64, may be NULL), `liaison` (Int64, may be NULL), `total` (Int64, may be NULL), `coordinator_expected` (Float64, may be NULL, only with expected => true), `itinerant_expected` (Float64, may be NULL, only with expected => true), `gatekeeper_expected` (Float64, may be NULL, only with expected => true), `representative_expected` (Float64, may be NULL, only with expected => true), `liaison_expected` (Float64, may be NULL, only with expected => true), `coordinator_z` (Float64, may be NULL, only with expected => true), `itinerant_z` (Float64, may be NULL, only with expected => true), `gatekeeper_z` (Float64, may be NULL, only with expected => true), `representative_z` (Float64, may be NULL, only with expected => true), `liaison_z` (Float64, may be NULL, only with expected => true)
 
 ## Combining functions
 

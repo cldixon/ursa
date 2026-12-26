@@ -517,6 +517,12 @@ impl Upper {
         self.offsets[r + 1] - self.offsets[r]
     }
 
+    /// Where the pairs at rank `r` are among all of them; for
+    /// [`Self::n_ranks`], how many there are.
+    pub(super) fn start(&self, r: usize) -> usize {
+        self.offsets[r] as usize
+    }
+
     pub(super) fn of(&self, r: usize) -> (&[u32], &[u8]) {
         let at = self.offsets[r] as usize..self.offsets[r + 1] as usize;
         (&self.near[at.clone()], &self.code[at])

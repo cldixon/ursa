@@ -68,7 +68,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use datafusion::arrow::array::{Array, ArrayRef, BooleanArray, Float64Array};
-use datafusion::arrow::buffer::BooleanBuffer;
+use datafusion::arrow::buffer::{BooleanBuffer, NullBuffer};
 use datafusion::arrow::compute::SortOptions;
 use datafusion::arrow::compute::{cast, cast_with_options, concat, CastOptions};
 use datafusion::arrow::compute::{filter, filter_record_batch};
@@ -127,6 +127,7 @@ use super::pattern_expand::PatternExpandExec;
 use super::projection::{self, Columns};
 use super::schema_metadata::{SchemaMetadataExec, SchemaMetadataNode};
 use super::shared_search::SharedSearch;
+use super::sides::{Sides, TwoSided};
 use super::subgraph::{self, Subgraph};
 use super::times;
 use super::traversal::{self, NodeLabels, Traversal, TraversalParam, TraversalParamType};
@@ -485,6 +486,7 @@ fn plan_traversal(
                 fingerprint: fingerprint(logical_inputs[0]),
                 vertices,
             },
+            sides: node.sides.clone(),
             traversal: node.traversal,
             from_query: node.from_query.clone(),
             constants: node.constants.iter().map(|(name, _)| *name).collect(),
@@ -1439,6 +1441,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
                 graph: &shape.edges.graph,
                 excluded: &exclude.excluded,
                 notifier: &notifier,
+                two_sided: None,
             }
             .exclusion(&index, nodes, edges)?
             .or(view.map(kernels::Exclusion::Filtered));
@@ -1626,6 +1629,9 @@ impl Phases {
 #[derive(Debug, Clone)]
 struct TraversalShape {
     edges: Edges,
+    /// The two vertex tables the edges run between, if they are two (see
+    /// [`super::sides`]).
+    sides: Option<Sides>,
     traversal: Traversal,
     /// Whether each node-id input is a subquery (see
     /// [`GraphTraversalNode::from_query`]).
@@ -1828,6 +1834,14 @@ impl ExecutionPlan for GraphTraversalExec {
                     (index, Some(weights))
                 }
             };
+            // An edge table between two vertex tables: the call runs on the
+            // graph of the two, and ids are looked up among the keys.
+            let keys = Arc::clone(&index);
+            let two = match &shape.sides {
+                Some(sides) => Some(two_sided(&keys, &shape.edges, sides, &context).await?),
+                None => None,
+            };
+            let index = two.as_ref().map_or(index, |two| two.index(&keys));
             phases.done("index");
             let spec = shape.traversal.spec();
             let mut nodes = Vec::with_capacity(node_plans.len());
@@ -1838,6 +1852,9 @@ impl ExecutionPlan for GraphTraversalExec {
                 let columns: Vec<usize> = (0..given).collect();
                 let batches = drain(plan, &columns, &context).await?;
                 let from_query = shape.from_query.get(i).copied().unwrap_or(true);
+                if param.columns() == 2 {
+                    say_no_rows(&shape, param, &batches, &notifier);
+                }
                 if param.ty == TraversalParamType::Labels {
                     let column = |c: usize| batches.iter().map(|b| Arc::clone(&b[c])).collect();
                     let ids = node_ids(&shape, param, &index, column(0), from_query, &notifier)?;
@@ -1882,6 +1899,10 @@ impl ExecutionPlan for GraphTraversalExec {
                         graph: &shape.edges.graph,
                         excluded: &exclude.excluded,
                         notifier: &notifier,
+                        two_sided: two
+                            .as_deref()
+                            .zip(shape.sides.as_ref())
+                            .map(|(two, sides)| (keys.as_ref(), two, sides)),
                     }
                     .masked(&index, n, e)?;
                     phases.done("exclusions");
@@ -1905,6 +1926,7 @@ impl ExecutionPlan for GraphTraversalExec {
                     &|e| index.edge_row(e),
                     &shape.columns,
                     left_out.as_ref(),
+                    two.as_ref().map(|two| two.n_source),
                     &mut || phases.done("search"),
                 )?;
                 let (rows, caveats) = batch;
@@ -1928,6 +1950,30 @@ impl ExecutionPlan for GraphTraversalExec {
             futures::stream::once(run).try_flatten(),
         )))
     }
+}
+
+/// `index`, an index of the keys of two vertex tables, as the graph of the
+/// two (see [`super::sides`]): kept with the index, so the keys are read for
+/// it once.
+async fn two_sided(
+    index: &Arc<GraphIndex>,
+    edges: &Edges,
+    sides: &Sides,
+    context: &Arc<TaskContext>,
+) -> Result<Arc<TwoSided>> {
+    if let Some(two) = index.two_sided.get() {
+        return Ok(Arc::clone(two));
+    }
+    let vertices = edges.vertices.as_ref().ok_or_else(|| {
+        DataFusionError::Internal("two vertex tables without their keys".to_string())
+    })?;
+    let rows = drain(&vertices.plan, &[0, 1], context).await?;
+    let (keys, graph, sides) = (Arc::clone(index), edges.graph.clone(), sides.clone());
+    let two = crate::run_blocking(move || TwoSided::of(&keys, &graph, &sides, rows))
+        .await
+        .map_err(|e| DataFusionError::Execution(format!("reading two vertex tables: {e}")))??;
+    // Another call may have made it meanwhile: the same.
+    Ok(Arc::clone(index.two_sided.get_or_init(|| Arc::new(two))))
 }
 
 /// The one value `plan` gives; NULL for no row, as of a scalar subquery.
@@ -1997,11 +2043,14 @@ fn node_ids(
             ids.len()
         )));
     }
-    // Seeds the call cannot do without; `node_similarity`'s are optional.
-    if name == "seeds" && param.default.is_none() && ids.null_count() == ids.len() {
-        notifier.say(NoticeLevel::On, || {
-            notices::no_seed(function, name, ids.len(), from_query)
-        });
+    // Two columns are read together, by their rows ([`say_no_rows`]).
+    if param.columns() == 1 && ids.null_count() == ids.len() {
+        if let Some((one, so)) = shape.traversal.without(param) {
+            notifier.say(NoticeLevel::On, || {
+                let why = notices::why_none(ids.len(), from_query);
+                notices::none_given(function, name, one, why, so)
+            });
+        }
     }
     let dense = index
         .ids
@@ -2016,7 +2065,16 @@ fn node_ids(
             }
         }
     }
-    if missing.is_empty() || !shape.traversal.spec().strict_ids {
+    if missing.is_empty() {
+        return Ok(dense);
+    }
+    // Any id will do, but not when none is a node.
+    if !shape.traversal.spec().strict_ids {
+        if dense.iter().all(Option::is_none) {
+            notifier.say(NoticeLevel::On, || {
+                none_is_a_node(function, name, graph, missing.len())
+            });
+        }
         return Ok(dense);
     }
     if from_query {
@@ -2028,6 +2086,44 @@ fn node_ids(
     Err(DataFusionError::Execution(not_nodes(
         function, name, graph, &missing,
     )))
+}
+
+/// Says that a query of two columns gave the call nothing: no row, or none
+/// without a NULL (`node_similarity`'s pairs, `community_stats`' communities).
+fn say_no_rows(
+    shape: &TraversalShape,
+    param: &TraversalParam,
+    batches: &[Vec<ArrayRef>],
+    notifier: &Notifier,
+) {
+    let Some((one, so)) = shape.traversal.without(param) else {
+        return;
+    };
+    let nulls = |c: &ArrayRef| c.logical_nulls();
+    let whole = |b: &Vec<ArrayRef>| {
+        let nulls = NullBuffer::union(nulls(&b[0]).as_ref(), nulls(&b[1]).as_ref());
+        b[0].len() - nulls.map_or(0, |n| n.null_count())
+    };
+    if batches.iter().any(|b| whole(b) > 0) {
+        return;
+    }
+    let why = match batches.iter().map(|b| b[0].len()).sum() {
+        0 => notices::why_none(0, true),
+        _ => "each row of its query has a NULL",
+    };
+    notifier.say(NoticeLevel::On, || {
+        notices::none_given(shape.traversal.name(), param.name, one, why, so)
+    });
+}
+
+/// The notice for a set of nodes that may name anything, whose `n` ids name
+/// no node.
+fn none_is_a_node(function: &str, name: &str, graph: &str, n: usize) -> String {
+    let ids = match n {
+        1 => "the id given is not a node".to_string(),
+        n => format!("none of the {n} ids given is a node"),
+    };
+    format!("{function}({name} =>): {ids} of graph '{graph}', so the set is empty")
 }
 
 /// The notice for `n` ids of a query that are not nodes.
@@ -2184,7 +2280,14 @@ impl PhysicalOptimizerRule for KeepEdgeOrder {
                 } else if let Some(exec) = node.downcast_ref::<GraphTraversalExec>() {
                     let mut keys = vec![endpoint_keys(exec.shape.edges.endpoints)];
                     keys.extend(exec.weighted.as_ref().map(weighted_keys));
-                    keys.extend(exec.shape.edges.vertices.as_ref().map(|_| vec![0]));
+                    // Two vertex tables' keys: one table, then the other.
+                    let two = exec.shape.sides.is_some();
+                    let vertices = exec.shape.edges.vertices.as_ref();
+                    keys.extend(vertices.map(|v| match two {
+                        true if one_after_another(&v.plan) => vec![],
+                        true => vec![1, 0],
+                        false => vec![0],
+                    }));
                     let params = exec.shape.traversal.spec().node_params().zip(&exec.nodes);
                     keys.extend(params.map(|(p, n)| {
                         let columns = n.schema().fields().len();
@@ -2251,6 +2354,16 @@ pub(super) fn without_round_robin(plan: Arc<dyn ExecutionPlan>) -> Result<Arc<dy
         Ok(Transformed::no(node))
     })
     .map(|t| t.data)
+}
+
+/// Whether `plan` is a union that gives the rows of each of its inputs in
+/// turn, each in an order of its own that [`preserves_order`]: a union's
+/// partitions are its first input's, then its second's.
+fn one_after_another(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    without_round_robin(Arc::clone(plan)).is_ok_and(|plan| {
+        plan.downcast_ref::<UnionExec>()
+            .is_some_and(|union| union.children().into_iter().all(preserves_order))
+    })
 }
 
 /// The sort key of an edge input: its source, then its destination.

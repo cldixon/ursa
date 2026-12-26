@@ -126,9 +126,11 @@ emails had been sent, so later starts also have less time left to run.
 writes to and hears from, and breaks up the answered pairs. So the triples in
 question 08 with answered pairs (201, 210, 300) are far above chance partly
 because links are answered at all. The triangle count in question 07 does not
-have that problem: it ignores directions, and so do its copies. To hold the
-answered pairs fixed too, add `keep_reciprocal => true` to the call for `rewired`
-in `setup.sql`. That asks another question: which shapes are common given that
+have that problem: it ignores directions, and so do its copies. To keep every
+person's number of answered pairs too, add `shuffle_reciprocal => true` to the
+call for `rewired` in `setup.sql` (`keep_reciprocal => true` holds the pairs
+where they are, so a triangle of three answered pairs is in every copy). That
+asks another question: which shapes are common given that
 links are answered as often as they are? Question 07's first row would then
 compare the reciprocity with itself. Nothing reported here was run that way.
 

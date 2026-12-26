@@ -87,6 +87,7 @@ mod result_cache;
 mod schema_metadata;
 mod session;
 mod shared_search;
+mod sides;
 mod subgraph;
 mod tie_order;
 mod times;
@@ -113,6 +114,7 @@ pub(crate) use session::{
     late_ids_rule, match_count_rule, pattern_fuse_rule, query_planner, register_functions,
     tie_order_rule, with_algorithms,
 };
+pub use sides::{Side, Sides, TwoTables};
 pub(crate) use tie_order::{in_own_order, row_field};
 pub use vertex_keys::vertex_key_counts;
 
@@ -343,7 +345,111 @@ impl PropertyGraph {
     ) -> datafusion::error::Result<GraphDef> {
         use datafusion::error::DataFusionError;
         let plan_err = |m: String| Err(DataFusionError::Plan(m));
-        let edges = match edge {
+        let edges = self.edge_table_to_run_on(edge)?;
+        let source = self.endpoint_vertex(edges, true);
+        let destination = self.endpoint_vertex(edges, false);
+        if let (Some(s), Some(d)) = (source, destination) {
+            if s.name != d.name {
+                return plan_err(format!(
+                    "edge table '{}' of graph '{}' goes from vertex table '{}' to '{}'; an \
+                     algorithm runs on edges between one vertex table. The functions of two-mode \
+                     graphs ({}) run on this one; for any other, define a graph over '{}' without \
+                     vertex tables, where an id that is in both tables is one node",
+                    edges.name,
+                    self.name,
+                    s.name,
+                    d.name,
+                    traversal::TWO_MODE.join(", "),
+                    edges.table
+                ));
+            }
+        }
+        let vertices = source.or(destination);
+        if let Some(label) = vertex {
+            let asked = self.vertex_table_to_run_on(label)?;
+            if vertices.is_some_and(|v| v.name != asked.name) {
+                return plan_err(format!(
+                    "edge table '{}' of graph '{}' connects vertex table '{}', not '{}'",
+                    edges.name,
+                    self.name,
+                    vertices.map(|v| v.name.as_str()).unwrap_or_default(),
+                    asked.name
+                ));
+            }
+            return Ok(GraphDef {
+                name: self.name.clone(),
+                edges: edges.clone(),
+                vertices: Some(asked.clone()),
+            });
+        }
+        Ok(GraphDef {
+            name: self.name.clone(),
+            edges: edges.clone(),
+            vertices: vertices.cloned(),
+        })
+    }
+
+    /// The pair a function of two-mode graphs ([`traversal::TWO_MODE`]) runs
+    /// on when its edge table goes between two vertex tables, named as in
+    /// [`Self::pair`]: `vertex` is either of the two. `None` when the edge
+    /// table's ends are not two vertex tables, for [`Self::pair`] to answer.
+    pub fn two_tables(
+        &self,
+        vertex: Option<&str>,
+        edge: Option<&str>,
+    ) -> datafusion::error::Result<Option<TwoTables>> {
+        let edges = self.edge_table_to_run_on(edge)?;
+        let (Some(source), Some(destination)) = (
+            self.endpoint_vertex(edges, true),
+            self.endpoint_vertex(edges, false),
+        ) else {
+            return Ok(None);
+        };
+        if source.name == destination.name {
+            return Ok(None);
+        }
+        let named = match vertex {
+            None => None,
+            Some(label) => {
+                let ends = [source, destination];
+                let is = |f: &dyn Fn(&VertexTable) -> bool| match ends.map(f) {
+                    [true, false] => Some(0),
+                    [false, true] => Some(1),
+                    _ => None,
+                };
+                // A label of both tables names neither side.
+                let shared = ends.iter().all(|v| v.answers_to(label));
+                let named = is(&|v| v.name.eq_ignore_ascii_case(label))
+                    .or_else(|| is(&|v| v.answers_to(label)));
+                if named.is_none() && !shared {
+                    let asked = self.vertex_table_to_run_on(label)?;
+                    return Err(datafusion::error::DataFusionError::Plan(format!(
+                        "edge table '{}' of graph '{}' connects vertex tables '{}' and '{}', not \
+                         '{}'",
+                        edges.name, self.name, source.name, destination.name, asked.name
+                    )));
+                }
+                named
+            }
+        };
+        Ok(Some(TwoTables {
+            def: GraphDef {
+                name: self.name.clone(),
+                edges: edges.clone(),
+                vertices: None,
+            },
+            source: source.clone(),
+            destination: destination.clone(),
+            named,
+        }))
+    }
+
+    /// The edge table an algorithm runs on: the one called `edge`, or the
+    /// graph's only one.
+    fn edge_table_to_run_on(&self, edge: Option<&str>) -> datafusion::error::Result<&EdgeTable> {
+        use datafusion::error::DataFusionError;
+        let plan_err = |m: String| Err(DataFusionError::Plan(m));
+        Ok(match edge {
             Some(label) => match self.edge_table(label) {
                 Some(e) => e,
                 None => {
@@ -381,51 +487,22 @@ impl PropertyGraph {
                     ));
                 }
             },
-        };
-        let source = self.endpoint_vertex(edges, true);
-        let destination = self.endpoint_vertex(edges, false);
-        if let (Some(s), Some(d)) = (source, destination) {
-            if s.name != d.name {
-                return plan_err(format!(
-                    "edge table '{}' of graph '{}' goes from vertex table '{}' to '{}'; an \
-                     algorithm runs on edges between one vertex table",
-                    edges.name, self.name, s.name, d.name
-                ));
-            }
-        }
-        let vertices = source.or(destination);
-        if let Some(label) = vertex {
-            let Some(asked) = self.vertex_table(label) else {
-                let names: Vec<&str> = self.vertex_tables.iter().map(|v| v.name.as_str()).collect();
-                return plan_err(format!(
-                    "graph '{}' has no vertex table '{label}'; its vertex tables are {}",
-                    self.name,
-                    if names.is_empty() {
-                        "none".to_string()
-                    } else {
-                        names.join(", ")
-                    }
-                ));
-            };
-            if vertices.is_some_and(|v| v.name != asked.name) {
-                return plan_err(format!(
-                    "edge table '{}' of graph '{}' connects vertex table '{}', not '{}'",
-                    edges.name,
-                    self.name,
-                    vertices.map(|v| v.name.as_str()).unwrap_or_default(),
-                    asked.name
-                ));
-            }
-            return Ok(GraphDef {
-                name: self.name.clone(),
-                edges: edges.clone(),
-                vertices: Some(asked.clone()),
-            });
-        }
-        Ok(GraphDef {
-            name: self.name.clone(),
-            edges: edges.clone(),
-            vertices: vertices.cloned(),
+        })
+    }
+
+    /// The vertex table a call names by `label`, or an error that lists them.
+    fn vertex_table_to_run_on(&self, label: &str) -> datafusion::error::Result<&VertexTable> {
+        self.vertex_table(label).ok_or_else(|| {
+            let names: Vec<&str> = self.vertex_tables.iter().map(|v| v.name.as_str()).collect();
+            datafusion::error::DataFusionError::Plan(format!(
+                "graph '{}' has no vertex table '{label}'; its vertex tables are {}",
+                self.name,
+                if names.is_empty() {
+                    "none".to_string()
+                } else {
+                    names.join(", ")
+                }
+            ))
         })
     }
 

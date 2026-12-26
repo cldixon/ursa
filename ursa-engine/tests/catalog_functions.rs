@@ -919,6 +919,7 @@ maximal_cliques,exclude_edges,query,NULL
 rewire,swaps,integer or NULL,NULL
 rewire,direction,string,'out'
 rewire,keep_reciprocal,boolean,false
+rewire,shuffle_reciprocal,boolean,false
 rewire,copies,integer or NULL,NULL
 rewire,seed,integer or NULL,NULL
 rewire,exclude,node ids,NULL
@@ -990,6 +991,7 @@ harmonic_top_k,direction,string,'out'
 harmonic_top_k,exclude,node ids,NULL
 harmonic_top_k,exclude_edges,query,NULL
 brokerage_roles,groups,query,required
+brokerage_roles,expected,boolean,false
 brokerage_roles,exclude,node ids,NULL
 brokerage_roles,exclude_edges,query,NULL
 "
@@ -1037,6 +1039,7 @@ min_node_cut,id,Int64 or Utf8
 global_min_cut,id,Int64 or Utf8
 global_min_cut,side,Int64
 global_min_cut,cut_weight,Float64
+personalized_pagerank,seed,Int64 or Utf8
 personalized_pagerank,id,Int64 or Utf8
 personalized_pagerank,personalized_pagerank,Float64
 topological_sort,id,Int64 or Utf8
@@ -1146,6 +1149,16 @@ brokerage_roles,gatekeeper,Int64
 brokerage_roles,representative,Int64
 brokerage_roles,liaison,Int64
 brokerage_roles,total,Int64
+brokerage_roles,coordinator_expected,Float64
+brokerage_roles,itinerant_expected,Float64
+brokerage_roles,gatekeeper_expected,Float64
+brokerage_roles,representative_expected,Float64
+brokerage_roles,liaison_expected,Float64
+brokerage_roles,coordinator_z,Float64
+brokerage_roles,itinerant_z,Float64
+brokerage_roles,gatekeeper_z,Float64
+brokerage_roles,representative_z,Float64
+brokerage_roles,liaison_z,Float64
 "
     );
     assert_eq!(

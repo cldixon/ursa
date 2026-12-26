@@ -121,6 +121,11 @@ pub struct GraphIndex {
     /// (`super::result_cache`), dropped with it; empty for an index the
     /// session does not keep.
     results: OnceLock<IndexResults>,
+    /// The index as a graph of two sides, for an edge table between two
+    /// vertex tables (`super::sides`), once a call asked. The keys and which
+    /// table each is of are in the index's own key, so it is the same for
+    /// every call.
+    pub(super) two_sided: OnceLock<Arc<super::sides::TwoSided>>,
 }
 
 /// How many conditions' edges an index holds: a bit per edge each, and for a
@@ -197,6 +202,7 @@ impl GraphIndex {
             views: Default::default(),
             kept_edges: Mutex::default(),
             results: OnceLock::new(),
+            two_sided: OnceLock::new(),
         }
     }
 

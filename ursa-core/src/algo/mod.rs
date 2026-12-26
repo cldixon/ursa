@@ -22,6 +22,7 @@ mod biconnected;
 mod bipartite;
 mod bounded_flow;
 mod brokerage;
+mod brokerage_chance;
 mod brokerage_roles;
 mod centrality;
 mod cliques;
@@ -113,14 +114,15 @@ pub use biconnected::{
     ArticulationPoints, BiconnectedComponents, Bridges, Lowpoint,
 };
 pub use bipartite::{
-    bipartite_projection, bipartite_sets, max_matching, Matching, NotBipartite, Projection,
-    ProjectionMetric,
+    bipartite_projection, bipartite_sets, max_matching, max_matching_between, Matching,
+    NotBipartite, Projection, ProjectionMetric,
 };
 pub use bounded_flow::BOUNDED_FLOW_MAX_WORK;
 pub use brokerage::{
     constraint, effective_size, local_bridges, local_bridges_from, local_efficiency, EffectiveSize,
     LocalBridges,
 };
+pub use brokerage_chance::{brokerage_roles_by_chance, RolesByChance};
 pub use brokerage_roles::{brokerage_roles, BrokerageRoles, ROLES as BROKERAGE_ROLES};
 pub use centrality::{
     eigenvector, katz, strength, PowerIteration, RISING_ROUNDS as KATZ_RISING_ROUNDS,

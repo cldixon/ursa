@@ -616,6 +616,10 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
         "keep_reciprocal",
         &["keep_mutual", "preserve_reciprocity", "keep_dyads"],
     ),
+    (
+        "shuffle_reciprocal",
+        &["shuffle_mutual", "swap_mutual", "swap_reciprocal"],
+    ),
     ("min_similarity", &["similarity_cutoff", "min_score"]),
     ("pairs", &["ebunch", "node_pairs"]),
     ("metric", &["similarity_metric", "measure"]),

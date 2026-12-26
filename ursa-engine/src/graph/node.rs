@@ -50,6 +50,7 @@ use ursa_core::catalog::{Call, ColumnType, FunctionSpec, OutputKind};
 
 use super::functions::{display_call, plan};
 use super::provenance;
+use super::sides::{self, Sides};
 use super::traversal::{Traversal, TraversalParamType};
 use crate::options::IdOutput;
 
@@ -630,7 +631,8 @@ impl UserDefinedLogicalNodeCore for GraphAlgorithmNode {
 ///    [`GraphAlgorithmNode`]'s second input (with one weight column); for a
 ///    call that takes times, the same with one or two time columns;
 /// 3. for a graph with a vertex table, its keys, as a
-///    [`GraphAlgorithmNode`]'s;
+///    [`GraphAlgorithmNode`]'s; for an edge table between two, the keys of
+///    both, with a second column that says which ([`super::sides`]);
 /// 4. one plan per node-id parameter (`seeds`; `source` and `target`;
 ///    `start`), each of one column (two for `pairs`, `communities` and `values`): a `VALUES` list for a
 ///    literal, or the planned subquery. They run when the node runs, never while the query is
@@ -688,6 +690,10 @@ pub struct GraphTraversalNode {
     /// The graph's edge table (its element name): the label of an edge row
     /// in the output's field metadata.
     pub edge_label: String,
+    /// The two vertex tables the edges run between, when they are two: then
+    /// `vertices` has the keys of both, the source's first, and which table
+    /// each is of (see [`super::sides`]).
+    pub sides: Option<Sides>,
     schema: DFSchemaRef,
 }
 
@@ -707,9 +713,12 @@ impl GraphTraversalNode {
         destination: Expr,
         vertex_label: Option<String>,
         edge_label: String,
+        sides: Option<Sides>,
     ) -> Result<Self> {
         let id_type = endpoint_id_type(&graph, &input, &source, &destination)?;
-        check_vertices(&graph, vertices.as_deref())?;
+        if sides.is_none() {
+            check_vertices(&graph, vertices.as_deref())?;
+        }
         let spec = traversal.spec();
         let expected = spec.node_params().count();
         if nodes.len() != expected || written.len() != expected || from_query.len() != expected {
@@ -753,13 +762,18 @@ impl GraphTraversalNode {
             .find(|(p, _)| p.ty == TraversalParamType::Labels)
             .map(|(_, n)| n.schema().field(1).data_type().clone())
             .or(time_type);
-        let schema = Arc::new(DFSchema::try_from(traversal.schema(
+        let schema = traversal.schema(
             &graph,
             vertex_label.as_deref(),
             &edge_label,
             &id_type,
             given_type.as_ref(),
-        ))?);
+        );
+        let schema = match &sides {
+            Some(sides) => sides::labelled(schema, &graph, &traversal, sides),
+            None => schema,
+        };
+        let schema = Arc::new(DFSchema::try_from(schema)?);
         Ok(Self {
             graph,
             traversal,
@@ -779,6 +793,7 @@ impl GraphTraversalNode {
             id_type,
             vertex_label,
             edge_label,
+            sides,
             schema,
         })
     }
@@ -825,6 +840,7 @@ type TraversalKey<'a> = (
     &'a Vec<bool>,
     &'a Option<String>,
     &'a String,
+    &'a Option<Sides>,
     &'a Excluded,
 );
 
@@ -838,6 +854,7 @@ impl GraphTraversalNode {
             &self.from_query,
             &self.vertex_label,
             &self.edge_label,
+            &self.sides,
             &self.excluded,
         )
     }
@@ -995,6 +1012,7 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
             destination,
             self.vertex_label.clone(),
             self.edge_label.clone(),
+            self.sides.clone(),
         )?
         .with_constants(constants)
         .with_exclusions(exclude, exclude_edges, self.excluded.clone())
@@ -1012,7 +1030,10 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
             children.push((0..weighted.schema().fields().len()).collect());
         }
         if self.vertices.is_some() {
-            children.push(vec![0]);
+            children.push(match self.sides {
+                Some(_) => vec![0, 1],
+                None => vec![0],
+            });
         }
         let params = self.traversal.spec().node_params().zip(&self.nodes);
         children.extend(params.map(|(p, n)| {
