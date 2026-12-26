@@ -136,14 +136,14 @@ use ursa_core::algo::{
     dyad_census, earliest_arrival, edge_betweenness_subset, edge_rows, find_cycle, global_min_cut,
     group_betweenness, harmonic_top_k, induced_edges, influence_maximization,
     k_hop_distances_masked, k_hop_from_set_masked, k_shortest_paths, longest_path,
-    max_flow_between, max_flow_edges_between, max_matching, maximal_cliques, min_node_cut,
-    mixing_matrix, nearest_seeds_masked, node_similarity, pair_similarity, personalized_pagerank,
-    personalized_pagerank_per_seed, random_walk_with, rewire_copies, rich_club,
-    shortest_path_masked, shortest_path_weighted_with_cost_masked, sir, symmetric_view,
-    symmetric_view_weighted, temporal_reach, topological_sort, triad_census, undirected_edge_rows,
-    voterank, without_nodes, Chance, Cyclic, FlowError, NotBipartite, OutOfMemory, PageRankParams,
-    ProjectionMetric, RewireEdges, SimilarityLimits, SimilarityMetric, Timetable, TooManyCliques,
-    WalkOptions, GLOBAL_CUT_MAX_WORK, MAX_HOPS_SUPPORTED, TRIADS,
+    max_flow_between, max_flow_edges_between, max_flow_value_between, max_matching,
+    maximal_cliques, min_node_cut, mixing_matrix, nearest_seeds_masked, node_similarity,
+    pair_similarity, personalized_pagerank, personalized_pagerank_per_seed, random_walk_with,
+    rewire_copies, rich_club, shortest_path_masked, shortest_path_weighted_with_cost_masked, sir,
+    symmetric_view, symmetric_view_weighted, temporal_reach, topological_sort, triad_census,
+    undirected_edge_rows, voterank, without_nodes, Chance, Cyclic, FlowError, NotBipartite,
+    OutOfMemory, PageRankParams, ProjectionMetric, RewireEdges, SimilarityLimits, SimilarityMetric,
+    Timetable, TooManyCliques, WalkOptions, GLOBAL_CUT_MAX_WORK, TRIADS,
 };
 use ursa_core::catalog::{
     direction_name, parse_direction, Caveat, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
@@ -812,7 +812,9 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                   capacity either way. No row if source or target is not in the graph. \
                   Several sources or targets act as one: the flow may leave any source and \
                   reach any target. With max_steps, only paths of at most that many edges carry \
-                  flow (1: direct edges; 2: also through one other node; 3: through two).",
+                  flow (1: direct edges; 2: also through one other node; 3: through two). From 4 \
+                  on that is a linear program, solved exactly, and the flow can be a fraction \
+                  when every capacity is whole; one too large to solve is an error.",
         networkx: Some(
             "nx.maximum_flow_value(G, source, target, capacity=...) (both: on U, a row each \
              way between two nodes adding up)",
@@ -837,7 +839,9 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                   cycle of edges carries flow, so every row is on a route from source to \
                   target. Many flows are maximum; this is one, the same every run. Takes \
                   several sources or targets and max_steps as max_flow does; within max_steps, \
-                  each path's edges carry its flow, filled in edge order.",
+                  each path's edges carry its flow, filled in edge order. From max_steps => 4 \
+                  on, flows can be fractions, a cycle can carry flow, and for 'both' an edge \
+                  used each way is two rows, together within its capacity.",
         networkx: Some(
             "nx.maximum_flow(G, source, target, capacity=...)[1]: its positive entries (the \
              flow is maximum, the split among edges may differ)",
@@ -864,7 +868,8 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                   sources or targets and max_steps as max_flow does; within max_steps => 2, the \
                   cut is the direct edges and, for each node in between, the edges on its \
                   lighter side (the side nearer the target on a tie); within 3, the cut nearest \
-                  the target of the flow over paths of at most three edges.",
+                  the target of the flow over paths of at most three edges. From 4 on the edges \
+                  that break every such path are a different, NP-hard problem: an error.",
         networkx: Some(
             "nx.minimum_cut(G, source, target, capacity=...): the edges from its first set to \
              its second",
@@ -2268,8 +2273,9 @@ const FLOW_PARAMS: &[TraversalParam] = &[
         TraversalParamType::Param(ParamType::OptionalCount),
         Some(Value::Null),
         "Only paths of at most this many edges carry flow: 1 is the direct edges, 2 adds the \
-         paths through one other node (nonstop and one-stop), 3 those through two (two-stop). \
-         Null, the default, allows any length.",
+         paths through one other node (nonstop and one-stop), 3 those through two (two-stop), \
+         and so on; min_cut takes at most 3. Null, the default, allows any length, and so does \
+         a limit of the number of nodes less 1 or more.",
     )
     .within(Range::at_least(1.0)),
 ];
@@ -3198,19 +3204,6 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
         Value::UInt(u) => Some(u as u32),
         _ => None,
     };
-    // A hop limit the flows support (URSA-164).
-    let max_hops = || -> Result<Option<u32>> {
-        match get("max_steps") {
-            Value::UInt(k) if k > u64::from(MAX_HOPS_SUPPORTED) => Err(plan(format!(
-                "{}(max_steps => {k}) is not supported yet: 1 (direct edges), 2 (paths \
-                 through one other node) and 3 (through two) are, and NULL allows paths of \
-                 any length",
-                spec.name
-            ))),
-            Value::UInt(k) => Ok(Some(k as u32)),
-            _ => Ok(None),
-        }
-    };
     let direction = |name: &str| match get(name) {
         Value::Str(s) => parse_direction(s).expect("a direction is checked"),
         other => unreachable!("a direction is checked: {other:?}"),
@@ -3243,15 +3236,15 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
         "induced_edges" => Traversal::InducedEdges,
         "max_flow" => Traversal::MaxFlow {
             direction: direction("direction"),
-            max_hops: max_hops()?,
+            max_hops: optional_count("max_steps"),
         },
         "max_flow_edges" => Traversal::MaxFlowEdges {
             direction: direction("direction"),
-            max_hops: max_hops()?,
+            max_hops: optional_count("max_steps"),
         },
         "min_cut" => Traversal::MinCut {
             direction: direction("direction"),
-            max_hops: max_hops()?,
+            max_hops: optional_count("max_steps"),
         },
         "node_connectivity" => Traversal::NodeConnectivity {
             direction: direction("direction"),
@@ -4608,47 +4601,46 @@ pub(crate) fn batch_masked(
         Traversal::MaxFlow {
             direction,
             max_hops,
-        }
-        | Traversal::MinCut {
-            direction,
-            max_hops,
         } => {
             // An id not in the graph has no flow to or from it: no row.
             let (sources, targets) = (known(0), known(1));
-            let flow = match sources.is_empty() || targets.is_empty() {
-                false => Some(
-                    max_flow_between(
-                        topology, mask, weights, &sources, &targets, direction, max_hops,
-                    )
-                    .map_err(|e| flow_error(traversal.name(), e))?,
-                ),
-                true => None,
+            let value = match sources.is_empty() || targets.is_empty() {
+                false => vec![max_flow_value_between(
+                    topology, mask, weights, &sources, &targets, direction, max_hops,
+                )
+                .map_err(|e| flow_error(traversal.name(), e))?],
+                true => Vec::new(),
             };
-            match traversal {
-                Traversal::MaxFlow { .. } => {
-                    let value: Vec<f64> = flow.iter().map(|f| f.value).collect();
-                    (
-                        value.len(),
-                        vec![Build::Array(Box::new(move || {
-                            Arc::new(Float64Array::from(value))
-                        }))],
-                    )
-                }
-                _ => {
-                    let cut = flow.unwrap_or_default();
-                    let rows: Vec<i64> = cut.edge.iter().map(|&e| edge_row(e) as i64).collect();
-                    let capacity = cut.capacity;
-                    (
-                        rows.len(),
-                        vec![
-                            node(cut.src),
-                            node(cut.dst),
-                            int(rows),
-                            Build::Array(Box::new(move || Arc::new(Float64Array::from(capacity)))),
-                        ],
-                    )
-                }
-            }
+            (
+                value.len(),
+                vec![Build::Array(Box::new(move || {
+                    Arc::new(Float64Array::from(value))
+                }))],
+            )
+        }
+        Traversal::MinCut {
+            direction,
+            max_hops,
+        } => {
+            let (sources, targets) = (known(0), known(1));
+            let cut = match sources.is_empty() || targets.is_empty() {
+                false => max_flow_between(
+                    topology, mask, weights, &sources, &targets, direction, max_hops,
+                )
+                .map_err(|e| flow_error(traversal.name(), e))?,
+                true => Default::default(),
+            };
+            let rows: Vec<i64> = cut.edge.iter().map(|&e| edge_row(e) as i64).collect();
+            let capacity = cut.capacity;
+            (
+                rows.len(),
+                vec![
+                    node(cut.src),
+                    node(cut.dst),
+                    int(rows),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(capacity)))),
+                ],
+            )
         }
     };
     searched();

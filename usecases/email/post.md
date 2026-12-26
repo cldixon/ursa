@@ -7,8 +7,7 @@ draft: true
 
 <!-- DRAFT, not polished. Every number comes from
 reports/2026-12-25-cloud-4cpu-16gb-mid-0.17.0-dev.md, a run on SNAP's real files.
-It needs functions from pull request 663, which is not merged. No timings: the
-machine was shared. -->
+It needs functions newer than ursa 0.17.0. No timings: the machine was shared. -->
 
 Draw who emails whom in a large research institution and everyone looks close.
 From the best-connected person, links lead to 964 others in at most four steps.

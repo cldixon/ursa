@@ -1340,7 +1340,7 @@ induced_edges(graph, nodes => …)
 
 ### max_flow
 
-The maximum flow from source to target: one row, max_flow, the most that can be sent when every edge carries at most its capacity. Without a capacity each edge carries 1, so the flow is the number of paths that share no edge. Parallel edges add their capacities; a self-loop carries nothing. min_cut gives the edges that limit it, max_flow_edges the flow on each edge. With direction 'both' an edge carries up to its capacity either way. No row if source or target is not in the graph. Several sources or targets act as one: the flow may leave any source and reach any target. With max_steps, only paths of at most that many edges carry flow (1: direct edges; 2: also through one other node; 3: through two).
+The maximum flow from source to target: one row, max_flow, the most that can be sent when every edge carries at most its capacity. Without a capacity each edge carries 1, so the flow is the number of paths that share no edge. Parallel edges add their capacities; a self-loop carries nothing. min_cut gives the edges that limit it, max_flow_edges the flow on each edge. With direction 'both' an edge carries up to its capacity either way. No row if source or target is not in the graph. Several sources or targets act as one: the flow may leave any source and reach any target. With max_steps, only paths of at most that many edges carry flow (1: direct edges; 2: also through one other node; 3: through two). From 4 on that is a linear program, solved exactly, and the flow can be a fraction when every capacity is whole; one too large to solve is an error.
 
 ```text
 max_flow(graph, source => …, target => …, capacity => NULL, direction => 'out', max_steps => NULL)
@@ -1352,7 +1352,7 @@ max_flow(graph, source => …, target => …, capacity => NULL, direction => 'ou
 | `target` | node ids | `required` | – | The node the flow reaches: an id, or several (a list or a query of one column), any of which the flow may reach. None may be a source. |
 | `capacity` | expression | `NULL` | – | A non-negative capacity per edge; null is 1 per edge. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
-| `max_steps` | integer or NULL | `NULL` | – | Only paths of at most this many edges carry flow: 1 is the direct edges, 2 adds the paths through one other node (nonstop and one-stop), 3 those through two (two-stop). Null, the default, allows any length. Must be at least 1. |
+| `max_steps` | integer or NULL | `NULL` | – | Only paths of at most this many edges carry flow: 1 is the direct edges, 2 adds the paths through one other node (nonstop and one-stop), 3 those through two (two-stop), and so on; min_cut takes at most 3. Null, the default, allows any length, and so does a limit of the number of nodes less 1 or more. Must be at least 1. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
@@ -1364,7 +1364,7 @@ max_flow(graph, source => …, target => …, capacity => NULL, direction => 'ou
 
 ### max_flow_edges
 
-A maximum flow from source to target, edge by edge: one (src, dst, edge, capacity, flow) row per edge that carries flow, edge its row in the edge table, ordered by edge. src and dst are the edge's ends the way the flow runs: as stored for direction 'out', reversed for 'in', and for 'both' whichever way the edge's net flow goes. Each flow is above 0 and at most the capacity; what enters a node leaves it, except at source and target; the flows out of source sum to max_flow. No edge carries flow both ways and no cycle of edges carries flow, so every row is on a route from source to target. Many flows are maximum; this is one, the same every run. Takes several sources or targets and max_steps as max_flow does; within max_steps, each path's edges carry its flow, filled in edge order.
+A maximum flow from source to target, edge by edge: one (src, dst, edge, capacity, flow) row per edge that carries flow, edge its row in the edge table, ordered by edge. src and dst are the edge's ends the way the flow runs: as stored for direction 'out', reversed for 'in', and for 'both' whichever way the edge's net flow goes. Each flow is above 0 and at most the capacity; what enters a node leaves it, except at source and target; the flows out of source sum to max_flow. No edge carries flow both ways and no cycle of edges carries flow, so every row is on a route from source to target. Many flows are maximum; this is one, the same every run. Takes several sources or targets and max_steps as max_flow does; within max_steps, each path's edges carry its flow, filled in edge order. From max_steps => 4 on, flows can be fractions, a cycle can carry flow, and for 'both' an edge used each way is two rows, together within its capacity.
 
 ```text
 max_flow_edges(graph, source => …, target => …, capacity => NULL, direction => 'out', max_steps => NULL)
@@ -1376,7 +1376,7 @@ max_flow_edges(graph, source => …, target => …, capacity => NULL, direction 
 | `target` | node ids | `required` | – | The node the flow reaches: an id, or several (a list or a query of one column), any of which the flow may reach. None may be a source. |
 | `capacity` | expression | `NULL` | – | A non-negative capacity per edge; null is 1 per edge. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
-| `max_steps` | integer or NULL | `NULL` | – | Only paths of at most this many edges carry flow: 1 is the direct edges, 2 adds the paths through one other node (nonstop and one-stop), 3 those through two (two-stop). Null, the default, allows any length. Must be at least 1. |
+| `max_steps` | integer or NULL | `NULL` | – | Only paths of at most this many edges carry flow: 1 is the direct edges, 2 adds the paths through one other node (nonstop and one-stop), 3 those through two (two-stop), and so on; min_cut takes at most 3. Null, the default, allows any length, and so does a limit of the number of nodes less 1 or more. Must be at least 1. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 
@@ -1388,7 +1388,7 @@ max_flow_edges(graph, source => …, target => …, capacity => NULL, direction 
 
 ### min_cut
 
-A minimum cut between source and target: the edges whose removal leaves no path from source to target, of least total capacity. One (src, dst, edge, capacity) row per edge, in the direction the graph stores it, edge its row in the edge table; rows are ordered by edge, and their capacities sum to max_flow. Of the minimum cuts, the one nearest the target, as NetworkX picks it: its edges enter the nodes that still reach the target once the maximum flow is sent. Edges of capacity 0 that cross it are rows too. Takes several sources or targets and max_steps as max_flow does; within max_steps => 2, the cut is the direct edges and, for each node in between, the edges on its lighter side (the side nearer the target on a tie); within 3, the cut nearest the target of the flow over paths of at most three edges.
+A minimum cut between source and target: the edges whose removal leaves no path from source to target, of least total capacity. One (src, dst, edge, capacity) row per edge, in the direction the graph stores it, edge its row in the edge table; rows are ordered by edge, and their capacities sum to max_flow. Of the minimum cuts, the one nearest the target, as NetworkX picks it: its edges enter the nodes that still reach the target once the maximum flow is sent. Edges of capacity 0 that cross it are rows too. Takes several sources or targets and max_steps as max_flow does; within max_steps => 2, the cut is the direct edges and, for each node in between, the edges on its lighter side (the side nearer the target on a tie); within 3, the cut nearest the target of the flow over paths of at most three edges. From 4 on the edges that break every such path are a different, NP-hard problem: an error.
 
 ```text
 min_cut(graph, source => …, target => …, capacity => NULL, direction => 'out', max_steps => NULL)
@@ -1400,7 +1400,7 @@ min_cut(graph, source => …, target => …, capacity => NULL, direction => 'out
 | `target` | node ids | `required` | – | The node the flow reaches: an id, or several (a list or a query of one column), any of which the flow may reach. None may be a source. |
 | `capacity` | expression | `NULL` | – | A non-negative capacity per edge; null is 1 per edge. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
-| `max_steps` | integer or NULL | `NULL` | – | Only paths of at most this many edges carry flow: 1 is the direct edges, 2 adds the paths through one other node (nonstop and one-stop), 3 those through two (two-stop). Null, the default, allows any length. Must be at least 1. |
+| `max_steps` | integer or NULL | `NULL` | – | Only paths of at most this many edges carry flow: 1 is the direct edges, 2 adds the paths through one other node (nonstop and one-stop), 3 those through two (two-stop), and so on; min_cut takes at most 3. Null, the default, allows any length, and so does a limit of the number of nodes less 1 or more. Must be at least 1. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |
 | `exclude_edges` | query | `NULL` | – | Edges to leave out of the graph for this call: a query of two columns, source and destination ids; every edge row from the one to the other goes, in its stored direction. NULL leaves none out. |
 

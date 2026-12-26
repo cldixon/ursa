@@ -20,6 +20,7 @@ mod betweenness;
 mod bfs;
 mod biconnected;
 mod bipartite;
+mod bounded_flow;
 mod brokerage;
 mod brokerage_roles;
 mod centrality;
@@ -115,6 +116,7 @@ pub use bipartite::{
     bipartite_projection, bipartite_sets, max_matching, Matching, NotBipartite, Projection,
     ProjectionMetric,
 };
+pub use bounded_flow::BOUNDED_FLOW_MAX_WORK;
 pub use brokerage::{
     constraint, effective_size, local_bridges, local_bridges_from, local_efficiency, EffectiveSize,
     LocalBridges,
@@ -147,8 +149,8 @@ pub use edge_betweenness::{
 };
 pub use fastrp::{fastrp, FastRpParams};
 pub use flow::{
-    max_flow, max_flow_between, max_flow_edges, max_flow_edges_between, EdgeFlows, FlowError,
-    MaxFlow, MAX_HOPS_SUPPORTED,
+    max_flow, max_flow_between, max_flow_edges, max_flow_edges_between, max_flow_value_between,
+    EdgeFlows, FlowError, MaxFlow, MAX_CUT_HOPS,
 };
 pub use generate::{pairs, EdgeBlocks, EdgeModel, OutOfMemory, Rmat};
 pub use global_cut::{global_min_cut, GlobalMinCut, TooMuchWork, GLOBAL_CUT_MAX_WORK};

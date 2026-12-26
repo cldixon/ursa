@@ -391,9 +391,6 @@ today. Each has an issue:
 
 - **Single-airline routing** ("where can I go from Denver on United alone?"):
   a condition on a quantified edge isn't supported yet (URSA-34).
-- **Capacity beyond two stops**: `max_flow` takes `max_steps => 1`, `2` or
-  `3` (nonstop, one-stop and two-stop capacity, URSA-164), but not four
-  hops or more yet.
 - **Edge betweenness**: which routes carry the most shortest trips (the rest of
   URSA-129).
 - **Reading the raw files**: `read_csv` has no `nullstr` (URSA-35), names
@@ -403,7 +400,8 @@ Found here and fixed since in 0.16.0-dev: what-if sweeps, a graph function
 in a `LATERAL` join running once per airport, with `exclude =>` on the
 traversals too (URSA-131); `stranded_weight` in `articulation_points`, the
 passengers a closure strands (URSA-163); flows between sets of airports and
-within a hop limit (URSA-164); closeness now has the
+within a hop limit (URSA-164), of any number of stops from 0.18
+(URSA-241; `min_cut` still takes at most `max_steps => 3`); closeness now has the
 Wasserman–Faust scaling and a `harmonic` companion (URSA-127); `distances`
 gives kilometres from one airport to all others (URSA-128);
 `articulation_points`, `bridges` and `core_number` (URSA-129, used by

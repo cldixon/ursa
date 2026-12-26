@@ -5,11 +5,9 @@ WITH who AS (
   SELECT src AS id FROM (SELECT DISTINCT src, dst FROM emails)
   GROUP BY src ORDER BY count(*) DESC, src LIMIT 1
 ), heard AS (
-  SELECT 0.0 AS told, * FROM temporal_reach(post, seeds => (SELECT id FROM who), time => sent, start => 0.0)
-  UNION ALL SELECT 0.25, * FROM temporal_reach(post, seeds => (SELECT id FROM who), time => sent, start => 0.25)
-  UNION ALL SELECT 0.5, * FROM temporal_reach(post, seeds => (SELECT id FROM who), time => sent, start => 0.5)
-  UNION ALL SELECT 0.75, * FROM temporal_reach(post, seeds => (SELECT id FROM who), time => sent, start => 0.75)
-  UNION ALL SELECT 0.95, * FROM temporal_reach(post, seeds => (SELECT id FROM who), time => sent, start => 0.95)
+  SELECT s.told, r.*
+  FROM (VALUES (0.0), (0.25), (0.5), (0.75), (0.95)) AS s(told),
+       LATERAL temporal_reach(post, seeds => (SELECT id FROM who), time => sent, start => s.told) r
 ), clock AS (SELECT sent, second / 86400.0 AS day FROM emails GROUP BY sent, second),
 moments AS (
   SELECT h.told, min(c.day) AS day FROM (SELECT DISTINCT told FROM heard) h
