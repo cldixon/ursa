@@ -47,8 +47,9 @@
 use std::sync::Arc;
 
 /// The output type `ursa_functions()` gives `label_propagation`, whose column
-/// holds the labels it is given.
-const LABEL_PROPAGATION_TYPE: &str = "UInt32; the labels' type when labels is given";
+/// holds the labels it is given, or with `synchronous` node ids.
+const LABEL_PROPAGATION_TYPE: &str =
+    "UInt32; the labels' type when labels is given; Int64 or Utf8 when synchronous";
 
 /// The output type `ursa_functions()` gives `neighbors_agg`, whose column's
 /// type depends on `agg` and the values (`kernels::neighbors_agg_type`).

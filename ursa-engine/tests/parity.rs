@@ -430,6 +430,8 @@ async fn sql_matches_the_fixture() {
             Some(_) if function == "describe" => frame
                 .drop_columns(&["n_dropped_edges", "result_cache_bytes"])
                 .unwrap(),
+            // random_walk's start came after the fixture too.
+            _ if function == "random_walk" => frame.drop_columns(&["start"]).unwrap(),
             _ => frame,
         };
         let schema = Arc::new(frame.schema().as_arrow().clone());

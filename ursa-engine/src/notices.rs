@@ -220,6 +220,20 @@ impl Drop for Announcement {
     }
 }
 
+/// What a call says whose `param`, the nodes it starts from, named none
+/// (URSA-226): its answer is empty, or all zeros, for that and not for what
+/// is in the graph. `given` is how many values there were, each of them NULL,
+/// and `from_query` whether a query gave them.
+pub(crate) fn no_seed(function: &str, param: &str, given: usize, from_query: bool) -> String {
+    let what = match (from_query, given) {
+        (true, 0) => "its query returned no rows",
+        (true, _) => "its query returned only NULL",
+        (false, 0) => "the list is empty",
+        (false, _) => "it is NULL",
+    };
+    format!("{function}({param} =>): no seed was given ({what}), so there is nothing to start from")
+}
+
 /// `bytes` for people, in binary units with one decimal: `1.4 GiB`, `512 B`.
 pub fn size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["KiB", "MiB", "GiB", "TiB", "PiB"];

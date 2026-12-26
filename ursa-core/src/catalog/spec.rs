@@ -102,6 +102,10 @@ impl NumberList {
 
 /// The directions every directed function accepts.
 pub const ALL_DIRECTIONS: &[&str] = &["out", "in", "both"];
+/// What `clustering_coefficient` can compute: the undirected coefficient, or
+/// one of two that respect direction, each named by who defined it, as
+/// "directed" alone would not say which.
+const CLUSTERING_MODES: &[&str] = &["undirected", "graphalytics", "fagiolo"];
 /// The output dtypes a float-valued function can emit.
 const DTYPES: &[&str] = &["f64", "f32"];
 /// The neighbour aggregations.
@@ -566,6 +570,16 @@ const TROPHIC_TOL: ParamSpec = param(
      near as rounding allows.",
 )
 .within(Range::at_least(0.0));
+/// `sample` as a number of nodes (URSA-226), beside it on every function
+/// that takes the two; [`FunctionSpec::resolve`] refuses both at once.
+const SAMPLE_SIZE: ParamSpec = param(
+    "sample_size",
+    ParamType::OptionalCount,
+    Value::Null,
+    "Estimate from this many nodes: sample with a count in place of a fraction, so not with \
+     sample. As many as the graph has, or more, is exact, as null is.",
+)
+.within(Range::at_least(1.0));
 /// The way a node reaches others: an edge followed either way would only find
 /// its connected component.
 const REACHING_DIRECTION: ParamSpec = param(
@@ -646,7 +660,8 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                 Value::Float(1e-6),
                 "Converged once an iteration changes the scores by less than tol in total (L1). \
                  NetworkX stops at node count × tol instead, looser as the graph grows; for \
-                 its default scores pass tol => 1e-6 * <node count>.",
+                 its default scores pass tol => 1e-6 * <node count>. 0 runs max_iter iterations, \
+                 without a notice.",
             )
             .within(Range::at_least(0.0)),
             WEIGHT,
@@ -696,12 +711,31 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                   weight, the weighted form (Onnela et al.): each triangle counts by the cube \
                   root of the product of its three edge weights, each over the largest weight, \
                   so a node whose neighbours trade heavily with each other scores higher. A pair \
-                  joined by several rows (or one each way) weighs its smallest.",
-        networkx: Some("nx.clustering(U) (weighted: nx.clustering(U, weight=w))"),
-        params: &[WEIGHT, DTYPE],
+                  joined by several rows (or one each way) weighs its smallest. mode chooses a \
+                  coefficient that respects direction instead.",
+        networkx: Some(
+            "nx.clustering(U) (weighted: nx.clustering(U, weight=w); mode => 'fagiolo': \
+             nx.clustering(G))",
+        ),
+        params: &[
+            WEIGHT,
+            DTYPE,
+            param(
+                "mode",
+                ParamType::Choice(CLUSTERING_MODES),
+                Value::Str("undirected"),
+                "'undirected' ignores direction. 'graphalytics', LDBC Graphalytics' LCC: of the \
+                 ordered pairs of a node's neighbours, in or out, the share joined by an edge \
+                 from the first to the second. 'fagiolo', NetworkX's on a DiGraph: the directed \
+                 triangles through the node over the most its edges could close. The last two \
+                 take no weight.",
+            ),
+        ],
         outputs: &[out("clustering_coefficient", ColumnType::Float64)],
         shape: Shape::PerNode,
-        build: |_| Call::ClusteringCoefficient,
+        build: |v| Call::ClusteringCoefficient {
+            mode: v.str("mode"),
+        },
     },
     FunctionSpec {
         name: "betweenness",
@@ -724,6 +758,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                 "Estimate from this fraction of the sources; null is exact.",
             )
             .within(Range::above_up_to(0.0, 1.0)),
+            SAMPLE_SIZE,
             WEIGHT_AS_DISTANCE,
             SEED,
             DTYPE,
@@ -741,6 +776,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         shape: Shape::PerNode,
         build: |v| Call::Betweenness {
             sample: v.optional_float("sample"),
+            sample_size: v.optional_count("sample_size"),
             seed: v.seed("seed"),
             direction: v.direction("direction"),
             normalized: v.bool("normalized"),
@@ -775,6 +811,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                  large to search from every node; a notice states the error. null is exact.",
             )
             .within(Range::above_up_to(0.0, 1.0)),
+            SAMPLE_SIZE,
             SEED,
         ],
         outputs: &[out("closeness", ColumnType::Float64)],
@@ -783,6 +820,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             direction: v.direction("direction"),
             wf_improved: v.bool("wf_improved"),
             sample: v.optional_float("sample"),
+            sample_size: v.optional_count("sample_size"),
             seed: v.seed("seed"),
         },
     },
@@ -793,11 +831,28 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                   normalised. An unreached node adds nothing, so it needs no correction on a \
                   disconnected graph; a node that reaches nothing scores 0.",
         networkx: Some("nx.harmonic_centrality(G.reverse()) (in: on G; both: on U)"),
-        params: &[WEIGHT_AS_DISTANCE, DIRECTION_ALL],
+        params: &[
+            WEIGHT_AS_DISTANCE,
+            DIRECTION_ALL,
+            param(
+                "sample",
+                ParamType::OptionalFloat,
+                Value::Null,
+                "Estimate from the distances to this fraction of the nodes, scaled up to all of \
+                 them, for a graph too large to search from every node; a notice states the \
+                 error. null is exact.",
+            )
+            .within(Range::above_up_to(0.0, 1.0)),
+            SAMPLE_SIZE,
+            SEED,
+        ],
         outputs: &[out("harmonic", ColumnType::Float64)],
         shape: Shape::PerNode,
         build: |v| Call::Harmonic {
             direction: v.direction("direction"),
+            sample: v.optional_float("sample"),
+            sample_size: v.optional_count("sample_size"),
+            seed: v.seed("seed"),
         },
     },
     FunctionSpec {
@@ -807,7 +862,9 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                   neighbours hold, reading edges as undirected, until no label changes; a label \
                   is a node's number, and a node with no edge keeps its own. Given labels, the \
                   known labels of some nodes, it says what the network makes of the others: the \
-                  column holds those labels, in their own type, NULL for a node no label reaches.",
+                  column holds those labels, in their own type, NULL for a node no label reaches. \
+                  With synchronous => true it is LDBC Graphalytics' CDLP, and a label is a \
+                  node's id.",
         networkx: Some(
             "nx.community.label_propagation_communities(U) (weight: \
              nx.community.asyn_lpa_communities(U, weight=...)) (igraph, with labels: \
@@ -844,6 +901,16 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                 "With labels: whether a node keeps the label it was given (true) or can be \
                  outvoted by its neighbours (false). Not read without labels.",
             ),
+            param(
+                "synchronous",
+                ParamType::Bool,
+                Value::Bool(false),
+                "Every node takes, all at once, the label most of its neighbours held after the \
+                 round before, the smallest id of a tie, for max_iter rounds or until none \
+                 changes: LDBC Graphalytics' CDLP. A neighbour joined both ways votes twice. \
+                 The column holds node ids. seed and parallel are not read, and labels cannot \
+                 be given.",
+            ),
         ],
         outputs: &[out("label_propagation", ColumnType::UInt32)],
         shape: Shape::PerNode,
@@ -852,6 +919,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             seed: v.seed("seed"),
             parallel: v.bool("parallel"),
             fixed: v.bool("fixed"),
+            synchronous: v.bool("synchronous"),
         },
     },
     FunctionSpec {
@@ -1031,6 +1099,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                 "Estimate from this fraction of the sources; null is exact.",
             )
             .within(Range::above_up_to(0.0, 1.0)),
+            SAMPLE_SIZE,
             WEIGHT_AS_DISTANCE,
             SEED,
             DIRECTION_ALL,
@@ -1045,6 +1114,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         shape: Shape::PerEdge,
         build: |v| Call::EdgeBetweenness {
             sample: v.optional_float("sample"),
+            sample_size: v.optional_count("sample_size"),
             seed: v.seed("seed"),
             direction: v.direction("direction"),
             normalized: v.bool("normalized"),
@@ -1220,7 +1290,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                 ParamType::Float,
                 Value::Float(1e-6),
                 "Converged once a round changes the scores by less than tol in total (L1). \
-                 NetworkX's stop is node count × tol.",
+                 NetworkX's stop is node count × tol. 0 runs max_iter rounds, without a notice.",
             )
             .within(Range::at_least(0.0)),
             WEIGHT,
@@ -1268,7 +1338,8 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                 ParamType::Float,
                 Value::Float(1e-6),
                 "Converged once a round changes the (unscaled) scores by less than tol in total \
-                 (L1). NetworkX's stop is node count × tol.",
+                 (L1). NetworkX's stop is node count × tol. 0 runs max_iter rounds, without a \
+                 notice.",
             )
             .within(Range::at_least(0.0)),
             WEIGHT,
@@ -1371,7 +1442,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
                 ParamType::Float,
                 Value::Float(1e-8),
                 "Converged once a round changes the hub scores by less than tol in total (L1), \
-                 as NetworkX's hits stops.",
+                 as NetworkX's hits stops. 0 runs max_iter rounds, without a notice.",
             )
             .within(Range::at_least(0.0)),
             WEIGHT,

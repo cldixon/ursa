@@ -1303,7 +1303,7 @@ fn ursa_functions_lists_the_catalog() {
 {\"name\":\"max_iter\",\"type\":\"integer\",\"default\":\"100\",\"choices\":[],\
 \"range\":\"at least 1\",\"doc\":\"Iteration cap; a run that reaches it before converging says so in a notice.\"},\
 {\"name\":\"tol\",\"type\":\"number\",\"default\":\"1e-6\",\"choices\":[],\
-\"range\":\"at least 0\",\"doc\":\"Converged once an iteration changes the scores by less than tol in total (L1). NetworkX stops at node count × tol instead, looser as the graph grows; for its default scores pass tol => 1e-6 * <node count>.\"},\
+\"range\":\"at least 0\",\"doc\":\"Converged once an iteration changes the scores by less than tol in total (L1). NetworkX stops at node count × tol instead, looser as the graph grows; for its default scores pass tol => 1e-6 * <node count>. 0 runs max_iter iterations, without a notice.\"},\
 {\"name\":\"weight\",\"type\":\"expression\",\"default\":\"NULL\",\"choices\":[],\
 \"range\":null,\"doc\":\"A non-negative weight per edge; null is unweighted.\"},\
 {\"name\":\"direction\",\"type\":\"string\",\"default\":\"'out'\",\"choices\":[\"out\",\"in\",\"both\"],\
@@ -1333,17 +1333,17 @@ degree,algorithm,5,out in both
 pagerank,algorithm,8,out in both
 connected_components,algorithm,4,\"\"
 triangle_count,algorithm,3,\"\"
-clustering_coefficient,algorithm,4,\"\"
-betweenness,algorithm,9,out in both
-closeness,algorithm,8,out in both
-harmonic,algorithm,5,out in both
-label_propagation,algorithm,9,\"\"
+clustering_coefficient,algorithm,5,\"\"
+betweenness,algorithm,10,out in both
+closeness,algorithm,9,out in both
+harmonic,algorithm,8,out in both
+label_propagation,algorithm,10,\"\"
 louvain,algorithm,9,\"\"
 leiden,algorithm,7,\"\"
 articulation_points,algorithm,5,\"\"
 bridges,algorithm,3,\"\"
 biconnected_components,algorithm,3,\"\"
-edge_betweenness,algorithm,8,out in both
+edge_betweenness,algorithm,9,out in both
 spanning_tree,algorithm,5,\"\"
 core_number,algorithm,3,\"\"
 edge_support,algorithm,3,\"\"
@@ -1393,7 +1393,7 @@ min_cut,traversal,7,out in both
 node_connectivity,traversal,5,out in both
 min_node_cut,traversal,5,out in both
 global_min_cut,traversal,3,\"\"
-personalized_pagerank,traversal,8,out in both
+personalized_pagerank,traversal,9,out in both
 topological_sort,traversal,3,out in
 find_cycle,traversal,3,\"\"
 longest_path,traversal,4,out in
@@ -1413,7 +1413,7 @@ betweenness_subset,traversal,6,out in both
 edge_betweenness_subset,traversal,6,out in both
 group_betweenness,traversal,6,out in both
 maximal_cliques,traversal,4,\"\"
-rewire,traversal,5,out both
+rewire,traversal,7,out both
 temporal_reach,traversal,7,out in both
 earliest_arrival,traversal,11,out in both
 cascade,traversal,8,out in both
@@ -1423,6 +1423,7 @@ influence_maximization,traversal,8,out in both
 voterank,traversal,4,out in both
 closeness_top_k,traversal,6,out in both
 harmonic_top_k,traversal,5,out in both
+brokerage_roles,traversal,3,\"\"
 algorithms,combinator,3,\"\"
 erdos_renyi,generator,5,\"\"
 barabasi_albert,generator,3,\"\"
@@ -1431,7 +1432,7 @@ rmat,generator,6,\"\"
 stochastic_block_model,generator,4,\"\"
 weakly_connected_component,algorithm,3,\"\"
 strongly_connected_component,algorithm,3,\"\"
-local_clustering_coefficient,algorithm,4,\"\"
+local_clustering_coefficient,algorithm,5,\"\"
 "
     );
     assert_eq!(

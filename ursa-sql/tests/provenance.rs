@@ -130,7 +130,7 @@ async fn traversals_say_what_their_columns_are() {
             ),
             (
                 "SELECT * FROM random_walk(karate, seeds => [0], steps => 2)",
-                "walk_id: walk karate\nstep: step karate\nid: node karate members",
+                "walk_id: walk karate\nstep: step karate\nid: node karate members\nstart:",
             ),
             // No rows, the same schema.
             (

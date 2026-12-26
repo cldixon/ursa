@@ -39,9 +39,9 @@ What there is:
 
 - **Centrality:** `pagerank`, `degree`, `strength` (weighted degree), `betweenness`, `closeness`, `harmonic`, `eigenvector`, `katz`, `hits` (hubs and authorities), and `edge_betweenness` for edges (below). `closeness_top_k` and `harmonic_top_k` find only the highest scores, on graphs too large to score every node ([below](#the-most-central-nodes-of-a-large-graph)). `betweenness_subset` and `edge_betweenness_subset` count only the paths between two sets of nodes, and `group_betweenness` scores a set as one ([below](#betweenness-between-two-sets)). [Normalized scores](#normalized-scores) compare across graphs.
 - **Communities and components:** `leiden`, `louvain`, `label_propagation` and `connected_components`, and two that score communities from anywhere, `modularity` and `community_stats` ([below](#communities)).
-- **Structure:** `triangle_count`, `clustering_coefficient` (weighted too) and `avg_neighbor_degree`.
+- **Structure:** `triangle_count`, `clustering_coefficient` (weighted too, and [with direction](#clustering-that-reads-direction)) and `avg_neighbor_degree`.
 - **Dense groups:** `edge_support` and `truss_number` for edges, `core_number` for nodes, and `maximal_cliques` ([below](#dense-groups)).
-- **Brokers and gaps:** `constraint`, `effective_size` and `local_efficiency` for nodes, and `local_bridges` for edges ([below](#structural-holes-and-local-bridges)).
+- **Brokers and gaps:** `constraint`, `effective_size` and `local_efficiency` for nodes, and `local_bridges` for edges ([below](#structural-holes-and-local-bridges)); `brokerage_roles`, what kind of go-between each node is among groups you give ([below](#brokerage-roles-between-groups)).
 - **Scheduling:** `coloring`, a colour (a time slot, a worker) for each node such that no two joined nodes share one, and `independent_set`, nodes no two of which are joined ([below](#colouring-and-independent-sets)).
 - **Backbone:** `spanning_tree`, the lightest or heaviest edges that keep the graph connected (below).
 - **Weak points:** `articulation_points`, `bridges`, `biconnected_components` (the parts no single node can split), `core_number`, `robustness`, the network's attack curve, and `global_min_cut`, the lightest set of edges that holds the whole graph together (below).
@@ -81,7 +81,7 @@ ursa: diameter() followed out-edges, the default direction, and no edge of karat
 
 Pass `direction => 'out'` to keep the directed answer without the notice.
 
-Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `leiden`, `label_propagation`, `modularity`, `community_stats`, `articulation_points`, `bridges`, `biconnected_components`, `global_min_cut`, `algebraic_connectivity`, `fiedler`, `spanning_tree`, `core_number`, `edge_support`, `truss_number`, `maximal_cliques`, `constraint`, `effective_size`, `local_efficiency`, `local_bridges`, `coloring`, `independent_set`, `robustness` and `rich_club` read the graph as undirected. `hits`, `reciprocity`, `node_reciprocity`, `directed_triangles`, `dyad_census`, `triad_census`, `trophic_level`, `trophic_incoherence` and `flow_hierarchy` read each edge the way it is stored. `reaching_centrality` and `global_reaching_centrality` take `'out'` or `'in'`, not `'both'`.
+Some algorithms only make sense one way and take no `direction`: `triangle_count`, `clustering_coefficient`, `transitivity`, `louvain`, `leiden`, `label_propagation`, `modularity`, `community_stats`, `articulation_points`, `bridges`, `biconnected_components`, `global_min_cut`, `algebraic_connectivity`, `fiedler`, `spanning_tree`, `core_number`, `edge_support`, `truss_number`, `maximal_cliques`, `constraint`, `effective_size`, `local_efficiency`, `local_bridges`, `coloring`, `independent_set`, `robustness` and `rich_club` read the graph as undirected (`clustering_coefficient` has a `mode` that does not, [below](#clustering-that-reads-direction)). `hits`, `reciprocity`, `node_reciprocity`, `directed_triangles`, `dyad_census`, `triad_census`, `brokerage_roles`, `trophic_level`, `trophic_incoherence` and `flow_hierarchy` read each edge the way it is stored. `reaching_centrality` and `global_reaching_centrality` take `'out'` or `'in'`, not `'both'`.
 
 ## Weights
 
@@ -262,6 +262,40 @@ The column holds your labels, in their own type: strings, numbers, booleans, dat
 - **A node no label reaches is NULL.** That is a node with no edge, or on a component where nothing is known. (igraph gives such nodes new labels of their own.)
 - **`weight`** makes a neighbour's vote count the weight of its edge, with or without `labels`. An edge of weight 0 casts no vote. Parallel edges vote once each, and a self-loop is two votes for the node's own label.
 
+### Labels in rounds, as LDBC Graphalytics defines them
+
+`label_propagation` moves the nodes one after another, in an order drawn from the seed, so another library's labels will not equal Ursa's. `synchronous => true` runs the version with one right answer, the CDLP of the LDBC Graphalytics benchmark. Every node starts with its own id as its label. In each round all nodes at once take the label most of their neighbours had after the round before, and of several tied the smallest:
+
+```sql
+SELECT label_propagation AS label, count(*) AS characters
+FROM label_propagation(lesmis, synchronous => true, max_iter => 10)
+GROUP BY label
+ORDER BY characters DESC, label;
+```
+
+```text
+┌──────────────┬────────────┐
+│    label     │ characters │
+│     Utf8     │   Int64    │
+├──────────────┼────────────┤
+│ Babet        │         41 │
+│ Bahorel      │         14 │
+│ Blacheville  │          7 │
+│ Champtercier │          7 │
+│ Bamatabois   │          6 │
+│ Anzelma      │          1 │
+│ Myriel       │          1 │
+└──────────────┴────────────┘
+```
+
+- **The column holds node ids**, in the ids' own type, where the default's holds a `UInt32` number. The smallest label is the smallest id: numbers by value, strings in the order `ORDER BY id` gives.
+- **Pass `max_iter`.** The labels depend on the number of rounds, and Graphalytics sets one for each graph. The rounds need not settle: two nodes joined only to each other swap labels for ever. The default is 100, or the first round that changes nothing, and a run still changing then says so in a notice.
+- **Every row votes at both its ends**, so a neighbour joined both ways votes twice, as Graphalytics has it on a directed graph, and so does each of two parallel rows. A self-loop is two votes for the node's own label. For Graphalytics' undirected graphs, storing each edge once or both ways gives the same labels.
+- **A node with no edge keeps its own id**, and labels never leave a component.
+- **`weight`** counts votes by the edge's weight, which Graphalytics does not do. `labels` cannot be given with `synchronous => true`, and `seed`, `parallel` and `fixed` change nothing: there is no order to draw.
+
+To group nodes, prefer `leiden`; use this one to compare with another system, or to get the same labels from any engine.
+
 ### Finer communities, and yesterday's
 
 `louvain` works in levels: it groups the nodes, then groups the groups, until nothing gains. It returns the last level. `level => 0` returns the first and finest, `level => 1` the next, and each level's communities are unions of the one before's, so together they are a hierarchy:
@@ -333,7 +367,7 @@ Unscaled, every member that reaches only its own contacts (all at distance 1) sc
 
 ## Closeness on a large graph
 
-`closeness` searches from every node, which on a graph of millions of nodes takes hours. `sample => 0.001` searches from one node in a thousand instead, and estimates every node's score from its distances to those. `sample` and `seed` are as in `betweenness`: a fraction above 0 and at most 1, and the same `seed` picks the same nodes. Here is the estimate from half of the characters of Les Misérables beside the exact score:
+`closeness` searches from every node, which on a graph of millions of nodes takes hours. `sample => 0.001` searches from one node in a thousand instead, and estimates every node's score from its distances to those. `sample` and `seed` are as in `betweenness`: a fraction above 0 and at most 1, and the same `seed` picks the same nodes. On a large graph a number of nodes is easier to reason about: `sample_size => 1000` searches from 1,000 nodes, and is exact where the graph has no more than that. `betweenness`, `edge_betweenness`, `closeness` and `harmonic` take either one, not both. Here is the estimate from half of the characters of Les Misérables beside the exact score:
 
 ```sql
 SELECT e.id, round(e.closeness, 3) AS exact, round(s.closeness, 3) AS estimate
@@ -361,11 +395,41 @@ A notice states the error:
 ursa: closeness() is an estimate from 39 of 77 nodes: at 95% confidence, a node that reaches all 39 has its average distance within 1.69 of the exact one (33.9% of 5, the longest distance found), one that reaches a quarter of them within twice that, and the share of the nodes each reaches is within 33.9 points; a larger sample is closer
 ```
 
-- **The error follows the number of nodes sampled**, hardly the size of the graph, so a larger graph needs a smaller fraction: of 300 million nodes, `sample => 0.000003` is 900. Four times the sample halves the error. The bound covers every node at once and most are much closer (Hoeffding's inequality, as in Eppstein and Wang, *Fast Approximation of Centrality*, 2004). It takes the longest distance found for the longest in the graph.
+- **The error follows the number of nodes sampled**, hardly the size of the graph, so give a number of nodes on a large one: `sample_size => 1000` does as well on 300 million nodes as on 3 million. Four times the sample halves the error. The bound covers every node at once and most are much closer (Hoeffding's inequality, as in Eppstein and Wang, *Fast Approximation of Centrality*, 2004). It takes the longest distance found for the longest in the graph.
 - **On a graph that is not connected**, or along the direction of its edges, a node may reach only some of the sampled nodes. Its score then rests on fewer distances, and a node that reaches only a handful of the graph can be far off: 0 if none of them was sampled, many times too high if one was. Its score is low either way, far below the most central.
 - **Close scores can swap places.** On a network where most of the leading scores are within a percent or two of each other, a sample of 1,000 finds about two thirds of the exact top 100. To rank the most central nodes, take more candidates from the estimate than you need.
 
 `sample => 1.0` is the exact score, without a notice.
+
+`harmonic` takes `sample`, `sample_size` and `seed` too, and draws the same nodes for them. Its estimate is the sum of `1 / distance` over the sampled nodes, times the number of nodes over the number sampled:
+
+```sql
+SELECT e.id, round(e.harmonic, 1) AS exact, round(s.harmonic, 1) AS estimate
+FROM harmonic(lesmis, direction => 'both') AS e
+JOIN harmonic(lesmis, direction => 'both', sample_size => 40, seed => 1) AS s ON s.id = e.id
+ORDER BY exact DESC, e.id
+LIMIT 4;
+```
+
+```text
+┌──────────┬─────────┬──────────┐
+│    id    │  exact  │ estimate │
+│   Utf8   │ Float64 │ Float64  │
+├──────────┼─────────┼──────────┤
+│ Valjean  │    55.7 │     56.5 │
+│ Gavroche │    46.0 │     46.2 │
+│ Marius   │    45.8 │     44.6 │
+│ Javert   │    44.5 │     47.8 │
+└──────────┴─────────┴──────────┘
+```
+
+```text
+ursa: harmonic() is an estimate from 40 of 77 nodes: at 95% confidence, every score is within 24.4 of the exact one (31.7% of 77, the number of nodes); a larger sample is closer
+```
+
+- **It is right on average for every node**: over many seeds the mean of the estimates is the exact score, whatever the graph's pieces and whichever way its edges run. An isolated node, or one whose edges all run the wrong way, scores 0, as it does exactly.
+- **The bound is one number for all the nodes**, a share of the largest score there could be: every node at distance 1, or with a weight at the shortest distance found. So it says much about the central nodes and little about those with low scores: a node that reaches a handful of others is 0 when none of them is drawn, and too high when one is.
+- **All the scores share the scale.** When by chance the sample holds more isolated nodes than its share, every score is low by the same factor, and the ranking is not affected.
 
 ### The most central nodes of a large graph
 
@@ -552,16 +616,18 @@ A function whose default gives an answer that is not final says so in a notice: 
   ursa: pagerank() did not converge in 100 iterations (max_iter => 100), so its scores are approximate; pass a larger max_iter, such as max_iter => 1000
   ```
 
-- **`personalized_pagerank`** stops as `pagerank` does, with the same notice.
+- **`personalized_pagerank`** stops as `pagerank` does, with the same notice (one, however many seeds, with `per_seed => true`).
 - **`hits`** stops once a round changes the hub scores by less than `tol` (1e-8) in total, NetworkX's own stop, or at `max_iter => 100` rounds, with the same notice.
 - **`eigenvector`** and **`katz`** stop as `pagerank` does, once a round changes the scores by less than `tol` (1e-6) in total, or at `max_iter => 1000` rounds, with the same notice. NetworkX's stop is again node count × `tol`.
 - **`trophic_level`** and **`trophic_incoherence`** stop once every level is within `tol` (1e-12) times the largest of the exact one, or at `max_iter => 1000` iterations, with the same notice. They also say how many nodes have no level ([below](#how-hierarchical-is-it)).
 - **`algebraic_connectivity`** and **`fiedler`** stop once the residual `|Lx - ax|` is at most `tol` (1e-6) times the eigenvalue `a`, or at `max_iter => 1000` iterations, with the same notice. Stopped early, the value is too large, never too small.
-- **`label_propagation`** sweeps until a sweep changes no label, or `max_iter => 100` sweeps, with the same notice if labels are still changing. The first spread of known `labels` is not a sweep, and always finishes.
+- **`label_propagation`** sweeps until a sweep changes no label, or `max_iter => 100` sweeps, with the same notice if labels are still changing. With `synchronous => true` more rounds may never settle it ([above](#labels-in-rounds-as-ldbc-graphalytics-defines-them)). The first spread of known `labels` is not a sweep, and always finishes.
 - **`diameter`** is exact by default when a breadth-first search from every node takes at most 2^30 node and edge visits (every graph of up to 4,096 nodes and 258,000 edges, more nodes on sparser graphs). On a larger graph it is a lower bound from 128 sources, with a notice that says so; `approximate => false` gives the exact diameter on any graph, and `approximate => true` always gives the bound, without a notice.
 - **`reaching_centrality`** and **`global_reaching_centrality`** are exact by default unless that could take more than 2^36 node and edge visits; then they are an estimate from 4,096 nodes, with a notice. `sample => 1.0` is always exact.
 
-An answer that is approximate because you asked for it, such as `betweenness(sample => 0.1)` or `avg_path_length(sample => 0.1)`, has no notice. `closeness(sample => 0.1)` is the exception: its notice states [how far off it may be](#closeness-on-a-large-graph).
+**A fixed number of iterations**, such as the ten rounds of LDBC Graphalytics' PageRank, is `tol => 0`: `pagerank(g, max_iter => 10, tol => 0)`. No change is below 0, so the run always does `max_iter` rounds, and as that is what you asked for it has no notice. The same goes for `personalized_pagerank`, `hits`, `eigenvector` and `katz` (which still says when its scores grow without bound). It does not for `trophic_level`, `trophic_incoherence`, `algebraic_connectivity` and `fiedler`: with `tol => 0` they stop once rounding allows no better, so one that reaches `max_iter` first is not done, and says so.
+
+An answer that is approximate because you asked for it, such as `betweenness(sample => 0.1)` or `avg_path_length(sample => 0.1)`, has no notice. `closeness` and `harmonic` with a `sample` or a `sample_size` are the exception: the notice states [how far off they may be](#closeness-on-a-large-graph).
 
 ## Aggregate over neighbours
 
@@ -738,6 +804,62 @@ ORDER BY span;
 `local_efficiency` and `local_bridges` read the graph as undirected and simple: one edge for each pair of nodes, however many rows join them, and no self-loops. So two rows the same way between two parts are one local bridge of NULL span, where `bridges` counts two edges and neither a bridge. Every measure looks only around a node or an edge, so a graph in several components needs no care: each gets the values it would have alone.
 
 `constraint`, `effective_size` and `local_efficiency` run inside `algorithms`; `local_bridges`, whose rows are edges, runs on its own. The first two read every triangle from each of its corners, both ways round, so on a large graph with big hubs they take many times as long as `triangle_count`. `local_efficiency` searches among the neighbours of every node, which is slow at a hub of many thousands, and `local_bridges` searches the graph around every edge it returns, which is slow on a large graph with few triangles; `edge_support(g)` with `WHERE support = 0` gives the same edges without their spans.
+
+## Brokerage roles between groups
+
+A department, a country, a party: when the nodes are in groups you know, a go-between can be named by whom it stands between. `brokerage_roles` counts, for each node `b`, the chains `a -> b -> c` in which `a` has no edge to `c`, so that what passes between them passes through someone like `b` (Gould and Fernandez 1989). Each chain counts once, in one of five columns, by the groups of the three:
+
+| Column           | `a -> b -> c`                                                                                  |
+| ---------------- | ---------------------------------------------------------------------------------------------- |
+| `coordinator`    | all three in one group                                                                         |
+| `itinerant`      | `a` and `c` in one group, `b` in another (also called a consultant)                            |
+| `gatekeeper`     | `b` and `c` in one group, `a` in another: `b` decides what comes in                            |
+| `representative` | `a` and `b` in one group, `c` in another: `b` speaks for the group                             |
+| `liaison`        | three different groups                                                                         |
+
+`total` is their sum. `groups` is a query of each node's id and its group, of any type. Here requests go from person to person, in three teams:
+
+```sql
+CREATE VIEW staff AS SELECT * FROM (VALUES
+  ('ana', 'sales'), ('ben', 'sales'), ('cho', 'legal'),
+  ('dev', 'legal'), ('eli', 'build'), ('fay', 'build')
+) AS t(name, team);
+CREATE VIEW requests AS SELECT * FROM (VALUES
+  ('ana', 'ben'), ('ben', 'cho'), ('cho', 'dev'), ('cho', 'eli'),
+  ('dev', 'eli'), ('eli', 'fay'), ('cho', 'ana')
+) AS t(asker, asked);
+CREATE PROPERTY GRAPH office
+  VERTEX TABLES (staff KEY (name))
+  EDGE TABLES (requests SOURCE KEY (asker) DESTINATION KEY (asked));
+
+SELECT id, team, coordinator, itinerant, gatekeeper, representative, liaison, total
+FROM brokerage_roles(office, groups => (SELECT name, team FROM staff)) r
+JOIN staff ON name = id
+ORDER BY total DESC, id;
+```
+
+```text
+┌──────┬───────┬─────────────┬───────────┬────────────┬────────────────┬─────────┬───────┐
+│  id  │ team  │ coordinator │ itinerant │ gatekeeper │ representative │ liaison │ total │
+│ Utf8 │ Utf8  │    Int64    │   Int64   │   Int64    │     Int64      │  Int64  │ Int64 │
+├──────┼───────┼─────────────┼───────────┼────────────┼────────────────┼─────────┼───────┤
+│ cho  │ legal │           0 │         1 │          1 │              0 │       1 │     3 │
+│ eli  │ build │           0 │         0 │          2 │              0 │       0 │     2 │
+│ ana  │ sales │           0 │         0 │          1 │              0 │       0 │     1 │
+│ ben  │ sales │           0 │         0 │          0 │              1 │       0 │     1 │
+│ dev  │ legal │           0 │         0 │          0 │              0 │       0 │     0 │
+│ fay  │ build │           0 │         0 │          0 │              0 │       0 │     0 │
+└──────┴───────┴─────────────┴───────────┴────────────┴────────────────┴─────────┴───────┘
+```
+
+`cho` passes sales' requests on, to a colleague (gatekeeper), to the builders (liaison) and back to sales (itinerant). That `cho` asks both `dev` and `eli` is why `dev` brokers nothing: `cho` reaches `eli` without `dev`.
+
+- **It reads each edge the way it is stored**, and counts chains of three different nodes. An edge back, from `c` to `a`, closes nothing. For an undirected graph, store every edge both ways: each chain then counts once from either end, so `gatekeeper` equals `representative`, and `total` is twice the number of pairs of neighbours not joined to each other.
+- **It is unweighted.** Rows that repeat an edge are one edge, and self-loops are left out.
+- **A node without a group**, one the query leaves out or gives NULL, has NULL in every column, and no chain with it at either end is counted for anyone. A notice says how many nodes have none.
+- **A node that brokers nothing has 0**, an isolated one included. A chain lies within one component, so a graph in several gives each node what it would have alone.
+
+The counts grow with a node's in-degree times its out-degree, so compare roles as shares of `total`, or nodes of like degree. The counts say nothing about chance: a large group makes more coordinators whoever is in it, which is what the paper's normalized scores correct for, and Ursa does not compute those. `brokerage_roles` runs on its own, not inside `algorithms`.
 
 ## Colouring and independent sets
 
@@ -1137,7 +1259,7 @@ ORDER BY r;
 
 ### Edge betweenness
 
-`edge_betweenness` scores edges instead of nodes: for each edge, how many pairs of nodes have their shortest paths along it, a pair with several shortest paths split evenly over them (NetworkX's `edge_betweenness_centrality`, unnormalized). The busiest edges are the ones a network leans on, often bridges between groups. It returns one row per edge, `src`, `dst` and `edge` as `bridges` does, then the score, in edge-table order. It takes `weight`, `sample`, `seed` and `direction` as `betweenness` does. With `direction => 'both'` an edge stored both ways is one edge, named by its first row; otherwise every row is its own edge, so two rows the same way share their pairs. In the karate club, the busiest ties run from the instructor, node 0:
+`edge_betweenness` scores edges instead of nodes: for each edge, how many pairs of nodes have their shortest paths along it, a pair with several shortest paths split evenly over them (NetworkX's `edge_betweenness_centrality`, unnormalized). The busiest edges are the ones a network leans on, often bridges between groups. It returns one row per edge, `src`, `dst` and `edge` as `bridges` does, then the score, in edge-table order. It takes `weight`, `sample`, `sample_size`, `seed` and `direction` as `betweenness` does. With `direction => 'both'` an edge stored both ways is one edge, named by its first row; otherwise every row is its own edge, so two rows the same way share their pairs. In the karate club, the busiest ties run from the instructor, node 0:
 
 ```sql
 SELECT src, dst, edge, round(edge_betweenness, 2) AS edge_betweenness
@@ -1393,7 +1515,7 @@ The members with more than 8 friends are only partly friends with each other, an
 
 ## Directed patterns: reciprocity, dyads and triads
 
-Triangles, clustering and transitivity ignore direction. Where direction is the point (who follows whom, who pays whom, what cites what), these functions read it. Here six accounts follow each other, some of them back:
+`triangle_count` and `transitivity` ignore direction, and so does `clustering_coefficient` by default. Where direction is the point (who follows whom, who pays whom, what cites what), these functions read it. Here six accounts follow each other, some of them back:
 
 ```sql
 CREATE VIEW follows AS SELECT * FROM (VALUES
@@ -1438,6 +1560,44 @@ ORDER BY r.id;
 ```
 
 A triangle here is a set of three edges, one between each two of three nodes. So two nodes linked both ways make two of every triangle they close, one with each edge, and three nodes all linked both ways are in 2 cycles and 6 feed-forward triangles. Each triangle counts once at each of its nodes: `sum(cycles) / 3` is the number in the graph.
+
+### Clustering that reads direction
+
+There is no single directed clustering coefficient, so `clustering_coefficient` takes a `mode` named for whose it is. A value `'directed'` would leave open which:
+
+- **`'undirected'`**, the default, drops the directions: the share of the pairs of a node's neighbours that are joined.
+- **`'graphalytics'`** is the LCC of LDBC Graphalytics on a directed graph: of the ordered pairs of a node's neighbours, whichever way it is joined to them, the share with an edge from the first to the second. Only the edges between the neighbours are read by direction.
+- **`'fagiolo'`** is NetworkX's `clustering(G)` on a `DiGraph` (Fagiolo 2007): the directed triangles through the node, over the most that its own edges could close. Every edge is read by direction.
+
+```sql
+SELECT u.id, round(u.clustering_coefficient, 3) AS undirected,
+       round(g.clustering_coefficient, 3) AS graphalytics,
+       round(f.clustering_coefficient, 3) AS fagiolo
+FROM clustering_coefficient(social) u
+JOIN clustering_coefficient(social, mode => 'graphalytics') g ON g.id = u.id
+JOIN clustering_coefficient(social, mode => 'fagiolo') f ON f.id = u.id
+ORDER BY u.id;
+```
+
+```text
+┌──────┬────────────┬──────────────┬─────────┐
+│  id  │ undirected │ graphalytics │ fagiolo │
+│ Utf8 │  Float64   │   Float64    │ Float64 │
+├──────┼────────────┼──────────────┼─────────┤
+│ ana  │      0.333 │        0.167 │   0.167 │
+│ ben  │        1.0 │          0.5 │     0.5 │
+│ cho  │        1.0 │          1.0 │     1.0 │
+│ dev  │        1.0 │          0.5 │     0.5 │
+│ eli  │      0.333 │        0.167 │   0.167 │
+│ fay  │        0.0 │          0.0 │     0.0 │
+└──────┴────────────┴──────────────┴─────────┘
+```
+
+The two directed ones happen to agree here. `'fagiolo'` doubles a triangle for each of the node's own links in it that runs both ways, so they can part: without the edge from `ana` to `eli`, `ana` has 0.167 by Graphalytics and 0.2 by Fagiolo.
+
+Where every edge is stored both ways all three are equal. On an undirected graph stored once per edge, use the default: the other two would read each edge as one way and give half. All three count rows that repeat an edge as one, leave out self-loops, and give 0 to a node with fewer than two neighbours, an isolated one included. The two directed modes take no `weight`, which is an error with them.
+
+### Dyads and triads
 
 The censuses count every pair and every triple of nodes by how they are linked. `dyad_census` returns three rows, the pairs that are `mutual` (an edge each way), `asymmetric` (one way only) and `null` (no edge), as igraph's `dyad_census`:
 
@@ -2034,7 +2194,7 @@ SELECT * FROM temporal_reach(ledger, seeds => 'Ada', time => day);
 
 - **Times** can be numbers, dates, timestamps or times of day, from a column or an expression over the edge table, and `arrival` is of the same type (a decimal is read as a double). Text is an error: `CAST` it. So is a NULL time, as a NULL weight is; leave such rows out in the view the graph is defined over. A time of day does not wrap at midnight.
 - **Equal times can follow each other**, as Ben's and Dee's transfers of 4 March do, whatever order the table has them in. A date cannot say which came first; a timestamp can.
-- **`start` and `end`** bound the edges used, both inclusive: `start => '2026-03-03'` asks where the money that Ada held on 3 March could go. They are constants: `DATE '…'`, `TIMESTAMP '…'`, a string that reads as one, or a number where the times are numbers. A date is its midnight, so over timestamps `end => '2026-03-31'` leaves out what happened during that day.
+- **`start` and `end`** bound the edges used, both inclusive: `start => '2026-03-03'` asks where the money that Ada held on 3 March could go. Each is one value: `DATE '…'`, `TIMESTAMP '…'`, a string that reads as one, or a number where the times are numbers. It can also come [from the data](#a-window-from-the-data). A date is its midnight, so over timestamps `end => '2026-03-31'` leaves out what happened during that day.
 - **A seed** is a row too, with 0 hops, no predecessor, and `start` as its arrival, NULL without one. Several seeds act as one source.
 - **The path** reported is one that gets to each node on its way as early as can be, so following the predecessors back traces it. Of several, it is the one of fewest edges, then the one whose predecessor comes first in the graph's node order. A path of fewer edges that arrives later is not reported.
 - **Every row of the edge table counts**: parallel edges at different times are different chances to cross. A self-loop leads nowhere new. A node no such path reaches, an isolated one or one in another component, has no row.
@@ -2067,6 +2227,50 @@ SELECT * FROM earliest_arrival(railway, source => 'York', target => 'Hull',
 Five minutes at Leeds are too few to catch the 09:40, and the 10:10 still beats the direct train. `start` is the earliest departure and `end` the latest arrival. `min_transfer` is an `INTERVAL`, or a number where the times are numbers; it applies between edges, not before the first, and to `time => …` as well, where it rules out two edges at one time. An edge that arrives before it departs is an error. No rows means that no path respects the times, or that the source is the target.
 
 Both read only the edges of the nodes they reach. Neither limits how long a path may wait at a node.
+
+#### A window from the data
+
+`start`, `end` and `min_transfer` can each be a query of one value, or an expression with one, such as `(SELECT max(day) FROM payments) - INTERVAL '7 days'`. Where Ben's money could go from the day Ada first paid someone:
+
+```sql
+SELECT id, arrival, hops FROM temporal_reach(ledger, seeds => 'Ben', time => day,
+  start => (SELECT min(day) FROM payments WHERE src = 'Ada'));
+```
+
+```text
+┌──────┬────────────┬───────┐
+│  id  │  arrival   │ hops  │
+│ Utf8 │   Date32   │ Int64 │
+├──────┼────────────┼───────┤
+│ Ben  │ 2026-03-02 │     0 │
+│ Dee  │ 2026-03-04 │     1 │
+│ Eve  │ 2026-03-04 │     2 │
+│ Cy   │ 2026-03-09 │     3 │
+└──────┴────────────┴───────┘
+```
+
+To start once half of the edges have happened, use `(SELECT median(t) FROM edges)` where the times are numbers. `median` takes no dates or timestamps; for those, `(SELECT t FROM edges ORDER BY t LIMIT 1 OFFSET 500)` is the 501st.
+
+The query runs once, each time the statement does, so a view over the call follows the data. One that returns no row, or NULL, sets no bound, as `NULL` does; more than one row is an error. A function that changes from run to run, such as `now()` or `random()`, is refused, on its own and in the query.
+
+In a `LATERAL` join, each can also read the row it is called for, so one statement can start from several moments:
+
+```sql
+SELECT s.start, count(*) - 1 AS reached
+FROM (VALUES (DATE '2026-02-27'), (DATE '2026-03-03')) AS s(start),
+     LATERAL temporal_reach(ledger, seeds => 'Ben', time => day, start => s.start) r
+GROUP BY s.start ORDER BY s.start;
+```
+
+```text
+┌────────────┬─────────┐
+│   start    │ reached │
+│   Date32   │  Int64  │
+├────────────┼─────────┤
+│ 2026-02-27 │       4 │
+│ 2026-03-03 │       3 │
+└────────────┴─────────┘
+```
 
 ### personalized_pagerank
 
@@ -2115,6 +2319,33 @@ LIMIT 3;
 │ JFK  │   0.161 │
 └──────┴─────────┘
 ```
+
+Several seeds are one starting point, with one score for each node. For a ranking from each seed on its own, pass `per_seed => true`: a `seed` column comes first, and each seed has a row for every node, with the scores of a call for that seed alone. The two airports nearest to each of three, themselves aside:
+
+```sql
+SELECT seed, id, round(personalized_pagerank, 3) AS score
+FROM personalized_pagerank(flights, seeds => ['GUC', 'PBI', 'ANC'], weight => passengers,
+                           per_seed => true)
+WHERE id <> seed
+QUALIFY row_number() OVER (PARTITION BY seed ORDER BY personalized_pagerank DESC, id) <= 2
+ORDER BY seed, score DESC;
+```
+
+```text
+┌──────┬──────┬─────────┐
+│ seed │  id  │  score  │
+│ Utf8 │ Utf8 │ Float64 │
+├──────┼──────┼─────────┤
+│ ANC  │ SFO  │   0.258 │
+│ ANC  │ DEN  │   0.245 │
+│ GUC  │ DEN  │   0.311 │
+│ GUC  │ ORD  │   0.208 │
+│ PBI  │ JFK  │   0.297 │
+│ PBI  │ ORD  │   0.239 │
+└──────┴──────┴─────────┘
+```
+
+That is as many rows as seeds times nodes: from a thousand seeds in a graph of a million nodes it is a billion, so give it the seeds you need. A repeated seed counts once, a node its seed does not reach scores 0, and seeds with weights are an error, as a weight changes nothing for a seed alone.
 
 ### node_similarity
 
@@ -2544,7 +2775,7 @@ SELECT * FROM max_matching(papers);
 SELECT * FROM random_walk(karate, seeds => [0, 1], steps => 4, walks_per_node => 2, random_seed => 7);
 ```
 
-Step 0 is the seed. By default a step takes any out-edge of the node it is at, all as likely. The options change that:
+Each row is `(walk_id, step, id, start)`: the walk, the position in it, the node there, and the seed the walk started from. Step 0 is the seed itself. By default a step takes any out-edge of the node it is at, all as likely. The options change that:
 
 | Option | What it does |
 | --- | --- |
@@ -2808,15 +3039,11 @@ The parameters are literals, not queries. `erdos_renyi` with `p`, `rmat` and `st
 
 Any network with hubs has some triangles by chance. To know whether yours has more than that, compare it with random graphs whose nodes have the same degrees. `rewire` returns the edges of one: it picks two edges `a - b` and `c - d` at random and makes them `a - d` and `c - b`, over and over, and refuses a swap that would make a self-loop or an edge that is there already. Every node keeps exactly its degree.
 
-One random graph is one draw, so take several, number them, and measure them all with [`partition`](#one-run-per-month-partition). The novel's characters against five rewired casts:
+One random graph is one draw, so take several with `copies`, which numbers them in a first column `copy`, and measure them all with [`partition`](#one-run-per-month-partition). The novel's characters against five rewired casts:
 
 ```sql
 CREATE VIEW lesmis_random AS
-  SELECT 1 AS copy, * FROM rewire(lesmis, direction => 'both', seed => 1) UNION ALL
-  SELECT 2 AS copy, * FROM rewire(lesmis, direction => 'both', seed => 2) UNION ALL
-  SELECT 3 AS copy, * FROM rewire(lesmis, direction => 'both', seed => 3) UNION ALL
-  SELECT 4 AS copy, * FROM rewire(lesmis, direction => 'both', seed => 4) UNION ALL
-  SELECT 5 AS copy, * FROM rewire(lesmis, direction => 'both', seed => 5);
+  SELECT * FROM rewire(lesmis, direction => 'both', copies => 5, seed => 1);
 CREATE PROPERTY GRAPH lesmis_null
   EDGE TABLES (lesmis_random SOURCE KEY (src) DESTINATION KEY (dst));
 SELECT 'the novel' AS cast, triangles, round(transitivity, 3) AS transitivity
@@ -2843,7 +3070,13 @@ ORDER BY cast;
 
 The degrees alone account for fewer than half of the triangles. The rest is that characters meet in scenes, whole groups at once.
 
-`direction => 'both'` reads the graph as undirected, and each node keeps its number of neighbours. The default, `'out'`, keeps the edges directed, and each node keeps its out-degree and its in-degree. Either way `rewire` starts from the simple graph: parallel rows are one edge, and self-loops are left out. Weights and other edge columns are not carried over. The result can be in more pieces than the graph was, and a node with no edge has no row. `swaps` is how many swaps are tried, refused ones included; the default is 10 for each edge, as python-igraph's `Graph.rewire`. NetworkX's `double_edge_swap` counts only the swaps made. The swaps run one after another on one thread: ten million edges take under a minute.
+`direction => 'both'` reads the graph as undirected, and each node keeps its number of neighbours. The default, `'out'`, keeps the edges directed, and each node keeps its out-degree and its in-degree. Either way `rewire` starts from the simple graph: parallel rows are one edge, and self-loops are left out. Weights and other edge columns are not carried over. The result can be in more pieces than the graph was, and a node with no edge has no row. `swaps` is how many swaps are tried, refused ones included; the default is 10 for each edge, as python-igraph's `Graph.rewire`. NetworkX's `double_edge_swap` counts only the swaps made. The swaps of one graph run one after another on one thread: ten million edges take under a minute.
+
+Copy `i` is the graph that `seed + i - 1` gives on its own: the third above is `rewire(lesmis, direction => 'both', seed => 3)`. So two calls with near seeds share copies; for new ones, start past the last seed used. The copies are made at the same time, one on each thread, and are the same on any number of threads. Without `copies` there is one graph and no `copy` column.
+
+In a directed graph, many edges often have one the other way: people answer their mail. Swaps break most of these pairs up, so a rewired copy has fewer of them, and with them goes much of what a [triad census](#dyad_census-and-triad_census) counts. `keep_reciprocal => true` leaves every such pair exactly where it is, swaps only the other edges, and refuses a swap that would make a new pair. Each node then keeps its out-degree, its in-degree and its number of reciprocated pairs, and the graph its reciprocity. `swaps` then counts attempts on the other edges, 10 for each of them by default. As the pairs do not move, neither do the triangles made only of them. It needs `direction => 'out'`.
+
+Swaps of directed edges do not reach every graph with the same degrees. Three nodes in a cycle, `a -> b -> c -> a`, with no other edge among them, can only be turned round by moving three edges at once, and no series of swaps does that where these are the only edges. So a graph that is one such cycle always comes back as it was. In a graph with many other edges this matters little.
 
 ### Is it a small world?
 

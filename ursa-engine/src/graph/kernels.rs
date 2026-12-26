@@ -107,7 +107,20 @@ pub fn batch(
         ));
     }
     // The evaluator memoizes by weight address: the columns outlive it.
-    let mut eval = Evaluator::new(topology, mask);
+    let by_id = outputs.iter().any(|o| {
+        matches!(
+            o.call,
+            Call::LabelPropagation {
+                synchronous: true,
+                ..
+            }
+        )
+    });
+    let id_order = match by_id {
+        true => Some(nodes_by_id(index, sub.map(|s| &**s))?),
+        false => None,
+    };
+    let mut eval = Evaluator::new(topology, mask).with_id_order(id_order.as_deref());
     let mut rows = per_node.then(|| view.map_or(topology.n_nodes(), |v| v.n_nodes(index)));
     let mut computed = Vec::with_capacity(outputs.len());
     // The rows of an `exclude` query have no identity to keep a result under.
@@ -269,10 +282,10 @@ pub fn batch(
             DataFusionError::Internal(format!("column {i} of a graph function is given twice"))
         })?;
         let o = &outputs[i - first];
-        let column = match o.call.spec().outputs.get(o.field).map(|s| s.ty) {
+        let column = match o.call.output_type(o.field) {
             None => Column::Array(column),
-            // A per-edge function's keys: node numbers to ids, edge ids to
-            // rows of the edge table.
+            // A per-edge function's keys, or labels that are nodes: node
+            // numbers to ids, edge ids to rows of the edge table.
             Some(ColumnType::Node) => Column::Nodes(column.as_primitive().clone()),
             Some(ColumnType::Edge) => {
                 let edges = column.as_primitive::<UInt32Type>();
@@ -304,6 +317,21 @@ pub fn batch(
             Column::EveryNode => Column::EveryNode,
         })
     })
+}
+
+/// The nodes of `index`, or of the part `sub` of it by its own numbers, in
+/// the order of their ids: integers by value, strings by their bytes, as `ORDER BY id` gives them.
+fn nodes_by_id(index: &GraphIndex, sub: Option<&Subgraph>) -> Result<Vec<u32>> {
+    let sorted = sort_to_indices(&index.ids.user_id_array(), None, None)?;
+    let Some(sub) = sub else {
+        return Ok(sorted.values().to_vec());
+    };
+    let mut number = vec![None; index.ids.len()];
+    for (new, &old) in (0u32..).zip(&sub.nodes) {
+        number[old as usize] = Some(new);
+    }
+    let kept = sorted.values().iter().filter_map(|&v| number[v as usize]);
+    Ok(kept.collect())
 }
 
 fn array(numbers: UInt32Array) -> ArrayRef {
@@ -342,7 +370,7 @@ fn in_parent(
     column: ArrayRef,
     given: bool,
 ) -> ArrayRef {
-    let ty = o.call.spec().outputs.get(o.field).map(|s| s.ty);
+    let ty = o.call.output_type(o.field);
     let names_node = !given
         && matches!(
             o.call,

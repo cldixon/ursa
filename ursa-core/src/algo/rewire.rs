@@ -4,6 +4,7 @@
 use super::generate::{room, OutOfMemory};
 use super::rng::SplitMix64;
 use super::triangle::undirected_view;
+use crate::parallel::*;
 use crate::prefetch::prefetch;
 use crate::topology::{EdgeMask, Topology};
 
@@ -30,29 +31,155 @@ pub fn rewire(
     swaps: Option<u64>,
     seed: u64,
 ) -> Result<(Vec<u32>, Vec<u32>), OutOfMemory> {
-    let mut ends = match directed {
-        true => directed_edges(topo, mask),
-        false => undirected_edges(topo, mask),
+    let edges_as = match directed {
+        true => RewireEdges::Directed,
+        false => RewireEdges::Undirected,
     };
-    let n = ends.len() as u64;
-    if n < 2 {
+    rewire_copies(topo, mask, edges_as, swaps, 1, seed)
+}
+
+/// What [`rewire_copies`] takes an edge for, and what a swap keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RewireEdges {
+    /// `a -> b`: every node keeps its out-degree and its in-degree.
+    Directed,
+    /// `a - b`: every node keeps its number of neighbours.
+    Undirected,
+    /// `a -> b`, and two nodes with an edge each way keep both: such pairs
+    /// stay where they are, only the other edges are swapped, and a swap that
+    /// would join two nodes already joined either way is refused, so none is
+    /// made. Every node keeps its number of such pairs too.
+    KeepReciprocal,
+}
+
+/// `copies` graphs as [`rewire`] makes them, one after another, each with as
+/// many edges as the first: copy `i`, from 0, is the one `seed + i` gives.
+///
+/// The copies are made in parallel, each on one thread. The default number of
+/// attempts is 10 for each edge that can be swapped.
+pub fn rewire_copies(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    edges_as: RewireEdges,
+    swaps: Option<u64>,
+    copies: u32,
+    seed: u64,
+) -> Result<(Vec<u32>, Vec<u32>), OutOfMemory> {
+    let mut ends = match edges_as {
+        RewireEdges::Undirected => undirected_edges(topo, mask),
+        _ => directed_edges(topo, mask),
+    };
+    let movable = match edges_as {
+        RewireEdges::KeepReciprocal => reciprocal_last(&mut ends, topo.n_nodes()),
+        _ => ends.len(),
+    };
+    let edges = match movable {
+        // Nothing to swap, so nothing to look up.
+        0 | 1 => KeySet::with_room(0)?,
+        _ => key_set(&ends, movable, edges_as)?,
+    };
+    if copies == 1 {
+        swap_ends(&mut ends, movable, edges, edges_as, swaps, seed);
         return Ok(ends.into_iter().unzip());
     }
-    let key = |a: u32, b: u32| {
-        let (a, b) = if directed {
-            (a, b)
-        } else {
-            (a.min(b), a.max(b))
-        };
-        u64::from(a) << 32 | u64::from(b)
+    let len = ends.len();
+    let total = (len as u64).saturating_mul(u64::from(copies));
+    let (mut src, mut dst) = (room(total)?, room(total)?);
+    if len == 0 {
+        return Ok((src, dst));
+    }
+    src.resize(total as usize, 0);
+    dst.resize(total as usize, 0);
+    src.par_chunks_mut(len)
+        .zip(dst.par_chunks_mut(len))
+        .enumerate()
+        .map(|(i, (src, dst))| {
+            let mut own = room(len as u64)?;
+            own.extend_from_slice(&ends);
+            let seed = seed.wrapping_add(i as u64);
+            swap_ends(&mut own, movable, edges.copy()?, edges_as, swaps, seed);
+            for ((s, d), (a, b)) in src.iter_mut().zip(dst).zip(own) {
+                (*s, *d) = (a, b);
+            }
+            Ok(())
+        })
+        .collect::<Result<Vec<()>, OutOfMemory>>()?;
+    Ok((src, dst))
+}
+
+/// The key two ends have in the set of the edges there are: one for each
+/// order where they are directed, and one for the pair where they are not, or
+/// where no pair may be joined both ways by a swap.
+fn key(edges_as: RewireEdges, a: u32, b: u32) -> u64 {
+    let (a, b) = match edges_as {
+        RewireEdges::Directed => (a, b),
+        _ => (a.min(b), a.max(b)),
     };
-    let mut edges = KeySet::with_room(n)?;
+    u64::from(a) << 32 | u64::from(b)
+}
+
+/// The set of the edges `ends`, of which those from `movable` on are the
+/// reciprocated ones: two for a pair.
+fn key_set(
+    ends: &[(u32, u32)],
+    movable: usize,
+    edges_as: RewireEdges,
+) -> Result<KeySet, OutOfMemory> {
+    let mut edges = KeySet::with_room(ends.len() as u64)?;
     for (i, &(a, b)) in ends.iter().enumerate() {
         if let Some(&(a, b)) = ends.get(i + SOON) {
-            edges.prefetch(key(a, b));
+            edges.prefetch(key(edges_as, a, b));
         }
-        edges.insert(key(a, b));
+        if i < movable || a < b {
+            edges.insert(key(edges_as, a, b));
+        }
     }
+    Ok(edges)
+}
+
+/// Puts the edges `u -> v` of `ends`, sorted, for which there is a `v -> u`
+/// after the others, both in the order they had, and says how many the others
+/// are.
+fn reciprocal_last(ends: &mut Vec<(u32, u32)>, n: usize) -> usize {
+    let mut start = vec![0usize; n + 1];
+    for &(u, _) in ends.iter() {
+        start[u as usize + 1] += 1;
+    }
+    for u in 0..n {
+        start[u + 1] += start[u];
+    }
+    let both = |&(u, v): &(u32, u32)| {
+        let from_v = &ends[start[v as usize]..start[v as usize + 1]];
+        from_v.binary_search(&(v, u)).is_ok()
+    };
+    let marks: Vec<bool> = ends.par_iter().map(both).collect();
+    let part = |mutual: bool| {
+        let marked = ends.iter().zip(&marks);
+        marked.filter(move |(_, m)| **m == mutual).map(|(e, _)| *e)
+    };
+    let mut parted: Vec<_> = part(false).collect();
+    let movable = parted.len();
+    parted.extend(part(true));
+    *ends = parted;
+    movable
+}
+
+/// Makes the attempts [`rewire`] describes on the first `movable` of `ends`,
+/// `edges` being the set of them all.
+fn swap_ends(
+    ends: &mut [(u32, u32)],
+    movable: usize,
+    mut edges: KeySet,
+    edges_as: RewireEdges,
+    swaps: Option<u64>,
+    seed: u64,
+) {
+    let n = movable as u64;
+    if n < 2 {
+        return;
+    }
+    let key = |a: u32, b: u32| key(edges_as, a, b);
+    let turns = edges_as == RewireEdges::Undirected;
     let mut rng = SplitMix64::stream(seed, 0);
     // Which edges an attempt picks does not depend on the ones before it, so
     // the next ones are drawn ahead of time, and what they will read, all of it
@@ -61,7 +188,7 @@ pub fn rewire(
     // and then a read is slower, no more.
     let mut draw = || {
         let (i, j) = (rng.below_u64(n) as usize, rng.below_u64(n) as usize);
-        let turn = !directed && rng.next_u64() >> 63 == 1;
+        let turn = turns && rng.next_u64() >> 63 == 1;
         (i, j, turn)
     };
     let picked = |ends: &[(u32, u32)], (i, j, turn): (usize, usize, bool)| {
@@ -76,12 +203,12 @@ pub fn rewire(
         let now = drawn[at];
         if swap < swaps {
             let next = draw();
-            prefetch(&ends, next.0);
-            prefetch(&ends, next.1);
+            prefetch(ends, next.0);
+            prefetch(ends, next.1);
             drawn[at] = next;
         }
         let soon = drawn[(at + SOON) % LATER];
-        let ((a, b), (c, d)) = picked(&ends, soon);
+        let ((a, b), (c, d)) = picked(ends, soon);
         if a != d && c != b {
             for key in [key(a, d), key(c, b), key(a, b), key(c, d)] {
                 edges.prefetch(key);
@@ -91,7 +218,7 @@ pub fn rewire(
             continue;
         }
         let (i, j, _) = now;
-        let ((a, b), (c, d)) = picked(&ends, now);
+        let ((a, b), (c, d)) = picked(ends, now);
         // Swapping an edge with itself, or two that share an end, would make
         // an edge there is already or a self-loop, so it is refused here too.
         if a == d || c == b || edges.contains(key(a, d)) || edges.contains(key(c, b)) {
@@ -104,8 +231,6 @@ pub fn rewire(
         ends[i] = (a, d);
         ends[j] = (c, b);
     }
-    drop(edges);
-    Ok(ends.into_iter().unzip())
 }
 
 /// How many attempts ahead one is drawn and its edges asked for, and how many
@@ -183,6 +308,15 @@ impl KeySet {
         Ok(KeySet {
             buckets,
             shift: 64 - len.trailing_zeros(),
+        })
+    }
+
+    fn copy(&self) -> Result<Self, OutOfMemory> {
+        let mut buckets = room(self.buckets.len() as u64)?;
+        buckets.extend_from_slice(&self.buckets);
+        Ok(KeySet {
+            buckets,
+            shift: self.shift,
         })
     }
 
@@ -320,6 +454,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Copy `i` is the graph of the seed `i` further on, whatever the edges are
+    /// taken for, on one thread and on several.
+    #[test]
+    fn copies_are_the_graphs_of_the_next_seeds() {
+        for (t, mask) in crate::topology::tests::undirected_cases() {
+            for edges_as in [
+                RewireEdges::Directed,
+                RewireEdges::Undirected,
+                RewireEdges::KeepReciprocal,
+            ] {
+                let run = |copies, seed| {
+                    rewire_copies(&t, Some(&mask), edges_as, Some(3_000), copies, seed).unwrap()
+                };
+                let (src, dst) = run(7, u64::MAX - 2);
+                let one = |i| run(1, (u64::MAX - 2).wrapping_add(i));
+                let (s, d): (Vec<_>, Vec<_>) = (0..7).map(one).unzip();
+                assert_eq!((src, dst), (s.concat(), d.concat()));
+            }
+        }
+    }
+
+    /// On many random graphs, kept pairs are the ones there were and no other
+    /// is made, and every node keeps its degrees.
+    #[test]
+    fn reciprocal_pairs_are_kept_and_none_is_made() {
+        let mut rng = SplitMix64::stream(232, 0);
+        let mut moved = 0;
+        for case in 0..400 {
+            let n = 2 + rng.below_u64(12) as u32;
+            let m = rng.below_u64(u64::from(n) * 3);
+            let mut end = || rng.below_u64(u64::from(n)) as u32;
+            let (src, dst): (Vec<u32>, Vec<u32>) = (0..m).map(|_| (end(), end())).unzip();
+            let rows = src.iter().copied().zip(dst.iter().copied());
+            let before: HashSet<(u32, u32)> = rows.filter(|(a, b)| a != b).collect();
+            let topo = Topology::build(n as usize, src, dst);
+            let (s, d) =
+                rewire_copies(&topo, None, RewireEdges::KeepReciprocal, None, 1, case).unwrap();
+            assert_eq!(s.len(), before.len());
+            let after: HashSet<(u32, u32)> = s.into_iter().zip(d).collect();
+            assert_eq!(after.len(), before.len());
+            assert!(after.iter().all(|(a, b)| a != b));
+            let mutual = |edges: &HashSet<(u32, u32)>| -> HashSet<(u32, u32)> {
+                let both = edges.iter().filter(|(a, b)| edges.contains(&(*b, *a)));
+                both.copied().collect()
+            };
+            assert_eq!(mutual(&after), mutual(&before));
+            let degrees = |edges: &HashSet<(u32, u32)>| {
+                let mut degrees = vec![(0, 0); n as usize];
+                for &(a, b) in edges {
+                    degrees[a as usize].0 += 1;
+                    degrees[b as usize].1 += 1;
+                }
+                degrees
+            };
+            assert_eq!(degrees(&after), degrees(&before));
+            moved += usize::from(after != before);
+        }
+        assert!(moved > 100, "{moved} graphs changed");
     }
 
     /// Every simple graph with the degrees comes out as often; which those are

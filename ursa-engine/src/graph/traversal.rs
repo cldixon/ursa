@@ -8,8 +8,8 @@
 //! `triad_census`, `betweenness_subset`, `edge_betweenness_subset`,
 //! `group_betweenness`, `maximal_cliques`, `rewire`, `temporal_reach`,
 //! `earliest_arrival`, `cascade`, `cascade_size`, `sir`,
-//! `influence_maximization`, `voterank`, `closeness_top_k` and
-//! `harmonic_top_k`.
+//! `influence_maximization`, `voterank`, `closeness_top_k`,
+//! `harmonic_top_k` and `brokerage_roles`.
 //!
 //! A traversal returns rows of its own (reached pairs, path edges, walk
 //! steps), not one row per node, and some of its parameters are sets of node
@@ -91,7 +91,8 @@
 //! `rewire` (URSA-194) returns the edges of another graph: this one's with
 //! their ends swapped at random. A call without a seed draws one when it is
 //! planned, as the generators do ([`super::generator`]), so the plan names the
-//! one graph it stands for.
+//! one graph it stands for. With `copies` it is several, numbered in a first
+//! column that the call has only then ([`Traversal::schema`]).
 //!
 //! `temporal_reach` and `earliest_arrival` (URSA-197) read a time per edge row
 //! as other functions read a weight: an expression over the edge table, whose
@@ -99,7 +100,9 @@
 //! their own type ([`OutputType::Time`]). The constants they are compared
 //! with ([`TraversalParamType::TimeBound`], [`TraversalParamType::Wait`]) are
 //! of that type, so the relation planner reads them once it knows it
-//! ([`super::times`]) and gives them to [`Traversal::timed`].
+//! ([`super::times`]) and gives them to [`Traversal::set_constant`]. One that
+//! comes from a query, or from the row of a `LATERAL` join, is a child of the
+//! node instead, read and given to it when the call runs (URSA-232).
 //!
 //! `cascade`, `cascade_size`, `sir` and `influence_maximization` (URSA-198)
 //! simulate something moving through the graph, from seeds or to find them;
@@ -109,6 +112,9 @@
 //! `closeness_top_k` and `harmonic_top_k` (URSA-218) return the first rows of
 //! the catalog's `closeness` and `harmonic`, ordered, without scoring every
 //! node. They are not an option of those, whose rows are one per node.
+//!
+//! `brokerage_roles` (URSA-232) returns a row per node, but reads a group per
+//! node as `modularity` reads its communities, so it is here.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -122,21 +128,22 @@ use datafusion::arrow::datatypes::{DataType, Field, Float64Type, Schema};
 use datafusion::arrow::error::ArrowError;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::arrow::row::{Row, RowConverter, SortField};
+use datafusion::common::ScalarValue;
 use datafusion::error::{DataFusionError, Result};
 use ursa_core::algo::{
-    all_shortest_paths, betweenness_subset, bipartite_projection, bipartite_sets, cascade,
-    cascade_sizes, closeness_top_k, community_totals, distances_from_set_masked, dyad_census,
-    earliest_arrival, edge_betweenness_subset, edge_rows, find_cycle, global_min_cut,
+    all_shortest_paths, betweenness_subset, bipartite_projection, bipartite_sets, brokerage_roles,
+    cascade, cascade_sizes, closeness_top_k, community_totals, distances_from_set_masked,
+    dyad_census, earliest_arrival, edge_betweenness_subset, edge_rows, find_cycle, global_min_cut,
     group_betweenness, harmonic_top_k, induced_edges, influence_maximization,
     k_hop_distances_masked, k_hop_from_set_masked, k_shortest_paths, longest_path,
     max_flow_between, max_flow_edges_between, max_matching, maximal_cliques, min_node_cut,
     mixing_matrix, nearest_seeds_masked, node_similarity, pair_similarity, personalized_pagerank,
-    random_walk_with, rewire, rich_club, shortest_path_masked,
-    shortest_path_weighted_with_cost_masked, sir, symmetric_view, symmetric_view_weighted,
-    temporal_reach, topological_sort, triad_census, undirected_edge_rows, voterank, without_nodes,
-    Chance, Cyclic, FlowError, NotBipartite, OutOfMemory, PageRankParams, ProjectionMetric,
-    SimilarityLimits, SimilarityMetric, Timetable, TooManyCliques, WalkOptions,
-    GLOBAL_CUT_MAX_WORK, MAX_HOPS_SUPPORTED, TRIADS,
+    personalized_pagerank_per_seed, random_walk_with, rewire_copies, rich_club,
+    shortest_path_masked, shortest_path_weighted_with_cost_masked, sir, symmetric_view,
+    symmetric_view_weighted, temporal_reach, topological_sort, triad_census, undirected_edge_rows,
+    voterank, without_nodes, Chance, Cyclic, FlowError, NotBipartite, OutOfMemory, PageRankParams,
+    ProjectionMetric, RewireEdges, SimilarityLimits, SimilarityMetric, Timetable, TooManyCliques,
+    WalkOptions, GLOBAL_CUT_MAX_WORK, MAX_HOPS_SUPPORTED, TRIADS,
 };
 use ursa_core::catalog::{
     direction_name, parse_direction, Caveat, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
@@ -178,11 +185,11 @@ pub enum TraversalParamType {
     /// A time per edge: an expression over the edge table
     /// ([`super::times`]).
     Time,
-    /// A constant of the type of the edges' times, one end of the window of
-    /// the edges a path may take.
+    /// One value of the type of the edges' times, one end of the window of
+    /// the edges a path may take: a constant, or a query of one value.
     TimeBound,
-    /// A constant length of time: a number, or an interval where the times
-    /// are dates or timestamps.
+    /// One length of time, given as a [`Self::TimeBound`] is: a number, or an
+    /// interval where the times are dates or timestamps.
     Wait,
     /// A literal or a weight expression, as a catalog function's parameter.
     Param(ParamType),
@@ -256,13 +263,10 @@ impl TraversalParam {
             TraversalParamType::Pairs | TraversalParamType::Labels => given == Given::Query,
             TraversalParamType::Integers => given == Given::List,
             TraversalParamType::Time => matches!(given, Given::Expression | Given::Null),
-            TraversalParamType::TimeBound => {
-                !matches!(given, Given::List | Given::Query | Given::Boolean)
+            TraversalParamType::TimeBound => !matches!(given, Given::List | Given::Boolean),
+            TraversalParamType::Wait => {
+                !matches!(given, Given::List | Given::Boolean | Given::String)
             }
-            TraversalParamType::Wait => !matches!(
-                given,
-                Given::List | Given::Query | Given::Boolean | Given::String
-            ),
             TraversalParamType::Param(ty) => takes(self.name, ty, given),
         }
     }
@@ -288,10 +292,12 @@ impl TraversalParam {
     }
 
     /// What messages call what a node is given by a
-    /// [`TraversalParamType::Labels`]: a label, or a value for `values`.
+    /// [`TraversalParamType::Labels`]: a label, a value for
+    /// `values` or a group for `groups`.
     pub fn label_word(&self) -> &'static str {
         match self.name {
             "values" => "value",
+            "groups" => "group",
             _ => "label",
         }
     }
@@ -425,7 +431,8 @@ impl TraversalSpec {
         self.params.iter().any(TraversalParam::is_time)
     }
 
-    /// The output schema over `graph`, whose node ids are `id_type` and
+    /// The schema of the columns `outputs`, a call's own
+    /// ([`Traversal::outputs`]), over `graph`, whose node ids are `id_type` and
     /// whose nodes are the keys of the vertex table `vertices` (its element
     /// name), if it has one, and whose edges are the edge table `edges`.
     /// `given_type` is the type of the labels or the times the call was
@@ -433,7 +440,7 @@ impl TraversalSpec {
     /// Each field says what it is ([`super::provenance`]): a node key
     /// carries the vertex table as its label, an edge row the edge table.
     pub fn schema(
-        &self,
+        outputs: &[TraversalOutput],
         graph: &str,
         vertices: Option<&str>,
         edges: &str,
@@ -441,7 +448,7 @@ impl TraversalSpec {
         given_type: Option<&DataType>,
     ) -> Schema {
         Schema::new(
-            self.outputs
+            outputs
                 .iter()
                 .map(|o| {
                     let field = Field::new(o.name, o.ty.data_type(id_type, given_type), o.nullable);
@@ -692,8 +699,8 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
     },
     TraversalSpec {
         name: "random_walk",
-        summary: "Random walks from each seed: one (walk_id, step, id) row per step, step 0 the \
-                  seed. A repeated seed counts once: walks_per_node is how many walks start at \
+        summary: "Random walks from each seed: one (walk_id, step, id, start) row per step, step \
+                  0 the seed and start the seed its walk began at. A repeated seed counts once: walks_per_node is how many walks start at \
                   each. Each step follows one of the node's edges, an out-edge unless direction \
                   says otherwise, all as likely, or with a weight in proportion to it; parallel \
                   edges add up and an edge of weight 0 is never taken. return_factor and \
@@ -769,6 +776,9 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
             out("walk_id", OutputType::Int64, Some(provenance::ROLE_WALK)),
             out("step", OutputType::Int64, Some(provenance::ROLE_STEP)),
             out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+            // No role: with a seed's, the graph view would draw each row as
+            // an edge from the start, not the nodes walked.
+            out("start", OutputType::Id, None),
         ],
         strict_ids: true,
     },
@@ -958,7 +968,9 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                   out-strength. 'both' reads the graph as undirected (a pair joined by several \
                   rows weighs the least of them). Stops once an iteration changes the scores by \
                   less than tol in total, or at max_iter with a notice. Seeds not in the graph \
-                  give every node 0.",
+                  give every node 0. With per_seed => true each seed is a run of its own, as if \
+                  it were the only one: a seed column comes first, and there is one row per seed \
+                  and node, the seeds in the order given and each one's scores summing to 1.",
         networkx: Some(
             "nx.pagerank(G, alpha=damping, personalization={s: 1 for s in seeds}, \
              max_iter=max_iter, tol=tol / n, weight=...) (in: on G.reverse(); both: on U; \
@@ -992,7 +1004,7 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                 TraversalParamType::Param(ParamType::Float),
                 Some(Value::Float(1e-6)),
                 "Converged once an iteration changes the scores by less than tol in total (L1), \
-                 as pagerank's tol.",
+                 as pagerank's tol. 0 runs max_iter iterations, without a notice.",
             )
             .within(Range::at_least(0.0)),
             param(
@@ -1003,15 +1015,16 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                  share of the source's out-strength; null counts each edge once.",
             ),
             DIRECTION,
-        ],
-        outputs: &[
-            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
-            out(
-                "personalized_pagerank",
-                OutputType::Float64,
-                Some(provenance::ROLE_METRIC),
+            param(
+                "per_seed",
+                TraversalParamType::Param(ParamType::Bool),
+                Some(Value::Bool(false)),
+                "Whether each seed has a result of its own, the one it has as the only seed; the \
+                 columns are then seed, id and personalized_pagerank, with a row for every node \
+                 for each seed.",
             ),
         ],
+        outputs: &PAGERANK_OUTPUTS,
         strict_ids: true,
     },
     TraversalSpec {
@@ -1646,7 +1659,8 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
         name: "rewire",
         summary: "The graph's edges with their ends swapped at random, every node keeping its \
                   degree: a null model, to ask whether a statistic is more than the degrees \
-                  alone would give. One (src, dst) row per edge of the new graph. Each attempt \
+                  alone would give. One (src, dst) row per edge of the new graph; with copies => \
+                  N, one (copy, src, dst) row per edge of each of N new graphs. Each attempt \
                   picks two edges a - b and c - d and makes them a - d and c - b, unless that \
                   would make a self-loop or an edge there is already. It starts from the simple \
                   graph: parallel rows are one edge and self-loops are left out, so the result \
@@ -1674,6 +1688,23 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                  either way, and each node keeps its number of neighbours.",
             ),
             param(
+                "keep_reciprocal",
+                TraversalParamType::Param(ParamType::Bool),
+                Some(Value::Bool(false)),
+                "Leave two nodes with an edge each way as they are, and make no other such pair, \
+                 so that reciprocity stays the same. Only the other edges are swapped, and \
+                 counted by swaps. Needs direction 'out'.",
+            ),
+            param(
+                "copies",
+                TraversalParamType::Param(ParamType::OptionalCount),
+                Some(Value::Null),
+                "How many graphs to make, in parallel, each with its number, from 1, in a first \
+                 column copy. Copy i is the graph that seed + i - 1 gives. Null is one graph and \
+                 no such column.",
+            )
+            .within(Range::at_least(1.0)),
+            param(
                 "seed",
                 TraversalParamType::Param(ParamType::Seed),
                 Some(Value::Null),
@@ -1683,6 +1714,8 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
             ),
         ],
         outputs: &[
+            // Only with `copies` ([`Traversal::schema`]).
+            out("copy", OutputType::Int64, None),
             out("src", OutputType::Id, Some(provenance::ROLE_SRC)),
             out("dst", OutputType::Id, Some(provenance::ROLE_DST)),
         ],
@@ -1778,8 +1811,8 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                 TraversalParamType::Wait,
                 Some(Value::UInt(0)),
                 "The least wait at a node between one edge's arrival and the next one's \
-                 departure: a number, or an INTERVAL where the times are dates or timestamps. \
-                 None is needed at the source.",
+                 departure: a number, or an INTERVAL where the times are dates or timestamps; \
+                 or a query of one value. None is needed at the source.",
             ),
             WINDOW_START,
             WINDOW_END,
@@ -2022,6 +2055,38 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
         ],
         strict_ids: true,
     },
+    TraversalSpec {
+        name: "brokerage_roles",
+        summary: "Gould and Fernandez's brokerage roles: what kind of go-between each node is, \
+                  given a group per node (a department, a country). One (id, coordinator, \
+                  itinerant, gatekeeper, representative, liaison, total) row per node, the \
+                  counts of the open paths a -> b -> c it is the middle b of: three different \
+                  nodes, with no edge a -> c. coordinator: all three in one group; itinerant \
+                  (or consultant): a and c in one, b in another; gatekeeper: b and c in one, a \
+                  in another; representative: a and b in one, c in another; liaison: three \
+                  groups. total is their sum. Edges are read with their direction; parallel \
+                  rows are one edge, and self-loops are left out. A node without a group (not \
+                  in the query, or NULL) has NULL counts and is on no path counted, and a \
+                  notice says how many there are. NetworkX has none.",
+        networkx: None,
+        params: &[param(
+            "groups",
+            TraversalParamType::Labels,
+            None,
+            "Each node's group: a query of two columns, node ids then groups of any type, at \
+             most one row per node, such as (SELECT id, department FROM people).",
+        )],
+        outputs: &[
+            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+            nullable("coordinator", OutputType::Int64, Some(provenance::ROLE_METRIC)),
+            nullable("itinerant", OutputType::Int64, Some(provenance::ROLE_METRIC)),
+            nullable("gatekeeper", OutputType::Int64, Some(provenance::ROLE_METRIC)),
+            nullable("representative", OutputType::Int64, Some(provenance::ROLE_METRIC)),
+            nullable("liaison", OutputType::Int64, Some(provenance::ROLE_METRIC)),
+            nullable("total", OutputType::Int64, Some(provenance::ROLE_METRIC)),
+        ],
+        strict_ids: true,
+    },
 ];
 
 /// How many rows `closeness_top_k` and `harmonic_top_k` return.
@@ -2038,8 +2103,8 @@ const WINDOW_START: TraversalParam = param(
     "start",
     TraversalParamType::TimeBound,
     Some(Value::Null),
-    "Take only edges that depart at this time or later: a constant of the times' type, or a \
-     string that reads as one. NULL is no bound.",
+    "Take only edges that depart at this time or later: a value of the times' type, a string \
+     that reads as one, or a query of one value. NULL is no bound.",
 );
 const WINDOW_END: TraversalParam = param(
     "end",
@@ -2112,6 +2177,22 @@ const LENGTH: TraversalParam = param(
     "A non-negative weight per edge, read as a distance: a heavier edge is longer. For a tie \
      strength (more is closer), pass 1.0 / w; null counts the edges.",
 );
+
+/// `personalized_pagerank`'s columns.
+const PAGERANK_OUTPUTS: [TraversalOutput; 2] = [
+    out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+    out(
+        "personalized_pagerank",
+        OutputType::Float64,
+        Some(provenance::ROLE_METRIC),
+    ),
+];
+/// The same with `per_seed => true`.
+const PER_SEED_PAGERANK: &[TraversalOutput] = &[
+    out("seed", OutputType::Id, Some(provenance::ROLE_SEED)),
+    PAGERANK_OUTPUTS[0],
+    PAGERANK_OUTPUTS[1],
+];
 
 /// `k_shortest_paths`' and `all_shortest_paths`' columns: `shortest_path`'s,
 /// after the path each row is of.
@@ -2271,6 +2352,9 @@ pub enum Traversal {
         max_iter: u32,
         tol: u64,
         direction: Direction,
+        /// Whether each seed has a result of its own, with a `seed` column
+        /// ([`PER_SEED_PAGERANK`]), or the seeds are one source (URSA-226).
+        per_seed: bool,
     },
     TopologicalSort {
         direction: Direction,
@@ -2335,7 +2419,8 @@ pub enum Traversal {
     },
     Rewire {
         swaps: Option<u32>,
-        directed: bool,
+        edges_as: RewireEdges,
+        copies: Option<u32>,
         /// The one given, or drawn.
         seed: u64,
     },
@@ -2380,6 +2465,7 @@ pub enum Traversal {
         k: u32,
         direction: Direction,
     },
+    BrokerageRoles,
     TemporalReach {
         direction: Direction,
         window: Window,
@@ -2488,12 +2574,22 @@ impl Traversal {
             Traversal::VoteRank { .. } => "voterank",
             Traversal::ClosenessTopK { .. } => "closeness_top_k",
             Traversal::HarmonicTopK { .. } => "harmonic_top_k",
+            Traversal::BrokerageRoles => "brokerage_roles",
         };
         lookup(name).expect("every traversal has a spec")
     }
 
     pub fn name(&self) -> &'static str {
         self.spec().name
+    }
+
+    /// The columns of this call: its spec's, but for
+    /// `personalized_pagerank(per_seed => true)`, which has one more.
+    pub fn outputs(&self) -> &'static [TraversalOutput] {
+        match self {
+            Traversal::PersonalizedPageRank { per_seed: true, .. } => PER_SEED_PAGERANK,
+            _ => self.spec().outputs,
+        }
     }
 
     /// The literal parameter `name`'s value.
@@ -2503,7 +2599,10 @@ impl Traversal {
             (Traversal::Hop { steps, .. }, "steps")
             | (Traversal::RandomWalk { steps, .. }, "steps")
             | (Traversal::Sir { steps, .. }, "steps") => Value::UInt(u64::from(*steps)),
-            (Traversal::Hop { per_seed, .. }, "per_seed") => Value::Bool(*per_seed),
+            (
+                Traversal::Hop { per_seed, .. } | Traversal::PersonalizedPageRank { per_seed, .. },
+                "per_seed",
+            ) => Value::Bool(*per_seed),
             (Traversal::Hop { direction, .. }, "direction")
             | (Traversal::ShortestPath { direction }, "direction")
             | (Traversal::Distances { direction, .. }, "direction")
@@ -2606,8 +2705,15 @@ impl Traversal {
             (Traversal::Rewire { swaps, .. }, "swaps") => {
                 swaps.map_or(Value::Null, |n| Value::UInt(u64::from(n)))
             }
-            (Traversal::Rewire { directed, .. }, "direction") => {
-                Value::Str(if *directed { "out" } else { "both" })
+            (Traversal::Rewire { edges_as, .. }, "direction") => Value::Str(match edges_as {
+                RewireEdges::Undirected => "both",
+                _ => "out",
+            }),
+            (Traversal::Rewire { edges_as, .. }, "keep_reciprocal") => {
+                Value::Bool(*edges_as == RewireEdges::KeepReciprocal)
+            }
+            (Traversal::Rewire { copies, .. }, "copies") => {
+                copies.map_or(Value::Null, |n| Value::UInt(u64::from(n)))
             }
             (Traversal::Rewire { seed, .. }, "seed") => Value::UInt(*seed),
             (Traversal::Cascade { probability: x, .. }, "probability")
@@ -2700,20 +2806,52 @@ impl Traversal {
         })
     }
 
-    /// This call, over the edges of `window`, waiting at least `wait` between
-    /// two of them: the constants [`resolve`] does not see, as reading them
-    /// takes the type of the edges' times.
-    pub(super) fn timed(mut self, given: Window, wait: i64) -> Traversal {
-        match &mut self {
-            Traversal::TemporalReach { window, .. } => *window = given,
-            Traversal::EarliestArrival {
-                window,
-                min_transfer,
-                ..
-            } => (*window, *min_transfer) = (given, wait),
-            _ => {}
+    /// Sets the constant `name` (`start`, `end` or `min_transfer`) to `value`,
+    /// where the edges' times are of type `ty`: [`resolve`] does not see
+    /// these, as reading them takes that type. `argument` is how messages
+    /// name it.
+    pub(super) fn set_constant(
+        &mut self,
+        name: &str,
+        argument: &str,
+        value: &ScalarValue,
+        ty: &DataType,
+    ) -> Result<()> {
+        use times::{bound, End};
+        match (self, name) {
+            (
+                Traversal::TemporalReach { window, .. } | Traversal::EarliestArrival { window, .. },
+                "start",
+            ) => window.start = bound(argument, value, ty, End::First)?,
+            (
+                Traversal::TemporalReach { window, .. } | Traversal::EarliestArrival { window, .. },
+                "end",
+            ) => window.end = bound(argument, value, ty, End::Last)?,
+            (Traversal::EarliestArrival { min_transfer, .. }, "min_transfer") => {
+                *min_transfer = times::wait_ticks(argument, value, ty)?
+            }
+            (other, _) => unreachable!("{}() has no constant '{name}'", other.name()),
         }
-        self
+        Ok(())
+    }
+
+    /// The Arrow schema of this call's rows (see [`TraversalSpec::schema`]):
+    /// the spec's, without a column the call does not give.
+    pub fn schema(
+        &self,
+        graph: &str,
+        vertices: Option<&str>,
+        edges: &str,
+        id_type: &DataType,
+        given_type: Option<&DataType>,
+    ) -> Schema {
+        let all =
+            TraversalSpec::schema(self.outputs(), graph, vertices, edges, id_type, given_type);
+        match self {
+            // `copy`, the first.
+            Traversal::Rewire { copies: None, .. } => Schema::new(all.fields()[1..].to_vec()),
+            _ => all,
+        }
     }
 
     /// The call as SQL would spell it, for `EXPLAIN`: the node arguments and
@@ -3127,6 +3265,7 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             max_iter: count("max_iter"),
             tol: float("tol").to_bits(),
             direction: direction("direction"),
+            per_seed: get("per_seed") == Value::Bool(true),
         },
         "topological_sort" => Traversal::TopologicalSort {
             direction: direction("direction"),
@@ -3194,11 +3333,26 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             min_size: count("min_size"),
             max_cliques: count("max_cliques"),
         },
-        "rewire" => Traversal::Rewire {
-            swaps: optional_count("swaps"),
-            directed: direction("direction") == Direction::Out,
-            seed: seed("seed").unwrap_or_else(super::generator::drawn_seed),
-        },
+        "rewire" => {
+            Traversal::Rewire {
+                swaps: optional_count("swaps"),
+                edges_as: match (
+                    direction("direction"),
+                    get("keep_reciprocal") == Value::Bool(true),
+                ) {
+                    (Direction::Out, true) => RewireEdges::KeepReciprocal,
+                    (Direction::Out, false) => RewireEdges::Directed,
+                    (_, false) => RewireEdges::Undirected,
+                    (_, true) => return Err(plan(
+                        "rewire(keep_reciprocal => true) needs direction => 'out': with 'both' an \
+                         edge has no direction, so no pair has one each way"
+                            .into(),
+                    )),
+                },
+                copies: optional_count("copies"),
+                seed: seed("seed").unwrap_or_else(super::generator::drawn_seed),
+            }
+        }
         "temporal_reach" => Traversal::TemporalReach {
             direction: direction("direction"),
             window: Window::default(),
@@ -3248,6 +3402,7 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             k: count("k"),
             direction: direction("direction"),
         },
+        "brokerage_roles" => Traversal::BrokerageRoles,
         other => unreachable!("no traversal {other}"),
     })
 }
@@ -3512,9 +3667,28 @@ pub(crate) fn batch_masked(
                     restart: f64::from_bits(restart),
                 },
             );
+            // A walk's rows are together, and its row at step 0 is its start.
+            let ids = ScalarBuffer::from(walks.node);
+            let step = ScalarBuffer::from(walks.step);
+            let (nodes, steps) = (ids.clone(), step.clone());
+            let start = move || {
+                let mut start = 0;
+                let rows = nodes.iter().zip(steps.iter()).map(|(&v, &step)| {
+                    if step == 0 {
+                        start = v;
+                    }
+                    start
+                });
+                UInt32Array::from_iter_values(rows)
+            };
             (
-                walks.step.len(),
-                vec![int(walks.walk_id), int(walks.step), node(walks.node)],
+                step.len(),
+                vec![
+                    int(walks.walk_id),
+                    Build::Array(Box::new(move || Arc::new(Int64Array::new(step, None)))),
+                    Build::Nodes(Box::new(move || UInt32Array::new(ids, None))),
+                    Build::Nodes(Box::new(start)),
+                ],
             )
         }
         Traversal::InducedEdges => {
@@ -3540,17 +3714,28 @@ pub(crate) fn batch_masked(
         }
         Traversal::Rewire {
             swaps,
-            directed,
+            edges_as,
+            copies,
             seed,
         } => {
-            let (src, dst) = rewire(topology, mask, directed, swaps.map(u64::from), seed).map_err(
+            let n = copies.unwrap_or(1);
+            let swaps = swaps.map(u64::from);
+            let (src, dst) = rewire_copies(topology, mask, edges_as, swaps, n, seed).map_err(
                 |OutOfMemory(bytes)| {
                     DataFusionError::ResourcesExhausted(format!(
                         "rewire() needs {bytes} bytes of memory, which could not be had"
                     ))
                 },
             )?;
-            (src.len(), vec![node(src), node(dst)])
+            let rows = src.len();
+            let mut built = vec![node(src), node(dst)];
+            if copies.is_some() {
+                // As many rows for each.
+                let copy = (0..rows).map(move |row| (row / (rows / n as usize)) as i64 + 1);
+                let copy = move || Arc::new(Int64Array::from_iter_values(copy)) as ArrayRef;
+                built.insert(0, Build::Array(Box::new(copy)));
+            }
+            (rows, built)
         }
         Traversal::TemporalReach { direction, window } => {
             let ty = columns.full().field(1).data_type().clone();
@@ -3786,11 +3971,103 @@ pub(crate) fn batch_masked(
                 ],
             )
         }
+        Traversal::BrokerageRoles => {
+            let labels = labels.ok_or_else(|| {
+                DataFusionError::Internal("brokerage_roles() was given no groups".into())
+            })?;
+            let roles = brokerage_roles(topology, mask, &labels.of_node);
+            // An excluded node is not in the graph: no row.
+            let nodes: Vec<u32> = (0..roles.len() as u32)
+                .map(|o| topology.node_of_original(o))
+                .filter(|&v| left_out.is_none_or(|l| l.keeps(v)))
+                .collect();
+            let grouped = |v: u32| labels.of_node[v as usize].is_some();
+            let without = nodes.iter().filter(|&&v| !grouped(v)).count();
+            if without > 0 {
+                caveats.push(Caveat::NodesWithoutGroup {
+                    function: "brokerage_roles",
+                    without,
+                    nodes: nodes.len(),
+                });
+            }
+            let counts = |of: &dyn Fn(&[u64; 5]) -> u64| -> Build {
+                let column: Int64Array = nodes
+                    .iter()
+                    .map(|&v| grouped(v).then(|| of(&roles[v as usize]) as i64))
+                    .collect();
+                Build::Array(Box::new(move || Arc::new(column)))
+            };
+            let mut columns: Vec<Build> = (0..5).map(|role| counts(&|r| r[role])).collect();
+            columns.push(counts(&|r| r.iter().sum()));
+            columns.insert(0, node(nodes.clone()));
+            (nodes.len(), columns)
+        }
         Traversal::PersonalizedPageRank {
             damping,
             max_iter,
             tol,
             direction,
+            per_seed: true,
+        } => {
+            if node_weights.is_some() {
+                return Err(DataFusionError::Execution(
+                    "personalized_pagerank(per_seed => true) runs each seed on its own, where a \
+                     weight for it changes nothing; give seeds as a query of one column"
+                        .into(),
+                ));
+            }
+            let params = PageRankParams {
+                damping: f64::from_bits(damping),
+                max_iter,
+                tol: f64::from_bits(tol),
+            };
+            let seeds = distinct(0);
+            // An excluded node is not in the graph: no row.
+            let nodes: Vec<u32> = (0..topology.n_nodes() as u32)
+                .filter(|&v| left_out.is_none_or(|l| l.keeps(v)))
+                .collect();
+            let rows = seeds.len() * nodes.len();
+            let mut scores: Vec<f64> = Vec::with_capacity(rows);
+            let mut stopped = false;
+            personalized_pagerank_per_seed(
+                topology,
+                mask,
+                weights,
+                &seeds,
+                params,
+                direction,
+                |_, run| {
+                    stopped |= !run.converged;
+                    scores.extend(nodes.iter().map(|&v| run.scores[v as usize]));
+                },
+            );
+            // Said once, however many of the seeds it is true of.
+            if stopped && params.tol != 0.0 {
+                caveats.push(Caveat::NotConverged {
+                    function: "personalized_pagerank",
+                    iterations: max_iter,
+                });
+            }
+            let (width, times) = (nodes.len(), seeds.len());
+            let seed = move || {
+                let rows = seeds.iter().flat_map(|&s| std::iter::repeat_n(s, width));
+                UInt32Array::from_iter_values(rows)
+            };
+            (
+                rows,
+                vec![
+                    Build::Nodes(Box::new(seed)),
+                    Build::Nodes(Box::new(move || UInt32Array::from(nodes.repeat(times)))),
+                    Build::Array(Box::new(move || Arc::new(Float64Array::from(scores)))),
+                ],
+            )
+        }
+        Traversal::PersonalizedPageRank {
+            damping,
+            max_iter,
+            tol,
+            direction,
+            per_seed: false,
         } => {
             let params = PageRankParams {
                 damping: f64::from_bits(damping),
@@ -3821,7 +4098,8 @@ pub(crate) fn batch_masked(
                 params,
                 direction,
             );
-            if !run.converged {
+            // A tol of 0 asks for max_iter iterations: no change is under it.
+            if !run.converged && params.tol != 0.0 {
                 caveats.push(Caveat::NotConverged {
                     function: "personalized_pagerank",
                     iterations: run.iterations,

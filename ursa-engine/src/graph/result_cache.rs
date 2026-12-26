@@ -83,7 +83,7 @@ pub(super) fn keeps(call: &Call) -> bool {
         Call::PageRank { .. }
         | Call::ConnectedComponents { .. }
         | Call::TriangleCount
-        | Call::ClusteringCoefficient
+        | Call::ClusteringCoefficient { .. }
         | Call::ArticulationPoints
         | Call::Bridges
         | Call::CoreNumber

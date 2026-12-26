@@ -588,6 +588,18 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
         "runs",
         &["simulations", "n_runs", "num_runs", "monte_carlo"],
     ),
+    // NetworkX calls this `k`, which already leads to `steps`.
+    (
+        "sample_size",
+        &[
+            "samples",
+            "n_samples",
+            "num_samples",
+            "n_sources",
+            "num_sources",
+            "sampling_size",
+        ],
+    ),
     ("direction", &["dir", "orientation"]),
     ("weight", &["weights", "weight_column"]),
     (
@@ -599,6 +611,11 @@ pub const OTHER_NAMES: &[(&str, &[&str])] = &[
     ("max_paths", &["path_limit", "max_results"]),
     ("min_size", &["min", "min_nodes", "min_members"]),
     ("max_cliques", &["clique_limit"]),
+    ("copies", &["n_copies", "replicates", "n_graphs"]),
+    (
+        "keep_reciprocal",
+        &["keep_mutual", "preserve_reciprocity", "keep_dyads"],
+    ),
     ("min_similarity", &["similarity_cutoff", "min_score"]),
     ("pairs", &["ebunch", "node_pairs"]),
     ("metric", &["similarity_metric", "measure"]),
@@ -827,6 +844,10 @@ fn param_error(spec: &FunctionSpec, e: &ParamError, args: &[(String, Literal)]) 
                 options.join(", ")
             ))
         }
+        ParamErrorKind::NotWith(other) => plan(format!(
+            "{f}() takes {other} =>, a fraction of the nodes, or {p} =>, a number of them, not \
+             both"
+        )),
         ParamErrorKind::Expression => plan(format!(
             "{f}({p} =>) takes an expression over the edge table's columns; got {}",
             given()
