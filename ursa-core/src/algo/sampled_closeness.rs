@@ -42,6 +42,7 @@
 //! ([`dijkstra_distances`]), and are added up in the order the sources were
 //! drawn, so those sums do not depend on the threads either.
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use super::betweenness::sample_sources;
@@ -55,8 +56,13 @@ use crate::topology::{Adjacency, Direction, EdgeMask, Topology};
 pub(super) const BATCH: usize = 64;
 /// The frontier nodes one task pushes from, or commits.
 const PUSH_CHUNK: usize = 1 << 10;
-/// The nodes one task of a pass over every node reads.
+/// The nodes one task adds a search's distances up for.
 pub(super) const NODE_CHUNK: usize = if cfg!(test) { 16 } else { 1 << 14 };
+/// The edges, or nodes with none, that one task reads, or a few more: a node
+/// is not split between two. An equal number of nodes is not equal work: the
+/// engine numbers nodes by in-degree, and the first few thousand can have most
+/// of a graph's edges.
+const EDGE_CHUNK: usize = if cfg!(test) { 32 } else { 1 << 16 };
 /// A level whose frontier has fewer nodes and edges than this runs on the
 /// calling thread: a graph with long paths has many such levels.
 pub(super) const PARALLEL_MIN: usize = if cfg!(test) { 32 } else { 1 << 12 };
@@ -237,19 +243,44 @@ pub(super) fn adjacencies(topo: &Topology, dir: Direction) -> [Option<&Adjacency
     }
 }
 
-/// Run `f` over the pieces of `list` and join the nodes it returns; on every
-/// thread when `parallel`.
+/// A list of nodes in the parts that the tasks gave: joining them would be the
+/// work of one thread.
+#[derive(Default)]
+pub(super) struct Nodes {
+    parts: Vec<Vec<u32>>,
+    pub(super) len: usize,
+}
+
+impl Nodes {
+    pub(super) fn of(mut parts: Vec<Vec<u32>>) -> Nodes {
+        parts.retain(|p| !p.is_empty());
+        let len = parts.iter().map(Vec::len).sum();
+        if len < parts.len() * (PUSH_CHUNK / 4) {
+            // Many short ones: little to join, and much to hand out.
+            parts = vec![parts.concat()];
+        }
+        Nodes { parts, len }
+    }
+
+    /// The list in pieces of at most `PUSH_CHUNK` nodes.
+    pub(super) fn pieces(&self) -> Vec<&[u32]> {
+        let parts = self.parts.iter();
+        parts.flat_map(|p| p.chunks(PUSH_CHUNK)).collect()
+    }
+}
+
+/// Run `f` over `pieces` and list the nodes it returns; on every thread when
+/// `parallel`.
 pub(super) fn over_pieces(
-    list: &[u32],
+    pieces: &[&[u32]],
     parallel: bool,
     f: impl Fn(&[u32]) -> Vec<u32> + Sync + Send,
-) -> Vec<u32> {
-    if parallel {
-        let parts: Vec<Vec<u32>> = list.par_chunks(PUSH_CHUNK).map(f).collect();
-        parts.concat()
+) -> Nodes {
+    Nodes::of(if parallel {
+        pieces.par_iter().map(|piece| f(piece)).collect()
     } else {
-        f(list)
-    }
+        pieces.iter().map(|piece| f(piece)).collect()
+    })
 }
 
 /// The unweighted searches, 64 to a pass, and what they add up to at each
@@ -261,6 +292,8 @@ pub(super) struct Passes<'a> {
     /// Those adjacencies reversed: where a node is reached from.
     pull: [Option<&'a Adjacency>; 2],
     pub(super) edges: usize,
+    /// The nodes in ranges that a pull reads about as many edges for.
+    ranges: Vec<Range<usize>>,
     /// A node's searches so far, and those that reach it on this level; side
     /// by side, as a push reads one and then writes the other.
     pub(super) state: Vec<[AtomicU64; 2]>,
@@ -283,9 +316,11 @@ impl<'a> Passes<'a> {
             nodes.map(|_| AtomicU64::new(0)).collect()
         };
         let nodes = || (0..topo.n_nodes()).into_par_iter();
+        let pull = adjacencies(topo, dir);
         Passes {
             push: adjacencies(topo, back),
-            pull: adjacencies(topo, dir),
+            pull,
+            ranges: even_ranges(pull, topo.n_nodes()),
             edges: topo.n_edges() * if dir == Direction::Both { 2 } else { 1 },
             state: nodes().map(|_| Default::default()).collect(),
             frontier: zeros(),
@@ -303,34 +338,35 @@ impl<'a> Passes<'a> {
             self.state[s as usize][SEEN].store(1 << i, Relaxed);
             self.frontier[s as usize].store(1 << i, Relaxed);
         }
-        let mut list = sources.to_vec();
-        let mut touched = vec![list.clone()];
+        let mut list = Nodes::of(vec![sources.to_vec()]);
+        let mut touched = vec![Nodes::of(vec![sources.to_vec()])];
         let mut level = 1u64;
-        loop {
-            let edges = self.edges_at(&list);
-            let parallel = edges.max(list.len()) >= PARALLEL_MIN;
+        while list.len > 0 {
+            let (edges, pieces) = self.by_edges(&list);
+            let parallel = edges.max(list.len) >= PARALLEL_MIN;
             let next = if edges > self.edges / PULL_SHARE {
                 self.pull(all)
             } else {
-                over_pieces(&list, parallel, |piece| self.push(piece))
+                over_pieces(&pieces, parallel, |piece| self.push(piece))
             };
-            over_pieces(&list, parallel, |piece| {
+            over_pieces(&pieces, parallel, |piece| {
                 for &v in piece {
                     self.frontier[v as usize].store(0, Relaxed);
                 }
                 Vec::new()
             });
-            if next.is_empty() {
+            if next.len == 0 {
                 break;
             }
-            let parallel = next.len() >= PARALLEL_MIN;
-            touched.push(over_pieces(&next, parallel, |p| self.commit(p, level)));
+            let parallel = next.len >= PARALLEL_MIN;
+            let commit = |piece: &[u32]| self.commit(piece, level);
+            touched.push(over_pieces(&next.pieces(), parallel, commit));
             self.longest = self.longest.max(level);
             level += 1;
             list = next;
         }
         for nodes in &touched {
-            over_pieces(nodes, nodes.len() >= PARALLEL_MIN, |piece| {
+            over_pieces(&nodes.pieces(), nodes.len >= PARALLEL_MIN, |piece| {
                 for &v in piece {
                     self.state[v as usize][SEEN].store(0, Relaxed);
                 }
@@ -339,16 +375,34 @@ impl<'a> Passes<'a> {
         }
     }
 
-    /// The edges a push from `list` reads.
-    pub(super) fn edges_at(&self, list: &[u32]) -> usize {
-        let ways = || self.push.iter().flatten();
-        let degree = |&v: &u32| ways().map(|a| a.degree(v) as usize).sum::<usize>();
-        if list.len() < PARALLEL_MIN {
-            list.iter().map(degree).sum()
+    /// The edges a push from `list` reads, and the list in pieces with about as
+    /// many each.
+    pub(super) fn by_edges<'l>(&self, list: &'l Nodes) -> (usize, Vec<&'l [u32]>) {
+        let degree = |v: u32| {
+            let ways = self.push.iter().flatten();
+            ways.map(|a| a.degree(v) as usize).sum::<usize>()
+        };
+        let cut = |piece: &'l [u32]| {
+            let (mut pieces, mut from, mut edges, mut all) = (Vec::new(), 0, 0, 0);
+            for (i, &v) in piece.iter().enumerate() {
+                edges += degree(v);
+                if edges >= EDGE_CHUNK || i + 1 == piece.len() {
+                    pieces.push(&piece[from..=i]);
+                    from = i + 1;
+                    all += edges;
+                    edges = 0;
+                }
+            }
+            (all, pieces)
+        };
+        let pieces = list.pieces();
+        let cuts: Vec<(usize, Vec<&[u32]>)> = if list.len < PARALLEL_MIN {
+            pieces.into_iter().map(cut).collect()
         } else {
-            let parts = list.par_chunks(PUSH_CHUNK);
-            parts.map(|p| p.iter().map(degree).sum::<usize>()).sum()
-        }
+            pieces.into_par_iter().map(cut).collect()
+        };
+        let edges = cuts.iter().map(|c| c.0).sum();
+        (edges, cuts.into_iter().flat_map(|c| c.1).collect())
     }
 
     /// Hand the words of the frontier nodes `piece` to their neighbours;
@@ -375,17 +429,17 @@ impl<'a> Passes<'a> {
 
     /// Give every node the words of the frontier nodes it is reached from;
     /// returns the nodes given a bit. `all` has the bit of every search.
-    pub(super) fn pull(&self, all: u64) -> Vec<u32> {
-        let pieces = self.state.par_chunks(NODE_CHUNK).enumerate();
-        let parts: Vec<Vec<u32>> = pieces
-            .map(|(piece, states)| {
+    pub(super) fn pull(&self, all: u64) -> Nodes {
+        let ranges = self.ranges.par_iter();
+        let parts: Vec<Vec<u32>> = ranges
+            .map(|range| {
                 let mut found = Vec::new();
-                for (i, [seen, next]) in states.iter().enumerate() {
+                for (w, [seen, next]) in range.clone().zip(&self.state[range.clone()]) {
                     let missing = all & !seen.load(Relaxed);
                     if missing == 0 {
                         continue;
                     }
-                    let w = (piece * NODE_CHUNK + i) as u32;
+                    let w = w as u32;
                     let mut new = 0u64;
                     for adj in self.pull.iter().flatten() {
                         let mut gather = |v: u32| {
@@ -404,7 +458,7 @@ impl<'a> Passes<'a> {
                 found
             })
             .collect();
-        parts.concat()
+        Nodes::of(parts)
     }
 
     /// Make the nodes `piece`, reached on `level`, the frontier, and add that
@@ -430,6 +484,31 @@ impl<'a> Passes<'a> {
         }
         first
     }
+}
+
+/// The nodes `0..n` in ranges that have about `EDGE_CHUNK` edges and nodes each
+/// in `ways`, or one node with more.
+fn even_ranges(ways: [Option<&Adjacency>; 2], n: usize) -> Vec<Range<usize>> {
+    // The edges of the nodes below `v`, and those nodes.
+    let before = |v: usize| {
+        let ways = ways.iter().flatten();
+        ways.map(|a| a.offsets[v] as usize).sum::<usize>() + v
+    };
+    let pieces = before(n).div_ceil(EDGE_CHUNK);
+    let from = |piece: usize| {
+        let (mut low, mut high) = (0, n);
+        while low < high {
+            let mid = (low + high) / 2;
+            match before(mid) < piece * EDGE_CHUNK {
+                true => low = mid + 1,
+                false => high = mid,
+            }
+        }
+        low
+    };
+    let starts: Vec<usize> = (0..=pieces).into_par_iter().map(from).collect();
+    let ranges = starts.windows(2).map(|w| w[0]..w[1]);
+    ranges.filter(|r| !r.is_empty()).collect()
 }
 
 /// For each node, the sum of its distances to the nodes `sources` and how many
@@ -506,6 +585,38 @@ mod tests {
         let weights = (0..m).map(|_| rng.below(9) as f64 * 0.3).collect();
         let keep: Vec<bool> = (0..m).map(|_| rng.below(3) != 0).collect();
         (t, weights, EdgeMask::from_bools(&keep))
+    }
+
+    #[test]
+    fn ranges_hold_every_node_once_and_few_edges() {
+        let mut rng = Draws(235);
+        for (n, m) in [(0, 0), (1, 0), (1, 5), (33, 0), (400, 90), (400, 3000)] {
+            // Half of the edges lead to the first few nodes, as in-degree order
+            // has it.
+            let mut ends = |hubs: bool| -> Vec<u32> {
+                let end = |i| match hubs && i % 2 == 0 {
+                    true => rng.below(n.min(3)) as u32,
+                    false => rng.below(n) as u32,
+                };
+                (0..m).map(end).collect()
+            };
+            let (src, dst) = (ends(false), ends(true));
+            let t = Topology::build(n, src, dst);
+            for dir in DIRECTIONS {
+                let ways = adjacencies(&t, dir);
+                let ranges = even_ranges(ways, n);
+                let all: Vec<usize> = ranges.iter().cloned().flatten().collect();
+                assert_eq!(all, (0..n).collect::<Vec<_>>(), "{dir:?} {n} {m}");
+                let work = |v: usize| {
+                    let ways = ways.iter().flatten();
+                    1 + ways.map(|a| a.degree(v as u32) as usize).sum::<usize>()
+                };
+                for r in ranges {
+                    let but_last = r.clone().take(r.len() - 1).map(work).sum::<usize>();
+                    assert!(but_last < EDGE_CHUNK, "{dir:?} {n} {m} {r:?}");
+                }
+            }
+        }
     }
 
     fn exact(

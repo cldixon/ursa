@@ -30,13 +30,14 @@
 //!
 //! The refinement takes the part of most gain, as leidenalg does, where the
 //! paper draws one at random. Edges are undirected, as in Louvain.
-//! Deterministic for a seed, on any thread count: local moving is serial, and
-//! the refinement, the split and the aggregation run in parallel over
-//! communities that do not depend on each other. (Louvain's parallel local
-//! moving was no faster than its serial one on 4 threads, at 10M and at 40M
-//! edges, so there is none here: URSA-202.)
+//! Deterministic for a seed, on any thread count: local moving makes the moves
+//! of a serial one, though most of its work is done in parallel
+//! ([`super::moving`]), and the refinement, the split and the aggregation run
+//! in parallel over communities that do not depend on each other. (Louvain's
+//! parallel sub-rounds, which find other communities, were no faster than its
+//! serial local moving on 4 threads, at 10M and at 40M edges, so there are none
+//! here: URSA-202.)
 
-use std::collections::VecDeque;
 use std::ops::Range;
 
 use crate::parallel::*;
@@ -46,8 +47,9 @@ use crate::topology::{EdgeMask, Topology};
 use super::linked::Linked;
 use super::louvain::{
     by_weights, first_appearance, node_blocks, renumber, split_at_bounds, Graph, Weight, Weights,
-    MAX_SWEEPS, PREFETCH, SWEEP_GAIN_THRESHOLD,
+    PREFETCH, SWEEP_GAIN_THRESHOLD,
 };
+use super::moving::{move_nodes, tally, EPS, UNMET};
 use super::rng::{shuffled_order, DEFAULT_SEED};
 use super::trace::{self, Stopwatch};
 
@@ -70,9 +72,6 @@ pub enum LeidenObjective {
 /// under 0.001 between them, for the cost of a run each. It stops sooner when
 /// a run gains less than [`SWEEP_GAIN_THRESHOLD`].
 const MAX_ROUNDS: u64 = 2;
-
-/// The least gain that counts as one, as in Louvain's local moving.
-const EPS: f64 = 1e-12;
 
 /// Community label per node (contiguous `0..k`, by first appearance in node
 /// order), every community connected. A node without edges is a community of
@@ -217,152 +216,6 @@ fn run(
     };
     let labels: Vec<u32> = place.iter().map(|&p| comm[p as usize]).collect();
     (renumber(&labels), gain, stalled)
-}
-
-/// A community in local moving: its mass, and the weight into it from the node
-/// being visited. Side by side, as every visit reads both of each community
-/// it meets, so a community costs one cache miss.
-#[derive(Clone, Copy)]
-struct Cell {
-    /// [`UNMET`] until the visited node has an edge into the community.
-    into: f64,
-    total: f64,
-}
-
-/// No weight yet: weights are never negative.
-const UNMET: f64 = -1.0;
-
-/// Add `w` to `into`, the weight into `group`, listing the group when first
-/// met.
-#[inline(always)]
-fn tally(into: &mut f64, met: &mut Vec<u32>, group: u32, w: f64) {
-    if *into < 0.0 {
-        *into = w;
-        met.push(group);
-    } else {
-        *into += w;
-    }
-}
-
-/// Local moving from the communities `comm` (contiguous): the new
-/// communities (contiguous), their number, and the gain in edge weight.
-///
-/// Louvain's queue and stops (see `louvain::one_level`), with two
-/// differences: it starts from a partition, not from single nodes, and a node
-/// better off alone moves to an empty community.
-pub(super) fn move_nodes<W: Weight>(
-    graph: &Graph,
-    ws: &[W],
-    mass: &[f64],
-    scale: f64,
-    seed: u64,
-    mut comm: Vec<u32>,
-) -> (Vec<u32>, usize, f64) {
-    let n = graph.n();
-    let alone = Cell {
-        into: UNMET,
-        total: 0.0,
-    };
-    let mut cells = vec![alone; n];
-    let mut size = vec![0u32; n];
-    for (&c, &m) in comm.iter().zip(mass) {
-        cells[c as usize].total += m;
-        size[c as usize] += 1;
-    }
-    let mut empty: Vec<u32> = (0..n as u32).filter(|&c| size[c as usize] == 0).collect();
-    let mut queue: VecDeque<u32> = shuffled_order(n, seed).into();
-    let mut queued = vec![true; n];
-    // The communities the visited node has an edge into.
-    let mut met: Vec<u32> = Vec::new();
-    // The communities a move to could beat staying, with their gains.
-    let mut better: Vec<(u32, f64)> = Vec::new();
-
-    let sweep = n + ws.len();
-    let (mut work, mut next_check) = (0usize, sweep);
-    let (mut gained, mut since_check) = (0.0f64, 0.0f64);
-    while let Some(u) = queue.pop_front() {
-        queued[u as usize] = false;
-        // The order is random, so ask for the next nodes' places early: for
-        // the next one's adjacency, and for what finds the one after's.
-        if let Some(&next) = queue.get(1) {
-            prefetch(&graph.offsets, next as usize);
-            prefetch(&comm, next as usize);
-            prefetch(mass, next as usize);
-        }
-        if let Some(&next) = queue.front() {
-            let at = graph.offsets[next as usize];
-            if at < ws.len() {
-                prefetch(&graph.targets, at);
-                prefetch(ws, at);
-            }
-        }
-        let (from, mu) = (comm[u as usize], mass[u as usize]);
-        let (nbrs, wts) = graph.neighbors(ws, u);
-        for (i, (&v, &w)) in nbrs.iter().zip(wts).enumerate() {
-            if let Some(&ahead) = nbrs.get(i + PREFETCH) {
-                prefetch(&comm, ahead as usize);
-            }
-            if let Some(&ahead) = nbrs.get(i + PREFETCH / 2) {
-                prefetch(&cells, comm[ahead as usize] as usize);
-            }
-            let c = comm[v as usize];
-            tally(&mut cells[c as usize].into, &mut met, c, w.get());
-        }
-        // Without u in it, what staying is worth; then the best move, in
-        // ascending community id, so that a tie goes to the smallest.
-        cells[from as usize].total -= mu;
-        size[from as usize] -= 1;
-        let worth = |cell: Cell| cell.into.max(0.0) - scale * mu * cell.total;
-        let stay = worth(cells[from as usize]);
-        let (mut to, mut best) = (from, stay);
-        let bar = stay + EPS;
-        for c in met.drain(..) {
-            let gain = worth(cells[c as usize]);
-            cells[c as usize].into = UNMET;
-            if c != from && gain > bar {
-                better.push((c, gain));
-            }
-        }
-        if better.len() > 1 {
-            better.sort_unstable_by_key(|&(c, _)| c);
-        }
-        for (c, gain) in better.drain(..) {
-            if gain > best + EPS {
-                (to, best) = (c, gain);
-            }
-        }
-        // Alone, a node is worth 0.
-        if size[from as usize] > 0 && best < -EPS {
-            to = empty.pop().expect("a community of two leaves one empty");
-            best = 0.0;
-        } else if to != from && size[from as usize] == 0 {
-            empty.push(from);
-        }
-        cells[to as usize].total += mu;
-        size[to as usize] += 1;
-        if to != from {
-            comm[u as usize] = to;
-            since_check += best - stay;
-            for &v in nbrs {
-                if comm[v as usize] != to && !std::mem::replace(&mut queued[v as usize], true) {
-                    queue.push_back(v);
-                }
-            }
-        }
-        work += nbrs.len() + 1;
-        if work >= next_check {
-            gained += since_check;
-            if since_check * 2.0 / graph.m2 < SWEEP_GAIN_THRESHOLD || work >= sweep * MAX_SWEEPS {
-                since_check = 0.0;
-                break;
-            }
-            since_check = 0.0;
-            next_check = work + sweep;
-        }
-    }
-    gained += since_check;
-    let c = size.iter().filter(|&&s| s > 0).count();
-    (renumber(&comm), c, gained)
 }
 
 /// The parts of the communities `comm` (`0..c`): a part per node
@@ -536,7 +389,7 @@ struct Community<'a> {
 /// A part of the community being refined, under its founder's place.
 #[derive(Clone, Copy)]
 struct Part {
-    /// The weight from the visited node, as in [`Cell`].
+    /// The weight from the visited node ([`UNMET`] without an edge).
     into: f64,
     mass: f64,
     /// The weight to the rest of the community.

@@ -165,6 +165,11 @@ impl CompactAdjacency {
         }
         CompactAdjacency { offsets, targets }
     }
+
+    /// The slots of the neighbours of the node at slot `v`.
+    pub(super) fn neighbors(&self, v: u32) -> &[u32] {
+        &self.targets[self.offsets[v as usize]..self.offsets[v as usize + 1]]
+    }
 }
 
 impl PassGraph for CompactAdjacency {

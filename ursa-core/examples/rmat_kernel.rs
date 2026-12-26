@@ -116,6 +116,9 @@
 //! `--weighted` gives it a weight per row, and `--direction both` the
 //! undirected view, built in the first of `--repeat R` runs.
 //!
+//! `--by-degree` numbers the nodes by in-degree, as the engine does, and
+//! prints how many of the in-edges lead to the first 16,384 of them (URSA-235).
+//!
 //! `--uniform` draws both ends of every edge uniformly, in place of R-MAT.
 //! `--grid N` is the grid of `N x N` nodes instead, or `--rows R` rows of `N`
 //! (`--rows 1`: a path).
@@ -219,7 +222,7 @@ use ursa_core::algo::{
     Rmat, SpectralParams, Timetable, WalkOptions,
 };
 use ursa_core::catalog::stats::avg_path_length;
-use ursa_core::{Direction, EdgeMask, Topology};
+use ursa_core::{Direction, EdgeMask, NodeOrder, Topology};
 
 /// splitmix64.
 fn next(state: &mut u64) -> u64 {
@@ -663,7 +666,19 @@ fn main() {
     let mask = mask.as_ref();
     // `--cold` builds the graph again below, after the sources are picked.
     let again = cold.then(|| (src.clone(), dst.clone()));
-    let mut t = Topology::build(vertices, src, dst);
+    let mut t = match flag("--by-degree") {
+        true => {
+            let t = Topology::build_ordered(vertices, src, dst, NodeOrder::InDegree);
+            let first =
+                (0..vertices.min(1 << 14) as u32).map(|v| u64::from(t.incoming().degree(v)));
+            println!(
+                "{} of the in-edges are the first 2^14 nodes'",
+                first.sum::<u64>()
+            );
+            t
+        }
+        false => Topology::build(vertices, src, dst),
+    };
     // Built before timing, as an index read from storage has them.
     // Not for `--cold` triangles or clustering: their graph is read with
     // neither the transpose nor the undirected view built.

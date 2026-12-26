@@ -909,11 +909,20 @@ pub fn local_bridges(topo: &Topology, mask: Option<&EdgeMask>) -> LocalBridges {
 /// marked, and the other end's are read until one is: at once for most edges
 /// of a graph with triangles. The search says which of the edges left are
 /// bridges, and have no other path to look for. Each other edge is on a cycle,
-/// mostly a short one, which is found from the nodes two steps from the higher
-/// end, marked once for all of that end's edges ([`Ball`]). Where that is not
-/// enough, a breadth-first search from both ends at once stops where they
-/// meet, halfway round the shortest cycle: on one long cycle every edge reads
-/// all of it.
+/// mostly a short one, and the work of finding it is shared by all the edges
+/// taken at one node:
+///
+/// - the ways round of 3 and 4 edges are found from the nodes two steps from
+///   it, marked once ([`Ball`]);
+/// - the longer ones by one search of the rings around it ([`Rings`]), or, if
+///   that has been seen to read more, one at a time: from the ball again, or
+///   where that is not enough by a breadth-first search from both ends at once
+///   that stops where they meet, halfway round the shortest cycle
+///   ([`Detour`]). On one long cycle every edge reads all of it.
+///
+/// Which of these runs depends on what the searches before it cost
+/// ([`Costs`]), so on the threads. What they find does not: each gives the
+/// length of a shortest way round, or leaves the edge to the next.
 pub fn local_bridges_from(
     topo: &Topology,
     mask: Option<&EdgeMask>,
@@ -922,8 +931,10 @@ pub fn local_bridges_from(
     #[derive(Default)]
     struct Scratch {
         near: Marks,
+        rings: Rings,
         ball: Ball,
         detour: Detour,
+        costs: Costs,
         /// The current node's other ends whose way round is to be found.
         around: Vec<u32>,
     }
@@ -935,8 +946,10 @@ pub fn local_bridges_from(
     let found: Vec<Vec<(u32, u32)>> = each_with(n, |a, scratch: &mut Scratch| {
         let Scratch {
             near,
+            rings,
             ball,
             detour,
+            costs,
             around,
         } = scratch;
         let a = a as u32;
@@ -952,17 +965,52 @@ pub fn local_bridges_from(
         if around.is_empty() {
             return rows;
         }
-        let ball_reads = ball.mark(adj, a, around);
-        let mut row = rows.iter_mut();
-        for &b in around.iter() {
-            let short = ball_reads.and_then(|reads| ball.length(adj, a, b, reads));
-            let length = short.or_else(|| detour.length(adj, a, b));
-            let row = row.find(|r| r.0 == b).expect("in the same order");
-            row.1 = length.unwrap_or(0);
+        let mut set = |b: u32, span: Option<u32>| {
+            let at = rows.binary_search_by_key(&b, |r| r.0);
+            rows[at.expect("one of them")].1 = span.unwrap_or(0);
+        };
+        // Where few ways round are short, the search for the long ones finds
+        // those too.
+        if costs.rarely_short() && rings.serves(adj, a, around.len()) {
+            rings.search(adj, a, around, |b, span| set(b, Some(span)));
+            if around.is_empty() {
+                return rows;
+            }
         }
-        if ball_reads.is_some() {
-            ball.clear(adj, a);
+        let Some(reads) = ball.mark(adj, a, around) else {
+            for &b in around.iter() {
+                set(b, detour.length(adj, a, b));
+            }
+            return rows;
+        };
+        let edges = around.len();
+        around.retain(|&b| match ball.short(adj, a, b, reads) {
+            Short::Is(span) => {
+                set(b, Some(span));
+                false
+            }
+            Short::Longer => true,
+            Short::Costly => {
+                set(b, detour.length(adj, a, b));
+                false
+            }
+        });
+        costs.longer.add(around.len() as f32 / edges as f32);
+        if !around.is_empty() {
+            let asked = around.len();
+            let together = costs.together(asked) && rings.serves(adj, a, asked);
+            let before = rings.reads + ball.reads + detour.reads;
+            if together {
+                rings.search(adj, a, around, |b, span| set(b, Some(span)));
+            }
+            for &b in around.iter() {
+                let long = ball.long(adj, a, b, reads);
+                set(b, long.or_else(|| detour.length(adj, a, b)));
+            }
+            let spent = rings.reads + ball.reads + detour.reads - before;
+            costs.learn(together, asked, spent);
         }
+        ball.clear(adj, a);
         rows
     });
     first_rows(topo, mask, adj, &found)
@@ -1087,6 +1135,438 @@ impl Marks {
     }
 }
 
+/// The nodes around one node `a`, ring by ring, to find the shortest ways round
+/// all of its edges in one search.
+///
+/// Each node reached is labelled with the neighbour of `a` its shortest paths
+/// from `a` start with, or as [`SEVERAL`]. A shortest cycle through the edge to
+/// a neighbour `b` leaves `a` by `b` and comes back by another, so somewhere on
+/// it the label `b` meets one that is not: at a node `k + 1` steps away that is
+/// reached with both, which makes a way round of `2 k + 1` edges, or across an
+/// edge between two nodes `k` steps away, which makes one of `2 k`. And where
+/// they meet there is a way round: a shortest path from `a` that starts with
+/// another neighbour does not use the edge to `b`.
+#[derive(Default)]
+struct Rings {
+    /// Per node, its label: 0 where it is not reached, one more than the place
+    /// of the neighbour in `a`'s list, or [`SEVERAL`]. All 0 between nodes.
+    label: Vec<u8>,
+    /// The nodes no farther than the ring being read.
+    within: Marks,
+    /// The nodes reached, nearest first, and in a ring those found from the
+    /// nodes of one run of the ring before side by side.
+    reached: Vec<u32>,
+    count: usize,
+    /// Where in `reached` the ring being read ends.
+    end: usize,
+    /// The runs of the ring being read, and of the next: each the nodes found
+    /// from those of one label, or in part [`SEVERAL`].
+    runs: Vec<Run>,
+    next: Vec<Run>,
+    /// Per label, the shortest way round found so far, or [`UNKNOWN`].
+    span: Vec<u32>,
+    /// Per label, whether its way round is asked for.
+    asked: Vec<bool>,
+    /// How many of those have no way round yet.
+    unknown: usize,
+    /// How many neighbours may still be read.
+    left: usize,
+    /// How many were, in all searches.
+    reads: u64,
+    /// In the last ring, the nodes come to, each at a bit that others share.
+    filter: Vec<u64>,
+    /// The nodes come to whose bit was set, with the label they were come to
+    /// from.
+    hits: Vec<(u32, u8)>,
+}
+
+/// How many runs go into the filter between looks at what they met: enough
+/// for those looks, a cache miss each, to overlap.
+const RUNS: usize = 4;
+
+/// The bits of [`Rings::filter`]: few enough to stay in a near cache, and
+/// enough that few nodes share one (of 2^18 to 2^20, the last was fastest).
+const FILTER_BITS: usize = 1 << 20;
+
+/// The nodes `from..to` of [`Rings::reached`]; those before `from` are read.
+struct Run {
+    label: u8,
+    from: usize,
+    to: usize,
+}
+
+/// The label of a node reached by shortest paths through several neighbours.
+const SEVERAL: u8 = u8::MAX;
+
+const UNKNOWN: u32 = u32::MAX;
+
+/// How many neighbours [`Rings`] may read per edge it serves before the edges
+/// left are searched one at a time.
+const RINGS_PER_EDGE: usize = 1 << 13;
+
+/// How many neighbours those of a node may have per edge asked for, for
+/// [`Rings`] to be tried: beside a hub the search runs into it at once, and
+/// the ways round are short.
+const RINGS_NEAR: usize = 256;
+
+/// The search took too long.
+struct TooFar;
+
+impl Rings {
+    /// Whether to search around `a` for the ways round `asked` of its edges.
+    fn serves(&self, adj: &UndirectedCsr, a: u32, asked: usize) -> bool {
+        let mine = adj.neighbors(a);
+        let reads: usize = mine.iter().map(|&x| adj.degree(x)).sum();
+        mine.len() < usize::from(SEVERAL) && reads <= RINGS_NEAR * asked
+    }
+
+    /// `set(b, span)` for those of `a`'s neighbours `around` whose way round it
+    /// finds, in order. The others stay in `around`.
+    fn search(
+        &mut self,
+        adj: &UndirectedCsr,
+        a: u32,
+        around: &mut Vec<u32>,
+        mut set: impl FnMut(u32, u32),
+    ) {
+        let (n, mine) = (adj.offsets.len() - 1, adj.neighbors(a));
+        debug_assert!(mine.len() < usize::from(SEVERAL));
+        self.label.resize(n, 0);
+        self.within.set(n, []);
+        self.span.clear();
+        self.span.resize(mine.len() + 1, UNKNOWN);
+        self.asked.clear();
+        self.asked.resize(mine.len() + 1, false);
+        self.runs.clear();
+        self.next.clear();
+        self.reached.resize(self.reached.len().max(mine.len()), 0);
+        self.reached[..mine.len()].copy_from_slice(mine);
+        self.count = mine.len();
+        let mut others = around.iter().peekable();
+        for (i, &x) in mine.iter().enumerate() {
+            let label = i as u8 + 1;
+            self.label[x as usize] = label;
+            self.asked[i + 1] = others.next_if(|b| **b == x).is_some();
+            self.runs.push(Run {
+                label,
+                from: i,
+                to: i + 1,
+            });
+        }
+        // An end of every edge read in the first ring, and no way round.
+        self.label[a as usize] = SEVERAL;
+        self.within.add(a);
+        self.unknown = around.len();
+        let most = RINGS_PER_EDGE * around.len();
+        self.left = most;
+
+        let mut steps = 1;
+        let mut ring = 0;
+        // A bridge has no way round: the rings run out.
+        while self.unknown > 0 && ring < self.count {
+            let end = self.count;
+            self.end = end;
+            // A ring that is likely the last to be read whole: were the edges
+            // drawn at random, the nodes past it found from one neighbour
+            // would have a few edges to those found from the others.
+            let reads = ((end - ring) * (adj.targets.len() / n + 1)) as u64;
+            if steps > 1 && reads.saturating_mul(reads) > 4 * n as u64 {
+                // What it did not find stays unknown.
+                let _ = self.last_ring(adj, steps);
+                break;
+            }
+            for &x in &self.reached[ring..end] {
+                self.within.add(x);
+            }
+            if self.read_ring(adj, a, steps).is_err() {
+                break;
+            }
+            ring = end;
+            steps += 1;
+        }
+
+        for &x in &self.reached[..self.count] {
+            self.label[x as usize] = 0;
+            self.within.0[x as usize / 64] = 0;
+        }
+        self.label[a as usize] = 0;
+        self.within.0[a as usize / 64] = 0;
+        self.reads += (most - self.left) as u64;
+        let mut at = 0;
+        around.retain(|&b| {
+            while mine[at] != b {
+                at += 1;
+            }
+            let span = self.span[at + 1];
+            if span != UNKNOWN {
+                set(b, span);
+            }
+            span == UNKNOWN
+        });
+    }
+
+    /// Reads the neighbours of the ring `steps` from `a`: to the end, unless
+    /// no way round is unknown before.
+    fn read_ring(&mut self, adj: &UndirectedCsr, a: u32, steps: u32) -> Result<(), TooFar> {
+        let mut runs = std::mem::take(&mut self.runs);
+        // An edge inside the ring makes the shorter way round, so first all
+        // from the neighbours without one.
+        for i in 0..runs.len() {
+            let label = usize::from(runs[i].label);
+            // Those found in this ring are over `2 steps`.
+            if self.asked[label] && self.span[label] > 2 * steps {
+                if let Err(e) = self.read_run(adj, a, steps, &mut runs[i], true) {
+                    self.forget(runs[i..].iter().map(|r| r.label), 2 * steps + 1);
+                    return Err(e);
+                }
+            }
+        }
+        for run in &mut runs {
+            if self.unknown == 0 {
+                break;
+            }
+            self.read_run(adj, a, steps, run, false)?;
+        }
+        runs.clear();
+        self.runs = std::mem::replace(&mut self.next, runs);
+        Ok(())
+    }
+
+    /// Reads the neighbours of the nodes of `run`, `steps` from `a`, until all
+    /// is known that is asked for: for `own`, the way round for the run's own
+    /// label, or else any.
+    fn read_run(
+        &mut self,
+        adj: &UndirectedCsr,
+        a: u32,
+        steps: u32,
+        run: &mut Run,
+        own: bool,
+    ) -> Result<(), TooFar> {
+        let first = self.count;
+        let mut result = Ok(());
+        while run.from < run.to {
+            let done = match own {
+                true => self.span[usize::from(run.label)] <= 2 * steps,
+                false => self.unknown == 0,
+            };
+            if done {
+                break;
+            }
+            far_ahead(adj, &self.reached[..self.end], run.from);
+            let x = self.reached[run.from];
+            let theirs = adj.neighbors(x);
+            match self.left.checked_sub(theirs.len()) {
+                None => {
+                    result = Err(TooFar);
+                    break;
+                }
+                Some(left) => self.left = left,
+            }
+            let label = self.label[x as usize];
+            if self.reached.len() < self.count + theirs.len() {
+                self.reached.resize(2 * (self.count + theirs.len()), 0);
+            }
+            let found = &mut self.reached[self.count..self.count + theirs.len()];
+            let labels = &mut self.label[..];
+            let (mut count, mut met) = (0, 0);
+            for &w in theirs {
+                // Most are new and few make a way round: no branch on either.
+                let old = labels[w as usize];
+                found[count] = w;
+                count += usize::from(old == 0);
+                labels[w as usize] = if old == 0 { label } else { old };
+                met += usize::from((old != 0) & (old != label));
+            }
+            self.count += count;
+            if met > 0 {
+                for &w in theirs {
+                    let old = self.label[w as usize];
+                    if old != label && w != a {
+                        let inside = self.within.has(w);
+                        if !inside {
+                            self.label[w as usize] = SEVERAL;
+                        }
+                        self.meet([old, label], 2 * steps + u32::from(!inside));
+                    }
+                }
+            }
+            run.from += 1;
+        }
+        if self.count > first {
+            self.next.push(Run {
+                label: run.label,
+                from: first,
+                to: self.count,
+            });
+        }
+        result
+    }
+
+    /// [`Rings::read_ring`] for a ring after which few ways round are left to
+    /// find, and a look into the next one for those.
+    ///
+    /// The nodes past the ring get no label, which would cost most of the
+    /// time, only a bit in a filter. Where that is set already, the node's own
+    /// neighbours tell which labels meet there.
+    fn last_ring(&mut self, adj: &UndirectedCsr, steps: u32) -> Result<(), TooFar> {
+        let runs = std::mem::take(&mut self.runs);
+        self.filter.clear();
+        self.filter.resize(FILTER_BITS / 64, 0);
+        for &x in runs.iter().flat_map(|r| &self.reached[r.from..r.to]) {
+            let bit = x as usize % FILTER_BITS;
+            self.filter[bit / 64] |= 1 << (bit % 64);
+        }
+        // As in `read_ring`, first from the neighbours without a way round of
+        // `2 steps`, which an edge inside the ring makes.
+        let (mut first, mut rest) = (Vec::new(), Vec::new());
+        for run in &runs {
+            match self.asked[usize::from(run.label)] {
+                true => first.push(run),
+                false => rest.push(run),
+            }
+        }
+        for i in (0..first.len()).step_by(RUNS) {
+            let some = &first[i..first.len().min(i + RUNS)];
+            if let Err(e) = self.filter_runs(adj, some, steps) {
+                self.forget(first[i..].iter().map(|r| r.label), 2 * steps + 1);
+                return Err(e);
+            }
+        }
+        for some in rest.chunks(RUNS) {
+            if self.unknown == 0 {
+                return Ok(());
+            }
+            self.filter_runs(adj, some, steps)?;
+        }
+        for run in first {
+            if self.span[usize::from(run.label)] == UNKNOWN {
+                self.look_past(adj, run, steps)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Forgets the ways round of `length` of `labels`: there may be a shorter
+    /// one.
+    fn forget(&mut self, labels: impl Iterator<Item = u8>, length: u32) {
+        for label in labels {
+            let span = &mut self.span[usize::from(label)];
+            if *span == length {
+                *span = UNKNOWN;
+            }
+        }
+    }
+
+    /// Reads the neighbours of the nodes of `runs`, `steps` from `a`, into the
+    /// filter, then sees what is met there.
+    fn filter_runs(
+        &mut self,
+        adj: &UndirectedCsr,
+        runs: &[&Run],
+        steps: u32,
+    ) -> Result<(), TooFar> {
+        let mut count = 0;
+        for i in runs.iter().flat_map(|r| r.from..r.to) {
+            far_ahead(adj, &self.reached[..self.end], i);
+            let x = self.reached[i];
+            let theirs = adj.neighbors(x);
+            self.left = self.left.checked_sub(theirs.len()).ok_or(TooFar)?;
+            let label = self.label[x as usize];
+            if self.hits.len() < count + theirs.len() {
+                self.hits.resize(2 * (count + theirs.len()), (0, 0));
+            }
+            let hits = &mut self.hits[count..count + theirs.len()];
+            let filter = &mut self.filter[..FILTER_BITS / 64];
+            let mut found = 0;
+            for &w in theirs {
+                let bit = w as usize % FILTER_BITS;
+                let word = &mut filter[bit / 64];
+                hits[found] = (w, label);
+                found += (*word >> (bit % 64) & 1) as usize;
+                *word |= 1 << (bit % 64);
+            }
+            count += found;
+        }
+        for i in 0..count {
+            if let Some(&(w, _)) = self.hits[..count].get(i + 32) {
+                prefetch(&self.label, w as usize);
+                prefetch(&adj.offsets, w as usize);
+            }
+            if let Some(&(w, _)) = self.hits[..count].get(i + 16) {
+                if self.label[w as usize] == 0 {
+                    ahead_of(adj, w);
+                }
+            }
+            let (w, label) = self.hits[i];
+            match self.label[w as usize] {
+                // Past the ring, or never come to.
+                0 => self.look_back(adj, w, label, 2 * steps + 1)?,
+                // In it, or the node that the run's is reached from.
+                old if old != label => self.meet([old, label], 2 * steps),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Finds the labels that meet `label` at `w`, a node with none, which makes
+    /// a way round of `length`.
+    fn look_back(
+        &mut self,
+        adj: &UndirectedCsr,
+        w: u32,
+        label: u8,
+        length: u32,
+    ) -> Result<(), TooFar> {
+        let near = adj.neighbors(w);
+        self.left = self.left.checked_sub(near.len()).ok_or(TooFar)?;
+        for &z in near {
+            let other = self.label[z as usize];
+            if other != 0 && other != label {
+                self.meet([other, label], length);
+            }
+        }
+        Ok(())
+    }
+
+    /// Looks for an edge from a node past the ring that is found from `run` to
+    /// one that is found from another label, all of the ring being in the
+    /// filter: a way round of `2 steps + 2`.
+    fn look_past(&mut self, adj: &UndirectedCsr, run: &Run, steps: u32) -> Result<(), TooFar> {
+        for i in run.from..run.to {
+            for &z in adj.neighbors(self.reached[i]) {
+                if self.label[z as usize] != 0 {
+                    continue;
+                }
+                let theirs = adj.neighbors(z);
+                self.left = self.left.checked_sub(theirs.len()).ok_or(TooFar)?;
+                for &w in theirs {
+                    let bit = w as usize % FILTER_BITS;
+                    if self.filter[bit / 64] >> (bit % 64) & 1 == 1 && self.label[w as usize] == 0 {
+                        self.look_back(adj, w, run.label, 2 * steps + 2)?;
+                        if self.span[usize::from(run.label)] != UNKNOWN {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Two `labels` meet, which makes a way round of `length` for both.
+    fn meet(&mut self, labels: [u8; 2], length: u32) {
+        for label in labels.into_iter().filter(|l| *l != SEVERAL) {
+            let label = usize::from(label);
+            if self.span[label] == UNKNOWN {
+                self.unknown -= usize::from(self.asked[label]);
+            }
+            self.span[label] = self.span[label].min(length);
+        }
+    }
+}
+
 /// The nodes two steps from one node `a`, to find the short ways round its
 /// edges: marked once, and read by the searches from the other ends.
 #[derive(Default)]
@@ -1103,6 +1583,8 @@ struct Ball {
     asked: u32,
     read: u32,
     hits: u32,
+    /// How many neighbours the last levels read, in all.
+    reads: u64,
 }
 
 /// The nodes a word of [`Ball::ways`] holds.
@@ -1145,80 +1627,167 @@ impl Ball {
         }
     }
 
-    /// The fewest edges on a path from the marked `a` to its neighbour `b`
-    /// that does not use the edge between them, the two having no common
-    /// neighbour. `None` when it is over 5 or takes long to find.
-    ///
-    /// From `b`, its neighbours `y`, theirs `z`, and theirs `w`, in turn: the
-    /// first level with a node that has a neighbour of `a` other than `b` ends
-    /// a shortest path. None of these is `a` or uses the edge: a `y` next to
-    /// `a` would be a common neighbour.
-    fn length(&mut self, adj: &UndirectedCsr, a: u32, b: u32, reads: usize) -> Option<u32> {
-        let Ball {
-            ways,
-            reached,
-            seen,
-            asked,
-            read,
-            hits,
-        } = self;
-        let ways = |w: u32| ways[w as usize / WAYS] >> (2 * (w as usize % WAYS)) & 3;
-        let near = adj.neighbors(b);
-        let mut left = (MOST_READS + 4 * reads).checked_sub(near.len())?;
-        // `b` is one way to each.
-        if near.iter().any(|&y| ways(y) == 3) {
-            return Some(3);
-        }
-        let hit = |z: &u32| match ways(*z) {
+    /// How many ways of two steps there are from `a` to `w`, up to 3.
+    fn ways(&self, w: u32) -> u64 {
+        self.ways[w as usize / WAYS] >> (2 * (w as usize % WAYS)) & 3
+    }
+
+    /// Whether `z` has a neighbour in common with `a` other than `b`, whose
+    /// neighbours are `near`.
+    fn hit(&self, near: &[u32], z: u32) -> bool {
+        match self.ways(z) {
             0 => false,
             // Is the one way `b`?
-            1 => near.binary_search(z).is_err(),
+            1 => near.binary_search(&z).is_err(),
             _ => true,
+        }
+    }
+
+    /// The fewest edges on a path from the marked `a` to its neighbour `b`
+    /// that does not use the edge between them, the two having no common
+    /// neighbour, where it is 3 or 4.
+    ///
+    /// From `b`, its neighbours `y`, theirs `z`, and theirs `w`
+    /// ([`Ball::long`]), in turn: the first level with a node that has a
+    /// neighbour of `a` other than `b` ends a shortest path. None of these is
+    /// `a` or uses the edge: a `y` next to `a` would be a common neighbour.
+    fn short(&self, adj: &UndirectedCsr, a: u32, b: u32, reads: usize) -> Short {
+        let near = adj.neighbors(b);
+        let Some(mut left) = (MOST_READS + 4 * reads).checked_sub(near.len()) else {
+            return Short::Costly;
         };
+        // `b` is one way to each.
+        if near.iter().any(|&y| self.ways(y) == 3) {
+            return Short::Is(3);
+        }
         for (i, &y) in near.iter().enumerate() {
             ahead(adj, near, i);
             if y != a {
                 let theirs = adj.neighbors(y);
-                if theirs.iter().any(hit) {
-                    return Some(4);
+                if theirs.iter().any(|&z| self.hit(near, z)) {
+                    return Short::Is(4);
                 }
-                left = left.checked_sub(theirs.len())?;
+                match left.checked_sub(theirs.len()) {
+                    None => return Short::Costly,
+                    Some(rest) => left = rest,
+                }
             }
         }
-        // The last level is the dear one. Where it is mostly in vain, as
-        // between two communities far apart, few are read, to see if it still
-        // is: the search from both ends finds the same.
-        *asked += 1;
-        if *read >= 64 && *hits < *read / 2 && !asked.is_multiple_of(16) {
+        Short::Longer
+    }
+
+    /// Whether the path of [`Ball::short`], being longer than 4, is 5: `None`
+    /// when it is over that or takes long to find.
+    fn long(&mut self, adj: &UndirectedCsr, a: u32, b: u32, reads: usize) -> Option<u32> {
+        // This level is the dear one. Where it is mostly in vain, as between
+        // two communities far apart, few are read, to see if it still is: the
+        // search from both ends finds the same.
+        self.asked += 1;
+        if self.read >= 64 && self.hits < self.read / 2 && !self.asked.is_multiple_of(16) {
             return None;
         }
-        *read += 1;
+        self.read += 1;
         // Many of them are neighbours of several `y`: each is read once.
-        let mut result = None;
-        seen.set(adj.offsets.len() - 1, []);
+        let near = adj.neighbors(b);
+        let mut reached = std::mem::take(&mut self.reached);
+        self.seen.set(adj.offsets.len() - 1, []);
         for &y in near.iter().filter(|y| **y != a) {
             for &z in adj.neighbors(y) {
-                if !seen.has(z) {
-                    seen.add(z);
+                if !self.seen.has(z) {
+                    self.seen.add(z);
                     reached.push(z);
                 }
             }
         }
+        let most = MOST_READS + 4 * reads;
+        let (mut result, mut count) = (None, 0);
         for (i, &z) in reached.iter().enumerate() {
-            ahead(adj, reached, i);
+            ahead(adj, &reached, i);
             let last = adj.neighbors(z);
-            if last.iter().any(hit) {
-                *hits += 1;
+            count += last.len();
+            if last.iter().any(|&w| self.hit(near, w)) {
+                self.hits += 1;
                 result = Some(5);
                 break;
             }
-            match left.checked_sub(last.len()) {
-                None => break,
-                Some(rest) => left = rest,
+            if count > most {
+                break;
             }
         }
-        seen.clear(reached.drain(..));
+        self.reads += count as u64;
+        self.seen.clear(reached.drain(..));
+        self.reached = reached;
         result
+    }
+}
+
+/// What [`Ball::short`] says of the shortest way round an edge.
+enum Short {
+    Is(u32),
+    /// It is over 4.
+    Longer,
+    /// It takes long to find.
+    Costly,
+}
+
+/// How many neighbours it takes to find the longer ways round a node's edges
+/// one at a time ([`Ball::long`], [`Detour`]) and together ([`Rings`]), as
+/// seen so far, to choose by. Either finds the same.
+#[derive(Default)]
+struct Costs {
+    /// Per edge.
+    alone: Mean,
+    /// Per node.
+    together: Mean,
+    /// The share of a node's edges whose way round is over 4.
+    longer: Mean,
+    nodes: u32,
+    asked: u32,
+}
+
+/// A mean of the latest numbers, older ones counting for less.
+#[derive(Default)]
+struct Mean {
+    of: f32,
+    count: u32,
+}
+
+impl Mean {
+    fn add(&mut self, x: f32) {
+        self.count = (self.count + 1).min(64);
+        self.of += (x - self.of) / self.count as f32;
+    }
+}
+
+impl Costs {
+    /// Whether to search for all ways round of a node's edges together, short
+    /// ones too. Now and then not, to see if it is still so.
+    fn rarely_short(&mut self) -> bool {
+        self.nodes += 1;
+        self.longer.count >= 64
+            && self.longer.of > 0.75
+            && self.together.of < self.alone.of * 2.0
+            && !self.nodes.is_multiple_of(64)
+    }
+
+    /// Whether to search for the ways round `edges` of a node's edges together.
+    fn together(&mut self, edges: usize) -> bool {
+        self.asked += 1;
+        let better = self.together.of < self.alone.of * edges as f32;
+        // The other is tried a few times at first, then now and then, to see if
+        // it is still the worse.
+        match (self.together.count < 8, self.alone.count < 8) {
+            (true, _) => true,
+            (_, true) => false,
+            _ => better != self.asked.is_multiple_of(256),
+        }
+    }
+
+    fn learn(&mut self, together: bool, edges: usize, reads: u64) {
+        match together {
+            true => self.together.add(reads as f32),
+            false => self.alone.add(reads as f32 / edges as f32),
+        }
     }
 }
 
@@ -1226,7 +1795,7 @@ impl Ball {
 /// degrees.
 const BALL_PER_EDGE: usize = 1024;
 
-/// How many neighbours [`Ball::length`] reads before it gives up, besides what
+/// How many neighbours [`Ball::short`] or [`Ball::long`] reads before it gives up, besides what
 /// goes with the ball's own size.
 const MOST_READS: usize = 1 << 14;
 
@@ -1247,6 +1816,28 @@ fn ahead(adj: &UndirectedCsr, list: &[u32], i: usize) {
     }
 }
 
+/// [`ahead`], but farther, for short lists that are read fast.
+#[inline]
+fn far_ahead(adj: &UndirectedCsr, list: &[u32], i: usize) {
+    if let Some(&v) = list.get(i + 20) {
+        prefetch(&adj.offsets, v as usize);
+    }
+    if let Some(&v) = list.get(i + 10) {
+        ahead_of(adj, v);
+    }
+}
+
+/// Brings the first neighbours of `v` into cache.
+#[inline]
+fn ahead_of(adj: &UndirectedCsr, v: u32) {
+    let at = adj.offsets[v as usize] as usize;
+    for at in [at, at + 16, at + 32] {
+        if at < adj.targets.len() {
+            prefetch(&adj.targets, at);
+        }
+    }
+}
+
 /// Searches for the shortest way round one edge after another.
 #[derive(Default)]
 struct Detour {
@@ -1254,6 +1845,8 @@ struct Detour {
     from: Vec<u8>,
     /// The nodes reached from each end, nearest first.
     reached: [Vec<u32>; 2],
+    /// How many neighbours were read, in all searches.
+    reads: u64,
 }
 
 impl Detour {
@@ -1290,6 +1883,7 @@ impl Detour {
             if level.is_empty() {
                 return None;
             }
+            self.reads += cost[side] as u64;
             (start[side], cost[side]) = (level.end, 0);
             for i in level {
                 ahead(adj, reached, i);
@@ -1521,6 +2115,73 @@ mod tests {
         let spans = local_bridges(&t, None).span;
         assert_eq!(spans.iter().filter(|s| **s == Some(30)).count(), 31);
         assert_eq!(spans.iter().filter(|s| s.is_none()).count(), 3);
+    }
+
+    /// The search for all of a node's edges at once finds what the search for
+    /// one does, whatever [`Costs`] would choose, and leaves few to that.
+    #[test]
+    fn ways_round_found_together_are_those_found_alone() {
+        let mut graphs: Vec<Topology> = crate::topology::tests::undirected_cases()
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect();
+        // Random ones: with ways round of 4 to 6 edges, and with long ones.
+        let mut state = 1u64;
+        for (n, m) in [(4000, 20_000), (4000, 6000), (60, 90)] {
+            let mut end = |_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                (state >> 33) as u32 % n
+            };
+            let src: Vec<u32> = (0..m).map(&mut end).collect();
+            let dst = (0..m).map(end).collect();
+            graphs.push(Topology::build(n as usize, src, dst));
+        }
+        let mut most = 0;
+        for t in graphs {
+            let view = undirected_view(&t, None);
+            let adj = view.get();
+            let (mut rings, mut detour) = (Rings::default(), Detour::default());
+            let (mut asked, mut left) = (0, 0);
+            for a in 0..t.n_nodes() as u32 {
+                let mine = adj.neighbors(a);
+                if mine.len() >= usize::from(SEVERAL) {
+                    continue;
+                }
+                let apart = |b: &u32| !adj.neighbors(*b).iter().any(|w| mine.contains(w));
+                // Every other one, so some are not asked for.
+                let apart = mine
+                    .iter()
+                    .copied()
+                    .filter(apart)
+                    .step_by(1 + a as usize % 2);
+                let want: Vec<(u32, u32)> = apart
+                    .filter_map(|b| Some((b, detour.length(adj, a, b)?)))
+                    .collect();
+                let mut around: Vec<u32> = want.iter().map(|r| r.0).collect();
+                let mut got = Vec::new();
+                rings.search(adj, a, &mut around, |b, span| got.push((b, span)));
+                asked += want.len();
+                left += around.len();
+                assert_eq!(got.len() + around.len(), want.len());
+                for row in got {
+                    assert!(want.contains(&row), "{a}: {row:?} is not in {want:?}");
+                    most = most.max(row.1);
+                }
+                assert!(rings.label.iter().all(|l| *l == 0));
+                assert!(rings.within.0.iter().all(|w| *w == 0));
+            }
+            assert!(left <= asked / 2, "{left} of {asked} left");
+        }
+        assert!(most > 8, "no long way round");
+
+        // A bridge has none, and the search ends.
+        let t = Topology::build(3, vec![0, 1], vec![1, 2]);
+        let mut around = vec![0, 2];
+        let view = undirected_view(&t, None);
+        Rings::default().search(view.get(), 1, &mut around, |_, _| unreachable!());
+        assert_eq!(around, [0, 2]);
     }
 
     #[test]

@@ -27,9 +27,17 @@
 //! `i` steps on from distance `d - 1` are at most as many as the walks of `i`
 //! edges that begin there, and those are counted once for every node, in a pass
 //! over the edges for each `i` ([`Walks`]). So `L` has a term for each of the
-//! next three distances, and four before the search begins, when it costs
-//! nothing: that rules out most nodes of a graph whose neighbourhoods overlap
-//! little.
+//! next distances, as many as it takes until most nodes have a walk for every
+//! node they reach: any fewer, and all the nodes past the last are taken to be
+//! just one step on, which past that mean distance rules out nobody (URSA-229).
+//!
+//! Where neighbourhoods overlap, walks count the same node many times, the hubs
+//! most of all. So take any set `A` of nodes: up to a distance there are at most
+//! `|A|` nodes in it, and outside it at most as many as the walks that end
+//! outside it. `A` is best made of the nodes that more than one walk leads to,
+//! which is counted for some of the nodes still in question
+//! ([`Walks::set_apart`]). On a graph with hubs this rules out nearly all of
+//! those that the walks alone leave, without a search.
 //!
 //! The score is `r / S` or, scaled, `r² / ((n - 1) S)`, `S >= L(r)` being the
 //! sum. Ignoring direction `r` is known, the size of the component less one,
@@ -74,13 +82,14 @@
 //!
 //! # Cost
 //!
-//! `O(n + m)` to bound every node, then the searches. At worst, where every
-//! node's score is about the same until the last level, that is no better than
-//! scoring every node.
+//! `O(n + m)` for each length of walk and each set, up to a fixed number, then
+//! the searches. At worst, where every node's score is about the same until the
+//! last level, that is no better than scoring every node.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
 
 use super::bfs::{TentativeDistances, TotalF64};
@@ -93,7 +102,7 @@ use super::hierarchy::Condensation;
 use super::linked::Linked;
 use super::slot_weights::SlotWeighted;
 use crate::parallel::*;
-use crate::topology::{Direction, EdgeMask, Topology};
+use crate::topology::{Adjacency, Direction, EdgeMask, Topology};
 
 /// The nodes of highest centrality, best first.
 #[derive(Debug, Clone, PartialEq)]
@@ -117,7 +126,8 @@ pub struct TopWork {
     pub completed: u64,
     /// The neighbours the searches would have read one at a time.
     pub search_edges: u64,
-    /// The neighbours read: fewer, as the searches of a pass share them.
+    /// The neighbours read: fewer, as the searches of a pass share them, and a
+    /// level that would read many is searched for from the nodes not yet found.
     pub edges_read: u64,
 }
 
@@ -189,18 +199,23 @@ fn top_k(
             assert_eq!(weights.len(), topo.n_edges(), "a weight per edge");
             weighted(topo, weights, &reach, bound, &best, &work);
         } else {
+            let given = Given {
+                reach: &reach,
+                bound,
+                best: &best,
+                work: &work,
+            };
             let linked = Linked::of(topo, None);
             let edges = pass_edges(topo, None, dir);
             if compact.unwrap_or_else(|| copy_pays(&linked, edges)) {
                 let graph = CompactAdjacency::of(topo, None, dir, &linked, edges);
+                let reversed = |_| (dir == Direction::Both).then_some(Reversed::Compact(&graph));
                 unweighted(
                     topo,
                     &graph,
                     |s| linked.nodes()[s as usize],
-                    &reach,
-                    bound,
-                    &best,
-                    &work,
+                    reversed,
+                    given,
                 );
             } else {
                 let graph = Whole {
@@ -208,7 +223,21 @@ fn top_k(
                     mask: None,
                     dir,
                 };
-                unweighted(topo, &graph, |s| s, &reach, bound, &best, &work);
+                let reversed = |at_any_cost: bool| {
+                    let ways = match dir {
+                        Direction::In => vec![Cow::Borrowed(topo.out())],
+                        Direction::Both => {
+                            vec![Cow::Borrowed(topo.out()), Cow::Borrowed(topo.incoming())]
+                        }
+                        Direction::Out if at_any_cost || topo.incoming_is_cheap() => {
+                            // For this call only, and without the edge rows.
+                            vec![topo.in_neighbors_for_call()]
+                        }
+                        Direction::Out => return None,
+                    };
+                    Some(Reversed::Whole(ways))
+                };
+                unweighted(topo, &graph, |s| s, reversed, given);
             }
         }
     }
@@ -347,20 +376,31 @@ impl Reach {
                 most: vec![],
             };
         };
-        let mut in_core = vec![false; count];
-        in_core[largest] = true;
+        let in_core: Vec<AtomicBool> = (0..count).map(|_| AtomicBool::new(false)).collect();
+        in_core[largest].store(true, Relaxed);
         let mut found = vec![largest];
         let mut core = 0u64;
         while let Some(c) = found.pop() {
             core += size(c);
-            for &u in components.members(c) {
-                topo.for_each_neighbor(u, dir, None, |v| {
-                    let d = components.of[v as usize] as usize;
-                    if !in_core[d] {
-                        in_core[d] = true;
-                        found.push(d);
-                    }
-                });
+            // The components that the nodes `from` lead to, once each.
+            let next = |from: &[u32]| {
+                let mut next = Vec::new();
+                for &u in from {
+                    topo.for_each_neighbor(u, dir, None, |v| {
+                        let d = components.of[v as usize] as usize;
+                        if !in_core[d].load(Relaxed) && !in_core[d].swap(true, Relaxed) {
+                            next.push(d);
+                        }
+                    });
+                }
+                next
+            };
+            let members = components.members(c);
+            if members.len() < 1 << 12 {
+                found.extend(next(members));
+            } else {
+                let next: Vec<Vec<usize>> = members.par_chunks(1 << 8).map(next).collect();
+                found.extend(next.into_iter().flatten());
             }
         }
         let beyond_largest = core - size(largest);
@@ -387,7 +427,7 @@ impl Reach {
                     }
                 });
             }
-            if in_core[c] {
+            if in_core[c].load(Relaxed) {
                 // It does not reach the largest, or it would be part of it.
                 inside[c] = (ins + size(c)).min(beyond_largest);
             } else {
@@ -432,27 +472,38 @@ struct Level {
     next: i64,
 }
 
+impl Level {
+    /// Nothing found but the source.
+    const START: Level = Level {
+        reach: 0,
+        sum: 0,
+        inverse: 0.0,
+        next: 1,
+    };
+}
+
 impl Bound {
     /// The most the score can be for a search at `at` that finds between
     /// `least` and `most` nodes in all, at most `near[i]` of them at distance
     /// `at.next + i`, and the rest beyond those. At least the rounded score,
     /// its margin included.
-    fn upper<const N: usize>(self, at: Level, near: [i64; N], least: i64, most: i64) -> f64 {
+    fn upper(self, at: Level, near: &[i64], least: i64, most: i64) -> f64 {
+        let steps = near.len();
         let least = least.max(at.reach);
         debug_assert!(least <= most);
         // Of the nodes to come if there are `r` in all, how many are at each
         // distance at the least: each as full as it can be, then the rest.
         let split = |r: i64| {
             let mut rest = r - at.reach;
-            let full = near.into_iter().map(move |cap| {
+            let full = near.iter().map(move |&cap| {
                 let here = rest.min(cap);
                 rest -= here;
                 (here, rest)
             });
             // The last distance also takes what is left, one farther.
             full.enumerate().flat_map(|(i, (here, rest))| {
-                let beyond = if i + 1 == N { rest } else { 0 };
-                [(at.next + i as i64, here), (at.next + N as i64, beyond)]
+                let beyond = if i + 1 == steps { rest } else { 0 };
+                [(at.next + i as i64, here), (at.next + steps as i64, beyond)]
             })
         };
         if matches!(self.fold, Fold::Harmonic) {
@@ -469,7 +520,7 @@ impl Bound {
         // Where the sum's slope changes, and the two ends.
         let mut upper = score(least).max(score(most));
         let mut bend = at.reach;
-        for cap in near {
+        for &cap in near {
             bend = bend.saturating_add(cap);
             if bend >= most {
                 break;
@@ -519,114 +570,436 @@ fn in_turn(work: impl Fn(usize) -> bool + Sync) {
     );
 }
 
-/// The breadth-first searches, [`BATCH`] at a time.
-fn unweighted<G: PassGraph>(
+/// What the unweighted searches share.
+#[derive(Clone, Copy)]
+struct Given<'a> {
+    reach: &'a Reach,
+    bound: Bound,
+    best: &'a Best,
+    work: &'a Work,
+}
+
+/// The longest walks counted: a table of a number per node for each length.
+const MAX_STEPS: usize = if cfg!(test) { 6 } else { 16 };
+/// How many nodes a set to bound the others by is drawn from.
+const SAMPLE: usize = 256;
+/// Tighter bounds are looked for while the searches left would read more than
+/// this many times the graph's edges.
+const BOUND_ABOVE: u64 = 8;
+/// The most sets counted between two turns of searches.
+const MAX_SETS: usize = if cfg!(test) { 3 } else { 16 };
+/// The reverse of a directed graph is built when the searches left would read
+/// more than this many times the graph's edges.
+const REVERSE_ABOVE: u64 = 64;
+/// A level that reads more than one in this many of the graph's edges is
+/// pulled. A push writes to a node far off in memory for each edge; a pull
+/// writes in order, and stops at a node once it has every search.
+const PULL_SHARE: u64 = 8;
+/// The same on a graph with so few nodes that all of a pass's memory is near.
+const PULL_SHARE_SMALL: u64 = 2;
+const SMALL: usize = if cfg!(test) { 40 } else { 1 << 16 };
+
+/// The breadth-first searches, [`BATCH`] at a time, in turns, each twice as
+/// long as the one before. After a turn the best scores rule out more of the
+/// nodes left, and those give the sets to bound them by ([`Walks::set_apart`]).
+/// `reversed` gives the graph's edges the other way, if that is at hand or, when
+/// told to, at any cost.
+fn unweighted<'a, G: PassGraph>(
     topo: &Topology,
     graph: &G,
     node: impl Fn(u32) -> u32 + Sync,
-    reach: &Reach,
-    bound: Bound,
-    best: &Best,
-    work: &Work,
+    reversed: impl Fn(bool) -> Option<Reversed<'a>>,
+    given: Given,
 ) {
-    let slots = graph.n_slots() as u32;
-    let walks = Walks::of(graph, bound.dir);
-    let mut candidates: Vec<Candidate> = (0..slots)
+    let Given {
+        reach,
+        bound,
+        best,
+        work,
+    } = given;
+    let ends = |slot: u32| {
+        let v = node(slot) as usize;
+        [reach.least[v], reach.most[v]].map(i64::from)
+    };
+    let most = |slot: u32| ends(slot)[1];
+    let mut walks = Walks::of(graph, bound.dir, most);
+    let first = |walks: &Walks, slot: u32| {
+        let [least, most] = ends(slot);
+        let near = walks.near(graph, slot, &walks.apart);
+        bound.upper(Level::START, &near, least, most)
+    };
+    let mut left: Vec<Candidate> = (0..graph.n_slots() as u32)
         .into_par_iter()
-        .filter_map(|slot| {
-            let v = node(slot);
-            let (least, most) = (reach.least[v as usize], reach.most[v as usize]);
-            if most == 0 {
-                return None;
-            }
-            // Three steps from each neighbour.
-            let mut four = 0i64;
-            graph.for_each_neighbor(slot, |w| four += i64::from(walks.three[w as usize]));
-            let of = |walks: &[u32]| i64::from(walks[slot as usize]);
-            let near = [of(&walks.one), of(&walks.two), of(&walks.three), four];
-            let start = Level {
-                next: 1,
-                ..Level::default()
-            };
-            Some(Candidate {
-                upper: bound.upper(start, near, i64::from(least), i64::from(most)),
-                id: topo.original_id(v),
-                slot,
-            })
+        .filter(|&slot| most(slot) > 0)
+        .map(|slot| Candidate {
+            upper: first(&walks, slot),
+            id: topo.original_id(node(slot)),
+            slot,
         })
         .collect();
-    sort(&mut candidates);
+    sort(&mut left);
+    let edges: u64 = walks.steps[0].par_iter().map(|&d| u64::from(d)).sum();
     let pool = ScratchPool::new();
-    in_turn(|b| {
-        let from = b * BATCH;
-        let to = candidates.len().min(from + BATCH);
-        // Those after the first that is ruled out have no higher bound, or the
-        // same one and a later place.
-        let batch = candidates.get(from..to).unwrap_or(&[]);
-        let end = batch.iter().position(|c| best.beats(c.upper, c.id));
-        let batch = &batch[..end.unwrap_or(batch.len())];
-        if batch.is_empty() {
-            return false;
-        }
-        let searches = batch.iter().map(|c| {
-            let v = node(c.slot) as usize;
-            Search {
-                slot: c.slot,
-                id: c.id,
-                least: i64::from(reach.least[v]),
-                most: i64::from(reach.most[v]),
+    let pays = Pays::default();
+    let mut back = reversed(false);
+    let mut turn = match cfg!(test) {
+        true => 5,
+        false => BATCH * current_num_threads(),
+    };
+    loop {
+        let now = left.len().min(turn);
+        in_turn(|b| {
+            // Those after the first that is ruled out have no higher bound, or
+            // the same one and a later place.
+            let batch = left[..now].chunks(BATCH).nth(b).unwrap_or(&[]);
+            let end = batch.iter().position(|c| best.beats(c.upper, c.id));
+            let batch = &batch[..end.unwrap_or(batch.len())];
+            if batch.is_empty() {
+                return false;
             }
+            let searches = batch.iter().map(|c| {
+                let [least, most] = ends(c.slot);
+                Search {
+                    slot: c.slot,
+                    id: c.id,
+                    least,
+                    most,
+                }
+            });
+            let pass = Pass {
+                graph,
+                back: back.as_ref(),
+                edges,
+                walks: &walks,
+                searches: &searches.collect::<Vec<_>>(),
+                bound,
+                best,
+                pays: &pays,
+                work,
+            };
+            pool.with(|| Scratch::new(graph.n_slots()), |sc| pass.run(sc));
+            true
         });
-        let searches: Vec<Search> = searches.collect();
-        pool.with(
-            || Scratch::new(graph.n_slots()),
-            |sc| pass(graph, &walks, &searches, bound, best, work, sc),
-        );
-        true
-    });
+        left.drain(..now);
+        let keep = |left: &mut Vec<Candidate>| {
+            left.truncate(left.partition_point(|c| !best.beats(c.upper, c.id)));
+        };
+        keep(&mut left);
+        if left.is_empty() {
+            return;
+        }
+        turn *= 2;
+        // About what the searches left will read, at most.
+        let each = work.edges_read.load(Relaxed) / work.searched.load(Relaxed).max(1);
+        let cost = |left: &[Candidate]| match cfg!(test) {
+            true => u64::MAX,
+            false => left.len() as u64 * each / edges.max(1),
+        };
+        // A set for the first distance that has room for every node: for as long
+        // as it rules many out, and then for the one that comes after.
+        let (mut step, mut again) = (0, false);
+        for set in 0..MAX_SETS {
+            if cost(&left) < BOUND_ABOVE {
+                break;
+            }
+            if !again {
+                let apart = if set == 0 { &[] } else { &walks.apart[..] };
+                let next = walks.first_full(graph, &left, apart, most);
+                if next < 2 || next > walks.steps.len() || next == step {
+                    break;
+                }
+                step = next;
+            }
+            walks.set_apart(graph, &left, step);
+            let before = left.len();
+            left.par_iter_mut()
+                .for_each(|c| c.upper = c.upper.min(first(&walks, c.slot)));
+            sort(&mut left);
+            keep(&mut left);
+            again = left.len() < before / 10 * 9;
+        }
+        if back.is_none() && cost(&left) > REVERSE_ABOVE {
+            back = reversed(true);
+        }
+    }
 }
 
-/// How many walks of one, two and three edges leave each node, which is at
+/// The edges a pass reads, the other way.
+enum Reversed<'a> {
+    Whole(Vec<Cow<'a, Adjacency>>),
+    /// Of a graph that is its own reverse.
+    Compact(&'a CompactAdjacency),
+}
+
+impl Reversed<'_> {
+    /// Calls `f` with the neighbours of `v` until it returns `true`.
+    #[inline]
+    fn any_neighbor(&self, v: u32, mut f: impl FnMut(u32) -> bool) {
+        match self {
+            Reversed::Whole(ways) => {
+                let _ = ways.iter().any(|a| a.any_neighbor(v, &mut f));
+            }
+            Reversed::Compact(graph) => {
+                let _ = graph.neighbors(v).iter().any(|&w| f(w));
+            }
+        }
+    }
+}
+
+/// How many walks of one edge, of two and so on leave each node, which is at
 /// least how many nodes are at those distances. No count is above the number of
 /// nodes: more than that say nothing.
 struct Walks {
-    one: Vec<u32>,
-    two: Vec<u32>,
-    three: Vec<u32>,
+    steps: Vec<Vec<u32>>,
+    /// At most one for each distance, the nearest first ([`Apart::limit`]).
+    apart: Vec<Apart>,
+}
+
+/// A set of `size` nodes, and how many walks of one edge, of two and so on lead
+/// from each node to one outside it. However many lead into the set, they reach
+/// no more than `size` nodes there.
+struct Apart {
+    size: i64,
+    steps: Vec<Vec<u32>>,
+}
+
+/// For each slot, the sum of `next` over its neighbours, less `back` of the two
+/// for each, cut to the number of slots.
+fn one_step_more<G: PassGraph>(
+    graph: &G,
+    next: &[u32],
+    back: impl Fn(u32, u32) -> u64 + Sync,
+) -> Vec<u32> {
+    let n = graph.n_slots() as u64;
+    let count = |v: u32| {
+        let mut sum = 0u64;
+        graph.for_each_neighbor(v, |w| {
+            let on = u64::from(next[w as usize]);
+            // A count cut to `n` may stand for more: take nothing off.
+            sum += if on < n {
+                on.saturating_sub(back(v, w))
+            } else {
+                on
+            };
+        });
+        sum.min(n) as u32
+    };
+    (0..n as u32).into_par_iter().map(count).collect()
+}
+
+/// At most so many nodes at each distance from `slot`: the walks `steps` counts,
+/// and one step more, that many from each neighbour.
+fn walks_from<G: PassGraph>(graph: &G, steps: &[Vec<u32>], slot: u32) -> Vec<i64> {
+    let mut last = 0i64;
+    if let Some(walks) = steps.last() {
+        graph.for_each_neighbor(slot, |w| last += i64::from(walks[w as usize]));
+    }
+    let steps = steps.iter().map(|walks| i64::from(walks[slot as usize]));
+    steps.chain([last]).collect()
+}
+
+/// Up to [`SAMPLE`] of `candidates`, evenly spaced.
+fn some_of(candidates: &[Candidate]) -> impl Iterator<Item = u32> + '_ {
+    let n = candidates.len().min(SAMPLE);
+    (0..n).map(move |i| candidates[i * candidates.len() / n].slot)
 }
 
 impl Walks {
+    /// Walks of up to three edges, and longer ones while more than one in 64
+    /// nodes has fewer walks than nodes to reach, `most`.
+    ///
     /// Ignoring direction, walks that go straight back along the edge they came
     /// by are left out, as they reach nothing new.
-    fn of<G: PassGraph>(graph: &G, dir: Direction) -> Walks {
-        let n = graph.n_slots() as u64;
-        let both = dir == Direction::Both;
-        // From `v`, `next[w]` walks go on from each neighbour `w`, `back(v)` of
-        // them through `v` again.
-        let longer = |next: &[u32], back: &(dyn Fn(u32) -> u64 + Sync)| -> Vec<u32> {
-            let count = |v: u32| {
-                let back = if both { back(v) } else { 0 };
-                let mut sum = 0u64;
-                graph.for_each_neighbor(v, |w| {
-                    let on = u64::from(next[w as usize]);
-                    // A count cut to `n` may stand for more: take nothing off.
-                    sum += if on < n { on.saturating_sub(back) } else { on };
-                });
-                sum.min(n) as u32
-            };
-            (0..n as u32).into_par_iter().map(count).collect()
+    fn of<G: PassGraph>(graph: &G, dir: Direction, most: impl Fn(u32) -> i64 + Sync) -> Walks {
+        let slots = graph.n_slots() as u32;
+        let degree = |v: u32| {
+            let mut degree = 0;
+            graph.for_each_neighbor(v, |_| degree += 1);
+            degree
         };
-        let one: Vec<u32> = (0..n as u32)
-            .into_par_iter()
-            .map(|v| {
-                let mut degree = 0;
-                graph.for_each_neighbor(v, |_| degree += 1);
-                degree
-            })
-            .collect();
-        let two = longer(&one, &|_| 1);
-        let three = longer(&two, &|v| u64::from(one[v as usize]).saturating_sub(1));
-        Walks { one, two, three }
+        let mut steps: Vec<Vec<u32>> = vec![(0..slots).into_par_iter().map(degree).collect()];
+        while steps.len() < MAX_STEPS {
+            // Of the walks of `j` edges from `w`, those that begin along the
+            // edge to `v` go on from `v`, by as many walks of `j - 1` edges as
+            // there are from it, less those that begin along that edge again:
+            // so back and forth, down to the one walk of no edge.
+            let back = |v: u32, w: u32| {
+                if dir != Direction::Both {
+                    return 0;
+                }
+                let mut back = 1i64;
+                for (i, walks) in steps[..steps.len() - 1].iter().enumerate() {
+                    let at = if (steps.len() - i).is_multiple_of(2) {
+                        v
+                    } else {
+                        w
+                    };
+                    let on = walks[at as usize];
+                    if on >= slots {
+                        return 0;
+                    }
+                    back = i64::from(on) - back;
+                }
+                back.max(0) as u64
+            };
+            let next = one_step_more(graph, &steps[steps.len() - 1], back);
+            steps.push(next);
+            let short = |&v: &u32| {
+                let walks = steps.iter().map(|walks| i64::from(walks[v as usize]));
+                walks.sum::<i64>() < most(v)
+            };
+            let short = (0..slots).into_par_iter().filter(short).count();
+            if steps.len() >= 3 && short <= slots as usize / 64 {
+                break;
+            }
+        }
+        Walks {
+            steps,
+            apart: vec![],
+        }
+    }
+
+    /// At most so many nodes at each distance from `slot`: up to any distance,
+    /// no more than those numbers add up to are as near.
+    fn near<G: PassGraph>(&self, graph: &G, slot: u32, apart: &[Apart]) -> Vec<i64> {
+        let mut near = walks_from(graph, &self.steps, slot);
+        for apart in apart {
+            apart.limit(&mut near, &walks_from(graph, &apart.steps, slot));
+        }
+        near
+    }
+
+    /// The first distance within which [`Self::near`] has room for every node,
+    /// for half of some of the `candidates` or more.
+    fn first_full<G: PassGraph>(
+        &self,
+        graph: &G,
+        candidates: &[Candidate],
+        apart: &[Apart],
+        most: impl Fn(u32) -> i64,
+    ) -> usize {
+        let full = some_of(candidates).map(|slot| {
+            let mut room = most(slot);
+            let near = self.near(graph, slot, apart);
+            let full = near.iter().position(|&cap| {
+                room -= cap;
+                room <= 0
+            });
+            full.unwrap_or(near.len()) + 1
+        });
+        let mut full: Vec<usize> = full.collect();
+        full.sort_unstable();
+        full.get(full.len() / 2).copied().unwrap_or(0)
+    }
+
+    /// Set apart the nodes that more than one walk of up to `step` edges leads
+    /// to on average, over some of the `candidates`. A node costs a bound one if
+    /// it is in the set, and the walks that lead to it if not, so for them on
+    /// average no other set is better. (Any set gives a bound.)
+    fn set_apart<G: PassGraph>(&mut self, graph: &G, candidates: &[Candidate], step: usize) {
+        let slots = graph.n_slots() as u32;
+        let zeros = || -> Vec<AtomicU64> {
+            let zeros = (0..slots).into_par_iter().map(|_| AtomicU64::new(0));
+            zeros.collect()
+        };
+        let mut sampled = 0u64;
+        let mut ends = zeros();
+        for slot in some_of(candidates) {
+            ends[slot as usize].store(1, Relaxed);
+            sampled += 1;
+        }
+        let mut all = vec![0u64; slots as usize];
+        for _ in 0..step {
+            let next = zeros();
+            (0..slots).into_par_iter().for_each(|v| {
+                // Cut so that no sum passes 2^64.
+                let walks = ends[v as usize].load(Relaxed).min(1 << 31);
+                if walks > 0 {
+                    graph.for_each_neighbor(v, |w| {
+                        next[w as usize].fetch_add(walks, Relaxed);
+                    });
+                }
+            });
+            ends = next;
+            let both = all.par_iter_mut().zip(&ends);
+            both.for_each(|(all, ends)| *all = all.saturating_add(ends.load(Relaxed)));
+        }
+        let inside = |v: u32| all[v as usize] > sampled;
+        let size = (0..slots).into_par_iter().filter(|&v| inside(v)).count() as i64;
+        let out = |v: u32| {
+            let mut out = 0;
+            graph.for_each_neighbor(v, |w| out += u32::from(!inside(w)));
+            out
+        };
+        let mut steps: Vec<Vec<u32>> = vec![(0..slots).into_par_iter().map(out).collect()];
+        while steps.len() + 1 < step {
+            steps.push(one_step_more(graph, &steps[steps.len() - 1], |_, _| 0));
+        }
+        self.apart.retain(|a| a.steps.len() != steps.len());
+        self.apart.push(Apart { size, steps });
+        self.apart.sort_unstable_by_key(|a| a.steps.len());
+    }
+}
+
+impl Apart {
+    /// Lower `near`, at most so many nodes at each of the next distances, by
+    /// `out`, at most so many of them outside the set: up to each distance there
+    /// are no more than the set and those. Past the last distance of `out` the
+    /// numbers in `near` must be still those of the walks, and stay.
+    fn limit(&self, near: &mut [i64], out: &[i64]) {
+        let steps = near.len().min(out.len());
+        let mut within = [0i64; MAX_STEPS + 1];
+        let (mut all, mut most) = (0i64, self.size);
+        for i in 0..steps {
+            all = all.saturating_add(near[i]);
+            most = most.saturating_add(out[i]);
+            within[i] = all.min(most);
+        }
+        for i in (1..steps).rev() {
+            within[i - 1] = within[i - 1].min(within[i]);
+        }
+        let mut before = 0;
+        for (near, within) in near.iter_mut().zip(&within[..steps]) {
+            *near = within - before;
+            before = *within;
+        }
+    }
+}
+
+/// The levels told apart in [`Pays`].
+const LEVELS: usize = 32;
+
+/// Whether to look ahead from a level. That can cost as much as the search
+/// itself, and the levels that rule nodes out are about the same for all.
+#[derive(Default)]
+struct Pays {
+    asked: [AtomicUsize; LEVELS],
+    /// How many times in a row it was no use.
+    idle: [AtomicUsize; LEVELS],
+}
+
+impl Pays {
+    fn at(level: i64) -> usize {
+        (level as usize).min(LEVELS - 1)
+    }
+
+    /// Unless it was no use lately; now and then all the same.
+    fn off(&self, level: i64) -> bool {
+        let level = Pays::at(level);
+        self.idle[level].load(Relaxed) >= 4
+            && !self.asked[level]
+                .fetch_add(1, Relaxed)
+                .is_multiple_of(BATCH / 4)
+    }
+
+    /// It ruled out `gone` searches of `all`.
+    fn tell(&self, level: i64, gone: u32, all: u32) {
+        let idle = &self.idle[Pays::at(level)];
+        if gone * 16 >= all {
+            idle.store(0, Relaxed);
+        } else {
+            idle.fetch_add(1, Relaxed);
+        }
     }
 }
 
@@ -639,11 +1012,12 @@ struct Search {
 }
 
 /// `state[v] = [seen, next]`, and the rest as `ClosenessBatchScratch`'s. All
-/// zero, and the lists empty, between passes.
+/// zero, and the lists empty, between passes. In a level that is pulled, `next`
+/// is what the frontier hands on.
 struct Scratch {
     state: Vec<[u64; 2]>,
     frontier: Vec<(u32, u64)>,
-    reached: Vec<u32>,
+    reached: Vec<(u32, u64)>,
     touched: Vec<u32>,
 }
 
@@ -656,142 +1030,267 @@ impl Scratch {
             touched: Vec::new(),
         }
     }
-}
 
-/// The breadth-first searches of a pass, level by level together, bit `i` of a
-/// word for `searches[i]`: as `closeness_batch`, but that a search ends as soon
-/// as it has found every node it can reach, or its bound rules it out.
-fn pass<G: PassGraph>(
-    graph: &G,
-    walks: &Walks,
-    searches: &[Search],
-    bound: Bound,
-    best: &Best,
-    work: &Work,
-    sc: &mut Scratch,
-) {
-    let Scratch {
-        state,
-        frontier,
-        reached,
-        touched,
-    } = sc;
-    debug_assert!(searches.len() <= BATCH);
-    let degree = &walks.one;
-    let mut going = 0u64;
-    let mut near = [0u64; BATCH];
-    for (i, s) in searches.iter().enumerate() {
-        let bit = 1u64 << i;
-        state[s.slot as usize][0] = bit;
-        frontier.push((s.slot, bit));
-        touched.push(s.slot);
-        near[i] = u64::from(degree[s.slot as usize]);
-        going |= bit;
-    }
-    let (mut search_edges, mut edges_read, mut completed) = (0u64, 0u64, 0u64);
-    let mut at = [Level::default(); BATCH];
-    let mut level = 1i64;
-    while going != 0 {
-        search_edges += each_bit(going).map(|i| near[i]).sum::<u64>();
-        for &(v, word) in frontier.iter() {
-            edges_read += u64::from(degree[v as usize]);
+    /// The nodes that a frontier node's neighbours are and that its searches
+    /// had not found, into `reached`: from each frontier node. Returns how many
+    /// neighbours it read.
+    fn push<G: PassGraph>(&mut self, graph: &G) -> u64 {
+        let (state, reached) = (&mut self.state, &mut self.reached);
+        let mut read = 0;
+        for &(v, word) in &self.frontier {
             graph.for_each_neighbor(v, |w| {
+                read += 1;
                 let st = &mut state[w as usize];
                 let new = word & !st[0];
                 if new != 0 {
                     if st[1] == 0 {
-                        reached.push(w);
+                        reached.push((w, 0));
                     }
                     st[1] |= new;
                 }
             });
         }
-        frontier.clear();
-        for &w in reached.iter() {
-            let st = &mut state[w as usize];
-            let new = std::mem::take(&mut st[1]);
-            if st[0] == 0 {
-                touched.push(w);
-            }
-            st[0] |= new;
-            frontier.push((w, new));
+        for (w, new) in reached {
+            *new = std::mem::take(&mut state[*w as usize][1]);
         }
-        reached.clear();
-        let mut found = [0u32; BATCH];
-        count_bits(frontier, &mut found);
-        // Those that are done first: they can rule out the others.
-        let before = going;
-        for i in each_bit(before) {
-            let (at, found, s) = (&mut at[i], i64::from(found[i]), &searches[i]);
-            at.reach += found;
-            at.sum += level * found;
-            if found != 0 {
-                at.inverse += found as f64 / level as f64;
+        read
+    }
+
+    /// The same, from each node that one of the searches `going` has not found:
+    /// it reads the nodes it is a neighbour of until it has them all.
+    fn pull(&mut self, back: &Reversed, going: u64) -> u64 {
+        let (state, reached) = (&mut self.state, &mut self.reached);
+        for &(v, word) in &self.frontier {
+            state[v as usize][1] = word;
+        }
+        let mut read = 0;
+        for w in 0..state.len() {
+            let missing = going & !state[w][0];
+            if missing == 0 {
+                continue;
             }
-            at.next = level + 1;
-            if found == 0 || at.reach == s.most {
-                let score = match bound.fold {
-                    Fold::Harmonic => at.inverse,
-                    fold => fold.closeness_of(at.reach as f64, at.sum as f64),
-                };
-                best.add(score, s.id);
-                completed += 1;
-                going &= !(1 << i);
+            let mut new = 0u64;
+            back.any_neighbor(w as u32, |v| {
+                read += 1;
+                new |= state[v as usize][1] & missing;
+                new == missing
+            });
+            if new != 0 {
+                reached.push((w as u32, new));
             }
         }
-        if going == 0 {
-            break;
+        for &(v, _) in &self.frontier {
+            state[v as usize][1] = 0;
         }
-        let sums = |walks: &[u32]| {
-            let numbers = frontier.iter();
-            sum_by_bit(numbers.map(|&(v, word)| (walks[v as usize], word & going)))
+        read
+    }
+
+    /// Make the nodes `reached` the frontier.
+    fn commit(&mut self) {
+        for &(w, new) in &self.reached {
+            let seen = &mut self.state[w as usize][0];
+            if *seen == 0 {
+                self.touched.push(w);
+            }
+            *seen |= new;
+        }
+        self.frontier.clear();
+        std::mem::swap(&mut self.frontier, &mut self.reached);
+    }
+
+    fn clear(&mut self) {
+        self.frontier.clear();
+        for &w in &self.touched {
+            self.state[w as usize][0] = 0;
+        }
+        self.touched.clear();
+    }
+}
+
+/// The breadth-first searches of a pass, level by level together, bit `i` of a
+/// word for `searches[i]`: as `closeness_batch`, but that a search ends as soon
+/// as it has found every node it can reach, or its bound rules it out.
+struct Pass<'a, G> {
+    graph: &'a G,
+    back: Option<&'a Reversed<'a>>,
+    /// How many neighbours the graph has in all.
+    edges: u64,
+    walks: &'a Walks,
+    searches: &'a [Search],
+    bound: Bound,
+    best: &'a Best,
+    pays: &'a Pays,
+    work: &'a Work,
+}
+
+impl<G: PassGraph> Pass<'_, G> {
+    fn run(&self, sc: &mut Scratch) {
+        let searches = self.searches;
+        debug_assert!(searches.len() <= BATCH);
+        let degree = &self.walks.steps[0];
+        let share = match sc.state.len() <= SMALL {
+            true => PULL_SHARE_SMALL,
+            false => PULL_SHARE,
         };
-        near = sums(degree);
-        // At most so many nodes at each of the next three distances. Once the
-        // first ones have room for all still to come, the others tell nothing
-        // and are not added up.
-        let mut room = [[i64::MAX; 3]; BATCH];
+        let mut going = 0u64;
+        // The neighbours of each search's frontier.
+        let mut near = [0u64; BATCH];
+        for (i, s) in searches.iter().enumerate() {
+            let bit = 1u64 << i;
+            sc.state[s.slot as usize][0] = bit;
+            sc.frontier.push((s.slot, bit));
+            sc.touched.push(s.slot);
+            near[i] = u64::from(degree[s.slot as usize]);
+            going |= bit;
+        }
+        let (mut search_edges, mut edges_read, mut completed) = (0u64, 0u64, 0u64);
+        let mut at = [Level::default(); BATCH];
+        let mut level = 1i64;
+        let mut spare = 0u64;
+        while going != 0 {
+            let alone = each_bit(going).map(|i| near[i]).sum::<u64>();
+            search_edges += alone;
+            let heavy = |sc: &Scratch| {
+                // Together the searches read no more than each alone.
+                let degrees = sc.frontier.iter().map(|f| u64::from(degree[f.0 as usize]));
+                alone > self.edges / share && degrees.sum::<u64>() > self.edges / share
+            };
+            let read = match self.back {
+                Some(back) if heavy(sc) => sc.pull(back, going),
+                _ => sc.push(self.graph),
+            };
+            edges_read += read;
+            spare += read / 2;
+            sc.commit();
+            let mut found = [0u32; BATCH];
+            count_bits(&sc.frontier, &mut found);
+            // Those that are done first: they can rule out the others.
+            let before = going;
+            for i in each_bit(before) {
+                let (at, found, s) = (&mut at[i], i64::from(found[i]), &searches[i]);
+                at.reach += found;
+                at.sum += level * found;
+                if found != 0 {
+                    at.inverse += found as f64 / level as f64;
+                }
+                at.next = level + 1;
+                if found == 0 || at.reach == s.most {
+                    let score = match self.bound.fold {
+                        Fold::Harmonic => at.inverse,
+                        fold => fold.closeness_of(at.reach as f64, at.sum as f64),
+                    };
+                    self.best.add(score, s.id);
+                    completed += 1;
+                    going &= !(1 << i);
+                }
+            }
+            if going == 0 {
+                break;
+            }
+            near = sum_from(&sc.frontier, degree, going);
+            going = self.not_ruled_out(&sc.frontier, going, &at, &near, &found, &mut spare);
+            if going != before {
+                sc.frontier.retain_mut(|(_, word)| {
+                    *word &= going;
+                    *word != 0
+                });
+            }
+            level += 1;
+        }
+        sc.clear();
+        let work = self.work;
+        work.searched.fetch_add(searches.len() as u64, Relaxed);
+        work.completed.fetch_add(completed, Relaxed);
+        work.search_edges.fetch_add(search_edges, Relaxed);
+        work.edges_read.fetch_add(edges_read, Relaxed);
+    }
+
+    /// Those of the searches `going` whose bound does not rule them out, each
+    /// at `at`, with `found` nodes on the frontier and `degrees` neighbours of
+    /// those. It may read `spare` counts, and takes off those it does.
+    fn not_ruled_out(
+        &self,
+        frontier: &[(u32, u64)],
+        going: u64,
+        at: &[Level; BATCH],
+        degrees: &[u64; BATCH],
+        found: &[u32; BATCH],
+        spare: &mut u64,
+    ) -> u64 {
+        // At most so many nodes at each of the next distances, as far as
+        // `known`. Once the first ones have room for all still to come, the
+        // others tell nothing and are not added up.
+        let mut room = [[0i64; MAX_STEPS]; BATCH];
         for i in each_bit(going) {
-            room[i][0] = near[i] as i64;
-            if bound.dir == Direction::Both {
+            room[i][0] = degrees[i] as i64;
+            if self.bound.dir == Direction::Both {
                 // Each of these was found along an edge that is of no more use.
                 room[i][0] -= i64::from(found[i]);
             }
         }
-        for (step, walks) in [(1, &walks.two), (2, &walks.three)] {
-            let short =
-                |i: usize| room[i][..step].iter().sum::<i64>() < searches[i].most - at[i].reach;
-            if !each_bit(going).any(short) {
-                break;
+        let mut known = 1;
+        let level = at[going.trailing_zeros() as usize].next;
+        let ahead = !self.pays.off(level);
+        if ahead {
+            // No more counts are read than half the neighbours: where a level
+            // has few edges for its nodes there are many levels.
+            let mut more = |steps: usize| {
+                let left = spare.checked_sub((steps * frontier.len()) as u64);
+                *spare = left.unwrap_or(*spare);
+                left.is_some()
+            };
+            for walks in &self.walks.steps[1..] {
+                let within = |i: usize| room[i][..known].iter().sum::<i64>();
+                if !each_bit(going).any(|i| within(i) < self.searches[i].most - at[i].reach) {
+                    break;
+                }
+                if !more(1) {
+                    break;
+                }
+                let sums = sum_from(frontier, walks, going);
+                each_bit(going).for_each(|i| room[i][known] = sums[i] as i64);
+                known += 1;
             }
-            let sums = sums(walks);
-            for i in each_bit(going) {
-                room[i][step] = sums[i] as i64;
+            for apart in &self.walks.apart {
+                let within = |i: usize| room[i][..known].iter().sum::<i64>();
+                if !each_bit(going).any(|i| within(i) > apart.size) {
+                    continue;
+                }
+                let steps = known.min(apart.steps.len());
+                if !more(steps) {
+                    break;
+                }
+                let mut out = [[0i64; MAX_STEPS]; BATCH];
+                for (step, walks) in apart.steps[..steps].iter().enumerate() {
+                    let sums = sum_from(frontier, walks, going);
+                    each_bit(going).for_each(|i| out[i][step] = sums[i] as i64);
+                }
+                for i in each_bit(going) {
+                    apart.limit(&mut room[i][..known], &out[i][..steps]);
+                }
             }
         }
+        let mut left = going;
         for i in each_bit(going) {
-            let s = &searches[i];
-            if best.beats(bound.upper(at[i], room[i], s.least, s.most), s.id) {
-                going &= !(1 << i);
+            let s = &self.searches[i];
+            let upper = self.bound.upper(at[i], &room[i][..known], s.least, s.most);
+            if self.best.beats(upper, s.id) {
+                left &= !(1 << i);
             }
         }
-        if going != before {
-            frontier.retain_mut(|(_, word)| {
-                *word &= going;
-                *word != 0
-            });
+        if ahead {
+            let gone = (going & !left).count_ones();
+            self.pays.tell(level, gone, going.count_ones());
         }
-        level += 1;
+        left
     }
-    frontier.clear();
-    for &w in touched.iter() {
-        state[w as usize][0] = 0;
-    }
-    touched.clear();
-    work.searched.fetch_add(searches.len() as u64, Relaxed);
-    work.completed.fetch_add(completed, Relaxed);
-    work.search_edges.fetch_add(search_edges, Relaxed);
-    work.edges_read.fetch_add(edges_read, Relaxed);
+}
+
+/// For each of the searches `going`, the sum of the `numbers` of its nodes on
+/// the frontier.
+fn sum_from(frontier: &[(u32, u64)], numbers: &[u32], going: u64) -> [u64; BATCH] {
+    let of = |&(v, word): &(u32, u64)| (numbers[v as usize], word & going);
+    sum_by_bit(frontier.iter().map(of))
 }
 
 /// The bits set in `word`, ascending.
@@ -805,29 +1304,39 @@ fn each_bit(mut word: u64) -> impl Iterator<Item = usize> {
 
 /// For each bit, the sum of the numbers whose word has it set.
 ///
-/// 64 counters held as bit planes, as in `count_bits`: a number adds its word
-/// once for each of its own bits.
-fn sum_by_bit(numbers: impl Iterator<Item = (u32, u64)>) -> [u64; BATCH] {
-    let mut planes = [0u64; 64];
+/// A number is added once for each byte of its word, to the total of the words
+/// with that byte there, and those are added up by bit at the end.
+fn sum_by_bit(numbers: impl ExactSizeIterator<Item = (u32, u64)> + Clone) -> [u64; BATCH] {
+    let mut sums = [0u64; BATCH];
+    let bits = |(_, word): (u32, u64)| word.count_ones();
+    if numbers.len() < SUM_PLAIN && numbers.clone().map(bits).sum::<u32>() < SUM_PLAIN as u32 {
+        for (number, word) in numbers {
+            each_bit(word).for_each(|i| sums[i] += u64::from(number));
+        }
+        return sums;
+    }
+    let mut totals = [[0u64; 256]; BATCH / 8];
     for (number, word) in numbers {
-        for j in each_bit(u64::from(number)) {
-            let (mut j, mut carry) = (j, word);
-            while carry != 0 {
-                let p = planes[j];
-                planes[j] = p ^ carry;
-                carry &= p;
-                j += 1;
-            }
+        for (totals, byte) in totals.iter_mut().zip(word.to_le_bytes()) {
+            totals[usize::from(byte)] += u64::from(number);
         }
     }
-    let mut sums = [0u64; BATCH];
-    for (j, &plane) in planes.iter().enumerate() {
-        for i in each_bit(plane) {
-            sums[i] += 1 << j;
+    for (sums, totals) in sums.chunks_exact_mut(8).zip(&mut totals) {
+        // The upper half of the totals are those with the byte's highest bit;
+        // added to the lower half, they leave the same for the bit below.
+        for (bit, sum) in sums.iter_mut().enumerate().rev() {
+            let (low, high) = totals[..2 << bit].split_at_mut(1 << bit);
+            *sum = high.iter().sum();
+            low.iter_mut()
+                .zip(high)
+                .for_each(|(low, high)| *low += *high);
         }
     }
     sums
 }
+
+/// Numbers for fewer bits than this are added bit by bit in [`sum_by_bit`].
+const SUM_PLAIN: usize = 1024;
 
 /// Scratch for one Dijkstra, clean between two, as `ClosenessWeightedScratch`.
 struct WeightedScratch {
@@ -1182,8 +1691,36 @@ mod tests {
                     mask: None,
                     dir,
                 };
-                let walks = Walks::of(&graph, dir);
                 let reach = Reach::of(&t, dir);
+                let most = |v: u32| i64::from(reach.most[v as usize]);
+                let mut walks = Walks::of(&graph, dir, most);
+                // The sets the kernel picks, for some of the nodes, and any
+                // other for the last distance.
+                let some: Vec<Candidate> = (0..n as u32)
+                    .filter(|v| v % 3 == round as u32 % 3)
+                    .map(|slot| Candidate {
+                        upper: 0.0,
+                        id: slot,
+                        slot,
+                    })
+                    .collect();
+                for step in 2..=walks.steps.len().min(2 + round as usize % 5) {
+                    walks.set_apart(&graph, &some, step);
+                }
+                let inside: Vec<bool> =
+                    (0..n).map(|_| next(&mut state).is_multiple_of(2)).collect();
+                let out = |v: u32| {
+                    let mut out = 0;
+                    graph.for_each_neighbor(v, |w| out += u32::from(!inside[w as usize]));
+                    out
+                };
+                let mut steps = vec![(0..n as u32).map(out).collect::<Vec<u32>>()];
+                steps.push(one_step_more(&graph, &steps[0], |_, _| 0));
+                walks.apart.push(Apart {
+                    size: inside.iter().filter(|&&i| i).count() as i64,
+                    steps,
+                });
+                walks.apart.sort_by_key(|a| a.steps.len());
                 for (fold, exact) in [
                     (
                         Fold::closeness(&t, true),
@@ -1219,16 +1756,194 @@ mod tests {
                                 Direction::Both if level > 0 => on.len() as i64,
                                 _ => 0,
                             };
-                            let near = [sum(&walks.one) - back, sum(&walks.two), sum(&walks.three)];
                             let what = format!("{round} {fold:?} {dir:?} {v} at {level}");
-                            for near in [near, [near[0], i64::MAX, i64::MAX]] {
-                                let upper = bound.upper(at, near, ends[0], ends[1]);
-                                assert!(upper >= exact, "{what}: {upper} < {exact}");
+                            let sums = |steps: &[Vec<u32>]| -> Vec<i64> {
+                                steps.iter().map(|walks| sum(walks)).collect()
+                            };
+                            let mut near = sums(&walks.steps);
+                            near[0] -= back;
+                            let says = |near: &[i64]| {
+                                for known in 1..=near.len() {
+                                    let upper = bound.upper(at, &near[..known], ends[0], ends[1]);
+                                    assert!(upper >= exact, "{what}: {upper} < {exact}");
+                                }
+                            };
+                            says(&near);
+                            for apart in &walks.apart {
+                                // One set alone, and with those before it.
+                                let mut alone = sums(&walks.steps);
+                                apart.limit(&mut alone, &sums(&apart.steps));
+                                says(&alone);
+                                apart.limit(&mut near, &sums(&apart.steps));
+                                says(&near);
+                            }
+                            if level == 0 {
+                                says(&walks.near(&graph, v as u32, &[]));
+                                says(&walks.near(&graph, v as u32, &walks.apart));
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    /// Ignoring direction, the walks counted are those that never go straight
+    /// back along the edge they came by.
+    #[test]
+    fn walks_are_counted_without_going_back() {
+        let mut state = 21u64;
+        for round in 0..60u64 {
+            let n = 2 + next(&mut state) % 12;
+            let m = (next(&mut state) % (2 * n)) as usize;
+            let (src, dst) = random(&mut state, n as u32, m, round % 4);
+            // Each row both ways, `e` and `e ^ 1`.
+            let ways: Vec<(u32, u32)> = src
+                .iter()
+                .zip(&dst)
+                .flat_map(|(&u, &v)| [(u, v), (v, u)])
+                .collect();
+            let t = Topology::build(n as usize, src, dst);
+            for dir in DIRECTIONS {
+                let graph = Whole {
+                    topo: &t,
+                    mask: None,
+                    dir,
+                };
+                // Paths have few walks: ask for the most steps there are.
+                let walks = Walks::of(&graph, dir, |_| i64::MAX);
+                assert_eq!(walks.steps.len(), MAX_STEPS);
+                let on = |e: usize| match dir {
+                    Direction::Out => e.is_multiple_of(2),
+                    Direction::In => !e.is_multiple_of(2),
+                    Direction::Both => true,
+                };
+                // By the way they begin along.
+                let mut from: Vec<u64> = (0..ways.len()).map(|e| u64::from(on(e))).collect();
+                let mut cut = false;
+                for walks in &walks.steps {
+                    let mut all = vec![0u64; n as usize];
+                    for (way, from) in ways.iter().zip(&from) {
+                        all[way.0 as usize] += from;
+                    }
+                    for (&walks, &all) in walks.iter().zip(&all) {
+                        if cut {
+                            assert!(u64::from(walks).min(n) >= all.min(n), "{round} {dir:?}");
+                        } else {
+                            assert_eq!(u64::from(walks).min(n), all.min(n), "{round} {dir:?}");
+                        }
+                    }
+                    cut |= all.iter().any(|&all| all >= n);
+                    let longer = (0..ways.len()).map(|e| {
+                        let goes_on = |&f: &usize| {
+                            ways[f].0 == ways[e].1 && (dir != Direction::Both || f != e ^ 1)
+                        };
+                        match on(e) {
+                            true => (0..ways.len()).filter(goes_on).map(|f| from[f]).sum(),
+                            false => 0,
+                        }
+                    });
+                    from = longer.map(|walks: u64| walks.min(1 << 40)).collect();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sums_by_bit() {
+        let mut state = 3u64;
+        for len in [0, 1, 15, 16, 17, 63, 64, 200, 1023, 1024, 3000] {
+            for wide in [false, true] {
+                let numbers: Vec<(u32, u64)> = (0..len)
+                    .map(|_| {
+                        let word = next(&mut state) & next(&mut state);
+                        match wide {
+                            true => (next(&mut state) as u32, word),
+                            false => (next(&mut state) as u32 % 4, word & next(&mut state)),
+                        }
+                    })
+                    .collect();
+                let mut want = [0u64; BATCH];
+                for &(number, word) in &numbers {
+                    each_bit(word).for_each(|i| want[i] += u64::from(number));
+                }
+                assert_eq!(sum_by_bit(numbers.iter().copied()), want, "{len}");
+            }
+        }
+    }
+
+    /// Several turns of searches, sets to bound the later ones by, levels
+    /// pulled and pushed; directed graphs in pieces, where how many nodes each
+    /// reaches differs and is known only within bounds.
+    #[test]
+    fn larger_graphs_give_the_exact_functions_top_k() {
+        let mut state = 229u64;
+        for round in 0..8u64 {
+            let n = 300 + (next(&mut state) % 900) as u32;
+            let m = n as usize * (1 + next(&mut state) as usize % 6);
+            let (src, dst): (Vec<u32>, Vec<u32>) = match round % 4 {
+                shape @ (0 | 1) => random(&mut state, n, m, shape),
+                // Four pieces of different sizes with a few rows from each to
+                // the next.
+                2 => (0..m)
+                    .map(|_| {
+                        let from = [0, n / 2, n * 3 / 4, n * 7 / 8, n];
+                        let piece = (next(&mut state) % 4) as usize;
+                        let of = |state: &mut u64, p: usize| {
+                            from[p] + (next(state) % u64::from(from[p + 1] - from[p])) as u32
+                        };
+                        let u = of(&mut state, piece);
+                        let on = piece < 3 && next(&mut state).is_multiple_of(50);
+                        (u, of(&mut state, piece + usize::from(on)))
+                    })
+                    .unzip(),
+                // Hubs.
+                _ => (0..m)
+                    .map(|_| {
+                        let (u, v) = (next(&mut state) as u32 % n, next(&mut state) as u32 % n);
+                        match next(&mut state) % 3 {
+                            0 => (u % 7, v),
+                            1 => (u, v % 11),
+                            _ => (u, v),
+                        }
+                    })
+                    .unzip(),
+            };
+            let t = Topology::build(n as usize, src, dst);
+            for dir in DIRECTIONS {
+                for form in ["scaled", "unscaled", "harmonic"] {
+                    let (fold, exact) = match form {
+                        "harmonic" => (Fold::Harmonic, harmonic(&t, None, dir)),
+                        form => (
+                            Fold::closeness(&t, form == "scaled"),
+                            closeness_directed(&t, None, dir, form == "scaled"),
+                        ),
+                    };
+                    for k in [1, 25] {
+                        for compact in [Some(false), Some(true)] {
+                            let got = top_k(&t, None, None, k, dir, fold, compact);
+                            let want = ranked(&t, &exact, k);
+                            assert_eq!(found(&got), want, "{round} {form} {dir:?} k={k}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Past a mean distance of five the first bound once ruled out nobody
+    /// (URSA-229).
+    #[test]
+    fn a_uniform_directed_graph_is_not_searched_from_every_node() {
+        let mut state = 229u64;
+        let n = 1u32 << 13;
+        let (src, dst) = random(&mut state, n, 5 * n as usize, 0);
+        let t = Topology::build(n as usize, src, dst);
+        for top in [
+            closeness_top_k(&t, None, None, 10, Direction::Out, true),
+            harmonic_top_k(&t, None, None, 10, Direction::Out),
+        ] {
+            assert!(top.work.searched < u64::from(n) / 4, "{:?}", top.work);
         }
     }
 
