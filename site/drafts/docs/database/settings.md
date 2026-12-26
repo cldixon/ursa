@@ -35,6 +35,12 @@ SHOW ursa.index_storage_limit;
 
 `SHOW ursa.index_storage_limit VERBOSE` adds a description; for the storage limit, it starts with where the limit comes from (`SET for this session`, or the default and the free space it is a share of). `SHOW ALL` lists every setting, DataFusion's and Ursa's. DataFusion's settings, such as `datafusion.execution.target_partitions`, work as in DataFusion. DuckDB's `SET threads = 4` sets `datafusion.execution.target_partitions`; any other name without an `ursa.` or `datafusion.` prefix is refused with a message that says so.
 
+### The memory limit
+
+`datafusion.runtime.memory_limit` is the most memory the SQL operators of a session (joins, `GROUP BY`, sorts, shared CTEs, the graph generators) hold. As in DuckDB, it is 80% of the machine's memory unless you set it, or of what a container or `ulimit -v` allows, where that is less. `SHOW datafusion.runtime.memory_limit` says the limit, `SET datafusion.runtime.memory_limit = '4G'` changes it (`K`, `M` or `G`), and `RESET` goes back to the default. On Windows and in the browser there is no default limit.
+
+A `GROUP BY`, a sort or a shared CTE that needs more writes to temporary files and goes on, more slowly. Under the default limit those operators start to at half of it, because their hash tables need room to grow. A join that needs more memory than the limit gives an error that names the setting. A graph's index, an algorithm's own memory and the results Ursa keeps do not count towards it. The sessions of one process, such as those of `ursa serve`, share the default limit; a limit you `SET` is the session's own.
+
 A setting lasts for the session, as in DuckDB and Postgres, in any database: `SET` and `RESET` write nothing to the database file. To keep a setting, put the `SET` in `~/.ursarc`, which the interactive shell runs at startup, or in a file you pass with `-init`, which scripts run too.
 
 ### Compressed indexes
