@@ -859,7 +859,37 @@ ORDER BY total DESC, id;
 - **A node without a group**, one the query leaves out or gives NULL, has NULL in every column, and no chain with it at either end is counted for anyone. A notice says how many nodes have none.
 - **A node that brokers nothing has 0**, an isolated one included. A chain lies within one component, so a graph in several gives each node what it would have alone.
 
-The counts grow with a node's in-degree times its out-degree, so compare roles as shares of `total`, or nodes of like degree. The counts say nothing about chance: a large group makes more coordinators whoever is in it, which is what the paper's normalized scores correct for, and Ursa does not compute those. `brokerage_roles` runs on its own, not inside `algorithms`.
+The counts grow with a node's in-degree times its out-degree, so compare roles as shares of `total`, or nodes of like degree. `brokerage_roles` runs on its own, not inside `algorithms`.
+
+### More than chance would give
+
+A count says nothing about chance: a large group makes more coordinators, whoever is in it. `expected => true` adds what chance would give, ten columns after `total`. `<role>_expected` is the count to expect if the groups were dealt out again at random among the other nodes, and `<role>_z` is how many standard deviations the count is above that. Divide the two counts for a ratio:
+
+```sql
+SELECT id, gatekeeper, round(gatekeeper_expected, 2) AS expected,
+       round(gatekeeper / gatekeeper_expected, 2) AS ratio, round(gatekeeper_z, 2) AS z
+FROM brokerage_roles(office, groups => (SELECT name, team FROM staff), expected => true)
+WHERE total > 0
+ORDER BY z DESC, id;
+```
+
+```text
+┌──────┬────────────┬──────────┬─────────┬─────────┐
+│  id  │ gatekeeper │ expected │  ratio  │    z    │
+│ Utf8 │   Int64    │ Float64  │ Float64 │ Float64 │
+├──────┼────────────┼──────────┼─────────┼─────────┤
+│ ana  │          1 │      0.2 │     5.0 │     2.0 │
+│ eli  │          2 │      0.4 │     5.0 │     2.0 │
+│ cho  │          1 │      0.6 │    1.67 │    0.82 │
+│ ben  │          0 │      0.2 │     0.0 │    -0.5 │
+└──────┴────────────┴──────────┴─────────┴─────────┘
+```
+
+- **What is random.** The graph stays as it is, and so do the size of every group and the broker's own group. Every way to deal the groups out among the other nodes is as likely. The mean and the standard deviation are exact, over all those ways, not a simulation. The five expected counts add up to `total`, which the groups do not change.
+- **NULL.** A `_z` is NULL where the count is the same however the groups fall: for a node that brokers nothing, for a role it cannot have (nobody is a coordinator in a group of two), or when all are in one group. A node without a group has NULL in all ten, and is dealt none.
+- **Reading a z.** The counts are far from a normal distribution when a node has few chains or a group is small, so take a `_z` as a scale to rank by, not as a p-value.
+- **R's `sna::brokerage` asks another question.** It too keeps the broker's own group, but it compares with a random graph of the same number of nodes and edges, so its `exp.nli` also depends on how dense the graph is, and is the same for every node of a group. Its shares are the same: `<role>_expected / total` is the role's `exp.nli` over the one for `t`. Its `z.nli` therefore differs from `_z`: a node with many edges has high ones in every role.
+- **Cost.** It goes over the triangles a second time and counts more at each, so a call takes about three times as long.
 
 ## Colouring and independent sets
 
@@ -1928,6 +1958,14 @@ Each value's graph is indexed on its own, the first time, and the index is cache
 
 Traversals are table functions too, and they return rows of their own: the nodes reached, a path's edges, distances, or walks. For patterns and paths in SQL/PGQ's syntax, see [pattern matching](/docs/sql/#pattern-matching).
 
+A traversal that is given no node to start from, or to reach, has nothing to find: a `source` that is NULL, an empty list, or a query that returns no rows. It returns what it would for an empty set, usually no rows, and a notice says why:
+
+```text
+ursa: shortest_path(source =>): no source was given (its query returned no rows), so there is nothing to start from
+```
+
+An id that is not in the graph is an error when you write it, and is skipped with a notice when a query gives it. `induced_edges` takes any ids, and says so only when none of them is a node.
+
 ### hop
 
 `hop` returns the nodes within `steps` steps of a set of seed nodes, one `(seed, id, distance)` row per seed and node reached; a seed given twice counts once. The seeds can be a list or a query:
@@ -2728,7 +2766,7 @@ SELECT * FROM bipartite_projection(papers, metric => 'newman');
 
 `bipartite_projection` is the graph of one side: two authors are joined when they share a paper. It returns one `(src, dst, weight, shared)` row per pair, `shared` being how many neighbours the two have in common.
 
-No side needs a label, because `direction` picks one. With edges stored from left to right, `'out'`, the default, joins the sources that point to the same destination (here the authors), and `'in'` joins the destinations that one source points to (the papers with an author in common). If your edges are stored in both directions, either value gives both sides at once.
+No side needs a label, because `direction` picks one. With edges stored from left to right, `'out'`, the default, joins the sources that point to the same destination (here the authors), and `'in'` joins the destinations that one source points to (the papers with an author in common). If your edges are stored in both directions, either value gives both sides at once. When the graph has a vertex table for each side, name the side by its table instead ([below](#two-vertex-tables)).
 
 `metric` is the weight:
 
@@ -2798,7 +2836,7 @@ SELECT * FROM bipartite_sets(karate);
 Error: bipartite_sets(): the graph is not bipartite: 1 is on a cycle of an odd number of edges, so the nodes do not split into two sides with every edge between them
 ```
 
-A self-loop is a cycle of one edge. On a graph you expected to be two-mode, the usual cause is ids that mean two things, such as customer 7 and product 7: a graph has one set of node ids, so the two become one node. Make them different in the view the graph reads, for example `'c' || customer_id` and `'p' || product_id`. `bipartite_projection` never checks for this, as it needs no sides.
+A self-loop is a cycle of one edge. On a graph you expected to be two-mode, the usual cause is ids that mean two things, such as customer 7 and product 7: a graph has one set of node ids, so the two become one node. Make them different in the view the graph reads, for example `'c' || customer_id` and `'p' || product_id`, or give each side its own vertex table ([below](#two-vertex-tables)). `bipartite_projection` never checks for this, as it needs no sides.
 
 `max_matching` pairs the sides off: as many edges as possible, no two of which share a node (Hopcroft and Karp's algorithm). Each paper needs a speaker, and nobody can give two talks:
 
@@ -2819,6 +2857,46 @@ SELECT * FROM max_matching(papers);
 ```
 
 `edge` is the edge's row in the edge table, and rows are in its order. The number of rows is the size of NetworkX's `bipartite.hopcroft_karp_matching`. Many matchings can be that large; this is one, the same every run. A node that is in no row could not be paired without leaving out another. It works on several components at once, and a graph that is not bipartite is an error, as above. Every edge counts the same: the assignment problem, the matching of least or greatest total weight, is not supported.
+
+#### Two vertex tables
+
+When each side has a table of its own, declare both, and the sides are the two tables:
+
+```sql
+CREATE VIEW customers AS SELECT * FROM (VALUES (1, 'Ada'), (2, 'Ben'), (3, 'Cleo')) AS t(id, name);
+CREATE VIEW products AS SELECT * FROM (VALUES (1, 'lamp'), (2, 'desk'), (3, 'sofa')) AS t(id, title);
+CREATE VIEW bought AS SELECT * FROM (VALUES (1, 1), (1, 2), (2, 1), (2, 2), (3, 2)) AS t(customer, product);
+CREATE PROPERTY GRAPH shop
+  VERTEX TABLES (customers KEY (id), products KEY (id))
+  EDGE TABLES (
+    bought SOURCE KEY (customer) REFERENCES customers (id)
+           DESTINATION KEY (product) REFERENCES products (id)
+  );
+
+SELECT a.title, b.title AS with_title, p.shared
+FROM bipartite_projection(shop, products, bought) p
+JOIN products a ON a.id = p.src
+JOIN products b ON b.id = p.dst;
+```
+
+```text
+┌───────┬────────────┬────────┐
+│ title │ with_title │ shared │
+│ Utf8  │    Utf8    │ Int64  │
+├───────┼────────────┼────────┤
+│ lamp  │ desk       │      2 │
+└───────┴────────────┴────────┘
+```
+
+The vertex table named after the graph is the side to project onto: `bipartite_projection(shop, customers, bought)` joins customers. It says the same as `direction`, `'out'` for the source's table and `'in'` for the destination's; giving both is an error if they disagree. With one edge table you can leave the names out, and `direction` decides.
+
+- **Ids may repeat across the tables.** Customer 1 and product 1 above are two nodes. An id is looked up in its own end's table, so an edge whose source is no customer is left out even if a product has that id.
+- **The two keys may have different types**, a text ticket number and an integer flight id. Each column of one side's ids has its own table's type. The `id` of `bipartite_sets`, which holds both, is then text.
+- **`bipartite_sets`** gives side 0 to every row of the source's table and 1 to every row of the destination's, in every component, and rows without edges are included. It never fails for a cycle, as every edge runs from one table to the other. `side` tells apart two nodes with one id.
+- **`max_matching`** pairs rows of the two tables; `src` is the source's and `dst` the destination's.
+- **`exclude_edges`** takes source ids and then destination ids. `exclude` takes ids of either table, and an id that is in both is an error, as it doesn't say which node to leave out.
+
+Every other function runs on edges within one vertex table and refuses such an edge table. To run one, define a graph over the edge table without vertex tables, with ids that differ between the sides, or project first.
 
 ### random_walk
 
@@ -3129,7 +3207,26 @@ Copy `i` is the graph that `seed + i - 1` gives on its own: the third above is `
 
 In a directed graph, many edges often have one the other way: people answer their mail. Swaps break most of these pairs up, so a rewired copy has fewer of them, and with them goes much of what a [triad census](#dyads-and-triads) counts. `keep_reciprocal => true` leaves every such pair exactly where it is, swaps only the other edges, and refuses a swap that would make a new pair. Each node then keeps its out-degree, its in-degree and its number of reciprocated pairs, and the graph its reciprocity. `swaps` then counts attempts on the other edges, 10 for each of them by default. As the pairs do not move, neither do the triangles made only of them. It needs `direction => 'out'`.
 
-Swaps of directed edges do not reach every graph with the same degrees. Three nodes in a cycle, `a -> b -> c -> a`, with no other edge among them, can only be turned round by moving three edges at once, and no series of swaps does that where these are the only edges. So a graph that is one such cycle always comes back as it was. In a graph with many other edges this matters little.
+To ask whether those triangles are more than chance too, use `shuffle_reciprocal => true`. It treats a pair as one thing: pairs are swapped with pairs, `a <-> b` and `c <-> d` becoming `a <-> d` and `c <-> b`, and the other edges with each other. Each node keeps its number of reciprocated pairs, its other out-edges and its other in-edges, but not whom they join. This is the usual null model for counting directed patterns of three nodes:
+
+```sql
+CREATE VIEW chance AS
+  SELECT * FROM rewire(social, shuffle_reciprocal => true, copies => 100, seed => 1);
+```
+
+`triad_census` takes no `partition`, so give each copy a view and a graph of its own, `SELECT src, dst FROM chance WHERE copy = 1` and so on.
+
+An attempt is refused if it would join two nodes that are joined already, either way. `swaps` counts attempts, refused ones included, and the default is 10 for each edge with none the other way and 10 for each pair, a pair counting once. Each attempt picks one of these at random, so the attempts divide between edges and pairs as their numbers do. Of those on the edges, one in four turns part of the graph round in place of a swap: a cycle `a -> b -> c -> a`, or the middle of a path, so that `a -> b -> c -> d` becomes `a -> c -> b -> d`. Swaps cannot do either where these are the only edges. This option also needs `direction => 'out'`, and it is an error together with `keep_reciprocal`.
+
+| | Each node keeps | Reciprocated pairs |
+|---|---|---|
+| default | out-degree, in-degree | broken up and made as swaps fall |
+| `keep_reciprocal => true` | out-degree, in-degree, number of pairs | stay where they are |
+| `shuffle_reciprocal => true` | out-degree, in-degree, number of pairs | are swapped with each other |
+
+In every mode a refused attempt counts and leaves the graph as it is. That is what makes all the graphs the attempts can lead to equally likely in the long run; a chain that counted only the swaps made would favour graphs with more swaps open to them. After a finite number of attempts this holds approximately, as it does for igraph's and NetworkX's swaps, and nothing checks that the default was enough: if in doubt, see whether your statistic changes with twice the `swaps`.
+
+The swaps do not always lead to every graph with the same degrees. In the default mode and with `keep_reciprocal`, a lone cycle is out of reach. Three nodes in a cycle, `a -> b -> c -> a`, with no other edge among them, can only be turned round by moving three edges at once, and no series of swaps does that where these are the only edges. So a graph that is one such cycle always comes back as it was. In a graph with many other edges this matters little. `shuffle_reciprocal => true` does turn cycles round, also in a graph with no reciprocated pair. What it can still miss are some graphs in a small, tightly knit group with no edges elsewhere. With up to four links, a pair being one link, every graph with the same three numbers per node is reached; from five on, some starts lead only to a part of them, and more do the closer the group is to having everyone joined to everyone.
 
 ### Is it a small world?
 

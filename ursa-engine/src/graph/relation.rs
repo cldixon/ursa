@@ -100,6 +100,7 @@ use super::partition::{self, Partition};
 use super::path_search::{EdgeFilter, PathColumns, PathSearchNode, Search};
 use super::provenance;
 use super::schema_metadata::SchemaMetadataNode;
+use super::sides::{self, Sides, TwoTables};
 use super::times;
 use super::traversal::{
     self, Traversal, TraversalParam, TraversalParamType, TraversalSpec, LABELS_QUERY, PAIRS_QUERY,
@@ -326,7 +327,7 @@ impl RelationPlanner for GraphFunctions {
         if let Target::Generator(spec) = target {
             return planned(generator_scan(spec, args.args, context)?, target, alias);
         }
-        let (graph, rest) = self.graph_argument(target, args, context)?;
+        let (graph, two, rest) = self.graph_argument(target, args, context)?;
         // `exclude =>` and `exclude_edges =>` (URSA-131), on every function.
         let (exclusions, rest) = Exclusions::take(target, rest, context)?;
         // `partition =>` (URSA-169), on every function but the traversals.
@@ -347,6 +348,15 @@ impl RelationPlanner for GraphFunctions {
         let (edges, vertices) = match &partition {
             Some(p) => (p.edges()?, None),
             None => (edges, self.vertex_keys(&graph, context)?),
+        };
+        // An edge table between two vertex tables: the nodes are the rows of
+        // both (URSA-243).
+        let (edges, vertices, two) = match two {
+            None => (edges, vertices, None),
+            Some(tables) => {
+                let (edges, keys, sides) = self.two_sides(&tables, edges, context)?;
+                (edges, Some(keys), Some((tables, sides)))
+            }
         };
         let partitioned = |plan: LogicalPlan| match &partition {
             Some(p) => p.plan(target.name(), plan),
@@ -433,7 +443,9 @@ impl RelationPlanner for GraphFunctions {
                 let nodes = |c: &dyn RelationPlannerContext| {
                     self.table_source(&TableReference::partial(graph.name.as_str(), "nodes"), c)
                 };
-                let node = traversal_node(spec, &graph, edges, vertices, rest, context, &nodes)?;
+                let two = two.as_ref();
+                let node =
+                    traversal_node(spec, &graph, edges, vertices, rest, context, &nodes, two)?;
                 let node = match exclusions.plans(&node.graph, &node.id_type, spec.name, context)? {
                     Some((nodes, edges, excluded)) => {
                         node.with_exclusions(nodes, edges, excluded)?
@@ -735,6 +747,7 @@ fn attribute_values(
 /// The node for a call to the traversal `spec` over the edge table `edges` of
 /// `graph`, with the arguments after the graph; `nodes` is the graph's node
 /// table, for an `attribute =>`.
+#[allow(clippy::too_many_arguments)]
 fn traversal_node(
     spec: &'static TraversalSpec,
     graph: &GraphDef,
@@ -743,6 +756,7 @@ fn traversal_node(
     args: Vec<FunctionArg>,
     context: &mut dyn RelationPlannerContext,
     node_table: &NodeTable,
+    two: Option<&(TwoTables, Sides)>,
 ) -> Result<GraphTraversalNode> {
     let f = spec.name;
     let mut attribute: Option<ast::Expr> = None;
@@ -842,6 +856,10 @@ fn traversal_node(
     let mut traversal =
         traversal::resolve(spec, &literals)?.given(&given_nodes, !edges.weights.is_empty())?;
     // `find_cycle`'s optional source: given, or anywhere.
+    if let Some((tables, _)) = two {
+        let direction = literals.iter().any(|(name, _)| name == "direction");
+        tables.on_the_side_named(&mut traversal, direction)?;
+    }
     if let Traversal::FindCycle { from_source } = &mut traversal {
         *from_source = given_nodes[0];
     }
@@ -910,6 +928,7 @@ fn traversal_node(
         edges.destination,
         vertex_label(graph),
         graph.edges.name.clone(),
+        two.map(|(_, sides)| sides.clone()),
     )
     .map(|node| node.with_constants(read_later))
 }
@@ -2258,6 +2277,51 @@ impl GraphFunctions {
         Ok(Some(plan))
     }
 
+    /// What a function of two-mode graphs reads for an edge table between two
+    /// vertex tables (see [`super::sides`]): the edges `edges`, the keys of
+    /// both tables and the sides. Where one side's ids are integers and the
+    /// other's strings, the edges' ends are both read as strings.
+    fn two_sides(
+        &self,
+        tables: &TwoTables,
+        edges: LogicalPlan,
+        context: &dyn RelationPlannerContext,
+    ) -> Result<(LogicalPlan, LogicalPlan, Sides)> {
+        let def = &tables.def;
+        let ends = [&def.edges.source, &def.edges.destination];
+        let end_type = |name: &String| {
+            let table = &def.edges.table;
+            let field = edges.schema().field_with_qualified_name(table, name);
+            field.map(|f| f.data_type().clone()).map_err(|e| {
+                plan(format!(
+                    "graph '{}': the edge table '{table}' has no column '{name}': {}",
+                    def.name,
+                    crate::user_message(&e)
+                ))
+            })
+        };
+        let types = [end_type(ends[0])?, end_type(ends[1])?];
+        let source_of = |t: &TableReference| match self.registry.file_table(&def.name, t) {
+            Some(provider) => Ok(provider_as_source(provider)),
+            None => self.table_source(t, context),
+        };
+        let (sides, keys) = sides::sides(tables, types.each_ref(), &source_of)?;
+        if sides[0].id_type == sides[1].id_type {
+            return Ok((edges, keys, sides));
+        }
+        let to = sides::common_type(&sides);
+        let columns = edges.schema().iter().map(|(table, field)| {
+            let column = Expr::Column(Column::new(table.cloned(), field.name()));
+            match ends.contains(&field.name()) {
+                true => cast(column, to.clone()).alias_qualified(table.cloned(), field.name()),
+                false => column,
+            }
+        });
+        let columns: Vec<Expr> = columns.collect();
+        let edges = LogicalPlanBuilder::from(edges).project(columns)?.build()?;
+        Ok((edges, keys, sides))
+    }
+
     /// `graph_table('<body>')`: SQL/PGQ's `GRAPH_TABLE ( body )` after Ursa's
     /// parser rewrote it (see [`super::pattern`]).
     ///
@@ -3109,13 +3173,14 @@ impl GraphFunctions {
     /// The graph a call names first (the pair it runs on), and the arguments
     /// after it. As in DuckPGQ, `f(g, vertex_table, edge_table)` names the pair
     /// in a graph with several element tables; with one edge table, `f(g)`
-    /// implies it (#295).
+    /// implies it (#295). For a function of two-mode graphs whose edge table
+    /// goes between two vertex tables, those two as well (URSA-243).
     fn graph_argument(
         &self,
         target: Target,
         args: TableFunctionArgs,
         context: &dyn RelationPlannerContext,
-    ) -> Result<(Arc<GraphDef>, Vec<FunctionArg>)> {
+    ) -> Result<(Arc<GraphDef>, Option<TwoTables>, Vec<FunctionArg>)> {
         let name = target.name();
         let mut args = args.args.into_iter();
         let missing = || {
@@ -3180,9 +3245,9 @@ impl GraphFunctions {
                 )));
             }
         }
-        let pair = match labels.as_slice() {
-            [] => graph.pair(None, None)?,
-            [vertex, edge] => graph.pair(Some(vertex), Some(edge))?,
+        let (vertex, edge) = match labels.as_slice() {
+            [] => (None, None),
+            [vertex, edge] => (Some(vertex.as_str()), Some(edge.as_str())),
             _ => {
                 return Err(plan(format!(
                     "{name}() takes a graph, optionally followed by a vertex table and an edge \
@@ -3194,7 +3259,13 @@ impl GraphFunctions {
                 )))
             }
         };
-        Ok((Arc::new(pair), named_args(rest)))
+        if traversal::TWO_MODE.contains(&name) {
+            if let Some(tables) = graph.two_tables(vertex, edge)? {
+                return Ok((Arc::new(tables.def.clone()), Some(tables), named_args(rest)));
+            }
+        }
+        let pair = graph.pair(vertex, edge)?;
+        Ok((Arc::new(pair), None, named_args(rest)))
     }
 
     /// The graph called `name`.

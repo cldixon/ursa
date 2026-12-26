@@ -63,7 +63,8 @@
 //! `clustering-fagiolo` and `brokerage-roles` (URSA-232) are
 //! `label_propagation_synchronous` (`--max-iter N` rounds, default 10; a
 //! weight per row with `--weighted`), the two directed clustering coefficients
-//! and `brokerage_roles`, over `--groups G` groups (default 50) that every node
+//! and `brokerage_roles` (`brokerage-roles-by-chance`: its
+//! `brokerage_roles_by_chance`, URSA-244), over `--groups G` groups (default 50) that every node
 //! is in one of at random.
 //!
 //! `--kernel constraint`, `effective-size`, `local-efficiency` and
@@ -109,8 +110,10 @@
 //!
 //! `--kernel rewire` (URSA-194) makes `--swaps S` attempts (default 10 an
 //! edge) over the directed edges, or the pairs with `--undirected`, or with
-//! `--keep-reciprocal` the edges with none the other way; `--copies N` makes
-//! `N` graphs in parallel (URSA-232). `--kernel
+//! `--keep-reciprocal` the edges with none the other way, or with
+//! `--shuffle-reciprocal` those and the pairs with an edge each way, each
+//! among themselves (URSA-242); `--copies N` makes `N` graphs in parallel
+//! (URSA-232). `--kernel
 //! fastrp` (URSA-196) embeds into `--dimensions D` (128) with the default
 //! iteration weights, or with `--all-iterations` with four that are not 0;
 //! `--weighted` gives it a weight per row, and `--direction both` the
@@ -206,6 +209,7 @@
 
 use std::time::Instant;
 
+use ursa_core::algo::brokerage_roles_by_chance;
 use ursa_core::algo::{
     algebraic_connectivity, betweenness, betweenness_weighted, bfs_distances, brokerage_roles,
     cascade, closeness_directed, closeness_sampled, closeness_top_k, closeness_weighted_directed,
@@ -980,8 +984,10 @@ fn main() {
             "rewire" => {
                 let undirected = args.iter().any(|a| a == "--undirected");
                 let swaps = number("--swaps").map(|s| s as u64);
+                let shuffle = args.iter().any(|a| a == "--shuffle-reciprocal");
                 let edges_as = match args.iter().any(|a| a == "--keep-reciprocal") {
                     true => RewireEdges::KeepReciprocal,
+                    false if shuffle => RewireEdges::ShuffleReciprocal,
                     false if undirected => RewireEdges::Undirected,
                     false => RewireEdges::Directed,
                 };
@@ -1088,19 +1094,26 @@ fn main() {
                 let hash = fnv(c.iter().map(|x| x.to_bits()));
                 format!("result hash {hash:016x}")
             }
-            "brokerage-roles" => {
+            "brokerage-roles" | "brokerage-roles-by-chance" => {
                 let count = number("--groups").unwrap_or(50).max(1) as u64;
                 let mut st = 5u64;
                 let groups: Vec<Option<u32>> = (0..vertices)
                     .map(|_| Some((next(&mut st) % count) as u32))
                     .collect();
-                let roles = brokerage_roles(&t, mask, &groups);
-                let mut sums = [0u64; 5];
-                for (i, &c) in roles.iter().flat_map(|r| r.iter().enumerate()) {
-                    sums[i] += c;
+                if kernel == "brokerage-roles-by-chance" {
+                    let chance = brokerage_roles_by_chance(&t, mask, &groups);
+                    let bits = chance.iter().flat_map(|c| c.mean.iter().chain(&c.sd));
+                    let hash = fnv(bits.map(|x| x.to_bits()));
+                    format!("result hash {hash:016x}")
+                } else {
+                    let roles = brokerage_roles(&t, mask, &groups);
+                    let mut sums = [0u64; 5];
+                    for (i, &c) in roles.iter().flat_map(|r| r.iter().enumerate()) {
+                        sums[i] += c;
+                    }
+                    let hash = fnv(roles.iter().flatten().copied());
+                    format!("{sums:?}, result hash {hash:016x}")
                 }
-                let hash = fnv(roles.iter().flatten().copied());
-                format!("{sums:?}, result hash {hash:016x}")
             }
             "label-propagation-synchronous" => {
                 let rounds = number("--max-iter").unwrap_or(10) as u32;

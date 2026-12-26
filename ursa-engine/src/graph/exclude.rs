@@ -38,6 +38,7 @@ use super::id_batches::concat_wide;
 use super::index::GraphIndex;
 use super::kernels::Exclusion;
 use super::node::Excluded;
+use super::sides::{Sides, TwoSided};
 use super::traversal::{self, TraversalParam, TraversalParamType};
 use crate::notices::{NoticeLevel, Notifier};
 
@@ -93,6 +94,10 @@ pub struct Excluding<'a> {
     pub graph: &'a str,
     pub excluded: &'a Excluded,
     pub notifier: &'a Notifier,
+    /// For an edge table between two vertex tables: the index of their keys,
+    /// where ids are looked up, and what turns its nodes into those of the
+    /// index the call runs on.
+    pub two_sided: Option<(&'a GraphIndex, &'a TwoSided, &'a Sides)>,
 }
 
 impl Excluding<'_> {
@@ -152,15 +157,23 @@ impl Excluding<'_> {
         edges: Option<Vec<Vec<ArrayRef>>>,
     ) -> Result<(Option<Vec<bool>>, Option<EdgeMask>)> {
         let topo = &index.topology;
+        // Where ids are looked up.
+        let named = self.two_sided.map_or(index, |(keys, _, _)| keys);
         let mut keep_edges: Option<Vec<bool>> = None;
         if let Some(batches) = edges {
             let column = |i: usize| batches.iter().map(|b| b[i].clone()).collect::<Vec<_>>();
-            let src = self.dense(index, &EXCLUDE_EDGES, column(0), true, "edge ends")?;
-            let dst = self.dense(index, &EXCLUDE_EDGES, column(1), true, "edge ends")?;
+            let src = self.dense(named, &EXCLUDE_EDGES, column(0), true, "edge ends")?;
+            let dst = self.dense(named, &EXCLUDE_EDGES, column(1), true, "edge ends")?;
+            // Which table an end is of is known: the source's, then the
+            // destination's.
+            let end = |v: Option<u32>, side: usize| match self.two_sided {
+                Some((_, two, _)) => two.end(v?, side),
+                None => v,
+            };
             let mut pairs: Vec<(u32, u32)> = src
                 .into_iter()
                 .zip(dst)
-                .filter_map(|(s, d)| Some((s?, d?)))
+                .filter_map(|(s, d)| Some((end(s, 0)?, end(d, 1)?)))
                 .collect();
             pairs.sort_unstable();
             pairs.dedup();
@@ -184,16 +197,37 @@ impl Excluding<'_> {
         if let Some(batches) = nodes {
             let column = batches.into_iter().map(|mut b| b.remove(0)).collect();
             let from_query = self.excluded.nodes_from_query;
-            let dense = self.dense(index, &EXCLUDE, column, from_query, "ids")?;
+            let dense = self.dense(named, &EXCLUDE, column, from_query, "ids")?;
             let mut keep = vec![true; topo.n_nodes()];
             let mut any = false;
             for d in dense.into_iter().flatten() {
+                let d = match self.two_sided {
+                    Some((keys, two, sides)) => match two.node(d) {
+                        Ok(Some(d)) => d,
+                        Ok(None) => continue,
+                        Err(()) => return Err(self.in_both(keys, d, sides)),
+                    },
+                    None => d,
+                };
                 keep[d as usize] = false;
                 any = true;
             }
             keep_nodes = any.then_some(keep);
         }
         Ok((keep_nodes, keep_edges.map(|k| EdgeMask::from_bools(&k))))
+    }
+
+    /// The id of node `v` of `keys`, given to `exclude =>`, is a key of both
+    /// vertex tables.
+    fn in_both(&self, keys: &GraphIndex, v: u32, sides: &Sides) -> DataFusionError {
+        let id = sql_text(&keys.ids.gather_user(&[v]), 0).unwrap_or_else(|| "an id".into());
+        let [source, destination] = sides.each_ref().map(|s| &s.table);
+        DataFusionError::Execution(format!(
+            "{}(exclude =>): {id} is a key of both vertex tables '{source}' and '{destination}' \
+             of graph '{}', so it does not say which node to leave out; leave out the node's \
+             edges with exclude_edges => {EDGES_QUERY}, which names each end by its table",
+            self.excluded.function, self.graph
+        ))
     }
 
     /// The node ids `columns` holds as dense nodes of `index`, cast to the
