@@ -15,6 +15,7 @@
 #   FINISH     1: when all steps are done, wait 10 minutes, then bench-finish: a last
 #              upload, and the instance terminates. A build that fails does not do it.
 #   WORK       default /work/r10; DATA, default /work/data; REPO_URL
+#   WIDE_IDS   1: after the build, run ursa-sql's two ignored wide_ids tests
 set -uo pipefail
 
 dry=''
@@ -91,6 +92,18 @@ if [ ! -x "$bin" ]; then
         >"$out/build.log" 2>&1 || die "the build failed: $(tail -5 "$out/build.log")"
     cp "$repo/target/release/ursa" "$bin" || die "no binary"
     echo "{\"commit\": \"$commit\", \"build_s\": $(($(date +%s) - t0))}" >"$out/build.json"
+    # String ids past 2 GiB at their real size (URSA-45): two tests that the CI
+    # machines have no room for. Their outcome is a file of the results; it does
+    # not stop the run.
+    if [ "${WIDE_IDS:-}" = 1 ]; then
+        say "running the wide id tests"
+        t0=$(date +%s)
+        (cd "$repo" && timeout 2700 cargo "+$RUST" test --release --locked -p ursa-sql \
+            --test wide_ids -- --ignored --nocapture) >"$out/wide_ids.log" 2>&1
+        echo "{\"status\": $?, \"wall_s\": $(($(date +%s) - t0))}" >"$out/wide_ids.json"
+        say "wide id tests: $(cat "$out/wide_ids.json")"
+        upload
+    fi
     rm -rf "$repo/target"  # about 10 GB, which the indexes need more
 fi
 "$bin" --version || die "$bin does not run"
