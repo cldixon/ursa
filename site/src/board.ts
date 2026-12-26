@@ -40,20 +40,30 @@ export interface Bar {
 	name: string;
 	/** What the bar measures, or why there is none. */
 	value: number | string;
+	/** Shown under the tools, outside their order: see REFERENCE. */
+	reference?: boolean;
 }
 
-/** A bar per tool, the shortest first, and those without a value last. */
+/** GAP is hand-written research code: how fast a task can go, not a rival. It is
+ * drawn below the tools and never ranked. */
+export const REFERENCE = "gap";
+
+/** A bar per tool, the shortest first, those without a value after them, and a reference last. */
 export function chart(bars: Bar[], label: (value: number) => string): string {
 	const size = (bar: Bar) => (typeof bar.value === "number" ? bar.value : Number.POSITIVE_INFINITY);
 	const longest = Math.max(...bars.map(size).filter(Number.isFinite));
 	const rows = bars
-		.toSorted((a, b) => (size(a) === size(b) ? 0 : size(a) - size(b)))
-		.map(({ id, name, value }) => {
+		.toSorted((a, b) => {
+			const order = Number(a.reference ?? false) - Number(b.reference ?? false);
+			return order || (size(a) === size(b) ? 0 : size(a) - size(b));
+		})
+		.map(({ id, name, value, reference }) => {
 			const bar =
 				typeof value === "number"
 					? `<span class="bar" style="--size:${(value / longest).toFixed(4)}"></span><span>${label(value)}</span>`
 					: `<span class="none">${value}</span>`;
-			return `<div${id === "ursa" ? ' class="us"' : ""}><dt>${name}</dt><dd>${bar}</dd></div>`;
+			const kind = id === "ursa" ? ' class="us"' : reference ? ' class="reference"' : "";
+			return `<div${kind}><dt>${name}</dt><dd>${bar}${reference ? "<small>speed reference</small>" : ""}</dd></div>`;
 		});
 	return `<dl class="chart">${rows.join("")}</dl>`;
 }
@@ -63,17 +73,25 @@ export function bars(cells: Cells, tools: Named[], clock: Clock): Bar[] {
 	return tools.flatMap(({ id, name }) => {
 		const cell = cells[id];
 		const value = cell?.[clock] ?? NONE[cell?.status];
-		return value === undefined ? [] : [{ id, name, value }];
+		if (value === undefined) return [];
+		if (id !== REFERENCE) return [{ id, name, value }];
+		// A reference with no time says nothing.
+		return typeof value === "number" ? [{ id, name, value, reference: true }] : [];
 	});
 }
 
+const UNFINISHED = ["timeout", "memory"];
+
 /**
  * Each tool's time over the fastest one's: the geometric mean over the tests
- * that every tool finished. A tool that finished none of them is left out.
+ * that every tool was given. One that a tool couldn't finish counts as `limit`
+ * seconds, or giving up would raise a tool's rank. A tool with no time at all is
+ * left out, and so is the reference.
  */
-export function ranking(tests: Cells[], tools: Named[], clock: Clock): { bars: Bar[]; counted: number } {
-	const ran = able(tools, tests, clock);
-	const all = tests.map((cells) => ran.map(({ id }) => cells[id]?.[clock]));
+export function ranking(tests: Cells[], tools: Named[], clock: Clock, limit: number): { bars: Bar[]; counted: number } {
+	const ran = able(tools, tests, clock).filter(({ id }) => id !== REFERENCE);
+	const time = (cell?: Cell) => cell?.[clock] ?? (UNFINISHED.includes(cell?.status ?? "") ? limit : undefined);
+	const all = tests.map((cells) => ran.map(({ id }) => time(cells[id])));
 	const complete = all.filter((test): test is number[] => test.length > 0 && test.every((time) => time !== undefined));
 	return {
 		counted: complete.length,
@@ -90,6 +108,8 @@ export interface Board {
 	tasks: Named[];
 	tools: Named[];
 	graphs: Graph[];
+	/** Seconds a tool had for one run. */
+	limit: number;
 	queries: { name: string; cells: Cells }[];
 }
 export interface Choice {
@@ -124,13 +144,13 @@ export const views: Record<string, (board: Board, choice: Choice) => string> = {
 			.map((graph) => panel(graph.name, `${millions(graph.edges)} edges`, chart(bars(graph.rows[task], shown, clock), duration)))
 			.join("");
 	},
-	ranking({ tools, graphs }, { clock }) {
+	ranking({ tools, graphs, limit }, { clock }) {
 		const large = graphs.filter((graph) => graph.edges > 1e6);
-		const { bars, counted } = ranking(large.flatMap((graph) => Object.values(graph.rows)), tools, clock);
+		const { bars, counted } = ranking(large.flatMap((graph) => Object.values(graph.rows)), tools, clock, limit);
 		return panel("Graphs over a million edges", count(counted, "test"), chart(bars, times));
 	},
-	queries({ tools, queries }, { clock }) {
-		const { bars: ranked, counted } = ranking(queries.map((q) => q.cells), tools, clock);
+	queries({ tools, queries, limit }, { clock }) {
+		const { bars: ranked, counted } = ranking(queries.map((q) => q.cells), tools, clock, limit);
 		const each = queries.map((q) => panel(q.name, "", chart(bars(q.cells, tools, clock), duration)));
 		return `${panel("All queries together", `the ${counted} that all three ran`, chart(ranked, times))}
 			<details><summary>Each of the ${queries.length} queries, in seconds</summary><div class="tests">${each.join("")}</div></details>`;

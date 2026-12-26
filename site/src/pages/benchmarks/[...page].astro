@@ -33,6 +33,7 @@ const data: Board = {
 	),
 	tools,
 	graphs: board.graphs as unknown as Graph[],
+	limit: board.limit,
 	// "01-ic1-friends-by-name" is "Friends by name".
 	queries: Object.entries(board.patterns.queries).map(([id, cells]) => {
 		const name = id.split("-").slice(2).join(" ");
@@ -44,13 +45,14 @@ const data: Board = {
 const largest = data.graphs.toSorted((a, b) => b.edges - a.edges)[0];
 const first = bars(largest.rows.pagerank, tools, "files");
 const time = (id: string) => first.find((bar) => bar.id === id)!.value as number;
-const rivals = first.filter((bar) => bar.id !== "ursa");
-const names = new Intl.ListFormat("en").format(rivals.map((bar) => bar.name));
+const rivals = first.filter((bar) => bar.id !== "ursa" && typeof bar.value === "number");
+const slowest = rivals.toSorted((a, b) => (b.value as number) - (a.value as number))[0];
+const others = new Intl.ListFormat("en").format(rivals.filter((bar) => bar !== slowest).map((bar) => bar.name));
 const quickest = Math.floor(Math.min(...rivals.map((bar) => bar.value as number)));
 
 // Who beats Ursa overall in memory, for the line under it.
 const large = data.graphs.filter((g) => g.edges > 1e6).flatMap((g) => Object.values(g.rows));
-const inMemory = ranking(large, tools, "loaded").bars;
+const inMemory = ranking(large, tools, "loaded", board.limit).bars;
 const ahead = inMemory.filter((bar) => bar.value < inMemory.find((b) => b.id === "ursa")!.value).map((bar) => bar.name);
 
 const start = { clock: "files", graph: largest.id, task: "pagerank" } as const;
@@ -60,6 +62,7 @@ const tabs = [
 	{ id: "ranking", name: "Ranking" },
 	{ id: "queries", name: "SQL queries" },
 ];
+const minutes = `${board.limit / 60} minutes`;
 const covering = tools.filter((t) => t.id !== "gap").concat(tools.filter((t) => t.id === "gap"));
 ---
 
@@ -81,7 +84,7 @@ const covering = tools.filter((t) => t.id !== "gap").concat(tools.filter((t) => 
 	<div class="board not-content">
 		<p class="board-lead">
 			Ursa runs PageRank on {millions(largest.edges)} edges in {(time("ursa")).toFixed(1)} seconds, straight from Parquet
-			files. {names} take more than {quickest}.
+			files. {others} take more than {quickest}, and {slowest.name} takes {Math.round(slowest.value as number)}.
 		</p>
 		<figure class="board-first">
 			<Fragment set:html={chart(first, duration)} />
@@ -125,12 +128,11 @@ const covering = tools.filter((t) => t.id !== "gap").concat(tools.filter((t) => 
 				tabs.map((tab, i) => (
 					<div role="tabpanel" id={tab.id} aria-labelledby={`tab-${tab.id}`} hidden={i > 0}>
 						<div class="tests" set:html={views[tab.id](data, start)} />
-						{tab.id === "tasks" && <p>Each chart has its own scale.</p>}
-						{tab.id === "graphs" && <p>Each chart has its own scale. NetworkX has only run on the two smallest graphs so far.</p>}
+						{["tasks", "graphs"].includes(tab.id) && <p>Each chart has its own scale. Each tool had {minutes} and {board.memory} GB of memory per run.</p>}
 						{tab.id === "ranking" && (
 							<p>
-								×1 is the fastest tool in every test. ×5 took five times as long as the fastest, on average. Only tests
-								that every tool here finished are counted.
+								×1 is the fastest tool in every test. ×5 took five times as long as the fastest, on average. A test
+								that a tool couldn't finish counts as {minutes}.
 							</p>
 						)}
 						{tab.id === "queries" && (
@@ -142,7 +144,9 @@ const covering = tools.filter((t) => t.id !== "gap").concat(tools.filter((t) => 
 					</div>
 				))
 			}
-			<p class="board-gap" data-clock="files">GAP reads only its own file format, so it appears when you start from memory.</p>
+			<p class="board-gap" hidden>
+				GAP is research code written by hand for speed alone. It shows how fast a task can go, so it isn't ranked.
+			</p>
 		</section>
 
 		<section class="board-more" aria-label="More detail">
@@ -181,7 +185,7 @@ const covering = tools.filter((t) => t.id !== "gap").concat(tools.filter((t) => 
 				<summary>How we tested</summary>
 				<p>
 					Every tool ran on the same machine with {board.host.match(/\d+ CPUs/)![0]}. All but GAP started from the same
-					Parquet files. Each test ran {board.runs} times, and the middle time counts. Every answer was checked against
+					Parquet files. On the graph tasks, each run had {minutes} and {board.memory} GB of memory. Each test ran {board.runs} times, and the middle time counts. Every answer was checked against
 					Ursa's. Shortest paths are counted in steps from one starting point. "Not tested" means the tool has no direct equivalent.
 				</p>
 				<p>
@@ -210,7 +214,8 @@ const covering = tools.filter((t) => t.id !== "gap").concat(tools.filter((t) => 
 				tests.innerHTML = views[panelOf(tab).id](data, choice);
 				if (open) tests.querySelector("details")!.open = true;
 			}
-			document.querySelector<HTMLElement>(".board-gap")!.hidden = choice.clock !== "files" || !tabs[3].matches("[aria-selected=false]");
+			document.querySelector<HTMLElement>(".board-gap")!.hidden =
+				choice.clock !== "loaded" || tabs.slice(2).some((tab) => tab.ariaSelected === "true");
 		};
 		const show = (chosen: HTMLElement) => {
 			for (const tab of tabs) {

@@ -125,6 +125,13 @@ def runs_of(where: str, text: str) -> int:
     return int(m[1])
 
 
+def limits_of(where: str, text: str) -> tuple[int, int]:
+    """The seconds and the gigabytes that each run of a report's cells had."""
+    if not (m := re.search(r"^- Limits per run: (\d+) s, (\d+) GB", text, re.M)):
+        raise BoardError(f"{where}: the report doesn't say its limits")
+    return int(m[1]), int(m[2])
+
+
 def patterns(spec: dict, text: str) -> dict:
     """The pattern queries: both clocks for each tool that was asked."""
     rows = [r for t in tables(text) for r in t if "Question" in r and "duckpgq" in r]
@@ -171,11 +178,12 @@ def coverage(rows: list[dict], tools: list[dict], reference: str) -> list[dict]:
 def build(root: Path = ROOT) -> dict:
     spec = tomllib.loads((HERE / "board.toml").read_text())
     read = lambda path: (root / path).read_text()  # noqa: E731
-    graphs, runs = [], set()
+    graphs, runs, limits = [], set(), set()
     for part in (*spec["graphs"], spec["patterns"]):
         text = read(part["report"])
         if "id" in part:
             graphs.append(speed(part, spec["tasks"], spec["tools"], text))
+            limits.add(limits_of(part["report"], text))
         host = one(r"^- Host: ([^;\n]+)", text, "host")
         versions = one(r"^- Versions: (.+)$", text, "versions")
         # Two graphs may have run different sets of tools, never different versions.
@@ -183,7 +191,10 @@ def build(root: Path = ROOT) -> dict:
         runs.add((host, ursa, runs_of(part["report"], text)))
     if len(runs) != 1:
         raise BoardError(f"the reports differ in machine, version or runs: {sorted(runs)}")
+    if len(limits) != 1:
+        raise BoardError(f"the graphs' reports differ in limits: {sorted(limits)}")
     ((host, ursa, times_run),) = runs
+    ((seconds, memory),) = limits
     if spec["status"] == "published" and times_run < 3:
         raise BoardError(f"to publish, each cell has to run at least 3 times, not {times_run}")
     cover = tomllib.loads((HERE / "coverage.toml").read_text())["rows"]
@@ -192,6 +203,8 @@ def build(root: Path = ROOT) -> dict:
         "note": spec["note"],
         "host": host,
         "runs": times_run,
+        "limit": seconds,
+        "memory": memory,
         "ursa": ursa,
         "date": re.search(r"/(\d{4}-\d\d-\d\d)-", spec["graphs"][0]["report"])[1],
         "tools": spec["tools"],

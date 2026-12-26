@@ -7,28 +7,39 @@ const pr: Cells = { gap: ok(1), nx: ok(16, 20), ursa: ok(4, 10) };
 const bc: Cells = { gap: { status: "unsupported" }, nx: ok(1, 3), ursa: ok(4, 6) };
 
 test("the ranking is time over the fastest, whoever that is", () => {
-	const { bars, counted } = ranking([pr, bc], tools.slice(0, 2), "loaded");
+	const { bars, counted } = ranking([pr, bc], tools.slice(0, 2), "loaded", 600);
 	expect(counted).toBe(2);
 	expect(bars.map((b) => b.value)).toEqual([2, 2]);
 });
 
-test("the ranking counts only tests that every tool finished", () => {
-	const { bars, counted } = ranking([pr, bc], tools, "loaded");
+test("the ranking counts only tests that every tool was given", () => {
+	const { counted } = ranking([pr, { ...bc, nx: { status: "unsupported" } }], tools, "loaded", 600);
 	expect(counted).toBe(1);
-	expect(bars.map((b) => Math.round(b.value as number))).toEqual([4, 16, 1]);
-	// GAP has no time from files at all, so it doesn't empty the list.
-	expect(ranking([pr, bc], tools, "files")).toMatchObject({ counted: 2, bars: [{ id: "ursa" }, { id: "nx" }] });
+});
+
+test("a test that a tool couldn't finish counts as the time limit", () => {
+	const { bars, counted } = ranking([pr, { ...bc, nx: { status: "timeout" } }], tools, "files", 600);
+	expect(counted).toBe(2);
+	expect(bars.map((b) => Math.round((b.value as number) ** 2))).toEqual([1, 200]);
+});
+
+test("the reference is never ranked, and is drawn last with its label", () => {
+	expect(ranking([pr, bc], tools, "loaded", 600).bars.map((b) => b.id)).toEqual(["ursa", "nx"]);
+	const html = chart(bars(pr, tools, "loaded"), duration);
+	expect([...html.matchAll(/<dt>(\w+)/g)].map((m) => m[1])).toEqual(["URSA", "NX", "GAP"]);
+	expect(html.match(/speed reference/g)).toHaveLength(1);
 });
 
 test("a test's bars say why a time is missing, and leave out a tool that wasn't asked", () => {
-	expect(bars(bc, tools, "loaded").at(-1)!.value).toBe("not tested");
+	expect(bars({ nx: { status: "timeout" } }, tools, "loaded")[0].value).toBe("timed out");
+	expect(bars(bc, tools, "loaded").map((b) => b.id)).toEqual(["ursa", "nx"]);
 	expect(bars(pr, tools, "files").map((b) => b.id)).toEqual(["ursa", "nx"]);
 	expect(bars({ ...pr, nx: { status: "not run" } }, tools, "loaded").map((b) => b.id)).toEqual(["ursa", "gap"]);
 });
 
 test("a chart puts the shortest bar first, Ursa or not", () => {
-	const html = chart([...bars(pr, tools, "loaded"), { id: "x", name: "X", value: "not tested" }], duration);
-	expect([...html.matchAll(/<dt>(\w+)/g)].map((m) => m[1])).toEqual(["GAP", "URSA", "NX", "X"]);
+	const html = chart([{ id: "x", name: "X", value: "not tested" }, ...bars(bc, tools, "loaded")], duration);
+	expect([...html.matchAll(/<dt>(\w+)/g)].map((m) => m[1])).toEqual(["NX", "URSA", "X"]);
 	expect(html).toContain("--size:1.0000");
 	expect(html).toContain("--size:0.2500");
 });

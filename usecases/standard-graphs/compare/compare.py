@@ -15,7 +15,7 @@ failure. An error, a timeout or a different answer is a failure, and the exit
 status is 1.
 
 Left out, because it would not finish or would mean nothing: NetworkX above
-2,000,000 stored edges, exact betweenness where nodes times edges is above
+20,000,000 stored edges, exact betweenness where nodes times edges is above
 2,000,000,000, and shortest weighted paths on a graph without weights.
 
 Usage::
@@ -64,7 +64,7 @@ _spec.loader.exec_module(engines_prep)
 
 ALGOS = ("pagerank", "wcc", "scc", "triangle_count", "louvain", "bfs", "sssp", "betweenness")
 ENGINES = ("gap", "networkit", "igraph", "networkx")
-NETWORKX_EDGES = 2_000_000
+NETWORKX_EDGES = 20_000_000
 BETWEENNESS_WORK = 2_000_000_000
 
 
@@ -164,6 +164,8 @@ def summary_md(meta: dict, rows: list[dict]) -> str:
         "- Versions: " + ", ".join(f"{k} {v}" for k, v in meta["versions"].items()),
         f"- Runs of each cell: {meta['runs']}"
         + (", each a new process; the middle one is shown" if meta["runs"] > 1 else ""),
+        f"- Limits per run: {meta['timeout']:.0f} s"
+        + (f", {meta['mem_limit_gb']:.0f} GB" if meta["mem_limit_gb"] else ""),
         "",
         "Seconds: with the graph loaded (a second run in the process), then from Parquet files"
         " to the answer in brackets. GAP has no second figure: it reads files of its own. See"

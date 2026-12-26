@@ -3,6 +3,8 @@
   "note": "Rough numbers from a small cloud machine. Not for publication.",
   "host": "cloud-4cpu-16gb, 4 CPUs, 16.87 GB",
   "runs": 3,
+  "limit": 600,
+  "memory": 13,
   "ursa": "ursa 0.18.0-dev (51ee8e405-dirty)",
   "date": "2026-12-26",
   "tools": [
@@ -83,27 +85,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.000952
+            "loaded": 0.000793
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.0029,
-            "files": 0.012
+            "loaded": 0.0031,
+            "files": 0.0131
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.000668,
-            "files": 0.0462
+            "loaded": 0.000773,
+            "files": 0.0174
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0168,
-            "files": 0.0443
+            "loaded": 0.0175,
+            "files": 0.0487
           },
           "ursa": {
             "status": "ok",
             "loaded": 0.006,
-            "files": 0.011
+            "files": 0.013
           }
         },
         "wcc": {
@@ -115,27 +117,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 6.1e-05
+            "loaded": 9.3e-05
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.000445,
-            "files": 0.0091
+            "loaded": 0.000432,
+            "files": 0.0097
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.000171,
-            "files": 0.0144
+            "loaded": 0.000195,
+            "files": 0.0129
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0022,
-            "files": 0.0274
+            "loaded": 0.0023,
+            "files": 0.0323
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.003,
-            "files": 0.007
+            "loaded": 0.004,
+            "files": 0.01
           }
         },
         "scc": {
@@ -150,18 +152,18 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.000499,
-            "files": 0.0089
+            "loaded": 0.000443,
+            "files": 0.0097
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.00011,
-            "files": 0.0155
+            "loaded": 0.000111,
+            "files": 0.013
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0036,
-            "files": 0.0292
+            "loaded": 0.0037,
+            "files": 0.0306
           },
           "ursa": {
             "status": "ok",
@@ -178,27 +180,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 3.4e-05
+            "loaded": 3.1e-05
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.000221,
-            "files": 0.0095
+            "loaded": 0.000263,
+            "files": 0.0103
           },
           "networkit": {
             "status": "ok",
             "loaded": 0.000196,
-            "files": 0.0133
+            "files": 0.0149
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0011,
-            "files": 0.0266
+            "loaded": 0.0013,
+            "files": 0.0293
           },
           "ursa": {
             "status": "ok",
             "loaded": 0.003,
-            "files": 0.008
+            "files": 0.009
           }
         },
         "betweenness": {
@@ -213,23 +215,23 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.114,
-            "files": 0.122
+            "loaded": 0.12,
+            "files": 0.133
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.119,
-            "files": 0.155
+            "loaded": 0.191,
+            "files": 0.2
           },
           "networkx": {
             "status": "ok",
-            "loaded": 3.513,
-            "files": 3.498
+            "loaded": 3.765,
+            "files": 3.739
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.039,
-            "files": 0.043
+            "loaded": 0.056,
+            "files": 0.063
           }
         },
         "triangle_count": {
@@ -241,25 +243,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.001
+            "loaded": 0.0011
           },
           "igraph": {
             "status": "unsupported"
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.0066,
-            "files": 0.0262
+            "loaded": 0.0025,
+            "files": 0.0164
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0392,
-            "files": 0.115
+            "loaded": 0.04,
+            "files": 0.12
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.005,
-            "files": 0.009
+            "loaded": 0.006,
+            "files": 0.011
           }
         },
         "louvain": {
@@ -274,23 +276,23 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.0097,
-            "files": 0.0209
+            "loaded": 0.01,
+            "files": 0.0219
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.0013,
-            "files": 0.0605
+            "loaded": 0.0015,
+            "files": 0.0159
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.143,
-            "files": 0.218
+            "loaded": 0.157,
+            "files": 0.246
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.006,
-            "files": 0.011
+            "loaded": 0.008,
+            "files": 0.014
           }
         }
       }
@@ -316,23 +318,23 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.0043,
-            "files": 0.0164
+            "loaded": 0.0045,
+            "files": 0.0169
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.0028,
-            "files": 0.0189
+            "loaded": 0.0035,
+            "files": 0.0212
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0581,
-            "files": 0.0758
+            "loaded": 0.0608,
+            "files": 0.089
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.015,
-            "files": 0.022
+            "loaded": 0.013,
+            "files": 0.023
           }
         },
         "wcc": {
@@ -344,26 +346,26 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.000236
+            "loaded": 0.000272
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.000753,
-            "files": 0.012
+            "loaded": 0.000766,
+            "files": 0.0132
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.000566,
-            "files": 0.0175
+            "loaded": 0.000619,
+            "files": 0.0174
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0084,
-            "files": 0.0492
+            "loaded": 0.009,
+            "files": 0.0542
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.004,
+            "loaded": 0.005,
             "files": 0.01
           }
         },
@@ -380,22 +382,22 @@
           "igraph": {
             "status": "ok",
             "loaded": 0.0019,
-            "files": 0.0132
+            "files": 0.0142
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.000487,
-            "files": 0.0179
+            "loaded": 0.000511,
+            "files": 0.0188
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0113,
-            "files": 0.0543
+            "loaded": 0.0107,
+            "files": 0.0503
           },
           "ursa": {
             "status": "ok",
             "loaded": 0.004,
-            "files": 0.009
+            "files": 0.01
           }
         },
         "bfs": {
@@ -407,26 +409,26 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.000178
+            "loaded": 0.000148
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.000941,
-            "files": 0.0128
+            "loaded": 0.000916,
+            "files": 0.0119
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.000786,
-            "files": 0.0186
+            "loaded": 0.000719,
+            "files": 0.0162
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0039,
-            "files": 0.046
+            "loaded": 0.0036,
+            "files": 0.0468
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.004,
+            "loaded": 0.003,
             "files": 0.009
           }
         },
@@ -442,23 +444,23 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 1.145,
-            "files": 1.159
+            "loaded": 1.139,
+            "files": 1.137
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.984,
-            "files": 1.0
+            "loaded": 0.96,
+            "files": 0.998
           },
           "networkx": {
             "status": "ok",
-            "loaded": 62.3,
-            "files": 62.4
+            "loaded": 63.9,
+            "files": 63.9
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.381,
-            "files": 0.395
+            "loaded": 0.367,
+            "files": 0.374
           }
         },
         "triangle_count": {
@@ -470,25 +472,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.000149
+            "loaded": 0.000152
           },
           "igraph": {
             "status": "unsupported"
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.0015,
-            "files": 0.0205
+            "loaded": 0.0065,
+            "files": 0.0319
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0268,
+            "loaded": 0.0263,
             "files": 0.151
           },
           "ursa": {
             "status": "ok",
             "loaded": 0.005,
-            "files": 0.011
+            "files": 0.01
           }
         },
         "louvain": {
@@ -503,23 +505,23 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.0148,
-            "files": 0.031
+            "loaded": 0.0143,
+            "files": 0.0292
           },
           "networkit": {
             "status": "ok",
             "loaded": 0.004,
-            "files": 0.018
+            "files": 0.0393
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.348,
-            "files": 0.473
+            "loaded": 0.33,
+            "files": 0.433
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.01,
-            "files": 0.017
+            "loaded": 0.009,
+            "files": 0.014
           }
         }
       }
@@ -541,25 +543,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.078
+            "loaded": 0.0779
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.774,
-            "files": 1.694
+            "loaded": 0.772,
+            "files": 1.686
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.621,
-            "files": 1.851
+            "loaded": 0.653,
+            "files": 1.886
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 4.284,
+            "files": 13.2
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.245,
-            "files": 0.43
+            "loaded": 0.259,
+            "files": 0.425
           }
         },
         "wcc": {
@@ -575,21 +579,23 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.216,
-            "files": 1.111
+            "loaded": 0.208,
+            "files": 1.089
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.151,
-            "files": 1.396
+            "loaded": 0.146,
+            "files": 1.36
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 1.808,
+            "files": 10.4
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.072,
-            "files": 0.179
+            "loaded": 0.071,
+            "files": 0.17
           }
         },
         "scc": {
@@ -604,21 +610,23 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.414,
-            "files": 1.369
+            "loaded": 0.397,
+            "files": 1.293
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.159,
-            "files": 1.386
+            "loaded": 0.148,
+            "files": 1.366
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 1.819,
+            "files": 11.2
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.751,
-            "files": 0.872
+            "loaded": 0.713,
+            "files": 0.809
           }
         },
         "bfs": {
@@ -630,25 +638,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.0165
+            "loaded": 0.0149
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.226,
-            "files": 1.196
+            "loaded": 0.211,
+            "files": 1.11
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.195,
-            "files": 1.467
+            "loaded": 0.18,
+            "files": 1.411
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 1.311,
+            "files": 10.0
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.172,
-            "files": 0.32
+            "loaded": 0.155,
+            "files": 0.282
           }
         },
         "betweenness": {
@@ -683,23 +693,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.0085
+            "loaded": 0.0076
           },
           "igraph": {
             "status": "unsupported"
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.116,
-            "files": 2.109
+            "loaded": 0.111,
+            "files": 1.904
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 4.339,
+            "files": 22.3
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.087,
-            "files": 0.218
+            "loaded": 0.075,
+            "files": 0.199
           }
         },
         "louvain": {
@@ -714,21 +726,23 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 16.7,
-            "files": 18.4
+            "loaded": 16.0,
+            "files": 17.6
           },
           "networkit": {
             "status": "ok",
-            "loaded": 1.363,
-            "files": 3.192
+            "loaded": 1.258,
+            "files": 3.094
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 144.6,
+            "files": 164.1
           },
           "ursa": {
             "status": "ok",
-            "loaded": 1.102,
-            "files": 1.225
+            "loaded": 0.995,
+            "files": 1.117
           }
         }
       }
@@ -750,25 +764,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.201
+            "loaded": 0.142
           },
           "igraph": {
             "status": "ok",
-            "loaded": 1.215,
-            "files": 4.092
+            "loaded": 1.68,
+            "files": 3.682
           },
           "networkit": {
             "status": "ok",
-            "loaded": 1.737,
-            "files": 5.383
+            "loaded": 1.415,
+            "files": 4.383
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 9.627,
+            "files": 28.8
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.779,
-            "files": 1.147
+            "loaded": 0.579,
+            "files": 0.787
           }
         },
         "wcc": {
@@ -780,25 +796,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.0207
+            "loaded": 0.0164
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.492,
-            "files": 3.212
+            "loaded": 0.459,
+            "files": 3.031
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.29,
-            "files": 3.433
+            "loaded": 0.264,
+            "files": 3.27
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 2.935,
+            "files": 21.8
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.094,
-            "files": 0.251
+            "loaded": 0.077,
+            "files": 0.218
           }
         },
         "scc": {
@@ -813,21 +831,23 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.835,
-            "files": 3.487
+            "loaded": 0.81,
+            "files": 3.404
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.306,
-            "files": 3.426
+            "loaded": 0.285,
+            "files": 3.288
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 5.302,
+            "files": 22.5
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.296,
-            "files": 0.448
+            "loaded": 0.258,
+            "files": 0.405
           }
         },
         "bfs": {
@@ -839,25 +859,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.0228
+            "loaded": 0.0207
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.279,
-            "files": 2.863
+            "loaded": 0.301,
+            "files": 3.091
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.232,
-            "files": 3.317
+            "loaded": 0.243,
+            "files": 3.47
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 1.363,
+            "files": 21.7
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.142,
-            "files": 0.31
+            "loaded": 0.156,
+            "files": 0.35
           }
         },
         "betweenness": {
@@ -892,23 +914,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.325
+            "loaded": 0.267
           },
           "igraph": {
             "status": "unsupported"
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.753,
-            "files": 7.161
+            "loaded": 0.625,
+            "files": 7.051
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 18.0,
+            "files": 64.2
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.248,
-            "files": 0.401
+            "loaded": 0.234,
+            "files": 0.365
           }
         },
         "louvain": {
@@ -923,21 +947,23 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 28.8,
-            "files": 33.2
+            "loaded": 27.7,
+            "files": 33.6
           },
           "networkit": {
             "status": "ok",
-            "loaded": 1.715,
-            "files": 7.607
+            "loaded": 1.953,
+            "files": 8.19
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 329.5,
+            "files": 372.6
           },
           "ursa": {
             "status": "ok",
-            "loaded": 1.216,
-            "files": 1.33
+            "loaded": 1.303,
+            "files": 1.47
           }
         }
       }
@@ -959,25 +985,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.0698
+            "loaded": 0.0685
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.689,
-            "files": 2.545
+            "loaded": 0.66,
+            "files": 2.365
           },
           "networkit": {
             "status": "ok",
-            "loaded": 1.835,
-            "files": 4.884
+            "loaded": 1.746,
+            "files": 4.588
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 11.3,
+            "files": 41.0
           },
           "ursa": {
             "status": "ok",
-            "loaded": 1.047,
-            "files": 1.335
+            "loaded": 0.944,
+            "files": 1.264
           }
         },
         "wcc": {
@@ -989,24 +1017,26 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.0135
+            "loaded": 0.0128
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.64,
-            "files": 2.363
+            "loaded": 0.627,
+            "files": 2.345
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.39,
-            "files": 3.213
+            "loaded": 0.4,
+            "files": 3.104
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 4.441,
+            "files": 32.0
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.179,
+            "loaded": 0.161,
             "files": 0.423
           }
         },
@@ -1022,21 +1052,23 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 1.295,
-            "files": 2.992
+            "loaded": 1.228,
+            "files": 2.891
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.466,
-            "files": 3.357
+            "loaded": 0.443,
+            "files": 2.983
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 12.6,
+            "files": 40.3
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.329,
-            "files": 0.55
+            "loaded": 0.254,
+            "files": 0.477
           }
         },
         "bfs": {
@@ -1048,25 +1080,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.0165
+            "loaded": 0.0123
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.542,
-            "files": 2.358
+            "loaded": 0.507,
+            "files": 2.275
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.382,
-            "files": 3.244
+            "loaded": 0.38,
+            "files": 3.07
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 2.951,
+            "files": 31.3
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.386,
-            "files": 0.702
+            "loaded": 0.33,
+            "files": 0.624
           }
         },
         "betweenness": {
@@ -1101,23 +1135,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.239
+            "loaded": 0.253
           },
           "igraph": {
             "status": "unsupported"
           },
           "networkit": {
             "status": "ok",
-            "loaded": 1.497,
-            "files": 8.851
+            "loaded": 1.468,
+            "files": 8.63
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 27.7,
+            "files": 110.7
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.35,
-            "files": 0.571
+            "loaded": 0.349,
+            "files": 0.594
           }
         },
         "louvain": {
@@ -1132,21 +1168,23 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 94.1,
-            "files": 98.2
+            "loaded": 106.1,
+            "files": 110.0
           },
           "networkit": {
             "status": "ok",
-            "loaded": 3.117,
-            "files": 9.691
+            "loaded": 2.511,
+            "files": 10.7
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 348.2,
+            "files": 426.4
           },
           "ursa": {
             "status": "ok",
-            "loaded": 2.784,
-            "files": 2.998
+            "loaded": 2.452,
+            "files": 2.684
           }
         }
       }
@@ -1168,25 +1206,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.239
+            "loaded": 0.218
           },
           "igraph": {
             "status": "ok",
-            "loaded": 3.161,
-            "files": 11.5
+            "loaded": 3.144,
+            "files": 11.6
           },
           "networkit": {
             "status": "ok",
-            "loaded": 2.54,
+            "loaded": 1.835,
             "files": 12.9
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 31.3,
+            "files": 124.1
           },
           "ursa": {
             "status": "ok",
-            "loaded": 1.068,
-            "files": 1.778
+            "loaded": 1.016,
+            "files": 1.669
           }
         },
         "wcc": {
@@ -1198,25 +1238,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.19
+            "loaded": 0.142
           },
           "igraph": {
             "status": "ok",
-            "loaded": 2.142,
-            "files": 10.8
+            "loaded": 2.303,
+            "files": 11.3
           },
           "networkit": {
             "status": "ok",
-            "loaded": 1.54,
-            "files": 12.7
+            "loaded": 1.6,
+            "files": 13.1
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 23.2,
+            "files": 105.7
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.369,
-            "files": 0.914
+            "loaded": 0.331,
+            "files": 0.906
           }
         },
         "scc": {
@@ -1231,21 +1273,23 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 2.798,
-            "files": 11.3
+            "loaded": 2.825,
+            "files": 11.8
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.668,
-            "files": 12.0
+            "loaded": 0.693,
+            "files": 12.2
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 14.9,
+            "files": 98.5
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.708,
-            "files": 1.211
+            "loaded": 0.656,
+            "files": 1.222
           }
         },
         "bfs": {
@@ -1257,25 +1301,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.0101
+            "loaded": 0.0134
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.727,
-            "files": 9.35
+            "loaded": 0.773,
+            "files": 10.6
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.276,
-            "files": 11.0
+            "loaded": 0.305,
+            "files": 12.6
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 0.625,
+            "files": 90.8
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.077,
-            "files": 0.677
+            "loaded": 0.09,
+            "files": 0.833
           }
         },
         "betweenness": {
@@ -1310,23 +1356,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.758
+            "loaded": 0.721
           },
           "igraph": {
             "status": "unsupported"
           },
           "networkit": {
             "status": "ok",
-            "loaded": 3.631,
-            "files": 40.3
+            "loaded": 2.836,
+            "files": 33.4
           },
           "networkx": {
-            "status": "not run"
+            "status": "ok",
+            "loaded": 70.2,
+            "files": 269.9
           },
           "ursa": {
             "status": "ok",
-            "loaded": 1.627,
-            "files": 2.342
+            "loaded": 1.573,
+            "files": 2.15
           }
         },
         "louvain": {
@@ -1341,21 +1389,21 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 419.7,
-            "files": 435.6
+            "loaded": 535.9,
+            "files": 552.6
           },
           "networkit": {
             "status": "ok",
-            "loaded": 21.9,
-            "files": 53.4
+            "loaded": 29.1,
+            "files": 60.1
           },
           "networkx": {
-            "status": "not run"
+            "status": "memory"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 10.3,
-            "files": 12.7
+            "loaded": 13.4,
+            "files": 13.7
           }
         }
       }

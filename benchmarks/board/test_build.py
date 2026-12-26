@@ -43,6 +43,8 @@ class Speed(unittest.TestCase):
         self.assertEqual(r["pagerank"]["igraph"], {"status": "unsupported"})
         self.assertEqual(r["pagerank"]["networkx"], {"status": "not run"})
         self.assertEqual(r["pattern"]["ursa"], {"status": "not run"})
+        r = self.graph(time="timeout", check="timeout")["rows"]
+        self.assertEqual(r["pagerank"]["igraph"], {"status": "timeout"})
         r = self.graph(check="FAIL: 3 rows differ")["rows"]
         self.assertEqual(r["pagerank"]["igraph"], {"status": "disagreed"})
 
@@ -77,6 +79,11 @@ class Patterns(unittest.TestCase):
         self.assertEqual(build.runs_of("r.md", self.TEXT), 3)
         with self.assertRaises(build.BoardError):
             build.runs_of("r.md", REPORT)
+
+    def test_the_limits_are_read_and_required(self):
+        self.assertEqual(build.limits_of("r.md", "- Limits per run: 600 s, 13 GB\n"), (600, 13))
+        with self.assertRaises(build.BoardError):
+            build.limits_of("r.md", REPORT)
 
 
 class Coverage(unittest.TestCase):

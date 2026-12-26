@@ -60,7 +60,8 @@ The parameters, the two clocks and the rules for "the same answer" are in
 
 ## What is left out
 
-- NetworkX above 2,000,000 stored edges.
+- NetworkX above 20,000,000 stored edges. Below that it runs, and a cell that
+  passes the time or memory limit says `timeout` or `memory`.
 - Exact betweenness where nodes times stored edges is above 2,000,000,000.
 - Shortest weighted paths where the graph has no weights.
 - Neo4j GDS, which the issue calls optional.

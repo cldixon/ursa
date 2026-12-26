@@ -39,11 +39,13 @@ should get the comparison in seconds, on a phone. Each layer is one step deeper:
 - Choose tasks, graphs and tools before a run, and keep them whoever wins.
   `build.py` refuses a report with a task or a tool the page would leave out.
 - Losses sit in the same charts as wins. The text under the first chart says who
-  is faster than Ursa, and where.
+  is ahead of Ursa overall in memory, if anyone is.
 - No "times faster" without its chart beside it.
 - The ranking is each tool's time over the fastest tool's, as a geometric mean
-  over the tests that every tool shown finished, on graphs of over a million
-  edges.
+  over the tests that every tool shown offers, on graphs of over a million edges.
+  A test that a tool couldn't finish counts as the time limit.
+- GAP is a speed reference: hand-written research code that shows how fast a task
+  can go. It is drawn last in the charts, with that label, and never ranked.
 - Name a graph by its kind and size. Nobody knows the dataset.
 
 **Status: preview.** The numbers are rough, so `board.toml` says
@@ -52,6 +54,6 @@ nothing links to it. Before it becomes `published`:
 
 - every test runs on a quiet machine of a known type (`build.py` already refuses
   to publish fewer than three runs of each);
-- NetworkX and DuckPGQ run on every graph, up to a time limit shown on the page.
+- DuckPGQ runs on every graph, up to the limits shown on the page.
 
 **Keep it small.** A new coverage row follows the rule in `coverage.toml`.

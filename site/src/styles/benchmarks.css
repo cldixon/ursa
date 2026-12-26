@@ -88,6 +88,16 @@
 .board .none {
 	color: var(--ursa-muted);
 }
+.chart .reference {
+	color: var(--ursa-muted);
+}
+.chart .reference .bar {
+	border: 1px dashed var(--ursa-muted);
+	background: none;
+}
+.chart .reference small {
+	font-size: inherit;
+}
 
 .board-first {
 	margin: 2rem 0 0;
