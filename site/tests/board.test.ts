@@ -1,52 +1,44 @@
 import { expect, test } from "bun:test";
-import { duration, type Grid, renderGrid, summarize, testsOf } from "../src/board";
+import { type Cells, duration, inWords, timesTable, versus } from "../src/board";
 
 const ok = (loaded: number, files?: number) => ({ status: "ok", loaded, files });
-const grid: Grid = {
-	tools: [
-		{ id: "gap", name: "GAP" },
-		{ id: "nx", name: "NetworkX" },
+const pr: Cells = { gap: ok(1), nx: ok(16, 20), ursa: ok(4, 10) };
+const bc: Cells = { gap: { status: "unsupported" }, nx: ok(1, 3), ursa: ok(4, 6) };
+
+test("Ursa against a tool is the geometric mean, wins and losses alike", () => {
+	expect(versus([pr, bc], "nx", "loaded")).toEqual({ ratio: 1, ran: 2, wins: 1 });
+	expect(versus([pr, bc], "gap", "loaded")).toEqual({ ratio: 0.25, ran: 1, wins: 0 });
+	expect(versus([pr, bc], "gap", "files")).toBeUndefined();
+});
+
+test("a ratio reads as faster or slower", () => {
+	expect([6.93, 2.23, 2, 1.05, 0.95, 0.44, 0.2].map(inWords)).toEqual([
+		"7× faster",
+		"2.2× faster",
+		"2× faster",
+		"about the same",
+		"about the same",
+		"2.3× slower",
+		"5× slower",
+	]);
+});
+
+test("the table marks the fastest, whoever it is, and says why a time is missing", () => {
+	const tools = [
 		{ id: "ursa", name: "Ursa" },
-	],
-	tasks: [
+		{ id: "gap", name: "GAP" },
+	];
+	const graph = { id: "g", name: "G", edges: 1, rows: { pr, bc } };
+	const tasks = [
 		{ id: "pr", name: "PageRank" },
 		{ id: "bc", name: "Betweenness" },
-	],
-	graphs: [
-		{
-			id: "g",
-			kind: "Web",
-			what: "",
-			nodes: 1,
-			edges: 5e6,
-			rows: {
-				pr: { gap: ok(1), nx: ok(16, 20), ursa: ok(4, 10) },
-				bc: { gap: { status: "unsupported" }, nx: ok(2, 3), ursa: ok(2, 6) },
-			},
-		},
-	],
-};
-
-test("the yardstick is each test's fastest tool, and the mean is geometric", () => {
-	const tests = testsOf(grid, "loaded");
-	expect(summarize(tests, "ursa")).toEqual({ typical: 2, first: 1, ran: 2 });
-	expect(summarize(tests, "nx")).toEqual({ typical: 4, first: 1, ran: 2 });
-	expect(summarize(tests, "gap")).toEqual({ typical: 1, first: 1, ran: 1 });
-});
-
-test("a clock a tool has no time on leaves it out", () => {
-	expect(summarize(testsOf(grid, "files"), "gap")).toBeUndefined();
-	expect(renderGrid(grid, { clock: "files", rows: "tasks", pick: "all", tools: ["gap"] })).toContain("no figure");
-});
-
-test("hiding a tool changes no number", () => {
-	const view = { clock: "loaded", rows: "tasks", pick: "g" } as const;
-	const html = renderGrid(grid, { ...view, tools: ["ursa"] });
-	expect(html).toContain("4.0 s<small>4.0×</small>");
-	expect(html).not.toContain("GAP");
-	expect(renderGrid(grid, { ...view, tools: ["gap"] })).toContain("not offered");
+	];
+	const html = timesTable(tasks, tools, graph, "loaded");
+	expect(html).toContain("<strong>1.0 s</strong>");
+	expect(html).toContain("not offered");
+	expect(timesTable(tasks, tools, graph, "files")).toContain(">–</td>");
 });
 
 test("times read well at any size", () => {
-	expect([0.0002, 0.0425, 1.234, 516.3].map(duration)).toEqual(["<1 ms", "43 ms", "1.2 s", "516 s"]);
+	expect([0.0002, 0.0425, 0.43, 1.234, 435.6].map(duration)).toEqual(["<1 ms", "43 ms", "0.4 s", "1.2 s", "436 s"]);
 });

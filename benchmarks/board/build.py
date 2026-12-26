@@ -109,7 +109,7 @@ def speed(graph: dict, tasks: list[dict], tools: list[dict], text: str) -> dict:
         raise BoardError(f"{where}: the graph's size is not in the report")
     nodes, stored = (int(n.replace(",", "")) for n in size.groups()[:2])
     return {
-        **{k: graph[k] for k in ("id", "kind", "what", "report")},
+        **{k: graph[k] for k in ("id", "name", "report")},
         "nodes": nodes,
         # An undirected edge is stored both ways: count it once.
         "edges": stored if size[3] == "directed" else stored // 2,
@@ -118,22 +118,29 @@ def speed(graph: dict, tasks: list[dict], tools: list[dict], text: str) -> dict:
     }
 
 
+def runs_of(where: str, text: str) -> int:
+    """How many times each cell of a report ran."""
+    if not (m := re.search(r"^- Runs of each cell.*?: (\d+)", text, re.M)):
+        raise BoardError(f"{where}: the report doesn't say how often each cell ran")
+    return int(m[1])
+
+
 def patterns(spec: dict, text: str) -> dict:
-    """The pattern queries: seconds per query for each tool that ran it."""
+    """The pattern queries: both clocks for each tool that was asked."""
     rows = [r for t in tables(text) for r in t if "Question" in r and "duckpgq" in r]
-    found = []
+    found = {}
     for r in rows:
         cells = {}
         for tool in spec["tools"]:
-            if (cell := r[tool]) == "-":
-                cells[tool] = {"status": "not run"}
+            cell = r[tool].split(" / ")[0]
+            cells[tool] = times(None if cell == "-" else cell)
+            if cells[tool]["status"] != "ok" or tool == "ursa":
                 continue
-            if tool != "ursa" and f"{tool} pass" not in r["checked against Ursa"]:
-                raise BoardError(f"patterns, {r['Question']}, {tool}: the answer did not pass")
-            cells[tool] = {"status": "ok", "seconds": float(cell.split(" / ")[0])}
+            if f"{tool} pass" not in r["checked against Ursa"]:
+                cells[tool] = {"status": "disagreed"}
         # A query only one of the tools ran compares nothing.
         if sum(c["status"] == "ok" for c in cells.values()) > 1:
-            found.append(cells)
+            found[r["Question"]] = cells
     return {"report": spec["report"], "queries": found}
 
 
@@ -165,21 +172,26 @@ def build(root: Path = ROOT) -> dict:
     spec = tomllib.loads((HERE / "board.toml").read_text())
     read = lambda path: (root / path).read_text()  # noqa: E731
     graphs, runs = [], set()
-    for graph in spec["graphs"]:
-        text = read(graph["report"])
-        graphs.append(speed(graph, spec["tasks"], spec["tools"], text))
+    for part in (*spec["graphs"], spec["patterns"]):
+        text = read(part["report"])
+        if "id" in part:
+            graphs.append(speed(part, spec["tasks"], spec["tools"], text))
         host = one(r"^- Host: ([^;\n]+)", text, "host")
         versions = one(r"^- Versions: (.+)$", text, "versions")
         # Two graphs may have run different sets of tools, never different versions.
-        runs.add((host, one(r"(ursa [^,]+)", versions, "ursa's version")))
+        ursa = one(r"(ursa [^,]+)", versions, "ursa's version")
+        runs.add((host, ursa, runs_of(part["report"], text)))
     if len(runs) != 1:
-        raise BoardError(f"the graphs ran on different machines or versions: {sorted(runs)}")
-    ((host, ursa),) = runs
+        raise BoardError(f"the reports differ in machine, version or runs: {sorted(runs)}")
+    ((host, ursa, times_run),) = runs
+    if spec["status"] == "published" and times_run < 3:
+        raise BoardError(f"to publish, each cell has to run at least 3 times, not {times_run}")
     cover = tomllib.loads((HERE / "coverage.toml").read_text())["rows"]
     return {
         "status": spec["status"],
         "note": spec["note"],
         "host": host,
+        "runs": times_run,
         "ursa": ursa,
         "date": re.search(r"/(\d{4}-\d\d-\d\d)-", spec["graphs"][0]["report"])[1],
         "tools": spec["tools"],

@@ -1,44 +1,38 @@
 {
   "status": "preview",
-  "note": "Rough numbers from a shared 4-CPU machine, one run each. Not for publication.",
+  "note": "Rough numbers from a small cloud machine. Not for publication.",
   "host": "cloud-4cpu-16gb, 4 CPUs, 16.87 GB",
-  "ursa": "ursa 0.17.0-dev (579b96504)",
-  "date": "2026-12-25",
+  "runs": 3,
+  "ursa": "ursa 0.18.0-dev (51ee8e405-dirty)",
+  "date": "2026-12-26",
   "tools": [
     {
       "id": "duckdb",
-      "name": "DuckDB",
-      "what": "A database: plain SQL joins"
+      "name": "DuckDB"
     },
     {
       "id": "duckpgq",
-      "name": "DuckPGQ",
-      "what": "DuckDB's graph query extension"
+      "name": "DuckPGQ"
     },
     {
       "id": "gap",
-      "name": "GAP",
-      "what": "Research code: the speed ceiling"
+      "name": "GAP"
     },
     {
       "id": "igraph",
-      "name": "igraph",
-      "what": "A graph library in C"
+      "name": "igraph"
     },
     {
       "id": "networkit",
-      "name": "NetworKit",
-      "what": "A parallel graph library in C++"
+      "name": "NetworKit"
     },
     {
       "id": "networkx",
-      "name": "NetworkX",
-      "what": "A graph library in Python"
+      "name": "NetworkX"
     },
     {
       "id": "ursa",
-      "name": "Ursa",
-      "what": "A graph engine in SQL"
+      "name": "Ursa"
     }
   ],
   "tasks": [
@@ -74,9 +68,8 @@
   "graphs": [
     {
       "id": "email-Eu-core",
-      "kind": "Email",
-      "what": "Email inside one institution",
-      "report": "usecases/standard-graphs/reports/2026-12-25-cloud-4cpu-16gb-email-Eu-core-0.17.0-dev-compare.md",
+      "name": "Office email",
+      "report": "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-email-Eu-core-0.18.0-dev-compare.md",
       "nodes": 1005,
       "edges": 24929,
       "directed": true,
@@ -90,27 +83,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.364
+            "loaded": 0.000952
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.727,
-            "files": 0.735
+            "loaded": 0.0029,
+            "files": 0.012
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.754,
-            "files": 0.781
+            "loaded": 0.000668,
+            "files": 0.0462
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0426,
-            "files": 0.098
+            "loaded": 0.0168,
+            "files": 0.0443
           },
           "ursa": {
             "status": "ok",
             "loaded": 0.006,
-            "files": 0.015
+            "files": 0.011
           }
         },
         "wcc": {
@@ -122,27 +115,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.0886
+            "loaded": 6.1e-05
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.0014,
-            "files": 0.0101
+            "loaded": 0.000445,
+            "files": 0.0091
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.000458,
-            "files": 0.0113
+            "loaded": 0.000171,
+            "files": 0.0144
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.003,
-            "files": 0.0736
+            "loaded": 0.0022,
+            "files": 0.0274
           },
           "ursa": {
             "status": "ok",
             "loaded": 0.003,
-            "files": 0.014
+            "files": 0.007
           }
         },
         "scc": {
@@ -157,23 +150,23 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.0052,
-            "files": 0.0249
+            "loaded": 0.000499,
+            "files": 0.0089
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.00017,
-            "files": 0.0068
+            "loaded": 0.00011,
+            "files": 0.0155
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0062,
-            "files": 0.0726
+            "loaded": 0.0036,
+            "files": 0.0292
           },
           "ursa": {
             "status": "ok",
             "loaded": 0.003,
-            "files": 0.016
+            "files": 0.008
           }
         },
         "bfs": {
@@ -185,27 +178,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.148
+            "loaded": 3.4e-05
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.0045,
-            "files": 0.0197
+            "loaded": 0.000221,
+            "files": 0.0095
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.000797,
-            "files": 0.0125
+            "loaded": 0.000196,
+            "files": 0.0133
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0066,
-            "files": 0.15
+            "loaded": 0.0011,
+            "files": 0.0266
           },
           "ursa": {
             "status": "ok",
             "loaded": 0.003,
-            "files": 0.025
+            "files": 0.008
           }
         },
         "betweenness": {
@@ -220,23 +213,23 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.162,
-            "files": 0.172
+            "loaded": 0.114,
+            "files": 0.122
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.357,
-            "files": 0.363
+            "loaded": 0.119,
+            "files": 0.155
           },
           "networkx": {
             "status": "ok",
-            "loaded": 4.193,
-            "files": 4.314
+            "loaded": 3.513,
+            "files": 3.498
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.129,
-            "files": 0.174
+            "loaded": 0.039,
+            "files": 0.043
           }
         },
         "triangle_count": {
@@ -248,25 +241,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.0011
+            "loaded": 0.001
           },
           "igraph": {
             "status": "unsupported"
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.0227,
-            "files": 0.0426
+            "loaded": 0.0066,
+            "files": 0.0262
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0438,
-            "files": 0.197
+            "loaded": 0.0392,
+            "files": 0.115
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.01,
-            "files": 0.031
+            "loaded": 0.005,
+            "files": 0.009
           }
         },
         "louvain": {
@@ -281,32 +274,31 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.0119,
-            "files": 0.0246
+            "loaded": 0.0097,
+            "files": 0.0209
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.311,
-            "files": 0.33
+            "loaded": 0.0013,
+            "files": 0.0605
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.193,
-            "files": 0.309
+            "loaded": 0.143,
+            "files": 0.218
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.012,
-            "files": 0.028
+            "loaded": 0.006,
+            "files": 0.011
           }
         }
       }
     },
     {
       "id": "ca-GrQc",
-      "kind": "Collaboration",
-      "what": "Co-authors of physics papers",
-      "report": "usecases/standard-graphs/reports/2026-12-25-cloud-4cpu-16gb-ca-GrQc-0.17.0-dev-compare.md",
+      "name": "Physics co-authors",
+      "report": "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-ca-GrQc-0.18.0-dev-compare.md",
       "nodes": 5242,
       "edges": 14484,
       "directed": false,
@@ -320,27 +312,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.0019
+            "loaded": 0.0017
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.0086,
-            "files": 0.0174
+            "loaded": 0.0043,
+            "files": 0.0164
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.0466,
-            "files": 0.0605
+            "loaded": 0.0028,
+            "files": 0.0189
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0287,
-            "files": 0.104
+            "loaded": 0.0581,
+            "files": 0.0758
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.018,
-            "files": 0.021
+            "loaded": 0.015,
+            "files": 0.022
           }
         },
         "wcc": {
@@ -352,27 +344,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.0446
+            "loaded": 0.000236
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.002,
-            "files": 0.0129
+            "loaded": 0.000753,
+            "files": 0.012
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.0038,
-            "files": 0.0189
+            "loaded": 0.000566,
+            "files": 0.0175
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0151,
-            "files": 0.0756
+            "loaded": 0.0084,
+            "files": 0.0492
           },
           "ursa": {
             "status": "ok",
             "loaded": 0.004,
-            "files": 0.012
+            "files": 0.01
           }
         },
         "scc": {
@@ -387,23 +379,23 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.0027,
-            "files": 0.0116
+            "loaded": 0.0019,
+            "files": 0.0132
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.000599,
-            "files": 0.0108
+            "loaded": 0.000487,
+            "files": 0.0179
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0119,
-            "files": 0.0782
+            "loaded": 0.0113,
+            "files": 0.0543
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.005,
-            "files": 0.01
+            "loaded": 0.004,
+            "files": 0.009
           }
         },
         "bfs": {
@@ -415,27 +407,27 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.000273
+            "loaded": 0.000178
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.0023,
-            "files": 0.0109
+            "loaded": 0.000941,
+            "files": 0.0128
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.0017,
-            "files": 0.0131
+            "loaded": 0.000786,
+            "files": 0.0186
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.004,
-            "files": 0.0599
+            "loaded": 0.0039,
+            "files": 0.046
           },
           "ursa": {
             "status": "ok",
             "loaded": 0.004,
-            "files": 0.01
+            "files": 0.009
           }
         },
         "betweenness": {
@@ -450,22 +442,22 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 1.233,
-            "files": 1.244
+            "loaded": 1.145,
+            "files": 1.159
           },
           "networkit": {
             "status": "ok",
-            "loaded": 1.068,
-            "files": 1.076
+            "loaded": 0.984,
+            "files": 1.0
           },
           "networkx": {
             "status": "ok",
-            "loaded": 69.8,
-            "files": 69.9
+            "loaded": 62.3,
+            "files": 62.4
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.389,
+            "loaded": 0.381,
             "files": 0.395
           }
         },
@@ -478,25 +470,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.000167
+            "loaded": 0.000149
           },
           "igraph": {
             "status": "unsupported"
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.0121,
-            "files": 0.0249
+            "loaded": 0.0015,
+            "files": 0.0205
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.0217,
-            "files": 0.15
+            "loaded": 0.0268,
+            "files": 0.151
           },
           "ursa": {
             "status": "ok",
             "loaded": 0.005,
-            "files": 0.01
+            "files": 0.011
           }
         },
         "louvain": {
@@ -511,32 +503,31 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.0152,
-            "files": 0.0287
+            "loaded": 0.0148,
+            "files": 0.031
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.0558,
-            "files": 0.0643
+            "loaded": 0.004,
+            "files": 0.018
           },
           "networkx": {
             "status": "ok",
-            "loaded": 0.254,
-            "files": 0.378
+            "loaded": 0.348,
+            "files": 0.473
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.009,
-            "files": 0.016
+            "loaded": 0.01,
+            "files": 0.017
           }
         }
       }
     },
     {
       "id": "roadNet-PA",
-      "kind": "Road",
-      "what": "The roads of Pennsylvania: long, flat, few links per node",
-      "report": "usecases/standard-graphs/reports/2026-12-25-cloud-4cpu-16gb-roadNet-PA-0.17.0-dev-compare.md",
+      "name": "Pennsylvania roads",
+      "report": "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-roadNet-PA-0.18.0-dev-compare.md",
       "nodes": 1088092,
       "edges": 1541898,
       "directed": false,
@@ -550,25 +541,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.687
+            "loaded": 0.078
           },
           "igraph": {
             "status": "ok",
-            "loaded": 2.435,
-            "files": 3.375
+            "loaded": 0.774,
+            "files": 1.694
           },
           "networkit": {
             "status": "ok",
-            "loaded": 5.159,
-            "files": 6.294
+            "loaded": 0.621,
+            "files": 1.851
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 1.486,
-            "files": 1.372
+            "loaded": 0.245,
+            "files": 0.43
           }
         },
         "wcc": {
@@ -580,25 +571,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.0677
+            "loaded": 0.0102
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.284,
-            "files": 1.222
+            "loaded": 0.216,
+            "files": 1.111
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.189,
-            "files": 1.136
+            "loaded": 0.151,
+            "files": 1.396
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.14,
-            "files": 0.39
+            "loaded": 0.072,
+            "files": 0.179
           }
         },
         "scc": {
@@ -613,21 +604,21 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.647,
-            "files": 1.523
+            "loaded": 0.414,
+            "files": 1.369
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.238,
-            "files": 1.463
+            "loaded": 0.159,
+            "files": 1.386
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 2.01,
-            "files": 2.523
+            "loaded": 0.751,
+            "files": 0.872
           }
         },
         "bfs": {
@@ -639,25 +630,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 5.889
+            "loaded": 0.0165
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.302,
-            "files": 1.287
+            "loaded": 0.226,
+            "files": 1.196
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.272,
-            "files": 1.455
+            "loaded": 0.195,
+            "files": 1.467
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.213,
-            "files": 0.463
+            "loaded": 0.172,
+            "files": 0.32
           }
         },
         "betweenness": {
@@ -692,23 +683,23 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.0249
+            "loaded": 0.0085
           },
           "igraph": {
             "status": "unsupported"
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.183,
-            "files": 2.992
+            "loaded": 0.116,
+            "files": 2.109
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.19,
-            "files": 0.453
+            "loaded": 0.087,
+            "files": 0.218
           }
         },
         "louvain": {
@@ -723,30 +714,29 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 23.1,
-            "files": 24.4
+            "loaded": 16.7,
+            "files": 18.4
           },
           "networkit": {
             "status": "ok",
-            "loaded": 3.73,
-            "files": 6.348
+            "loaded": 1.363,
+            "files": 3.192
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 1.639,
-            "files": 2.078
+            "loaded": 1.102,
+            "files": 1.225
           }
         }
       }
     },
     {
       "id": "web-Google",
-      "kind": "Web",
-      "what": "Links between web pages",
-      "report": "usecases/standard-graphs/reports/2026-12-25-cloud-4cpu-16gb-web-Google-0.17.0-dev-compare.md",
+      "name": "Web pages",
+      "report": "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-web-Google-0.18.0-dev-compare.md",
       "nodes": 875713,
       "edges": 5105039,
       "directed": true,
@@ -760,25 +750,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.88
+            "loaded": 0.201
           },
           "igraph": {
             "status": "ok",
-            "loaded": 5.02,
-            "files": 8.467
+            "loaded": 1.215,
+            "files": 4.092
           },
           "networkit": {
             "status": "ok",
-            "loaded": 6.444,
-            "files": 10.5
+            "loaded": 1.737,
+            "files": 5.383
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 2.975,
-            "files": 3.886
+            "loaded": 0.779,
+            "files": 1.147
           }
         },
         "wcc": {
@@ -790,25 +780,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.168
+            "loaded": 0.0207
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.748,
-            "files": 4.913
+            "loaded": 0.492,
+            "files": 3.212
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.532,
-            "files": 4.738
+            "loaded": 0.29,
+            "files": 3.433
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.274,
-            "files": 0.644
+            "loaded": 0.094,
+            "files": 0.251
           }
         },
         "scc": {
@@ -823,21 +813,21 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 1.8,
-            "files": 6.25
+            "loaded": 0.835,
+            "files": 3.487
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.478,
-            "files": 5.147
+            "loaded": 0.306,
+            "files": 3.426
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 1.197,
-            "files": 1.532
+            "loaded": 0.296,
+            "files": 0.448
           }
         },
         "bfs": {
@@ -849,25 +839,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.317
+            "loaded": 0.0228
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.537,
-            "files": 3.922
+            "loaded": 0.279,
+            "files": 2.863
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.368,
-            "files": 4.289
+            "loaded": 0.232,
+            "files": 3.317
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.263,
-            "files": 0.631
+            "loaded": 0.142,
+            "files": 0.31
           }
         },
         "betweenness": {
@@ -902,23 +892,23 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 1.494
+            "loaded": 0.325
           },
           "igraph": {
             "status": "unsupported"
           },
           "networkit": {
             "status": "ok",
-            "loaded": 2.189,
-            "files": 14.6
+            "loaded": 0.753,
+            "files": 7.161
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 1.082,
-            "files": 1.517
+            "loaded": 0.248,
+            "files": 0.401
           }
         },
         "louvain": {
@@ -933,30 +923,29 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 44.9,
-            "files": 51.7
+            "loaded": 28.8,
+            "files": 33.2
           },
           "networkit": {
             "status": "ok",
-            "loaded": 7.823,
-            "files": 17.4
+            "loaded": 1.715,
+            "files": 7.607
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 1.761,
-            "files": 2.073
+            "loaded": 1.216,
+            "files": 1.33
           }
         }
       }
     },
     {
       "id": "wiki-Talk",
-      "kind": "Social",
-      "what": "Wikipedia talk pages: a few huge hubs",
-      "report": "usecases/standard-graphs/reports/2026-12-25-cloud-4cpu-16gb-wiki-Talk-0.17.0-dev-compare.md",
+      "name": "Wikipedia talk pages",
+      "report": "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-wiki-Talk-0.18.0-dev-compare.md",
       "nodes": 2394385,
       "edges": 5021410,
       "directed": true,
@@ -970,25 +959,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.254
+            "loaded": 0.0698
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.968,
-            "files": 2.756
+            "loaded": 0.689,
+            "files": 2.545
           },
           "networkit": {
             "status": "ok",
-            "loaded": 6.087,
-            "files": 8.84
+            "loaded": 1.835,
+            "files": 4.884
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 2.468,
-            "files": 2.588
+            "loaded": 1.047,
+            "files": 1.335
           }
         },
         "wcc": {
@@ -1000,25 +989,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.0752
+            "loaded": 0.0135
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.98,
-            "files": 2.675
+            "loaded": 0.64,
+            "files": 2.363
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.431,
-            "files": 2.963
+            "loaded": 0.39,
+            "files": 3.213
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.292,
-            "files": 0.617
+            "loaded": 0.179,
+            "files": 0.423
           }
         },
         "scc": {
@@ -1033,21 +1022,21 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 1.501,
-            "files": 3.26
+            "loaded": 1.295,
+            "files": 2.992
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.627,
-            "files": 3.637
+            "loaded": 0.466,
+            "files": 3.357
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.558,
-            "files": 1.034
+            "loaded": 0.329,
+            "files": 0.55
           }
         },
         "bfs": {
@@ -1059,25 +1048,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.11
+            "loaded": 0.0165
           },
           "igraph": {
             "status": "ok",
-            "loaded": 0.671,
-            "files": 2.633
+            "loaded": 0.542,
+            "files": 2.358
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.405,
-            "files": 2.805
+            "loaded": 0.382,
+            "files": 3.244
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.413,
-            "files": 0.872
+            "loaded": 0.386,
+            "files": 0.702
           }
         },
         "betweenness": {
@@ -1112,23 +1101,23 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.265
+            "loaded": 0.239
           },
           "igraph": {
             "status": "unsupported"
           },
           "networkit": {
             "status": "ok",
-            "loaded": 1.74,
-            "files": 10.4
+            "loaded": 1.497,
+            "files": 8.851
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.447,
-            "files": 0.849
+            "loaded": 0.35,
+            "files": 0.571
           }
         },
         "louvain": {
@@ -1143,30 +1132,29 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 109.3,
-            "files": 113.3
+            "loaded": 94.1,
+            "files": 98.2
           },
           "networkit": {
             "status": "ok",
-            "loaded": 6.845,
-            "files": 15.2
+            "loaded": 3.117,
+            "files": 9.691
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 3.918,
-            "files": 3.486
+            "loaded": 2.784,
+            "files": 2.998
           }
         }
       }
     },
     {
       "id": "cit-Patents",
-      "kind": "Citation",
-      "what": "US patents citing earlier ones: no cycles",
-      "report": "usecases/standard-graphs/reports/2026-12-25-cloud-4cpu-16gb-cit-Patents-0.17.0-dev-compare.md",
+      "name": "US patents",
+      "report": "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-cit-Patents-0.18.0-dev-compare.md",
       "nodes": 3774768,
       "edges": 16518947,
       "directed": true,
@@ -1180,25 +1168,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 1.202
+            "loaded": 0.239
           },
           "igraph": {
             "status": "ok",
-            "loaded": 3.919,
-            "files": 13.0
+            "loaded": 3.161,
+            "files": 11.5
           },
           "networkit": {
             "status": "ok",
-            "loaded": 7.522,
-            "files": 22.2
+            "loaded": 2.54,
+            "files": 12.9
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 4.225,
-            "files": 5.255
+            "loaded": 1.068,
+            "files": 1.778
           }
         },
         "wcc": {
@@ -1210,25 +1198,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.307
+            "loaded": 0.19
           },
           "igraph": {
             "status": "ok",
-            "loaded": 3.663,
-            "files": 13.9
+            "loaded": 2.142,
+            "files": 10.8
           },
           "networkit": {
             "status": "ok",
-            "loaded": 2.642,
-            "files": 16.5
+            "loaded": 1.54,
+            "files": 12.7
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.932,
-            "files": 2.358
+            "loaded": 0.369,
+            "files": 0.914
           }
         },
         "scc": {
@@ -1243,21 +1231,21 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 5.158,
-            "files": 16.8
+            "loaded": 2.798,
+            "files": 11.3
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.921,
-            "files": 15.3
+            "loaded": 0.668,
+            "files": 12.0
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 1.795,
-            "files": 2.998
+            "loaded": 0.708,
+            "files": 1.211
           }
         },
         "bfs": {
@@ -1269,25 +1257,25 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 0.38
+            "loaded": 0.0101
           },
           "igraph": {
             "status": "ok",
-            "loaded": 1.035,
-            "files": 11.9
+            "loaded": 0.727,
+            "files": 9.35
           },
           "networkit": {
             "status": "ok",
-            "loaded": 0.343,
-            "files": 14.1
+            "loaded": 0.276,
+            "files": 11.0
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 0.191,
-            "files": 1.928
+            "loaded": 0.077,
+            "files": 0.677
           }
         },
         "betweenness": {
@@ -1322,23 +1310,23 @@
           },
           "gap": {
             "status": "ok",
-            "loaded": 1.967
+            "loaded": 0.758
           },
           "igraph": {
             "status": "unsupported"
           },
           "networkit": {
             "status": "ok",
-            "loaded": 7.55,
-            "files": 52.0
+            "loaded": 3.631,
+            "files": 40.3
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 4.374,
-            "files": 5.638
+            "loaded": 1.627,
+            "files": 2.342
           }
         },
         "louvain": {
@@ -1353,21 +1341,21 @@
           },
           "igraph": {
             "status": "ok",
-            "loaded": 494.1,
-            "files": 516.3
+            "loaded": 419.7,
+            "files": 435.6
           },
           "networkit": {
             "status": "ok",
-            "loaded": 47.5,
-            "files": 86.1
+            "loaded": 21.9,
+            "files": 53.4
           },
           "networkx": {
             "status": "not run"
           },
           "ursa": {
             "status": "ok",
-            "loaded": 33.8,
-            "files": 33.0
+            "loaded": 10.3,
+            "files": 12.7
           }
         }
       }
@@ -1508,396 +1496,475 @@
     }
   ],
   "patterns": {
-    "report": "usecases/ldbc-snb/reports/2026-12-25-cloud-4cpu-16gb-mid-0.17.0-dev-compare.md",
-    "queries": [
-      {
+    "report": "usecases/ldbc-snb/reports/2026-12-26-cloud-4cpu-16gb-sf1-0.18.0-dev-compare.md",
+    "queries": {
+      "01-ic1-friends-by-name": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.06
+          "loaded": 0.026,
+          "files": 0.07
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.13
+          "loaded": 0.047,
+          "files": 1.3
         },
         "ursa": {
           "status": "ok",
-          "seconds": 0.62
+          "loaded": 0.209,
+          "files": 0.308
         }
       },
-      {
+      "02-ic2-recent-messages-by-friends": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.15
+          "loaded": 0.034,
+          "files": 0.154
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.16
+          "loaded": 0.044,
+          "files": 1.279
         },
         "ursa": {
           "status": "ok",
-          "seconds": 1.47
+          "loaded": 0.39,
+          "files": 0.549
         }
       },
-      {
+      "03-ic3-friends-in-two-countries": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.07
+          "loaded": 0.04,
+          "files": 0.124
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.27
+          "loaded": 0.155,
+          "files": 1.436
         },
         "ursa": {
           "status": "ok",
-          "seconds": 1.53
+          "loaded": 0.464,
+          "files": 0.596
         }
       },
-      {
+      "04-ic4-new-topics": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.05
+          "loaded": 0.02,
+          "files": 0.11
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.08
+          "loaded": 0.025,
+          "files": 1.27
         },
         "ursa": {
           "status": "ok",
-          "seconds": 0.74
+          "loaded": 0.259,
+          "files": 0.397
         }
       },
-      {
+      "05-ic5-new-groups": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.15
+          "loaded": 0.073,
+          "files": 0.15
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.36
+          "loaded": 0.192,
+          "files": 1.612
         },
         "ursa": {
           "status": "ok",
-          "seconds": 2.39
+          "loaded": 0.579,
+          "files": 1.017
         }
       },
-      {
+      "06-ic6-tags-together": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.08
+          "loaded": 0.047,
+          "files": 0.197
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.1
+          "loaded": 0.049,
+          "files": 1.293
         },
         "ursa": {
           "status": "ok",
-          "seconds": 0.8
+          "loaded": 0.631,
+          "files": 0.802
         }
       },
-      {
+      "07-ic7-recent-likers": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.07
+          "loaded": 0.023,
+          "files": 0.109
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.11
+          "loaded": 0.041,
+          "files": 1.328
         },
         "ursa": {
           "status": "ok",
-          "seconds": 8.48
+          "loaded": 0.525,
+          "files": 0.752
         }
       },
-      {
+      "08-ic8-recent-replies": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.06
+          "loaded": 0.029,
+          "files": 0.156
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.1
+          "loaded": 0.039,
+          "files": 1.25
         },
         "ursa": {
           "status": "ok",
-          "seconds": 1.48
+          "loaded": 0.587,
+          "files": 0.841
         }
       },
-      {
+      "09-ic9-recent-messages-by-circle": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.1
+          "loaded": 0.045,
+          "files": 0.18
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.68
+          "loaded": 0.279,
+          "files": 1.528
         },
         "ursa": {
           "status": "ok",
-          "seconds": 0.89
+          "loaded": 0.401,
+          "files": 0.565
         }
       },
-      {
+      "10-ic10-friend-recommendation": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.1
+          "loaded": 0.047,
+          "files": 0.111
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.15
+          "loaded": 0.074,
+          "files": 1.178
         },
         "ursa": {
           "status": "ok",
-          "seconds": 0.86
+          "loaded": 0.478,
+          "files": 0.651
         }
       },
-      {
+      "11-ic11-job-referral": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.02
+          "loaded": 0.007,
+          "files": 0.036
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.06
+          "loaded": 0.026,
+          "files": 1.264
         },
         "ursa": {
           "status": "ok",
-          "seconds": 0.11
+          "loaded": 0.042,
+          "files": 0.082
         }
       },
-      {
+      "12-ic12-expert-search": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.06
+          "loaded": 0.03,
+          "files": 0.122
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.1
+          "loaded": 0.047,
+          "files": 1.27
         },
         "ursa": {
           "status": "ok",
-          "seconds": 1.19
+          "loaded": 0.73,
+          "files": 0.982
         }
       },
-      {
+      "13-ic13-shortest-path": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.04
+          "loaded": 0.028,
+          "files": 0.136
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.79
+          "loaded": 0.607,
+          "files": 1.721
         },
         "ursa": {
           "status": "ok",
-          "seconds": 0.06
+          "loaded": 0.016,
+          "files": 0.045
         }
       },
-      {
+      "14-ic14-trusted-paths": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.26
+          "loaded": 0.127,
+          "files": 0.278
         },
         "duckpgq": {
           "status": "not run"
         },
         "ursa": {
           "status": "ok",
-          "seconds": 1.76
+          "loaded": 0.619,
+          "files": 0.813
         }
       },
-      {
+      "15-ic14v2-cheapest-path": {
         "duckdb": {
           "status": "ok",
-          "seconds": 1.3
+          "loaded": 0.622,
+          "files": 1.634
         },
         "duckpgq": {
           "status": "not run"
         },
         "ursa": {
           "status": "ok",
-          "seconds": 0.64
+          "loaded": 0.223,
+          "files": 0.322
         }
       },
-      {
+      "16-bi3-topics-in-a-country": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.3
+          "loaded": 0.218,
+          "files": 1.297
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 4.0
+          "loaded": 3.266,
+          "files": 4.516
         },
         "ursa": {
           "status": "ok",
-          "seconds": 5.3
+          "loaded": 5.307,
+          "files": 5.536
         }
       },
-      {
+      "17-bi5-active-posters": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.81
+          "loaded": 0.38,
+          "files": 0.523
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.17
+          "loaded": 0.145,
+          "files": 1.441
         },
         "ursa": {
           "status": "ok",
-          "seconds": 1.62
+          "loaded": 0.843,
+          "files": 1.09
         }
       },
-      {
+      "18-bi7-related-topics": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.05
+          "loaded": 0.024,
+          "files": 0.207
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.08
+          "loaded": 0.04,
+          "files": 1.348
         },
         "ursa": {
           "status": "ok",
-          "seconds": 0.49
+          "loaded": 0.488,
+          "files": 0.708
         }
       },
-      {
+      "19-bi9-thread-starters": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.76
+          "loaded": 0.376,
+          "files": 1.644
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 1.04
+          "loaded": 0.544,
+          "files": 1.669
         },
         "ursa": {
           "status": "ok",
-          "seconds": 5.23
+          "loaded": 5.462,
+          "files": 5.753
         }
       },
-      {
+      "20-bi10-experts": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.08
+          "loaded": 0.049,
+          "files": 0.33
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.49
+          "loaded": 0.195,
+          "files": 1.488
         },
         "ursa": {
           "status": "ok",
-          "seconds": 1.13
+          "loaded": 0.828,
+          "files": 1.008
         }
       },
-      {
+      "21-bi11-friend-triangles": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.17
+          "loaded": 0.113,
+          "files": 0.09
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 0.06
+          "loaded": 0.037,
+          "files": 1.306
         },
         "ursa": {
           "status": "ok",
-          "seconds": 1.88
+          "loaded": 0.44,
+          "files": 0.54
         }
       },
-      {
+      "22-bi14-international-dialogue": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.49
+          "loaded": 0.254,
+          "files": 0.372
         },
         "duckpgq": {
           "status": "ok",
-          "seconds": 1.01
+          "loaded": 0.445,
+          "files": 1.583
         },
         "ursa": {
           "status": "ok",
-          "seconds": 3.32
+          "loaded": 1.723,
+          "files": 2.108
         }
       },
-      {
+      "23-bi15-paths-through-forums": {
         "duckdb": {
           "status": "ok",
-          "seconds": 2.61
-        },
-        "duckpgq": {
-          "status": "not run"
-        },
-        "ursa": {
-          "status": "ok",
-          "seconds": 2.18
-        }
-      },
-      {
-        "duckdb": {
-          "status": "ok",
-          "seconds": 0.63
-        },
-        "duckpgq": {
-          "status": "ok",
-          "seconds": 0.79
-        },
-        "ursa": {
-          "status": "ok",
-          "seconds": 6.57
-        }
-      },
-      {
-        "duckdb": {
-          "status": "ok",
-          "seconds": 0.03
-        },
-        "duckpgq": {
-          "status": "ok",
-          "seconds": 0.51
-        },
-        "ursa": {
-          "status": "ok",
-          "seconds": 0.31
-        }
-      },
-      {
-        "duckdb": {
-          "status": "ok",
-          "seconds": 1.01
+          "loaded": 1.556,
+          "files": 8.393
         },
         "duckpgq": {
           "status": "not run"
         },
         "ursa": {
           "status": "ok",
-          "seconds": 0.33
+          "loaded": 0.895,
+          "files": 1.376
         }
       },
-      {
+      "24-bi17-information-spread": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.04
+          "loaded": 0.392,
+          "files": 11.598
+        },
+        "duckpgq": {
+          "status": "ok",
+          "loaded": 0.509,
+          "files": 1.765
+        },
+        "ursa": {
+          "status": "ok",
+          "loaded": 6.502,
+          "files": 6.99
+        }
+      },
+      "25-bi18-friends-to-suggest": {
+        "duckdb": {
+          "status": "ok",
+          "loaded": 0.018,
+          "files": 0.12
+        },
+        "duckpgq": {
+          "status": "ok",
+          "loaded": 0.31,
+          "files": 1.646
+        },
+        "ursa": {
+          "status": "ok",
+          "loaded": 0.089,
+          "files": 0.158
+        }
+      },
+      "26-bi19-path-between-cities": {
+        "duckdb": {
+          "status": "ok",
+          "loaded": 0.701,
+          "files": 1.785
         },
         "duckpgq": {
           "status": "not run"
         },
         "ursa": {
           "status": "ok",
-          "seconds": 0.12
+          "loaded": 1.962,
+          "files": 0.504
         }
       },
-      {
+      "27-bi20-recruitment": {
         "duckdb": {
           "status": "ok",
-          "seconds": 0.08
+          "loaded": 0.032,
+          "files": 0.049
         },
         "duckpgq": {
-          "status": "ok",
-          "seconds": 0.59
+          "status": "not run"
         },
         "ursa": {
           "status": "ok",
-          "seconds": 0.23
+          "loaded": 0.045,
+          "files": 0.076
+        }
+      },
+      "29-bi18-by-similarity": {
+        "duckdb": {
+          "status": "ok",
+          "loaded": 0.016,
+          "files": 0.115
+        },
+        "duckpgq": {
+          "status": "ok",
+          "loaded": 0.306,
+          "files": 1.579
+        },
+        "ursa": {
+          "status": "ok",
+          "loaded": 0.068,
+          "files": 0.119
         }
       }
-    ]
+    }
   },
   "files": {
     "task": "Rank the world's airports by PageRank and find which ones are cut off when Denver closes, starting from the raw route files.",

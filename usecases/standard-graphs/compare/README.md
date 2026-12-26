@@ -48,8 +48,8 @@ The parameters, the two clocks and the rules for "the same answer" are in
   Both columns are scored on one edge per pair. On an undirected graph
   (LiveJournal, Orkut, `ca-GrQc`) every pair is stored both ways, so there is no
   difference.
-- **GAP's PageRank on `wiki-Talk`** is at the edge of the rule and can fail on one
-  run and pass on the next: see "What the real graphs show" in
+- **GAP's PageRank on `wiki-Talk`** is about 0.1% off the top score, the furthest
+  of any engine, and within the rule: see "What the real graphs show" in
   [`../README.md`](../README.md).
 - **Memory.** Preparing the graph and checking answers happen in NumPy, outside
   the engines. If that runs out of memory the cell says `memory`; if the graph

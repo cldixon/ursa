@@ -9,7 +9,7 @@ import build
 
 TASKS = [{"id": "pagerank"}, {"id": "pattern"}]
 TOOLS = [{"id": "ursa"}, {"id": "igraph"}, {"id": "networkx"}]
-GRAPH = {"id": "g", "kind": "Test", "what": "a graph", "report": "r.md"}
+GRAPH = {"id": "g", "name": "G", "report": "r.md"}
 REPORT = """## g
 
 | Algorithm | Threads | ursa | igraph |
@@ -55,6 +55,28 @@ class Speed(unittest.TestCase):
     def test_refuses_a_cell_it_cannot_read(self):
         with self.assertRaises(build.BoardError):
             self.graph(time="soon")
+
+
+class Patterns(unittest.TestCase):
+    TEXT = """- Runs of each cell on each clock: 3, each a new process
+
+| Question | ursa | duckdb | duckpgq | checked against Ursa |
+|---|---:|---:|---:|---|
+| q1 | 0.2 (0.3) / 0.1 | 0.1 (0.4) / 0.1 | 0.1 (5.0) / 0.2 | duckdb pass ; duckpgq fail |
+| q2 | 0.2 (0.3) / 0.1 | - | - | |
+"""
+
+    def test_both_clocks_and_only_what_compares(self):
+        spec = {"report": "r.md", "tools": ["duckdb", "duckpgq", "ursa"]}
+        found = build.patterns(spec, self.TEXT)["queries"]
+        self.assertEqual(list(found), ["q1"])
+        self.assertEqual(found["q1"]["duckdb"], {"status": "ok", "loaded": 0.1, "files": 0.4})
+        self.assertEqual(found["q1"]["duckpgq"], {"status": "disagreed"})
+
+    def test_runs_are_read_and_required(self):
+        self.assertEqual(build.runs_of("r.md", self.TEXT), 3)
+        with self.assertRaises(build.BoardError):
+            build.runs_of("r.md", REPORT)
 
 
 class Coverage(unittest.TestCase):

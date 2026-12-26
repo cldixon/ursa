@@ -383,8 +383,10 @@ def middle(runs: list[dict]) -> dict:
     """One record for a cell that ran several times: the median of each clock. A
     run that failed or gave a different answer is the cell's result."""
     for r in runs:
-        if r["status"] != "ok" or r.get("correct") is False:
+        if r["status"] != "ok":
             return {**r, "runs": len(runs)}
+        if r.get("correct") is False:
+            return {**r, "loaded_s": loaded(r), "runs": len(runs)}
     clocks = {}
     for k in ("ingest_s", "read_s", "kernel_s", "end_to_end_s", "warm_s", "process_s"):
         if None not in (seen := [r.get(k) for r in runs]):

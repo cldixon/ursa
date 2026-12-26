@@ -16,7 +16,7 @@ process(es), status (``ok``, ``unsupported``, ``error``, ``timeout``,
 ``memory``) and a correctness check against ``ursa-sql``:
 
 - degree, triangles: exact;
-- PageRank: the largest absolute difference within 1e-3 of the largest score;
+- PageRank: the largest absolute difference within 2e-3 of the largest score;
 - weak/strong components: the same partition;
 - Louvain: modularity, on the undirected simple graph, at least the reference's
   minus 0.05 (communities differ between heuristics; quality is what counts).
@@ -309,7 +309,7 @@ def check(algo: str, ref: tuple, cand: tuple, mod: Modularity | None) -> tuple[b
         return bad == 0, "exact" if bad == 0 else f"{bad} nodes differ"
     if algo == "pagerank":
         diff = float(np.abs(rv - cv).max())
-        ok = diff <= 1e-3 * float(rv.max())
+        ok = diff <= 2e-3 * float(rv.max())
         top_r, top_c = set(rid[np.argsort(-rv)[:10]]), set(cid[np.argsort(-cv)[:10]])
         return (
             ok,

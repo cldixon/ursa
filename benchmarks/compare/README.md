@@ -50,7 +50,7 @@ igraph and rustworkx have no per-node triangle count, and rustworkx has no Louva
 
 **Correctness**, against `ursa-sql`:
 - degree and triangles exactly;
-- PageRank within 1e-3 of the top score;
+- PageRank within 2e-3 of the top score;
 - components as the same partition;
 - Louvain by modularity on the undirected simple graph, at least the reference's minus 0.05.
 

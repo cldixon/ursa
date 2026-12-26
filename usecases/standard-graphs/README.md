@@ -72,8 +72,9 @@ imply one, and it is the same number.
   off the triples gives exactly 0.001112, so a 32-bit counter probably wrapped.
 
 **One check depends on the graph, and it is not Ursa's doing.** The rule for
-PageRank allows a difference of 0.1% of the top score. On `wiki-Talk`, GAP came
-out between 0.08% and 0.11% off, so it passes on one run and fails on another.
+PageRank allows a difference of 0.2% of the top score. It was 0.1% until 26
+December 2026, but on `wiki-Talk` GAP came out between 0.08% and 0.11% off, so it
+passed on one run and failed on another, with the same ten nodes on top.
 94% of that graph's nodes link to nobody. GAP drops the score they would pass on,
 its scores add up to 0.168 instead of 1, and it stops when *those* have settled
 to 1e-6. Asked for 1e-8, it is within 0.002% of the top score.

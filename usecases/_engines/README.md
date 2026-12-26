@@ -119,7 +119,7 @@ rec, rows = engines.call("networkx", HERE / "questions.py", "blast_radius", data
 |---|---|
 | `degree`, `triangles`, `triangle_count`, `bfs`, `reach`, `chains`, `hierarchy` | exactly equal |
 | `wcc`, `scc` | the same partition |
-| `pagerank` | within 1e-3 of the top score |
+| `pagerank` | within 2e-3 of the top score |
 | `louvain` | modularity no more than 0.05 below Ursa's |
 | `sssp`, `betweenness` | within 1e-9 and 1e-6, relative |
 
