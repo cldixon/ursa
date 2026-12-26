@@ -1,0 +1,230 @@
+---
+// The benchmark page, /benchmarks/, made from benchmarks/board/board.json. No
+// number is written here: benchmarks/board/README.md says where each comes from.
+// While board.json's status is "preview", the page exists only in a build with
+// URSA_SITE_DRAFTS=1, as a blog draft does, and nothing links to it.
+import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro";
+import Check from "@lucide/astro/icons/check";
+import DocsNav from "../../components/DocsNav.astro";
+import ThemeToggle from "../../components/ThemeToggle.astro";
+import { GITHUB_URL } from "../../consts";
+import "../../styles/benchmarks.css";
+import board from "../../../../benchmarks/board/board.json";
+
+export function getStaticPaths() {
+	const shown = board.status === "published" || process.env.URSA_SITE_DRAFTS === "1";
+	return shown ? [{ params: { page: undefined } }] : [];
+}
+
+type Cell = { status: string; seconds?: number };
+
+const preview = board.status !== "published";
+const title = "Benchmarks";
+const description = "How Ursa compares with other graph tools, from a file on disk to an answer.";
+const source = (path: string) => `${GITHUB_URL}/blob/main/${path}`;
+
+const count = (n: number) => n.toLocaleString("en-US");
+const millions = (n: number) => `${(n / 1e6).toFixed(1).replace(/\.0$/, "")} million`;
+const seconds = (n: number) => (n < 10 ? n.toFixed(1) : Math.round(n).toLocaleString("en-US"));
+const times = (n: number) => (n < 10 ? n.toFixed(1) : String(Math.round(n)));
+const WORDS: Record<string, string> = {
+	unsupported: "not offered",
+	timeout: "timed out",
+	memory: "out of memory",
+	error: "failed",
+};
+
+const graphs = board.graphs.map((graph) => ({
+	...graph,
+	tasks: board.tasks.map((task) => {
+		const row = (graph.rows as Record<string, Record<string, Cell>>)[task.id];
+		const fastest = Math.min(...Object.values(row).flatMap((c) => (c.seconds === undefined ? [] : [c.seconds])));
+		return { ...task, cells: board.tools.map((tool) => ({ ...row[tool.id], fastest })) };
+	}),
+}));
+const { scale, files } = board;
+---
+
+<StarlightPage
+	frontmatter={{
+		title,
+		description,
+		template: "splash",
+		pagefind: !preview,
+		prev: false,
+		next: false,
+		head: [
+			{ tag: "title", content: "Benchmarks | Ursa" },
+			{ tag: "meta", attrs: { property: "og:site_name", content: "Ursa" } },
+			...(preview ? [{ tag: "meta" as const, attrs: { name: "robots", content: "noindex" } }] : []),
+		],
+	}}
+>
+	<div class="board not-content">
+		{preview && <p class="board-preview"><strong>Preview.</strong> {board.note}</p>}
+		<p class="board-lead">{description} The fastest tool in each row is highlighted, whichever it is.</p>
+
+		<section aria-labelledby="speed">
+			<h2 id="speed">Speed</h2>
+			<p>Seconds from files to answer. The smaller number is how many times longer than the fastest.</p>
+			<div class="board-graphs">
+				{
+					graphs.map((graph, i) => (
+						<>
+							<input type="radio" name="graph" id={`graph-${i}`} checked={i === 0} />
+							<label for={`graph-${i}`}>
+								{graph.id}
+								<span>
+									{millions(graph.edges)} {graph.what}
+								</span>
+							</label>
+						</>
+					))
+				}
+				{
+					graphs.map((graph) => (
+						<div class="board-scroll" role="region" aria-label={`Speed on ${graph.id}`} tabindex="0">
+							<table>
+								<thead>
+									<tr>
+										<th scope="col">Task</th>
+										{board.tools.map((tool) => (
+											<th scope="col">{tool.name}</th>
+										))}
+									</tr>
+								</thead>
+								<tbody>
+									{graph.tasks.map((task) => (
+										<tr>
+											<th scope="row">{task.name}</th>
+											{task.cells.map((cell) =>
+												cell.seconds === undefined ? (
+													<td class="none">{WORDS[cell.status] ?? cell.status}</td>
+												) : (
+													<td class:list={{ fastest: cell.seconds === cell.fastest }}>
+														{seconds(cell.seconds)}
+														<small>{cell.seconds === cell.fastest ? "fastest" : `${times(cell.seconds / cell.fastest)}×`}</small>
+													</td>
+												),
+											)}
+										</tr>
+									))}
+								</tbody>
+							</table>
+						</div>
+					))
+				}
+			</div>
+		</section>
+
+		<section aria-labelledby="coverage">
+			<h2 id="coverage">Coverage</h2>
+			<p>What each tool offers out of the box. One example stands for each kind of work.</p>
+			<div class="board-scroll" role="region" aria-label="Coverage" tabindex="0">
+				<table class="coverage">
+					<thead>
+						<tr>
+							<th scope="col">Kind of work</th>
+							{board.tools.map((tool) => <th scope="col">{tool.name}</th>)}
+						</tr>
+					</thead>
+					<tbody>
+						{
+							board.coverage.map((row) => (
+								<tr>
+									<th scope="row">{row.name}</th>
+									{board.tools.map((tool) => {
+										const name = (row.tools as Record<string, string | null>)[tool.id];
+										return name ? (
+											<td title={name}>
+												<Check aria-hidden="true" />
+												<span class="sr-only">Yes: {name}</span>
+											</td>
+										) : (
+											<td class="none">
+												<span aria-hidden="true">–</span>
+												<span class="sr-only">No</span>
+											</td>
+										);
+									})}
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+
+		<section aria-labelledby="files">
+			<h2 id="files">Files to answer</h2>
+			<p>{files.task}</p>
+			<div class="board-scroll" role="region" aria-label="Files to answer" tabindex="0">
+				<table>
+					<thead>
+						<tr><td></td>{files.tools.map((tool) => <th scope="col">{tool}</th>)}</tr>
+					</thead>
+					<tbody>
+						{
+							files.rows.map((row) => (
+								<tr>
+									<th scope="row">{row.label}</th>
+									{row.values.map((value) => (
+										<td>{value}</td>
+									))}
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+
+		<section aria-labelledby="scale">
+			<h2 id="scale">Scale</h2>
+			<p>
+				On one rented 16-core server ({scale.machine}), Ursa indexes {scale.graph}, {count(scale.edges)} edges, in {
+					Math.round(scale.build_seconds)
+				} seconds and then ranks every account with PageRank in {Math.round(scale.pagerank_seconds)} seconds.
+			</p>
+		</section>
+
+		<details>
+			<summary>How this is measured</summary>
+			<ul>
+				<li>
+					Speed was measured on {board.date} on {board.host}, with {board.ursa}. Every tool had four threads.
+				</li>
+				<li>Every answer in the speed table was checked against Ursa's. One that disagreed would stop this page from being built.</li>
+				{
+					preview && (
+						<li>
+							The clocks are not equal yet. Ursa reads Parquet; the libraries read arrays prepared for them, and that
+							preparation is not counted.
+						</li>
+					)
+				}
+				{
+					preview && (
+						<li>
+							NetworkX, DuckPGQ and the pattern query have not been run on these graphs. On other pattern queries, DuckPGQ
+							and plain DuckDB have been faster than Ursa.
+						</li>
+					)
+				}
+				<li>
+					Reports:{" "}
+					{board.graphs.map((graph) => (
+						<>
+							<a href={source(graph.report)}>{graph.id}</a>,{" "}
+						</>
+					))}
+					<a href={source(files.report)}>files to answer</a>, <a href={source(scale.report)}>scale</a>.
+				</li>
+			</ul>
+		</details>
+	</div>
+	<div class="board-foot not-content print:hidden">
+		<div class="md:sl-hidden"><DocsNav /></div>
+		<ThemeToggle />
+	</div>
+</StarlightPage>

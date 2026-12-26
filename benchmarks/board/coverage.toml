@@ -1,0 +1,66 @@
+# Which tool offers what: the name it goes by, or nothing if the tool has none.
+# `build.py` checks Ursa's names against the function reference;
+# `check_coverage.py` checks the others against the pinned packages.
+# DuckPGQ and Ursa SQL syntax (GRAPH_TABLE, read_parquet) is not a function to look up.
+
+[[rows]]
+name = "PageRank"
+ursa = "pagerank"
+igraph = "Graph.pagerank"
+networkit = "centrality.PageRank"
+networkx = "pagerank"
+duckpgq = "pagerank"
+[[rows]]
+name = "Shortest paths"
+ursa = "shortest_path"
+igraph = "Graph.distances"
+networkit = "distance.BFS"
+networkx = "shortest_path"
+duckpgq = "shortestpath"
+[[rows]]
+name = "Louvain communities"
+ursa = "louvain"
+igraph = "Graph.community_multilevel"
+networkit = "community.PLM"
+networkx = "community.louvain_communities"
+[[rows]]
+name = "Betweenness"
+ursa = "betweenness"
+igraph = "Graph.betweenness"
+networkit = "centrality.Betweenness"
+networkx = "betweenness_centrality"
+[[rows]]
+name = "Maximum flow"
+ursa = "max_flow"
+igraph = "Graph.maxflow"
+networkit = "flow.EdmondsKarp"
+networkx = "maximum_flow"
+[[rows]]
+name = "Node similarity"
+ursa = "node_similarity"
+igraph = "Graph.similarity_jaccard"
+networkit = "linkprediction.JaccardIndex"
+networkx = "jaccard_coefficient"
+[[rows]]
+name = "Node embeddings"
+ursa = "fastrp"
+networkit = "embedding.Node2Vec"
+[[rows]]
+name = "Epidemic spread"
+ursa = "sir"
+networkit = "simulation.EpidemicSimulationSEIR"
+[[rows]]
+name = "Paths in time order"
+ursa = "earliest_arrival"
+[[rows]]
+name = "Graph isomorphism"
+igraph = "Graph.isomorphic"
+networkx = "is_isomorphic"
+[[rows]]
+name = "Patterns in SQL"
+ursa = "GRAPH_TABLE"
+duckpgq = "GRAPH_TABLE"
+[[rows]]
+name = "Reads Parquet directly"
+ursa = "read_parquet"
+duckpgq = "read_parquet"

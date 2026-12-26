@@ -1,0 +1,488 @@
+{
+  "status": "preview",
+  "note": "Rough numbers from a shared 4-CPU machine, one run each. Not for publication.",
+  "host": "cloud-4cpu-16gb, 4 CPUs, 16.87 GB",
+  "ursa": "ursa 0.17.0-dev (579b96504)",
+  "date": "2026-12-25",
+  "tools": [
+    {
+      "id": "ursa",
+      "name": "Ursa"
+    },
+    {
+      "id": "igraph",
+      "name": "igraph"
+    },
+    {
+      "id": "networkit",
+      "name": "NetworKit"
+    },
+    {
+      "id": "networkx",
+      "name": "NetworkX"
+    },
+    {
+      "id": "duckpgq",
+      "name": "DuckPGQ"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "pagerank",
+      "name": "PageRank"
+    },
+    {
+      "id": "wcc",
+      "name": "Connected components"
+    },
+    {
+      "id": "bfs",
+      "name": "Shortest paths from one node"
+    },
+    {
+      "id": "triangle_count",
+      "name": "Triangles"
+    },
+    {
+      "id": "louvain",
+      "name": "Louvain communities"
+    },
+    {
+      "id": "pattern",
+      "name": "Pattern query"
+    }
+  ],
+  "graphs": [
+    {
+      "id": "web-Google",
+      "what": "links between web pages",
+      "nodes": 875713,
+      "edges": 5105039,
+      "report": "usecases/standard-graphs/reports/2026-12-25-cloud-4cpu-16gb-web-Google-0.17.0-dev-compare.md",
+      "rows": {
+        "pagerank": {
+          "ursa": {
+            "status": "ok",
+            "seconds": 3.886
+          },
+          "igraph": {
+            "status": "ok",
+            "seconds": 8.467
+          },
+          "networkit": {
+            "status": "ok",
+            "seconds": 10.5
+          },
+          "networkx": {
+            "status": "not run"
+          },
+          "duckpgq": {
+            "status": "not run"
+          }
+        },
+        "wcc": {
+          "ursa": {
+            "status": "ok",
+            "seconds": 0.644
+          },
+          "igraph": {
+            "status": "ok",
+            "seconds": 4.913
+          },
+          "networkit": {
+            "status": "ok",
+            "seconds": 4.738
+          },
+          "networkx": {
+            "status": "not run"
+          },
+          "duckpgq": {
+            "status": "not run"
+          }
+        },
+        "bfs": {
+          "ursa": {
+            "status": "ok",
+            "seconds": 0.631
+          },
+          "igraph": {
+            "status": "ok",
+            "seconds": 3.922
+          },
+          "networkit": {
+            "status": "ok",
+            "seconds": 4.289
+          },
+          "networkx": {
+            "status": "not run"
+          },
+          "duckpgq": {
+            "status": "not run"
+          }
+        },
+        "triangle_count": {
+          "ursa": {
+            "status": "ok",
+            "seconds": 1.517
+          },
+          "igraph": {
+            "status": "unsupported"
+          },
+          "networkit": {
+            "status": "ok",
+            "seconds": 14.6
+          },
+          "networkx": {
+            "status": "not run"
+          },
+          "duckpgq": {
+            "status": "not run"
+          }
+        },
+        "louvain": {
+          "ursa": {
+            "status": "ok",
+            "seconds": 2.073
+          },
+          "igraph": {
+            "status": "ok",
+            "seconds": 51.7
+          },
+          "networkit": {
+            "status": "ok",
+            "seconds": 17.4
+          },
+          "networkx": {
+            "status": "not run"
+          },
+          "duckpgq": {
+            "status": "not run"
+          }
+        },
+        "pattern": {
+          "ursa": {
+            "status": "not run"
+          },
+          "igraph": {
+            "status": "not run"
+          },
+          "networkit": {
+            "status": "not run"
+          },
+          "networkx": {
+            "status": "not run"
+          },
+          "duckpgq": {
+            "status": "not run"
+          }
+        }
+      }
+    },
+    {
+      "id": "cit-Patents",
+      "what": "patent citations",
+      "nodes": 3774768,
+      "edges": 16518947,
+      "report": "usecases/standard-graphs/reports/2026-12-25-cloud-4cpu-16gb-cit-Patents-0.17.0-dev-compare.md",
+      "rows": {
+        "pagerank": {
+          "ursa": {
+            "status": "ok",
+            "seconds": 5.255
+          },
+          "igraph": {
+            "status": "ok",
+            "seconds": 13.0
+          },
+          "networkit": {
+            "status": "ok",
+            "seconds": 22.2
+          },
+          "networkx": {
+            "status": "not run"
+          },
+          "duckpgq": {
+            "status": "not run"
+          }
+        },
+        "wcc": {
+          "ursa": {
+            "status": "ok",
+            "seconds": 2.358
+          },
+          "igraph": {
+            "status": "ok",
+            "seconds": 13.9
+          },
+          "networkit": {
+            "status": "ok",
+            "seconds": 16.5
+          },
+          "networkx": {
+            "status": "not run"
+          },
+          "duckpgq": {
+            "status": "not run"
+          }
+        },
+        "bfs": {
+          "ursa": {
+            "status": "ok",
+            "seconds": 1.928
+          },
+          "igraph": {
+            "status": "ok",
+            "seconds": 11.9
+          },
+          "networkit": {
+            "status": "ok",
+            "seconds": 14.1
+          },
+          "networkx": {
+            "status": "not run"
+          },
+          "duckpgq": {
+            "status": "not run"
+          }
+        },
+        "triangle_count": {
+          "ursa": {
+            "status": "ok",
+            "seconds": 5.638
+          },
+          "igraph": {
+            "status": "unsupported"
+          },
+          "networkit": {
+            "status": "ok",
+            "seconds": 52.0
+          },
+          "networkx": {
+            "status": "not run"
+          },
+          "duckpgq": {
+            "status": "not run"
+          }
+        },
+        "louvain": {
+          "ursa": {
+            "status": "ok",
+            "seconds": 33.0
+          },
+          "igraph": {
+            "status": "ok",
+            "seconds": 516.3
+          },
+          "networkit": {
+            "status": "ok",
+            "seconds": 86.1
+          },
+          "networkx": {
+            "status": "not run"
+          },
+          "duckpgq": {
+            "status": "not run"
+          }
+        },
+        "pattern": {
+          "ursa": {
+            "status": "not run"
+          },
+          "igraph": {
+            "status": "not run"
+          },
+          "networkit": {
+            "status": "not run"
+          },
+          "networkx": {
+            "status": "not run"
+          },
+          "duckpgq": {
+            "status": "not run"
+          }
+        }
+      }
+    }
+  ],
+  "coverage": [
+    {
+      "name": "PageRank",
+      "tools": {
+        "ursa": "pagerank",
+        "igraph": "Graph.pagerank",
+        "networkit": "centrality.PageRank",
+        "networkx": "pagerank",
+        "duckpgq": "pagerank"
+      }
+    },
+    {
+      "name": "Shortest paths",
+      "tools": {
+        "ursa": "shortest_path",
+        "igraph": "Graph.distances",
+        "networkit": "distance.BFS",
+        "networkx": "shortest_path",
+        "duckpgq": "shortestpath"
+      }
+    },
+    {
+      "name": "Louvain communities",
+      "tools": {
+        "ursa": "louvain",
+        "igraph": "Graph.community_multilevel",
+        "networkit": "community.PLM",
+        "networkx": "community.louvain_communities",
+        "duckpgq": null
+      }
+    },
+    {
+      "name": "Betweenness",
+      "tools": {
+        "ursa": "betweenness",
+        "igraph": "Graph.betweenness",
+        "networkit": "centrality.Betweenness",
+        "networkx": "betweenness_centrality",
+        "duckpgq": null
+      }
+    },
+    {
+      "name": "Maximum flow",
+      "tools": {
+        "ursa": "max_flow",
+        "igraph": "Graph.maxflow",
+        "networkit": "flow.EdmondsKarp",
+        "networkx": "maximum_flow",
+        "duckpgq": null
+      }
+    },
+    {
+      "name": "Node similarity",
+      "tools": {
+        "ursa": "node_similarity",
+        "igraph": "Graph.similarity_jaccard",
+        "networkit": "linkprediction.JaccardIndex",
+        "networkx": "jaccard_coefficient",
+        "duckpgq": null
+      }
+    },
+    {
+      "name": "Node embeddings",
+      "tools": {
+        "ursa": "fastrp",
+        "igraph": null,
+        "networkit": "embedding.Node2Vec",
+        "networkx": null,
+        "duckpgq": null
+      }
+    },
+    {
+      "name": "Epidemic spread",
+      "tools": {
+        "ursa": "sir",
+        "igraph": null,
+        "networkit": "simulation.EpidemicSimulationSEIR",
+        "networkx": null,
+        "duckpgq": null
+      }
+    },
+    {
+      "name": "Paths in time order",
+      "tools": {
+        "ursa": "earliest_arrival",
+        "igraph": null,
+        "networkit": null,
+        "networkx": null,
+        "duckpgq": null
+      }
+    },
+    {
+      "name": "Graph isomorphism",
+      "tools": {
+        "ursa": null,
+        "igraph": "Graph.isomorphic",
+        "networkit": null,
+        "networkx": "is_isomorphic",
+        "duckpgq": null
+      }
+    },
+    {
+      "name": "Patterns in SQL",
+      "tools": {
+        "ursa": "GRAPH_TABLE",
+        "igraph": null,
+        "networkit": null,
+        "networkx": null,
+        "duckpgq": "GRAPH_TABLE"
+      }
+    },
+    {
+      "name": "Reads Parquet directly",
+      "tools": {
+        "ursa": "read_parquet",
+        "igraph": null,
+        "networkit": null,
+        "networkx": null,
+        "duckpgq": "read_parquet"
+      }
+    }
+  ],
+  "files": {
+    "task": "Rank the world's airports by PageRank and find which ones are cut off when Denver closes, starting from the raw route files.",
+    "report": "usecases/airlines/reports/2026-12-12-cloud-4cpu-16gb-raw-0.16.0-dev-dx.md",
+    "tools": [
+      "Ursa",
+      "pandas + NetworkX",
+      "pandas + igraph"
+    ],
+    "rows": [
+      {
+        "label": "Install",
+        "values": [
+          "ursa (one binary)",
+          "pandas, networkx, scipy",
+          "pandas, igraph"
+        ]
+      },
+      {
+        "label": "Data conversions",
+        "values": [
+          "0",
+          "3",
+          "3"
+        ]
+      },
+      {
+        "label": "Lines of code",
+        "values": [
+          "30",
+          "23",
+          "23"
+        ]
+      },
+      {
+        "label": "Time to answer, s",
+        "values": [
+          "0.15",
+          "0.80",
+          "0.53"
+        ]
+      },
+      {
+        "label": "Peak memory, MB",
+        "values": [
+          "95",
+          "149",
+          "127"
+        ]
+      }
+    ]
+  },
+  "scale": {
+    "graph": "the Bluesky follows graph",
+    "edges": 2416311437,
+    "machine": "r7g.4xlarge",
+    "build_seconds": 67.2,
+    "pagerank_seconds": 50.6,
+    "report": "benchmarks/bluesky_cloud/reports/2026-12-25-ec2-r7g.4xlarge-bsky23-full-round10.md"
+  }
+}

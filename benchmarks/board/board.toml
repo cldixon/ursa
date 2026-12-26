@@ -1,0 +1,79 @@
+# What the benchmark page (/benchmarks/) shows. Keep it small: a new row should
+# replace an old one. `build.py` reads this and the committed reports, and writes
+# board.json, which the page is built from. No number is typed here.
+
+# "preview": the site builds the page only with URSA_SITE_DRAFTS=1.
+# "published": it is part of the site.
+status = "preview"
+note = "Rough numbers from a shared 4-CPU machine, one run each. Not for publication."
+
+[[tools]]
+id = "ursa"
+name = "Ursa"
+[[tools]]
+id = "igraph"
+name = "igraph"
+[[tools]]
+id = "networkit"
+name = "NetworKit"
+[[tools]]
+id = "networkx"
+name = "NetworkX"
+[[tools]]
+id = "duckpgq"
+name = "DuckPGQ"
+
+[[tasks]]
+id = "pagerank"
+name = "PageRank"
+[[tasks]]
+id = "wcc"
+name = "Connected components"
+[[tasks]]
+id = "bfs"
+name = "Shortest paths from one node"
+[[tasks]]
+id = "triangle_count"
+name = "Triangles"
+[[tasks]]
+id = "louvain"
+name = "Louvain communities"
+[[tasks]]
+id = "pattern"
+name = "Pattern query"
+
+# LiveJournal is planned as the larger graph; no other tool has run on it yet.
+[[graphs]]
+id = "web-Google"
+what = "links between web pages"
+report = "usecases/standard-graphs/reports/2026-12-25-cloud-4cpu-16gb-web-Google-0.17.0-dev-compare.md"
+[[graphs]]
+id = "cit-Patents"
+what = "patent citations"
+report = "usecases/standard-graphs/reports/2026-12-25-cloud-4cpu-16gb-cit-Patents-0.17.0-dev-compare.md"
+
+# One task from raw files, the same answer from each tool.
+[files]
+task = "Rank the world's airports by PageRank and find which ones are cut off when Denver closes, starting from the raw route files."
+report = "usecases/airlines/reports/2026-12-12-cloud-4cpu-16gb-raw-0.16.0-dev-dx.md"
+[[files.rows]]
+label = "Install"
+column = "Install"
+[[files.rows]]
+label = "Data conversions"
+column = "Changes of form (handoffs)"
+[[files.rows]]
+label = "Lines of code"
+column = "Lines (no blanks or comments)"
+[[files.rows]]
+label = "Time to answer, s"
+column = "Time to answer, s"
+[[files.rows]]
+label = "Peak memory, MB"
+column = "Peak RSS, MB"
+
+# Ursa alone, on the largest graph it has run on.
+[scale]
+report = "benchmarks/bluesky_cloud/reports/2026-12-25-ec2-r7g.4xlarge-bsky23-full-round10.md"
+section = "The standard steps on the full graph"
+graph = "the Bluesky follows graph"
