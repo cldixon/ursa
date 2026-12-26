@@ -4756,6 +4756,7 @@ dependencies = [
  "datafusion",
  "futures",
  "glob",
+ "libc",
  "object_store",
  "parking_lot",
  "percent-encoding",

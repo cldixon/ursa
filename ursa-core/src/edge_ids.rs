@@ -401,6 +401,34 @@ impl EdgeIds {
         }
     }
 
+    /// Reads back the two end nodes of any rows, when these are an
+    /// out-adjacency's ids and the build kept both ends of its rows
+    /// (whether or not the ids have been built since).
+    pub(crate) fn kept_ends(&self) -> Option<KeptEnds> {
+        let (source, targets, node, renamed) = match &self.0.rebuild {
+            Rebuild::Rows {
+                source,
+                node,
+                targets: Some(targets),
+                ..
+            } => (source, targets, node, true),
+            // A compressed adjacency's targets were kept before the relabel.
+            Rebuild::Sorted {
+                rows, keys, node, ..
+            } => match &rows.0.rebuild {
+                Rebuild::Rows { source, .. } => (source, keys, node, false),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(KeptEnds {
+            source: Arc::clone(source),
+            targets: Arc::clone(targets),
+            node: node.clone(),
+            renamed,
+        })
+    }
+
     /// The ids, without keeping them if they are not held: the held ones
     /// (a reference, not a copy), or a fresh build that the caller owns.
     pub fn detached(&self) -> ScalarBuffer<u32> {
@@ -457,13 +485,12 @@ impl EdgeIds {
                 source,
                 ..
             } => {
-                let sources = source.sources();
                 assert_eq!(
-                    sources.len(),
+                    source.len(),
                     len,
                     "the edge rows read back are not the rows the index was built from"
                 );
-                rows_by_key(offsets, &sources, node.as_deref())
+                rows_by_key(offsets, source.as_ref(), node.as_deref())
             }
             Rebuild::Transpose {
                 out_offsets,
@@ -475,7 +502,17 @@ impl EdgeIds {
                 let parts = |ids: TransposeIds<'_>| {
                     transpose_parts(out_offsets, out_targets, ids, *n_nodes).2
                 };
-                let ids = if out_ids.is_built() {
+                let kept = out_ids.kept_ends().filter(|ends| ends.renamed);
+                let ids = if let Some(KeptEnds {
+                    source, targets, ..
+                }) = &kept
+                {
+                    // Counted off the rows' targets, whether the out-ids are
+                    // held or not: nothing beside the ids (URSA-231).
+                    let (targets, source) = (targets.as_ref(), source.as_ref());
+                    let (_, rows) = transpose_kept(*n_nodes, targets, source, None, InSlot::Row);
+                    Some(rows)
+                } else if out_ids.is_built() {
                     Some(transpose_ids(*n_nodes, out_targets, out_ids.get()))
                 } else if out_ids.is_identity() {
                     parts(TransposeIds::Identity)
@@ -551,38 +588,51 @@ impl From<Vec<u32>> for EdgeIds {
     }
 }
 
-/// The rows grouped by `keys[row]` (mapped through `node` when given) into
-/// the segments `offsets` gives, each segment's rows ascending: the edge ids
-/// of the counting sort that built the adjacency. Parallel above a size
-/// threshold, with the same result.
-pub(crate) fn rows_by_key(offsets: &[u64], keys: &[u32], node: Option<&[u32]>) -> Vec<u32> {
+/// The rows grouped by their key in `keys` (mapped through `node` when given)
+/// into the segments `offsets` gives, each segment's rows ascending: the edge
+/// ids of the counting sort that built the adjacency. Parallel above a size
+/// threshold, with the same result. The keys are read a block at a time,
+/// twice, so the memory beside the ids is the per-chunk cursors (URSA-231).
+pub(crate) fn rows_by_key(offsets: &[u64], keys: &dyn RowSource, node: Option<&[u32]>) -> Vec<u32> {
     use crate::parallel::*;
     let n = offsets.len() - 1;
     let m = keys.len();
-    let key = |k: u32| node.map_or(k, |node| node[k as usize]) as usize;
     let mut ids = vec![0u32; m];
     const PARALLEL_MIN_EDGES: usize = 1 << 16;
     let n_chunks = current_num_threads().min((m / n.max(1)).max(4));
-    if m < PARALLEL_MIN_EDGES || n_chunks <= 1 || n == 0 || in_worker() {
-        let mut cursor: Vec<u64> = offsets[..n].to_vec();
-        for (row, &k) in keys.iter().enumerate() {
-            let c = &mut cursor[key(k)];
-            ids[*c as usize] = row as u32;
-            *c += 1;
+    let serial = m < PARALLEL_MIN_EDGES || n_chunks <= 1 || n == 0 || in_worker();
+    let chunk = m.div_ceil(if serial { 1 } else { n_chunks }).max(1);
+    // Call `f(row, key)` for the rows of chunk `c`.
+    let each = |c: usize, f: &mut dyn FnMut(usize, usize)| {
+        const BLOCK: usize = 1 << 16;
+        let (lo, hi) = (c * chunk, ((c + 1) * chunk).min(m));
+        let mut buf = vec![0u32; BLOCK.min(hi - lo)];
+        for at in (lo..hi).step_by(BLOCK) {
+            let block = &mut buf[..BLOCK.min(hi - at)];
+            keys.read(at, block);
+            for (i, &k) in block.iter().enumerate() {
+                f(at + i, node.map_or(k, |node| node[k as usize]) as usize);
+            }
+        }
+    };
+    if serial {
+        if m > 0 {
+            let mut cursor: Vec<u64> = offsets[..n].to_vec();
+            each(0, &mut |row, k| {
+                ids[cursor[k] as usize] = row as u32;
+                cursor[k] += 1;
+            });
         }
         return ids;
     }
     // As `Adjacency::build_parallel`: a histogram per contiguous chunk of
     // rows, turned into that chunk's cursor into every segment, then a
     // disjoint scatter.
-    let chunk = m.div_ceil(n_chunks);
-    let mut hists: Vec<Vec<u32>> = keys
-        .par_chunks(chunk)
-        .map(|keys| {
+    let mut hists: Vec<Vec<u32>> = (0..m.div_ceil(chunk))
+        .into_par_iter()
+        .map(|c| {
             let mut h = vec![0u32; n];
-            for &k in keys {
-                h[key(k)] += 1;
-            }
+            each(c, &mut |_, k| h[k] += 1);
             h
         })
         .collect();
@@ -590,14 +640,12 @@ pub(crate) fn rows_by_key(offsets: &[u64], keys: &[u32], node: Option<&[u32]>) -
     let addr = ids.as_mut_ptr() as usize;
     hists.into_par_iter().enumerate().for_each(|(c, mut base)| {
         let ptr = addr as *mut u32;
-        let (lo, hi) = (c * chunk, ((c + 1) * chunk).min(m));
-        for (row, &k) in keys.iter().enumerate().take(hi).skip(lo) {
-            let slot = &mut base[key(k)];
+        each(c, &mut |row, k| {
             // SAFETY: the cursors partition every segment among the chunks,
             // so each position is written once, and it is below `m`.
-            unsafe { *ptr.add(*slot as usize) = row as u32 };
-            *slot += 1;
-        }
+            unsafe { *ptr.add(base[k] as usize) = row as u32 };
+            base[k] += 1;
+        });
     });
     ids
 }
@@ -626,6 +674,37 @@ pub(crate) fn sort_rows_by(offsets: &[u64], ids: &mut [u32], keys: &[u32], node:
     } else {
         // Blocks of about equal degree (see `Blocks`).
         crate::blocks::Blocks::of_offsets(offsets).for_each(|nodes| nodes.for_each(sort));
+    }
+}
+
+/// Both ends of every row, read back from where the build kept them (see
+/// [`EdgeIds::kept_ends`]).
+pub(crate) struct KeptEnds {
+    source: Arc<dyn RowSource>,
+    targets: Arc<dyn RowSource>,
+    /// The node of each original id, when the nodes were relabelled.
+    node: Option<Arc<[u32]>>,
+    /// Whether `targets` were kept after the relabel, as nodes. The sources
+    /// never are.
+    renamed: bool,
+}
+
+impl KeptEnds {
+    pub(crate) fn len(&self) -> usize {
+        self.source.len()
+    }
+
+    /// The source and target nodes of rows `start..start + source.len()`.
+    pub(crate) fn read(&self, start: usize, source: &mut [u32], target: &mut [u32]) {
+        self.source.read(start, source);
+        self.targets.read(start, target);
+        if let Some(node) = &self.node {
+            let rename = |ends: &mut [u32]| ends.iter_mut().for_each(|e| *e = node[*e as usize]);
+            rename(source);
+            if !self.renamed {
+                rename(target);
+            }
+        }
     }
 }
 

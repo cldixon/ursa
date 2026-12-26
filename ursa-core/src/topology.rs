@@ -24,6 +24,7 @@
 //!
 //! [`IdMap`]: crate::id_map::IdMap
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -844,6 +845,69 @@ impl Adjacency {
             });
         }
         (node, neighbour)
+    }
+
+    /// [`Self::row_ends`], for a caller that goes through the rows once: read
+    /// back from the files an index build keeps its rows in, which holds
+    /// nothing, or where there are none the whole columns, 8 B/edge beside
+    /// the edge ids (URSA-231).
+    pub fn row_ends_reader(&self) -> RowEndsReader {
+        RowEndsReader(match self.edge_ids.kept_ends() {
+            Some(ends) => ReadEnds::Kept(ends),
+            None => {
+                let (node, neighbour) = self.row_ends();
+                ReadEnds::Held(node, neighbour)
+            }
+        })
+    }
+}
+
+/// Both end nodes of an adjacency's edge rows, a range of rows at a time
+/// ([`Adjacency::row_ends_reader`]).
+pub struct RowEndsReader(ReadEnds);
+
+enum ReadEnds {
+    /// Read back from where the build kept the rows.
+    Kept(crate::edge_ids::KeptEnds),
+    /// [`Adjacency::row_ends`].
+    Held(Vec<u32>, Vec<u32>),
+}
+
+impl RowEndsReader {
+    /// How many rows there are.
+    pub fn len(&self) -> usize {
+        match &self.0 {
+            ReadEnds::Kept(ends) => ends.len(),
+            ReadEnds::Held(node, _) => node.len(),
+        }
+    }
+
+    /// Whether there are no rows.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The two ends of `rows`, `(node, neighbour)`, as
+    /// [`Adjacency::row_ends`] has them.
+    ///
+    /// # Panics
+    ///
+    /// If `rows` runs past the last row, or the rows the build kept can no
+    /// longer be read ([`RowSource::read`]).
+    ///
+    /// [`RowSource::read`]: crate::edge_ids::RowSource::read
+    pub fn read(&self, rows: std::ops::Range<usize>) -> (Cow<'_, [u32]>, Cow<'_, [u32]>) {
+        match &self.0 {
+            ReadEnds::Held(node, neighbour) => (
+                Cow::Borrowed(&node[rows.clone()]),
+                Cow::Borrowed(&neighbour[rows]),
+            ),
+            ReadEnds::Kept(ends) => {
+                let (mut node, mut neighbour) = (vec![0; rows.len()], vec![0; rows.len()]);
+                ends.read(rows.start, &mut node, &mut neighbour);
+                (Cow::Owned(node), Cow::Owned(neighbour))
+            }
+        }
     }
 }
 
@@ -2045,10 +2109,16 @@ fn by_degree(degree: &[u32], serial: bool) -> Vec<u32> {
 /// for the identity first. With `keep_targets`, ids read back later have the
 /// rows' (renamed) targets kept beside the sources (see
 /// [`Topology::build_keeping_rows`]).
+///
+/// The rows' ends are held until the scatter, which is the build's peak: its
+/// targets are allocated then, 4 B/edge. An end that `ids` kept (a spill
+/// file) is let go first and read back a block at a time, and rows that are
+/// grouped by source already are not scattered at all, so the peak is the
+/// two ends rather than the two ends and the targets (URSA-231).
 fn build_in_degree(
     n: usize,
-    src: &[u32],
-    dst: &mut [u32],
+    src: Vec<u32>,
+    mut dst: Vec<u32>,
     ids: &mut KeepRows<'_>,
     keep_targets: bool,
 ) -> (Adjacency, Vec<u32>, Arc<[u32]>) {
@@ -2146,7 +2216,7 @@ fn build_in_degree(
     }
     // How the edge ids are had: none needed for rows already grouped by
     // (renamed) source, else read back later, else built here.
-    let mut plan = IdsPlan::decide(src, Some(&node), ids);
+    let mut plan = IdsPlan::decide(&src, Some(&node), ids);
     let with_ids = plan.builds();
     // Each chunk's counts become its cursors into every segment, in place,
     // still indexed by original id.
@@ -2175,39 +2245,57 @@ fn build_in_degree(
         dst.par_chunks_mut(1 << 16)
             .for_each(|c| c.iter_mut().for_each(|d| *d = node_ref[*d as usize]));
     }
-    let dst = &*dst;
     if keep_targets {
-        plan.keep_targets(dst, ids);
+        plan.keep_targets(&dst, ids);
     }
 
     // Pass 2: scatter each row by its source's original id, its target
     // (renamed above). Positions are disjoint across chunks (the cursors partition
     // each segment), as in `build_parallel`.
-    let (mut targets, mut edge_ids) = (vec![0u32; m], vec![0u32; if with_ids { m } else { 0 }]);
-    let (t_addr, e_addr) = (
-        targets.as_mut_ptr() as usize,
-        edge_ids.as_mut_ptr() as usize,
-    );
-    let scatter = |(c, mut base): (usize, Vec<u32>)| {
-        let (lo, hi) = (c * chunk, ((c + 1) * chunk).min(m));
-        for r in lo..hi {
-            let k = src[r] as usize;
-            let pos = base[k] as usize;
-            base[k] += 1;
-            // SAFETY: `pos < m` and is claimed by exactly one (chunk, row).
-            unsafe {
-                *(t_addr as *mut u32).add(pos) = dst[r];
-                if with_ids {
-                    *(e_addr as *mut u32).add(pos) = r as u32;
+    let (targets, edge_ids) = if matches!(plan, IdsPlan::Identity) {
+        // Row `r` goes to slot `r`: the targets are in place.
+        drop((src, outs));
+        (dst, Vec::new())
+    } else {
+        let (sources, kept_targets) = match &plan {
+            IdsPlan::Later(sources, targets) => (Some(sources), targets.as_ref()),
+            _ => (None, None),
+        };
+        let src = RowEnds::new(src, sources);
+        let dst = RowEnds::new(dst, kept_targets);
+        let (mut targets, mut edge_ids) = (vec![0u32; m], vec![0u32; if with_ids { m } else { 0 }]);
+        let (t_addr, e_addr) = (
+            targets.as_mut_ptr() as usize,
+            edge_ids.as_mut_ptr() as usize,
+        );
+        let scatter = |(c, mut base): (usize, Vec<u32>)| {
+            let (lo, hi) = (c * chunk, ((c + 1) * chunk).min(m));
+            let (mut src_buf, mut dst_buf) = (Vec::new(), Vec::new());
+            for at in (lo..hi).step_by(RowEnds::BLOCK) {
+                let rows = at..(at + RowEnds::BLOCK).min(hi);
+                let src = src.block(rows.clone(), &mut src_buf);
+                let dst = dst.block(rows.clone(), &mut dst_buf);
+                for ((r, &k), &d) in rows.zip(src).zip(dst) {
+                    let slot = &mut base[k as usize];
+                    let pos = *slot as usize;
+                    *slot += 1;
+                    // SAFETY: `pos < m` and is claimed by exactly one (chunk, row).
+                    unsafe {
+                        *(t_addr as *mut u32).add(pos) = d;
+                        if with_ids {
+                            *(e_addr as *mut u32).add(pos) = r as u32;
+                        }
+                    }
                 }
             }
+        };
+        if serial {
+            outs.into_iter().enumerate().for_each(scatter);
+        } else {
+            outs.into_par_iter().enumerate().for_each(scatter);
         }
+        (targets, edge_ids)
     };
-    if serial {
-        outs.into_iter().enumerate().for_each(scatter);
-    } else {
-        outs.into_par_iter().enumerate().for_each(scatter);
-    }
     let node: Arc<[u32]> = node.into();
     let offsets: ScalarBuffer<u64> = offsets.into();
     let edge_ids = plan.edge_ids(m, &offsets, Some(&node), edge_ids);
@@ -2218,6 +2306,51 @@ fn build_in_degree(
         packed: None,
     };
     (adjacency, original, node)
+}
+
+/// One end of every row, for a build's scatter: held, or let go and read
+/// back from where the build kept it.
+struct RowEnds<'a> {
+    held: Vec<u32>,
+    kept: Option<&'a dyn RowSource>,
+}
+
+impl<'a> RowEnds<'a> {
+    /// The rows one read brings back.
+    const BLOCK: usize = 1 << 16;
+
+    /// `ends`, freed if `kept` can read them back.
+    fn new(ends: Vec<u32>, kept: Option<&'a Arc<dyn RowSource>>) -> Self {
+        match kept {
+            Some(kept) => {
+                assert_eq!(
+                    kept.len(),
+                    ends.len(),
+                    "the edge rows kept are not the rows"
+                );
+                RowEnds {
+                    held: Vec::new(),
+                    kept: Some(kept.as_ref()),
+                }
+            }
+            None => RowEnds {
+                held: ends,
+                kept: None,
+            },
+        }
+    }
+
+    /// The ends of `rows`, read into `buf` if they are not held.
+    fn block<'b>(&'b self, rows: std::ops::Range<usize>, buf: &'b mut Vec<u32>) -> &'b [u32] {
+        match self.kept {
+            None => &self.held[rows],
+            Some(kept) => {
+                buf.resize(rows.len(), 0);
+                kept.read(rows.start, buf);
+                buf
+            }
+        }
+    }
 }
 
 /// How a build has its out-adjacency's edge ids (#170).
@@ -2357,10 +2490,8 @@ impl Topology {
     ) -> Topology {
         assert_eq!(src_dense.len(), dst_dense.len(), "src/dst length mismatch");
         if order == NodeOrder::InDegree {
-            let mut dst_dense = dst_dense;
             let (out, original, node) =
-                build_in_degree(n_nodes, &src_dense, &mut dst_dense, rows, keep_targets);
-            drop((src_dense, dst_dense));
+                build_in_degree(n_nodes, src_dense, dst_dense, rows, keep_targets);
             let identity = original.iter().enumerate().all(|(v, &o)| v as u32 == o);
             return Topology {
                 n_nodes,
@@ -2979,11 +3110,11 @@ impl Topology {
     /// indexes writes any in-adjacency built on the topology into the index
     /// file, which doubles it on disk, while a transpose dropped after the
     /// call leaves the file as it was. A later call transposes again.
-    pub fn incoming_for_call(&self) -> std::borrow::Cow<'_, Adjacency> {
+    pub fn incoming_for_call(&self) -> Cow<'_, Adjacency> {
         if self.incoming_is_cheap() {
-            std::borrow::Cow::Borrowed(self.incoming())
+            Cow::Borrowed(self.incoming())
         } else {
-            std::borrow::Cow::Owned(Adjacency::transpose(&self.out, self.n_nodes))
+            Cow::Owned(Adjacency::transpose(&self.out, self.n_nodes))
         }
     }
 
@@ -2997,9 +3128,9 @@ impl Topology {
     /// result it needs only the per-chunk counts, where the full transpose of
     /// an index read from storage also gathers the rows, another 4 bytes an
     /// edge, and sorts each segment by them. A compressed graph's is plain.
-    pub(crate) fn in_neighbors_for_call(&self) -> std::borrow::Cow<'_, Adjacency> {
+    pub(crate) fn in_neighbors_for_call(&self) -> Cow<'_, Adjacency> {
         if self.incoming_is_cheap() {
-            return std::borrow::Cow::Borrowed(self.incoming());
+            return Cow::Borrowed(self.incoming());
         }
         let (out, n) = (&self.out, self.n_nodes);
         let (offsets, targets) = if out.is_packed() {
@@ -3011,7 +3142,7 @@ impl Topology {
             (offsets, targets)
         };
         let edge_ids = EdgeIds::lazy(targets.len(), Rebuild::Absent);
-        std::borrow::Cow::Owned(Adjacency {
+        Cow::Owned(Adjacency {
             offsets: offsets.into(),
             targets: targets.into(),
             edge_ids,
