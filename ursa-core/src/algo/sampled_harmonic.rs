@@ -32,7 +32,8 @@ use super::betweenness::sample_sources;
 use super::bfs::{dijkstra_distances, dijkstra_handing_over};
 use super::closeness::{harmonic, harmonic_weighted};
 use super::delta_stepping::Handover;
-use super::sampled_closeness::{adjacencies, over_pieces, Passes, BATCH, PARALLEL_MIN, PULL_SHARE};
+use super::sampled_closeness::PULL_SHARE;
+use super::sampled_closeness::{adjacencies, over_pieces, Nodes, Passes, BATCH, PARALLEL_MIN};
 use super::sampled_closeness::{NODE_CHUNK, SEEN, SHARED_SEARCH_MIN};
 use crate::parallel::*;
 use crate::topology::{Direction, EdgeMask, Topology};
@@ -160,23 +161,28 @@ fn unweighted_sums(
             passes.state[s as usize][SEEN].store(1 << i, Relaxed);
             passes.frontier[s as usize].store(1 << i, Relaxed);
         }
-        let mut list = batch.to_vec();
-        let mut touched = vec![list.clone()];
+        let mut list = Nodes::of(vec![batch.to_vec()]);
+        let mut touched = vec![Nodes::of(vec![batch.to_vec()])];
         let mut level = 1u64;
-        loop {
-            let edges = passes.edges_at(&list);
+        while list.len > 0 {
+            let (edges, pieces) = passes.by_edges(&list);
+            let parallel = edges.max(list.len) >= PARALLEL_MIN;
             let next = if edges > passes.edges / PULL_SHARE {
                 passes.pull(all)
             } else {
-                let parallel = edges.max(list.len()) >= PARALLEL_MIN;
-                over_pieces(&list, parallel, |piece| passes.push(piece))
+                over_pieces(&pieces, parallel, |piece| passes.push(piece))
             };
-            clear(&list, |v| passes.frontier[v].store(0, Relaxed));
-            if next.is_empty() {
+            over_pieces(&pieces, parallel, |piece| {
+                for &v in piece {
+                    passes.frontier[v as usize].store(0, Relaxed);
+                }
+                Vec::new()
+            });
+            if next.len == 0 {
                 break;
             }
             any = true;
-            touched.push(over_pieces(&next, next.len() >= PARALLEL_MIN, |piece| {
+            let commit = |piece: &[u32]| {
                 let first = passes.commit(piece, level);
                 for &v in piece {
                     let found = passes.frontier[v as usize].load(Relaxed).count_ones();
@@ -188,24 +194,26 @@ fn unweighted_sums(
                     );
                 }
                 first
-            }));
+            };
+            touched.push(over_pieces(
+                &next.pieces(),
+                next.len >= PARALLEL_MIN,
+                commit,
+            ));
             level += 1;
             list = next;
         }
         for nodes in &touched {
-            clear(nodes, |v| passes.state[v][SEEN].store(0, Relaxed));
+            over_pieces(&nodes.pieces(), nodes.len >= PARALLEL_MIN, |piece| {
+                for &v in piece {
+                    passes.state[v as usize][SEEN].store(0, Relaxed);
+                }
+                Vec::new()
+            });
         }
     }
     let sums = sums.into_par_iter().map(|x| f64::from_bits(x.into_inner()));
     (sums.collect(), any.then_some(1.0))
-}
-
-/// Run `reset` on every node of `list`.
-fn clear(list: &[u32], reset: impl Fn(usize) + Sync + Send) {
-    over_pieces(list, list.len() >= PARALLEL_MIN, |piece| {
-        piece.iter().for_each(|&v| reset(v as usize));
-        Vec::new()
-    });
 }
 
 /// [`unweighted_sums`] by weight. A distance of 0 adds nothing, as in the

@@ -60,6 +60,7 @@ mod linked;
 mod louvain;
 mod mixing;
 mod motifs;
+mod moving;
 mod multilevel;
 mod neighbor_agg;
 mod node_cut;
