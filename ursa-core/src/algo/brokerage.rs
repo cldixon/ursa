@@ -23,8 +23,8 @@
 //! - local efficiency searches the ego nets themselves, each tie of one found
 //!   once, over the oriented lists ([`Ego`]);
 //! - the weighted effective size is one long sum per node in the order of its
-//!   neighbours, so each tie of each ego net is found from both its ends
-//!   ([`Ties::each`]).
+//!   neighbours, so each tie of each ego net is needed at both its ends: found
+//!   in the shorter lists, and put in its place in the sum ([`Rows`]).
 //!
 //! All mark the neighbours of one node in a bitmap and look those of others up
 //! in it, `O(m^1.5)` in all at worst. Every sum of floats belongs to one node or
@@ -37,9 +37,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 
 use super::biconnected::{lowpoint, Lowpoint};
-use super::triangle::{common, lower_bound, undirected_view, Forward};
+use super::triangle::{lower_bound, undirected_view, Forward};
 use super::undirected::mutual_weights;
-use crate::blocks::Blocks;
+use crate::blocks::{for_each_task, Blocks};
 use crate::parallel::*;
 use crate::prefetch::prefetch;
 use crate::topology::{EdgeMask, Topology, UndirectedCsr};
@@ -47,53 +47,6 @@ use crate::topology::{EdgeMask, Topology, UndirectedCsr};
 /// How many nodes one task takes. Few, as the hubs, which
 /// cost the most, can be next to each other.
 const BLOCK: usize = 8;
-
-/// A list this many times longer than the marked one is searched for its
-/// entries, instead of read.
-const MARK_RATIO: usize = 16;
-
-/// Finds the ties between the neighbours of one node after another.
-#[derive(Default)]
-struct Ties {
-    near: Marks,
-    /// Of the nodes in `near`, their places among the current node's neighbours.
-    place: Vec<u32>,
-    shared: Vec<u32>,
-}
-
-impl Ties {
-    /// `hit(i, j, slot)` for every ordered pair of neighbours of `u` that are
-    /// joined: the `i`-th and the `j`-th, `slot` holding the second in the
-    /// list of the first. By `i`, then by `j`.
-    fn each(&mut self, adj: &UndirectedCsr, u: u32, mut hit: impl FnMut(usize, usize, usize)) {
-        let mine = adj.neighbors(u);
-        if mine.len() < 2 {
-            return;
-        }
-        let n = adj.offsets.len() - 1;
-        self.near.set(n, mine.iter().copied());
-        self.place.resize(n, 0);
-        for (j, &v) in mine.iter().enumerate() {
-            self.place[v as usize] = j as u32;
-        }
-        for (i, &v) in mine.iter().enumerate() {
-            ahead(adj, mine, i);
-            let (start, theirs) = (adj.offsets[v as usize] as usize, adj.neighbors(v));
-            if theirs.len() < MARK_RATIO * mine.len() {
-                for &k in self.near.gather(theirs, &mut self.shared) {
-                    let j = self.place[theirs[k as usize] as usize];
-                    hit(i, j as usize, start + k as usize);
-                }
-            } else {
-                common(mine, theirs, |j, k| {
-                    hit(i, j, start + k);
-                    true
-                });
-            }
-        }
-        self.near.clear(mine.iter().copied());
-    }
-}
 
 /// `f(u, scratch)` for each of the nodes `0..n`, in parallel, in order.
 fn each_with<S: Default + Send, T: Send>(
@@ -248,7 +201,12 @@ fn each_tie<N: Send, A>(
             scratch.about.push(about(from + i, v));
         }
         for (i, &v) in mine.iter().enumerate() {
-            ahead(adj, mine, i);
+            let offsets = |v| prefetch(&adj.offsets, v as usize);
+            whole_ahead(mine, i, offsets, |_, v| {
+                if adj.degree(v) <= mine.len() {
+                    fetch_first(adj.neighbors(v));
+                }
+            });
             let (start, theirs) = (adj.offsets[v as usize] as usize, adj.neighbors(v));
             if theirs.len() < 2 || !lower(adj, v, u as u32) {
                 continue;
@@ -307,16 +265,13 @@ pub fn effective_size(
 /// [`effective_size`] over the ties and their mutual weights.
 fn effective_size_by_ties((adj, m): (UndirectedCsr, Vec<f64>)) -> EffectiveSize {
     let strongest = per_node(&adj, &m, |m| m.iter().copied().fold(0.0, f64::max));
-    let size = each_with(adj.offsets.len() - 1, |u, ties: &mut Ties| {
+    let above = Above::of(&adj, &m);
+    let size = each_with(adj.offsets.len() - 1, |u, rows: &mut Rows| {
         let mine = &m[adj.offsets[u] as usize..adj.offsets[u + 1] as usize];
         if mine.is_empty() {
             return None;
         }
-        let near = adj.neighbors(u as u32);
-        let mut redundant = 0.0;
-        ties.each(&adj, u as u32, |v, q, slot| {
-            redundant += mine[q] * (m[slot] / strongest[near[v] as usize]);
-        });
+        let redundant = rows.redundant(&adj, &m, &strongest, &above, u as u32);
         Some(mine.len() as f64 - redundant / mine.iter().sum::<f64>())
     });
     let efficiency = size
@@ -325,6 +280,249 @@ fn effective_size_by_ties((adj, m): (UndirectedCsr, Vec<f64>)) -> EffectiveSize 
         .map(|(u, s)| s.map(|s| s / adj.degree(u as u32) as f64))
         .collect();
     EffectiveSize { size, efficiency }
+}
+
+/// Of each node with [`WAIT_LEAST`] ties or more, those to the nodes above it:
+/// of higher degree ([`lower`]). At most `sqrt(2 m)` per node, and side by side
+/// with their weights.
+struct Above {
+    offsets: Vec<u64>,
+    ends: Vec<u32>,
+    weights: Vec<f64>,
+}
+
+impl Above {
+    fn of(adj: &UndirectedCsr, m: &[f64]) -> Above {
+        let blocks = Blocks::of_offsets(&adj.offsets);
+        let is_above = |v: u32| move |w: &u32| lower(adj, v, *w);
+        let has_any = |v: &usize| adj.degree(*v as u32) >= WAIT_LEAST;
+        let mut offsets = Vec::with_capacity(adj.offsets.len());
+        offsets.push(0);
+        let counts = blocks.map(|nodes| {
+            let count = |v| adj.neighbors(v).iter().filter(|w| is_above(v)(w)).count();
+            let count = |v| if has_any(&v) { count(v as u32) } else { 0 };
+            nodes.map(|v| count(v) as u64).collect::<Vec<_>>()
+        });
+        for count in counts.iter().flatten() {
+            offsets.push(offsets.last().unwrap() + count);
+        }
+        let size = *offsets.last().unwrap() as usize;
+        let (mut ends, mut weights) = (vec![0; size], vec![0.0; size]);
+        let mut parts = Vec::new();
+        let (mut ends_left, mut weights_left) = (&mut ends[..], &mut weights[..]);
+        for nodes in blocks.ranges() {
+            let size = (offsets[nodes.end] - offsets[nodes.start]) as usize;
+            let (e, w);
+            (e, ends_left) = ends_left.split_at_mut(size);
+            (w, weights_left) = weights_left.split_at_mut(size);
+            parts.push((nodes, e, w));
+        }
+        for_each_task(parts, |(nodes, ends, weights)| {
+            let mut to = ends.iter_mut().zip(weights);
+            for v in nodes.filter(has_any) {
+                let first = adj.offsets[v] as usize;
+                for (&w, m) in adj.neighbors(v as u32).iter().zip(&m[first..]) {
+                    if is_above(v as u32)(&w) {
+                        let (end, weight) = to.next().expect("as many as were counted");
+                        (*end, *weight) = (w, *m);
+                    }
+                }
+            }
+        });
+        Above {
+            offsets,
+            ends,
+            weights,
+        }
+    }
+
+    /// The ends of `v`'s ties, ascending, and their weights.
+    fn ties(&self, v: u32) -> (&[u32], &[f64]) {
+        let list = self.offsets[v as usize] as usize..self.offsets[v as usize + 1] as usize;
+        (&self.ends[list.clone()], &self.weights[list])
+    }
+}
+
+/// Adds up what is redundant between the neighbours of one node `u` after
+/// another: over each neighbour `v`, a row, the neighbours `q` that `v` and `u`
+/// have in common.
+///
+/// A row is read from `v`'s list, which for most ties is the shorter one or not
+/// much longer. Where it is far longer the row waits, and is put together from
+/// the other side: a `q` whose list is read has `v` in it, and one that waits
+/// too is found with `v` in the list of the lower of the two ([`Above`]). The
+/// terms are then added up row by row, each in the order of `q`.
+#[derive(Default)]
+struct Rows {
+    near: Marks,
+    /// Of the nodes in `near`, their places among the neighbours of `u`.
+    place: Vec<u32>,
+    shared: Vec<u32>,
+    /// Of each neighbour of `u`, the number of its row among those that wait,
+    /// from 1, or 0.
+    row: Vec<u32>,
+    /// The terms of the rows that do not, in order, and how many each has.
+    terms: Vec<f64>,
+    counts: Vec<u32>,
+    /// The rows that wait, by the place of `q`: the weight of the tie between
+    /// `v` and `q`, and a bit where there is one. All bits are 0 between nodes.
+    /// Row 0 takes what belongs to none.
+    weights: Vec<f64>,
+    filled: Vec<u64>,
+}
+
+/// How many times longer than `u`'s list one is that is not read for `u`.
+const WAIT_RATIO: usize = 2;
+
+/// How many weights are asked for ahead of the one read: few of them are in
+/// one cache line, which makes them the most of what is read.
+const FETCHED: usize = 32;
+
+/// Brings the weights at the places `shared[some]` into cache.
+#[inline(always)]
+fn fetch_at(weights: &[f64], shared: &[u32], some: Range<usize>) {
+    let end = some.end.min(shared.len());
+    for &k in shared.get(some.start..end).unwrap_or_default() {
+        prefetch(weights, k as usize);
+    }
+}
+
+/// The least degree of a node whose row waits: less is soon read.
+const WAIT_LEAST: usize = 64;
+
+/// How many entries the rows that wait may have room for in all.
+const MOST_WAITING: usize = 1 << 21;
+
+impl Rows {
+    fn redundant(
+        &mut self,
+        adj: &UndirectedCsr,
+        m: &[f64],
+        strongest: &[f64],
+        above: &Above,
+        u: u32,
+    ) -> f64 {
+        let near = adj.neighbors(u);
+        if near.len() < 2 {
+            return 0.0;
+        }
+        let n = adj.offsets.len() - 1;
+        let mine = &m[adj.offsets[u as usize] as usize..][..near.len()];
+        self.near.set(n, near.iter().copied());
+        self.place.resize(n, 0);
+        for (i, &v) in near.iter().enumerate() {
+            self.place[v as usize] = i as u32;
+        }
+        self.row.clear();
+        self.row.resize(near.len(), 0);
+        let words = near.len().div_ceil(64);
+        let most_rows = MOST_WAITING / near.len();
+        let mut waiting = 0;
+        if !above.ends.is_empty() {
+            let least = WAIT_LEAST.max(WAIT_RATIO * near.len());
+            for (&v, row) in near.iter().zip(&mut self.row) {
+                if adj.degree(v) >= least && waiting + 1 < most_rows {
+                    waiting += 1;
+                    *row = waiting as u32;
+                }
+            }
+        }
+        if waiting > 0 {
+            let size = (waiting + 1) * near.len();
+            self.weights.resize(size.max(self.weights.len()), 0.0);
+            let size = (waiting + 1) * words;
+            self.filled.resize(size.max(self.filled.len()), 0);
+        }
+        self.terms.clear();
+        self.counts.clear();
+        let mut sum = 0.0;
+        for (i, &v) in near.iter().enumerate() {
+            let offsets = |v| prefetch(&adj.offsets, v as usize);
+            whole_ahead(near, i, offsets, |i, v| {
+                fetch_first(match self.row[i] {
+                    0 => adj.neighbors(v),
+                    _ => above.ties(v).0,
+                });
+            });
+            if self.row[i] != 0 {
+                let (theirs, weights) = above.ties(v);
+                let shared = self.near.gather(theirs, &mut self.shared);
+                fetch_at(weights, shared, 0..FETCHED);
+                for (at, &k) in shared.iter().enumerate() {
+                    fetch_at(weights, shared, at + FETCHED..at + FETCHED + 1);
+                    let j = self.place[theirs[k as usize] as usize] as usize;
+                    for (row, q) in [(self.row[i], j), (self.row[j], i)] {
+                        let row = row as usize;
+                        self.weights[row * near.len() + q] = weights[k as usize];
+                        self.filled[row * words + q / 64] |= 1 << (q % 64);
+                    }
+                }
+                continue;
+            }
+            let theirs = adj.neighbors(v);
+            let weights = &m[adj.offsets[v as usize] as usize..][..theirs.len()];
+            let shared = self.near.gather(theirs, &mut self.shared);
+            if shared.is_empty() && waiting == 0 {
+                continue;
+            }
+            let most = strongest[v as usize];
+            let place = &self.place[..];
+            fetch_at(weights, shared, 0..FETCHED);
+            let fetch = |at| fetch_at(weights, shared, at + FETCHED..at + FETCHED + 1);
+            // With none waiting, neither has this one to.
+            if waiting == 0 {
+                for (at, &k) in shared.iter().enumerate() {
+                    fetch(at);
+                    let j = place[theirs[k as usize] as usize] as usize;
+                    sum += mine[j] * (weights[k as usize] / most);
+                }
+                continue;
+            }
+            self.counts.push(shared.len() as u32);
+            let (word, bit) = (i / 64, 1u64 << (i % 64));
+            let (row, waiting) = (&self.row[..], &mut self.weights[..]);
+            let filled = &mut self.filled[..];
+            self.terms.extend(shared.iter().enumerate().map(|(at, &k)| {
+                fetch(at);
+                let j = place[theirs[k as usize] as usize] as usize;
+                let weight = weights[k as usize];
+                // Which wait is as good as random: no branch on it.
+                let row = row[j] as usize;
+                waiting[row * near.len() + i] = weight;
+                filled[row * words + word] |= bit;
+                mine[j] * (weight / most)
+            }));
+        }
+        self.near.clear(near.iter().copied());
+        if waiting == 0 {
+            return sum;
+        }
+
+        self.filled[..words].fill(0);
+        let mut terms = &self.terms[..];
+        let mut counts = self.counts.iter();
+        for (&v, &row) in near.iter().zip(&self.row) {
+            if row == 0 {
+                let count = *counts.next().expect("one per row read");
+                let (row, rest) = terms.split_at(count as usize);
+                row.iter().for_each(|term| sum += term);
+                terms = rest;
+                continue;
+            }
+            let most = strongest[v as usize];
+            let row = row as usize;
+            let weights = &self.weights[row * near.len()..][..near.len()];
+            let filled = &mut self.filled[row * words..][..words];
+            for (word, bits) in filled.iter_mut().enumerate() {
+                while *bits != 0 {
+                    let q = word * 64 + bits.trailing_zeros() as usize;
+                    sum += mine[q] * (weights[q] / most);
+                    *bits &= *bits - 1;
+                }
+            }
+        }
+        sum
+    }
 }
 
 /// [`effective_size`] without weights, over the lists of
@@ -459,7 +657,7 @@ fn effective_size_of(n: usize, ties: &Forward) -> EffectiveSize {
 /// there is no path. 0 for a node of fewer than two neighbours.
 ///
 /// The distances of one ego net take a breadth-first search from each
-/// neighbour, up to 512 of them run as one ([`batch_counts`]). Those of a hub
+/// neighbour, 512 of them run as one ([`batch_counts`]). Those of a hub
 /// of `d` neighbours with `e` ties between them cost up to `d e / 512` steps a
 /// level, less what the order of the searches saves, which on a graph with
 /// large hubs is still more than finding the ties.
@@ -548,6 +746,8 @@ impl Ego {
         self.degree.resize(k, 0);
         for (i, &r) in self.ranks.iter().enumerate() {
             self.place[r as usize] = i as u32;
+            let offsets = |r| prefetch(&ties.offsets, r as usize);
+            whole_ahead(&self.ranks, i, offsets, |_, r| fetch_first(ties.list(r)));
             // The higher ranks are those before it.
             let (first, above) = (self.found.len(), ties.list(r));
             if i * 16 < above.len() {
@@ -703,11 +903,11 @@ fn distance_counts(ego: &Ego) -> Vec<u64> {
         if ties == n * (n - 1) {
             add(vec![ties as u64]);
         } else if n <= 64 {
-            add(batch_counts::<1>(ego, part.clone(), 0, &mut rows));
+            add(batch_counts::<[u64; 1]>(ego, part.clone(), 0, &mut rows));
         } else {
             // A hub's batches are shared out too.
-            let batches = n.div_ceil(BATCH * 64);
-            each_of(batches, 1, |batch, rows: &mut Reach<BATCH>| {
+            let batches = n.div_ceil(Wide::SOURCES);
+            each_of(batches, 1, |batch, rows: &mut Reach<Wide>| {
                 batch_counts(ego, part.clone(), batch, rows)
             })
             .into_iter()
@@ -717,34 +917,110 @@ fn distance_counts(ego: &Ego) -> Vec<u64> {
     counts
 }
 
-/// How many words of sources are searched from at once.
-const BATCH: usize = 8;
+/// The sources of a batch, a bit each.
+trait Row: Copy + Send {
+    /// How many there are.
+    const SOURCES: usize;
+    const NONE: Self;
+    fn words(&self) -> &[u64];
+    fn words_mut(&mut self) -> &mut [u64];
+
+    /// Whether these are `all`.
+    #[inline(always)]
+    fn is(&self, all: &Self) -> bool {
+        // In line and with no branch: a comparison of slices is a call.
+        let both = self.words().iter().zip(all.words());
+        both.fold(0, |d, (a, b)| d | (a ^ b)) == 0
+    }
+
+    /// How many of `all` are not here.
+    #[inline(always)]
+    fn missing(&self, all: &Self) -> u32 {
+        let both = self.words().iter().zip(all.words());
+        both.map(|(a, b)| (b & !a).count_ones()).sum()
+    }
+}
+
+/// How many neighbours are read between looks at whether a row is full.
+const LOOK: usize = 8;
+
+/// Adds the sources in `rows[y - base]` to `row` for the nodes `y` in `near`,
+/// until all of `all` are there.
+#[inline(never)] // Inlined into the recursion it was measured to be slower.
+fn take<R: Row>(row: &mut R, all: &R, near: &[u32], rows: &[R], base: usize) {
+    for some in near.chunks(LOOK) {
+        if row.is(all) {
+            return;
+        }
+        for &y in some {
+            let theirs = rows[y as usize - base].words();
+            for (r, s) in row.words_mut().iter_mut().zip(theirs) {
+                *r |= s;
+            }
+        }
+    }
+}
+
+impl Row for [u64; 1] {
+    const SOURCES: usize = 64;
+    const NONE: Self = [0];
+    #[inline(always)]
+    fn words(&self) -> &[u64] {
+        self
+    }
+    #[inline(always)]
+    fn words_mut(&mut self) -> &mut [u64] {
+        self
+    }
+}
+
+/// As many sources as a cache line has bits, and one line.
+#[derive(Clone, Copy)]
+#[repr(align(64))]
+struct Wide([u64; 8]);
+
+impl Row for Wide {
+    const SOURCES: usize = 512;
+    const NONE: Self = Wide([0; 8]);
+    #[inline(always)]
+    fn words(&self) -> &[u64] {
+        &self.0
+    }
+    #[inline(always)]
+    fn words_mut(&mut self) -> &mut [u64] {
+        &mut self.0
+    }
+}
 
 /// How many levels of a search are kept side by side.
 const KEPT: usize = 4;
 
 /// What a batch works in.
-struct Reach<const W: usize> {
+struct Reach<R> {
     /// `rows[l][x]` is the sources within `l + 1` steps of node `x`, a bit
     /// each, for `l < made[x]`.
-    rows: [Vec<[u64; W]>; KEPT],
+    rows: [Vec<R>; KEPT],
     made: Vec<u8>,
-    all: [u64; W],
+    /// How many sources are farther from node `x` than those of the last level
+    /// that was counted.
+    left: Vec<u32>,
+    all: R,
 }
 
-impl<const W: usize> Default for Reach<W> {
+impl<R: Row> Default for Reach<R> {
     fn default() -> Self {
         Reach {
             rows: Default::default(),
             made: Vec::new(),
-            all: [0; W],
+            left: Vec::new(),
+            all: R::NONE,
         }
     }
 }
 
 /// How many ordered pairs of nodes of the component `part` are at distance 1, 2
-/// and so on, of those with an end in its `batch`-th `64 W` nodes and none in
-/// the batches before.
+/// and so on, of those with an end in its `batch`-th [`Row::SOURCES`] nodes and
+/// none in the batches before.
 ///
 /// The searches from the nodes of the batch, the sources, run at once, a bit of
 /// each node's row for each (Then et al., "The More the Merrier", 2014): a
@@ -754,51 +1030,58 @@ impl<const W: usize> Default for Reach<W> {
 /// hubs, for most. And as a pair needs to be found from one end only, the rows
 /// of the nodes before the batch, which are the hubs, are made only when
 /// another one asks for them.
-fn batch_counts<const W: usize>(
+fn batch_counts<R: Row>(
     ego: &Ego,
     part: Range<usize>,
     batch: usize,
-    reach: &mut Reach<W>,
+    reach: &mut Reach<R>,
 ) -> Vec<u64> {
     let (n, base) = (part.len(), part.start);
-    let from = batch * 64 * W;
-    let to = (from + 64 * W).min(n);
-    reach.all = [0; W];
+    let from = batch * R::SOURCES;
+    let to = (from + R::SOURCES).min(n);
+    reach.all = R::NONE;
     reach.made.clear();
     reach.made.resize(n, 1);
+    reach.left.clear();
+    reach.left.resize(n, (to - from) as u32);
     reach.rows[0].clear();
-    reach.rows[0].resize(n, [0; W]);
-    // The pairs yet to be found, and those at the current distance. A pair in
-    // the batch is found from both ends, another is counted for both.
-    let mut left = ((to - from) * (to - from - 1) + 2 * (to - from) * (n - to)) as u64;
-    let mut found = 0;
+    reach.rows[0].resize(n, R::NONE);
     for x in from..to {
         let (word, bit) = ((x - from) / 64, 1u64 << ((x - from) % 64));
-        reach.all[word] |= bit;
-        reach.rows[0][x][word] |= bit;
-        let near = ego.list(base + x);
-        for &y in near {
-            reach.rows[0][y as usize - base][word] |= bit;
+        reach.all.words_mut()[word] |= bit;
+        reach.rows[0][x].words_mut()[word] |= bit;
+        reach.left[x] -= 1;
+        for &y in ego.list(base + x) {
+            reach.rows[0][y as usize - base].words_mut()[word] |= bit;
+            reach.left[y as usize - base] -= 1;
         }
-        let before = |end: usize| near.partition_point(|&y| (y as usize) < base + end);
-        found += (before(to) - before(from) + 2 * (near.len() - before(to))) as u64;
     }
-    let count = |row: &[u64; W]| u64::from(row.iter().map(|w| w.count_ones()).sum::<u32>());
-    let times = |x: usize| if x < to { 1 } else { 2 };
-    let mut counts = vec![found];
-    left -= found;
+    // The pairs yet to be found. A pair in the batch is found from both ends,
+    // another is counted for both.
+    let pairs = |inside: u64, after: u64| inside + 2 * after;
+    let sum = |left: &[u32]| left.iter().map(|&l| u64::from(l)).sum::<u64>();
+    let all = pairs(
+        ((to - from) * (to - from - 1)) as u64,
+        ((to - from) * (n - to)) as u64,
+    );
+    let mut left = pairs(sum(&reach.left[from..to]), sum(&reach.left[to..]));
+    let mut counts = vec![all - left];
     // A component has no pair without a path.
     for level in 1..KEPT {
         if left == 0 {
             return counts;
         }
-        reach.rows[level].resize(n.max(reach.rows[level].len()), [0; W]);
-        let mut found = 0;
+        reach.rows[level].resize(n.max(reach.rows[level].len()), R::NONE);
+        let mut found = [0, 0];
         for x in from..n {
-            reach.make(ego, base, level, x);
-            let (now, then) = (&reach.rows[level][x], &reach.rows[level - 1][x]);
-            found += times(x) * (count(now) - count(then));
+            if reach.left[x] > 0 {
+                reach.make(ego, base, level, x);
+                let missing = reach.rows[level][x].missing(&reach.all);
+                found[usize::from(x >= to)] += u64::from(reach.left[x] - missing);
+                reach.left[x] = missing;
+            }
         }
+        let found = pairs(found[0], found[1]);
         counts.push(found);
         left -= found;
     }
@@ -806,22 +1089,23 @@ fn batch_counts<const W: usize>(
         return counts;
     }
     // A long way round: all rows, two levels at a time.
-    for x in 0..from {
+    for x in 0..n {
         reach.make(ego, base, KEPT - 1, x);
     }
     let [.., next, now] = &mut reach.rows;
     while left > 0 {
-        let mut found = 0;
+        let mut found = [0, 0];
         for x in 0..n {
             let mut row = now[x];
-            take(&mut row, &reach.all, ego.list(base + x), |y| {
-                &now[y as usize - base]
-            });
+            take(&mut row, &reach.all, ego.list(base + x), now, base);
             if x >= from {
-                found += times(x) * (count(&row) - count(&now[x]));
+                let missing = row.missing(&reach.all);
+                found[usize::from(x >= to)] += u64::from(reach.left[x] - missing);
+                reach.left[x] = missing;
             }
             next[x] = row;
         }
+        let found = pairs(found[0], found[1]);
         counts.push(found);
         left -= found;
         std::mem::swap(now, next);
@@ -829,52 +1113,28 @@ fn batch_counts<const W: usize>(
     counts
 }
 
-/// How many neighbours are read between looks at whether a row is full.
-const LOOK: usize = 8;
-
-/// Adds the rows of the nodes `near` to `row`, until it is `all`.
-#[inline]
-fn take<'a, const W: usize>(
-    row: &mut [u64; W],
-    all: &[u64; W],
-    near: &[u32],
-    of: impl Fn(u32) -> &'a [u64; W],
-) {
-    if row == all {
-        return;
-    }
-    for some in near.chunks(LOOK) {
-        for &y in some {
-            for (r, s) in row.iter_mut().zip(of(y)) {
-                *r |= s;
-            }
-        }
-        if row == all {
-            return;
-        }
-    }
-}
-
-impl<const W: usize> Reach<W> {
+impl<R: Row> Reach<R> {
     /// Makes the rows of node `x` of the component from `base` up to `level`,
     /// and those they need.
     fn make(&mut self, ego: &Ego, base: usize, level: usize, x: usize) {
+        let near = ego.list(base + x);
         while usize::from(self.made[x]) <= level {
             let level = usize::from(self.made[x]);
             let mut row = self.rows[level - 1][x];
-            for some in ego.list(base + x).chunks(LOOK) {
-                if row == self.all {
-                    break;
-                }
-                if level > 1 {
+            if level == 1 {
+                take(&mut row, &self.all, near, &self.rows[0], base);
+            } else {
+                for some in near.chunks(LOOK) {
+                    if row.is(&self.all) {
+                        break;
+                    }
                     for &y in some {
                         if usize::from(self.made[y as usize - base]) < level {
                             self.make(ego, base, level - 1, y as usize - base);
                         }
                     }
+                    take(&mut row, &self.all, some, &self.rows[level - 1], base);
                 }
-                let then = &self.rows[level - 1];
-                take(&mut row, &self.all, some, |y| &then[y as usize - base]);
             }
             self.rows[level][x] = row;
             self.made[x] += 1;
@@ -1094,6 +1354,47 @@ fn first_rows(
     rows
 }
 
+/// How many entries ahead a list is asked for: twelve cache lines.
+const LATER: usize = 192;
+
+/// Brings what is read some time after the `i`-th entry of a list into cache,
+/// for a scan so fast that the machine's own guess is short of it.
+#[inline]
+fn fetch_later(list: &[u32], i: usize) {
+    if i + LATER < list.len() {
+        prefetch(list, i + LATER);
+    }
+}
+
+/// [`ahead`] for lists that are read to the end: `offsets(v)`, then
+/// `list(place of v, v)`, for nodes of `nodes` some places after the `i`-th, by
+/// which each asks for what is to be read of `v`.
+#[inline(always)]
+fn whole_ahead(nodes: &[u32], i: usize, offsets: impl Fn(u32), list: impl Fn(usize, u32)) {
+    const OFFSETS: usize = 12;
+    const LISTS: usize = 6;
+    if i == 0 {
+        nodes.iter().take(OFFSETS).for_each(|&v| offsets(v));
+        let first = nodes.iter().enumerate().take(LISTS);
+        first.for_each(|(i, &v)| list(i, v));
+    }
+    if let Some(&v) = nodes.get(i + OFFSETS) {
+        offsets(v);
+    }
+    if let Some(&v) = nodes.get(i + LISTS) {
+        list(i + LISTS, v);
+    }
+}
+
+/// Brings the first entries of a list into cache, up to where
+/// [`fetch_later`] takes over.
+#[inline]
+fn fetch_first(list: &[u32]) {
+    for at in (0..list.len().min(LATER)).step_by(16) {
+        prefetch(list, at);
+    }
+}
+
 /// A set of nodes, a bit each. Empty between nodes.
 #[derive(Default)]
 struct Marks(Vec<u64>);
@@ -1121,9 +1422,12 @@ impl Marks {
     fn gather<'a>(&self, list: &[u32], places: &'a mut Vec<u32>) -> &'a [u32] {
         places.resize(list.len().max(places.len()), 0);
         let mut count = 0;
-        for (k, &v) in list.iter().enumerate() {
-            places[count] = k as u32;
-            count += usize::from(self.has(v));
+        for (some, first) in list.chunks(16).zip((0u32..).step_by(16)) {
+            fetch_later(list, first as usize);
+            for (k, &v) in (first..).zip(some) {
+                places[count] = k;
+                count += usize::from(self.has(v));
+            }
         }
         &places[..count]
     }
@@ -1911,7 +2215,78 @@ impl Detour {
 mod tests {
     use super::*;
     use crate::algo::edge_support;
+    use crate::algo::triangle::common;
     use std::collections::BTreeMap;
+
+    /// A list this many times longer than the marked one is searched for its
+    /// entries, instead of read.
+    const MARK_RATIO: usize = 16;
+
+    /// Finds the ties between the neighbours of one node after another.
+    #[derive(Default)]
+    struct Ties {
+        near: Marks,
+        /// Of the nodes in `near`, their places among the current node's neighbours.
+        place: Vec<u32>,
+        shared: Vec<u32>,
+    }
+
+    impl Ties {
+        /// `hit(i, j, slot)` for every ordered pair of neighbours of `u` that are
+        /// joined: the `i`-th and the `j`-th, `slot` holding the second in the
+        /// list of the first. By `i`, then by `j`.
+        fn each(&mut self, adj: &UndirectedCsr, u: u32, mut hit: impl FnMut(usize, usize, usize)) {
+            let mine = adj.neighbors(u);
+            if mine.len() < 2 {
+                return;
+            }
+            let n = adj.offsets.len() - 1;
+            self.near.set(n, mine.iter().copied());
+            self.place.resize(n, 0);
+            for (j, &v) in mine.iter().enumerate() {
+                self.place[v as usize] = j as u32;
+            }
+            for (i, &v) in mine.iter().enumerate() {
+                ahead(adj, mine, i);
+                let (start, theirs) = (adj.offsets[v as usize] as usize, adj.neighbors(v));
+                if theirs.len() < MARK_RATIO * mine.len() {
+                    for &k in self.near.gather(theirs, &mut self.shared) {
+                        let j = self.place[theirs[k as usize] as usize];
+                        hit(i, j as usize, start + k as usize);
+                    }
+                } else {
+                    common(mine, theirs, |j, k| {
+                        hit(i, j, start + k);
+                        true
+                    });
+                }
+            }
+            self.near.clear(mine.iter().copied());
+        }
+    }
+
+    /// [`effective_size`] as the sum it is defined to be, one row after the other.
+    fn effective_size_in_order((adj, m): (UndirectedCsr, Vec<f64>)) -> EffectiveSize {
+        let strongest = per_node(&adj, &m, |m| m.iter().copied().fold(0.0, f64::max));
+        let size = each_with(adj.offsets.len() - 1, |u, ties: &mut Ties| {
+            let mine = &m[adj.offsets[u] as usize..adj.offsets[u + 1] as usize];
+            if mine.is_empty() {
+                return None;
+            }
+            let near = adj.neighbors(u as u32);
+            let mut redundant = 0.0;
+            ties.each(&adj, u as u32, |v, q, slot| {
+                redundant += mine[q] * (m[slot] / strongest[near[v] as usize]);
+            });
+            Some(mine.len() as f64 - redundant / mine.iter().sum::<f64>())
+        });
+        let efficiency = size
+            .iter()
+            .enumerate()
+            .map(|(u, s)| s.map(|s| s / adj.degree(u as u32) as f64))
+            .collect();
+        EffectiveSize { size, efficiency }
+    }
 
     /// The mutual weights by the definition: `m[u][v]`.
     fn mutual(t: &Topology, w: Option<&[f64]>, mask: Option<&EdgeMask>) -> Vec<BTreeMap<u32, f64>> {
@@ -2008,10 +2383,56 @@ mod tests {
         for (t, mask) in crate::topology::tests::undirected_cases() {
             for mask in [None, Some(&mask)] {
                 let got = effective_size(&t, None, mask);
-                let want = effective_size_by_ties(mutual_weights(&t, None, mask));
+                let want = effective_size_in_order(mutual_weights(&t, None, mask));
                 assert_eq!(got, want, "{} nodes", t.n_nodes());
             }
         }
+    }
+
+    /// With weights the terms are found in another order, but added in that of
+    /// the definition: to the same bits, whether rows wait or not.
+    #[test]
+    fn weighted_effective_size_is_the_sum_in_order() {
+        let mut cases = crate::topology::tests::undirected_cases();
+        // Forty hubs, joined to each other and to many of the other nodes.
+        let (hubs, n) = (40, 3000);
+        let (mut src, mut dst) = (Vec::new(), Vec::new());
+        for v in 0..n {
+            for hub in (0..hubs).filter(|h| v % (h + 2) == 0 || v / hubs == *h) {
+                src.push(v);
+                dst.push(n - 1 - hub * 7);
+            }
+            src.push(v);
+            dst.push(v * 31 % n);
+        }
+        let mask = EdgeMask::from_bools(&vec![true; src.len()]);
+        cases.push((Topology::build(n as usize, src, dst), mask));
+        let mut waited = 0;
+        for (t, mask) in cases {
+            // Thirds, so that every sum is rounded.
+            let w: Vec<f64> = some_weights(&t).iter().map(|w| w / 3.0).collect();
+            for mask in [None, Some(&mask)] {
+                let (adj, m) = mutual_weights(&t, Some(&w), mask);
+                let strongest = per_node(&adj, &m, |m| m.iter().copied().fold(0.0, f64::max));
+                let above = Above::of(&adj, &m);
+                let mut rows = Rows::default();
+                for u in 0..t.n_nodes() as u32 {
+                    if adj.degree(u) > 1 {
+                        rows.redundant(&adj, &m, &strongest, &above, u);
+                        waited += rows.row.iter().filter(|r| **r > 0).count();
+                        assert!(rows.near.0.iter().all(|w| *w == 0));
+                    }
+                }
+                let got = effective_size(&t, Some(&w), mask);
+                let want = effective_size_in_order((adj, m));
+                let bits = |s: &EffectiveSize| -> Vec<Option<u64>> {
+                    let all = s.size.iter().chain(&s.efficiency);
+                    all.map(|x| x.map(f64::to_bits)).collect()
+                };
+                assert_eq!(bits(&got), bits(&want), "{} nodes", t.n_nodes());
+            }
+        }
+        assert!(waited > 1000, "{waited} rows waited");
     }
 
     /// Distances from `s` in the graph `near`, over the nodes `keep` allows

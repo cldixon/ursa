@@ -322,6 +322,18 @@ impl Counted {
             self.streamed.load(Ordering::Relaxed),
         )
     }
+
+    /// The build is over, and what it read is not counted from here on: a
+    /// build that relabels lets go of the rows it kept and streams them back
+    /// once, for its scatter (URSA-231); one that does not reads nothing.
+    fn built(&self, order: NodeOrder) {
+        let once = match order {
+            NodeOrder::InDegree => self.rows.len(),
+            NodeOrder::AsGiven => 0,
+        };
+        assert_eq!(self.reads(), (0, once), "{order:?}");
+        self.streamed.store(0, Ordering::Relaxed);
+    }
 }
 
 fn counted(n: u32, (s, d): &(Vec<u32>, Vec<u32>), order: NodeOrder) -> (Topology, Arc<Counted>) {
@@ -333,6 +345,7 @@ fn counted(n: u32, (s, d): &(Vec<u32>, Vec<u32>), order: NodeOrder) -> (Topology
     let t = Topology::build_with_rows(n as usize, s.clone(), d.clone(), order, &mut |_| {
         Some(Arc::clone(&kept) as Arc<dyn RowSource>)
     });
+    source.built(order);
     (t, source)
 }
 
@@ -375,6 +388,8 @@ fn counted_with_targets(
         .unwrap()
         .take()
         .expect("the targets were kept");
+    sources.built(order);
+    targets.built(order);
     (t, sources, targets)
 }
 
@@ -571,4 +586,39 @@ fn a_spill_that_cannot_be_written_is_an_error_and_the_ids_stay_in_memory() {
     assert!(t.out().edge_ids.is_built());
     let eager = build(500, &rows, NodeOrder::InDegree, Ids::Eager);
     assert_eq!(t.out().edge_ids, eager.out().edge_ids);
+}
+
+/// The ends of the rows read a range at a time are the rows built from,
+/// whether they are read back or taken from the adjacency, in both layouts
+/// (URSA-231).
+#[test]
+fn row_ends_read_in_ranges_are_the_rows() {
+    let m = 150_000;
+    for sorted in [false, true] {
+        let given = rows(3_000, m, 23, sorted);
+        for order in [NodeOrder::AsGiven, NodeOrder::InDegree] {
+            for &ids in LAZY.iter().chain(&[Ids::Eager]) {
+                for compressed in [false, true] {
+                    let mut t = build(3_000, &given, order, ids);
+                    if compressed {
+                        t = t.compressed(Some(Arc::new(given.1.clone())));
+                    }
+                    let what = format!("{sorted} {order:?} {ids:?} {compressed}");
+                    let reader = t.out().row_ends_reader();
+                    assert_eq!(reader.len(), m, "{what}");
+                    let whole = t.out().row_ends();
+                    for (lo, hi) in [(0, 0), (0, 1), (7, 70_000), (70_000, m)] {
+                        let (s, d) = reader.read(lo..hi);
+                        assert!(*s == whole.0[lo..hi] && *d == whole.1[lo..hi], "{what}");
+                        let same = |ends: &[u32], given: &[u32]| {
+                            let mut ends = ends.iter().map(|&v| t.original_id(v));
+                            given.iter().all(|&o| ends.next() == Some(o))
+                        };
+                        assert!(same(&s, &given.0[lo..hi]), "{what}");
+                        assert!(same(&d, &given.1[lo..hi]), "{what}");
+                    }
+                }
+            }
+        }
+    }
 }

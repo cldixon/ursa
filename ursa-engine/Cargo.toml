@@ -76,6 +76,10 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs", "mm"] }
 
+# malloc_trim, for the memory an index build has freed (`src/freed_memory.rs`).
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tokio ={ version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 tempfile = "3"

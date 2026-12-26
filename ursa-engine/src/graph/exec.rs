@@ -108,6 +108,7 @@ use datafusion::physical_plan::{
 use datafusion::physical_planner::{ExtensionPlanner, PhysicalPlanner};
 use futures::{FutureExt, TryStreamExt};
 use ursa_core::catalog::Call;
+use ursa_core::topology::RowEndsReader;
 use ursa_core::{EdgeInterner, EdgeMask, IdError, IdMap, NodeOrder, RowSource, Topology};
 
 use super::id_batches::{concat_wide, id_error};
@@ -132,6 +133,7 @@ use super::times;
 use super::traversal::{self, NodeLabels, Traversal, TraversalParam, TraversalParamType};
 use super::triangles::{TriangleExec, TriangleNode};
 use super::walk_count::{WalkCountExec, WalkCountNode};
+use crate::freed_memory::FreedMemory;
 use crate::notices::{self, NoticeLevel, Notifier};
 use crate::options::IndexLayout;
 use crate::planner_fixes::plan_union_schema;
@@ -2658,6 +2660,7 @@ async fn read_aligned(
         ),
     };
     let mut batches = InOrder::new(&plan, context);
+    let mut freed = FreedMemory::default();
     while let Some(batch) = batches.next().await {
         let mut batch = batch?;
         let mut src = cast(batch.column(weighted.source), id_type)?;
@@ -2682,7 +2685,11 @@ async fn read_aligned(
             return Ok(false);
         }
         weights.push(&batch);
+        let read = batch.num_rows();
+        drop((batch, src, dst));
+        freed.read(read);
     }
+    freed.done();
     Ok(rows.complete())
 }
 
@@ -2935,6 +2942,12 @@ fn relabelled(
     let order = match build.relabel && source.len() >= RELABEL_MIN_EDGES {
         true => NodeOrder::InDegree,
         false => NodeOrder::AsGiven,
+    };
+    // The nodes are renumbered below, which leaves the table the ids were
+    // interned through behind: let it go before the build's peak.
+    let ids = match order {
+        NodeOrder::InDegree => ids.without_table(),
+        NodeOrder::AsGiven => ids,
     };
     // The phases after the last row, said at `ursa.notices = 'all'`
     // (URSA-39). The spill of edge rows happens inside the topology's build.
@@ -3364,6 +3377,7 @@ fn intern_edges(
     // was interning (the rest is waiting for the scan to bring rows).
     let phases = phase_clock(notifier);
     let mut interning = Duration::ZERO;
+    let mut freed = FreedMemory::default();
     while let Some(chunk) = rx.blocking_recv() {
         if !side.take_nodes(false).map_err(error)? {
             return Ok(None);
@@ -3373,6 +3387,9 @@ fn intern_edges(
                 let pushed = phase_clock(notifier);
                 side.push(src.as_ref(), dst.as_ref()).map_err(error)?;
                 interning += pushed.map_or(Duration::ZERO, |p| p.elapsed());
+                let rows = src.len();
+                drop((src, dst));
+                freed.read(rows);
             }
             Chunk::End(reader) => {
                 if !side.take_nodes(true).map_err(error)? {
@@ -3394,6 +3411,7 @@ fn intern_edges(
                     });
                 }
                 let interner = side.interner.take().expect("the node set is taken in");
+                freed.done();
                 return Ok(Some(finish_index(interner, id_type, notifier, build)));
             }
             Chunk::Nodes(_) | Chunk::NodesDone => {
@@ -3582,21 +3600,18 @@ async fn build_streamed_with(
 /// built from, in order.
 struct RowCheck<'a> {
     index: &'a GraphIndex,
-    /// Each row's endpoints as dense ids, from the CSR and its row
-    /// permutation.
-    source: Vec<u32>,
-    destination: Vec<u32>,
+    /// Each row's endpoints as dense ids, read a chunk at a time where the
+    /// build kept them, or else from the CSR and its row permutation.
+    ends: RowEndsReader,
     /// Rows checked so far.
     start: usize,
 }
 
 impl<'a> RowCheck<'a> {
     fn new(index: &'a GraphIndex) -> Self {
-        let (source, destination) = index.topology.out().row_ends();
         Self {
             index,
-            source,
-            destination,
+            ends: index.topology.out().row_ends_reader(),
             start: 0,
         }
     }
@@ -3605,12 +3620,12 @@ impl<'a> RowCheck<'a> {
     /// compared on their own, so no column of every row's ids is made.
     fn check(&mut self, src: &ArrayRef, dst: &ArrayRef) -> Result<bool> {
         let rows = self.start..self.start + src.len();
-        if rows.end > self.source.len() {
+        if rows.end > self.ends.len() {
             return Ok(false);
         }
         self.start = rows.end;
-        Ok(self.same(&self.source[rows.clone()], src)?
-            && self.same(&self.destination[rows], dst)?)
+        let (source, destination) = self.ends.read(rows);
+        Ok(self.same(&source, src)? && self.same(&destination, dst)?)
     }
 
     /// Whether `column` is the ids of `nodes`: in halves where they do not
@@ -3631,7 +3646,7 @@ impl<'a> RowCheck<'a> {
 
     /// Whether every row of the index has been checked.
     fn complete(&self) -> bool {
-        self.start == self.source.len()
+        self.start == self.ends.len()
     }
 }
 

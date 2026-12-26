@@ -23,6 +23,7 @@ mod duckdb_functions;
 pub mod error;
 mod file_table;
 pub mod foreign_keys;
+mod freed_memory;
 mod geo_functions;
 pub mod graph;
 pub mod hive;

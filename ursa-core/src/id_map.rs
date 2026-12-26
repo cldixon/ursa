@@ -2942,6 +2942,25 @@ impl IdMap {
         }
     }
 
+    /// This map without the table its ids were interned through, as a stored
+    /// index reads one back ([`Self::from_stored_ids`]): a lookup table is
+    /// built the first time an id is looked up. For an index build, which
+    /// looks no id up between the last edge and [`Self::reordered`], so the
+    /// table (5 to 10 bytes a string id) is not held while the adjacency is
+    /// built (URSA-231).
+    pub fn without_table(mut self) -> IdMap {
+        self.freeze();
+        match self {
+            IdMap::Int64 { .. } => {
+                IdMap::from_stored_ids(self.user_id_array(), None).expect("a map's ids are a map")
+            }
+            IdMap::Utf8 { ids, id_array } => IdMap::Utf8 {
+                ids: StrIds::stored(ids.store, None),
+                id_array,
+            },
+        }
+    }
+
     /// Whether the ids of `rows` fit one `Utf8` column that is given out: at
     /// most 2 GiB of them, or one row. Integer ids always do.
     pub fn ids_fit(&self, rows: Nodes<'_>) -> bool {
@@ -4190,6 +4209,22 @@ mod tests {
             map.dense_from_array(missing.as_ref()).unwrap(),
             vec![None, None, None]
         );
+    }
+
+    #[test]
+    fn a_map_without_its_table_finds_and_reorders_the_same_ids() {
+        for ids in stored_columns(5_000) {
+            let map = IdMap::from_user_ids(&ids).unwrap();
+            let bare = map.clone().without_table();
+            assert_eq!(&bare.user_id_array(), &map.user_id_array());
+            assert_finds_every_id(&bare, &ids);
+            let order: Vec<u32> = (0..ids.len() as u32).rev().collect();
+            let bare = map.clone().without_table().reordered(&order);
+            assert_eq!(
+                &bare.user_id_array(),
+                &map.reordered(&order).user_id_array()
+            );
+        }
     }
 
     #[test]
