@@ -5,14 +5,11 @@ drop NULL ends, self-loops and duplicate edges (keeping the smallest weight),
 and edges to ids missing from the node list, and write to ``--out``:
 
 - ``edges.parquet``: ``src``, ``dst`` (int64), sorted, and ``weight`` if any.
-  Read by Ursa, DuckDB and DuckPGQ.
 - ``nodes.parquet``: ``id`` (int64), sorted.
-- ``dense.npz``: ``src``, ``dst`` as int32 indices into ``ids``, and ``weight``.
-  Read by the graph libraries; GAP's own files are made from it.
 - ``meta.json``: counts, what was dropped, the source node, the options.
 
-The first and third files are what ``benchmarks/compare/prep.py`` writes, so
-that directory's ``compare.py`` can read the result too. The time this takes is
+Every engine starts from these files, on its own clock, except GAP, which reads
+only its own format: its files are made from these. Cleaning the edge list is
 charged to no engine. Usage::
 
     python prep.py --edges datasets/karate_edges.csv --undirected --weights synthetic \\
@@ -108,12 +105,10 @@ def prepare(
         raise SystemExit(f"prep.py: --source {source} is not a node")
 
     cols = {"src": ids[s], "dst": ids[d]}
-    dense = {"src": s.astype(np.int32), "dst": d.astype(np.int32), "ids": ids}
     if w is not None:
-        cols["weight"] = dense["weight"] = w
+        cols["weight"] = w
     pq.write_table(pa.table(cols), out / "edges.parquet")
     pq.write_table(pa.table({"id": ids}), out / "nodes.parquet")
-    np.savez(out / "dense.npz", **dense)
     meta = {
         "source": origin,
         "n": len(ids),

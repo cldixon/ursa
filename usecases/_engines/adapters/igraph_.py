@@ -32,8 +32,8 @@ def version() -> str:
 
 def ingest(graph: Graph, algo: str):
     if algo in cell.ALGOS:
-        return cell.ingest("igraph", graph.path, algo)[0]
-    g = cell.ingest("igraph", graph.path, "degree")[0]
+        return cell.ingest("igraph", graph.path, algo, graph.dense)[0]
+    g = cell.ingest("igraph", graph.path, "degree", graph.dense)[0]
     if algo == "sssp":
         g.es["weight"] = graph.dense["weight"].tolist()
     return g

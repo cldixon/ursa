@@ -19,6 +19,7 @@ As a library, from a use case's ``compare.py`` (see README.md)::
 
 Every record has ``status`` (``ok``, ``unsupported``, ``error``, ``timeout`` or
 ``memory``), and when ``ok`` the clocks ``end_to_end_s`` and ``kernel_s``.
+``compare`` adds ``loaded_s`` (see ``loaded``).
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import os
 import re
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -309,7 +311,9 @@ def _ursa(algo: str, graph: Path, limits: Limits) -> tuple[dict, Answer | None]:
         query = query.replace("{source}", str(source))
     with tempfile.TemporaryDirectory(prefix="ursa-engines-") as work:
         w = Path(work)
-        lines = [f"SET threads = {limits.threads};", ".timer on", setup]
+        # Without the cache the second run would only read the first one's answer back.
+        lines = [f"SET threads = {limits.threads};", "SET ursa.result_cache = false;"]
+        lines += [".timer on", setup]
         lines += [f"COPY ({query}) TO '{(w / f'{i}.parquet').as_posix()}';" for i in (1, 2)]
         (w / "run.sql").write_text("\n".join(lines).replace("{graph}", graph.as_posix()))
         r = limits.run([limits.ursa, "--no-init", "--format", "csv", "-f", str(w / "run.sql")])
@@ -367,23 +371,62 @@ def pin_note(rec: dict) -> str:
     return f"version {got}, pinned {want}" if want and got and got != want else ""
 
 
+def loaded(rec: dict) -> float:
+    """Seconds with the graph loaded, by one rule for every engine: the second run
+    in the process. Ursa's first run builds its index, and the others' first run
+    starts their threads. A first run over ``warm_limit`` stands in for a second."""
+    warm = rec.get("warm_s")
+    return rec["kernel_s"] if warm is None else warm
+
+
+def middle(runs: list[dict]) -> dict:
+    """One record for a cell that ran several times: the median of each clock. A
+    run that failed or gave a different answer is the cell's result."""
+    for r in runs:
+        if r["status"] != "ok" or r.get("correct") is False:
+            return {**r, "runs": len(runs)}
+    clocks = {}
+    for k in ("ingest_s", "read_s", "kernel_s", "end_to_end_s", "warm_s", "process_s"):
+        if None not in (seen := [r.get(k) for r in runs]):
+            clocks[k] = statistics.median(seen)
+    clocks["loaded_s"] = statistics.median(map(loaded, runs))
+    peak = max(r["peak_rss_bytes"] for r in runs)
+    each = [{"loaded_s": loaded(r), "end_to_end_s": r["end_to_end_s"]} for r in runs]
+    return {**runs[0], **clocks, "peak_rss_bytes": peak, "runs": len(runs), "each": each}
+
+
 def compare(
-    graph: Path, engines: list[str], algos: list[str], limits: Limits, say=print
+    graph: Path, engines: list[str], algos: list[str], limits: Limits, say=print, runs: int = 1
 ) -> list[dict]:
-    """Every cell, one at a time, Ursa first; a record each, checked."""
+    """Every cell, one at a time; a record each, checked. With ``runs``, the engines
+    take turns, so that a slow spell of the machine falls on all of them, and each
+    turn is a new process. A cell that fails is not run again."""
     check, rows = Checker(graph), []
     for algo in algos:
-        rec, want = algorithm("ursa", algo, graph, limits)
-        rows.append(rec)
-        say(line(rec))
-        for engine in engines:
-            rec, got = algorithm(engine, algo, graph, limits)
-            if got is not None and want is not None:
-                rec["correct"], rec["check"] = check(algo, want, got)
-            if note := pin_note(rec):
-                rec["note"] = note
-            rows.append(rec)
-            say(line(rec))
+        seen: dict[str, list[dict]] = {e: [] for e in ("ursa", *engines)}
+        want = None
+        for turn in range(runs):
+            for engine, before in seen.items():
+                if len(before) < turn or (before and before[-1]["status"] != "ok"):
+                    continue
+                rec = {"engine": engine, "algo": algo}
+                try:
+                    rec, got = algorithm(engine, algo, graph, limits)
+                    if engine == "ursa":
+                        want = want or got
+                    elif got is not None and want is not None:
+                        rec["correct"], rec["check"] = check(algo, want, got)
+                except MemoryError as e:
+                    # Making GAP's files and checking answers happen here, in NumPy.
+                    why = "check" if rec.get("status") else "run"
+                    note = f"no memory left to {why} it, outside the engine: {e}"
+                    rec = {**rec, "status": "memory", "note": note}
+                if note := pin_note(rec):
+                    rec["note"] = note
+                before.append(rec)
+        for before in seen.values():
+            rows.append(middle(before))
+            say(line(rows[-1]))
     return rows
 
 
@@ -407,7 +450,7 @@ def line(r: dict) -> str:
     head = f"{r['algo']:14} {r['engine']:10} {r['status']:11}"
     if r["status"] == "ok":
         verdict = {True: "pass ", False: "FAIL ", None: ""}[r.get("correct")] + r.get("check", "")
-        return f"{head} {secs(r['end_to_end_s']):>8} {secs(r['kernel_s']):>8}  {verdict}"
+        return f"{head} {secs(r['end_to_end_s']):>8} {secs(r['loaded_s']):>8}  {verdict}"
     why = (r.get("note") or r.get("error") or "").splitlines()
     return f"{head} {why[-1][:150] if why else ''}"
 
@@ -422,9 +465,10 @@ def summary_md(meta: dict, rows: list[dict]) -> str:
         + (f", {meta['mem_limit_gb']} GB" if meta["mem_limit_gb"] else ""),
         "- Versions: " + ", ".join(f"{k} {v}" for k, v in meta["versions"].items()),
         "",
-        "Seconds. End to end: files to answer. Kernel: the graph already loaded.",
+        "Seconds. End to end: files to answer. Loaded: a second run, with the graph in memory."
+        + (f" The middle of {meta['runs']} runs." if meta["runs"] > 1 else ""),
         "",
-        "| Algorithm | Engine | End to end | Kernel | Peak RSS (GB) | Against Ursa |",
+        "| Algorithm | Engine | End to end | Loaded | Peak RSS (GB) | Against Ursa |",
         "|---|---|---:|---:|---:|---|",
     ]
     notes: dict[str, list[str]] = {}
@@ -434,7 +478,7 @@ def summary_md(meta: dict, rows: list[dict]) -> str:
             mem = f"{r['peak_rss_bytes'] / 1e9:.2f}"
             verdict = {True: "pass: ", False: "**FAIL**: ", None: ""}[r.get("correct")]
             verdict += r.get("check", "") or ("reference" if r["engine"] == "ursa" else "")
-            clocks = f" {secs(r['end_to_end_s'])} | {secs(r['kernel_s'])} | {mem} |"
+            clocks = f" {secs(r['end_to_end_s'])} | {secs(r['loaded_s'])} | {mem} |"
             out.append(f"{name}{clocks} {verdict} |")
         else:
             out.append(f"{name} **{r['status']}** | | | |")
@@ -460,6 +504,7 @@ def main() -> int:
     ap.add_argument("--mem-limit-gb", type=float, default=0, help="per cell (0: none)")
     ap.add_argument("--threads", type=int, default=os.cpu_count())
     ap.add_argument("--warm-limit", type=float, default=60)
+    ap.add_argument("--runs", type=int, default=1, help="of each cell; the middle one counts")
     ap.add_argument("--source", type=int, help="start node of bfs, reach and sssp")
     a = ap.parse_args()
     engines = [e for e in a.engines.split(",") if e]
@@ -477,10 +522,11 @@ def main() -> int:
         source=a.source,
     )
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    rows = compare(a.graph, engines, algos, limits, say=lambda s: print(s, flush=True))
+    say = lambda s: print(s, flush=True)  # noqa: E731
+    rows = compare(a.graph, engines, algos, limits, say, a.runs)
     meta = json.loads((a.graph / "meta.json").read_text())
     meta.update(graph=a.graph.name, started=started, host=host_info())
-    meta.update(threads=a.threads, timeout=a.timeout, mem_limit_gb=a.mem_limit_gb)
+    meta.update(threads=a.threads, timeout=a.timeout, mem_limit_gb=a.mem_limit_gb, runs=a.runs)
     meta["versions"] = {r["engine"]: r["version"] for r in rows if r.get("version")}
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "results.json").write_text(json.dumps({"meta": meta, "cells": rows}, indent=2) + "\n")

@@ -42,22 +42,6 @@ def version() -> str:
     return PINS["gap"]["describe"]
 
 
-def dense_from_parquet(path: Path) -> dict[str, np.ndarray]:
-    """The dense arrays, from ``dense.npz`` or else from ``edges.parquet`` itself."""
-    if (path / "dense.npz").exists():
-        return Graph(path).dense
-    import pyarrow.parquet as pq
-
-    t = pq.read_table(path / "edges.parquet")
-    cols = {c: t.column(c).to_numpy() for c in t.column_names}
-    if (path / "nodes.parquet").exists():
-        ids = np.unique(pq.read_table(path / "nodes.parquet").column("id").to_numpy())
-    else:
-        ids = np.unique(np.concatenate([cols["src"], cols["dst"]]))
-    cols["src"], cols["dst"] = np.searchsorted(ids, cols["src"]), np.searchsorted(ids, cols["dst"])
-    return {**cols, "ids": ids}
-
-
 def _csr(n: int, a: np.ndarray, b: np.ndarray, w: np.ndarray | None) -> list[bytes]:
     """The offsets and sorted neighbours of ``a``, as GAP lays them out."""
     order = np.lexsort((b, a))
@@ -76,7 +60,7 @@ def convert(graph: Graph, algo: str) -> Path:
     out = graph.path / f"gap.{kind}"
     if out.exists():
         return out
-    z = dense_from_parquet(graph.path)
+    z = graph.dense
     s, d, n, w = z["src"].astype(np.int64), z["dst"].astype(np.int64), len(z["ids"]), None
     directed = True
     if algo == "sssp":

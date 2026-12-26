@@ -49,9 +49,10 @@ def supports(engine: str, algo: str) -> bool:
 # --- ingest -----------------------------------------------------------------
 
 
-def ingest(engine: str, graph: Path, algo: str):
-    """Build the engine's graph handle; returns (handle, n, ids)."""
-    z = np.load(graph / "dense.npz")
+def ingest(engine: str, graph: Path, algo: str, dense: dict[str, np.ndarray] | None = None):
+    """Build the engine's graph handle; returns (handle, n, ids). ``dense`` stands
+    in for ``dense.npz`` where a caller reads its own files (``usecases/_engines``)."""
+    z = dense if dense is not None else np.load(graph / "dense.npz")
     src, dst, ids = z["src"], z["dst"], z["ids"]
     n = len(ids)
     undirected = algo in ("triangles", "louvain")

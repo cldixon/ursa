@@ -59,23 +59,28 @@ $py usecases/_engines/engines.py --graph /tmp/engines/karate --out /tmp/engines/
     --python $py --ursa target/release/ursa
 ```
 
-`prep.py` writes the one input that every engine reads, and its time is charged to none of them. `engines.py` runs one cell at a time, writes `results.json` and `summary.md`, and exits 1 if an engine failed or disagreed with Ursa. `synth.py` makes a graph of any size to test with. Limits: `--timeout`, `--mem-limit-gb`, `--threads`.
+`prep.py` cleans the edge list and writes the Parquet files that every engine starts from. Its time is charged to none of them. `engines.py` runs one cell at a time, writes `results.json` and `summary.md`, and exits 1 if an engine failed or disagreed with Ursa. `synth.py` makes a graph of any size to test with. Limits: `--timeout`, `--mem-limit-gb`, `--threads`. `--runs 3` for times to compare.
 
 ## The two clocks
 
-- **End to end**: files on disk to the answer in memory.
-- **Kernel**: the algorithm alone, with the graph already loaded.
+- **End to end**: the Parquet files on disk to the answer in memory.
+- **Loaded**: the same question again in the same process, with the graph in memory.
 
-They cover slightly different work per engine:
+Every engine reads the same `edges.parquet` and `nodes.parquet`. What each clock covers:
 
-| Engine | End to end | Kernel |
+| Engine | End to end | Loaded |
 |---|---|---|
-| Python libraries, NetworKit | read arrays, build the graph, run, answer as NumPy arrays | run, answer as NumPy arrays |
-| DuckDB, DuckPGQ | load Parquet into tables, run the query, fetch | run the query, fetch |
+| Python libraries, NetworKit | read the Parquet files, number the nodes from 0, build the graph, run, answer as NumPy arrays | run, answer as NumPy arrays |
+| DuckDB, DuckPGQ | load the files into tables, run the query, fetch | run the query, fetch |
 | GAP | empty: it reads files of its own, made by our converter (`convert_s`) | the kernel's own call, nothing else |
-| Ursa | define the graph over the Parquet files and answer, index build included, answer written to Parquet | the same statement again, with the index in memory |
+| Ursa | define the graph over the files and answer, index build included, answer written to Parquet | the same statement again, answer written to Parquet |
 
-Imports and process start are in neither clock; `process_s` has them. Ursa's clocks come from its `.timer`, which counts in milliseconds, so very small graphs show 0.
+What keeps them fair:
+
+- **Loaded is the second run, for every engine.** Ursa's first run builds its index, and the others' first run starts their threads. `kernel_s` has the first run and `warm_s` the second; `loaded_s` picks by this rule. A first run of more than `--warm-limit` seconds (60) stands in for the second, except in Ursa, which always runs twice.
+- **Ursa's result cache is off** (`SET ursa.result_cache = false`, so Ursa 0.18 or later). With it, the second run would read the first one's answer back and compute nothing.
+- **`--runs 3`** runs each cell three times, each in a new process, the engines taking turns, and reports the middle time of each clock. One failure or one wrong answer is the cell's result.
+- Imports and process start are in neither clock; `process_s` has them. Ursa's clocks come from its `.timer`, which counts in milliseconds, so on very small graphs its loaded times are only roughly right.
 
 ## Use it from a use case's `compare.py`
 
@@ -89,7 +94,7 @@ limits = engines.Limits(python=a.python, ursa=a.ursa, timeout=a.timeout)
 **A standard algorithm.** Prepare the graph, then compare. `engines.compare` runs Ursa too and checks each answer:
 
 ```python
-rows = engines.compare(graph_dir, ["networkit", "gap"], ["pagerank", "wcc"], limits)
+rows = engines.compare(graph_dir, ["networkit", "gap"], ["pagerank", "wcc"], limits, runs=3)
 ```
 
 `engines.algorithm(engine, algo, graph_dir, limits)` runs one cell and returns `(record, (ids, values))`.

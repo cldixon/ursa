@@ -20,9 +20,9 @@ def version() -> str:
 
 def ingest(graph: Graph, algo: str):
     if algo in cell.ALGOS:
-        return cell.ingest("networkx", graph.path, algo)[0]
+        return cell.ingest("networkx", graph.path, algo, graph.dense)[0]
     if algo == "triangle_count":
-        return cell.ingest("networkx", graph.path, "triangles")[0]
+        return cell.ingest("networkx", graph.path, "triangles", graph.dense)[0]
     import networkx as nx
 
     s, d = graph.edges(algo)

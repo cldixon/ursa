@@ -2,7 +2,11 @@
 
 `compare.py` puts every question to Ursa and to up to three others, and checks
 each whole answer, in order, against Ursa's. Each cell is its own process with
-a time limit.
+a time limit, and runs three times on each of two clocks (`--runs`):
+
+- **From files**: a new session that has only the Parquet files, to the answer.
+- **Loaded**: the tables in memory or in a database file, and the second run of
+  the query in one session. Ursa's result cache is off (this needs 0.18).
 
 - **DuckDB, plain SQL** (`duckdb/`): recursive queries and joins, no graph
   syntax. This is the correctness check. A difference fails the run.
@@ -78,6 +82,7 @@ no answer differed, and 3 of the 195 runs hung (BI10, see
   cost, so costs are compared. Where NetworkX runs, each of Ursa's paths is
   also checked to be made of real edges that add up to its cost. On the sample
   three routes tie at the lowest cost, 116.
-- **Times.** Ursa's time is a whole process that reads Parquet. DuckDB and
-  DuckPGQ run on tables already loaded into a database file, and only the query
-  is timed. So the columns are not a like-for-like race.
+- **Times.** From files, Ursa and DuckDB read the Parquet files where they are.
+  DuckPGQ refuses a graph over views, so it loads every table first, and that is
+  most of its time. Reports up to 25 December 2026 put Ursa's whole process next
+  to the others' query alone, so their columns are not a like-for-like race.

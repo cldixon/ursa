@@ -23,6 +23,9 @@ from functools import cached_property
 from pathlib import Path
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.dataset  # read_table imports it on first use, which would be on a clock
+import pyarrow.parquet as pq
 
 # Engine name to module. The underscores keep `networkx_` apart from `networkx`.
 MODULES = {
@@ -77,9 +80,22 @@ def threads() -> int:
     return int(os.environ.get("ENGINE_THREADS") or os.cpu_count() or 1)
 
 
+def number(ids: np.ndarray, src: np.ndarray, dst: np.ndarray) -> dict[str, np.ndarray]:
+    """``src`` and ``dst`` as positions in the sorted ``ids``, the fastest way the
+    ids allow: as they are, by a lookup table, or by binary search."""
+    low, span = int(ids[0]), int(ids[-1]) - int(ids[0]) + 1
+    if span == len(ids):
+        return {"src": (src - low).astype(np.int32), "dst": (dst - low).astype(np.int32)}
+    if span <= 16 * len(ids):
+        at = np.zeros(span, dtype=np.int32)
+        at[ids - low] = np.arange(len(ids), dtype=np.int32)
+        return {"src": at[src - low], "dst": at[dst - low]}
+    return {c: np.searchsorted(ids, v).astype(np.int32) for c, v in (("src", src), ("dst", dst))}
+
+
 @dataclass
 class Graph:
-    """A directory written by ``prep.py`` (or ``benchmarks/compare/prep.py``)."""
+    """A directory written by ``prep.py``: ``edges.parquet`` and ``nodes.parquet``."""
 
     path: Path
 
@@ -89,10 +105,15 @@ class Graph:
 
     @cached_property
     def dense(self) -> dict[str, np.ndarray]:
-        """``src``, ``dst``, ``ids`` and perhaps ``weight``: read inside the ingest
-        clock, as a user loading the graph would have to."""
-        z = np.load(self.path / "dense.npz")
-        return {k: z[k] for k in z.files}
+        """``src`` and ``dst`` numbered from 0, ``ids`` (the id of each number) and
+        perhaps ``weight``, from the Parquet files Ursa and DuckDB read. The graph
+        libraries need the numbering, so making it is on the ingest clock, as it
+        would be for a user."""
+        pa.set_cpu_count(threads())
+        ids = pq.read_table(self.path / "nodes.parquet").column("id").to_numpy()
+        table = pq.read_table(self.path / "edges.parquet")
+        cols = {c: table.column(c).to_numpy() for c in table.column_names}
+        return {**cols, **number(ids, cols["src"], cols["dst"]), "ids": ids}
 
     @property
     def ids(self) -> np.ndarray:

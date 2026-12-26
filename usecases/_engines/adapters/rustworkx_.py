@@ -32,7 +32,7 @@ def version() -> str:
 
 def ingest(graph: Graph, algo: str):
     if algo in cell.ALGOS:
-        return cell.ingest("rustworkx", graph.path, algo)[0]
+        return cell.ingest("rustworkx", graph.path, algo, graph.dense)[0]
     import rustworkx as rx
 
     s, d = graph.edges(algo)

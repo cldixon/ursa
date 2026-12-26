@@ -5,7 +5,7 @@ with a time limit, every answer checked against Ursa's.
 Writes to ``--out``:
 
 - ``checks.md``: which engines ran and agreed, without a single time in it;
-- ``summary.md``: a leaderboard, the kernel alone and files to answer, at each
+- ``summary.md``: a leaderboard, graph loaded and files to answer, at each
   number of threads in ``--threads`` (``1,all`` shows who is faster per core);
 - ``results.json``: every measurement.
 
@@ -98,28 +98,9 @@ def left_out(meta: dict) -> dict[tuple[str, str], str]:
     return out
 
 
-def cells(graph: Path, names: list[str], algo: str, limits: engines.Limits) -> list[dict]:
-    """``engines.compare`` for one algorithm, except that running out of memory
-    outside a cell (making GAP's files and checking answers happen here, in NumPy)
-    is a row that says so and not the end of the run."""
-    check = engines.Checker(graph)
-    rec, want = engines.algorithm("ursa", algo, graph, limits)
-    rows = [rec]
-    print(engines.line(rec), flush=True)
-    for engine in names:
-        rec = {"engine": engine, "algo": algo}
-        try:
-            rec, got = engines.algorithm(engine, algo, graph, limits)
-            if got is not None and want is not None:
-                rec["correct"], rec["check"] = check(algo, want, got)
-        except MemoryError as e:
-            why = "no memory left to check it" if rec.get("status") else "no memory left to run it"
-            rec = {**rec, "status": "memory", "note": f"{why}, outside the engine: {e}"}
-        if note := engines.pin_note(rec):
-            rec["note"] = note
-        rows.append(rec)
-        print(engines.line(rec), flush=True)
-    return rows
+def cells(graph: Path, names: list[str], algo: str, limits: engines.Limits, runs: int):
+    """``engines.compare`` for one algorithm."""
+    return engines.compare(graph, names, [algo], limits, lambda s: print(s, flush=True), runs)
 
 
 def alone(fn, *args):
@@ -181,10 +162,12 @@ def summary_md(meta: dict, rows: list[dict]) -> str:
         f"- Host: {engines.host_name(host)}, {host['cpus']} CPUs,"
         f" {engines.gb(host.get('mem_bytes', 0))} GB; load when it started: {meta['load']}",
         "- Versions: " + ", ".join(f"{k} {v}" for k, v in meta["versions"].items()),
+        f"- Runs of each cell: {meta['runs']}"
+        + (", each a new process; the middle one is shown" if meta["runs"] > 1 else ""),
         "",
-        "Seconds: the kernel alone, with the graph loaded, then files to answer in brackets."
-        " GAP has no second figure: it reads files of its own. The two clocks do not cover"
-        " quite the same work in every engine: see `usecases/_engines/README.md`.",
+        "Seconds: with the graph loaded (a second run in the process), then from Parquet files"
+        " to the answer in brackets. GAP has no second figure: it reads files of its own. See"
+        " `usecases/_engines/README.md` for what each clock covers.",
         "",
         "| Algorithm | Threads | " + " | ".join(names) + " |",
         "|---|---:" + "|---:" * len(names) + "|",
@@ -201,7 +184,7 @@ def summary_md(meta: dict, rows: list[dict]) -> str:
                     continue
                 whole = f" ({engines.secs(r['end_to_end_s'])})" if r.get("end_to_end_s") else ""
                 wrong = " **WRONG**" if r.get("correct") is False else ""
-                cells.append(engines.secs(r["kernel_s"]) + whole + wrong)
+                cells.append(engines.secs(r["loaded_s"]) + whole + wrong)
             out.append(f"| {algo} | {t} | " + " | ".join(cells) + " |")
     if meta["left_out"]:
         out += ["", *(f"- Left out: {why}." for why in meta["left_out"])]
@@ -219,6 +202,7 @@ def main() -> int:
     ap.add_argument("--ursa", default=default_ursa())
     ap.add_argument("--timeout", type=float, default=600, help="seconds per cell")
     ap.add_argument("--mem-limit-gb", type=float, default=0, help="per cell (0: none)")
+    ap.add_argument("--runs", type=int, default=3, help="of each cell; the middle one counts")
     ap.add_argument("--threads", default="all", help="comma-separated counts; all: every CPU")
     ap.add_argument("--engines", default=",".join(ENGINES))
     ap.add_argument("--algos", default=",".join(ALGOS))
@@ -256,13 +240,16 @@ def main() -> int:
             )
             print(f"-- {params['name']}, {t} thread(s)", flush=True)
             for algo in algos:
-                rows += [{**r, "threads": t} for r in alone(cells, graph, names, algo, limits)]
+                rows += [
+                    {**r, "threads": t} for r in alone(cells, graph, names, algo, limits, a.runs)
+                ]
     meta.update(
         name=params["name"],
         directed=params["directed"],
         engines=names,
         algos=algos,
         threads=threads,
+        runs=a.runs,
         load=f"{load:.1f}",
         left_out=list(skip.values()),
         timeout=a.timeout,

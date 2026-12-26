@@ -15,7 +15,8 @@ sh usecases/_engines/gap/build.sh                        # a Mac needs CXX=g++-1
 ```
 
 An engine that is not installed is reported as `not installed` and is not a
-failure. `--report` writes `reports/<date>-<machine>-<graph>-<release>-compare.md`.
+failure. Each cell runs three times, each in a new process, and the middle time
+counts (`--runs`). `--report` writes `reports/<date>-<machine>-<graph>-<release>-compare.md`.
 Use it on a quiet machine only.
 
 ## Read the numbers with these in mind
@@ -23,7 +24,7 @@ Use it on a quiet machine only.
 The parameters, the two clocks and the rules for "the same answer" are in
 [`usecases/_engines/README.md`](../../_engines/README.md). What matters most here:
 
-- **GAP is the ceiling, not a product.** Its kernel clock covers the kernel
+- **GAP is the ceiling, not a product.** Its loaded clock covers the kernel
   alone. Ursa's covers a whole SQL statement on a loaded graph, with the answer
   written to a Parquet file, and counts in milliseconds.
 - **Per core.** `--threads 1,all` runs everything twice. The one-thread rows say

@@ -1,12 +1,17 @@
 """Ursa, plain-SQL DuckDB, DuckPGQ and NetworkX on the LDBC SNB reads, each
 answer checked against Ursa's.
 
-Every cell (engine x question) is its own process with a time limit, so its
-time is its own and a failure is recorded, not dropped. ``ursa`` is measured
-end to end by the shared runner, with its views and graphs already defined;
-the others are this same script with ``--cell``, which times the query and
-leaves start-up, imports and loading outside the clock. DuckDB and DuckPGQ each
-load the tables once, into a database file that every cell then opens.
+Every cell (engine x question) runs in processes of its own with a time limit,
+so its time is its own and a failure is recorded, not dropped. Each is measured
+on two clocks, the same for every engine, and ``--runs`` times on each:
+
+- from files: a new session that has only the Parquet files, to the answer.
+  Ursa and DuckDB read the files where they are. DuckPGQ's graphs take tables
+  only, and NetworkX a graph in memory, so loading is on their clock;
+- loaded: the tables already in memory, or for DuckDB and DuckPGQ in a database
+  file, and the second run of the query in one session.
+
+Start-up and imports are on neither. The middle run of each clock is reported.
 
 - ``duckdb`` is the correctness oracle: ``duckdb/NN-*.sql``, no graph syntax,
   written from LDBC's own reference SQL. A difference fails the run.
@@ -34,9 +39,11 @@ import csv
 import datetime
 import io
 import json
+import os
 import re
 import resource
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -48,7 +55,10 @@ HERE = Path(__file__).resolve().parent
 USECASE = HERE.parent
 sys.path.insert(0, str(USECASE.parent / "_runner"))
 
-from ursa_runner import gb, host_info, host_name, run_ursa  # noqa: E402
+sys.path.insert(0, str(USECASE.parent / "_engines"))
+
+import engines  # noqa: E402
+from ursa_runner import gb, host_info, host_name  # noqa: E402
 
 QUERIES = {q.stem: q for q in sorted((USECASE / "queries").glob("*.sql"))}
 # 29 is BI18 asked another way: the same answer is expected.
@@ -95,6 +105,17 @@ def connect(engine: str, db: Path, memory: str | None):
     return con
 
 
+def duckdb_setup(engine: str, data: Path, tables: bool) -> str:
+    """The Parquet files as tables or views, and for DuckPGQ its graph, which is
+    defined over tables only."""
+    if engine == "duckpgq":
+        return (HERE / "duckpgq" / "setup.sql").read_text().replace("{data}", data.as_posix())
+    kind = "TABLE" if tables else "VIEW"
+    return "".join(
+        f"CREATE {kind} {f.stem} AS FROM '{f.as_posix()}';" for f in sorted(data.glob("*.parquet"))
+    )
+
+
 def load_cell(engine: str, db: Path, data: Path, memory: str | None) -> dict:
     """Load the tables, and for DuckPGQ define the graph, in a database file."""
     import duckdb
@@ -105,35 +126,65 @@ def load_cell(engine: str, db: Path, data: Path, memory: str | None) -> dict:
         return {"status": "unsupported here", "error": str(e).strip()}
     version = duckdb.__version__
     t0 = time.perf_counter()
+    con.execute(duckdb_setup(engine, data, tables=True))
     if engine == "duckpgq":
-        setup = (HERE / "duckpgq" / "setup.sql").read_text().replace("{data}", data.as_posix())
-        con.execute(setup)
         build = con.execute(
             "SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'duckpgq'"
         ).fetchone()
         version = f"{build[0]} on DuckDB {version}"
-    else:
-        for f in sorted(data.glob("*.parquet")):
-            con.execute(f"CREATE TABLE {f.stem} AS FROM '{f.as_posix()}'")
     con.close()
     return {"status": "ok", "version": version, "load_s": time.perf_counter() - t0}
 
 
-def duckdb_cell(engine: str, question: str, db: Path, memory: str | None) -> dict:
+def duckdb_cell(engine: str, question: str, db: Path, data: Path, memory: str | None) -> dict:
+    """``db`` is the loaded database, or ``:memory:`` for the clock from files."""
     con = connect(engine, db, memory)
     sql = oracle_file(engine, question).read_text()
+    from_files = str(db) == ":memory:"
+    if not from_files:
+        con.execute(sql).fetchall()
     t0 = time.perf_counter()
+    if from_files:
+        con.execute(duckdb_setup(engine, data, tables=False))
     rows = con.execute(sql).fetchall()
     return {
         "status": "ok",
-        "query_s": time.perf_counter() - t0,
+        "files_s" if from_files else "loaded_s": time.perf_counter() - t0,
         "rows": [[text(v) for v in r] for r in rows],
     }
 
 
+RUN_TIME = re.compile(r"^Run Time \(s\): real ([0-9.]+).*\n?", re.M)
+
+
+def ursa_cell(question: str, clock: str, a: argparse.Namespace) -> dict:
+    """Ursa on one clock, by its own ``.timer``, which leaves start-up out."""
+    setup = (USECASE / "setup.sql").read_text().replace("{data}", a.data.as_posix())
+    query = QUERIES[question].read_text().rstrip().rstrip(";") + ";\n"
+    if clock == "loaded_s":
+        # The files as tables in memory; the views worked out from them stay views.
+        setup = re.sub(
+            r"^CREATE VIEW (\w+) AS FROM '", r"CREATE TABLE \1 AS FROM '", setup, flags=re.M
+        )
+        query += query
+    with tempfile.TemporaryDirectory() as work:
+        file = Path(work) / "run.sql"
+        # Without the cache a second run would only read the first one's answer back.
+        file.write_text(f"SET ursa.result_cache = false;\n.timer on\n{setup}\n{query}")
+        cmd = [a.ursa, "--no-init", "--format", "csv", "-f", str(file)]
+        r = engines.run_limited(cmd, dict(os.environ), a.timeout, 0)
+    out = r["stdout"]
+    rec = {k: r[k] for k in ("status", "error", "peak_rss_bytes")}
+    if r["status"] != "ok":
+        return rec
+    times = [float(t) for t in RUN_TIME.findall(out)]
+    answer = RUN_TIME.split(out)[-3]  # what was printed between the last two times
+    rec[clock] = times[-1] if clock == "loaded_s" else sum(times)
+    return rec | {"rows": list(csv.reader(io.StringIO(answer)))[1:]}
+
+
 def networkx_cell(question: str, data: Path) -> dict:
     from collections import Counter
-    from itertools import islice
 
     import networkx as nx
     import pyarrow.parquet as pq
@@ -159,7 +210,27 @@ def networkx_cell(question: str, data: Path) -> dict:
     for a, b in g.edges:
         if n := replies[frozenset((a, b))]:
             trust.add_edge(a, b, weight=max(round(40 - n**0.5), 1))
-    t1 = time.perf_counter()
+    rows = networkx_answer(question, params, g, talk, trust)
+    t2 = time.perf_counter()
+    networkx_answer(question, params, g, talk, trust)
+    t3 = time.perf_counter()
+    return {
+        "status": "ok",
+        "version": nx.__version__,
+        "files_s": t2 - t0,
+        "loaded_s": t3 - t2,
+        "rows": [[text(v) for v in r] for r in rows],
+        "trust": {f"{a};{b}": w for a, b, w in trust.edges.data("weight")}
+        if question in COSTS_ONLY
+        else None,
+    }
+
+
+def networkx_answer(question: str, params: dict, g, talk, trust) -> list:
+    from itertools import islice
+
+    import networkx as nx
+
     p1, p2 = params["ic14_person1"], params["ic14_person2"]
     if question.startswith("13"):
         try:
@@ -181,17 +252,7 @@ def networkx_cell(question: str, data: Path) -> dict:
         rows = [[p, c] if k == 1 else [i, p, c] for i, (p, c) in enumerate(costed, 1)]
     else:
         rows = []
-    t2 = time.perf_counter()
-    return {
-        "status": "ok",
-        "version": nx.__version__,
-        "load_s": t1 - t0,
-        "query_s": t2 - t1,
-        "rows": [[text(v) for v in r] for r in rows],
-        "trust": {f"{a};{b}": w for a, b, w in trust.edges.data("weight")}
-        if question in COSTS_ONLY
-        else None,
-    }
+    return rows
 
 
 def run_cell(engine: str, question: str, source: Path, a: argparse.Namespace) -> dict:
@@ -244,13 +305,43 @@ def check(question: str, want: list[list[str]], rec: dict) -> tuple[str, str]:
     return "pass", f"{len(want)} rows" + (", costs" if question in COSTS_ONLY else "")
 
 
+def measure(engine: str, question: str, loaded: Path, want: list | None, a) -> dict:
+    """One cell: ``--runs`` runs on each clock, every answer checked. ``want`` is
+    Ursa's answer. The first run that fails, or differs, is the cell's result."""
+    got: dict[str, list[float]] = {"files_s": [], "loaded_s": []}
+    rec, peak = {}, 0
+    for _ in range(a.runs):
+        for clock, source in (("files_s", Path(":memory:")), ("loaded_s", loaded)):
+            if engine == "networkx" and clock == "loaded_s":
+                continue  # one process has both
+            if engine == "ursa":
+                rec = {"engine": engine, "question": question} | ursa_cell(question, clock, a)
+                want = want or rec.get("rows")
+            else:
+                rec = run_cell(engine, question, source, a)
+            if rec["status"] != "ok":
+                return rec
+            rec["check"], rec["detail"] = check(question, want, rec)
+            peak = max(peak, rec["peak_rss_bytes"])
+            for k in got:
+                if k in rec:
+                    got[k].append(rec[k])
+            if rec["check"] != "pass":
+                break
+        if rec["check"] != "pass":
+            break
+    clocks = {k: statistics.median(v) if v else None for k, v in got.items()}
+    return rec | clocks | {"peak_rss_bytes": peak, "each": got}
+
+
 def fmt(rec: dict | None) -> str:
     if rec is None:
         return "-"
     if rec["status"] != "ok":
         return rec["status"]
-    peak = rec.get("peak_rss_bytes")
-    return f"{rec['query_s']:.2f}" + (f" / {peak / 1e9:.2f}" if peak else "")
+    clocks = [rec["loaded_s"], rec["files_s"]]
+    loaded, files = ("?" if v is None else f"{v:.3f}" for v in clocks)
+    return f"{loaded} ({files}) / {rec['peak_rss_bytes'] / 1e9:.2f}"
 
 
 def main() -> int:
@@ -260,6 +351,7 @@ def main() -> int:
     ap.add_argument("--python", default=sys.executable, help="Python with the libraries")
     ap.add_argument("--ursa", default=shutil.which("ursa") or "ursa")
     ap.add_argument("--timeout", type=float, default=600)
+    ap.add_argument("--runs", type=int, default=3, help="on each clock; the middle one counts")
     ap.add_argument("--memory-limit", help="DuckDB's memory limit, such as 8GB (default: its own)")
     ap.add_argument("--only", help="comma-separated questions (default: all)")
     ap.add_argument("--source", type=Path, help=argparse.SUPPRESS)
@@ -274,7 +366,7 @@ def main() -> int:
         elif question == "load":
             rec = load_cell(engine, a.source, data, a.memory_limit)
         else:
-            rec = duckdb_cell(engine, question, a.source, a.memory_limit)
+            rec = duckdb_cell(engine, question, a.source, data, a.memory_limit)
         peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         rec["peak_rss_bytes"] = peak * (1 if sys.platform == "darwin" else 1024)
         a.answer.write_text(json.dumps(rec))
@@ -293,30 +385,19 @@ def main() -> int:
             print(f"load {engine}: {load['status']} {load.get('load_s', 0):.2f} s", flush=True)
         if loads["duckdb"]["status"] != "ok":
             sys.exit(f"compare.py: DuckDB could not load the tables:\n{loads['duckdb']}")
-        db = Path(work) / "cmp.ursa"
-        setup = (USECASE / "setup.sql").read_text().replace("{data}", data.as_posix())
-        r, _ = run_ursa(a.ursa, db, setup, a.timeout)
-        if r.status != "ok":
-            sys.exit(f"compare.py: setup.sql failed:\n{r.error}")
-        for q, path in asked.items():
-            r, out = run_ursa(a.ursa, db, path.read_text(), a.timeout)
-            rec = {"engine": "ursa", "question": q, "status": r.status, "query_s": r.wall_s}
-            rec |= {"peak_rss_bytes": r.peak_rss_bytes, "error": r.error}
-            cells["ursa", q] = rec
-            print(f"{q:34} ursa      {fmt(rec)}", flush=True)
-            if r.status != "ok":
-                bad.append(f"ursa {q}")
-            want = list(csv.reader(io.StringIO(out)))[1:] if r.status == "ok" else None
-            engines = [e for e in ("duckdb", "duckpgq") if oracle_file(e, q).exists()]
-            engines += ["networkx"] if q in NETWORKX else []
-            for engine in engines:
+        for q in asked:
+            names = ["ursa"] + [e for e in ("duckdb", "duckpgq") if oracle_file(e, q).exists()]
+            names += ["networkx"] if q in NETWORKX else []
+            want = None
+            for engine in names:
                 if engine in loads and loads[engine]["status"] != "ok":
                     c = {"engine": engine, "question": q, "status": loads[engine]["status"]}
+                elif engine != "ursa" and want is None:
+                    c = {"engine": engine, "question": q, "status": "not checked"}
                 else:
-                    c = run_cell(engine, q, Path(work) / f"{engine}.db", a)
-                if c["status"] == "ok" and want is not None:
-                    c["check"], c["detail"] = check(q, want, c)
-                c.pop("rows", None)
+                    c = measure(engine, q, Path(work) / f"{engine}.db", want, a)
+                rows = c.pop("rows", None)
+                want = rows if engine == "ursa" else want
                 c.pop("trust", None)
                 cells[engine, q] = c
                 if engine != "duckpgq" and c.get("check") != "pass":
@@ -332,7 +413,7 @@ def main() -> int:
         shown = str(data.relative_to(USECASE.parent.parent))
     except ValueError:
         shown = str(data)
-    meta = {"data": shown, "versions": versions, "host": host}
+    meta = {"runs": a.runs, "data": shown, "versions": versions, "host": host}
     body = {"meta": meta, "loads": loads, "cells": list(cells.values())}
     (a.out / "results.json").write_text(json.dumps(body, indent=2) + "\n")
     lines = [
@@ -341,14 +422,16 @@ def main() -> int:
         f"- Data: `{shown}`",
         f"- Host: {host_name(host)}, {host['cpus']} CPUs, {gb(host.get('mem_bytes', 0))} GB",
         "- Versions: " + ", ".join(f"{k} {v}" for k, v in versions.items()),
+        f"- Runs of each cell on each clock: {a.runs}"
+        + (", each a new process; the middle one is shown" if a.runs > 1 else ""),
         "",
-        "Seconds / peak memory in GB, rough: one run each on a shared machine."
-        " Ursa: the whole process, reading Parquet, with the views and graphs"
-        " already defined. DuckDB and DuckPGQ: the query alone, on tables already"
-        " loaded in a database file. NetworkX: the algorithm alone, on a graph"
-        " already in memory; its peak includes that graph. `-`: not asked.",
+        "Seconds with the tables loaded (a second run in the session), then from Parquet"
+        " files to the answer in brackets / peak memory in GB. Start-up is on neither"
+        " clock. From files, Ursa and DuckDB read the Parquet files where they are;"
+        " DuckPGQ's graphs take tables only, so it loads them first, and NetworkX builds"
+        " its graph. `-`: not asked.",
         "",
-        "Loading took "
+        "Loading the database files took "
         + ", ".join(f"{e} {c['load_s']:.1f} s" for e, c in loads.items() if "load_s" in c)
         + f". Limit per question: {a.timeout:g} s"
         + (f"; DuckDB's memory limit: {a.memory_limit}." if a.memory_limit else "."),
@@ -358,7 +441,9 @@ def main() -> int:
     ]
     for q in asked:
         row = [cells.get((e, q)) for e in ("ursa", "duckdb", "duckpgq", "networkx")]
-        notes = [f"{c['engine']} {c['check']} ({c['detail']})" for c in row if c and "check" in c]
+        notes = [
+            f"{c['engine']} {c['check']} ({c['detail']})" for c in row[1:] if c and "check" in c
+        ]
         lines.append(f"| {q} | " + " | ".join(map(fmt, row)) + f" | {'; '.join(notes)} |")
     if loads["duckpgq"]["status"] != "ok":
         lines += ["", "DuckPGQ could not be installed or loaded on this machine:", "", "```text"]
