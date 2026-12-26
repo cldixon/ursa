@@ -46,7 +46,7 @@ pub type BrokerageRoles = Vec<[u64; 5]>;
 
 /// The role of the broker of a chain `a → b → c`, by which of the three are
 /// in one group.
-fn role(ab: bool, bc: bool, ac: bool) -> usize {
+pub(super) fn role(ab: bool, bc: bool, ac: bool) -> usize {
     match (ab, bc, ac) {
         (true, true, _) => COORDINATOR,
         (_, _, true) => ITINERANT,

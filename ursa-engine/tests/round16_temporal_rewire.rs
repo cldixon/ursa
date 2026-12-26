@@ -531,7 +531,7 @@ async fn rewire_options_are_checked_and_listed() {
     )
     .await
     .join("\n");
-    let call = "rewire(swaps => NULL, direction => 'out', keep_reciprocal => true, copies => 4, \
-                seed => 7)";
+    let call = "rewire(swaps => NULL, direction => 'out', keep_reciprocal => true, \
+                shuffle_reciprocal => false, copies => 4, seed => 7)";
     assert!(plan.contains(call), "{plan}");
 }

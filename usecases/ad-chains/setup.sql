@@ -28,12 +28,12 @@ CREATE PROPERTY GRAPH chains
   EDGE TABLES (supersedes SOURCE KEY (src) REFERENCES ad (id)
                           DESTINATION KEY (dst) REFERENCES ad (id));
 
--- ADs and models as a two-mode graph, and the ADs that share a model as
--- edges between ADs, weighted by the share of their models they have in common.
-CREATE PROPERTY GRAPH applicability
-  EDGE TABLES (applies_to SOURCE KEY (src) DESTINATION KEY (dst));
+-- The ADs that share a model as edges between ADs, weighted by the share of
+-- their models they have in common: `applies_to` runs from ADs to models, and
+-- naming `ad` projects it onto the ADs.
 CREATE VIEW shares_model AS
-  SELECT src, dst, weight, shared FROM bipartite_projection(applicability, metric => 'jaccard');
+  SELECT src, dst, weight, shared
+  FROM bipartite_projection(fleet, ad, applies_to, metric => 'jaccard');
 CREATE PROPERTY GRAPH related
   EDGE TABLES (shares_model SOURCE KEY (src) DESTINATION KEY (dst));
 

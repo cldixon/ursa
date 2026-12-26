@@ -225,6 +225,13 @@ const NONE: u32 = u32::MAX;
 /// the graph is not bipartite, as [`bipartite_sets`].
 pub fn max_matching(topo: &Topology, mask: Option<&EdgeMask>) -> Result<Matching, NotBipartite> {
     let side = bipartite_sets(topo, mask)?;
+    Ok(max_matching_between(topo, mask, &side))
+}
+
+/// [`max_matching`] of a graph whose sides are known: `side` is 0 or 1 for
+/// each node, and every edge `mask` keeps joins a node of side 0 and one of
+/// side 1.
+pub fn max_matching_between(topo: &Topology, mask: Option<&EdgeMask>, side: &[u8]) -> Matching {
     let n = topo.n_nodes();
     // From here on nodes are their original ids, as the lists have them.
     let lists = NeighborLists::build(topo, mask, None, Direction::Both);
@@ -334,11 +341,11 @@ pub fn max_matching(topo: &Topology, mask: Option<&EdgeMask>) -> Result<Matching
         found.push(first);
     }
     found.sort_unstable();
-    Ok(Matching {
+    Matching {
         src: found.iter().map(|r| r.1).collect(),
         dst: found.iter().map(|r| r.2).collect(),
         edge: found.iter().map(|r| r.0).collect(),
-    })
+    }
 }
 
 #[cfg(test)]

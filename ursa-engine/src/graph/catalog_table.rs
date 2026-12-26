@@ -21,9 +21,15 @@
 //! | `networkx`   | the NetworkX call it matches, or NULL                    |
 //! | `parameters` | list of {name, type, default, choices, range, doc}, call order |
 //! | `directions` | the `direction =>` values it accepts; empty if none     |
-//! | `outputs`    | list of {name, type, nullable}: its columns besides `id` (a per-edge function's start with `src`, `dst`, `edge`) |
+//! | `outputs`    | list of {name, type, nullable, condition}: its columns besides `id` (a per-edge function's start with `src`, `dst`, `edge`) |
 //! | `same_as`    | for another system's name, the Ursa function it runs; else NULL |
 //! | `duckpgq`    | whether DuckPGQ has the function by this name, with these columns |
+//!
+//! `outputs` has every column a call can have, in a call's order. An output's
+//! `condition` is what a call must be given to have the column, in words
+//! (`with per_seed => true`, `with copies`), or NULL when every call has it
+//! (URSA-244). A column that every call has, but of a type that depends on the
+//! call, says so in its `type`.
 //!
 //! DuckPGQ's names for Ursa's functions (#298), `weakly_connected_component`
 //! and `local_clustering_coefficient`, are rows of their own, last: their own name, column and summary, the parameters
@@ -114,6 +120,7 @@ fn output_fields() -> Fields {
         Field::new("name", DataType::Utf8, false),
         Field::new("type", DataType::Utf8, false),
         Field::new("nullable", DataType::Boolean, false),
+        Field::new("condition", DataType::Utf8, true),
     ])
 }
 
@@ -148,6 +155,10 @@ fn family_name(family: Family) -> &'static str {
 
 /// The type of a vector column, whose length is the call's `dimensions`.
 const VECTOR_TYPE: &str = "FixedSizeList(dimensions x Float32)";
+
+/// The condition of a column that only a call given node values has
+/// ([`functions::needs_node_weights`]).
+const WITH_NODE_VALUES: &str = "with values or attribute";
 
 /// The summary of the `algorithms` row.
 const ALGORITHMS_SUMMARY: &str = "Several per-node functions over one index, one row per node: \
@@ -259,6 +270,9 @@ pub fn functions_batch() -> Result<RecordBatch> {
             outs.field_builder::<BooleanBuilder>(2)
                 .expect("nullable")
                 .append_value(o.nullable || labelled);
+            outs.field_builder::<StringBuilder>(3)
+                .expect("condition")
+                .append_option(functions::needs_node_weights(&o).then_some(WITH_NODE_VALUES));
             outs.append(true);
         }
         outputs.append(true);
@@ -340,7 +354,7 @@ pub fn functions_batch() -> Result<RecordBatch> {
 
 /// The output columns of a traversal or a generator.
 fn append_outputs(outs: &mut StructBuilder, spec: &TraversalSpec) {
-    for o in spec.outputs {
+    for (o, condition) in spec.listed_outputs() {
         let ty = match o.ty {
             OutputType::Id => "Int64 or Utf8".to_string(),
             OutputType::Label if spec.name == "mixing_matrix" => "the values' type".to_string(),
@@ -357,6 +371,9 @@ fn append_outputs(outs: &mut StructBuilder, spec: &TraversalSpec) {
         outs.field_builder::<BooleanBuilder>(2)
             .expect("nullable")
             .append_value(o.nullable);
+        outs.field_builder::<StringBuilder>(3)
+            .expect("condition")
+            .append_option(condition);
         outs.append(true);
     }
 }

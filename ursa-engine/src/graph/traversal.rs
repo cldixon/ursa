@@ -35,7 +35,10 @@
 //! `hop(seeds =>): 99 is not a node of graph 'pg'`. Ids from a subquery are
 //! the data's, so one that is not a node is skipped, and a notice says how
 //! many were ([`TraversalSpec::strict_ids`]; `induced_edges`, whose node set
-//! may name anything, skips them always).
+//! may name anything, skips them always, and says so only when none is a
+//! node). A call given no node at all, NULL or an empty list or query, returns
+//! what it does for an empty set, and a notice says that none was given
+//! ([`Traversal::without`], URSA-244).
 //!
 //! `tests/traversals.rs` holds `induced_edges` (#432) to the join it stands
 //! for, and `distances` (URSA-128), the distance from one source to every
@@ -137,14 +140,16 @@ use ursa_core::algo::{
     group_betweenness, harmonic_top_k, induced_edges, influence_maximization,
     k_hop_distances_masked, k_hop_from_set_masked, k_shortest_paths, longest_path,
     max_flow_between, max_flow_edges_between, max_flow_value_between, max_matching,
-    maximal_cliques, min_node_cut, mixing_matrix, nearest_seeds_masked, node_similarity,
-    pair_similarity, personalized_pagerank, personalized_pagerank_per_seed, random_walk_with,
-    rewire_copies, rich_club, shortest_path_masked, shortest_path_weighted_with_cost_masked, sir,
-    symmetric_view, symmetric_view_weighted, temporal_reach, topological_sort, triad_census,
-    undirected_edge_rows, voterank, without_nodes, Chance, Cyclic, FlowError, NotBipartite,
-    OutOfMemory, PageRankParams, ProjectionMetric, RewireEdges, SimilarityLimits, SimilarityMetric,
-    Timetable, TooManyCliques, WalkOptions, GLOBAL_CUT_MAX_WORK, TRIADS,
+    max_matching_between, maximal_cliques, min_node_cut, mixing_matrix, nearest_seeds_masked,
+    node_similarity, pair_similarity, personalized_pagerank, personalized_pagerank_per_seed,
+    random_walk_with, rewire_copies, rich_club, shortest_path_masked,
+    shortest_path_weighted_with_cost_masked, sir, symmetric_view, symmetric_view_weighted,
+    temporal_reach, topological_sort, triad_census, undirected_edge_rows, voterank, without_nodes,
+    Chance, Cyclic, FlowError, NotBipartite, OutOfMemory, PageRankParams, ProjectionMetric,
+    RewireEdges, SimilarityLimits, SimilarityMetric, Timetable, TooManyCliques, WalkOptions,
+    GLOBAL_CUT_MAX_WORK, TRIADS,
 };
+use ursa_core::algo::{brokerage_roles_by_chance, RolesByChance};
 use ursa_core::catalog::{
     direction_name, parse_direction, Caveat, Expected, ParamType, Range, Value, ALL_DIRECTIONS,
 };
@@ -429,6 +434,31 @@ impl TraversalSpec {
     /// Whether the traversal takes the edges' times.
     pub fn takes_times(&self) -> bool {
         self.params.iter().any(TraversalParam::is_time)
+    }
+
+    /// Every column a call can have, in the order a call gives them, each with
+    /// what a call must be given to have it (`None`: every call has it), as
+    /// `ursa_functions()` lists them. [`Traversal::outputs`] and
+    /// [`Traversal::schema`] give a call's own.
+    pub fn listed_outputs(&self) -> Vec<(TraversalOutput, Option<&'static str>)> {
+        let (all, given) = match self.name {
+            "personalized_pagerank" => (PER_SEED_PAGERANK, "with per_seed => true"),
+            "brokerage_roles" => (EXPECTED_BROKERAGE, "with expected => true"),
+            // Its spec has the column that `copies` adds.
+            "rewire" => {
+                let listed = self.outputs.iter();
+                return listed
+                    .map(|o| (*o, (o.name == "copy").then_some("with copies")))
+                    .collect();
+            }
+            _ => (self.outputs, ""),
+        };
+        all.iter()
+            .map(|o| {
+                let always = self.outputs.iter().any(|own| own.name == o.name);
+                (*o, (!always).then_some(given))
+            })
+            .collect()
     }
 
     /// The schema of the columns `outputs`, a call's own
@@ -1277,6 +1307,8 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                   create a graph over. direction chooses the side: for edges stored left -> \
                   right, 'out' joins the sources that point to the same destination (the left \
                   side) and 'in' the destinations the same source points to (the right side). \
+                  In a graph whose edges go between two vertex tables, naming one of them \
+                  chooses it: bipartite_projection(<graph>, <vertex table>, <edge table>). \
                   metric is the weight: 'count' (shared itself), 'jaccard' (shared over the \
                   neighbours of either), 'overlap' (over the fewer neighbours of the two) or \
                   'newman' (the sum over the shared neighbours of 1 / (degree - 1), so a paper \
@@ -1338,7 +1370,9 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                   component in node order is on side 0, so a node without edges is too, and in \
                   a graph of several components the same side of two of them can have different \
                   numbers. A graph with a cycle of an odd number of edges, a self-loop included, \
-                  has no two sides and is an error that names a node on one.",
+                  has no two sides and is an error that names a node on one. Where the edges go \
+                  between two vertex tables, those are the sides: 0 for every row of the \
+                  source's, 1 for every row of the destination's.",
         networkx: Some(
             "nx.bipartite.color(U) (which side is 0 may differ in each component); \
              nx.bipartite.sets(U) when U is connected; the error: not nx.is_bipartite(U)",
@@ -1681,8 +1715,8 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                 "swaps",
                 TraversalParamType::Param(ParamType::OptionalCount),
                 Some(Value::Null),
-                "How many swaps to try; null is 10 for each edge, igraph's default. 0 changes \
-                 nothing.",
+                "How many swaps to try, refused ones included; null is 10 for each edge, igraph's \
+                 default. 0 changes nothing.",
             ),
             param(
                 "direction",
@@ -1699,6 +1733,12 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                 "Leave two nodes with an edge each way as they are, and make no other such pair, \
                  so that reciprocity stays the same. Only the other edges are swapped, and \
                  counted by swaps. Needs direction 'out'.",
+            ),
+            param(
+                "shuffle_reciprocal",
+                TraversalParamType::Param(ParamType::Bool),
+                Some(Value::Bool(false)),
+                "Swap pairs of nodes with an edge each way as wholes, with each other, and the                  other edges with each other: each node keeps its number of such pairs, its                  other out-edges and its other in-edges, but not whom they join. a - b and                  c - d are swapped only if a and d, and c and b, are not joined either way. One                  attempt in four at the other edges turns the middle of a path of three round                  instead, a -> b -> c -> d into a -> c -> b -> d, or a cycle of three. swaps                  counts all these attempts, picked in proportion to the edges and the pairs,                  a pair once: null is 10 for each. Needs direction 'out', and not                  keep_reciprocal, which leaves the pairs where they are.",
             ),
             param(
                 "copies",
@@ -2072,24 +2112,29 @@ pub static TRAVERSALS: &[TraversalSpec] = &[
                   groups. total is their sum. Edges are read with their direction; parallel \
                   rows are one edge, and self-loops are left out. A node without a group (not \
                   in the query, or NULL) has NULL counts and is on no path counted, and a \
-                  notice says how many there are. NetworkX has none.",
+                  notice says how many there are. With expected => true, ten columns more: \
+                  <role>_expected, the count to expect if the other nodes' groups were dealt \
+                  out again at random, and <role>_z, how many standard deviations of that the \
+                  count is above it (NULL where it cannot vary). NetworkX has none.",
         networkx: None,
-        params: &[param(
-            "groups",
-            TraversalParamType::Labels,
-            None,
-            "Each node's group: a query of two columns, node ids then groups of any type, at \
-             most one row per node, such as (SELECT id, department FROM people).",
-        )],
-        outputs: &[
-            out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
-            nullable("coordinator", OutputType::Int64, Some(provenance::ROLE_METRIC)),
-            nullable("itinerant", OutputType::Int64, Some(provenance::ROLE_METRIC)),
-            nullable("gatekeeper", OutputType::Int64, Some(provenance::ROLE_METRIC)),
-            nullable("representative", OutputType::Int64, Some(provenance::ROLE_METRIC)),
-            nullable("liaison", OutputType::Int64, Some(provenance::ROLE_METRIC)),
-            nullable("total", OutputType::Int64, Some(provenance::ROLE_METRIC)),
+        params: &[
+            param(
+                "groups",
+                TraversalParamType::Labels,
+                None,
+                "Each node's group: a query of two columns, node ids then groups of any type, at \
+                 most one row per node, such as (SELECT id, department FROM people).",
+            ),
+            param(
+                "expected",
+                TraversalParamType::Param(ParamType::Bool),
+                Some(Value::Bool(false)),
+                "Also give what chance would: each role's expected count and the z-score of the \
+                 count, over every way to deal the groups out among the other nodes. The graph, \
+                 the size of each group and the broker's own group stay as they are.",
+            ),
         ],
+        outputs: &BROKERAGE_OUTPUTS,
         strict_ids: true,
     },
 ];
@@ -2197,6 +2242,42 @@ const PER_SEED_PAGERANK: &[TraversalOutput] = &[
     out("seed", OutputType::Id, Some(provenance::ROLE_SEED)),
     PAGERANK_OUTPUTS[0],
     PAGERANK_OUTPUTS[1],
+];
+
+/// A column of `brokerage_roles`: NULL for a node without a group.
+const fn of_role(name: &'static str, ty: OutputType) -> TraversalOutput {
+    nullable(name, ty, Some(provenance::ROLE_METRIC))
+}
+
+/// `brokerage_roles`' columns.
+const BROKERAGE_OUTPUTS: [TraversalOutput; 7] = [
+    out("id", OutputType::Id, Some(provenance::ROLE_NODE)),
+    of_role("coordinator", OutputType::Int64),
+    of_role("itinerant", OutputType::Int64),
+    of_role("gatekeeper", OutputType::Int64),
+    of_role("representative", OutputType::Int64),
+    of_role("liaison", OutputType::Int64),
+    of_role("total", OutputType::Int64),
+];
+/// The same with `expected => true` (URSA-244).
+const EXPECTED_BROKERAGE: &[TraversalOutput] = &[
+    BROKERAGE_OUTPUTS[0],
+    BROKERAGE_OUTPUTS[1],
+    BROKERAGE_OUTPUTS[2],
+    BROKERAGE_OUTPUTS[3],
+    BROKERAGE_OUTPUTS[4],
+    BROKERAGE_OUTPUTS[5],
+    BROKERAGE_OUTPUTS[6],
+    of_role("coordinator_expected", OutputType::Float64),
+    of_role("itinerant_expected", OutputType::Float64),
+    of_role("gatekeeper_expected", OutputType::Float64),
+    of_role("representative_expected", OutputType::Float64),
+    of_role("liaison_expected", OutputType::Float64),
+    of_role("coordinator_z", OutputType::Float64),
+    of_role("itinerant_z", OutputType::Float64),
+    of_role("gatekeeper_z", OutputType::Float64),
+    of_role("representative_z", OutputType::Float64),
+    of_role("liaison_z", OutputType::Float64),
 ];
 
 /// `k_shortest_paths`' and `all_shortest_paths`' columns: `shortest_path`'s,
@@ -2471,7 +2552,11 @@ pub enum Traversal {
         k: u32,
         direction: Direction,
     },
-    BrokerageRoles,
+    BrokerageRoles {
+        /// Whether the call has the columns of what chance would give
+        /// ([`EXPECTED_BROKERAGE`]).
+        expected: bool,
+    },
     TemporalReach {
         direction: Direction,
         window: Window,
@@ -2580,7 +2665,7 @@ impl Traversal {
             Traversal::VoteRank { .. } => "voterank",
             Traversal::ClosenessTopK { .. } => "closeness_top_k",
             Traversal::HarmonicTopK { .. } => "harmonic_top_k",
-            Traversal::BrokerageRoles => "brokerage_roles",
+            Traversal::BrokerageRoles { .. } => "brokerage_roles",
         };
         lookup(name).expect("every traversal has a spec")
     }
@@ -2590,12 +2675,39 @@ impl Traversal {
     }
 
     /// The columns of this call: its spec's, but for
-    /// `personalized_pagerank(per_seed => true)`, which has one more.
+    /// `personalized_pagerank(per_seed => true)` and
+    /// `brokerage_roles(expected => true)`, which have more
+    /// ([`TraversalSpec::listed_outputs`] says so).
     pub fn outputs(&self) -> &'static [TraversalOutput] {
         match self {
             Traversal::PersonalizedPageRank { per_seed: true, .. } => PER_SEED_PAGERANK,
+            Traversal::BrokerageRoles { expected: true } => EXPECTED_BROKERAGE,
             _ => self.spec().outputs,
         }
+    }
+
+    /// What this call says when `param` gives it no node: the word for one,
+    /// and what that leaves it with (see `notices::none_given`). `None` for a
+    /// parameter it can do without: one not given (`node_similarity`'s, and
+    /// `find_cycle`'s, which then looks in the whole graph), or labels, which
+    /// a node may lack. A call whose answer is otherwise explained says that
+    /// instead (`mixing_matrix`, `brokerage_roles`).
+    pub fn without(&self, param: &TraversalParam) -> Option<(&'static str, &'static str)> {
+        let start = "there is nothing to start from";
+        Some(match (self, param.name) {
+            (Traversal::FindCycle { from_source: false }, _) => return None,
+            (Traversal::NodeSimilarity { scope, .. }, name) => match (scope, name) {
+                (SimilarityScope::Seeds, "seeds") => ("seed", "there is nothing to compare"),
+                (SimilarityScope::Pairs, "pairs") => ("pair", "there is nothing to score"),
+                _ => return None,
+            },
+            (Traversal::CommunityStats, _) => ("community", "there is nothing to score"),
+            (_, "seeds") => ("seed", start),
+            (_, "source") => ("source", start),
+            (_, "target") => ("target", "there is nothing to reach"),
+            (_, "nodes") => ("node", "the set is empty"),
+            _ => return None,
+        })
     }
 
     /// The literal parameter `name`'s value.
@@ -2640,6 +2752,7 @@ impl Traversal {
             | (Traversal::HarmonicTopK { direction, .. }, "direction") => {
                 Value::Str(direction_name(*direction))
             }
+            (Traversal::BrokerageRoles { expected }, "expected") => Value::Bool(*expected),
             (Traversal::GroupBetweenness { normalized, .. }, "normalized") => {
                 Value::Bool(*normalized)
             }
@@ -2717,6 +2830,9 @@ impl Traversal {
             }),
             (Traversal::Rewire { edges_as, .. }, "keep_reciprocal") => {
                 Value::Bool(*edges_as == RewireEdges::KeepReciprocal)
+            }
+            (Traversal::Rewire { edges_as, .. }, "shuffle_reciprocal") => {
+                Value::Bool(*edges_as == RewireEdges::ShuffleReciprocal)
             }
             (Traversal::Rewire { copies, .. }, "copies") => {
                 copies.map_or(Value::Null, |n| Value::UInt(u64::from(n)))
@@ -3327,20 +3443,35 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             max_cliques: count("max_cliques"),
         },
         "rewire" => {
+            let set = |name| get(name) == Value::Bool(true);
+            let (keep, shuffle) = (set("keep_reciprocal"), set("shuffle_reciprocal"));
+            if keep && shuffle {
+                return Err(plan(
+                    "rewire() takes keep_reciprocal => true, which leaves pairs with an edge each \
+                     way where they are, or shuffle_reciprocal => true, which swaps them with \
+                     each other, not both"
+                        .into(),
+                ));
+            }
+            let directed = direction("direction") == Direction::Out;
+            if (keep || shuffle) && !directed {
+                let name = if keep {
+                    "keep_reciprocal"
+                } else {
+                    "shuffle_reciprocal"
+                };
+                return Err(plan(format!(
+                    "rewire({name} => true) needs direction => 'out': with 'both' an edge has no \
+                     direction, so no pair has one each way"
+                )));
+            }
             Traversal::Rewire {
                 swaps: optional_count("swaps"),
-                edges_as: match (
-                    direction("direction"),
-                    get("keep_reciprocal") == Value::Bool(true),
-                ) {
-                    (Direction::Out, true) => RewireEdges::KeepReciprocal,
-                    (Direction::Out, false) => RewireEdges::Directed,
-                    (_, false) => RewireEdges::Undirected,
-                    (_, true) => return Err(plan(
-                        "rewire(keep_reciprocal => true) needs direction => 'out': with 'both' an \
-                         edge has no direction, so no pair has one each way"
-                            .into(),
-                    )),
+                edges_as: match directed {
+                    _ if keep => RewireEdges::KeepReciprocal,
+                    _ if shuffle => RewireEdges::ShuffleReciprocal,
+                    true => RewireEdges::Directed,
+                    false => RewireEdges::Undirected,
                 },
                 copies: optional_count("copies"),
                 seed: seed("seed").unwrap_or_else(super::generator::drawn_seed),
@@ -3395,7 +3526,9 @@ pub fn resolve(spec: &'static TraversalSpec, literals: &[(String, Literal)]) -> 
             k: count("k"),
             direction: direction("direction"),
         },
-        "brokerage_roles" => Traversal::BrokerageRoles,
+        "brokerage_roles" => Traversal::BrokerageRoles {
+            expected: get("expected") == Value::Bool(true),
+        },
         other => unreachable!("no traversal {other}"),
     })
 }
@@ -3446,6 +3579,7 @@ pub fn batch(
         edge_row,
         &columns,
         None,
+        None,
         &mut || {},
     )
     .and_then(|(rows, _)| rows.one(from))
@@ -3464,6 +3598,8 @@ pub fn batch(
 /// the nodes that were given them ([`TraversalParamType::WeightedNodes`]).
 /// `edge_columns` is the weights, if there are any, or the edges' times
 /// ([`super::times`]): one column, or their departures then their arrivals.
+/// `n_source` is, for edges between two vertex tables, how many nodes are of
+/// the source's: the first in node order ([`super::sides`]).
 /// `searched` is called once, when the search is done and only the columns
 /// are left to build, so a caller can time the two apart.
 #[allow(clippy::too_many_arguments)]
@@ -3478,6 +3614,7 @@ pub(crate) fn batch_masked(
     edge_row: &dyn Fn(u32) -> u64,
     columns: &Columns,
     left_out: Option<&Masked>,
+    n_source: Option<u32>,
     searched: &mut dyn FnMut(),
 ) -> Result<(GraphRows, Vec<Caveat>)> {
     let mut caveats = Vec::new();
@@ -3530,6 +3667,15 @@ pub(crate) fn batch_masked(
         let mut set = known(i);
         set.retain(|&v| seen.insert(v));
         set
+    };
+    // Each node's side, where the sides are two vertex tables: 0 for the
+    // source's, 1 for the destination's.
+    let table_of_each = || {
+        n_source.map(|n| {
+            (0..topology.n_nodes() as u32)
+                .map(|v| u8::from(topology.original_id(v) >= n))
+                .collect::<Vec<u8>>()
+        })
     };
     let (rows, builds): (usize, Vec<Build>) = match *traversal {
         Traversal::Hop {
@@ -3964,7 +4110,7 @@ pub(crate) fn batch_masked(
                 ],
             )
         }
-        Traversal::BrokerageRoles => {
+        Traversal::BrokerageRoles { expected } => {
             let labels = labels.ok_or_else(|| {
                 DataFusionError::Internal("brokerage_roles() was given no groups".into())
             })?;
@@ -3993,6 +4139,29 @@ pub(crate) fn batch_masked(
             let mut columns: Vec<Build> = (0..5).map(|role| counts(&|r| r[role])).collect();
             columns.push(counts(&|r| r.iter().sum()));
             columns.insert(0, node(nodes.clone()));
+            if expected {
+                // An excluded node's group is not dealt out.
+                let group: Vec<Option<u32>> = (0u32..)
+                    .zip(&labels.of_node)
+                    .map(|(v, g)| g.filter(|_| left_out.is_none_or(|l| l.keeps(v))))
+                    .collect();
+                let chance = brokerage_roles_by_chance(topology, mask, &group);
+                let scores = |of: &dyn Fn(usize) -> Option<f64>| -> Build {
+                    let column: Float64Array = nodes
+                        .iter()
+                        .map(|&v| of(v as usize).filter(|_| grouped(v)))
+                        .collect();
+                    Build::Array(Box::new(move || Arc::new(column)))
+                };
+                columns.extend((0..5).map(|role| scores(&|v| Some(chance[v].mean[role]))));
+                columns.extend((0..5).map(|role| {
+                    scores(&|v| {
+                        let RolesByChance { mean, sd } = chance[v];
+                        let above = roles[v][role] as f64 - mean[role];
+                        (sd[role] > 0.0).then(|| above / sd[role])
+                    })
+                }));
+            }
             (nodes.len(), columns)
         }
         Traversal::PersonalizedPageRank {
@@ -4348,8 +4517,11 @@ pub(crate) fn batch_masked(
             )
         }
         Traversal::BipartiteSets => {
-            let side = bipartite_sets(topology, mask)
-                .map_err(|e| not_bipartite_error(traversal.name(), ids, e))?;
+            let side = match table_of_each() {
+                Some(side) => side,
+                None => bipartite_sets(topology, mask)
+                    .map_err(|e| not_bipartite_error(traversal.name(), ids, e))?,
+            };
             // An excluded node is not in the graph: no row.
             let (nodes, sides): (Vec<u32>, Vec<i64>) = (0..side.len() as u32)
                 .map(|o| topology.node_of_original(o))
@@ -4359,8 +4531,11 @@ pub(crate) fn batch_masked(
             (nodes.len(), vec![node(nodes), int(sides)])
         }
         Traversal::MaxMatching => {
-            let found = max_matching(topology, mask)
-                .map_err(|e| not_bipartite_error(traversal.name(), ids, e))?;
+            let found = match table_of_each() {
+                Some(side) => max_matching_between(topology, mask, &side),
+                None => max_matching(topology, mask)
+                    .map_err(|e| not_bipartite_error(traversal.name(), ids, e))?,
+            };
             let rows: Vec<i64> = found.edge.iter().map(|&e| edge_row(e) as i64).collect();
             (
                 rows.len(),
@@ -4936,6 +5111,11 @@ fn too_many_cliques_error(min_size: u32, max_cliques: u32) -> DataFusionError {
         min_size.saturating_add(1)
     ))
 }
+
+/// The functions of two-mode graphs: they run on an edge table between two
+/// vertex tables, whose rows are then the two sides ([`super::sides`]). Every
+/// other function runs on edges within one.
+pub const TWO_MODE: &[&str] = &["bipartite_projection", "bipartite_sets", "max_matching"];
 
 /// The error of a function that needs a bipartite graph, on one that is not:
 /// "bipartite_sets(): the graph is not bipartite: 'a' is on a cycle of an odd

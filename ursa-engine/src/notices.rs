@@ -31,6 +31,7 @@
 //! when the database closes) goes to the sink of the session that started the
 //! work, at the level it had then ([`Notifier`]).
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -64,6 +65,26 @@ impl fmt::Debug for NoticeSlot {
 /// Install an empty notice slot on `config` (done by `new_session`).
 pub(crate) fn with_notice_slot(config: SessionConfig) -> SessionConfig {
     config.with_extension(Arc::new(NoticeSlot::default()))
+}
+
+/// `config` with each notice said only the first time: for a statement that
+/// makes one call many times over, whose calls can all have the same to say.
+pub(crate) fn without_repeats(config: SessionConfig) -> SessionConfig {
+    let slot = config.get_extension::<NoticeSlot>();
+    let sink = slot.and_then(|s| s.sink.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    let Some(sink) = sink else {
+        return config;
+    };
+    let said = Mutex::new(HashSet::new());
+    let once: Sink = Arc::new(move |text: &str| {
+        let first = said.lock().map(|mut said| said.insert(text.to_string()));
+        if first.unwrap_or(true) {
+            sink(text);
+        }
+    });
+    config.with_extension(Arc::new(NoticeSlot {
+        sink: Mutex::new(Some(once)),
+    }))
 }
 
 /// Send the session's notices to `sink` (`None`: say nothing).
@@ -220,18 +241,23 @@ impl Drop for Announcement {
     }
 }
 
-/// What a call says whose `param`, the nodes it starts from, named none
-/// (URSA-226): its answer is empty, or all zeros, for that and not for what
-/// is in the graph. `given` is how many values there were, each of them NULL,
-/// and `from_query` whether a query gave them.
-pub(crate) fn no_seed(function: &str, param: &str, given: usize, from_query: bool) -> String {
-    let what = match (from_query, given) {
+/// What a call says whose `param`, the nodes it is about, named none
+/// (URSA-226, URSA-244): its answer is empty, or all zeros, for that and not
+/// for what is in the graph. `one` is what the parameter gives (`seed`,
+/// `source`), `why` why there is none, and `so` what that leaves.
+pub(crate) fn none_given(function: &str, param: &str, one: &str, why: &str, so: &str) -> String {
+    format!("{function}({param} =>): no {one} was given ({why}), so {so}")
+}
+
+/// Why no node was given, for [`none_given`]: `given` is how many values there
+/// were, each of them NULL, and `from_query` whether a query gave them.
+pub(crate) fn why_none(given: usize, from_query: bool) -> &'static str {
+    match (from_query, given) {
         (true, 0) => "its query returned no rows",
         (true, _) => "its query returned only NULL",
         (false, 0) => "the list is empty",
         (false, _) => "it is NULL",
-    };
-    format!("{function}({param} =>): no seed was given ({what}), so there is nothing to start from")
+    }
 }
 
 /// `bytes` for people, in binary units with one decimal: `1.4 GiB`, `512 B`.

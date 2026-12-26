@@ -1315,7 +1315,7 @@ fn ursa_functions_lists_the_catalog() {
 {\"name\":\"partition\",\"type\":\"expression\",\"default\":\"NULL\",\"choices\":[],\
 \"range\":null,\"doc\":\"An expression over the edge table, such as a month column: the call runs once per distinct non-NULL value, over only that value's edges and the nodes at their ends, and each row starts with the value. NULL runs once over the whole graph.\"}],\
 \"directions\":[\"out\",\"in\",\"both\"],\
-\"outputs\":[{\"name\":\"pagerank\",\"type\":\"Float64\",\"nullable\":false}],\
+\"outputs\":[{\"name\":\"pagerank\",\"type\":\"Float64\",\"nullable\":false,\"condition\":null}],\
 \"same_as\":null,\"duckpgq\":true}]\n"
     );
     let out = ok(ursa(&[
@@ -1413,7 +1413,7 @@ betweenness_subset,traversal,6,out in both
 edge_betweenness_subset,traversal,6,out in both
 group_betweenness,traversal,6,out in both
 maximal_cliques,traversal,4,\"\"
-rewire,traversal,7,out both
+rewire,traversal,8,out both
 temporal_reach,traversal,7,out in both
 earliest_arrival,traversal,11,out in both
 cascade,traversal,8,out in both
@@ -1423,7 +1423,7 @@ influence_maximization,traversal,8,out in both
 voterank,traversal,4,out in both
 closeness_top_k,traversal,6,out in both
 harmonic_top_k,traversal,5,out in both
-brokerage_roles,traversal,3,\"\"
+brokerage_roles,traversal,4,\"\"
 algorithms,combinator,3,\"\"
 erdos_renyi,generator,5,\"\"
 barabasi_albert,generator,3,\"\"

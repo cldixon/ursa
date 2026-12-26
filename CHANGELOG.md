@@ -14,6 +14,41 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **A null model that shuffles reciprocated pairs: `rewire(g,
+  shuffle_reciprocal => true)`** (URSA-242). Pairs of nodes with an edge each
+  way are swapped with each other, and the other edges with each other, so
+  every node keeps its out-degree, its in-degree and its number of such pairs,
+  but not whom they join: the usual null model for a `triad_census`. With
+  `keep_reciprocal => true` the pairs stay where they are, and with them every
+  triangle made of them. The mode also turns directed cycles of three, and the
+  middle of directed paths, round, which swaps alone cannot. What `rewire`
+  returns without it is unchanged (`ursa-engine/tests/round18_rewire.rs`).
+- **Two-mode graphs declared with two vertex tables** (URSA-243), the
+  ad-chains study's gap. `bipartite_projection`, `bipartite_sets` and
+  `max_matching` now run on an edge table between two vertex tables, which was
+  refused: the sides are the two tables, and naming one chooses the side to
+  project onto, `bipartite_projection(fleet, model, applies_to)` (`direction`
+  still does). A node is a row of one table, so customer 7 and product 7 stay
+  two nodes, an edge end is looked up in its own table, and the two keys may
+  have different types. Output columns of one side carry its vertex table and
+  key type. `exclude =>` refuses an id that is in both tables; `exclude_edges`
+  takes it. Every other function still needs edges within one vertex table, and
+  its error now says what to do. Results on every other graph are unchanged
+  (`ursa-engine/tests/round18_bipartite.rs`).
+- **What chance would give `brokerage_roles`: `expected => true`** (URSA-244).
+  Ten more columns, `<role>_expected` and `<role>_z`: the mean of each count
+  over every way to deal the groups out among the other nodes, and how many
+  standard deviations the count is above it. The graph, the sizes of the groups
+  and the broker's own group stay as they are, and both numbers are exact, not
+  simulated. R's `sna::brokerage` compares with a random graph of the same
+  density instead: the shares of the roles are the same, the counts are not.
+- **`ursa_functions()` says which outputs are conditional** (URSA-244). Each of
+  `outputs` has a fourth field, `condition`: NULL for a column every call has,
+  else what a call must be given to have it. `personalized_pagerank` now lists
+  `seed` (`with per_seed => true`), and `rewire`'s `copy` (`with copies`) and
+  `articulation_points`' `stranded_weight` (`with values or attribute`) no longer
+  look like columns of every call. The function reference and `.functions
+  <name>` show it.
 - **Capacity within any number of steps: `max_steps => 4` and more on
   `max_flow` and `max_flow_edges`** (URSA-241), the airlines study's open gap.
   From four edges on, an edge can sit at two places on different paths, so the
@@ -162,6 +197,17 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Changed
 
+- **A call that is given no node says so** (URSA-244), as one without `seeds`
+  did: `source`, `target`, `nodes`, `pairs` and `communities` that are NULL, an
+  empty list or a query that returns no ids. The functions are `distances`,
+  `shortest_path`, `k_shortest_paths`, `all_shortest_paths`, `max_flow`,
+  `max_flow_edges`, `min_cut`, `node_connectivity`, `min_node_cut`,
+  `earliest_arrival`, `betweenness_subset`, `edge_betweenness_subset`,
+  `group_betweenness`, `induced_edges`, `find_cycle` (a query for its optional
+  `source`), `node_similarity` and `community_stats`. `induced_edges` also says
+  when none of its ids is a node. The results are as they were.
+- **A notice that the calls of one `LATERAL` join, or of one `partition =>`,
+  would repeat is said once** (URSA-244).
 - **`SELECT * FROM random_walk(...)` has a fourth column, `start`**, after
   `walk_id, step, id`. A query that names its columns is unaffected; one that
   takes `*` into a table, a `UNION` or a fixed schema needs the column added, or

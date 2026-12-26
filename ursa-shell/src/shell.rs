@@ -1463,7 +1463,7 @@ impl<O: Write, E: Write> Shell<O, E> {
         }
         let outputs = self
             .rows(&format!(
-                "SELECT o['name'], o['type'] \
+                "SELECT o['name'], o['type'] || coalesce(', ' || o['condition'], '') \
                  FROM (SELECT unnest(outputs) AS o FROM ursa_functions() WHERE name = {literal})"
             ))
             .await?;
@@ -2642,6 +2642,12 @@ mod tests {
         assert!(damping.ends_with("Must be between 0 and 1."), "{damping}");
         assert!(
             out.ends_with("\nOutput columns:\n  pagerank  Float64\n"),
+            "{out}"
+        );
+        // A column only some calls have says which.
+        let (out, _) = feed(&mut shell, &[".functions personalized_pagerank"]).await;
+        assert!(
+            out.contains("  seed                   Int64 or Utf8, with per_seed => true\n"),
             "{out}"
         );
         // A required parameter says so.
