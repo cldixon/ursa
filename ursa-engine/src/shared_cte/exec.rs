@@ -261,11 +261,13 @@ impl Log {
             // What to do about it is in the pool's error. A log that was not
             // refused stays in memory.
             Ok(None) => return refused.map_or(Ok(()), Err),
-            Err(e) => return refused.map_or(Ok(()), |refused| {
-                Err(refused.context(format!(
+            Err(e) => {
+                return refused.map_or(Ok(()), |refused| {
+                    Err(refused.context(format!(
                     "a common table expression read more than once cannot be spilled to disk ({e})"
                 )))
-            }),
+                })
+            }
         };
         let to = self.batches;
         self.chunks.truncate(from);
