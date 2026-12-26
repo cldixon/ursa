@@ -86,6 +86,8 @@ Loading a stored index does not read all of it. On Linux and macOS the file is m
 
 Indexes stored by ursa 0.10 use an older file format. They still load, read whole, and the first writer to load one rewrites it in the current format, with a notice.
 
+A graph whose string node ids take more than 2 GiB in all is stored in a format that ursa before 0.18 does not read. Such a version could not build that graph either: opened by one, the stored index is treated as damaged and, unless the database is open read-only, removed. Every other index is stored in the format 0.16 and 0.17 read.
+
 Evaluated weights are stored with the index too, one set per weight expression, when the database closes. A later weighted query with the same expression over the same files reads them instead of reading the edges again. A changed expression or source file never uses stored weights: it reads the edges and evaluates them afresh. Stored weights count toward the storage limit, and they are evicted with their index.
 
 Edges that are not read from files, such as an in-memory table, have no stable key. Their index is built once per session and not stored.

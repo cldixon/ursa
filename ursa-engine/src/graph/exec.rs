@@ -67,7 +67,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use datafusion::arrow::array::{new_empty_array, Array, ArrayRef, BooleanArray, Float64Array};
+use datafusion::arrow::array::{Array, ArrayRef, BooleanArray, Float64Array};
 use datafusion::arrow::buffer::BooleanBuffer;
 use datafusion::arrow::compute::SortOptions;
 use datafusion::arrow::compute::{cast, cast_with_options, concat, CastOptions};
@@ -110,6 +110,7 @@ use futures::{FutureExt, TryStreamExt};
 use ursa_core::catalog::Call;
 use ursa_core::{EdgeInterner, EdgeMask, IdError, IdMap, NodeOrder, RowSource, Topology};
 
+use super::id_batches::{concat_wide, id_error};
 use super::in_order::{in_units, read_ahead, InOrder, UNIT_BYTES};
 use super::index::{
     file_identities, fingerprint, portable_in, BuildInfo, BuildSize, FileIdentity, GraphIndex,
@@ -1003,7 +1004,9 @@ impl PathSearchExec {
 }
 
 /// The one column of keys `plan` gives (a search's `what`: its start or
-/// target nodes), cast to the graph's node id type.
+/// target nodes), cast to the graph's node id type; `LargeUtf8` for more
+/// strings than a `Utf8` column holds (every node of a graph with more than
+/// 2 GiB of ids, URSA-45).
 pub(super) async fn search_keys(
     plan: &Arc<dyn ExecutionPlan>,
     what: &str,
@@ -1022,12 +1025,7 @@ pub(super) async fn search_keys(
             ))
         })?);
     }
-    Ok(if columns.is_empty() {
-        new_empty_array(id_type)
-    } else {
-        let refs: Vec<&dyn Array> = columns.iter().map(|c| c.as_ref()).collect();
-        concat(&refs)?
-    })
+    concat_wide(&columns, id_type)
 }
 
 /// A query planner whose physical planner knows Ursa's graph nodes.
@@ -1468,7 +1466,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
                 // answer that is a bound (URSA-132).
                 let said = notifier.clone();
                 let run = || {
-                    kernels::batch(
+                    let rows = kernels::batch(
                         &index,
                         &shape.outputs,
                         weights,
@@ -1478,7 +1476,8 @@ impl ExecutionPlan for GraphAlgorithmExec {
                         &said,
                         excluded.as_ref(),
                         result_limit,
-                    )
+                    )?;
+                    rows.ready(&index)
                 };
                 // A kernel's own statistics (Louvain's levels) at
                 // `ursa.notices = 'all'`.
@@ -1492,7 +1491,7 @@ impl ExecutionPlan for GraphAlgorithmExec {
             })
             .await
             .map_err(|e| DataFusionError::Execution(format!("a graph kernel failed: {e}")))??;
-            Ok::<_, DataFusionError>(sliced(batch, batch_size))
+            Ok::<_, DataFusionError>(batch.stream(batch_size))
         };
         Ok(Box::pin(RecordBatchStreamAdapter::new(
             schema,
@@ -1852,7 +1851,7 @@ impl ExecutionPlan for GraphTraversalExec {
                 }
             };
             let call = format!("{} on {}", shape.traversal.name(), shape.edges.graph);
-            let (batch, phases) = crate::run_blocking(move || {
+            let (batch, caveats, phases) = crate::run_blocking(move || {
                 let edge_columns: Vec<&[f64]> = weights
                     .iter()
                     .flat_map(|w| w.iter().map(|c| c.as_slice()))
@@ -1870,18 +1869,21 @@ impl ExecutionPlan for GraphTraversalExec {
                     left_out.as_ref(),
                     &mut || phases.done("search"),
                 )?;
+                let (rows, caveats) = batch;
+                // More ids than one batch holds (URSA-45) are read as they
+                // are asked for, past this phase.
+                let batch = rows.ready(&index)?;
                 phases.done("result rows");
-                Ok::<_, DataFusionError>((batch, phases))
+                Ok::<_, DataFusionError>((batch, caveats, phases))
             })
             .await
             .map_err(|e| DataFusionError::Execution(format!("a graph kernel failed: {e}")))??;
             phases.say(&notifier, &call);
             // A run that stopped at its max_iter (URSA-132).
-            let (batch, caveats) = batch;
             for caveat in caveats {
                 notifier.say(NoticeLevel::On, || caveat.to_string());
             }
-            Ok::<_, DataFusionError>(sliced(batch, batch_size))
+            Ok::<_, DataFusionError>(batch.stream(batch_size))
         };
         Ok(Box::pin(RecordBatchStreamAdapter::new(
             schema,
@@ -1933,11 +1935,7 @@ fn node_ids(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let refs: Vec<&dyn Array> = arrays.iter().map(|a| a.as_ref()).collect();
-    let ids = match refs.as_slice() {
-        [] => new_empty_array(&id_type),
-        _ => concat(&refs)?,
-    };
+    let ids = concat_wide(&arrays, &id_type)?;
     if param.ty == TraversalParamType::Node && ids.len() > 1 {
         return Err(DataFusionError::Execution(format!(
             "{function}({name} =>) must be one node id; its query returned {} rows",
@@ -3548,13 +3546,24 @@ impl<'a> RowCheck<'a> {
             return Ok(false);
         }
         self.start = rows.end;
+        Ok(self.same(&self.source[rows.clone()], src)?
+            && self.same(&self.destination[rows], dst)?)
+    }
+
+    /// Whether `column` is the ids of `nodes`: in halves where they do not
+    /// fit one column of strings (URSA-45).
+    fn same(&self, nodes: &[u32], column: &ArrayRef) -> Result<bool> {
         let ids = &self.index.ids;
-        let user_type = ids.user_type();
-        Ok(
-            ids.gather_user(&self.source[rows.clone()]).as_ref() == cast(src, &user_type)?.as_ref()
-                && ids.gather_user(&self.destination[rows]).as_ref()
-                    == cast(dst, &user_type)?.as_ref(),
-        )
+        match ids.try_gather_user(nodes) {
+            Ok(ids_of) => Ok(ids_of.as_ref() == cast(column, &ids.user_type())?.as_ref()),
+            Err(IdError::IdBytesOverflow) if nodes.len() > 1 => {
+                let half = nodes.len() / 2;
+                let rest = column.slice(half, nodes.len() - half);
+                Ok(self.same(&nodes[..half], &column.slice(0, half))?
+                    && self.same(&nodes[half..], &rest)?)
+            }
+            Err(e) => Err(id_error(e)),
+        }
     }
 
     /// Whether every row of the index has been checked.

@@ -16,8 +16,8 @@
 use std::sync::{Arc, OnceLock};
 
 use arrow::array::{
-    Array, ArrayRef, BooleanBufferBuilder, Int64Array, LargeStringArray, StringArray,
-    StringViewArray,
+    Array, ArrayRef, BooleanBufferBuilder, GenericStringArray, Int64Array, LargeStringArray,
+    OffsetSizeTrait, StringArray, StringViewArray,
 };
 use arrow::buffer::{BooleanBuffer, Buffer, OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::DataType;
@@ -26,6 +26,63 @@ use std::mem::MaybeUninit;
 use hashbrown::HashTable;
 use rustc_hash::FxHashMap;
 use std::hash::BuildHasher;
+use std::ops::Range;
+
+/// How many bytes of string ids fit under `i32` offsets: past the first
+/// limit the id store takes `i64` ones, and no `Utf8` column of ids that is
+/// given out holds more than the second (URSA-45).
+///
+/// Both are `i32::MAX` and no user setting changes them. A test sets lower
+/// ones, so that what happens past 2 GiB of ids is tested on a small graph;
+/// they are the whole process's, so such tests have a test binary of their
+/// own.
+#[doc(hidden)]
+pub mod limits {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::sync::{Mutex, MutexGuard};
+
+    /// The most bytes an `i32` offset reaches.
+    pub const MAX: usize = i32::MAX as usize;
+
+    static STORE: AtomicUsize = AtomicUsize::new(MAX);
+    static BATCH: AtomicUsize = AtomicUsize::new(MAX);
+    static LOWERED: Mutex<()> = Mutex::new(());
+
+    /// The most bytes an id store holds under `i32` offsets.
+    pub fn store() -> usize {
+        STORE.load(Relaxed)
+    }
+
+    /// The most bytes of ids a `Utf8` column that is given out holds.
+    pub fn batch() -> usize {
+        BATCH.load(Relaxed)
+    }
+
+    /// Lower limits, put back when this is dropped. One at a time: a second
+    /// waits for the first.
+    pub struct Lowered(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+    impl Lowered {
+        /// Change the limits while they are held.
+        pub fn set(&self, store: usize, batch: usize) {
+            STORE.store(store.min(MAX), Relaxed);
+            BATCH.store(batch.min(MAX), Relaxed);
+        }
+    }
+
+    impl Drop for Lowered {
+        fn drop(&mut self) {
+            self.set(MAX, MAX);
+        }
+    }
+
+    /// Lower the limits, for a test.
+    pub fn lower(store: usize, batch: usize) -> Lowered {
+        let lowered = Lowered(LOWERED.lock().unwrap_or_else(|e| e.into_inner()));
+        lowered.set(store, batch);
+        lowered
+    }
+}
 
 /// Incremental edge interning: feed `(src, dst)` chunks one at a time with
 /// [`EdgeInterner::push`], then [`EdgeInterner::finish`] for the id map and the
@@ -703,28 +760,32 @@ impl EdgeInterner {
     }
 }
 
-/// A `StringArray` of `value(row)` for each of `n` rows, sized exactly up
+/// A string array of `value(row)` for each of `n` rows, sized exactly up
 /// front rather than grown: one pass for the lengths, a running sum that
 /// turns them into the offsets, and one pass to copy the bytes. A row's
 /// length, and then its place, depend on no other row's bytes, so on a long
 /// array both passes run on every thread, each task filling the stretch of
 /// the value buffer that is its rows' (URSA-71); the array is the same
-/// either way. [`IdError::IdBytesOverflow`] if the rows total more than a
-/// `Utf8` column's `i32` offsets hold.
-fn gather_strings<'a>(
+/// either way. [`IdError::IdBytesOverflow`], before any byte is copied, if
+/// the rows total more than `most` bytes or than the offsets hold.
+fn gather_strings<'a, O: OffsetSizeTrait>(
     n: usize,
+    most: usize,
     value: impl Fn(usize) -> &'a str + Sync,
-) -> Result<StringArray, IdError> {
+) -> Result<GenericStringArray<O>, IdError> {
     use crate::parallel::*;
     const CHUNK: usize = 4096;
+    let most = most.min(O::MAX_OFFSET);
     // Not from inside a parallel loop, where this may be filling a
     // `OnceLock`: see `parallel::in_worker`.
     let parallel = intern_in_parallel(n);
-    let mut offsets = vec![0i32; n + 1];
-    // Each row's length, in the offset after it; `-1` for one too long.
-    let lengths = |(c, out): (usize, &mut [i32])| {
+    let mut offsets = vec![O::default(); n + 1];
+    // Each row's length, in the offset after it; `-1`, which reads back as
+    // the largest `usize`, for one too long.
+    let lengths = |(c, out): (usize, &mut [O])| {
         for (k, o) in out.iter_mut().enumerate() {
-            *o = i32::try_from(value(c * CHUNK + k).len()).unwrap_or(-1);
+            let len = value(c * CHUNK + k).len();
+            *o = O::from_usize(len).unwrap_or(O::usize_as(usize::MAX));
         }
     };
     if parallel {
@@ -735,15 +796,15 @@ fn gather_strings<'a>(
     } else {
         lengths((0, &mut offsets[1..]));
     }
-    let mut end = 0i32;
+    let mut end = 0usize;
     for o in &mut offsets[1..] {
-        end = match (*o >= 0).then(|| end.checked_add(*o)).flatten() {
-            Some(end) => end,
-            None => return Err(IdError::IdBytesOverflow),
+        end = match end.checked_add(o.as_usize()) {
+            Some(end) if end <= most => end,
+            _ => return Err(IdError::IdBytesOverflow),
         };
-        *o = end;
+        *o = O::usize_as(end);
     }
-    let mut bytes = vec![0u8; end as usize];
+    let mut bytes = vec![0u8; end];
     // The bytes of rows `first..`, as many as fill `out`.
     let copy = |(first, out): (usize, &mut [u8])| {
         let mut at = 0;
@@ -761,7 +822,8 @@ fn gather_strings<'a>(
         let mut rest = &mut bytes[..];
         for first in (0..n).step_by(CHUNK) {
             let last = (first + CHUNK).min(n);
-            let (out, after) = rest.split_at_mut((offsets[last] - offsets[first]) as usize);
+            let (out, after) =
+                rest.split_at_mut(offsets[last].as_usize() - offsets[first].as_usize());
             tasks.push((first, out));
             rest = after;
         }
@@ -773,7 +835,78 @@ fn gather_strings<'a>(
     // SAFETY: the offsets start at 0, never decrease and end at
     // `bytes.len()`, each row is a whole `&str` copied between two of them,
     // and there are no nulls.
-    Ok(unsafe { StringArray::new_unchecked(offsets, Buffer::from_vec(bytes), None) })
+    Ok(unsafe { GenericStringArray::new_unchecked(offsets, Buffer::from_vec(bytes), None) })
+}
+
+/// A `Utf8` or `LargeUtf8` column without nulls that ids are read from: an id
+/// map's own ([`IdMap::user_id_array`]), or another beside it.
+#[derive(Clone, Copy)]
+pub enum IdColumn<'a> {
+    /// `i32` offsets.
+    Utf8(&'a StringArray),
+    /// `i64` offsets: more than 2 GiB of ids.
+    Large(&'a LargeStringArray),
+}
+
+impl<'a> IdColumn<'a> {
+    /// `column`, if it is `Utf8` or `LargeUtf8`.
+    pub fn of(column: &'a dyn Array) -> Option<Self> {
+        let any = column.as_any();
+        match any.downcast_ref::<StringArray>() {
+            Some(ids) => Some(IdColumn::Utf8(ids)),
+            None => any.downcast_ref::<LargeStringArray>().map(IdColumn::Large),
+        }
+    }
+
+    /// The id at row `i`.
+    #[inline]
+    pub fn value(self, i: usize) -> &'a str {
+        match self {
+            IdColumn::Utf8(ids) => ids.value(i),
+            IdColumn::Large(ids) => ids.value(i),
+        }
+    }
+
+    /// Where the id at row `i` starts in the column's value buffer.
+    #[inline]
+    fn start(self, i: usize) -> usize {
+        match self {
+            IdColumn::Utf8(ids) => ids.value_offsets()[i] as usize,
+            IdColumn::Large(ids) => ids.value_offsets()[i] as usize,
+        }
+    }
+
+    /// The column's value buffer.
+    fn values(self) -> &'a Buffer {
+        match self {
+            IdColumn::Utf8(ids) => ids.values(),
+            IdColumn::Large(ids) => ids.values(),
+        }
+    }
+}
+
+/// A `Utf8` column of `n` ids, row `r` the one `at(r) = (s, i)` names: row
+/// `i` of `sources[s]`. An error if they are more bytes than a column that is
+/// given out may hold, unless it is one row: a caller cuts its rows first
+/// ([`IdMap::id_cuts`]), or halves them ([`IdError::IdBytesOverflow`]).
+pub fn gather_ids(
+    sources: &[IdColumn<'_>],
+    n: usize,
+    at: impl Fn(usize) -> (usize, usize) + Sync,
+) -> Result<StringArray, IdError> {
+    gather_strings(n, most_of(n), |r| {
+        let (s, i) = at(r);
+        sources[s].value(i)
+    })
+}
+
+/// The most bytes a column of `n` ids that is given out may hold: one id,
+/// however long, is a column.
+fn most_of(n: usize) -> usize {
+    match n {
+        0 | 1 => limits::MAX,
+        _ => limits::batch(),
+    }
 }
 
 /// A `Utf8View` column of `n` rows whose row `r` is the value `at(r) = (s,
@@ -785,22 +918,28 @@ fn gather_strings<'a>(
 /// source; nulls are read as their (empty) value, so the sources should have
 /// none.
 ///
-/// A source's buffer must stay under 4 GiB (a view's offset is a `u32`);
-/// a `Utf8` source always does.
+/// A view's offset into its buffer is at most `i32::MAX`, so a source of
+/// more bytes than that is given as several buffers, each a stretch of the
+/// source's ([`Stretches`]): still shared, not copied.
 pub fn string_views(
-    sources: &[&StringArray],
+    sources: &[IdColumn<'_>],
     n: usize,
     at: impl Fn(usize) -> (usize, usize) + Sync,
 ) -> StringViewArray {
     use crate::parallel::*;
     const CHUNK: usize = 4096;
+    let mut buffers: Vec<Buffer> = Vec::with_capacity(sources.len());
+    let stretches: Vec<Stretches> = sources
+        .iter()
+        .map(|s| Stretches::of(s.values(), &mut buffers))
+        .collect();
     let mut views = vec![0u128; n];
     let fill = |(c, out): (usize, &mut [u128])| {
         for (k, view) in out.iter_mut().enumerate() {
             let (s, i) = at(c * CHUNK + k);
             let source = sources[s];
-            let start = source.value_offsets()[i] as u32;
-            *view = arrow::array::builder::make_view(source.value(i).as_bytes(), s as u32, start);
+            let (buffer, start) = stretches[s].place(source.start(i));
+            *view = arrow::array::builder::make_view(source.value(i).as_bytes(), buffer, start);
         }
     };
     if intern_in_parallel(n) {
@@ -808,15 +947,59 @@ pub fn string_views(
     } else {
         views.chunks_mut(CHUNK).enumerate().for_each(fill);
     }
-    let buffers: Vec<Buffer> = sources.iter().map(|s| s.values().clone()).collect();
     // SAFETY: each view is `make_view` of a whole value of a source, whose
-    // bytes are valid UTF-8, at that value's place in the source's value
-    // buffer, which is buffer `s` of the array.
+    // bytes are valid UTF-8, at that value's place in one of the array's
+    // buffers, which `Stretches::place` gives.
     unsafe { StringViewArray::new_unchecked(ScalarBuffer::from(views), buffers, None) }
 }
 
-/// The panic of a [`gather_strings`] of more than 2 GiB of ids where no error
-/// can be returned, as the Arrow builder it replaced had it.
+/// A value buffer as the buffers of a view column.
+///
+/// One of up to 2 GiB is one buffer, itself. A longer one is one buffer per
+/// `1 << shift` bytes of it, each starting there and going on for the
+/// longest value past the next one's start, so a value is whole in the
+/// buffer of the stretch it starts in, wherever it ends.
+struct Stretches {
+    /// The first of its buffers.
+    first: u32,
+    /// `usize::BITS - 1` for a value buffer that is one buffer.
+    shift: u32,
+}
+
+impl Stretches {
+    fn of(values: &Buffer, buffers: &mut Vec<Buffer>) -> Self {
+        let (first, most) = (buffers.len() as u32, limits::batch());
+        if values.len() <= most {
+            buffers.push(values.clone());
+            return Stretches {
+                first,
+                shift: usize::BITS - 1,
+            };
+        }
+        // The largest power of two no more than half of what an offset
+        // reaches: 1 GiB.
+        let shift = (most / 2).max(1).ilog2();
+        for at in (0..values.len()).step_by(1 << shift) {
+            let len = (values.len() - at).min((1 << shift) + limits::MAX);
+            buffers.push(values.slice_with_length(at, len));
+        }
+        Stretches { first, shift }
+    }
+
+    /// The buffer of the value that starts at byte `at`, and where it starts
+    /// there.
+    #[inline]
+    fn place(&self, at: usize) -> (u32, u32) {
+        let stretch = at >> self.shift;
+        (
+            self.first + stretch as u32,
+            (at - (stretch << self.shift)) as u32,
+        )
+    }
+}
+
+/// The panic of a [`IdMap::gather_user`] of more than 2 GiB of ids, as the
+/// Arrow builder it replaced had it.
 const GATHER_OVERFLOW: &str = "byte array offset overflow";
 
 /// The distinct integer ids in dense order. Grown as a `Vec` while interning;
@@ -881,17 +1064,21 @@ impl IntIds {
 
 /// The distinct string ids, stored once.
 ///
-/// The ids live in two Arrow-shaped buffers, the UTF-8 bytes and `i32` offsets,
-/// and a `HashTable` of dense indices finds an id by hashing the string it
+/// The ids live in two Arrow-shaped buffers, the UTF-8 bytes and their offsets
+/// (`i32`, or `i64` once the bytes pass 2 GiB, URSA-45), and a `HashTable` of dense indices finds an id by hashing the string it
 /// points at. There is no per-id allocation and no key copy in the index: about
 /// `len + 10` bytes per id, against roughly `len + 100` for an `Arc<str>` held by
 /// both a vector and a `HashMap` plus a second copy in the cached id array. Once
 /// interning is done, [`StrIds::freeze`] moves the buffers into a `StringArray`
-/// without copying; that array then serves lookups and is the cached id column.
+/// (a `LargeStringArray` under `i64` offsets) without copying; that array then serves lookups and is the cached id column.
 #[derive(Debug, Clone)]
 pub struct StrIds {
     store: StrStore,
     table: StrTable,
+    /// The most bytes kept under `i32` offsets ([`limits::store`]).
+    most: usize,
+    /// The length of the longest id, once asked for.
+    longest: OnceLock<usize>,
 }
 
 /// How a [`StrIds`] finds an id.
@@ -978,12 +1165,18 @@ fn hash_str(id: &str) -> u64 {
 enum StrStore {
     /// Growing while ids are interned.
     Building { bytes: Vec<u8>, offsets: Vec<i32> },
+    /// Growing, past what `i32` offsets hold.
+    BuildingWide { bytes: Vec<u8>, offsets: Vec<i64> },
     /// Frozen into the id column.
     Frozen(StringArray),
+    /// Frozen into an id column of more bytes than `i32` offsets hold.
+    FrozenWide(LargeStringArray),
 }
 
 impl StrStore {
-    #[inline]
+    /// Id `i`. Interning reads one for every id it compares, so ids under
+    /// `i32` offsets are read inline, and the wide ones out of the way.
+    #[inline(always)]
     fn value(&self, i: u32) -> &str {
         match self {
             StrStore::Building { bytes, offsets } => {
@@ -991,18 +1184,122 @@ impl StrStore {
                     offsets[i as usize] as usize,
                     offsets[i as usize + 1] as usize,
                 );
-                // SAFETY: `bytes` only ever receives whole `&str`s (see `push`), and
-                // `offsets` marks their boundaries, so every slice is valid UTF-8.
+                // SAFETY: `bytes` only ever receives whole `&str`s (see
+                // `append`), and `offsets` marks their boundaries, so every
+                // slice is valid UTF-8.
                 unsafe { std::str::from_utf8_unchecked(&bytes[lo..hi]) }
             }
             StrStore::Frozen(array) => array.value(i as usize),
+            StrStore::BuildingWide { .. } | StrStore::FrozenWide(_) => self.wide_value(i),
+        }
+    }
+
+    #[inline(never)]
+    fn wide_value(&self, i: u32) -> &str {
+        match self {
+            StrStore::BuildingWide { bytes, offsets } => {
+                let (lo, hi) = (offsets[i as usize], offsets[i as usize + 1]);
+                // SAFETY: as in `value`.
+                unsafe { std::str::from_utf8_unchecked(&bytes[lo as usize..hi as usize]) }
+            }
+            StrStore::FrozenWide(array) => array.value(i as usize),
+            StrStore::Building { .. } | StrStore::Frozen(_) => self.value(i),
         }
     }
 
     fn len(&self) -> usize {
         match self {
             StrStore::Building { offsets, .. } => offsets.len() - 1,
+            StrStore::BuildingWide { offsets, .. } => offsets.len() - 1,
             StrStore::Frozen(array) => array.len(),
+            StrStore::FrozenWide(array) => array.len(),
+        }
+    }
+
+    /// The bytes of ids `rows`.
+    fn bytes(&self, rows: Range<usize>) -> usize {
+        fn span<O: Copy + Into<i64>>(offsets: &[O], rows: Range<usize>) -> usize {
+            (offsets[rows.end].into() - offsets[rows.start].into()) as usize
+        }
+        match self {
+            StrStore::Building { offsets, .. } => span(offsets, rows),
+            StrStore::BuildingWide { offsets, .. } => span(offsets, rows),
+            StrStore::Frozen(array) => span(array.value_offsets(), rows),
+            StrStore::FrozenWide(array) => span(array.value_offsets(), rows),
+        }
+    }
+
+    /// The bytes of id `i`.
+    #[inline]
+    fn length(&self, i: u32) -> usize {
+        self.bytes(i as usize..i as usize + 1)
+    }
+
+    /// Make ready to grow: copy a frozen column back out (interning after
+    /// `freeze`, which no caller does).
+    fn thaw(&mut self) {
+        match self {
+            StrStore::Frozen(array) => {
+                let (offsets, values, _) = array.clone().into_parts();
+                *self = StrStore::Building {
+                    bytes: values.to_vec(),
+                    offsets: offsets.to_vec(),
+                };
+            }
+            StrStore::FrozenWide(array) => {
+                let (offsets, values, _) = array.clone().into_parts();
+                *self = StrStore::BuildingWide {
+                    bytes: values.to_vec(),
+                    offsets: offsets.to_vec(),
+                };
+            }
+            StrStore::Building { .. } | StrStore::BuildingWide { .. } => {}
+        }
+    }
+
+    /// Add `id` as the next one, moving to `i64` offsets if the bytes pass
+    /// `most` with it. The store must be growing ([`Self::thaw`]).
+    #[inline]
+    fn append(&mut self, id: &str, most: usize) -> Result<(), IdError> {
+        if let StrStore::Building { bytes, offsets } = self {
+            let end = bytes.len() + id.len();
+            if end <= most {
+                bytes.extend_from_slice(id.as_bytes());
+                offsets.push(end as i32);
+                return Ok(());
+            }
+        }
+        self.append_wide(id)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn append_wide(&mut self, id: &str) -> Result<(), IdError> {
+        // A 32-bit process (the browser) can hold no more bytes than `i32`
+        // offsets reach, and an id longer than that could not be given out.
+        if usize::BITS < 64 || id.len() > limits::MAX {
+            return Err(IdError::IdBytesOverflow);
+        }
+        if let StrStore::Building { bytes, offsets } = self {
+            *self = StrStore::BuildingWide {
+                bytes: std::mem::take(bytes),
+                offsets: offsets.iter().map(|&o| i64::from(o)).collect(),
+            };
+        }
+        let StrStore::BuildingWide { bytes, offsets } = self else {
+            unreachable!("a store that is growing")
+        };
+        bytes.extend_from_slice(id.as_bytes());
+        offsets.push(bytes.len() as i64);
+        Ok(())
+    }
+
+    /// The id column, once frozen.
+    fn column(&self) -> Option<ArrayRef> {
+        match self {
+            StrStore::Frozen(array) => Some(Arc::new(array.clone())),
+            StrStore::FrozenWide(array) => Some(Arc::new(array.clone())),
+            StrStore::Building { .. } | StrStore::BuildingWide { .. } => None,
         }
     }
 }
@@ -1015,15 +1312,63 @@ impl StrIds {
                 offsets: vec![0],
             },
             table: StrTable::Hash(vec![HashTable::new()]),
+            most: limits::store(),
+            longest: OnceLock::new(),
         }
     }
 
     /// The ids of a stored index: `array` is the id column and `table` its
     /// lookup table, if it was stored too.
-    fn stored(array: StringArray, table: Option<ScalarBuffer<u32>>) -> Self {
+    fn stored(store: StrStore, table: Option<ScalarBuffer<u32>>) -> Self {
         StrIds {
-            store: StrStore::Frozen(array),
+            store,
             table: StrTable::Stored(StoredTable::new(table)),
+            most: limits::store(),
+            longest: OnceLock::new(),
+        }
+    }
+
+    /// The length of the longest id: one pass over the offsets, once.
+    fn longest(&self) -> usize {
+        use crate::parallel::*;
+        *self.longest.get_or_init(|| {
+            const CHUNK: usize = 1 << 16;
+            let n = self.len();
+            let of = |c: usize| {
+                let rows = c * CHUNK..((c + 1) * CHUNK).min(n);
+                rows.map(|i| self.store.length(i as u32)).max().unwrap_or(0)
+            };
+            let chunks = n.div_ceil(CHUNK);
+            // Not from inside a parallel loop: see `parallel::in_worker`.
+            match intern_in_parallel(n) {
+                true => (0..chunks).into_par_iter().map(of).max().unwrap_or(0),
+                false => (0..chunks).map(of).max().unwrap_or(0),
+            }
+        })
+    }
+
+    /// Whether the ids of `rows` are no more than `most` bytes together.
+    fn fit(&self, rows: Nodes<'_>, most: usize) -> bool {
+        let n = rows.len();
+        let nodes = match rows {
+            Nodes::All(rows) => return self.store.bytes(rows) <= most,
+            Nodes::List(nodes) => nodes,
+        };
+        let total = self.store.bytes(0..self.len());
+        if n.checked_mul(total).is_some_and(|b| b <= most) {
+            return true;
+        }
+        // A few rows are summed; of many, first whether they would fit if
+        // each were the longest id there is, which most are answered by.
+        if n >= PARALLEL_MIN_ROWS && n.checked_mul(self.longest()).is_some_and(|b| b <= most) {
+            return true;
+        }
+        let sum = |nodes: &[u32]| nodes.iter().map(|&v| self.store.length(v)).sum::<usize>();
+        if intern_in_parallel(n) {
+            use crate::parallel::*;
+            nodes.par_chunks(1 << 16).map(sum).sum::<usize>() <= most
+        } else {
+            sum(nodes) <= most
         }
     }
 
@@ -1086,7 +1431,9 @@ impl StrIds {
             }
             self.table = StrTable::Hash(vec![table]);
         }
-        let StrIds { store, table } = self;
+        let StrIds {
+            store, table, most, ..
+        } = self;
         let StrTable::Hash(tables) = table else {
             unreachable!("moved to a hash table above")
         };
@@ -1099,20 +1446,8 @@ impl StrIds {
         if next >= u32::MAX as usize {
             return Err(IdError::TooManyNodes);
         }
-        if let StrStore::Frozen(array) = store {
-            // Interning after `freeze` (not done by any caller): copy back out.
-            let (offsets, values, _) = array.clone().into_parts();
-            *store = StrStore::Building {
-                bytes: values.to_vec(),
-                offsets: offsets.to_vec(),
-            };
-        }
-        let StrStore::Building { bytes, offsets } = store else {
-            unreachable!("thawed above")
-        };
-        let end = i32::try_from(bytes.len() + id.len()).map_err(|_| IdError::IdBytesOverflow)?;
-        bytes.extend_from_slice(id.as_bytes());
-        offsets.push(end);
+        store.thaw();
+        store.append(id, *most)?;
         let i = next as u32;
         table.insert_unique(hash, i, |&j| hash_str(store.value(j)));
         Ok(i)
@@ -1170,14 +1505,10 @@ impl StrIds {
         if tables.len() == 1 {
             self.shard();
         }
-        if let StrStore::Frozen(array) = &self.store {
-            let (offsets, values, _) = array.clone().into_parts();
-            self.store = StrStore::Building {
-                bytes: values.to_vec(),
-                offsets: offsets.to_vec(),
-            };
-        }
-        let StrIds { store, table } = self;
+        self.store.thaw();
+        let StrIds {
+            store, table, most, ..
+        } = self;
         let StrTable::Hash(tables) = table else {
             unreachable!("checked above")
         };
@@ -1308,19 +1639,15 @@ impl StrIds {
             });
         // 5. Their bytes, in that order, after the ids so far. The ids each
         // first end took are final now, so every other end takes its id's.
-        let StrStore::Building { bytes, offsets } = store else {
-            unreachable!("thawed above")
-        };
         let mut overflow = false;
+        let mut next = n0;
         for (p, &v) in out.iter().enumerate() {
-            if v == offsets.len() as u32 - 1 && v >= n0 {
-                let id = value(p);
-                let Ok(end) = i32::try_from(bytes.len() + id.len()) else {
+            if v == next {
+                if store.append(value(p), *most).is_err() {
                     overflow = true;
                     break;
-                };
-                bytes.extend_from_slice(id.as_bytes());
-                offsets.push(end);
+                }
+                next += 1;
             }
         }
         {
@@ -1360,29 +1687,146 @@ impl StrIds {
         Some(Ok(()))
     }
 
-    /// Move the buffers into a `StringArray` (no copy) and return it.
-    fn freeze(&mut self) -> StringArray {
-        if let StrStore::Building { bytes, offsets } = &mut self.store {
+    /// Move the buffers into the id column (no copy) and return it.
+    fn freeze(&mut self) -> ArrayRef {
+        /// The buffers as a column.
+        fn frozen<O: OffsetSizeTrait>(
+            offsets: &mut Vec<O>,
+            bytes: &mut Vec<u8>,
+        ) -> GenericStringArray<O> {
             let offsets = OffsetBuffer::new(ScalarBuffer::from(std::mem::take(offsets)));
             let values = Buffer::from_vec(std::mem::take(bytes));
             // SAFETY: the offsets start at 0, never decrease, end at `values.len()`
-            // and fall on `&str` boundaries (see `intern`), and there are no nulls.
-            let array = unsafe { StringArray::new_unchecked(offsets, values, None) };
-            self.store = StrStore::Frozen(array);
+            // and fall on `&str` boundaries (see `append`), and there are no nulls.
+            unsafe { GenericStringArray::new_unchecked(offsets, values, None) }
         }
-        match &self.store {
-            StrStore::Frozen(array) => array.clone(),
-            StrStore::Building { .. } => unreachable!("frozen above"),
+        match &mut self.store {
+            StrStore::Building { bytes, offsets } => {
+                self.store = StrStore::Frozen(frozen(offsets, bytes));
+            }
+            StrStore::BuildingWide { bytes, offsets } => {
+                self.store = StrStore::FrozenWide(frozen(offsets, bytes));
+            }
+            StrStore::Frozen(_) | StrStore::FrozenWide(_) => {}
+        }
+        self.store.column().expect("frozen above")
+    }
+
+    /// The ids as a column: a cheap clone once frozen, a copy before.
+    fn to_array(&self) -> ArrayRef {
+        self.store.column().unwrap_or_else(|| {
+            gather_store(self.len(), self.most, |i| self.value(i as u32))
+                .and_then(|store| store.column().ok_or(IdError::IdBytesOverflow))
+                .expect("ids that are held fit an id column")
+        })
+    }
+}
+
+impl StrIds {
+    /// [`IdMap::id_cuts`], of columns that do not fit: at most `most` bytes in
+    /// a column of a batch.
+    fn cuts(&self, rows: usize, columns: &[Nodes<'_>], most: usize) -> Vec<Range<usize>> {
+        use crate::parallel::*;
+        const CHUNK: usize = 1 << 14;
+        // Each column's bytes in each chunk of rows, on every thread; then
+        // the rows one by one only in the chunks where a batch ends.
+        let sizes_of = |c: usize| -> Vec<usize> {
+            let rows = c * CHUNK..((c + 1) * CHUNK).min(rows);
+            let size = |column: &Nodes<'_>| match column.slice(rows.clone()) {
+                Nodes::All(run) => self.store.bytes(run),
+                Nodes::List(nodes) => nodes.iter().map(|&v| self.store.length(v)).sum(),
+            };
+            columns.iter().map(size).collect()
+        };
+        let chunks = rows.div_ceil(CHUNK);
+        let sizes: Vec<Vec<usize>> = match intern_in_parallel(rows) {
+            true => (0..chunks).into_par_iter().map(sizes_of).collect(),
+            false => (0..chunks).map(sizes_of).collect(),
+        };
+        let mut cuts = Vec::new();
+        let mut start = 0;
+        // The bytes of each column in the batch from `start`.
+        let mut held = vec![0usize; columns.len()];
+        let fits = |held: &[usize], more: &[usize]| {
+            let mut sums = held.iter().zip(more);
+            sums.all(|(h, m)| h.saturating_add(*m) <= most)
+        };
+        let add = |held: &mut [usize], more: &[usize]| {
+            held.iter_mut().zip(more).for_each(|(h, m)| *h += m);
+        };
+        for (c, sizes) in sizes.iter().enumerate() {
+            if fits(&held, sizes) {
+                add(&mut held, sizes);
+                continue;
+            }
+            for row in c * CHUNK..((c + 1) * CHUNK).min(rows) {
+                let length = |column: &Nodes<'_>| self.store.length(column.node(row));
+                let lengths: Vec<usize> = columns.iter().map(length).collect();
+                if row > start && !fits(&held, &lengths) {
+                    cuts.push(start..row);
+                    start = row;
+                    held.fill(0);
+                }
+                add(&mut held, &lengths);
+            }
+        }
+        cuts.push(start..rows);
+        cuts
+    }
+}
+
+/// A frozen store of `value(i)` for each of `n` ids: under `i32` offsets if
+/// they are no more than `most` bytes, else under `i64` ones.
+fn gather_store<'a>(
+    n: usize,
+    most: usize,
+    value: impl Fn(usize) -> &'a str + Sync,
+) -> Result<StrStore, IdError> {
+    match gather_strings::<i32>(n, most, &value) {
+        Ok(ids) => Ok(StrStore::Frozen(ids)),
+        // More than a 32-bit process can hold (the browser).
+        Err(_) if usize::BITS < 64 => Err(IdError::IdBytesOverflow),
+        Err(_) => gather_strings::<i64>(n, usize::MAX, &value).map(StrStore::FrozenWide),
+    }
+}
+
+/// The nodes of an id column's rows, by dense index.
+#[derive(Debug, Clone)]
+pub enum Nodes<'a> {
+    /// A run of them, in their own order.
+    All(Range<usize>),
+    /// Any, in any order.
+    List(&'a [u32]),
+}
+
+impl<'a> Nodes<'a> {
+    /// How many rows.
+    pub fn len(&self) -> usize {
+        match self {
+            Nodes::All(rows) => rows.len(),
+            Nodes::List(nodes) => nodes.len(),
         }
     }
 
-    /// The ids as a `StringArray`: a cheap clone once frozen, a copy before.
-    fn to_array(&self) -> StringArray {
-        match &self.store {
-            StrStore::Frozen(array) => array.clone(),
-            StrStore::Building { .. } => {
-                gather_strings(self.len(), |i| self.value(i as u32)).expect(GATHER_OVERFLOW)
-            }
+    /// Whether there are no rows.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The rows `rows` of these.
+    pub fn slice(&self, rows: Range<usize>) -> Nodes<'a> {
+        match self {
+            Nodes::All(all) => Nodes::All(all.start + rows.start..all.start + rows.end),
+            Nodes::List(nodes) => Nodes::List(&nodes[rows]),
+        }
+    }
+
+    /// The node of row `row`.
+    #[inline]
+    fn node(&self, row: usize) -> u32 {
+        match self {
+            Nodes::All(all) => (all.start + row) as u32,
+            Nodes::List(nodes) => nodes[row],
         }
     }
 }
@@ -2053,8 +2497,11 @@ pub enum IdError {
     /// `u64` node space is a future feature flag). Better a clear error than the
     /// silent index wraparound it would otherwise cause.
     TooManyNodes,
-    /// The distinct string ids total more than `i32::MAX` bytes, beyond the `Utf8`
-    /// id column's offset range.
+    /// More bytes of string ids than fit where they are to go: one id of more
+    /// than `i32::MAX` bytes; more ids than a 32-bit process (the browser)
+    /// can hold; or more rows of ids asked for as one `Utf8` column than its
+    /// `i32` offsets hold ([`IdMap::try_gather_user`]). A graph's distinct ids
+    /// may total any number of bytes (URSA-45).
     IdBytesOverflow,
     /// An id appears twice in a list of distinct ids ([`IdMap::from_user_ids`],
     /// or the first lookup in an [`IdMap::from_stored_ids`] given no table).
@@ -2096,7 +2543,8 @@ impl std::fmt::Display for IdError {
             }
             IdError::IdBytesOverflow => write!(
                 f,
-                "the distinct string node ids total more than 2 GiB, beyond the Utf8 id column"
+                "the string node ids are more than 2 GiB where at most that fits: in one id, \
+                 in one batch of a result, or, in the browser, in a whole graph"
             ),
         }
     }
@@ -2311,8 +2759,9 @@ impl IdMap {
     ///
     /// `ids` must be `Int64` or a string type with no nulls
     /// ([`IdError::Null`]), and `table` must have [`lookup_table_len`] slots
-    /// ([`IdError::LookupTable`]). A `LargeUtf8` or `Utf8View` column is
-    /// copied into a `Utf8` one first.
+    /// ([`IdError::LookupTable`]). A `LargeUtf8` column of more than 2 GiB of
+    /// ids is used as it lies too (URSA-45); a smaller one, or a `Utf8View`
+    /// one, is copied into a `Utf8` one first.
     pub fn from_stored_ids(
         ids: ArrayRef,
         table: Option<ScalarBuffer<u32>>,
@@ -2339,16 +2788,22 @@ impl IdMap {
                 }
             }
             IdKind::Utf8 => {
-                let (array, ids) = match ids.as_any().downcast_ref::<StringArray>() {
-                    Some(array) => (array.clone(), ids),
-                    None => {
+                let any = ids.as_any();
+                let wide = any
+                    .downcast_ref::<LargeStringArray>()
+                    .filter(|ids| ids.values().len() > limits::store());
+                let (store, ids) = match (any.downcast_ref::<StringArray>(), wide) {
+                    (Some(array), _) => (StrStore::Frozen(array.clone()), ids),
+                    (None, Some(array)) => (StrStore::FrozenWide(array.clone()), ids),
+                    (None, None) => {
                         let view = StrView::new(ids.as_ref());
-                        let array = gather_strings(view.len(), |i| view.value(i))?;
-                        (array.clone(), Arc::new(array) as ArrayRef)
+                        let store = gather_store(view.len(), limits::store(), |i| view.value(i))?;
+                        let ids = store.column().expect("a frozen store");
+                        (store, ids)
                     }
                 };
                 IdMap::Utf8 {
-                    ids: StrIds::stored(array, table),
+                    ids: StrIds::stored(store, table),
                     id_array: OnceLock::from(ids),
                 }
             }
@@ -2416,7 +2871,7 @@ impl IdMap {
                 to_dense.shrink();
                 (Arc::new(to_user.freeze()), id_array)
             }
-            IdMap::Utf8 { ids, id_array } => (Arc::new(ids.freeze()), id_array),
+            IdMap::Utf8 { ids, id_array } => (ids.freeze(), id_array),
         };
         *id_array = OnceLock::new();
         let _ = id_array.set(array);
@@ -2424,7 +2879,9 @@ impl IdMap {
 
     /// The Arrow type of the user id column: `Int64` or `Utf8`. Schemas for
     /// result batches are built from this so the id/src/dst/node columns carry the
-    /// original id type.
+    /// original id type. It does not depend on how many bytes of ids there are:
+    /// past 2 GiB of them (URSA-45) a result is several batches of `Utf8`,
+    /// though [`Self::user_id_array`] is then `LargeUtf8`.
     pub fn user_type(&self) -> DataType {
         match self {
             IdMap::Int64 { .. } => DataType::Int64,
@@ -2433,7 +2890,9 @@ impl IdMap {
     }
 
     /// All user ids in dense-index order, as an Arrow array (`Int64Array` |
-    /// `StringArray`) — the id column of a per-node result.
+    /// `StringArray`, or `LargeStringArray` for more than 2 GiB of string ids,
+    /// URSA-45): the store the id columns of results are read from, with
+    /// [`Self::try_gather_user`], [`Self::user_ids`] or [`IdColumn`].
     ///
     /// Built once and cached: the id set is immutable after construction, so
     /// repeated collects over one frame return an `Arc` clone rather than deep-
@@ -2451,7 +2910,7 @@ impl IdMap {
     fn build_user_id_array(&self) -> ArrayRef {
         match self {
             IdMap::Int64 { to_user, .. } => Arc::new(to_user.to_array()),
-            IdMap::Utf8 { ids, .. } => Arc::new(ids.to_array()),
+            IdMap::Utf8 { ids, .. } => ids.to_array(),
         }
     }
 
@@ -2469,15 +2928,60 @@ impl IdMap {
     /// [`Topology::original_ids`]: crate::topology::Topology::original_ids
     pub fn reordered(&self, original: &[u32]) -> IdMap {
         assert_eq!(original.len(), self.len(), "the order must name every node");
-        IdMap::from_stored_ids(self.gather_user(original), None)
-            .expect("a permutation of a map's ids is a map")
+        match self {
+            IdMap::Int64 { .. } => IdMap::from_stored_ids(self.gather_user(original), None)
+                .expect("a permutation of a map's ids is a map"),
+            IdMap::Utf8 { ids, .. } => {
+                let store = gather_store(original.len(), ids.most, |i| ids.value(original[i]))
+                    .expect("ids that are held fit an id column");
+                IdMap::Utf8 {
+                    id_array: OnceLock::from(store.column().expect("a frozen store")),
+                    ids: StrIds::stored(store, None),
+                }
+            }
+        }
+    }
+
+    /// Whether the ids of `rows` fit one `Utf8` column that is given out: at
+    /// most 2 GiB of them, or one row. Integer ids always do.
+    pub fn ids_fit(&self, rows: Nodes<'_>) -> bool {
+        match self {
+            IdMap::Int64 { .. } => true,
+            IdMap::Utf8 { ids, .. } => ids.fit(rows.clone(), most_of(rows.len())),
+        }
+    }
+
+    /// Where to cut a result of `rows` rows into batches, so that no column of
+    /// string ids holds more bytes than the `i32` offsets of a `Utf8` column
+    /// reach (URSA-45): the rows of each batch, in order. `columns` are the
+    /// nodes of the id columns, a row each.
+    ///
+    /// One batch of all rows unless a column has more than 2 GiB of ids, and
+    /// always for integer ids. A batch takes as many rows as fit; a row whose
+    /// ids do not fit alone is a batch.
+    pub fn id_cuts(&self, rows: usize, columns: &[Nodes<'_>]) -> Vec<Range<usize>> {
+        let whole = 0..rows;
+        let ids = match self {
+            IdMap::Utf8 { ids, .. } if !columns.iter().all(|c| self.ids_fit(c.clone())) => ids,
+            _ => return vec![whole],
+        };
+        ids.cuts(rows, columns, limits::batch())
     }
 
     /// User ids for a list of dense indices, as an Arrow array (`Int64Array` |
     /// `StringArray`) — for hop/path/walk output id columns. Panics on an
-    /// out-of-range index (kernels never produce one).
+    /// out-of-range index (kernels never produce one), and on more than 2 GiB
+    /// of string ids: rows that may hold as much are given out with
+    /// [`Self::try_gather_user`].
     pub fn gather_user(&self, dense: &[u32]) -> ArrayRef {
-        match self {
+        self.try_gather_user(dense).expect(GATHER_OVERFLOW)
+    }
+
+    /// [`Self::gather_user`], or [`IdError::IdBytesOverflow`] for more string
+    /// ids than one `Utf8` column holds: rows to be given out in several
+    /// batches ([`Self::id_cuts`]).
+    pub fn try_gather_user(&self, dense: &[u32]) -> Result<ArrayRef, IdError> {
+        Ok(match self {
             IdMap::Int64 { to_user, .. } => {
                 use crate::parallel::*;
                 let ids = to_user.values();
@@ -2491,25 +2995,66 @@ impl IdMap {
                 };
                 Arc::new(Int64Array::from(user))
             }
-            IdMap::Utf8 { ids, .. } => Arc::new(
-                gather_strings(dense.len(), |row| ids.value(dense[row])).expect(GATHER_OVERFLOW),
-            ),
+            IdMap::Utf8 { ids, .. } => {
+                let (n, most) = (dense.len(), most_of(dense.len()));
+                // Which offsets the ids are under is asked once, not a row.
+                Arc::new(match &ids.store {
+                    StrStore::Frozen(ids) => {
+                        gather_strings::<i32>(n, most, |row| ids.value(dense[row] as usize))?
+                    }
+                    _ => gather_strings::<i32>(n, most, |row| ids.value(dense[row]))?,
+                })
+            }
+        })
+    }
+
+    /// The user ids of nodes `rows`, as an `Int64` or `Utf8` column: of a run
+    /// of nodes, without a copy of an id's bytes. The same errors as
+    /// [`Self::try_gather_user`].
+    pub fn user_ids(&self, rows: Nodes<'_>) -> Result<ArrayRef, IdError> {
+        let run = match rows {
+            Nodes::List(dense) => return self.try_gather_user(dense),
+            Nodes::All(run) => run,
+        };
+        let ids = self.user_id_array();
+        let Some(wide) = ids.as_any().downcast_ref::<LargeStringArray>() else {
+            return Ok(ids.slice(run.start, run.len()));
+        };
+        // `i32` offsets from the run's first byte, over the store's bytes.
+        let offsets = &wide.value_offsets()[run.start..=run.end];
+        let (first, end) = (offsets[0], offsets[run.len()]);
+        if (end - first) as usize > most_of(run.len()) {
+            return Err(IdError::IdBytesOverflow);
         }
+        let values = wide
+            .values()
+            .slice_with_length(first as usize, (end - first) as usize);
+        let offsets: Vec<i32> = offsets.iter().map(|&o| (o - first) as i32).collect();
+        let offsets = OffsetBuffer::new(ScalarBuffer::from(offsets));
+        // Checked again to be UTF-8, which the copy this saves would cost more
+        // than.
+        let ids = StringArray::try_new(offsets, values, None);
+        Ok(Arc::new(ids.expect("a run of the store's strings")))
     }
 
     /// User ids for a list of dense indices as a `Utf8View` column of views
     /// into the id store's own buffer ([`string_views`]): 16 bytes a row and
     /// no id byte copied, against a copy of every id's bytes for
-    /// [`Self::gather_user`] (URSA-78). The same strings. `None` for integer
-    /// ids.
+    /// [`Self::gather_user`] (URSA-78). The same strings, any number of them.
+    /// `None` for integer ids.
     pub fn gather_view(&self, dense: &[u32]) -> Option<StringViewArray> {
-        let IdMap::Utf8 { .. } = self else {
-            return None;
+        self.view_ids(Nodes::List(dense))
+    }
+
+    /// [`Self::gather_view`] of nodes `rows`.
+    pub fn view_ids(&self, rows: Nodes<'_>) -> Option<StringViewArray> {
+        let ids = match self {
+            IdMap::Utf8 { .. } => self.user_id_array(),
+            IdMap::Int64 { .. } => return None,
         };
-        let ids = self.user_id_array();
-        let ids = ids.as_any().downcast_ref::<StringArray>()?;
-        Some(string_views(&[ids], dense.len(), |row| {
-            (0, dense[row] as usize)
+        let ids = IdColumn::of(ids.as_ref())?;
+        Some(string_views(&[ids], rows.len(), |row| {
+            (0, rows.node(row) as usize)
         }))
     }
 
@@ -2580,6 +3125,7 @@ impl IdMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow::array::AsArray;
 
     #[test]
     fn a_fixed_node_set_keeps_isolated_nodes_and_drops_dangling_edges() {
@@ -3264,12 +3810,12 @@ mod tests {
 
         let frozen = ids.freeze();
         assert_eq!(frozen.len(), 10_005);
-        assert_eq!(frozen.value(3), "🦀");
+        assert_eq!(frozen.as_string::<i32>().value(3), "🦀");
         assert_eq!(ids.get("id-0"), Some(5)); // lookups read the frozen array
                                               // Interning after freeze still works (copying back out).
         assert_eq!(ids.intern("zz").unwrap(), 4);
         assert_eq!(ids.intern("new").unwrap(), 10_005);
-        assert_eq!(ids.to_array().value(10_005), "new");
+        assert_eq!(ids.to_array().as_string::<i32>().value(10_005), "new");
     }
 
     #[test]
@@ -3891,7 +4437,8 @@ mod tests {
                 4094..=4098 => 0,
                 _ => row * 7919 % ids.len(),
             };
-            let gathered = gather_strings(n, |row| ids[at(row)].as_str()).unwrap();
+            let gathered: StringArray =
+                gather_strings(n, limits::MAX, |row| ids[at(row)].as_str()).unwrap();
             let expected: StringArray = (0..n).map(|row| Some(ids[at(row)].as_str())).collect();
             assert_eq!(gathered, expected, "{n} rows");
             assert_eq!(gathered.value_offsets(), expected.value_offsets());
@@ -3927,7 +4474,7 @@ mod tests {
         let id = "x".repeat(1 << 20);
         for n in [3000, 3 * PARALLEL_MIN_ROWS] {
             assert_eq!(
-                gather_strings(n, |_| id.as_str()).unwrap_err(),
+                gather_strings::<i32>(n, usize::MAX, |_| id.as_str()).unwrap_err(),
                 IdError::IdBytesOverflow
             );
         }

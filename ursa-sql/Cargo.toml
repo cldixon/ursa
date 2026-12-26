@@ -33,3 +33,6 @@ regex = "1"
 # The stored-index pins renumber an index back to first-seen order
 # (tests/stored_indexes.rs; already in the tree via ursa-engine).
 ursa-core = { path = "../ursa-core", version = "0.18.0-dev" }
+# Reading a result a batch at a time (tests/wide_ids.rs; already in the tree via
+# ursa-engine).
+futures = "0.3"

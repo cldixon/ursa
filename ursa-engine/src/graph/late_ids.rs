@@ -33,10 +33,9 @@
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use datafusion::arrow::array::{new_empty_array, Array, AsArray};
-use datafusion::arrow::compute::cast;
+use datafusion::arrow::array::{new_empty_array, AsArray};
 use datafusion::arrow::datatypes::{DataType, SchemaRef, UInt32Type};
-use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
+use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::config::ConfigOptions;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::error::{DataFusionError, Result};
@@ -58,9 +57,10 @@ use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
     SendableRecordBatchStream,
 };
-use futures::StreamExt;
+use futures::{StreamExt, TryStreamExt};
 
 use super::exec::GraphAlgorithmExec;
+use super::id_batches::{Column as Rows, GraphRows, Ids};
 use super::index::GraphIndex;
 use super::tie_order::settled;
 
@@ -344,25 +344,29 @@ impl ExecutionPlan for GraphIdsExec {
             Arc::clone(&self.schema),
         );
         let out = Arc::clone(&schema);
-        let stream = input.map(move |batch| with_ids(batch?, &ids, &slot, &out));
+        let stream = input
+            .map(move |batch| with_ids(batch?, &ids, &slot, &out))
+            .map_ok(|batches| futures::stream::iter(batches.into_iter().map(Ok)))
+            .try_flatten();
         Ok(Box::pin(RecordBatchStreamAdapter::new(schema, stream)))
     }
 }
 
-/// `batch` with the node numbers in columns `ids` read as ids, as `schema`.
+/// `batch` with the node numbers in columns `ids` read as ids, as `schema`: in
+/// several batches if they do not fit one (URSA-45).
 fn with_ids(
     batch: RecordBatch,
     ids: &[usize],
     slot: &IndexSlot,
     schema: &SchemaRef,
-) -> Result<RecordBatch> {
+) -> Result<Vec<RecordBatch>> {
     let index = slot.get();
-    let mut columns = batch.columns().to_vec();
+    let columns = batch.columns().iter();
+    let mut columns: Vec<_> = columns.map(|c| Rows::Array(Arc::clone(c))).collect();
     for &i in ids {
-        let to = schema.field(i).data_type();
-        let numbers = columns[i].as_primitive::<UInt32Type>();
-        let read = match &index {
-            _ if numbers.is_empty() => new_empty_array(to),
+        let numbers = batch.column(i).as_primitive::<UInt32Type>();
+        columns[i] = match &index {
+            _ if numbers.is_empty() => Rows::Array(new_empty_array(schema.field(i).data_type())),
             None => {
                 return Err(DataFusionError::Internal(
                     "the ids of a graph result were read before it ran".into(),
@@ -375,18 +379,13 @@ fn with_ids(
                     .iter()
                     .map(|&n| topology.node_of_original(n))
                     .collect();
-                index.ids.gather_user(&nodes)
+                Rows::nodes(nodes)
             }
         };
-        columns[i] = match read.data_type() == to {
-            true => read,
-            false => cast(&read, to)?,
-        };
     }
-    let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
-    Ok(RecordBatch::try_new_with_options(
-        Arc::clone(schema),
-        columns,
-        &options,
-    )?)
+    let Some(index) = &index else {
+        // No rows, or an error above.
+        return Ok(vec![RecordBatch::new_empty(Arc::clone(schema))]);
+    };
+    GraphRows::new(Arc::clone(schema), batch.num_rows(), columns).batches(Ids::of(index))
 }

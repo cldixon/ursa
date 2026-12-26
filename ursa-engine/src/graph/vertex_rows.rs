@@ -16,15 +16,16 @@
 
 use std::sync::Arc;
 
-use datafusion::arrow::array::{RecordBatch, UInt32Array};
-use datafusion::arrow::compute::{concat_batches, take_record_batch};
-use datafusion::arrow::datatypes::SchemaRef;
+use datafusion::arrow::array::{ArrayRef, RecordBatch, RecordBatchOptions, UInt32Array};
+use datafusion::arrow::compute::take_record_batch;
+use datafusion::arrow::datatypes::{Field, Schema, SchemaRef};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::execution::TaskContext;
 use datafusion::physical_plan::ExecutionPlan;
 use futures::StreamExt;
 use rustc_hash::FxHashMap;
 
+use super::id_batches::concat_wide;
 use super::in_order::InOrder;
 use super::index::GraphIndex;
 use super::pattern_expand::{NodeMap, Nodes, VertexLeaf, VertexRows};
@@ -174,6 +175,27 @@ async fn by_number(
     Ok(expected.next().is_none().then_some(found))
 }
 
+/// `batches`, of `schema`, as one, its strings as `LargeUtf8` if they are
+/// more than a `Utf8` column holds (URSA-45): the rows matched are taken from it,
+/// and given in the types asked for, a batch at a time.
+fn concat_strings(schema: &SchemaRef, batches: Vec<&RecordBatch>) -> Result<RecordBatch> {
+    let mut fields = Vec::with_capacity(schema.fields().len());
+    let mut columns = Vec::with_capacity(schema.fields().len());
+    for (i, field) in schema.fields().iter().enumerate() {
+        let parts: Vec<ArrayRef> = batches.iter().map(|b| Arc::clone(b.column(i))).collect();
+        let column = concat_wide(&parts, field.data_type())?;
+        let field = Field::clone(field).with_data_type(column.data_type().clone());
+        fields.push(field);
+        columns.push(column);
+    }
+    let rows = batches.iter().map(|b| b.num_rows()).sum();
+    Ok(RecordBatch::try_new_with_options(
+        Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone())),
+        columns,
+        &RecordBatchOptions::new().with_row_count(Some(rows)),
+    )?)
+}
+
 impl VertexRows {
     fn new(
         found: Vec<Kept>,
@@ -181,7 +203,7 @@ impl VertexRows {
         needed: &Nodes,
         index: &GraphIndex,
     ) -> Result<Self> {
-        let batch = concat_batches(schema, found.iter().map(|kept| &kept.batch))?;
+        let batch = concat_strings(schema, found.iter().map(|kept| &kept.batch).collect())?;
         let nodes: Vec<u32> = found.into_iter().flat_map(|kept| kept.nodes).collect();
         let mut first = NodeMap::new(needed.list.len(), index.ids.len());
         let mut several: FxHashMap<u32, Vec<u32>> = FxHashMap::default();

@@ -6,7 +6,7 @@
 //! **memory-mapped** where it can be, and read **in parallel** where it
 //! cannot.
 //!
-//! **The format** (`index_file`, versions 3 and 4) is the version 2 layout: raw
+//! **The format** (`index_file`, versions 3 to 8) is the version 2 layout: raw
 //! little-endian arrays at 64-byte-aligned offsets, each a ready `&[u64]` or
 //! `&[u32]` in place, with no decode step. What changes is the checksum. A
 //! version 2 file had one CRC over the whole main part, so nothing in it could
@@ -79,6 +79,7 @@ use std::fs::File;
 use std::ops::Range;
 use std::sync::Mutex;
 
+use datafusion::arrow::array::OffsetSizeTrait;
 use datafusion::arrow::buffer::Buffer;
 
 /// Whether this build maps index files: Unix, little-endian (the files are
@@ -281,26 +282,27 @@ pub fn crc(bytes: &[u8]) -> u32 {
 
 /// Whether `values` and `offsets` are the bytes and offsets of valid strings:
 /// string `i` is `values[offsets[i]..offsets[i + 1]]`, and each is UTF-8.
-/// This is what makes them a `StringArray` (`StringArray::new_unchecked`),
+/// This is what makes them a `StringArray`, or a `LargeStringArray` for `i64`
+/// offsets (`GenericStringArray::new_unchecked`),
 /// checked in parallel pieces: the ids of a stored index are read once here,
 /// on all cores, when it loads.
 ///
 /// The offsets are checked in the same pass: they must rise (not strictly)
 /// and stay within `values`. That they start at 0 and end at its end is the
 /// caller's to check.
-pub fn are_strings(values: &[u8], offsets: &[i32]) -> bool {
+pub fn are_strings<O: OffsetSizeTrait>(values: &[u8], offsets: &[O]) -> bool {
     /// The strings `offsets` bounds, a run of them at a time.
-    fn piece(values: &[u8], offsets: &[i32]) -> bool {
+    fn piece<O: OffsetSizeTrait>(values: &[u8], offsets: &[O]) -> bool {
         const RUN: usize = 1 << 12;
         // One element is shared between runs: the end of one and the start
         // of the next.
         let mut at = 0;
         while at + 1 < offsets.len() {
             let run = &offsets[at..(at + RUN + 1).min(offsets.len())];
-            if run[0] < 0 || run.windows(2).any(|w| w[0] > w[1]) {
+            if run[0] < O::default() || run.windows(2).any(|w| w[0] > w[1]) {
                 return false;
             }
-            let (first, last) = (run[0] as usize, run[run.len() - 1] as usize);
+            let (first, last) = (run[0].as_usize(), run[run.len() - 1].as_usize());
             let Some(bytes) = values.get(first..last) else {
                 return false;
             };
@@ -312,7 +314,7 @@ pub fn are_strings(values: &[u8], offsets: &[i32]) -> bool {
                 };
                 if !run
                     .iter()
-                    .all(|&o| text.is_char_boundary(o as usize - first))
+                    .all(|&o| text.is_char_boundary(o.as_usize() - first))
                 {
                     return false;
                 }
@@ -494,6 +496,8 @@ mod tests {
                 arrow,
                 "{values:?} {offsets:?}"
             );
+            let wide: Vec<i64> = offsets.iter().map(|&o| o.into()).collect();
+            assert_eq!(are_strings(values, &wide), arrow, "{values:?} {wide:?}");
             arrow
         };
         assert!(agree(b"", &[0]));
@@ -504,7 +508,7 @@ mod tests {
         assert!(!agree(&[b'a', 0xff, b'b'], &[0, 1, 3]));
         assert!(!agree(&[0xe2, 0x82], &[0, 2]));
         // Bytes past the last offset are not part of any string.
-        assert!(are_strings(&[b'a', 0xff], &[0, 1]));
+        assert!(are_strings(&[b'a', 0xff], &[0i32, 1]));
 
         // Long enough for several threads and many runs, with the one
         // damaged byte or offset anywhere.

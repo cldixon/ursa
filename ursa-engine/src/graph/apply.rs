@@ -31,8 +31,8 @@ use std::sync::Arc;
 
 use datafusion::arrow::array::{new_null_array, Array, ArrayRef, BooleanArray, UInt32Array};
 use datafusion::arrow::compute::{
-    cast, concat_batches, filter_record_batch, lexsort_to_indices, take, take_record_batch,
-    SortColumn, SortOptions,
+    concat_batches, filter_record_batch, lexsort_to_indices, take, take_record_batch, SortColumn,
+    SortOptions,
 };
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::record_batch::RecordBatch;
@@ -55,6 +55,7 @@ use datafusion::physical_plan::{
 };
 use futures::TryStreamExt;
 
+use super::id_batches::{batches_as, concat_fitting, rows_fitting};
 use super::node::{GraphAlgorithmNode, GraphTraversalNode};
 
 /// The lateral side of a join: one call per distinct tuple of the left
@@ -510,7 +511,7 @@ impl Run {
         let right_fields = &self.schema.fields()[n_left..];
         // The template's rows per distinct tuple, run once each, in the
         // order the tuples first come.
-        let mut results: HashMap<Vec<ScalarValue>, RecordBatch> = HashMap::new();
+        let mut results: HashMap<Vec<ScalarValue>, Vec<RecordBatch>> = HashMap::new();
         let mut tuple_of: Vec<Vec<ScalarValue>> = Vec::with_capacity(left.num_rows());
         for row in 0..left.num_rows() {
             let tuple = self
@@ -533,10 +534,18 @@ impl Run {
         };
         let mut out = Vec::new();
         for (row, tuple) in tuple_of.iter().enumerate() {
-            let right = &results[tuple];
-            let n = right.num_rows();
-            let mut batch = None;
-            if n > 0 {
+            let mut joins = false;
+            // The left row is repeated beside each of the call's: as many at
+            // a time as its strings fit.
+            let most = rows_fitting(&left.slice(row, 1));
+            let parts = results[tuple].iter().flat_map(|right| {
+                let n = right.num_rows();
+                (0..n)
+                    .step_by(most)
+                    .map(move |at| right.slice(at, most.min(n - at)))
+            });
+            for right in parts {
+                let n = right.num_rows();
                 let picks = UInt32Array::from(vec![row as u32; n]);
                 let mut columns: Vec<ArrayRef> = left
                     .columns()
@@ -562,38 +571,39 @@ impl Run {
                     None => joined,
                 };
                 if joined.num_rows() > 0 {
-                    batch = Some(joined);
+                    joins = true;
+                    out.push(joined);
                 }
             }
-            match batch {
-                Some(b) => out.push(b),
-                // A left join keeps the row, with NULLs for the call.
-                None if self.join_type == JoinType::Left => {
-                    let picks = UInt32Array::from(vec![row as u32]);
-                    let mut columns: Vec<ArrayRef> = left
-                        .columns()
+            // A left join keeps the row, with NULLs for the call.
+            if !joins && self.join_type == JoinType::Left {
+                let picks = UInt32Array::from(vec![row as u32]);
+                let mut columns: Vec<ArrayRef> = left
+                    .columns()
+                    .iter()
+                    .map(|c| take(c.as_ref(), &picks, None))
+                    .collect::<std::result::Result<_, _>>()?;
+                columns.extend(
+                    right_fields
                         .iter()
-                        .map(|c| take(c.as_ref(), &picks, None))
-                        .collect::<std::result::Result<_, _>>()?;
-                    columns.extend(
-                        right_fields
-                            .iter()
-                            .map(|f| new_null_array(f.data_type(), 1)),
-                    );
-                    out.push(RecordBatch::try_new(Arc::clone(&self.schema), columns)?);
-                }
-                None => {}
+                        .map(|f| new_null_array(f.data_type(), 1)),
+                );
+                out.push(RecordBatch::try_new(Arc::clone(&self.schema), columns)?);
             }
         }
         // Batches of the session's size, not one per left row.
         if out.is_empty() {
             return Ok(Vec::new());
         }
-        let all = concat_batches(&self.schema, &out)?;
+        // Joined first into as few as their strings fit (URSA-45).
         let size = context.session_config().batch_size().max(1);
-        Ok((0..all.num_rows())
-            .step_by(size)
-            .map(|at| all.slice(at, size.min(all.num_rows() - at)))
+        Ok(concat_fitting(&self.schema, out)?
+            .iter()
+            .flat_map(|all| {
+                (0..all.num_rows())
+                    .step_by(size)
+                    .map(|at| all.slice(at, size.min(all.num_rows() - at)))
+            })
             .collect())
     }
 
@@ -604,7 +614,7 @@ impl Run {
         tuple: &[ScalarValue],
         fields: &[datafusion::arrow::datatypes::FieldRef],
         context: &Arc<TaskContext>,
-    ) -> Result<RecordBatch> {
+    ) -> Result<Vec<RecordBatch>> {
         let value = |c: &Column| {
             self.outer
                 .iter()
@@ -632,27 +642,13 @@ impl Run {
             .data;
         let physical = self.state.create_physical_plan(&plan).await?;
         let batches = collect(physical, Arc::clone(context)).await?;
-        let n: usize = batches.iter().map(|b| b.num_rows()).sum();
-        // The rows' columns, typed as the join planned them.
-        let mut columns: Vec<ArrayRef> = Vec::with_capacity(fields.len());
-        for (i, field) in fields.iter().enumerate() {
-            let parts: Vec<ArrayRef> = batches.iter().map(|b| Arc::clone(b.column(i))).collect();
-            let refs: Vec<&dyn Array> = parts.iter().map(|a| a.as_ref()).collect();
-            let column = match refs.as_slice() {
-                [] => new_null_array(field.data_type(), 0),
-                _ => datafusion::arrow::compute::concat(&refs)?,
-            };
-            let column = match column.data_type() == field.data_type() {
-                true => column,
-                false => cast(&column, field.data_type())?,
-            };
-            columns.push(column);
-        }
+        // The rows' columns, typed as the join planned them; joined into as
+        // few batches as their strings fit (URSA-45).
         let schema = Arc::new(datafusion::arrow::datatypes::Schema::new(fields.to_vec()));
-        Ok(RecordBatch::try_new_with_options(
-            schema,
-            columns,
-            &datafusion::arrow::record_batch::RecordBatchOptions::new().with_row_count(Some(n)),
-        )?)
+        let mut typed = Vec::with_capacity(batches.len());
+        for batch in &batches {
+            typed.extend(batches_as(&schema, batch)?);
+        }
+        concat_fitting(&schema, typed)
     }
 }

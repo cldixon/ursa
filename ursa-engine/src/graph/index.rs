@@ -275,6 +275,9 @@ impl GraphIndex {
     /// order, on every core (URSA-76). It is not kept between results: a
     /// second copy of every id, held as long as the index is (about 1.5 GB at
     /// 40M 32-byte ids), costs more than gathering it again.
+    ///
+    /// `LargeUtf8` for more than 2 GiB of string ids (URSA-45), which a
+    /// result gives in several batches instead (`super::id_batches`).
     pub fn ids_in_original_order(&self) -> Result<ArrayRef> {
         match self.topology.nodes_in_original_order() {
             None => Ok(self.ids.user_id_array()),

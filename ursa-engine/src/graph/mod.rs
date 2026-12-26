@@ -66,6 +66,7 @@ mod factorized;
 pub mod functions;
 mod gather;
 pub mod generator;
+mod id_batches;
 mod id_output;
 mod in_order;
 mod index;

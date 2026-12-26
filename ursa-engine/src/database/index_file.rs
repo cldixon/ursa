@@ -4,14 +4,15 @@
 //! full key it was built for (the edge plan's fingerprint and the identity of
 //! every source file), followed by optional **chunks**: parts of the index
 //! that are built later, or that only some queries need, such as the
-//! in-adjacency. Version 7, all integers little-endian.
+//! in-adjacency. Version 7, or version 8 for an index whose string ids take
+//! more than 2 GiB (below), all integers little-endian.
 //!
 //! The **main part** comes first:
 //!
 //! ```text
 //! offset  size  field
 //!      0     8  magic            "URSAIDX\0"
-//!      8     4  version          7
+//!      8     4  version          7, or 8
 //!     12     4  flags            bit 0: string ids
 //!     16     8  n_nodes
 //!     24     8  n_edges
@@ -44,7 +45,8 @@
 //! the edge ids left out when they are the identity (each slot its own row:
 //! rows grouped by source, #155), which a reader rebuilds for free;
 //! then the ids, either `i64` values (`n_nodes`) or, for string ids,
-//! Arrow-style `i32` offsets (`n_nodes + 1`, from 0) and UTF-8 bytes; then
+//! Arrow-style `i32` offsets (`n_nodes + 1`, from 0; `i64` in version 8) and
+//! UTF-8 bytes; then
 //! the ids' **lookup table** (kind 12, `u32`): the open-addressing table
 //! that finds an id's node, `n_nodes + n_nodes / 2 + 1` slots, each a node or
 //! `u32::MAX` for an empty one. Its layout and the hashes it places ids by
@@ -120,6 +122,14 @@
 //! chunk, so a reader in another process (`--readonly`) never sees them
 //! change.
 //!
+//! **Version 8** (0.18) is version 7 with the string ids' offsets as `i64`,
+//! not `i32` (URSA-45). It is written for an index whose ids take more bytes
+//! than `i32` offsets reach, and for no other: every index a build before
+//! 0.18 could have built is still written as version 7, byte for byte, which
+//! such a build reads, and one it could not have built it refuses by its
+//! version, as it does any later format. A 32-bit build (the browser) refuses
+//! it too: it could not address the ids.
+//!
 //! **Version 6** (0.14 and 0.15) is version 7 with the in-adjacency's edge
 //! ids stored in its chunk, unless they are the identity (left out then).
 //! It is still read, and mapped as version 7 is; a chunk appended to such a
@@ -157,7 +167,7 @@
 //! borrowed from that.
 //!
 //! **Corruption.** The main part is read only if its length matches the
-//! trailer, the trailer's CRC matches, the version is 2 to 7, the key matches
+//! trailer, the trailer's CRC matches, the version is 2 to 8, the key matches
 //! the key asked for, every section lies within it, the padding is zero, the
 //! CRC of every section but the edge arrays matches (all of them, for a file
 //! that is not mapped), and the arrays form a valid topology and id map
@@ -185,7 +195,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use datafusion::arrow::array::{Array, Int64Array, StringArray};
+use datafusion::arrow::array::{
+    Array, GenericStringArray, Int64Array, LargeStringArray, OffsetSizeTrait, StringArray,
+};
 use datafusion::arrow::buffer::{BooleanBuffer, Buffer, OffsetBuffer, ScalarBuffer};
 use datafusion::arrow::datatypes::ArrowNativeType;
 use serde_json::{json, Value};
@@ -199,9 +211,15 @@ use crate::graph::FileIdentity;
 pub const MAGIC: [u8; 8] = *b"URSAIDX\0";
 /// The last bytes of every index file.
 const END_MAGIC: [u8; 4] = *b"XDIU";
-/// The index file version this build writes. It reads this one and
-/// [`VERSION_6`] to [`VERSION_2`].
+/// The index file version this build writes, but for an index whose string
+/// ids take more than 2 GiB ([`VERSION_8`]). It reads [`VERSION_8`] to
+/// [`VERSION_2`].
 pub const VERSION: u32 = 7;
+/// Version 7 with the string ids' offsets as `i64`, not `i32` (URSA-45):
+/// written only for an index whose ids take more bytes than `i32` offsets
+/// reach, so that a build that reads up to version 7 reads every other index,
+/// and refuses this one by its version.
+pub const VERSION_8: u32 = 8;
 /// The version 0.14 and 0.15 wrote: version 7 with the in-adjacency's edge
 /// ids stored in its chunk (URSA-73).
 pub const VERSION_6: u32 = 6;
@@ -347,8 +365,8 @@ enum Data<'a> {
     /// The offsets of a `StringArray`, written less their first value so
     /// they start at 0.
     StrOffsets(StringArray),
-    /// The bytes of a `StringArray` its offsets span.
-    StrBytes(StringArray),
+    /// The offsets of a `LargeStringArray`, in the same way (version 8).
+    WideOffsets(LargeStringArray),
     /// Bytes, as they are.
     Bytes(Buffer),
     /// The lookup table of an id map.
@@ -397,9 +415,9 @@ impl IdTable<'_> {
 impl Data<'_> {
     fn width(&self) -> u64 {
         match self {
-            Data::U64(_) | Data::F64(_) | Data::Ints(_) => 8,
+            Data::U64(_) | Data::F64(_) | Data::Ints(_) | Data::WideOffsets(_) => 8,
             Data::U32(_) | Data::StrOffsets(_) | Data::IdTable(_) | Data::EdgeIds(..) => 4,
-            Data::StrBytes(_) | Data::Bytes(_) => 1,
+            Data::Bytes(_) => 1,
         }
     }
 
@@ -410,7 +428,7 @@ impl Data<'_> {
             Data::U32(v) => v.len(),
             Data::Ints(a) => a.len(),
             Data::StrOffsets(a) => a.len() + 1,
-            Data::StrBytes(a) => str_bytes(a).len(),
+            Data::WideOffsets(a) => a.len() + 1,
             Data::Bytes(b) => b.len(),
             Data::IdTable(t) => return lookup_table_len(t.ids.len()),
             Data::EdgeIds(ids, _) => ids.len(),
@@ -435,7 +453,6 @@ impl Data<'_> {
         }
         let little = cfg!(target_endian = "little");
         match self {
-            Data::StrBytes(a) => Some(str_bytes(a)),
             Data::Bytes(b) => Some(b.as_slice()),
             _ if !little => None,
             Data::U64(v) => Some(bytes_of(v)),
@@ -446,17 +463,21 @@ impl Data<'_> {
                 let offsets = a.value_offsets();
                 (offsets[0] == 0).then(|| bytes_of(offsets))
             }
+            Data::WideOffsets(a) => {
+                let offsets = a.value_offsets();
+                (offsets[0] == 0).then(|| bytes_of(offsets))
+            }
             Data::IdTable(t) => Some(bytes_of(t.slots())),
             Data::EdgeIds(ids, built) => Some(bytes_of(ids_of(ids, built))),
         }
     }
 }
 
-/// The bytes of `strings` its offsets span.
-fn str_bytes(strings: &StringArray) -> &[u8] {
+/// The bytes of `strings` its offsets span: the array's own, not a copy.
+fn str_bytes<O: OffsetSizeTrait>(strings: &GenericStringArray<O>) -> Buffer {
     let offsets = strings.value_offsets();
-    let (first, last) = (offsets[0] as usize, offsets[offsets.len() - 1] as usize);
-    &strings.value_data()[first..last]
+    let (first, last) = (offsets[0].as_usize(), offsets[strings.len()].as_usize());
+    strings.values().slice_with_length(first, last - first)
 }
 
 fn align(n: u64, to: u64) -> u64 {
@@ -466,8 +487,8 @@ fn align(n: u64, to: u64) -> u64 {
 /// An index laid out for writing: its header fields, key, sections and where
 /// each goes.
 pub struct Encoded<'a> {
-    /// [`VERSION`]; or [`VERSION_4`], [`VERSION_3`] or [`VERSION_2`], for a
-    /// test of reading what 0.12, 0.11 or 0.10 wrote.
+    /// [`VERSION`], or [`VERSION_8`] for ids past 2 GiB; or an older one, for
+    /// a test of reading what an older release wrote.
     version: u32,
     flags: u32,
     n_nodes: u64,
@@ -499,6 +520,7 @@ impl<'a> Encoded<'a> {
     ) -> io::Result<Self> {
         let id_array = ids.user_id_array();
         let mut flags = 0;
+        let mut version = VERSION;
         let out = topology.out();
         let mut sections: Vec<(u32, Data<'a>)> = adjacency_sections(
             out,
@@ -516,7 +538,13 @@ impl<'a> Encoded<'a> {
         } else if let Some(strings) = id_array.as_any().downcast_ref::<StringArray>() {
             flags |= FLAG_STRING_IDS;
             sections.push((IDS_STR_OFFSETS, Data::StrOffsets(strings.clone())));
-            sections.push((IDS_STR_BYTES, Data::StrBytes(strings.clone())));
+            sections.push((IDS_STR_BYTES, Data::Bytes(str_bytes(strings))));
+        } else if let Some(strings) = id_array.as_any().downcast_ref::<LargeStringArray>() {
+            // More than 2 GiB of ids: the one thing version 7 cannot hold.
+            version = VERSION_8;
+            flags |= FLAG_STRING_IDS;
+            sections.push((IDS_STR_OFFSETS, Data::WideOffsets(strings.clone())));
+            sections.push((IDS_STR_BYTES, Data::Bytes(str_bytes(strings))));
         } else {
             return Err(io::Error::other(format!(
                 "cannot store node ids of type {}",
@@ -545,7 +573,7 @@ impl<'a> Encoded<'a> {
         let key = key.to_json().to_string().into_bytes();
         let (n_nodes, n_edges) = (topology.n_nodes() as u64, topology.n_edges() as u64);
         let mut encoded =
-            Self::laid_out(VERSION, flags, n_nodes, n_edges, n_dropped, key, sections);
+            Self::laid_out(version, flags, n_nodes, n_edges, n_dropped, key, sections);
         encoded.out_ids = Some(&out.edge_ids);
         Ok(encoded)
     }
@@ -662,6 +690,11 @@ impl<'a> Encoded<'a> {
             Self::laid_out(version, flags, n_nodes, n_edges, n_dropped, key, sections);
         encoded.out_ids = out_ids;
         encoded
+    }
+
+    /// The format version it is written as.
+    pub fn version(&self) -> u32 {
+        self.version
     }
 
     /// The size of the main part, in bytes.
@@ -1025,7 +1058,11 @@ impl<W: Write> Sink<W> {
                 let base = offsets[0];
                 self.put_all(offsets, |x| (x - base).to_le_bytes())
             }
-            Data::StrBytes(a) => self.put(str_bytes(a)),
+            Data::WideOffsets(a) => {
+                let offsets = a.value_offsets();
+                let base = offsets[0];
+                self.put_all(offsets, |x| (x - base).to_le_bytes())
+            }
             Data::Bytes(b) => self.put(b.as_slice()),
             Data::IdTable(t) => self.put_all(t.slots(), |x| x.to_le_bytes()),
             Data::EdgeIds(ids, built) => self.put_all(ids_of(ids, built), |x| x.to_le_bytes()),
@@ -1071,8 +1108,8 @@ pub struct Stored {
     pub main: MainPart,
     /// The chunks that check out, in file order.
     pub chunks: Vec<ChunkInfo>,
-    /// The file's version: [`VERSION`], or [`VERSION_4`], [`VERSION_3`] or
-    /// [`VERSION_2`] for a file 0.12, 0.11 or 0.10 wrote.
+    /// The file's version: [`VERSION`], [`VERSION_8`] for ids past 2 GiB, or
+    /// an older one for a file an older release wrote.
     pub version: u32,
     /// The checksums of a mapped file that are checked only when something
     /// reads the arrays whole; `None` when every one was checked as it loaded.
@@ -1706,6 +1743,25 @@ struct Head {
     crc: u32,
 }
 
+/// Whether a build that reads up to version `newest`, on a machine of
+/// `bits`-bit addresses, reads a file of `version`; or why not. Checked before
+/// anything past the version is read.
+fn readable(version: u32, newest: u32, bits: u32) -> Result<(), DecodeError> {
+    if !(VERSION_2..=newest).contains(&version) {
+        return Err(format!(
+            "index format version {version}; this build reads {VERSION_2} to {newest}"
+        ));
+    }
+    // More ids than such a machine can address (the browser).
+    if version >= VERSION_8 && bits < 64 {
+        return Err(format!(
+            "index format version {version} holds more than 2 GiB of node ids, which a \
+             {bits}-bit build cannot read"
+        ));
+    }
+    Ok(())
+}
+
 /// Read and check the header, key, section table and trailer of the index
 /// file in `file`, `len` bytes, which must be stored under `key`. The
 /// trailer CRC (over the header, key and table) is checked here; version 2's
@@ -1728,15 +1784,7 @@ fn read_head<R: Read + Seek>(file: &mut R, len: u64, key: &IndexKey) -> Result<H
         return Err("not an Ursa index file".into());
     }
     let version = u32_at(&header, 8);
-    if ![
-        VERSION, VERSION_6, VERSION_5, VERSION_4, VERSION_3, VERSION_2,
-    ]
-    .contains(&version)
-    {
-        return Err(format!(
-            "index format version {version}; this build reads {VERSION_2} to {VERSION}"
-        ));
-    }
+    readable(version, VERSION_8, usize::BITS)?;
     let flags = u32_at(&header, 12);
     let n_nodes = usize::try_from(u64_at(&header, 16)).map_err(|e| e.to_string())?;
     let n_edges = usize::try_from(u64_at(&header, 24)).map_err(|e| e.to_string())?;
@@ -1744,8 +1792,15 @@ fn read_head<R: Read + Seek>(file: &mut R, len: u64, key: &IndexKey) -> Result<H
     let n_sections = u32_at(&header, 40) as u64;
     let main_len = u64_at(&header, 48);
     let n_dropped = u64_at(&header, 56);
-    if main_len > len || main_len < HEADER_LEN + TRAILER_LEN || usize::try_from(main_len).is_err() {
+    if main_len > len || main_len < HEADER_LEN + TRAILER_LEN {
         return Err("the file is truncated".into());
+    }
+    // No one allocation is longer: 2 GiB on a 32-bit machine (the browser).
+    if isize::try_from(main_len).is_err() {
+        return Err(format!(
+            "its {main_len} bytes are more than a {}-bit build can read",
+            usize::BITS
+        ));
     }
     let body = main_len - TRAILER_LEN;
     let key_end = HEADER_LEN
@@ -1979,30 +2034,30 @@ fn parse(
     };
 
     let ids: Arc<dyn Array> = if head.flags & FLAG_STRING_IDS == 0 {
+        if head.version >= VERSION_8 {
+            return Err(format!("integer ids are not in version {}", head.version));
+        }
         let values = scalars::<i64>(data, &take(IDS_INT64, 8, Some(n_nodes))?);
         Arc::new(Int64Array::new(values, None))
     } else {
-        let offsets = scalars::<i32>(data, &take(IDS_STR_OFFSETS, 4, Some(n_nodes + 1))?);
-        let strings = take(IDS_STR_BYTES, 1, None)?;
-        // That they rise between is checked with the strings (`are_strings`).
-        if offsets[0] != 0 || offsets[n_nodes] as u64 != strings.count {
-            return Err("the string ids' offsets are malformed".into());
+        let bytes = take(IDS_STR_BYTES, 1, None)?;
+        match head.version >= VERSION_8 {
+            false => Arc::new(string_ids::<i32>(
+                data,
+                &take(IDS_STR_OFFSETS, 4, Some(n_nodes + 1))?,
+                &bytes,
+            )?),
+            true => Arc::new(string_ids::<i64>(
+                data,
+                &take(IDS_STR_OFFSETS, 8, Some(n_nodes + 1))?,
+                &bytes,
+            )?),
         }
-        let values = data.slice_with_length(strings.offset as usize, strings.count as usize);
-        if !super::mapped::are_strings(&values, &offsets) {
-            return Err(
-                "the string ids are malformed: they are not UTF-8, or their offsets fall".into(),
-            );
-        }
-        // SAFETY: the offsets start at 0, never decrease and end at
-        // `values.len()` (checked above), and they bound valid UTF-8 strings
-        // (`are_strings`); there are no nulls.
-        Arc::new(unsafe { StringArray::new_unchecked(OffsetBuffer::new(offsets), values, None) })
     };
     // The ids' lookup table, as it lies in the file; an older file has none,
     // and the id map builds it if a query looks an id up.
     let table = match head.version {
-        VERSION | VERSION_6 | VERSION_5 | VERSION_4 => {
+        VERSION_4.. => {
             let slots = usize::try_from(lookup_table_len(n_nodes)).map_err(|e| e.to_string())?;
             Some(scalars::<u32>(data, &take(ID_TABLE, 4, Some(slots))?))
         }
@@ -2039,6 +2094,32 @@ fn parse(
         times.arrays = started.elapsed() - times.checksums;
     }
     Ok((topology, ids, main, dropped, deferred))
+}
+
+/// The string ids whose offsets are the section `offsets` of `data` and whose
+/// bytes are its section `bytes`, borrowed, once checked to be strings.
+fn string_ids<O: OffsetSizeTrait>(
+    data: &Buffer,
+    offsets: &Entry,
+    bytes: &Entry,
+) -> Result<GenericStringArray<O>, DecodeError> {
+    let offsets = scalars::<O>(data, offsets);
+    // That they rise between is checked with the strings (`are_strings`).
+    if offsets.first().map(|o| o.as_usize()) != Some(0)
+        || offsets.last().map(|o| o.as_usize() as u64) != Some(bytes.count)
+    {
+        return Err("the string ids' offsets are malformed".into());
+    }
+    let values = data.slice_with_length(bytes.offset as usize, bytes.count as usize);
+    if !super::mapped::are_strings(&values, &offsets) {
+        return Err(
+            "the string ids are malformed: they are not UTF-8, or their offsets fall".into(),
+        );
+    }
+    // SAFETY: the offsets start at 0, never decrease and end at
+    // `values.len()` (checked above), and they bound valid UTF-8 strings
+    // (`are_strings`); there are no nulls.
+    Ok(unsafe { GenericStringArray::new_unchecked(OffsetBuffer::new(offsets), values, None) })
 }
 
 /// The in-adjacency in `chunk` of the mapped file `data` of `version`,
@@ -2757,8 +2838,31 @@ mod tests {
         bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
         assert_eq!(
             decode(&bytes, &key()).unwrap_err(),
-            "index format version 1; this build reads 2 to 7"
+            "index format version 1; this build reads 2 to 8"
         );
+    }
+
+    #[test]
+    fn a_version_8_file_is_refused_by_an_older_build_and_a_32_bit_one() {
+        // What a build that reads up to version 7 says, in its words.
+        assert_eq!(
+            readable(VERSION_8, VERSION, 64).unwrap_err(),
+            "index format version 8; this build reads 2 to 7"
+        );
+        assert_eq!(
+            readable(VERSION_8, VERSION_8, 32).unwrap_err(),
+            "index format version 8 holds more than 2 GiB of node ids, which a 32-bit build \
+             cannot read"
+        );
+        for version in VERSION_2..=VERSION_8 {
+            assert_eq!(readable(version, VERSION_8, 64), Ok(()));
+            assert_eq!(
+                readable(version, VERSION_8, 32).is_ok(),
+                version < VERSION_8
+            );
+        }
+        assert!(readable(1, VERSION_8, 64).is_err());
+        assert!(readable(9, VERSION_8, 64).is_err());
     }
 
     #[test]
