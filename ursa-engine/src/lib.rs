@@ -28,6 +28,7 @@ mod geo_functions;
 pub mod graph;
 pub mod hive;
 mod json_nulls;
+mod memory;
 pub mod notices;
 pub mod options;
 pub mod paths;
@@ -46,6 +47,7 @@ pub use blocking::{run_blocking, BlockingError};
 pub use dialect::UrsaDialect;
 pub use error::user_message;
 pub use file_table::{open_file_table, open_files, FileFormat, FileOptions};
+pub use memory::{reset_limit as reset_memory_limit, SETTING as MEMORY_LIMIT};
 pub use stores::{ensure_object_store, ensure_object_store_for};
 
 /// A session with Ursa's defaults.
@@ -62,7 +64,8 @@ pub fn new_session() -> SessionContext {
 }
 
 /// A session with Ursa's file tables over `config`. `information_schema` is
-/// turned on, so `SHOW TABLES` and `SHOW COLUMNS` work.
+/// turned on, so `SHOW TABLES` and `SHOW COLUMNS` work. Its operators hold at
+/// most 80% of the memory there is, or spill or give an error ([`memory`]).
 ///
 /// In the browser (wasm32) the session plans for one partition. DataFusion runs
 /// each extra partition as a spawned Tokio task, and the browser build has no
@@ -76,7 +79,7 @@ pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
     let config = notices::with_notice_slot(config);
     let config = read_functions::with_read_tables(config);
     let config = foreign_keys::with_foreign_keys(config);
-    let ctx = SessionContext::new_with_config(config);
+    let ctx = SessionContext::new_with_config_rt(config, memory::runtime());
     // Graph schemas are added to and dropped from the unwrapped catalogs.
     graph::registry_of(&ctx).set_catalogs(Arc::clone(ctx.state().catalog_list()));
     // As `SessionContext::enable_url_table` does, with Ursa's factory in place

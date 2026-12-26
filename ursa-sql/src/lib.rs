@@ -197,6 +197,14 @@ pub(crate) async fn run(ctx: &SessionContext, statement: UrsaStatement) -> Resul
                     ursa_engine::graph::obey_result_cache_settings(ctx);
                     return frame;
                 }
+                // Back to Ursa's default limit, not to none.
+                if name
+                    .to_string()
+                    .eq_ignore_ascii_case(ursa_engine::MEMORY_LIMIT)
+                {
+                    ursa_engine::reset_memory_limit(ctx)?;
+                    return graph_ddl::empty(ctx);
+                }
             }
             // `SHOW ursa.<setting>` and `SHOW ALL` with Ursa's settings.
             if let DFStatement::Statement(inner) = statement.as_ref() {

@@ -83,14 +83,14 @@ to 1e-6. Asked for 1e-8, it is within 0.002% of the top score.
 No wrong answers. Three things are slower or larger than they should be:
 
 - **A graph function next to a one-row table.** `01-shape.sql` ends with
-  `CROSS JOIN params`, and takes most of its time there. With `params` written
-  first that time is gone. The planner does not know how many rows `degree(g)`
-  returns, so it leaves the large side where it was written. The query is left
-  as it is, to show when this is fixed.
+  `CROSS JOIN params`, and took most of its time there: the planner did not know
+  how many rows `degree(g)` returns, so it held the large side in memory. It now
+  holds the one row (URSA-231).
 - **Large aggregates without a memory limit.** Counting CDLP's 68 million votes
   on `datagen-7_5-fb` in one statement takes 4.9 GB, and under a 4.5 GB limit the
-  process aborts. After `SET datafusion.runtime.memory_limit = '2G'` it finishes
-  in 2.6 GB. This is from when `validate.py` counted them in SQL.
+  process aborted. A session now has a memory limit by default, 80% of the memory
+  there is, and such a query spills to disk (URSA-231). This is from when
+  `validate.py` counted them in SQL.
 - **Shortest paths by weight take the most memory.** The index does not hold the
   weights, by design, so each query reads them again: `09-sssp.sql` is the largest
   step on `datagen-7_5-fb`, at 3.2 GB. In a session that had just built the index

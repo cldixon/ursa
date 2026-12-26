@@ -358,3 +358,25 @@ async fn show_in_a_database_session() {
     }
     assert!(!std::fs::read_to_string(&db).unwrap().contains("settings"));
 }
+
+/// Unlike DataFusion's, a session has a memory limit from the start, and
+/// `RESET` goes back to it (URSA-231).
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[tokio::test]
+async fn the_memory_limit_has_a_default_and_reset_brings_it_back() {
+    let ctx = ursa_engine::new_session();
+    let show = "SHOW datafusion.runtime.memory_limit";
+    let default = rows(&ctx, show).await;
+    assert!(!default[0].contains("unlimited"), "{default:?}");
+    let set = rows(
+        &ctx,
+        &format!("SET datafusion.runtime.memory_limit = '37M'; {show}"),
+    )
+    .await;
+    assert_eq!(set, ["datafusion.runtime.memory_limit,37M"]);
+    let reset = format!("RESET datafusion.runtime.memory_limit; {show}");
+    assert_eq!(rows(&ctx, &reset).await, default);
+    // A setting next to it is DataFusion's to reset, and leaves it alone.
+    let other = format!("RESET datafusion.runtime.max_temp_directory_size; {show}");
+    assert_eq!(rows(&ctx, &other).await, default);
+}
