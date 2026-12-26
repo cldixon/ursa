@@ -81,6 +81,14 @@ pub struct GraphApplyNode {
 }
 
 impl GraphApplyNode {
+    /// The node `plan` is, if it is one.
+    pub(crate) fn of(plan: &LogicalPlan) -> Option<&Self> {
+        match plan {
+            LogicalPlan::Extension(Extension { node }) => node.as_any().downcast_ref(),
+            _ => None,
+        }
+    }
+
     /// The graph call the template makes, as `EXPLAIN` shows it.
     fn call(&self) -> String {
         let mut call = String::new();
@@ -292,7 +300,7 @@ impl AnalyzerRule for GraphApplyRule {
 
 /// Whether `plan` holds a graph function's node under a subquery with outer
 /// references: a lateral call.
-fn holds_graph_node(plan: &LogicalPlan) -> bool {
+pub(crate) fn holds_graph_node(plan: &LogicalPlan) -> bool {
     let mut found = false;
     let _ = plan.apply(|node| {
         if let LogicalPlan::Subquery(s) = node {

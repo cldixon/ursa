@@ -23,7 +23,8 @@
 //! build side is empty, so that partition never starts. (DataFusion counts
 //! such a partition out for a partitioned join, not for a collected one.) A
 //! collected join in that place makes no dynamic filter
-//! ([`may_skip_partitions`]).
+//! ([`may_skip_partitions`]). Nor does any hash join whose partitions may
+//! never be asked for at all, as a shared CTE's may ([`Skipped::Unasked`]).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -59,19 +60,33 @@ type Filter = Arc<dyn PhysicalExpr>;
 pub(super) struct FilterPushdown {
     phase: FilterPushdownPhase,
     name: &'static str,
+    /// What may be left unread of the plan's own partitions.
+    skipped: Skipped,
+}
+
+/// Which partitions of an operator may stay unread while others are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Skipped {
+    None,
+    /// Some may end before they start: made, and dropped unread.
+    Unread,
+    /// Some may not even be made, so that nothing counts them out.
+    Unasked,
 }
 
 impl FilterPushdown {
     /// The rule that takes the place of DataFusion's rule `name`, if one does.
-    pub(super) fn in_place_of(name: &str) -> Option<Self> {
+    pub(super) fn in_place_of(name: &str, skipped: Skipped) -> Option<Self> {
         match name {
             "FilterPushdown" => Some(Self {
                 phase: FilterPushdownPhase::Pre,
                 name: "FilterPushdown",
+                skipped,
             }),
             "FilterPushdown(Post)" => Some(Self {
                 phase: FilterPushdownPhase::Post,
                 name: "FilterPushdown(Post)",
+                skipped,
             }),
             _ => None,
         }
@@ -84,7 +99,7 @@ impl PhysicalOptimizerRule for FilterPushdown {
         plan: Arc<dyn ExecutionPlan>,
         config: &ConfigOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let pushed = push_down(&plan, vec![], config, self.phase, false)?;
+        let pushed = push_down(&plan, vec![], config, self.phase, self.skipped)?;
         Ok(pushed.updated_node.unwrap_or(plan))
     }
 
@@ -106,11 +121,11 @@ fn push_down(
     filters: Vec<Filter>,
     config: &ConfigOptions,
     phase: FilterPushdownPhase,
-    skipped: bool,
+    skipped: Skipped,
 ) -> Result<FilterPushdownPropagation<Arc<dyn ExecutionPlan>>> {
     let children = node.children();
     let mut without_dynamic_filter = None;
-    if skipped && waits_for_all_partitions(node) {
+    if waits_for_all_partitions(node, skipped) {
         let mut config = config.clone();
         config.optimizer.enable_join_dynamic_filter_pushdown = false;
         without_dynamic_filter = Some(config);
@@ -194,39 +209,48 @@ fn push_down(
     Ok(answer)
 }
 
-/// Whether each partition of `node` waits, for a dynamic filter, until all of
-/// them have started, with no way to be counted out.
-fn waits_for_all_partitions(node: &Arc<dyn ExecutionPlan>) -> bool {
+/// Whether a partition of `node` waits, for a dynamic filter, for one that is
+/// `skipped`: until all of them have started, with no way to be counted out.
+fn waits_for_all_partitions(node: &Arc<dyn ExecutionPlan>, skipped: Skipped) -> bool {
     node.downcast_ref::<HashJoinExec>()
-        .is_some_and(|join| *join.partition_mode() == PartitionMode::CollectLeft)
+        .is_some_and(|join| match skipped {
+            Skipped::None => false,
+            Skipped::Unread => *join.partition_mode() == PartitionMode::CollectLeft,
+            Skipped::Unasked => true,
+        })
 }
 
-/// Whether some partitions of `node`'s input number `at` may stay unread
-/// while others are read, when `skipped` says so of `node`'s own.
-fn may_skip_partitions(node: &Arc<dyn ExecutionPlan>, at: usize, skipped: bool) -> bool {
+/// Which partitions of `node`'s input number `at` may stay unread while
+/// others are read, when `skipped` says so of `node`'s own.
+fn may_skip_partitions(node: &Arc<dyn ExecutionPlan>, at: usize, skipped: Skipped) -> Skipped {
     // These read every partition of their input, whichever of their own are
     // read.
     if node.is::<RepartitionExec>()
         || node.is::<CoalescePartitionsExec>()
         || node.is::<SortPreservingMergeExec>()
     {
-        return false;
+        return Skipped::None;
     }
     if let Some(join) = node.downcast_ref::<HashJoinExec>() {
         return match (join.partition_mode(), at) {
             // A partition with nothing to match may end without its probe side.
-            (PartitionMode::Partitioned, 1) => {
-                skipped || join.join_type().empty_build_side_produces_empty_result()
+            (PartitionMode::Partitioned, 1)
+                if join.join_type().empty_build_side_produces_empty_result() =>
+            {
+                skipped.max(Skipped::Unread)
             }
             (PartitionMode::Partitioned, _) => skipped,
             // One build side, of one partition: nothing to match for one
             // partition is nothing for all.
-            (_, 0) => false,
+            (_, 0) => Skipped::None,
             _ => skipped,
         };
     }
     // A merge join ends a partition when either side of it does.
-    skipped || node.is::<SortMergeJoinExec>()
+    if node.is::<SortMergeJoinExec>() {
+        return skipped.max(Skipped::Unread);
+    }
+    skipped
 }
 
 /// Whether `filter` gives the same answer wherever it is evaluated.

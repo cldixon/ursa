@@ -28,6 +28,7 @@ use datafusion::sql::parser::Statement as DFStatement;
 use datafusion::sql::sqlparser::ast::Statement as SqlStatement;
 
 mod copy_options;
+mod cte;
 pub mod database;
 mod duckdb;
 mod foreign_keys;
@@ -291,7 +292,9 @@ async fn plan_and_run(ctx: &SessionContext, statement: DFStatement) -> Result<Da
     // `read_csv(...)` and its siblings open their files first: the
     // planner that plans them cannot wait on a listing.
     let reads = ursa_engine::read_functions::open_reads(&state, &statement).await?;
-    let plan = state.statement_to_plan(statement).await?;
+    // A CTE read more than once is evaluated once where that matters
+    // (URSA-233).
+    let plan = cte::plan(&state, statement).await?;
     drop(reads);
     // A column an inner join equates with a node key is one (#431).
     let plan = ursa_engine::graph::provenance::carry_through_joins(plan)?;
