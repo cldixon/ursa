@@ -19,7 +19,8 @@
 //!
 //! **Memory.** The log is kept until the query ends, as a reader may yet
 //! start. Its bytes are reserved in the session's memory pool, a buffer that
-//! several batches are slices of once. When the pool refuses, the
+//! several batches are slices of once. When the pool refuses, or is more than
+//! half full and the log holds a sixteenth of it, the
 //! partition's log moves to a file on disk (all of it that is in memory, each
 //! time), and readers read it from there. Without a disk to spill to, the
 //! query fails with the pool's error.
@@ -38,7 +39,9 @@ use datafusion::common::tree_node::{Transformed, TransformedResult, TreeNode, Tr
 use datafusion::common::utils::memory::RecordBatchMemoryCounter;
 use datafusion::common::{ColumnStatistics, Statistics};
 use datafusion::error::{DataFusionError, Result};
-use datafusion::execution::memory_pool::{MemoryConsumer, MemoryReservation};
+use datafusion::execution::memory_pool::{
+    MemoryConsumer, MemoryLimit, MemoryPool, MemoryReservation,
+};
 use datafusion::execution::{SpillFile, TaskContext};
 use datafusion::physical_expr::{EquivalenceProperties, PhysicalExpr};
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
@@ -177,6 +180,8 @@ enum End {
 
 /// What accounts for the batches held in memory, and writes them to disk.
 struct Memory {
+    /// The pool the reservation is of.
+    pool: Arc<dyn MemoryPool>,
     reservation: MemoryReservation,
     counter: RecordBatchMemoryCounter,
     spill: SpillManager,
@@ -221,9 +226,21 @@ impl Log {
         let refused = memory.reservation.try_grow(bytes).err();
         self.chunks.push(Chunk::Batch { at, batch });
         self.batches += 1;
-        let Some(refused) = refused else {
-            return Ok(());
+        // A log moves to disk before the pool is full, too: an operator that
+        // cannot spill (an aggregate over the CTE's readers) asks for its
+        // memory after the logs have theirs, and would be refused the little
+        // it needs.
+        let crowded = match memory.pool.memory_limit() {
+            MemoryLimit::Finite(limit) => {
+                // Not a log that holds little of it: a file for each batch
+                // would free nothing.
+                memory.pool.reserved() > limit / 2 && memory.reservation.size() >= limit / 16
+            }
+            _ => false,
         };
+        if refused.is_none() && !crowded {
+            return Ok(());
+        }
         let from = self
             .chunks
             .iter()
@@ -241,13 +258,14 @@ impl Log {
             .spill_record_batch_and_finish(&held, "shared CTE")
         {
             Ok(Some(file)) => file,
-            Ok(None) => return Err(refused),
-            // What to do about it is in the pool's error.
-            Err(e) => {
-                return Err(refused.context(format!(
+            // What to do about it is in the pool's error. A log that was not
+            // refused stays in memory.
+            Ok(None) => return refused.map_or(Ok(()), Err),
+            Err(e) => return refused.map_or(Ok(()), |refused| {
+                Err(refused.context(format!(
                     "a common table expression read more than once cannot be spilled to disk ({e})"
                 )))
-            }
+            }),
         };
         let to = self.batches;
         self.chunks.truncate(from);
@@ -340,6 +358,7 @@ impl Partition {
         if matches!(**source, Source::NotStarted) {
             let mut log = self.log();
             log.memory = Some(Memory {
+                pool: Arc::clone(context.memory_pool()),
                 reservation: MemoryConsumer::new(format!("SharedCte[{}]", evaluation.name))
                     .with_can_spill(true)
                     .register(context.memory_pool()),
