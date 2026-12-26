@@ -14,10 +14,12 @@ does (``graphalytics-core/.../validation`` at commit
 - PR, LCC, SSSP: ``|expected - actual| <= 0.0001 * expected``; unreached is
   ``Infinity`` on both sides.
 
-Two of them have no function in Ursa and are written in SQL here, which the
-detail says: CDLP, because ``label_propagation`` is another variant
-(Graphalytics' votes all at once and takes the smallest label on a tie), and LCC
-on a directed graph, because ``clustering_coefficient`` ignores direction.
+Each is one function. Two need an option to follow Graphalytics' definition:
+``label_propagation(synchronous => true)``, where all nodes vote at once and the
+smallest label wins a tie, and ``clustering_coefficient(mode => 'graphalytics')``,
+which reads the direction of the edges between a node's neighbours. An undirected
+graph is stored with each edge both ways, which changes neither answer: every
+vote counts double, and every pair of neighbours is joined both ways or not at all.
 
 Usage::
 
@@ -67,79 +69,13 @@ RULES = {
 }
 EPSILON = 0.0001
 
-# Directed LCC: of the ordered pairs of a node's neighbours (either direction),
-# the share joined by an edge. Every triangle is found once, from its corner
-# with the fewest neighbours, and gives each corner the edges between the other two.
-LCC_DIRECTED = """
-CREATE TABLE pairs AS SELECT least(src, dst) AS a, greatest(src, dst) AS b, count(*) AS m
-  FROM edges GROUP BY least(src, dst), greatest(src, dst);
-CREATE TABLE near AS SELECT id, count(*) AS d
-  FROM (SELECT a AS id FROM pairs UNION ALL SELECT b FROM pairs) GROUP BY id;
-CREATE TABLE up AS
-  SELECT CASE WHEN p.d < q.d OR (p.d = q.d AND a < b) THEN a ELSE b END AS x,
-         CASE WHEN p.d < q.d OR (p.d = q.d AND a < b) THEN b ELSE a END AS y, m
-  FROM pairs JOIN near p ON p.id = a JOIN near q ON q.id = b;
-CREATE TABLE triangles AS
-  SELECT p.x AS x, p.y AS y, q.y AS z, r.m AS mx, q.m AS my, p.m AS mz
-  FROM up p JOIN up q ON q.x = p.x JOIN up r ON r.x = p.y AND r.y = q.y;
-CREATE TABLE inside AS SELECT id, sum(m) AS m FROM (
-    SELECT x AS id, mx AS m FROM triangles
-    UNION ALL SELECT y, my FROM triangles
-    UNION ALL SELECT z, mz FROM triangles) GROUP BY id;
-"""
-
-# One round of CDLP: everybody takes the label most of its neighbours had in the
-# round before, the smallest on a tie. A pair linked both ways votes twice. The
-# nodes go in slices, because counting votes for all at once does not fit in
-# memory on a large graph.
-CDLP_SLICE = """
-  SELECT o.id, coalesce(w.label, o.label) AS label
-  FROM (SELECT * FROM labels{before} WHERE id % {slices} = {slice}) o LEFT JOIN (
-    SELECT id, label FROM (
-      SELECT id, label, row_number() OVER (PARTITION BY id ORDER BY votes DESC, label) AS place
-      FROM (SELECT t.id, l.label, count(*) AS votes
-            FROM ties t JOIN labels{before} l ON l.id = t.other
-            WHERE t.id % {slices} = {slice} GROUP BY t.id, l.label))
-    WHERE place = 1) w ON w.id = o.id;
-"""
-VOTES_A_SLICE = 16_000_000
-
-
-def in_sql(algo: str, p: dict[str, str]) -> bool:
-    """Whether Ursa has no function for this and it is written out in SQL."""
-    return algo == "CDLP" or (algo == "LCC" and p["directed"] == "true")
-
-
-def before(algo: str, p: dict[str, str]) -> str:
-    """The statements that ``question`` needs first."""
-    if not in_sql(algo, p):
-        return ""
-    if algo == "LCC":
-        return LCC_DIRECTED
-    ties = "SELECT src AS id, dst AS other FROM edges"
-    if p["directed"] == "true":  # an undirected graph has each edge both ways already
-        ties += " UNION ALL SELECT dst, src FROM edges"
-    first = (
-        f"CREATE VIEW ties AS {ties}; CREATE TABLE labels0 AS SELECT id, id AS label FROM nodes;"
-    )
-    slices = 1 + 2 * int(p["meta.edges"]) // VOTES_A_SLICE
-    out = [first]
-    for i in range(1, int(p["cdlp.max-iterations"]) + 1):
-        for s in range(slices):
-            out.append(f"CREATE TABLE labels{i} AS" if s == 0 else f"INSERT INTO labels{i}")
-            out.append(CDLP_SLICE.format(before=i - 1, slices=slices, slice=s))
-        out.append(f"DROP TABLE labels{i - 1};")
-    return "\n".join(out)
-
 
 def question(algo: str, p: dict[str, str]) -> str:
     """Ursa's SQL for an algorithm: ``v`` and ``x``, a row for every vertex."""
     if algo == "CDLP":
-        return f"SELECT id AS v, label AS x FROM labels{int(p['cdlp.max-iterations'])}"
-    if algo == "LCC" and p["directed"] == "true":
         return (
-            "SELECT n.id AS v, coalesce(CAST(i.m AS DOUBLE) / (d.d * (d.d - 1)), 0.0) AS x"
-            " FROM nodes n LEFT JOIN near d ON d.id = n.id LEFT JOIN inside i ON i.id = n.id"
+            "SELECT id AS v, label_propagation AS x FROM label_propagation(g,"
+            f" synchronous => true, max_iter => {int(p['cdlp.max-iterations'])})"
         )
     if algo == "BFS":
         return (
@@ -160,7 +96,10 @@ def question(algo: str, p: dict[str, str]) -> str:
             f" max_iter => {int(p['pr.num-iterations'])}, tol => 0)"
         )
     if algo == "LCC":
-        return "SELECT id AS v, clustering_coefficient AS x FROM clustering_coefficient(g)"
+        return (
+            "SELECT id AS v, clustering_coefficient AS x"
+            " FROM clustering_coefficient(g, mode => 'graphalytics')"
+        )
     return "SELECT id AS v, connected_components AS x FROM connected_components(g)"
 
 
@@ -170,7 +109,6 @@ def answer(ursa: str, data: Path, algo: str, p: dict[str, str], out: Path) -> No
     run_ursa(
         ursa,
         (HERE / "setup.sql").read_text().replace("{data}", d)
-        + before(algo, p)
         + f"COPY ({question(algo, p)} ORDER BY v) TO {quoted(out)}"
         " (FORMAT csv, HEADER false, DELIMITER ' ')",
     )
@@ -238,7 +176,6 @@ def validate(ursa: str, raw: Path, data: Path | None = None) -> list[dict]:
                     rows.append(rec)
                     continue
                 ok, detail = compare(ursa, reference, out, RULES[algo])
-                detail += "; written in SQL" if in_sql(algo, p) else ""
                 rec.update(status="pass" if ok else "FAIL", detail=detail)
                 out.unlink()
             rows.append(rec)

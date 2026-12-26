@@ -30,15 +30,16 @@ LDBC's own rules, with the parameters in each graph's properties file:
 
 | | BFS | PageRank | WCC | SSSP | CDLP | LCC |
 |---|---|---|---|---|---|---|
-| `wiki-Talk` | pass | pass | pass | no weights | pass, in SQL | pass, in SQL |
-| `cit-Patents` | pass | pass | pass | no weights | pass, in SQL | pass, in SQL |
-| `datagen-7_5-fb` | pass | pass | pass | pass | pass, in SQL | pass |
+| `wiki-Talk` | pass | pass | pass | no weights | pass | pass |
+| `cit-Patents` | pass | pass | pass | no weights | pass | pass |
+| `datagen-7_5-fb` | pass | pass | pass | pass | pass | pass |
 
-"In SQL" means that Ursa has no function for it and `validate.py` writes it out
-as joins and aggregates. The rules allow PageRank, LCC and SSSP to be 0.01% off.
-Ursa was much closer: the largest relative difference was about 1 in 10^12. The
-answers were also compared in NumPy instead of Ursa's own SQL, with the same
-result (CDLP that way on `wiki-Talk` only).
+Each is one call of a function ([how](#checked-by-graphalytics-rules)). The rules
+allow PageRank, LCC and SSSP to be 0.01% off. In the first run, of 25 December
+2026, Ursa was much closer: the largest relative difference was about 1 in 10^12.
+The answers were also compared then in NumPy instead of Ursa's own SQL, with the
+same result (CDLP that way on `wiki-Talk` only). That run had CDLP and the
+directed LCC written out in SQL; the functions pass the same checks.
 
 **The counts are the publishers'.** SNAP's page for each graph gives the number
 of triangles and the size of the largest weak and strong component. Ursa's
@@ -89,14 +90,23 @@ No wrong answers. Three things are slower or larger than they should be:
 - **Large aggregates without a memory limit.** Counting CDLP's 68 million votes
   on `datagen-7_5-fb` in one statement takes 4.9 GB, and under a 4.5 GB limit the
   process aborts. After `SET datafusion.runtime.memory_limit = '2G'` it finishes
-  in 2.6 GB. `validate.py` counts in slices.
+  in 2.6 GB. This is from when `validate.py` counted them in SQL.
 - **Shortest paths by weight take the most memory.** The index does not hold the
   weights, by design, so each query reads them again: `09-sssp.sql` is the largest
   step on `datagen-7_5-fb`, at 3.2 GB. In a session that had just built the index
   and answered two other queries, one such search did not fit in 4.5 GB.
 
-And two functions are missing: Graphalytics' label propagation, and a clustering
-coefficient that respects direction.
+Two functions were missing when these graphs were first run: Graphalytics' label
+propagation, and a clustering coefficient that respects direction. `validate.py`
+wrote both out in SQL, as joins and aggregates. Ursa has both now. From the files
+to the written answer, building the index included, on the shared machine (4 CPUs,
+release build, 26 December 2026, the faster of two runs):
+
+| | CDLP in SQL | `label_propagation` | LCC in SQL | `clustering_coefficient` |
+|---|---:|---:|---:|---:|
+| `wiki-Talk` | 22.8 s, 1.3 GB | 0.8 s, 0.4 GB | 2.3 s, 1.3 GB | 0.7 s, 0.5 GB |
+| `cit-Patents` | 68.5 s, 1.8 GB | 3.0 s, 0.9 GB | 8.2 s, 3.1 GB | 2.3 s, 1.0 GB |
+| `datagen-7_5-fb` | 83.4 s, 1.8 GB | 4.5 s, 2.0 GB | not needed: undirected | 6.1 s, 1.9 GB |
 
 ## The graphs
 
@@ -226,8 +236,20 @@ compares the two files as LDBC's validator does:
 | BFS | Equal. A vertex that is not reached has 9223372036854775807 |
 | WCC | The same groups, whatever they are called |
 | PR, LCC, SSSP | Within 0.01% of the reference value |
-| CDLP | Equal, label by label. Written in SQL: Ursa's `label_propagation` is another variant, where Graphalytics' updates all labels at once and takes the smallest on a tie |
-| LCC, directed | As LCC. Written in SQL: `clustering_coefficient` ignores direction |
+| CDLP | Equal, label by label |
+
+Each is one function with Graphalytics' parameters. Two need an option to follow
+its definition:
+
+- **CDLP** is `label_propagation(g, synchronous => true, max_iter => 10)`: all
+  nodes take a new label at once, and the smallest label wins a tie. The default
+  moves the nodes one after another.
+- **LCC** is `clustering_coefficient(g, mode => 'graphalytics')`, which counts the
+  links between a node's neighbours by direction. The default ignores direction.
+
+An undirected graph is stored here with each edge both ways. That changes neither
+answer: every vote counts twice, and two neighbours are joined both ways or not at
+all.
 
 The archives on LDBC's server are dated 22 July 2022. A web search quoted LDBC as
 saying that some downloaded before March 2023 had wrong or missing reference
@@ -236,6 +258,8 @@ outputs. The three used here have every file their properties promise.
 `python usecases/standard-graphs/test_standard_graphs.py` (needs `networkx`)
 tests the readers, the download and the rules, including that wrong answers
 fail. CI does not run it.
+
+`validate.py` needs functions newer than the 0.17.0 release: build `ursa` from main.
 
 ## Twitter on EC2
 
@@ -295,6 +319,7 @@ bench-finish $(date -u +%Y%m%dT%H%M%SZ)-ec2-twitter-2010 /work/sg/out'
   `dnf install -y zstd` first, and add this before `bench-finish`:
   `python3.11 validate.py --size twitter_mpi --cache /work/sg > /work/sg/out/validate.txt || true`.
   It builds the index again for each algorithm.
+  It needs a release after 0.17.0, so set `URSA_VERSION` to that one.
 - **`TMPDIR` matters.** `run.py` keeps its database there, with the stored
   index, and `/tmp` on Amazon Linux 2023 is memory.
 - **If `fetch.py` or `prep.py` fails,** the job stops and the instance stays up

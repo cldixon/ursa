@@ -16,7 +16,8 @@ checks the queries; it says nothing about any organisation.
 ## What the real email shows
 
 Every number here is in [this report](reports/2026-12-25-cloud-4cpu-16gb-mid-0.17.0-dev.md),
-with the answers in full.
+with the answers in full. Some queries were shortened on 26 December, and give
+the same answers on the same files.
 
 - **People write to their own department seven times as often as chance.** 34.7%
   of links stay inside one of the 42 departments, where the totals alone would
@@ -60,8 +61,10 @@ with the answers in full.
 - `post`, from `email-Eu-core-temporal`: 986 people and 332,334 emails, one row
   per recipient, each with a second.
 - `inside`: the emails inside each of four departments, as four separate graphs.
-- `rewired` and `reshuffled`: the null models, 20 copies each, made by Ursa's
-  `rewire` with seeds 1 to 20.
+- `rewired` and `reshuffled`: the null models, 20 copies each. Each is one call,
+  `rewire(office, copies => 20, seed => 1)`, where copy 7 is the graph that seed
+  7 gives on its own. The queries that take them apart with `partition => copy`
+  make all 20 again for each copy, so question 07 takes some seconds on `mid`.
 
 | File | Columns |
 |---|---|
@@ -123,7 +126,11 @@ emails had been sent, so later starts also have less time left to run.
 writes to and hears from, and breaks up the answered pairs. So the triples in
 question 08 with answered pairs (201, 210, 300) are far above chance partly
 because links are answered at all. The triangle count in question 07 does not
-have that problem: it ignores directions, and so do its copies.
+have that problem: it ignores directions, and so do its copies. To hold the
+answered pairs fixed too, add `keep_reciprocal => true` to the call for `rewired`
+in `setup.sql`. That asks another question: which shapes are common given that
+links are answered as often as they are? Question 07's first row would then
+compare the reciprocity with itself. Nothing reported here was run that way.
 
 **The spread model.** Independent cascade: each person told gets one chance at
 each link. It ignores the times. Each score is 2,000 runs with fixed seeds, and
@@ -138,12 +145,12 @@ the four are 45 to 83 days, against 51.6 for everyone.
 
 ## Run it
 
-This study needs functions that are in pull request 663 and not yet on main.
-Questions 09 to 12 and 17 use `temporal_reach` and `earliest_arrival`; 13 and 14
-use the spread functions. The other ten run on main.
+This study needs functions newer than the 0.17.0 release, so build `ursa` from
+main. `setup.sql` uses `rewire` with `copies`, which is one of them, so no
+question runs without it.
 
 ```bash
-cargo build --release -p ursa-cli                 # from the branch of PR 663
+cargo build --release -p ursa-cli
 python3 usecases/email/run.py --size sample       # the generated sample, checked
 python3 usecases/email/fetch.py                   # mid: seven files from SNAP, 2.5 MB
 python3 usecases/email/prep.py --size mid

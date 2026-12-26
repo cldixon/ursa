@@ -11,11 +11,10 @@ WITH walks AS (
   SELECT * FROM random_walk(store, seeds => (SELECT id FROM shown), steps => 8,
                             walks_per_node => 2000, direction => 'both', random_seed => 7)
 ), visits AS (
-  SELECT s.id AS start, w.id, count(*) AS visits
-  FROM walks w JOIN walks s ON s.walk_id = w.walk_id AND s.step = 0
-  LEFT JOIN also_bought l ON l.src = s.id AND l.dst = w.id
-  WHERE w.id <> s.id AND l.src IS NULL
-  GROUP BY s.id, w.id
+  SELECT w.start, w.id, count(*) AS visits
+  FROM walks w LEFT JOIN also_bought l ON l.src = w.start AND l.dst = w.id
+  WHERE w.id <> w.start AND l.src IS NULL
+  GROUP BY w.start, w.id
 ), first AS (
   SELECT start, id, visits, row_number() OVER (PARTITION BY start ORDER BY visits DESC, id) AS walk_rank
   FROM visits

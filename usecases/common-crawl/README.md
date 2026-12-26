@@ -156,7 +156,22 @@ The count in the source equals the one Common Crawl publishes.
   configuration), and the query computes it exactly but on the top graph alone,
   where paths through the rest of the web are missing. On the sample, where the
   ranks are exact, the smaller graph by itself brings the rank correlation down
-  to 0.905 over the 1,000 domains. Ursa has no estimated harmonic centrality.
+  to 0.905 over the 1,000 domains.
+- **Harmonic centrality on every domain, estimated,** is what Common Crawl
+  does, and Ursa can do it too, by another method: it searches from a sample of
+  the domains and scales the sum up, where HyperBall counts the reached domains
+  approximately. No query here does it yet, because it has not been run on the
+  real cut:
+
+  ```sql
+  SELECT id, harmonic
+  FROM harmonic(web, direction => 'in', sample_size => 1000, seed => 1);
+  ```
+
+  On the sample's 3,227 domains, whose published ranks are exact, the order from
+  1,000 of them has a rank correlation of 0.998 with the published one and
+  shares 95 of the top 100. From 100 it is 0.959, with 81 shared, and from all
+  of them the two orders are the same.
 
 ## Run it
 

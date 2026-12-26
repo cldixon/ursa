@@ -170,16 +170,6 @@ async fn two_stop_flow_is_the_path_linear_program() {
 | 8.0 | 8.0    | 0          |
 +-----+--------+------------+"
     );
-    // Four edges or more takes a linear program, not a maximum flow.
-    assert_eq!(
-        error(
-            &ctx,
-            "SELECT * FROM max_flow(karate, source => 0, target => 33, max_steps => 4)"
-        )
-        .await,
-        "max_flow(max_steps => 4) is not supported yet: 1 (direct edges), 2 (paths through \
-         one other node) and 3 (through two) are, and NULL allows paths of any length"
-    );
 }
 
 #[tokio::test]

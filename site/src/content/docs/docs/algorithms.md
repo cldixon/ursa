@@ -2485,7 +2485,7 @@ A graph usually has many maximum flows that split the flow among edges different
 
 `max_steps` counts only paths of at most that many edges. On a route network, the capacity of any number of stops is rarely the question; nonstop (`max_steps => 1`) and one-stop (`max_steps => 2`) capacity are, and two-stop (`max_steps => 3`) for the longer trips. Within two hops, every path is a direct edge from a source to a target, or two edges through one other node, and no two such paths share an edge, so each carries all it can: an edge's capacity, or the less of what reaches the node in between from the sources and what leaves it for the targets. `min_cut` is then the direct edges and, for each node in between, the edges on its lighter side (the side nearer the target on a tie), and `max_flow_edges` fills each path's edges in edge-table order.
 
-Within three hops, paths can share edges, but each edge has only one place on them: an edge from a source can only be a path's first, an edge into a target only its last, and an edge between two other nodes only the middle of a two-stop path. So the flow is still an ordinary maximum flow, over a layered copy of the graph, and `min_cut` is that flow's cut nearest the target. Checked against the path linear program (every simple path of at most three edges, each edge within its capacity), it is the same number. Four hops or more is not supported yet: there an edge can sit at two places on different paths, which takes a linear program. Members 0 and 33 share no tie, but four members know both, and two more paths reach 33 through two others:
+Within three hops, paths can share edges, but each edge has only one place on them: an edge from a source can only be a path's first, an edge into a target only its last, and an edge between two other nodes only the middle of a two-stop path. So the flow is still an ordinary maximum flow, over a layered copy of the graph, and `min_cut` is that flow's cut nearest the target. Checked against the path linear program (every simple path of at most three edges, each edge within its capacity), it is the same number. Members 0 and 33 share no tie, but four members know both, and two more paths reach 33 through two others:
 
 ```sql
 SELECT (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, direction => 'both', max_steps => 1)) AS direct,
@@ -2502,6 +2502,59 @@ SELECT (SELECT max_flow FROM max_flow(karate, source => 0, target => 33, directi
 │     0.0 │         4.0 │         6.0 │     6.0 │
 └─────────┴─────────────┴─────────────┴─────────┘
 ```
+
+From `max_steps => 4` on, an edge can have two places: the second edge of one path and the third of another. The flow is then no longer an ordinary maximum flow but the linear program above, the most that can be sent when any amount may go down each path of at most that many edges, and `max_flow` solves it exactly (its answer is proved, to about nine digits). Two things change:
+
+- **Flows can be fractions when every capacity is whole.** The most that can be sent in whole units is another question, an NP-hard one, and Ursa does not answer it. With no limit, or one of at most 3, whole capacities still give a whole flow.
+- **There is no minimum cut to go with it.** The fewest edges that break every path of at most four edges can weigh more than the flow, and finding them is NP-hard too, so `min_cut` takes `max_steps` up to 3 and is an error above.
+
+Eight stops joined by nine two-way tracks show both. Three trips of at most five tracks lead from `s` to `t`: the direct one through `b`, and two that share the track between `a` and `b`, one each way. Any two of the three share a track, so in whole units only one can run, and it takes two closed tracks to stop them all; but half a unit on each makes 1.5:
+
+```sql
+CREATE VIEW tracks AS SELECT * FROM (VALUES
+  ('s', 'p'), ('p', 'q'), ('q', 'a'), ('a', 'b'), ('b', 't'),
+  ('s', 'b'), ('a', 'r'), ('r', 'u'), ('u', 't')
+) AS v(src, dst);
+CREATE PROPERTY GRAPH rail
+  EDGE TABLES (tracks SOURCE KEY (src) DESTINATION KEY (dst));
+
+SELECT * FROM max_flow(rail, source => 's', target => 't', direction => 'both', max_steps => 5);
+```
+
+```text
+┌──────────┐
+│ max_flow │
+│ Float64  │
+├──────────┤
+│      1.5 │
+└──────────┘
+```
+
+```sql
+SELECT * FROM max_flow_edges(rail, source => 's', target => 't', direction => 'both', max_steps => 5);
+```
+
+```text
+┌──────┬──────┬───────┬──────────┬─────────┐
+│ src  │ dst  │ edge  │ capacity │  flow   │
+│ Utf8 │ Utf8 │ Int64 │ Float64  │ Float64 │
+├──────┼──────┼───────┼──────────┼─────────┤
+│ s    │ p    │     0 │      1.0 │     0.5 │
+│ p    │ q    │     1 │      1.0 │     0.5 │
+│ q    │ a    │     2 │      1.0 │     0.5 │
+│ a    │ b    │     3 │      1.0 │     0.5 │
+│ b    │ a    │     3 │      1.0 │     0.5 │
+│ b    │ t    │     4 │      1.0 │     1.0 │
+│ s    │ b    │     5 │      1.0 │     1.0 │
+│ a    │ r    │     6 │      1.0 │     0.5 │
+│ r    │ u    │     7 │      1.0 │     0.5 │
+│ u    │ t    │     8 │      1.0 │     0.5 │
+└──────┴──────┴───────┴──────────┴─────────┘
+```
+
+`max_flow_edges` gives the total of the paths on each edge. Within four steps or more it cancels nothing: with `direction => 'both'` an edge that paths use in both directions, as `a` to `b` here, is two rows, together within its capacity, and flow can run round a loop of edges. Taking those off would leave paths longer than the limit.
+
+A limit of the number of nodes less 1 or more is no limit, as no path is longer, and gives what `NULL` does, for `min_cut` too. The cost depends on how far the limit bites. Often the flow without a limit has short paths enough, and the answer takes about as long as that flow. On a synthetic graph of a million nodes and 10 million edges, between the two busiest nodes, limits of 4 and 6 took 5 to 10 seconds, and 50 in the hardest of eight cases; between two sets of 50 busy nodes, three minutes. On a network the size of the world's air routes (3,400 airports, 67,000 routes) a pair takes some hundredths of a second. The work is capped at a few minutes and a few GB: a problem that needs more is an error that says what the flow is known to be between, never an estimate.
 
 A source that is the target is an error. An id from a query that is not a node gives no row, as for `shortest_path`.
 

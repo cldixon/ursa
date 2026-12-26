@@ -14,6 +14,20 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **Capacity within any number of steps: `max_steps => 4` and more on
+  `max_flow` and `max_flow_edges`** (URSA-241), the airlines study's open gap.
+  From four edges on, an edge can sit at two places on different paths, so the
+  flow is a linear program over the paths, not an ordinary maximum flow: the
+  fractional length-bounded maximum flow, which continues what 1, 2 and 3
+  return (unchanged). It is solved exactly, with a proof from the program's
+  dual, and can be a fraction when every capacity is whole; with `direction =>
+  'both'`, `max_flow_edges` lists an edge that paths use both ways twice. A
+  limit of the number of nodes less 1 or more gives the unlimited flow. A
+  problem that needs more than a few minutes' work is an error with the range
+  the flow is known to lie in. `min_cut` still takes at most 3, and says why:
+  the least cut of such paths is a different, NP-hard problem that can weigh
+  more than the flow. Checked against the path linear program in exact
+  rationals and scipy's HiGHS (`ursa-engine/tests/round17_flow.rs`).
 - **LDBC Graphalytics' community detection and clustering, and NetworkX's
   directed clustering** (URSA-232). `label_propagation(g, synchronous => true,
   max_iter => n)` is Graphalytics' CDLP: in each round every node takes, all at

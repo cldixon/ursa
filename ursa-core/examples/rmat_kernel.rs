@@ -102,6 +102,11 @@
 //! place of R-MAT, a square grid that wraps round, `edges / 2` nodes, and
 //! `--seam S` two of half the size with `S` rows between them.
 //!
+//! `--kernel max-flow` (URSA-241) is the value of `max_flow` along
+//! `--direction` between ends picked as `min-node-cut`'s, joined or not, over
+//! paths of at most `--hops K` edges (any length without it); `--weighted`
+//! gives it a capacity per row.
+//!
 //! `--kernel rewire` (URSA-194) makes `--swaps S` attempts (default 10 an
 //! edge) over the directed edges, or the pairs with `--undirected`, or with
 //! `--keep-reciprocal` the edges with none the other way; `--copies N` makes
@@ -206,12 +211,12 @@ use ursa_core::algo::{
     edge_support, effective_size, fastrp, fiedler, flow_hierarchy, global_min_cut,
     harmonic_sampled, harmonic_top_k, independent_set, influence_maximization,
     k_hop_distances_masked, label_propagation, label_propagation_synchronous,
-    label_propagation_weighted, leiden, local_bridges, local_efficiency, louvain, maximal_cliques,
-    min_node_cut, random_walk_with, reaching_centrality, rewire_copies, shortest_path,
-    shortest_path_counted, shortest_path_weighted, sir, temporal_reach, trace, triad_census,
-    triangle_count, trophic_incoherence, trophic_levels, truss_number, voterank, Chance,
-    ColoringStrategy, FastRpParams, LeidenObjective, RewireEdges, Rmat, SpectralParams, Timetable,
-    WalkOptions,
+    label_propagation_weighted, leiden, local_bridges, local_efficiency, louvain,
+    max_flow_value_between, maximal_cliques, min_node_cut, random_walk_with, reaching_centrality,
+    rewire_copies, shortest_path, shortest_path_counted, shortest_path_weighted, sir,
+    temporal_reach, trace, triad_census, triangle_count, trophic_incoherence, trophic_levels,
+    truss_number, voterank, Chance, ColoringStrategy, FastRpParams, LeidenObjective, RewireEdges,
+    Rmat, SpectralParams, Timetable, WalkOptions,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, EdgeMask, Topology};
@@ -688,9 +693,9 @@ fn main() {
             }
         }
     }
-    // The sources and targets of `min-node-cut`.
+    // The sources and targets of `min-node-cut` and `max-flow`.
     let mut ends: Vec<(Vec<u32>, Vec<u32>)> = Vec::new();
-    if kernel == "min-node-cut" {
+    if kernel == "min-node-cut" || kernel == "max-flow" {
         let n = t.n_nodes() as u32;
         let size = number("--set").unwrap_or(1);
         let degree = |u: u32| t.out().degree(u) + t.incoming().degree(u);
@@ -698,6 +703,8 @@ fn main() {
         top.sort_by_key(|&u| std::cmp::Reverse(degree(u)));
         let mut hub = 0;
         let mut st = 207u64;
+        // An edge between the ends leaves no node cut.
+        let cut = kernel == "min-node-cut";
         let hubs = args.iter().any(|a| a == "--hubs");
         while ends.len() < number("--pairs").unwrap_or(1) {
             let mut one = |other: &[u32]| loop {
@@ -709,8 +716,8 @@ fn main() {
                 };
                 let joined = |v: &u32| {
                     *v == u
-                        || t.out().neighbors(u).contains(v)
-                        || t.incoming().neighbors(u).contains(v)
+                        || cut && t.out().neighbors(u).contains(v)
+                        || cut && t.incoming().neighbors(u).contains(v)
                 };
                 if degree(u) > 0 && !other.iter().any(joined) {
                     break u;
@@ -1024,6 +1031,20 @@ fn main() {
                 }));
                 let shown = &sizes[..sizes.len().min(8)];
                 format!("{dir:?}, cuts of {shown:?}, result hash {hash:016x}")
+            }
+            "max-flow" => {
+                let w = weighted.then_some(&w[..]);
+                let steps = number("--hops").map(|k| k as u32);
+                let flows: Vec<String> = (ends.iter())
+                    .map(
+                        |(s, d)| match max_flow_value_between(&t, mask, w, s, d, dir, steps) {
+                            Ok(value) => value.to_string(),
+                            Err(e) => e.to_string(),
+                        },
+                    )
+                    .collect();
+                let hash = fnv(flows.iter().flat_map(|f| f.bytes().map(u64::from)));
+                format!("{dir:?}, flows {flows:?}, result hash {hash:016x}")
             }
             "global-min-cut" => {
                 let w = weighted.then_some(&w[..]);

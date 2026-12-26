@@ -55,9 +55,18 @@ Then the real ones. LDBC publishes answers for wiki-Talk, cit-Patents and a
 generated social network of 34 million edges. That is 16 answers, one value for
 every vertex in each, and Ursa's pass on all 16.
 
-Two of the algorithms are not functions in Ursa. Graphalytics has a particular
-form of label propagation, and a clustering coefficient that takes direction
-into account. We wrote both out in SQL, and those are the answers that pass.
+Two of the algorithms have variants, and Graphalytics is particular about which.
+Its label propagation moves every node at once and settles ties by the smallest
+label, and its clustering coefficient takes direction into account. Neither is
+Ursa's default, so each is an option:
+
+```sql
+SELECT id, label_propagation
+FROM label_propagation(g, synchronous => true, max_iter => 10);
+
+SELECT id, clustering_coefficient
+FROM clustering_coefficient(g, mode => 'graphalytics');
+```
 
 ## The leaderboard
 
