@@ -97,6 +97,7 @@ mod vertex_rows;
 pub mod view;
 mod walk_count;
 
+pub(crate) use apply::{holds_graph_node, GraphApplyNode};
 pub use catalog_table::UrsaFunctions;
 pub(crate) use exec::index_under;
 pub use exec::{
@@ -112,6 +113,7 @@ pub(crate) use session::{
     late_ids_rule, match_count_rule, pattern_fuse_rule, query_planner, register_functions,
     tie_order_rule, with_algorithms,
 };
+pub(crate) use tie_order::{in_own_order, row_field};
 pub use vertex_keys::vertex_key_counts;
 
 /// One graph, as `CREATE PROPERTY GRAPH` defined it: its vertex and edge

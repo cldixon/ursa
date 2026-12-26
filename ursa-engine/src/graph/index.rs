@@ -469,7 +469,9 @@ pub fn fingerprint(plan: &LogicalPlan) -> Option<String> {
     let mut locations: Vec<String> = Vec::new();
     let mut scans: Vec<(String, String)> = Vec::new();
     let _ = plan.apply_with_subqueries(|node| {
-        if node.expressions().iter().any(|e| e.is_volatile()) {
+        // A shared CTE hides what it reads (`crate::shared_cte`).
+        if node.expressions().iter().any(|e| e.is_volatile()) || crate::shared_cte::is_shared(node)
+        {
             cacheable = false;
             return Ok(TreeNodeRecursion::Stop);
         }

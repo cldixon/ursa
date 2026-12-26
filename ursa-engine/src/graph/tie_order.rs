@@ -29,6 +29,12 @@
 //! taken out, so the limit keeps the first rows in the function's order.
 //! The rows are counted as they come, so a limit stops reading early and
 //! there is little to run in parallel.
+//!
+//! A shared CTE ([`crate::shared_cte`]) stands between an algorithm and the
+//! sorts over it. Where only such operators are between the algorithm and
+//! the whole CTE, [`in_own_order`] has the CTE give its rows in the
+//! function's order, and each of its readers can number them in place of the
+//! algorithm.
 
 use std::sync::Arc;
 
@@ -47,9 +53,12 @@ use datafusion::physical_plan::projection::{ProjectionExec, ProjectionExpr};
 use datafusion::physical_plan::repartition::RepartitionExec;
 use datafusion::physical_plan::sorts::sort::SortExec;
 use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
-use datafusion::physical_plan::{replace_children_if_necessary, ExecutionPlan, Partitioning};
+use datafusion::physical_plan::{
+    replace_children_if_necessary, ExecutionPlan, ExecutionPlanProperties, Partitioning,
+};
 
 use super::exec::GraphAlgorithmExec;
+use crate::shared_cte::SharedCteExec;
 
 type Plan = Arc<dyn ExecutionPlan>;
 
@@ -111,16 +120,65 @@ impl PhysicalOptimizerRule for TieOrder {
     }
 }
 
+/// Whether `plan` gives rows in a function's order: the algorithm, or a
+/// reader of a shared CTE that keeps it.
+fn is_source(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    plan.is::<GraphAlgorithmExec>()
+        || plan
+            .downcast_ref::<SharedCteExec>()
+            .is_some_and(SharedCteExec::in_function_order)
+}
+
+/// `source` with its rows' numbers as a last column, if it can give them.
+fn numbered(source: &Arc<dyn ExecutionPlan>) -> Option<Plan> {
+    if let Some(algorithm) = source.downcast_ref::<GraphAlgorithmExec>() {
+        return algorithm.with_row_numbers().map(|n| n as Plan);
+    }
+    let reader = source.downcast_ref::<SharedCteExec>()?;
+    reader.with_row_numbers().map(|n| Arc::new(n) as Plan)
+}
+
+/// Whether `op` is a round-robin repartition.
+fn round_robin(op: &Arc<dyn ExecutionPlan>) -> bool {
+    op.downcast_ref::<RepartitionExec>()
+        .is_some_and(|r| matches!(r.partitioning(), Partitioning::RoundRobinBatch(_)))
+}
+
+/// `plan`, a shared CTE's, giving its rows in the order of the algorithm
+/// under it, in one partition: the round-robin repartitions between taken
+/// out. `None` if more than filters, projections and limits is between.
+pub(crate) fn in_own_order(plan: &Arc<dyn ExecutionPlan>) -> Result<Option<Plan>> {
+    let passes = |op: &Arc<dyn ExecutionPlan>| {
+        op.is::<FilterExec>()
+            || op.is::<ProjectionExec>()
+            || op.is::<CoalescePartitionsExec>()
+            || op.is::<LocalLimitExec>()
+            || round_robin(op)
+    };
+    let Some((ops, source)) = chain(plan, passes) else {
+        return Ok(None);
+    };
+    if numbered(&source).is_none() {
+        return Ok(None);
+    }
+    let mut plan = source;
+    for op in ops.iter().rev().filter(|op| !round_robin(op)) {
+        plan = replace_children_if_necessary(Arc::clone(op), vec![plan])?;
+    }
+    let one = plan.output_partitioning().partition_count() == 1;
+    Ok(one.then_some(plan))
+}
+
 /// The operators from `top` down (`top` first, the algorithm's parent
-/// last) and the algorithm under them, if each operator has one child and
-/// `passes` it.
+/// last) and the algorithm under them (or a shared CTE's reader in its
+/// place), if each operator has one child and `passes` it.
 fn chain(
     top: &Arc<dyn ExecutionPlan>,
     passes: impl Fn(&Arc<dyn ExecutionPlan>) -> bool,
 ) -> Option<(Vec<Plan>, Plan)> {
     let mut ops = Vec::new();
     let mut at = Arc::clone(top);
-    while at.downcast_ref::<GraphAlgorithmExec>().is_none() {
+    while !is_source(&at) {
         let children = at.children();
         if children.len() != 1 || !passes(&at) {
             return None;
@@ -192,13 +250,9 @@ fn top_k(node: &Arc<dyn ExecutionPlan>) -> Result<Option<Arc<dyn ExecutionPlan>>
     let Some((ops, algorithm)) = chain(sort.input(), passes_rows) else {
         return Ok(None);
     };
-    let Some(numbered) = algorithm
-        .downcast_ref::<GraphAlgorithmExec>()
-        .and_then(GraphAlgorithmExec::with_row_numbers)
-    else {
+    let Some(mut plan) = numbered(&algorithm) else {
         return Ok(None);
     };
-    let mut plan: Arc<dyn ExecutionPlan> = numbered;
     for op in ops.iter().rev() {
         plan = carry(op, plan)?;
     }
@@ -248,10 +302,6 @@ fn limit(node: &Arc<dyn ExecutionPlan>) -> Result<Option<Arc<dyn ExecutionPlan>>
     if coalesce.fetch().is_none() {
         return Ok(None);
     }
-    let round_robin = |op: &Arc<dyn ExecutionPlan>| {
-        op.downcast_ref::<RepartitionExec>()
-            .is_some_and(|r| matches!(r.partitioning(), Partitioning::RoundRobinBatch(_)))
-    };
     let passes = |op: &Arc<dyn ExecutionPlan>| {
         op.downcast_ref::<FilterExec>().is_some()
             || op.downcast_ref::<ProjectionExec>().is_some()

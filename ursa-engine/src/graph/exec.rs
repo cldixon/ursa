@@ -105,7 +105,7 @@ use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, Partitioning,
     PlanProperties, SendableRecordBatchStream, StatisticsArgs, StatisticsContext,
 };
-use datafusion::physical_planner::{DefaultPhysicalPlanner, ExtensionPlanner, PhysicalPlanner};
+use datafusion::physical_planner::{ExtensionPlanner, PhysicalPlanner};
 use futures::{FutureExt, TryStreamExt};
 use ursa_core::catalog::Call;
 use ursa_core::{EdgeInterner, EdgeMask, IdError, IdMap, NodeOrder, RowSource, Topology};
@@ -134,7 +134,7 @@ use super::triangles::{TriangleExec, TriangleNode};
 use super::walk_count::{WalkCountExec, WalkCountNode};
 use crate::notices::{self, NoticeLevel, Notifier};
 use crate::options::IndexLayout;
-use crate::planner_fixes::{plan_union_schema, with_union_schemas};
+use crate::planner_fixes::plan_union_schema;
 
 /// The fingerprints of an index's edges and of its vertex keys.
 type HeldKey = (String, Option<String>);
@@ -1044,10 +1044,12 @@ impl QueryPlanner for UrsaQueryPlanner {
         logical_plan: &LogicalPlan,
         session_state: &dyn Session,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let logical_plan = with_union_schemas(logical_plan.clone())?;
-        DefaultPhysicalPlanner::with_extension_planners(vec![Arc::new(GraphPlanner::default())])
-            .create_physical_plan(&logical_plan, session_state)
-            .await
+        crate::shared_cte::create_physical_plan(
+            logical_plan.clone(),
+            session_state,
+            Arc::new(GraphPlanner::default()),
+        )
+        .await
     }
 }
 

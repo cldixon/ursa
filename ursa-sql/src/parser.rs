@@ -189,6 +189,8 @@ pub struct UrsaParser<'a> {
     /// How `sql` was rewritten from the user's text, so a syntax error names
     /// a place in what the user wrote.
     map: SourceMap,
+    /// The CTEs written `AS [NOT] MATERIALIZED` (see `cte`).
+    hints: crate::cte::Hints,
 }
 
 impl<'a> UrsaParser<'a> {
@@ -210,6 +212,9 @@ impl<'a> UrsaParser<'a> {
         ));
         // A first column called `top` is not SQL Server's `SELECT TOP n`.
         map.push(crate::top_name::rewrite_mapped(map.text(), dialect));
+        // `AS MATERIALIZED (…)`, which sqlparser reads in one dialect only.
+        let (text, hints) = crate::cte::rewrite(map.text(), dialect);
+        map.push(text);
         let sql = map.text().to_string();
         let df = DFParserBuilder::new(sql.as_str())
             .with_dialect(dialect)
@@ -221,6 +226,7 @@ impl<'a> UrsaParser<'a> {
             dialect,
             sql,
             map,
+            hints,
         })
     }
 
@@ -298,7 +304,10 @@ impl<'a> UrsaParser<'a> {
                 .into());
             }
             let start = next.span.start;
-            let statement = self.parse_statement()?;
+            let mut statement = self.parse_statement()?;
+            if let UrsaStatement::DataFusion(statement) = &mut statement {
+                crate::cte::restore(statement, &self.hints);
+            }
             let end = self.df.parser.get_current_token().span.end;
             let text = source_text(&self.sql, start, end).unwrap_or_else(|| statement.to_string());
             let range = match (byte_offset(&self.sql, start), byte_offset(&self.sql, end)) {

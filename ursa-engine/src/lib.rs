@@ -38,6 +38,7 @@ pub mod rows;
 pub mod serial;
 pub mod session_cache;
 pub mod session_files;
+pub mod shared_cte;
 pub mod stores;
 
 pub use blocking::{run_blocking, BlockingError};
@@ -109,15 +110,22 @@ pub fn new_session_with_config(config: SessionConfig) -> SessionContext {
     // that polls it.
     #[cfg(target_arch = "wasm32")]
     let ctx = ctx.with_physical_optimizer_rule(Arc::new(serial::SingleTask));
-    // Last of all: hide the inputs a path search over a held index skips.
+    // Hide the inputs a path search over a held index skips.
     let ctx = ctx.with_physical_optimizer_rule(graph::collapse_held_rule());
+    // Last of all: draw each shared CTE's plan (URSA-233).
+    let ctx = ctx.with_physical_optimizer_rule(Arc::new(shared_cte::Reveal));
     let state = ctx.build();
     // First of the analyzer rules, before type coercion: graph results' id
     // type as `ursa.id_output` says (URSA-78 spike).
     let analyzer: Vec<_> = std::iter::once(graph::id_output_rule())
         .chain(state.analyzer().rules.iter().cloned())
-        // Last: subqueries where the rules that make joins of them look.
-        .chain([Arc::new(planner_fixes::HoistSubqueries) as _])
+        .chain([
+            // Subqueries where the rules that make joins of them look.
+            Arc::new(planner_fixes::HoistSubqueries) as _,
+            // Last: CTEs evaluated once, out of the optimizer's reach
+            // (URSA-233).
+            Arc::new(shared_cte::Seal) as _,
+        ])
         .collect();
     // DataFusion's rules, with the ones that give wrong answers corrected.
     let optimizer = planner_fixes::optimizer_rules(state.optimizers());

@@ -33,6 +33,8 @@ mod filter_pushdown;
 mod subqueries;
 mod union_schema;
 
+use filter_pushdown::Skipped;
+
 pub(crate) use subqueries::HoistSubqueries;
 pub(crate) use union_schema::{plan_union_schema, with_union_schemas};
 
@@ -63,10 +65,21 @@ type PhysicalRule = Arc<dyn PhysicalOptimizerRule + Send + Sync>;
 
 /// DataFusion's physical optimizer `rules` with the corrections in place.
 pub(crate) fn physical_optimizer_rules(rules: &[PhysicalRule]) -> Vec<PhysicalRule> {
+    corrected(rules, Skipped::None)
+}
+
+/// The session's physical optimizer `rules` for a plan of which some
+/// partitions may never be asked for: a shared CTE's, whose readers may each
+/// read some ([`crate::shared_cte`]).
+pub(crate) fn partly_read_rules(rules: &[PhysicalRule]) -> Vec<PhysicalRule> {
+    corrected(rules, Skipped::Unasked)
+}
+
+fn corrected(rules: &[PhysicalRule], skipped: Skipped) -> Vec<PhysicalRule> {
     rules
         .iter()
         .map(
-            |rule| match filter_pushdown::FilterPushdown::in_place_of(rule.name()) {
+            |rule| match filter_pushdown::FilterPushdown::in_place_of(rule.name(), skipped) {
                 Some(corrected) => Arc::new(corrected) as PhysicalRule,
                 None => Arc::clone(rule),
             },
