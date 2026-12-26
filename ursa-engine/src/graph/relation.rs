@@ -72,6 +72,7 @@ use datafusion::logical_expr::simplify::SimplifyContext;
 use datafusion::logical_expr::TableSource;
 use datafusion::logical_expr::{
     EmptyRelation, Expr, ExprSchemable, Extension, Literal as _, LogicalPlan, LogicalPlanBuilder,
+    Volatility,
 };
 use datafusion::optimizer::simplify_expressions::ExprSimplifier;
 use datafusion::sql::sqlparser::ast::{
@@ -101,8 +102,7 @@ use super::provenance;
 use super::schema_metadata::SchemaMetadataNode;
 use super::times;
 use super::traversal::{
-    self, Traversal, TraversalParam, TraversalParamType, TraversalSpec, Window, LABELS_QUERY,
-    PAIRS_QUERY,
+    self, Traversal, TraversalParam, TraversalParamType, TraversalSpec, LABELS_QUERY, PAIRS_QUERY,
 };
 use super::{GraphDef, GraphRegistry, PropertyGraph, VertexTable};
 
@@ -527,6 +527,15 @@ fn values_node(
     let mut weights = WeightSet::new(edges.schema().as_ref().clone());
     let (mut call, weight, assumed_direction) =
         resolve_call(spec, literals, context, &mut weights, "")?;
+    if let Call::LabelPropagation {
+        synchronous: true, ..
+    } = call
+    {
+        return Err(plan(format!(
+            "{f}(synchronous => true) starts every node from a label of its own, so it takes no \
+             '{query_param}'; leave one of the two out"
+        )));
+    }
     // Node weights, as articulation_points takes them: numbers only.
     let weighs = !spec.reads_attribute() && labels.is_none();
     // Strings, dates and times are compared, not added.
@@ -823,9 +832,9 @@ fn traversal_node(
             _ => {}
         }
     }
-    let timing = match spec.takes_times() {
-        true => Some(edge_times(spec, times, &mut weights, context)?),
-        false => None,
+    let (constants, time_type) = match spec.takes_times() {
+        true => edge_times(spec, times, &mut weights, context)?,
+        false => (Vec::new(), DataType::Null),
     };
     let edges = edge_inputs(graph, edges, vertices, weights)?;
     let given_nodes: Vec<bool> = nodes.iter().map(Option::is_some).collect();
@@ -836,8 +845,13 @@ fn traversal_node(
     if let Traversal::FindCycle { from_source } = &mut traversal {
         *from_source = given_nodes[0];
     }
-    if let Some((window, wait)) = timing {
-        traversal = traversal.timed(window, wait);
+    // A constant of the statement is read here, any other when it runs.
+    let mut read_later = Vec::new();
+    for (name, argument, value) in constants {
+        match value {
+            Constant::Value(v) => traversal.set_constant(name, &argument, &v, &time_type)?,
+            Constant::Query(plan) => read_later.push((name, Arc::new(plan))),
+        }
     }
     // The node ids are checked against the graph's id type as they are
     // planned, so the id type comes first.
@@ -897,6 +911,7 @@ fn traversal_node(
         vertex_label(graph),
         graph.edges.name.clone(),
     )
+    .map(|node| node.with_constants(read_later))
 }
 
 /// The scan for a call to the generator `spec`: its arguments, all literals.
@@ -1488,14 +1503,15 @@ fn no_such_function(name: &str, prefix: &str, candidates: Vec<&str>) -> DataFusi
 
 /// The edges' times and the constants they are compared with, of a call to
 /// `spec` given `args` (none NULL): the times' columns are added to
-/// `columns`, planned over the edge table and of one type, and the constants
-/// read as values of it.
+/// `columns`, planned over the edge table and of one type, which is given with
+/// the constants: each one's parameter, how messages name it, and what it is.
+#[allow(clippy::type_complexity)]
 fn edge_times(
     spec: &'static TraversalSpec,
     args: Vec<(&'static TraversalParam, ast::Expr)>,
     columns: &mut WeightSet,
     context: &mut dyn RelationPlannerContext,
-) -> Result<(Window, i64)> {
+) -> Result<(Vec<(&'static str, String, Constant)>, DataType)> {
     let f = spec.name;
     let (mut given, constants): (Vec<_>, Vec<_>) = args
         .into_iter()
@@ -1561,45 +1577,126 @@ fn edge_times(
         columns.exprs.push(expr);
         columns.written.push(written);
     }
-    let (mut window, mut wait) = (Window::default(), 0);
-    for (p, expr) in constants {
-        let argument = format!("{f}({} => {expr})", p.name);
-        let value = constant(&argument, expr, context)?;
-        match p.name {
-            "start" => window.start = times::bound(&argument, &value, &ty, times::End::First)?,
-            "end" => window.end = times::bound(&argument, &value, &ty, times::End::Last)?,
-            _ => wait = times::wait_ticks(&argument, &value, &ty)?,
-        }
-    }
-    Ok((window, wait))
+    let constants = constants
+        .into_iter()
+        .map(|(p, expr)| {
+            let argument = format!("{f}({} => {expr})", p.name);
+            let value = constant(p.name, &argument, expr, context)?;
+            if let (Constant::Query(plan), TraversalParamType::TimeBound) = (&value, p.ty) {
+                times::check_bound(&argument, plan.schema().field(0).data_type(), &ty)?;
+            }
+            Ok((p.name, argument, value))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((constants, ty))
 }
 
-/// The value of `expr`, which must be a constant: no column, no subquery, and
-/// nothing that changes from run to run, such as `now()`, as the statement may
-/// be planned once and run later. `argument` is how messages name it.
+/// What a constant argument is.
+enum Constant {
+    /// A value the statement gives.
+    Value(ScalarValue),
+    /// A plan of one column and at most one row, no row being NULL: a query,
+    /// or an expression with one or with a column of a table before a
+    /// `LATERAL` call. Its value is read each time the statement runs.
+    Query(LogicalPlan),
+}
+
+/// The value of `expr`, the argument to `param`: one for the whole call, so no
+/// column of the edges. Nor does it call a function that changes from run to
+/// run, such as `now()`: the value of an expression without a query is found
+/// here, where a view over the call would keep it. `argument` is how messages
+/// name it.
 fn constant(
+    param: &str,
     argument: &str,
     expr: ast::Expr,
     context: &mut dyn RelationPlannerContext,
-) -> Result<ScalarValue> {
-    let not_constant = |why: String| plan(format!("{argument} must be a constant{why}"));
-    let because = |e: DataFusionError| {
-        not_constant(format!(": {}", crate::user_message(&e).replace('\n', " ")))
+) -> Result<Constant> {
+    let message = |e: DataFusionError| crate::user_message(&e).replace('\n', " ");
+    let select = match &expr {
+        _ if !has_subquery(&expr) => {
+            let empty = Arc::new(DFSchema::empty());
+            let simplifier = ExprSimplifier::new(
+                SimplifyContext::builder()
+                    .with_schema(Arc::clone(&empty))
+                    .build(),
+            );
+            let folded = context
+                .sql_to_expr(expr.clone(), &empty)
+                .and_then(|e| simplifier.coerce(e, &empty))
+                .and_then(|e| simplifier.simplify(e))
+                .map_err(|e| {
+                    plan(format!(
+                        "{argument} must be a constant: {}. For a value from the data, give a \
+                         query of one value: {param} => (SELECT ... FROM ...)",
+                        message(e).trim_end_matches('.')
+                    ))
+                })?;
+            match folded {
+                Expr::Literal(value, _) => return Ok(Constant::Value(value)),
+                e if e.contains_outer() && changing_function(&expr, context).is_none() => {
+                    select_of(expr)?
+                }
+                _ => return Err(plan(format!("{argument} must be a constant"))),
+            }
+        }
+        _ => {
+            if let Some(function) = changing_function(&expr, context) {
+                return Err(plan(format!(
+                    "{argument} must not call {function}(), whose value changes from run to run"
+                )));
+            }
+            match expr {
+                ast::Expr::Subquery(query) => query,
+                expr => select_of(expr)?,
+            }
+        }
     };
-    let empty = Arc::new(DFSchema::empty());
-    let simplifier = ExprSimplifier::new(
-        SimplifyContext::builder()
-            .with_schema(Arc::clone(&empty))
-            .build(),
-    );
-    let folded = context
-        .sql_to_expr(expr, &empty)
-        .and_then(|e| simplifier.coerce(e, &empty))
-        .and_then(|e| simplifier.simplify(e))
-        .map_err(because)?;
-    match folded {
-        Expr::Literal(value, _) => Ok(value),
-        _ => Err(not_constant(String::new())),
+    let query = context
+        .plan(TableFactor::Derived {
+            lateral: false,
+            subquery: select,
+            alias: None,
+            sample: None,
+        })
+        .map_err(|e| plan(format!("{argument}: {}", message(e))))?;
+    match query.schema().fields().len() {
+        1 => Ok(Constant::Query(query)),
+        columns => Err(plan(format!(
+            "{argument} must be a query of one value; it returns {columns} columns"
+        ))),
+    }
+}
+
+/// The query `SELECT expr`.
+fn select_of(expr: ast::Expr) -> Result<Box<ast::Query>> {
+    let mut query = Parser::new(&crate::UrsaDialect::default())
+        .try_with_sql("SELECT 1")
+        .and_then(|mut p| p.parse_query())?;
+    if let ast::SetExpr::Select(select) = query.body.as_mut() {
+        select.projection = vec![ast::SelectItem::UnnamedExpr(expr)];
+    }
+    Ok(query)
+}
+
+/// The first function called in `expr`, its queries included, that may give
+/// another value on another run: `now`, `random`.
+fn changing_function(expr: &ast::Expr, context: &dyn RelationPlannerContext) -> Option<String> {
+    let found = ast::visit_expressions(expr, |e| {
+        if let ast::Expr::Function(call) = e {
+            if let [ast::ObjectNamePart::Identifier(name)] = call.name.0.as_slice() {
+                let name = context.normalize_ident(name.clone());
+                let function = context.context_provider().get_function_meta(&name);
+                if function.is_some_and(|f| f.signature().volatility != Volatility::Immutable) {
+                    return ControlFlow::Break(name);
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    match found {
+        ControlFlow::Break(name) => Some(name),
+        ControlFlow::Continue(()) => None,
     }
 }
 
@@ -1771,7 +1868,16 @@ fn resolve_call(
     }
     let assumed_direction = functions::assumes_out(spec, literals.iter().map(|(n, _)| n.as_str()));
     let call = functions::resolve(spec, &literals).map_err(in_context)?;
-    Ok((call, weight.flatten(), assumed_direction))
+    let weight = weight.flatten();
+    if let (Call::ClusteringCoefficient { mode }, Some(_)) = (call, weight) {
+        if mode != "undirected" {
+            return Err(plan(format!(
+                "{prefix}{}(mode => '{mode}') takes no weight; only mode => 'undirected' does",
+                spec.name
+            )));
+        }
+    }
+    Ok((call, weight, assumed_direction))
 }
 
 /// The outputs of `algorithms(g, ...)`: each argument a nested call to a

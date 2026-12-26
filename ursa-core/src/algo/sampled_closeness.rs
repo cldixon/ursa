@@ -52,20 +52,20 @@ use crate::parallel::*;
 use crate::topology::{Adjacency, Direction, EdgeMask, Topology};
 
 /// Searches per unweighted pass: one bit of a `u64` each.
-const BATCH: usize = 64;
+pub(super) const BATCH: usize = 64;
 /// The frontier nodes one task pushes from, or commits.
 const PUSH_CHUNK: usize = 1 << 10;
 /// The nodes one task of a pass over every node reads.
-const NODE_CHUNK: usize = if cfg!(test) { 16 } else { 1 << 14 };
+pub(super) const NODE_CHUNK: usize = if cfg!(test) { 16 } else { 1 << 14 };
 /// A level whose frontier has fewer nodes and edges than this runs on the
 /// calling thread: a graph with long paths has many such levels.
-const PARALLEL_MIN: usize = if cfg!(test) { 32 } else { 1 << 12 };
+pub(super) const PARALLEL_MIN: usize = if cfg!(test) { 32 } else { 1 << 12 };
 /// A level is pulled when its frontier has more than one in this many of the
 /// graph's edges.
-const PULL_SHARE: usize = 16;
+pub(super) const PULL_SHARE: usize = 16;
 /// On a graph with at least this many edges a weighted search runs on every
 /// thread, one search at a time; on a smaller one each thread runs its own.
-const SHARED_SEARCH_MIN: usize = if cfg!(test) { 2_000 } else { 1 << 20 };
+pub(super) const SHARED_SEARCH_MIN: usize = if cfg!(test) { 2_000 } else { 1 << 20 };
 
 /// Closeness estimated from a sample: [`closeness_sampled`].
 #[derive(Debug, Clone)]
@@ -229,7 +229,7 @@ fn estimate(
 }
 
 /// The adjacencies `dir` walks.
-fn adjacencies(topo: &Topology, dir: Direction) -> [Option<&Adjacency>; 2] {
+pub(super) fn adjacencies(topo: &Topology, dir: Direction) -> [Option<&Adjacency>; 2] {
     match dir {
         Direction::Out => [Some(topo.out()), None],
         Direction::In => [Some(topo.incoming()), None],
@@ -239,7 +239,7 @@ fn adjacencies(topo: &Topology, dir: Direction) -> [Option<&Adjacency>; 2] {
 
 /// Run `f` over the pieces of `list` and join the nodes it returns; on every
 /// thread when `parallel`.
-fn over_pieces(
+pub(super) fn over_pieces(
     list: &[u32],
     parallel: bool,
     f: impl Fn(&[u32]) -> Vec<u32> + Sync + Send,
@@ -255,17 +255,17 @@ fn over_pieces(
 /// The unweighted searches, 64 to a pass, and what they add up to at each
 /// node. Bit `i` of a word belongs to source `i` of the pass. The words are
 /// all zero between passes.
-struct Passes<'a> {
+pub(super) struct Passes<'a> {
     /// The adjacencies the searches go along.
     push: [Option<&'a Adjacency>; 2],
     /// Those adjacencies reversed: where a node is reached from.
     pull: [Option<&'a Adjacency>; 2],
-    edges: usize,
+    pub(super) edges: usize,
     /// A node's searches so far, and those that reach it on this level; side
     /// by side, as a push reads one and then writes the other.
-    state: Vec<[AtomicU64; 2]>,
+    pub(super) state: Vec<[AtomicU64; 2]>,
     /// The searches that reached a node on the level before.
-    frontier: Vec<AtomicU64>,
+    pub(super) frontier: Vec<AtomicU64>,
     /// The sum of the distances found at each node, and how many.
     sum: Vec<AtomicU64>,
     reached: Vec<AtomicU32>,
@@ -274,10 +274,10 @@ struct Passes<'a> {
 
 /// A node's first word in [`Passes::state`]: the searches that have reached it.
 /// The second is the ones that reach it on this level.
-const SEEN: usize = 0;
+pub(super) const SEEN: usize = 0;
 
 impl<'a> Passes<'a> {
-    fn new(topo: &'a Topology, dir: Direction, back: Direction) -> Self {
+    pub(super) fn new(topo: &'a Topology, dir: Direction, back: Direction) -> Self {
         let zeros = || -> Vec<AtomicU64> {
             let nodes = (0..topo.n_nodes()).into_par_iter();
             nodes.map(|_| AtomicU64::new(0)).collect()
@@ -340,7 +340,7 @@ impl<'a> Passes<'a> {
     }
 
     /// The edges a push from `list` reads.
-    fn edges_at(&self, list: &[u32]) -> usize {
+    pub(super) fn edges_at(&self, list: &[u32]) -> usize {
         let ways = || self.push.iter().flatten();
         let degree = |&v: &u32| ways().map(|a| a.degree(v) as usize).sum::<usize>();
         if list.len() < PARALLEL_MIN {
@@ -353,7 +353,7 @@ impl<'a> Passes<'a> {
 
     /// Hand the words of the frontier nodes `piece` to their neighbours;
     /// returns the nodes this call was the first to give a bit on this level.
-    fn push(&self, piece: &[u32]) -> Vec<u32> {
+    pub(super) fn push(&self, piece: &[u32]) -> Vec<u32> {
         let mut found = Vec::new();
         for &v in piece {
             let word = self.frontier[v as usize].load(Relaxed);
@@ -375,7 +375,7 @@ impl<'a> Passes<'a> {
 
     /// Give every node the words of the frontier nodes it is reached from;
     /// returns the nodes given a bit. `all` has the bit of every search.
-    fn pull(&self, all: u64) -> Vec<u32> {
+    pub(super) fn pull(&self, all: u64) -> Vec<u32> {
         let pieces = self.state.par_chunks(NODE_CHUNK).enumerate();
         let parts: Vec<Vec<u32>> = pieces
             .map(|(piece, states)| {
@@ -410,7 +410,7 @@ impl<'a> Passes<'a> {
     /// Make the nodes `piece`, reached on `level`, the frontier, and add that
     /// distance up; returns those that no search had reached before. No other
     /// call has the same nodes, so nothing here needs to be one atomic step.
-    fn commit(&self, piece: &[u32], level: u64) -> Vec<u32> {
+    pub(super) fn commit(&self, piece: &[u32], level: u64) -> Vec<u32> {
         let mut first = Vec::new();
         for &v in piece {
             let i = v as usize;

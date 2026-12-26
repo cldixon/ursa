@@ -635,7 +635,11 @@ impl UserDefinedLogicalNodeCore for GraphAlgorithmNode {
 ///    `start`), each of one column (two for `pairs`, `communities` and `values`): a `VALUES` list for a
 ///    literal, or the planned subquery. They run when the node runs, never while the query is
 ///    planned, and their values are cast to the graph's id type then;
-/// 5. the nodes and the edges the call leaves out (`exclude =>`,
+/// 5. one plan of one value per constant of a call that takes times (`start`,
+///    `end`, `min_transfer`) that is given by a query or by an outer column
+///    (URSA-232). They run when the node runs, so a view over the call reads
+///    the data as it is then;
+/// 6. the nodes and the edges the call leaves out (`exclude =>`,
 ///    `exclude_edges =>`, URSA-131), as a [`GraphAlgorithmNode`]'s last
 ///    inputs.
 ///
@@ -663,6 +667,9 @@ pub struct GraphTraversalNode {
     /// Whether each node-id argument is a subquery, whose ids that are not
     /// nodes are skipped; a literal one is an error (#416).
     pub from_query: Vec<bool>,
+    /// The constants read when the node runs: each one's parameter, and its
+    /// plan. Every other is in `traversal`.
+    pub constants: Vec<(&'static str, Arc<LogicalPlan>)>,
     /// The nodes the call leaves out (see [`GraphAlgorithmNode::exclude`]).
     pub exclude: Option<Arc<LogicalPlan>>,
     /// The edges the call leaves out (see
@@ -746,7 +753,7 @@ impl GraphTraversalNode {
             .find(|(p, _)| p.ty == TraversalParamType::Labels)
             .map(|(_, n)| n.schema().field(1).data_type().clone())
             .or(time_type);
-        let schema = Arc::new(DFSchema::try_from(spec.schema(
+        let schema = Arc::new(DFSchema::try_from(traversal.schema(
             &graph,
             vertex_label.as_deref(),
             &edge_label,
@@ -763,6 +770,7 @@ impl GraphTraversalNode {
             nodes,
             written,
             from_query,
+            constants: Vec::new(),
             exclude: None,
             exclude_edges: None,
             excluded: Excluded::default(),
@@ -773,6 +781,12 @@ impl GraphTraversalNode {
             edge_label,
             schema,
         })
+    }
+
+    /// This node, reading `constants` when it runs.
+    pub fn with_constants(mut self, constants: Vec<(&'static str, Arc<LogicalPlan>)>) -> Self {
+        self.constants = constants;
+        self
     }
 
     /// This node, leaving out of the graph the nodes `exclude` gives and the
@@ -840,6 +854,7 @@ impl PartialEq for GraphTraversalNode {
             && self.weighted == other.weighted
             && self.vertices == other.vertices
             && self.nodes == other.nodes
+            && self.constants == other.constants
             && self.exclude == other.exclude
             && self.exclude_edges == other.exclude_edges
     }
@@ -856,6 +871,7 @@ impl Hash for GraphTraversalNode {
         self.weighted.hash(state);
         self.vertices.hash(state);
         self.nodes.hash(state);
+        self.constants.hash(state);
         self.exclude.hash(state);
         self.exclude_edges.hash(state);
     }
@@ -891,6 +907,10 @@ impl PartialOrd for GraphTraversalNode {
             Ordering::Equal => {}
             unequal => return Some(unequal),
         }
+        match self.constants.partial_cmp(&other.constants)? {
+            Ordering::Equal => {}
+            unequal => return Some(unequal),
+        }
         match self.exclude.partial_cmp(&other.exclude)? {
             Ordering::Equal => {}
             unequal => return Some(unequal),
@@ -909,6 +929,7 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
         inputs.extend(self.weighted.as_deref());
         inputs.extend(self.vertices.as_deref());
         inputs.extend(self.nodes.iter().map(Arc::as_ref));
+        inputs.extend(self.constants.iter().map(|(_, plan)| plan.as_ref()));
         inputs.extend(self.exclude.as_deref());
         inputs.extend(self.exclude_edges.as_deref());
         inputs
@@ -943,7 +964,8 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
         let vertices = usize::from(self.vertices.is_some());
         let excluding =
             usize::from(self.exclude.is_some()) + usize::from(self.exclude_edges.is_some());
-        let expected = 1 + weighted + vertices + self.nodes.len() + excluding;
+        let expected =
+            1 + weighted + vertices + self.nodes.len() + self.constants.len() + excluding;
         if inputs.len() != expected {
             return Err(plan(format!(
                 "GraphTraversal takes {expected} inputs; got {}",
@@ -955,6 +977,8 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
         let weighted = (weighted == 1).then(|| inputs.next().expect("checked above"));
         let vertices = (vertices == 1).then(|| inputs.next().expect("checked above"));
         let nodes: Vec<_> = inputs.by_ref().take(self.nodes.len()).collect();
+        let constants = self.constants.iter().map(|(name, _)| *name);
+        let constants: Vec<_> = constants.zip(inputs.by_ref()).collect();
         let exclude = self.exclude.as_ref().and_then(|_| inputs.next());
         let exclude_edges = self.exclude_edges.as_ref().and_then(|_| inputs.next());
         Self::try_new(
@@ -972,6 +996,7 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
             self.vertex_label.clone(),
             self.edge_label.clone(),
         )?
+        .with_constants(constants)
         .with_exclusions(exclude, exclude_edges, self.excluded.clone())
     }
 
@@ -994,6 +1019,7 @@ impl UserDefinedLogicalNodeCore for GraphTraversalNode {
             let columns = n.schema().fields().len();
             (0..p.columns_given(columns)).collect()
         }));
+        children.extend(self.constants.iter().map(|_| vec![0]));
         if self.exclude.is_some() {
             children.push(vec![0]);
         }

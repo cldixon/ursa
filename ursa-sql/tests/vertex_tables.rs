@@ -225,7 +225,7 @@ async fn a_node_on_no_edge_reaches_nothing() {
             "SELECT * FROM random_walk(g, seeds => [5], steps => 3, random_seed => 1)"
         )
         .await,
-        ["0,0,5"]
+        ["0,0,5,5"]
     );
     // 9 is no node: from a query, a seed of 9 is skipped and reaches
     // nothing; written as a literal, it is an error (#416).

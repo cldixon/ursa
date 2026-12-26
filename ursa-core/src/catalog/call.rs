@@ -67,6 +67,8 @@ pub enum ParamErrorKind {
     /// The argument is not one of these strings (a choice, a direction the
     /// function accepts, or a dtype).
     NotOneOf(&'static [&'static str]),
+    /// The parameter says in another way what this one, also given, says.
+    NotWith(&'static str),
     /// A weight or attribute was passed as a literal: the front end evaluates
     /// these itself and passes them to the evaluator as [`Inputs`](super::Inputs).
     Expression,
@@ -118,6 +120,9 @@ impl fmt::Display for ParamError {
                     options.join(", ")
                 )
             }
+            ParamErrorKind::NotWith(other) => {
+                write!(f, "{function}() takes '{other}' or '{param}', not both")
+            }
             ParamErrorKind::Expression => write!(
                 f,
                 "{function}(): '{param}' takes an expression, which the caller evaluates"
@@ -161,7 +166,11 @@ pub enum Call {
         strong: bool,
     },
     TriangleCount,
-    ClusteringCoefficient,
+    ClusteringCoefficient {
+        /// `'undirected'`, or the directed definition: `'graphalytics'` or
+        /// `'fagiolo'`.
+        mode: &'static str,
+    },
     ArticulationPoints,
     Bridges,
     BiconnectedComponents,
@@ -209,16 +218,23 @@ pub enum Call {
         /// Scale by the share of the other nodes reached (Wasserman and
         /// Faust), as NetworkX does by default.
         wf_improved: bool,
-        /// The fraction of the nodes to estimate from; `None` is exact.
+        /// The fraction of the nodes to estimate from; `None` is exact, unless
+        /// there is a `sample_size`.
         sample: Option<f64>,
+        /// How many nodes to estimate from, in place of a fraction.
+        sample_size: Option<u32>,
         seed: Option<u64>,
     },
     Harmonic {
-        /// As [`Call::Closeness`]'s.
+        /// As [`Call::Closeness`]'s, and so are the others.
         direction: Direction,
+        sample: Option<f64>,
+        sample_size: Option<u32>,
+        seed: Option<u64>,
     },
     Betweenness {
         sample: Option<f64>,
+        sample_size: Option<u32>,
         seed: Option<u64>,
         /// `Out` (directed), `In` (the reversed graph) or `Both` (undirected
         /// view, halved).
@@ -230,6 +246,7 @@ pub enum Call {
     },
     EdgeBetweenness {
         sample: Option<f64>,
+        sample_size: Option<u32>,
         seed: Option<u64>,
         /// As [`Call::Betweenness`]'s: `Both` gives one row per unordered
         /// pair, halved.
@@ -250,6 +267,9 @@ pub enum Call {
         /// Whether a node keeps the label it was given, when the call is
         /// given labels ([`Inputs::attribute`](super::Inputs)).
         fixed: bool,
+        /// Every node at once, from the labels of the round before (LDBC
+        /// Graphalytics' CDLP, URSA-232); `seed` and `parallel` are not read.
+        synchronous: bool,
     },
     Louvain {
         resolution: f64,
@@ -414,7 +434,7 @@ impl Call {
             Call::PageRank { .. } => "pagerank",
             Call::ConnectedComponents { .. } => "connected_components",
             Call::TriangleCount => "triangle_count",
-            Call::ClusteringCoefficient => "clustering_coefficient",
+            Call::ClusteringCoefficient { .. } => "clustering_coefficient",
             Call::ArticulationPoints => "articulation_points",
             Call::Bridges => "bridges",
             Call::BiconnectedComponents => "biconnected_components",
@@ -472,8 +492,9 @@ impl Call {
     }
 
     /// The type of output `field`: its spec's, but for `degree`, a count,
-    /// whose normalized form is a share of the other nodes, and `fastrp`,
-    /// whose vectors are as long as the call says.
+    /// whose normalized form is a share of the other nodes, `fastrp`,
+    /// whose vectors are as long as the call says, and synchronous
+    /// `label_propagation`, whose labels are nodes, by their ids.
     pub fn output_type(&self, field: usize) -> Option<ColumnType> {
         let ty = self.spec().outputs.get(field)?.ty;
         Some(match self {
@@ -481,6 +502,9 @@ impl Call {
                 normalized: true, ..
             } => ColumnType::Float64,
             Call::FastRp { dimensions, .. } => ColumnType::Vector(*dimensions),
+            Call::LabelPropagation {
+                synchronous: true, ..
+            } => ColumnType::Node,
             _ => ty,
         })
     }
@@ -510,7 +534,7 @@ impl Call {
                 Call::Degree { direction, .. }
                 | Call::PageRank { direction, .. }
                 | Call::Closeness { direction, .. }
-                | Call::Harmonic { direction }
+                | Call::Harmonic { direction, .. }
                 | Call::Betweenness { direction, .. }
                 | Call::EdgeBetweenness { direction, .. }
                 | Call::NeighborAgg { direction, .. }
@@ -568,7 +592,7 @@ impl Call {
             }
             (Call::Betweenness { sample, .. }, "sample")
             | (Call::EdgeBetweenness { sample, .. }, "sample")
-            | (Call::Closeness { sample, .. }, "sample")
+            | (Call::Closeness { sample, .. } | Call::Harmonic { sample, .. }, "sample")
             | (Call::AvgPathLength { sample, .. }, "sample")
             | (
                 Call::ReachingCentrality { sample, .. }
@@ -577,9 +601,17 @@ impl Call {
             )
             | (Call::Efficiency { sample, .. }, "sample") => opt_f64(*sample),
             (
+                Call::Betweenness { sample_size, .. }
+                | Call::EdgeBetweenness { sample_size, .. }
+                | Call::Closeness { sample_size, .. }
+                | Call::Harmonic { sample_size, .. },
+                "sample_size",
+            ) => opt_u64(sample_size.map(u64::from)),
+            (
                 Call::Betweenness { seed, .. }
                 | Call::EdgeBetweenness { seed, .. }
                 | Call::Closeness { seed, .. }
+                | Call::Harmonic { seed, .. }
                 | Call::LabelPropagation { seed, .. }
                 | Call::Louvain { seed, .. }
                 | Call::Leiden { seed, .. }
@@ -604,6 +636,10 @@ impl Call {
             (Call::Louvain { level, .. }, "level") => opt_u64(level.map(u64::from)),
             (Call::LabelPropagation { parallel, .. }, "parallel") => Value::Bool(*parallel),
             (Call::LabelPropagation { fixed, .. }, "fixed") => Value::Bool(*fixed),
+            (Call::LabelPropagation { synchronous, .. }, "synchronous") => {
+                Value::Bool(*synchronous)
+            }
+            (Call::ClusteringCoefficient { mode }, "mode") => Value::Str(mode),
             (Call::LayoutFr { iterations, .. }, "iterations") => {
                 Value::UInt(u64::from(*iterations))
             }
@@ -926,6 +962,15 @@ impl FunctionSpec {
                 .map(|(v, p)| v.unwrap_or(p.default))
                 .collect(),
         };
+        // A sample is a fraction of the nodes or a number of them (URSA-226).
+        let sampled = |name| self.param(name).is_some() && values.get(name) != Value::Null;
+        if sampled("sample") && sampled("sample_size") {
+            return Err(ParamError {
+                function: self.name,
+                param: "sample_size".into(),
+                kind: ParamErrorKind::NotWith("sample"),
+            });
+        }
         let dtype = match self.param("dtype") {
             Some(_) if values.str("dtype") == "f32" => OutputDtype::F32,
             _ => OutputDtype::F64,

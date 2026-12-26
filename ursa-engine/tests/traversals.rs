@@ -217,20 +217,20 @@ async fn random_walk_matches_the_traversals_guide() {
     assert_eq!(
         out,
         "\
-+---------+------+----+
-| walk_id | step | id |
-+---------+------+----+
-| 0       | 0    | 0  |
-| 0       | 1    | 13 |
-| 0       | 2    | 33 |
-| 1       | 0    | 0  |
-| 1       | 1    | 1  |
-| 1       | 2    | 17 |
-| 2       | 0    | 1  |
-| 2       | 1    | 7  |
-| 3       | 0    | 1  |
-| 3       | 1    | 3  |
-+---------+------+----+"
++---------+------+----+-------+
+| walk_id | step | id | start |
++---------+------+----+-------+
+| 0       | 0    | 0  | 0     |
+| 0       | 1    | 13 | 0     |
+| 0       | 2    | 33 | 0     |
+| 1       | 0    | 0  | 0     |
+| 1       | 1    | 1  | 0     |
+| 1       | 2    | 17 | 0     |
+| 2       | 0    | 1  | 1     |
+| 2       | 1    | 7  | 1     |
+| 3       | 0    | 1  | 1     |
+| 3       | 1    | 3  | 1     |
++---------+------+----+-------+"
     );
     let sql = "SELECT * FROM random_walk(karate, seeds => [0, 1], steps => 4, walks_per_node => \
                2, random_seed => 7)";
@@ -501,6 +501,10 @@ async fn schemas() {
     );
     assert!(
         out.contains("| id          | Utf8      | NO          |"),
+        "{out}"
+    );
+    assert!(
+        out.contains("| start       | Utf8      | NO          |"),
         "{out}"
     );
 }

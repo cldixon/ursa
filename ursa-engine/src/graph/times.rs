@@ -150,6 +150,24 @@ pub(super) enum End {
     Last,
 }
 
+/// Refuses a bound of type `given` over times of type `ty` that it cannot be
+/// compared with; a string is read as one of them. Whether it is a string.
+pub(super) fn check_bound(argument: &str, given: &DataType, ty: &DataType) -> Result<bool> {
+    let text = given.is_string();
+    let wanted = kind(ty).expect("a time type");
+    if given.is_null() || kind(given) == Some(wanted) || (text && wanted != Kind::Number) {
+        return Ok(text);
+    }
+    Err(plan(format!(
+        "{argument} must be {}, as the edges' times are of type {ty}; got a value of type {given}",
+        match wanted {
+            Kind::Number => "a number",
+            Kind::Calendar => "a date or a timestamp, such as TIMESTAMP '2024-01-31 09:00:00'",
+            Kind::TimeOfDay => "a time of day, such as TIME '09:00:00'",
+        }
+    )))
+}
+
 /// The tick of the constant `value`, the `end` of a window over times of type
 /// `ty`; `None` for NULL, no bound. `argument` is how messages name it:
 /// `temporal_reach(start => 'x')`.
@@ -166,19 +184,7 @@ pub(super) fn bound(
         return Ok(None);
     }
     let given = value.data_type();
-    let text = value.try_as_str().is_some();
-    let wanted = kind(ty).expect("a time type");
-    if kind(&given) != Some(wanted) && !(text && wanted != Kind::Number) {
-        return Err(plan(format!(
-            "{argument} must be {}, as the edges' times are of type {ty}; got a value of type \
-             {given}",
-            match wanted {
-                Kind::Number => "a number",
-                Kind::Calendar => "a date or a timestamp, such as TIMESTAMP '2024-01-31 09:00:00'",
-                Kind::TimeOfDay => "a time of day, such as TIME '09:00:00'",
-            }
-        )));
-    }
+    let text = check_bound(argument, &given, ty)?;
     let failed = |e: DataFusionError| {
         plan(format!(
             "{argument} is not a time of the edges' type, {ty}: {}",

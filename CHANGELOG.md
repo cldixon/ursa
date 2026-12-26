@@ -14,6 +14,55 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Added
 
+- **LDBC Graphalytics' community detection and clustering, and NetworkX's
+  directed clustering** (URSA-232). `label_propagation(g, synchronous => true,
+  max_iter => n)` is Graphalytics' CDLP: in each round every node takes, all at
+  once, the label most of its neighbours held after the round before, and the
+  smallest of several tied. The column then holds node ids, in their own type.
+  `clustering_coefficient(g, mode => 'graphalytics')` is Graphalytics' LCC on a
+  directed graph, and `mode => 'fagiolo'` is `nx.clustering` of a `DiGraph`.
+  The defaults, and what they return, are unchanged.
+- **Brokerage roles: `brokerage_roles(g, groups => (SELECT id, team FROM
+  ...))`** (URSA-232). For each node, the chains `a -> b -> c` through it that
+  no edge `a -> c` closes, counted by the groups of the three as Gould and
+  Fernandez do: `coordinator`, `itinerant`, `gatekeeper`, `representative`,
+  `liaison`, and their `total`. A node without a group has NULL, with a notice.
+- **A time window from the data, and many null models in one call**
+  (URSA-232), two gaps the use cases on real data found
+  (`ursa-engine/tests/round16_temporal_rewire.rs`):
+  - `temporal_reach` and `earliest_arrival` take a query of one value for
+    `start`, `end` and `min_transfer`, alone or in an expression: `start =>
+    (SELECT median(second) FROM emails)`. It runs each time the statement
+    does, so a view over the call follows the data. In a `LATERAL` join they
+    can read a column of the row, for a window of its own per row. `now()` and
+    `random()` are still refused.
+  - `rewire(g, copies => 20, seed => 1)` returns 20 rewired graphs, made in
+    parallel, with their number in a first column `copy`. Copy i is the graph
+    that `seed + i - 1` gives. Without `copies` the columns and the rows are as
+    before.
+  - `rewire(g, keep_reciprocal => true)` leaves every pair of nodes with an
+    edge each way as it is and makes no other, so a directed null model keeps
+    the reciprocity too.
+- **Harmonic centrality on a large graph: `harmonic(g, sample => 0.001, seed
+  => 1)`** (URSA-226). It searches from that share of the nodes, those
+  `closeness` would pick, and scales their sum by the number of nodes over the
+  number sampled, so each node's estimate is right on average, directed or not.
+  A notice states the error at 95% confidence, as for `closeness`; `sample =>
+  1.0` is exact and has none (`ursa-engine/tests/round16_centrality.rs`).
+- **A sample as a number of nodes: `sample_size => 1000`** (URSA-226), instead
+  of `sample`'s fraction, on `betweenness`, `edge_betweenness`, `closeness` and
+  `harmonic`. The two together are an error. A number no smaller than the
+  graph's nodes gives the exact scores.
+- **`personalized_pagerank(per_seed => true)`** (URSA-232): a ranking from each
+  seed on its own, in one call, as `(seed, id, personalized_pagerank)`, with a
+  row for every seed and node. The scores are those of a call for that seed
+  alone. Without it the seeds are one starting point, as before.
+- **`random_walk` says where each walk started** (URSA-232), in a new last
+  column, `start`: the seed's id, on every row of the walk.
+- **A notice when no seed was given.** `seeds => NULL`, an empty list or a query
+  that returns no ids still gives the result it did, and now says that no seed
+  was given: `hop`, `random_walk`, `personalized_pagerank`, `temporal_reach`,
+  `cascade`, `cascade_size` and `sir`.
 - **The Console's stage layout: the graph has the page.** One panel beside it
   has two tabs: Ask, the conversation with an agent, and SQL, the editor with
   what you ran. Each thing an agent ran is a line of words that opens to its
@@ -96,6 +145,17 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   error for an unknown named argument now lists `exclude`, `exclude_edges`
   and `partition` with the function's own parameters, and suggests them:
   `excludes => …` gets "did you mean 'exclude'?".
+
+### Changed
+
+- **`SELECT * FROM random_walk(...)` has a fourth column, `start`**, after
+  `walk_id, step, id`. A query that names its columns is unaffected; one that
+  takes `*` into a table, a `UNION` or a fixed schema needs the column added, or
+  the three it had named.
+- **`tol => 0` is a fixed number of iterations, without a notice**: `pagerank(g,
+  max_iter => 10, tol => 0)` is ten rounds, as asked, and no longer says that it
+  did not converge. Also `personalized_pagerank`, `eigenvector`, `hits` and
+  `katz` (which still says when its scores grow without bound).
 
 ### Fixed
 

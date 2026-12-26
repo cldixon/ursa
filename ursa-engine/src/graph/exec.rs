@@ -132,7 +132,7 @@ use super::times;
 use super::traversal::{self, NodeLabels, Traversal, TraversalParam, TraversalParamType};
 use super::triangles::{TriangleExec, TriangleNode};
 use super::walk_count::{WalkCountExec, WalkCountNode};
-use crate::notices::{NoticeLevel, Notifier};
+use crate::notices::{self, NoticeLevel, Notifier};
 use crate::options::IndexLayout;
 use crate::planner_fixes::{plan_union_schema, with_union_schemas};
 
@@ -435,6 +435,7 @@ fn plan_traversal(
         + usize::from(node.weighted.is_some())
         + usize::from(node.vertices.is_some())
         + node.nodes.len()
+        + node.constants.len()
         + usize::from(node.exclude.is_some())
         + usize::from(node.exclude_edges.is_some());
     if logical_inputs.len() != expected || physical_inputs.len() != expected {
@@ -469,6 +470,7 @@ fn plan_traversal(
     next += usize::from(vertices.is_some());
     let mut rest = physical_inputs[next..].iter().cloned();
     let nodes: Vec<_> = rest.by_ref().take(node.nodes.len()).collect();
+    let constants: Vec<_> = rest.by_ref().take(node.constants.len()).collect();
     let exclude = ExcludeInputs {
         nodes: node.exclude.as_ref().and_then(|_| rest.next()),
         edges: node.exclude_edges.as_ref().and_then(|_| rest.next()),
@@ -485,12 +487,15 @@ fn plan_traversal(
             },
             traversal: node.traversal,
             from_query: node.from_query.clone(),
+            constants: node.constants.iter().map(|(name, _)| *name).collect(),
+            expressions: node.expressions.clone(),
             display: node.display_call(),
             columns: Columns::all(Arc::new(node.schema().as_arrow().clone())),
         },
         Arc::clone(&physical_inputs[0]),
         weighted,
         nodes,
+        constants,
         exclude,
     )))
 }
@@ -1623,6 +1628,11 @@ struct TraversalShape {
     /// Whether each node-id input is a subquery (see
     /// [`GraphTraversalNode::from_query`]).
     from_query: Vec<bool>,
+    /// The parameter of each constant read when the call runs, and what the
+    /// weight, the times and the constants are, as written (see
+    /// [`GraphTraversalNode::constants`]).
+    constants: Vec<&'static str>,
+    expressions: Vec<(&'static str, String)>,
     /// The call as `EXPLAIN` shows it.
     display: String,
     /// The columns of the result it gives (see [`super::projection`]).
@@ -1638,6 +1648,8 @@ pub struct GraphTraversalExec {
     weighted: Option<WeightedInput>,
     /// One plan per node-id parameter, in the spec's order.
     nodes: Vec<Arc<dyn ExecutionPlan>>,
+    /// One plan per constant of `shape.constants`.
+    constants: Vec<Arc<dyn ExecutionPlan>>,
     exclude: ExcludeInputs,
     properties: Arc<PlanProperties>,
 }
@@ -1648,6 +1660,7 @@ impl GraphTraversalExec {
         input: Arc<dyn ExecutionPlan>,
         weighted: Option<WeightedInput>,
         nodes: Vec<Arc<dyn ExecutionPlan>>,
+        constants: Vec<Arc<dyn ExecutionPlan>>,
         exclude: ExcludeInputs,
     ) -> Self {
         let properties = Arc::new(PlanProperties::new(
@@ -1661,6 +1674,7 @@ impl GraphTraversalExec {
             input,
             weighted,
             nodes,
+            constants,
             exclude,
             properties,
         }
@@ -1691,6 +1705,7 @@ impl ExecutionPlan for GraphTraversalExec {
         children.extend(self.weighted.as_ref().map(|w| &w.plan));
         children.extend(self.shape.edges.vertices.as_ref().map(|v| &v.plan));
         children.extend(self.nodes.iter());
+        children.extend(self.constants.iter());
         children.extend(self.exclude.plans());
         children
     }
@@ -1732,12 +1747,15 @@ impl ExecutionPlan for GraphTraversalExec {
             ..v
         });
         let nodes: Vec<_> = children.by_ref().take(self.nodes.len()).collect();
+        let constants: Vec<_> = children.by_ref().take(self.constants.len()).collect();
         let exclude = ExcludeInputs {
             nodes: self.exclude.nodes.as_ref().and_then(|_| children.next()),
             edges: self.exclude.edges.as_ref().and_then(|_| children.next()),
             excluded: self.exclude.excluded.clone(),
         };
-        Ok(Arc::new(Self::new(shape, input, weighted, nodes, exclude)))
+        Ok(Arc::new(Self::new(
+            shape, input, weighted, nodes, constants, exclude,
+        )))
     }
 
     /// Only the columns the projection above reads are built (URSA-76; see
@@ -1756,6 +1774,7 @@ impl ExecutionPlan for GraphTraversalExec {
                 Arc::clone(&self.input),
                 self.weighted.clone(),
                 self.nodes.clone(),
+                self.constants.clone(),
                 self.exclude.clone(),
             ))
         })
@@ -1771,10 +1790,11 @@ impl ExecutionPlan for GraphTraversalExec {
                 "GraphTraversalExec has one partition; asked for {partition}"
             )));
         }
-        let shape = self.shape.clone();
+        let mut shape = self.shape.clone();
         let input = Arc::clone(&self.input);
         let weighted = self.weighted.clone();
         let node_plans = self.nodes.clone();
+        let constant_plans = self.constants.clone();
         let exclude = self.exclude.clone();
         let schema = Arc::clone(shape.columns.schema());
         let batch_size = context.session_config().batch_size();
@@ -1783,6 +1803,22 @@ impl ExecutionPlan for GraphTraversalExec {
             // (URSA-100).
             let notifier = Notifier::of(context.session_config());
             let mut phases = Phases::start(&notifier);
+            // Before the index: a constant that is no time ends the call.
+            if let Some(times) = &weighted {
+                let ty = times
+                    .plan
+                    .schema()
+                    .field(times.weights[0])
+                    .data_type()
+                    .clone();
+                for (name, plan) in shape.constants.iter().zip(&constant_plans) {
+                    let written = shape.expressions.iter().find(|(n, _)| n == name);
+                    let written = written.map_or("", |(_, e)| e.as_str());
+                    let argument = format!("{}({name} => {written})", shape.traversal.name());
+                    let value = one_value(&argument, plan, &context).await?;
+                    shape.traversal.set_constant(name, &argument, &value, &ty)?;
+                }
+            }
             let (index, weights) = match weighted {
                 None => (unweighted_index(&shape.edges, input, &context).await?, None),
                 Some(w) => {
@@ -1892,6 +1928,23 @@ impl ExecutionPlan for GraphTraversalExec {
     }
 }
 
+/// The one value `plan` gives; NULL for no row, as of a scalar subquery.
+/// `argument` is how messages name it.
+async fn one_value(
+    argument: &str,
+    plan: &Arc<dyn ExecutionPlan>,
+    context: &Arc<TaskContext>,
+) -> Result<ScalarValue> {
+    let batches = drain(plan, &[0], context).await?;
+    match batches.iter().map(|b| b[0].len()).sum() {
+        0 => Ok(ScalarValue::Null),
+        1 => ScalarValue::try_from_array(&batches[0][0], 0),
+        rows => Err(DataFusionError::Execution(format!(
+            "{argument} must be one value; its query returned {rows} rows"
+        ))),
+    }
+}
+
 /// The ids a node-id input produced, as dense indexes of `index` (`None` for a
 /// null or an id not in the graph), cast to the graph's id type first.
 ///
@@ -1941,6 +1994,12 @@ fn node_ids(
             "{function}({name} =>) must be one node id; its query returned {} rows",
             ids.len()
         )));
+    }
+    // Seeds the call cannot do without; `node_similarity`'s are optional.
+    if name == "seeds" && param.default.is_none() && ids.null_count() == ids.len() {
+        notifier.say(NoticeLevel::On, || {
+            notices::no_seed(function, name, ids.len(), from_query)
+        });
     }
     let dense = index
         .ids
@@ -2129,6 +2188,8 @@ impl PhysicalOptimizerRule for KeepEdgeOrder {
                         let columns = n.schema().fields().len();
                         (0..p.columns_given(columns)).collect()
                     }));
+                    // One value each.
+                    keys.extend(exec.constants.iter().map(|_| vec![]));
                     keys.extend(exec.exclude.plans().map(|_| vec![]));
                     keys
                 } else if let Some(exec) = node.downcast_ref::<TriangleExec>() {

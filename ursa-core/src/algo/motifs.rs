@@ -18,16 +18,16 @@ use crate::blocks::Blocks;
 use crate::topology::{Direction, EdgeMask, Topology};
 
 /// The pair has an edge from the end it is read from.
-const OUT: u8 = 1;
+pub(super) const OUT: u8 = 1;
 /// The pair has an edge to the end it is read from.
-const IN: u8 = 2;
+pub(super) const IN: u8 = 2;
 /// An edge each way.
-const MUTUAL: u8 = OUT | IN;
+pub(super) const MUTUAL: u8 = OUT | IN;
 
 /// The neighbours of `u` over the rows `mask` keeps, itself left out, into
 /// `near`, those that `number` gives a number: ascending by it, each once,
 /// as `number << 2 | code`.
-fn pairs_of(
+pub(super) fn pairs_of(
     topo: &Topology,
     mask: Option<&EdgeMask>,
     u: u32,
@@ -66,7 +66,7 @@ fn offsets_of(lens: &[u32]) -> Vec<u64> {
 }
 
 /// Blocks of the nodes of about equal in- plus out-degree.
-fn blocks(topo: &Topology) -> Blocks {
+pub(super) fn blocks(topo: &Topology) -> Blocks {
     // The transpose, built before the loops that read it.
     let (out, inc) = (topo.out(), topo.incoming());
     Blocks::of_costs(topo.n_nodes(), |u| {
@@ -276,7 +276,7 @@ pub fn triad_census(topo: &Topology, mask: Option<&EdgeMask>, n_nodes: usize) ->
 }
 
 /// The code of a pair read from its other end.
-fn turned(code: u8) -> u8 {
+pub(super) fn turned(code: u8) -> u8 {
     (code & OUT) << 1 | (code & IN) >> 1
 }
 
@@ -435,9 +435,9 @@ pub fn directed_triangles(topo: &Topology, mask: Option<&EdgeMask>) -> DirectedT
 
 /// The joined pairs, each at the end of lower rank, the nodes ranked by
 /// their edge ends ([`Topology::edge_ends`]), then by id.
-struct Upper {
+pub(super) struct Upper {
     /// The node of each rank.
-    order: Vec<u32>,
+    pub(super) order: Vec<u32>,
     offsets: Vec<u64>,
     /// The higher rank of each pair, ascending in each list.
     near: Vec<u32>,
@@ -446,7 +446,7 @@ struct Upper {
 }
 
 impl Upper {
-    fn build(topo: &Topology, mask: Option<&EdgeMask>) -> Upper {
+    pub(super) fn build(topo: &Topology, mask: Option<&EdgeMask>) -> Upper {
         let n = topo.n_nodes();
         let ends = topo.edge_ends(mask);
         let mut order: Vec<u32> = (0..n as u32).collect();
@@ -488,12 +488,12 @@ impl Upper {
         }
     }
 
-    fn n_ranks(&self) -> usize {
+    pub(super) fn n_ranks(&self) -> usize {
         self.order.len()
     }
 
     /// Blocks of the ranks, by the lists read for the triangles at each.
-    fn blocks(&self) -> Blocks {
+    pub(super) fn blocks(&self) -> Blocks {
         Blocks::of_costs(self.n_ranks(), |a| {
             let near = self.of(a).0;
             near.iter().map(|&b| self.degree(b as usize)).sum::<u64>()
@@ -501,7 +501,7 @@ impl Upper {
     }
 
     /// The pairs at each rank, in both directions, by code less one.
-    fn ends(&self) -> Vec<[u32; 3]> {
+    pub(super) fn ends(&self) -> Vec<[u32; 3]> {
         let mut ends = vec![[0u32; 3]; self.n_ranks()];
         for a in 0..self.n_ranks() {
             let (near, codes) = self.of(a);
@@ -517,19 +517,19 @@ impl Upper {
         self.offsets[r + 1] - self.offsets[r]
     }
 
-    fn of(&self, r: usize) -> (&[u32], &[u8]) {
+    pub(super) fn of(&self, r: usize) -> (&[u32], &[u8]) {
         let at = self.offsets[r] as usize..self.offsets[r + 1] as usize;
         (&self.near[at.clone()], &self.code[at])
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod testing {
     use super::*;
 
     /// Random rows with parallel ones, reversed ones and self-loops, skewed
     /// to the low ids, and a mask that drops a third of them.
-    fn random_graph(n: u32, m: usize, seed: u64) -> (Topology, EdgeMask) {
+    pub(in super::super) fn random_graph(n: u32, m: usize, seed: u64) -> (Topology, EdgeMask) {
         let mut x = seed;
         let mut next = |bound: u32| {
             x ^= x << 13;
@@ -549,7 +549,7 @@ mod tests {
     }
 
     /// Whether there is an edge from each node to each other.
-    fn matrix(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<Vec<bool>> {
+    pub(in super::super) fn matrix(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<Vec<bool>> {
         let n = topo.n_nodes();
         let mut edge = vec![vec![false; n]; n];
         for (u, row) in edge.iter_mut().enumerate() {
@@ -559,6 +559,12 @@ mod tests {
         }
         edge
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{matrix, random_graph};
+    use super::*;
 
     #[test]
     fn everything_matches_a_scan_of_all_triples() {

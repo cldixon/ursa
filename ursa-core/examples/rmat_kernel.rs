@@ -59,6 +59,13 @@
 //! `--kernel triads` is `triad_census` (URSA-189), its result the sixteen
 //! counts.
 //!
+//! `--kernel label-propagation-synchronous`, `clustering-graphalytics`,
+//! `clustering-fagiolo` and `brokerage-roles` (URSA-232) are
+//! `label_propagation_synchronous` (`--max-iter N` rounds, default 10; a
+//! weight per row with `--weighted`), the two directed clustering coefficients
+//! and `brokerage_roles`, over `--groups G` groups (default 50) that every node
+//! is in one of at random.
+//!
 //! `--kernel constraint`, `effective-size`, `local-efficiency` and
 //! `local-bridges` (URSA-191) are the functions of those names; `--weighted`
 //! gives the first two a weight per row.
@@ -96,7 +103,9 @@
 //! `--seam S` two of half the size with `S` rows between them.
 //!
 //! `--kernel rewire` (URSA-194) makes `--swaps S` attempts (default 10 an
-//! edge) over the directed edges, or the pairs with `--undirected`. `--kernel
+//! edge) over the directed edges, or the pairs with `--undirected`, or with
+//! `--keep-reciprocal` the edges with none the other way; `--copies N` makes
+//! `N` graphs in parallel (URSA-232). `--kernel
 //! fastrp` (URSA-196) embeds into `--dimensions D` (128) with the default
 //! iteration weights, or with `--all-iterations` with four that are not 0;
 //! `--weighted` gives it a weight per row, and `--direction both` the
@@ -124,6 +133,9 @@
 //! cargo run --release -p ursa-core --example rmat_kernel -- \
 //!     --kernel closeness --edges 10000000 --scale 20 --sample 256
 //! ```
+//!
+//! `--kernel harmonic` is unweighted harmonic centrality from the `--sample K`
+//! nodes that closeness would pick, or from every node without it.
 //!
 //! `--kernel closeness-top-k` and `harmonic-top-k` (URSA-218) are the `--k K`
 //! (10) nodes of highest closeness and harmonic centrality, by weight with
@@ -187,17 +199,19 @@
 use std::time::Instant;
 
 use ursa_core::algo::{
-    algebraic_connectivity, betweenness, betweenness_weighted, bfs_distances, cascade,
-    closeness_directed, closeness_sampled, closeness_top_k, closeness_weighted_directed,
-    clustering_coefficient, coloring, connected_components_weak, constraint, core_number,
-    dijkstra_distances, distances_masked, edge_support, effective_size, fastrp, fiedler,
-    flow_hierarchy, global_min_cut, harmonic_top_k, independent_set, influence_maximization,
-    k_hop_distances_masked, label_propagation, label_propagation_weighted, leiden, local_bridges,
-    local_efficiency, louvain, maximal_cliques, min_node_cut, random_walk_with,
-    reaching_centrality, rewire, shortest_path, shortest_path_counted, shortest_path_weighted, sir,
-    temporal_reach, trace, triad_census, triangle_count, trophic_incoherence, trophic_levels,
-    truss_number, voterank, Chance, ColoringStrategy, FastRpParams, LeidenObjective, Rmat,
-    SpectralParams, Timetable, WalkOptions,
+    algebraic_connectivity, betweenness, betweenness_weighted, bfs_distances, brokerage_roles,
+    cascade, closeness_directed, closeness_sampled, closeness_top_k, closeness_weighted_directed,
+    clustering_coefficient, clustering_fagiolo, clustering_graphalytics, coloring,
+    connected_components_weak, constraint, core_number, dijkstra_distances, distances_masked,
+    edge_support, effective_size, fastrp, fiedler, flow_hierarchy, global_min_cut,
+    harmonic_sampled, harmonic_top_k, independent_set, influence_maximization,
+    k_hop_distances_masked, label_propagation, label_propagation_synchronous,
+    label_propagation_weighted, leiden, local_bridges, local_efficiency, louvain, maximal_cliques,
+    min_node_cut, random_walk_with, reaching_centrality, rewire_copies, shortest_path,
+    shortest_path_counted, shortest_path_weighted, sir, temporal_reach, trace, triad_census,
+    triangle_count, trophic_incoherence, trophic_levels, truss_number, voterank, Chance,
+    ColoringStrategy, FastRpParams, LeidenObjective, RewireEdges, Rmat, SpectralParams, Timetable,
+    WalkOptions,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, EdgeMask, Topology};
@@ -944,7 +958,14 @@ fn main() {
             "rewire" => {
                 let undirected = args.iter().any(|a| a == "--undirected");
                 let swaps = number("--swaps").map(|s| s as u64);
-                let (src, dst) = rewire(&t, mask, !undirected, swaps, 42).expect("memory");
+                let edges_as = match args.iter().any(|a| a == "--keep-reciprocal") {
+                    true => RewireEdges::KeepReciprocal,
+                    false if undirected => RewireEdges::Undirected,
+                    false => RewireEdges::Directed,
+                };
+                let copies = number("--copies").unwrap_or(1) as u32;
+                let (src, dst) =
+                    rewire_copies(&t, mask, edges_as, swaps, copies, 42).expect("memory");
                 stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
                 let hash = fnv(src.iter().chain(&dst).map(|&v| u64::from(v)));
                 format!("{} edges, result hash {hash:016x}", src.len())
@@ -1022,6 +1043,36 @@ fn main() {
                 let c = clustering_coefficient(&t, None);
                 let hash = fnv(c.iter().map(|x| x.to_bits()));
                 format!("result hash {hash:016x}")
+            }
+            "clustering-graphalytics" | "clustering-fagiolo" => {
+                let c = match kernel.as_str() {
+                    "clustering-fagiolo" => clustering_fagiolo(&t, mask),
+                    _ => clustering_graphalytics(&t, mask),
+                };
+                let hash = fnv(c.iter().map(|x| x.to_bits()));
+                format!("result hash {hash:016x}")
+            }
+            "brokerage-roles" => {
+                let count = number("--groups").unwrap_or(50).max(1) as u64;
+                let mut st = 5u64;
+                let groups: Vec<Option<u32>> = (0..vertices)
+                    .map(|_| Some((next(&mut st) % count) as u32))
+                    .collect();
+                let roles = brokerage_roles(&t, mask, &groups);
+                let mut sums = [0u64; 5];
+                for (i, &c) in roles.iter().flat_map(|r| r.iter().enumerate()) {
+                    sums[i] += c;
+                }
+                let hash = fnv(roles.iter().flatten().copied());
+                format!("{sums:?}, result hash {hash:016x}")
+            }
+            "label-propagation-synchronous" => {
+                let rounds = number("--max-iter").unwrap_or(10) as u32;
+                let w = weighted.then_some(&w[..]);
+                let run = label_propagation_synchronous(&t, w, mask, rounds, None);
+                let hash = fnv(run.labels.iter().map(|&l| u64::from(l)));
+                let (sweeps, converged) = (run.sweeps, run.converged);
+                format!("{sweeps} rounds, converged {converged}, result hash {hash:016x}")
             }
             "betweenness" => {
                 // A fraction that samples exactly `sources` nodes.
@@ -1234,6 +1285,14 @@ fn main() {
                     c.sources, c.longest
                 )
             }
+            "harmonic" => {
+                let k = number("--sample").unwrap_or(vertices);
+                let share = (k as f64 - 0.5) / vertices as f64;
+                let c = harmonic_sampled(&t, None, mask, dir, share, Some(seed));
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let hash = fnv(c.scores.iter().map(|x| x.to_bits()));
+                format!("{dir:?}, {} sampled, result hash {hash:016x}", c.sources)
+            }
             "closeness-weighted" => {
                 let c = closeness_weighted_directed(&t, &w, mask, dir, true);
                 stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
@@ -1256,7 +1315,7 @@ fn main() {
             }
             other => {
                 panic!(
-                    "--kernel is triangles, betweenness, label-propagation, louvain, leiden, closeness, \
+                    "--kernel is triangles, betweenness, label-propagation, louvain, leiden, closeness, harmonic, \
                  random-walk, bfs, hop, apl, path, dijkstra, distances, path-weighted, closeness-weighted, \
                  betweenness-weighted or none, not {other}"
                 )

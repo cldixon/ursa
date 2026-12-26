@@ -168,6 +168,7 @@ fn pagerank_defaults_are_networkxs() {
         defaults("betweenness"),
         [
             ("sample", Null),
+            ("sample_size", Null),
             ("weight", Null),
             ("seed", Null),
             ("dtype", Str("f64")),
@@ -217,6 +218,7 @@ fn pagerank_defaults_are_networkxs() {
             ("seed", Null),
             ("parallel", Bool(false)),
             ("fixed", Bool(true)),
+            ("synchronous", Bool(false)),
         ]
     );
     assert_eq!(
@@ -227,12 +229,19 @@ fn pagerank_defaults_are_networkxs() {
             ("direction", Str("out")),
             ("wf_improved", Bool(true)),
             ("sample", Null),
+            ("sample_size", Null),
             ("seed", Null),
         ]
     );
     assert_eq!(
         defaults("harmonic"),
-        [("weight", Null), ("direction", Str("out"))]
+        [
+            ("weight", Null),
+            ("direction", Str("out")),
+            ("sample", Null),
+            ("sample_size", Null),
+            ("seed", Null),
+        ]
     );
     assert_eq!(defaults("connected_components"), [("mode", Str("weak"))]);
     assert_eq!(
@@ -884,12 +893,14 @@ fn calls_compare_by_their_parameters() {
             seed: None,
             parallel: false,
             fixed: true,
+            synchronous: false,
         },
         Call::LabelPropagation {
             max_iter: 20,
             seed: Some(0),
             parallel: false,
             fixed: true,
+            synchronous: false,
         }
     );
     // Different functions with the same parameters differ.
@@ -898,7 +909,10 @@ fn calls_compare_by_their_parameters() {
             direction: Direction::Out
         },
         Call::Harmonic {
-            direction: Direction::Out
+            direction: Direction::Out,
+            sample: None,
+            sample_size: None,
+            seed: None,
         }
     );
     assert_ne!(
@@ -906,12 +920,14 @@ fn calls_compare_by_their_parameters() {
             direction: Direction::Out,
             wf_improved: true,
             sample: None,
+            sample_size: None,
             seed: None,
         },
         Call::Closeness {
             direction: Direction::Out,
             wf_improved: false,
             sample: None,
+            sample_size: None,
             seed: None,
         }
     );
@@ -1020,7 +1036,10 @@ fn the_triangle_family_shares_one_pass_and_matches_the_kernels() {
             .unwrap();
         let first = eval.triangles.as_ref().unwrap().0.as_ptr();
         let cc = eval
-            .evaluate(&Call::ClusteringCoefficient, Inputs::default())
+            .evaluate(
+                &Call::ClusteringCoefficient { mode: "undirected" },
+                Inputs::default(),
+            )
             .unwrap();
         let second = eval.triangles.as_ref().unwrap().0.as_ptr();
         assert_eq!(first, second, "clustering re-ran the triangle pass");
@@ -1081,7 +1100,10 @@ fn the_triangle_family_survives_an_empty_graph() {
         .evaluate(&Call::TriangleCount, Inputs::default())
         .unwrap();
     let cc = eval
-        .evaluate(&Call::ClusteringCoefficient, Inputs::default())
+        .evaluate(
+            &Call::ClusteringCoefficient { mode: "undirected" },
+            Inputs::default(),
+        )
         .unwrap();
     assert_eq!((tri[0].len(), tri[0].data_type()), (0, &DataType::UInt64));
     assert_eq!((cc[0].len(), cc[0].data_type()), (0, &DataType::Float64));
@@ -1110,6 +1132,7 @@ fn both_directions_read_the_symmetric_view() {
         .evaluate(
             &Call::Betweenness {
                 sample: None,
+                sample_size: None,
                 seed: None,
                 direction: Direction::Both,
                 normalized: false,
@@ -1140,6 +1163,7 @@ fn in_reads_the_reversed_graph() {
     };
     let betweenness_call = |direction| Call::Betweenness {
         sample: None,
+        sample_size: None,
         seed: None,
         direction,
         normalized: false,
@@ -1808,6 +1832,149 @@ fn a_sampled_closeness_says_its_error() {
     let (scores, lines) = said(&mut eval, 0.5);
     assert_eq!(scores, [0.0; 10]);
     assert!(lines[0].contains("every score is 0"), "{lines:?}");
+}
+
+/// `sample_size` draws as many nodes as it says, the ones a `sample` of that
+/// many draws; not less than one, not more than there are, and not with
+/// `sample` (URSA-226).
+#[test]
+fn a_sample_size_is_a_number_of_nodes() {
+    for n in [1u32, 2, 3, 7, 10, 49, 100, 1000] {
+        // A star, whose searches are short.
+        let (src, dst) = ((0..n).collect::<Vec<_>>(), vec![0; n as usize]);
+        let t = topo(n as usize, &src, &dst);
+        for k in (1..=n + 1).filter(|k| n < 1000 || k % 97 == 1 || *k >= n - 1) {
+            for name in ["closeness", "harmonic"] {
+                let mut eval = Evaluator::new(&t, None);
+                let args = [("sample_size", Arg::Int(i128::from(k)))];
+                let call = call(name, &args).unwrap().call;
+                eval.evaluate(&call, Inputs::default()).unwrap();
+                let drawn = match eval.take_caveats()[..] {
+                    [] => n,
+                    [Caveat::ClosenessEstimate { sources, .. }]
+                    | [Caveat::HarmonicEstimate { sources, .. }] => sources as u32,
+                    ref other => panic!("{other:?}"),
+                };
+                assert_eq!(drawn, k.min(n), "{name} {k} of {n}");
+            }
+        }
+    }
+    let t = triangly();
+    let n = t.n_nodes() as f64;
+    for name in ["betweenness", "edge_betweenness", "closeness", "harmonic"] {
+        for direction in ["out", "in", "both"] {
+            let mut eval = Evaluator::new(&t, None);
+            let mut run = |arg: (&'static str, Arg)| {
+                let args = [arg, ("seed", Arg::Int(5)), ("direction", s(direction))];
+                let call = call(name, &args).unwrap().call;
+                let columns = eval.evaluate(&call, Inputs::default()).unwrap();
+                f64s(columns.last().unwrap())
+            };
+            let size = run(("sample_size", Arg::Int(2)));
+            assert_eq!(size, run(("sample", Arg::Float(2.0 / n))), "{name}");
+            let every = run(("sample_size", Arg::Int(1_000)));
+            assert_eq!(every, run(("sample", Arg::Null)), "{name}");
+        }
+        let both = [("sample", Arg::Float(0.5)), ("sample_size", Arg::Int(2))];
+        let refused = call(name, &both).unwrap_err();
+        assert_eq!(refused.kind, ParamErrorKind::NotWith("sample"));
+        assert_eq!(
+            refused.to_string(),
+            format!("{name}() takes 'sample' or 'sample_size', not both")
+        );
+        // A null is not given.
+        let one = [("sample", Arg::Null), ("sample_size", Arg::Int(2))];
+        assert!(call(name, &one).is_ok());
+        assert!(call(name, &[("sample_size", Arg::Int(0))]).is_err());
+    }
+}
+
+/// A sampled harmonic says its error, as a sampled closeness does.
+#[test]
+fn a_sampled_harmonic_says_its_error() {
+    let n = 1000u32;
+    let src: Vec<u32> = (0..n).collect();
+    let dst: Vec<u32> = (0..n).map(|v| (v + 1) % n).collect();
+    let t = topo(n as usize, &src, &dst);
+    let halves = vec![0.5; n as usize];
+    let mut eval = Evaluator::new(&t, None);
+    let mut said = |sample: f64, weights| {
+        let args = [("sample", Arg::Float(sample)), ("seed", Arg::Int(3))];
+        let call = call("harmonic", &args).unwrap().call;
+        let inputs = Inputs {
+            weights,
+            attribute: None,
+        };
+        eval.evaluate(&call, inputs).unwrap();
+        let lines = eval.take_caveats();
+        lines.iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    // sqrt(ln(2 * 1000 / 0.05) / (2 * 200)) of 1000.
+    assert_eq!(
+        said(0.2, None),
+        [
+            "harmonic() is an estimate from 200 of 1000 nodes: at 95% confidence, every score is \
+             within 163 of the exact one (16.3% of 1000, the number of nodes); a larger sample \
+             is closer"
+        ]
+    );
+    assert_eq!(
+        said(0.2, Some(&halves[..])),
+        [
+            "harmonic() is an estimate from 200 of 1000 nodes: at 95% confidence, every score is \
+             within 326 of the exact one (16.3% of 2000, the number of nodes over 0.500, the \
+             shortest distance found); a larger sample is closer"
+        ]
+    );
+    // From the memo: said once.
+    assert_eq!(said(0.2, None), [""; 0]);
+    assert_eq!(
+        said(0.001, None),
+        [
+            "harmonic() is an estimate from 1 of 1000 nodes, too few to bound its error; pass a \
+             larger sample, or leave sample out for the exact scores"
+        ]
+    );
+    assert_eq!(said(1.0, None), [""; 0]);
+}
+
+/// A `tol` of 0 asks for `max_iter` iterations, which is no failure to
+/// converge (URSA-226), where the stop is a change under `tol`: it is none.
+/// The solvers that stop at rounding error, `tol` or not, still say so.
+#[test]
+fn a_tol_of_zero_is_a_fixed_number_of_iterations() {
+    // Long and uneven, so that no solver is done in one iteration.
+    let n = 400u32;
+    let src: Vec<u32> = (0..n - 1).chain((0..n / 2).map(|v| v * 2)).collect();
+    let dst: Vec<u32> = (1..n).chain((0..n / 2).map(|v| v * 7 % n)).collect();
+    let t = topo(n as usize, &src, &dst);
+    for (name, says) in [
+        ("pagerank", false),
+        ("eigenvector", false),
+        ("katz", false),
+        ("hits", false),
+        ("fiedler", true),
+        ("algebraic_connectivity", true),
+    ] {
+        let mut eval = Evaluator::new(&t, None);
+        let mut said = |tol: Arg| {
+            let args = [("tol", tol), ("max_iter", Arg::Int(1))];
+            let call = call(name, &args).unwrap().call;
+            eval.evaluate(&call, Inputs::default()).unwrap();
+            let lines = eval.take_caveats();
+            lines
+                .iter()
+                .any(|c| matches!(c, Caveat::NotConverged { .. }))
+        };
+        assert_eq!(said(Arg::Int(0)), says, "{name}");
+        assert!(said(Arg::Float(1e-300)), "{name}");
+    }
+    // Scores that grow without bound are said whatever the tol.
+    let mut eval = Evaluator::new(&t, None);
+    let args = [("tol", Arg::Int(0)), ("alpha", Arg::Float(5.0))];
+    let katz = call("katz", &args).unwrap().call;
+    eval.evaluate(&katz, Inputs::default()).unwrap();
+    assert!(matches!(eval.take_caveats()[..], [Caveat::Diverged { .. }]));
 }
 
 #[test]

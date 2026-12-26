@@ -180,7 +180,7 @@ async fn duckpgq_names_refuse_what_they_fix() {
         .await,
         "local_clustering_coefficient() is DuckPGQ's name for clustering_coefficient(<graph>): \
          clustering_coefficient() has no parameter 'damping'. Its parameters are: weight, \
-         exclude, exclude_edges, partition"
+         mode, exclude, exclude_edges, partition"
     );
     // The pair's errors are the same as for Ursa's names.
     let message = err(
