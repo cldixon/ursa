@@ -19,19 +19,32 @@ python3 -m unittest benchmarks/board/test_build.py
 cd site && bun run dev                                     # http://localhost:4321/benchmarks/
 ```
 
-**Ursa is the subject.** Someone who has never heard of it should get the
-comparison in seconds, on a phone: one sentence, one picture, then Ursa against
-each tool as "faster" or "slower". Every measured time, by graph, is below that.
-The method is a short note and a link. `site/src/board.ts` has the arithmetic,
-with tests in `site/tests/board.test.ts`.
+**One story first, then detail in layers.** Someone who has never heard of Ursa
+should get the comparison in seconds, on a phone. Each layer is one step deeper:
+
+1. One bar chart, in seconds: a task people know, on the largest graph, against
+   named tools. This is the pattern of uv, Ruff and esbuild.
+2. Tabs of the same kind of chart: every task on one graph, one task on every
+   graph (the DuckDB Labs benchmark), an overall ranking (ClickBench), and SQL
+   queries against DuckDB. One switch says whether tools start from Parquet files
+   or from a graph in memory.
+3. Closed until asked for: what each tool offers, the work around the
+   algorithm, and the method.
+
+`site/src/board.ts` has the arithmetic and draws the charts, with tests in
+`site/tests/board.test.ts`.
 
 **Honest without a lecture:**
 
 - Choose tasks, graphs and tools before a run, and keep them whoever wins.
   `build.py` refuses a report with a task or a tool the page would leave out.
-- Losses sit in the same table as wins, in the same words.
-- "Faster" is the geometric mean over the graphs of more than a million edges.
-  The page also gives the figure with the small graphs counted.
+- Losses sit in the same charts as wins. The text under the first chart says who
+  is faster than Ursa, and where.
+- No "times faster" without its chart beside it.
+- The ranking is each tool's time over the fastest tool's, as a geometric mean
+  over the tests that every tool shown finished, on graphs of over a million
+  edges.
+- Name a graph by its kind and size. Nobody knows the dataset.
 
 **Status: preview.** The numbers are rough, so `board.toml` says
 `status = "preview"`: the site builds the page only with `URSA_SITE_DRAFTS=1`, and

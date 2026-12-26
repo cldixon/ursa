@@ -46,15 +46,15 @@
     },
     {
       "id": "scc",
-      "name": "Strong components"
+      "name": "Strongly connected components"
     },
     {
       "id": "bfs",
-      "name": "Shortest paths, one source"
+      "name": "Shortest paths"
     },
     {
       "id": "betweenness",
-      "name": "Betweenness"
+      "name": "Betweenness centrality"
     },
     {
       "id": "triangle_count",
@@ -62,13 +62,13 @@
     },
     {
       "id": "louvain",
-      "name": "Louvain communities"
+      "name": "Communities (Louvain)"
     }
   ],
   "graphs": [
     {
       "id": "email-Eu-core",
-      "name": "Office email",
+      "name": "Email graph",
       "report": "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-email-Eu-core-0.18.0-dev-compare.md",
       "nodes": 1005,
       "edges": 24929,
@@ -297,7 +297,7 @@
     },
     {
       "id": "ca-GrQc",
-      "name": "Physics co-authors",
+      "name": "Collaboration graph",
       "report": "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-ca-GrQc-0.18.0-dev-compare.md",
       "nodes": 5242,
       "edges": 14484,
@@ -526,7 +526,7 @@
     },
     {
       "id": "roadNet-PA",
-      "name": "Pennsylvania roads",
+      "name": "Road network",
       "report": "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-roadNet-PA-0.18.0-dev-compare.md",
       "nodes": 1088092,
       "edges": 1541898,
@@ -735,7 +735,7 @@
     },
     {
       "id": "web-Google",
-      "name": "Web pages",
+      "name": "Web graph",
       "report": "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-web-Google-0.18.0-dev-compare.md",
       "nodes": 875713,
       "edges": 5105039,
@@ -944,7 +944,7 @@
     },
     {
       "id": "wiki-Talk",
-      "name": "Wikipedia talk pages",
+      "name": "Social graph",
       "report": "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-wiki-Talk-0.18.0-dev-compare.md",
       "nodes": 2394385,
       "edges": 5021410,
@@ -1153,7 +1153,7 @@
     },
     {
       "id": "cit-Patents",
-      "name": "US patents",
+      "name": "Citation graph",
       "report": "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-cit-Patents-0.18.0-dev-compare.md",
       "nodes": 3774768,
       "edges": 16518947,

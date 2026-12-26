@@ -40,44 +40,44 @@ id = "wcc"
 name = "Connected components"
 [[tasks]]
 id = "scc"
-name = "Strong components"
+name = "Strongly connected components"
 [[tasks]]
 id = "bfs"
-name = "Shortest paths, one source"
+name = "Shortest paths"
 [[tasks]]
 id = "betweenness"
-name = "Betweenness"
+name = "Betweenness centrality"
 [[tasks]]
 id = "triangle_count"
 name = "Triangle count"
 [[tasks]]
 id = "louvain"
-name = "Louvain communities"
+name = "Communities (Louvain)"
 
-# By size, smallest first.
+# By size, smallest first. Named by kind, which is what a visitor can judge by.
 [[graphs]]
 id = "email-Eu-core"
-name = "Office email"
+name = "Email graph"
 report = "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-email-Eu-core-0.18.0-dev-compare.md"
 [[graphs]]
 id = "ca-GrQc"
-name = "Physics co-authors"
+name = "Collaboration graph"
 report = "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-ca-GrQc-0.18.0-dev-compare.md"
 [[graphs]]
 id = "roadNet-PA"
-name = "Pennsylvania roads"
+name = "Road network"
 report = "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-roadNet-PA-0.18.0-dev-compare.md"
 [[graphs]]
 id = "web-Google"
-name = "Web pages"
+name = "Web graph"
 report = "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-web-Google-0.18.0-dev-compare.md"
 [[graphs]]
 id = "wiki-Talk"
-name = "Wikipedia talk pages"
+name = "Social graph"
 report = "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-wiki-Talk-0.18.0-dev-compare.md"
 [[graphs]]
 id = "cit-Patents"
-name = "US patents"
+name = "Citation graph"
 report = "usecases/standard-graphs/reports/2026-12-26-cloud-4cpu-16gb-cit-Patents-0.18.0-dev-compare.md"
 
 # Pattern queries ran in another study, on another graph, so they are a column of

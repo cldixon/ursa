@@ -2,115 +2,260 @@
    roles only, so both modes follow. Ursa has the one strong colour. */
 
 :root:has(.board) {
-	--sl-content-width: 46rem;
+	--sl-content-width: 50rem;
 }
 
 .board {
 	color: var(--ursa-fg);
 }
+.board [hidden] {
+	display: none;
+}
 .board p {
 	margin: 0;
 	max-width: 42rem;
 	color: var(--ursa-muted);
+	font-size: var(--ursa-text-small);
+	line-height: 1.6;
 }
 .board a {
 	color: var(--ursa-link);
 	text-underline-offset: 0.18em;
 }
-.board .board-preview {
-	font-size: var(--ursa-text-small);
-}
 .board .board-lead {
-	margin-top: 1.5rem;
+	margin-top: 1rem;
 	color: var(--ursa-fg);
-	font-size: 1.375rem;
+	font-size: 1.25rem;
 	line-height: 1.45;
-}
-.board .board-lead strong {
-	color: var(--ursa-link);
-	font-weight: 600;
+	text-wrap: pretty;
 }
 .board > section {
 	margin-top: 4rem;
 }
-.board > section > h2 {
-	margin: 0 0 0.5rem;
+.board h2 {
+	margin: 0;
 	font-size: var(--ursa-text-h2);
 	font-weight: 600;
 	line-height: var(--ursa-leading-h2);
 	letter-spacing: var(--ursa-tracking-h2);
 }
+.board :is(button, select, input, summary, .board-scroll):focus-visible,
+.board-controls input:focus-visible + span {
+	outline: 2px solid var(--ursa-link);
+	outline-offset: 2px;
+}
 
-/* The picture: three questions, three bars each, on one scale. */
-.race {
-	margin: 2.5rem 0 0;
-}
-.race figcaption {
-	color: var(--ursa-muted);
-	font-size: var(--ursa-text-small);
-}
-.race .question {
-	margin-top: 1.5rem;
-}
-.race h2 {
-	margin: 0 0 0.5rem;
-	font-size: 1rem;
-	font-weight: 600;
-}
-.race h2 small {
-	margin-inline-start: 0.375rem;
-	color: var(--ursa-muted);
-	font-size: var(--ursa-text-small);
-	font-weight: 400;
-}
-.race dl {
+/* A chart: a bar per tool. The label sits after the bar, in room kept for it. */
+.chart {
+	--thick: 1.125rem;
+	--room: 4rem;
 	margin: 0;
 }
-.race dl > div {
+.chart > div {
 	display: grid;
-	grid-template-columns: 5.5rem 1fr;
+	grid-template-columns: 5.25rem 1fr;
 	align-items: center;
-	margin-top: 0.25rem;
-	color: var(--ursa-muted);
+	gap: 0.625rem;
+	margin-top: 0.375rem;
 	font-size: var(--ursa-text-small);
+	line-height: 1.4;
 }
-.race dd {
+.chart dt {
+	text-align: end;
+}
+.chart dd {
 	display: flex;
 	align-items: center;
 	gap: 0.5rem;
 	margin: 0;
-	padding-inline-end: 3.5rem;
 	font-variant-numeric: tabular-nums;
-}
-.race .bar {
-	flex: none;
-	min-width: 3px;
-	height: 1.25rem;
-	border-radius: 2px;
-	background: color-mix(in srgb, var(--ursa-muted) 45%, var(--ursa-bg));
-}
-.race dd span:last-child {
-	margin-inline-end: -3.5rem;
 	white-space: nowrap;
 }
-.race .us {
+.chart .bar {
+	flex: none;
+	width: calc((100% - var(--room)) * var(--size));
+	min-width: 2px;
+	height: var(--thick);
+	border-radius: 0 4px 4px 0;
+	background: color-mix(in srgb, var(--ursa-muted) 60%, var(--ursa-bg));
+}
+.chart .us {
+	font-weight: 600;
+}
+.chart .us .bar {
+	background: var(--ursa-primary);
+}
+.board .none {
+	color: var(--ursa-muted);
+}
+
+.board-first {
+	margin: 2rem 0 0;
+}
+.board-first .chart {
+	--thick: 2rem;
+}
+.board-first .chart > div {
+	margin-top: 0.625rem;
+	font-size: 1rem;
+}
+.board-first figcaption {
+	margin-top: 1.25rem;
+	max-width: 42rem;
+	color: var(--ursa-muted);
+	font-size: var(--ursa-text-small);
+	line-height: 1.6;
+}
+
+.board-tabs {
+	display: flex;
+	gap: 1.5rem;
+	margin-top: 1rem;
+	border-bottom: 1px solid var(--ursa-rule);
+	overflow-x: auto;
+}
+.board-tabs button {
+	flex: none;
+	min-height: 2.75rem;
+	margin-bottom: -1px;
+	padding: 0;
+	border: 0;
+	border-bottom: 2px solid transparent;
+	background: none;
+	color: var(--ursa-muted);
+	font: inherit;
+	cursor: pointer;
+}
+.board-tabs button:focus-visible {
+	outline-offset: -2px;
+}
+.board-tabs [aria-selected="true"] {
+	border-color: var(--ursa-primary);
 	color: var(--ursa-fg);
 	font-weight: 600;
 }
-.race .us .bar {
-	background: var(--ursa-primary);
+
+.board-controls {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 1rem 1.5rem;
+	margin-top: 1.25rem;
+	font-size: var(--ursa-text-small);
+}
+.board-controls fieldset {
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+.board-controls :is(legend, [data-for] > span) {
+	display: block;
+	padding: 0;
+	margin-bottom: 0.25rem;
+	color: var(--ursa-muted);
+}
+.board-controls select,
+.board-controls fieldset > div {
+	min-height: 2.75rem;
+	max-width: 100%;
+	border: 1px solid var(--ursa-rule);
+	border-radius: var(--ursa-radius-sm);
+	background: var(--ursa-bg);
+	color: var(--ursa-fg);
+	font: inherit;
+	font-size: 1rem;
+}
+.board-controls select {
+	padding: 0 0.75rem;
+}
+.board-controls fieldset > div {
+	display: inline-flex;
+	padding: 2px;
+}
+.board-controls fieldset label {
+	position: relative;
+	display: flex;
+	cursor: pointer;
+}
+.board-controls input {
+	position: absolute;
+	inset: 0;
+	opacity: 0;
+	cursor: pointer;
+}
+.board-controls input + span {
+	display: flex;
+	align-items: center;
+	padding: 0 0.875rem;
+	border-radius: calc(var(--ursa-radius-sm) - 2px);
+}
+.board-controls input:checked + span {
+	background: color-mix(in srgb, var(--ursa-primary) 22%, var(--ursa-bg));
+	font-weight: 600;
 }
 
+.tests {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+	gap: 2rem 2.5rem;
+	margin-top: 2rem;
+}
+.tests > * {
+	min-width: 0;
+}
+#ranking .tests,
+#queries > .tests {
+	grid-template-columns: 1fr;
+}
+.board h3 {
+	margin: 0 0 0.625rem;
+	font-size: 1rem;
+	font-weight: 600;
+}
+.board h3 small {
+	margin-inline-start: 0.25rem;
+	color: var(--ursa-muted);
+	font-size: var(--ursa-text-small);
+	font-weight: 400;
+}
+.board [role="tabpanel"] > p {
+	margin-top: 1.5rem;
+}
+
+.board summary {
+	min-height: 3rem;
+	padding-block: 0.75rem;
+	cursor: pointer;
+}
+.board-more details {
+	border-bottom: 1px solid var(--ursa-rule);
+}
+.board-more details:first-child {
+	border-top: 1px solid var(--ursa-rule);
+}
+.board-more details > :last-child {
+	margin-bottom: 1.25rem;
+}
+.board-more details > * + p {
+	margin-top: 0.75rem;
+}
+.board .board-date {
+	margin-top: 1.25rem;
+}
+
+/* The tables scroll sideways on a phone, with the first column kept in view. */
+.board-scroll {
+	overflow-x: auto;
+}
 .board table {
 	width: 100%;
-	margin-top: 1rem;
 	border-collapse: collapse;
 	font-size: var(--ursa-text-small);
 	line-height: var(--ursa-leading-small);
 	font-variant-numeric: tabular-nums;
 }
 .board :is(th, td) {
-	padding: 0.625rem 0.75rem;
+	padding: 0.625rem 0.5rem;
 	border-bottom: 1px solid var(--ursa-rule);
 	font-weight: 400;
 	text-align: end;
@@ -120,89 +265,15 @@
 	color: var(--ursa-muted);
 }
 .board tr > :first-child {
-	padding-inline-start: 0;
-	text-align: start;
-}
-.board tr > :last-child {
-	padding-inline-end: 0;
-}
-.board .none {
-	color: var(--ursa-muted);
-}
-
-.rivals tbody th {
-	font-size: 1rem;
-	font-weight: 600;
-}
-.rivals tbody th small {
-	display: block;
-	color: var(--ursa-muted);
-	font-size: var(--ursa-text-small);
-	font-weight: 400;
-}
-.rivals :is(.ahead, .behind) {
-	font-size: 1rem;
-	white-space: nowrap;
-}
-.rivals .ahead {
-	color: var(--ursa-link);
-	font-weight: 600;
-}
-
-.board-controls {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 0.75rem 1.25rem;
-	margin-top: 1rem;
-	font-size: var(--ursa-text-small);
-}
-.board-controls[hidden] {
-	display: none;
-}
-.board-controls span {
-	display: block;
-	margin-bottom: 0.25rem;
-	color: var(--ursa-muted);
-}
-.board-controls select {
-	max-width: 100%;
-	padding: 0.5rem 0.75rem;
-	border: 1px solid var(--ursa-rule);
-	border-radius: var(--ursa-radius-sm);
-	background: var(--ursa-bg);
-	color: var(--ursa-fg);
-	font: inherit;
-}
-
-/* The times scroll sideways on a phone, with the task kept in view. */
-.board-scroll {
-	overflow-x: auto;
-}
-.board-scroll tr > :first-child {
 	position: sticky;
 	left: 0;
-	min-width: 7.5rem;
+	min-width: 8rem;
+	padding-inline-start: 0;
 	background: var(--ursa-bg);
+	text-align: start;
 }
-.board-scroll td {
-	white-space: nowrap;
-}
-.board-scroll .us {
-	color: var(--ursa-link);
-}
-.board-scroll strong {
-	font-weight: 700;
-}
-.board .board-note {
-	margin-top: 0.5rem;
-	font-size: var(--ursa-text-small);
-}
-.board-method p {
-	font-size: var(--ursa-text-small);
-	line-height: 1.6;
-}
-.board-method p + p {
-	margin-top: 0.75rem;
+.board tbody tr:last-child > * {
+	border-bottom: 0;
 }
 
 .board-foot {
@@ -216,14 +287,11 @@
 }
 
 @media (max-width: 40rem) {
-	.board .board-lead {
-		font-size: 1.25rem;
+	.board-tabs {
+		justify-content: space-between;
+		gap: 0.75rem;
 	}
-	.race h2 small {
-		display: block;
-		margin: 0;
-	}
-	.rivals :is(th, td) {
-		padding-inline: 0.375rem;
+	.board-tabs button {
+		font-size: 0.9375rem;
 	}
 }

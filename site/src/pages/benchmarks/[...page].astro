@@ -1,6 +1,7 @@
 ---
 // The benchmark page, /benchmarks/, made from benchmarks/board/board.json. No
-// number is written here: benchmarks/board/README.md says where each comes from.
+// number is written here: benchmarks/board/README.md says where each comes from,
+// and what each layer of the page is for.
 // While board.json's status is "preview", the page exists only in a build with
 // URSA_SITE_DRAFTS=1, as a blog draft does, and nothing links to it.
 import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro";
@@ -8,7 +9,7 @@ import DocsNav from "../../components/DocsNav.astro";
 import ThemeToggle from "../../components/ThemeToggle.astro";
 import { GITHUB_URL } from "../../consts";
 import "../../styles/benchmarks.css";
-import { type Cells, type Clock, duration, type Graph, inWords, millions, timesTable, versus } from "../../board";
+import { type Board, bars, type Cells, chart, duration, type Graph, millions, ranking, views } from "../../board";
 import board from "../../../../benchmarks/board/board.json";
 
 export function getStaticPaths() {
@@ -17,57 +18,49 @@ export function getStaticPaths() {
 }
 
 const preview = board.status !== "published";
-const title = "Ursa and other graph tools";
-const description = "How fast Ursa answers graph questions next to igraph, NetworKit, NetworkX, DuckDB and GAP.";
+const title = "Ursa against other graph tools";
+const description = "How fast Ursa runs graph algorithms next to igraph, NetworKit, NetworkX, GAP and DuckDB.";
 const source = (path: string) => `${GITHUB_URL}/blob/main/${path}`;
 
-const { tasks } = board;
-const graphs = board.graphs as unknown as Graph[];
-const queries = Object.values(board.patterns.queries) as unknown as Cells[];
-const name = (id: string) => board.tools.find((t) => t.id === id)!.name;
-
-// The top of the page speaks for graphs of over a million edges. On the two tiny
-// ones every tool takes hundredths of a second. NetworkX ran only on those two.
-const testsOn = (on: Graph[]) => on.flatMap((g) => Object.values(g.rows));
-const large = testsOn(graphs.filter((g) => g.edges > 1e6));
-const small = testsOn(graphs.filter((g) => g.edges <= 1e6));
-const libraries = ["igraph", "networkit"].map((t) => versus(large, t, "files")!);
-const lead = Math.round(Math.min(...libraries.map((v) => v.ratio)));
-const [wins, ran] = [libraries.reduce((n, v) => n + v.wins, 0), libraries.reduce((n, v) => n + v.ran, 0)];
-const withSmall = Math.min(...["igraph", "networkit"].map((t) => versus(testsOn(graphs), t, "files")!.ratio));
-
-// The picture: the largest graph, three questions people know, one scale.
-const pictured = graphs.toSorted((a, b) => b.edges - a.edges)[0];
-const bars = [
-	{ task: "pagerank", asks: "Which patents matter most?", called: "PageRank" },
-	{ task: "wcc", asks: "Which patents are connected?", called: "Connected components" },
-	{ task: "bfs", asks: "How far is each patent from this one?", called: "Shortest paths" },
-].map((question) => ({
-	...question,
-	times: ["ursa", "igraph", "networkit"].map((id) => ({ id, name: name(id), time: pictured.rows[question.task][id].files! })),
-}));
-const longest = Math.max(...bars.flatMap((b) => b.times.map((t) => t.time)));
-
-// Every rival, from Ursa's best result to its worst.
-const rivals = [
-	{ id: "networkx", what: "The best-known Python library. Tested on small graphs only", tests: small },
-	{ id: "igraph", what: "A graph library written in C", tests: large },
-	{ id: "networkit", what: "A parallel graph library written in C++", tests: large },
-	{ id: "duckpgq", what: "DuckDB with graph queries. Tested on pattern queries, such as friends of friends", tests: queries },
-	{ id: "duckdb", what: "The same pattern queries in plain SQL", tests: queries },
-	{ id: "gap", what: "Research code built only for speed", tests: large },
-].map((rival) => ({
-	...rival,
-	cells: (["files", "loaded"] as const).map((clock) => versus(rival.tests, rival.id, clock)),
-}));
-
-// Who is ahead of Ursa on each clock, for the sentence above the table.
-const ahead = [0, 1].map((clock) =>
-	new Intl.ListFormat("en").format(rivals.filter((r) => (r.cells[clock]?.ratio ?? 1) < 1).map((r) => name(r.id))),
+// Ursa first, then the libraries, then the rest.
+const tools = ["ursa", "igraph", "networkit", "networkx", "gap", "duckpgq", "duckdb"].map(
+	(id) => board.tools.find((t) => t.id === id)!,
 );
+const data: Board = {
+	// The tasks people know best come first.
+	tasks: ["pagerank", "wcc", "bfs", "triangle_count", "louvain", "scc", "betweenness"].map(
+		(id) => board.tasks.find((t) => t.id === id)!,
+	),
+	tools,
+	graphs: board.graphs as unknown as Graph[],
+	// "01-ic1-friends-by-name" is "Friends by name".
+	queries: Object.entries(board.patterns.queries).map(([id, cells]) => {
+		const name = id.split("-").slice(2).join(" ");
+		return { name: name[0].toUpperCase() + name.slice(1), cells: cells as unknown as Cells };
+	}),
+};
 
-const tools = ["ursa", "igraph", "networkit", "networkx", "gap"].map((id) => ({ id, name: name(id) }));
-const data = { tasks, tools, graphs };
+// The first chart: PageRank on the largest graph, from files.
+const largest = data.graphs.toSorted((a, b) => b.edges - a.edges)[0];
+const first = bars(largest.rows.pagerank, tools, "files");
+const time = (id: string) => first.find((bar) => bar.id === id)!.value as number;
+const rivals = first.filter((bar) => bar.id !== "ursa");
+const names = new Intl.ListFormat("en").format(rivals.map((bar) => bar.name));
+const quickest = Math.floor(Math.min(...rivals.map((bar) => bar.value as number)));
+
+// Who beats Ursa overall in memory, for the line under it.
+const large = data.graphs.filter((g) => g.edges > 1e6).flatMap((g) => Object.values(g.rows));
+const inMemory = ranking(large, tools, "loaded").bars;
+const ahead = inMemory.filter((bar) => bar.value < inMemory.find((b) => b.id === "ursa")!.value).map((bar) => bar.name);
+
+const start = { clock: "files", graph: largest.id, task: "pagerank" } as const;
+const tabs = [
+	{ id: "tasks", name: "By task" },
+	{ id: "graphs", name: "By graph" },
+	{ id: "ranking", name: "Ranking" },
+	{ id: "queries", name: "SQL queries" },
+];
+const covering = tools.filter((t) => t.id !== "gap").concat(tools.filter((t) => t.id === "gap"));
 ---
 
 <StarlightPage
@@ -86,127 +79,160 @@ const data = { tasks, tools, graphs };
 	}}
 >
 	<div class="board not-content">
-		{preview && <p class="board-preview"><strong>Preview.</strong> {board.note}</p>}
 		<p class="board-lead">
-			Give Ursa a graph in a file, and it answers about <strong>{lead} times faster</strong> than igraph and NetworKit,
-			the fast graph libraries for Python.
+			Ursa runs PageRank on {millions(largest.edges)} edges in {(time("ursa")).toFixed(1)} seconds, straight from Parquet
+			files. {names} take more than {quickest}.
 		</p>
-
-		<figure class="race">
+		<figure class="board-first">
+			<Fragment set:html={chart(first, duration)} />
 			<figcaption>
-				Seconds from file to answer, on {millions(pictured.edges)} citations between US patents. Shorter is better.
+				PageRank on a {largest.name.toLowerCase()}, from Parquet files to the answer. Shorter is better.
+				{ahead.length > 0 && ` With the graph already in memory, ${new Intl.ListFormat("en").format(ahead)} is faster than Ursa.`}
 			</figcaption>
+		</figure>
+
+		<section aria-labelledby="explore">
+			<h2 id="explore">See the rest</h2>
+			<div class="board-tabs" role="tablist" aria-labelledby="explore">
+				{
+					tabs.map((tab, i) => (
+						<button type="button" role="tab" id={`tab-${tab.id}`} aria-controls={tab.id} aria-selected={i === 0 ? "true" : "false"} tabindex={i === 0 ? 0 : -1}>
+							{tab.name}
+						</button>
+					))
+				}
+			</div>
+			<form class="board-controls" id="controls">
+				<label data-for="tasks">
+					<span>Graph</span>
+					<select name="graph">
+						{data.graphs.toSorted((a, b) => b.edges - a.edges).map((g) => <option value={g.id}>{g.name}, {millions(g.edges)} edges</option>)}
+					</select>
+				</label>
+				<label data-for="graphs" hidden>
+					<span>Task</span>
+					<select name="task">{data.tasks.map((t) => <option value={t.id}>{t.name}</option>)}</select>
+				</label>
+				<fieldset>
+					<legend>Starting from</legend>
+					<div>
+						<label><input type="radio" name="clock" value="files" checked /><span>Parquet files</span></label>
+						<label><input type="radio" name="clock" value="loaded" /><span>Memory</span></label>
+					</div>
+				</fieldset>
+			</form>
 			{
-				bars.map((question) => (
-					<div class="question">
-						<h2>
-							{question.asks} <small>{question.called}</small>
-						</h2>
-						<dl>
-							{question.times.map((t) => (
-								<div class={t.id === "ursa" ? "us" : undefined}>
-									<dt>{t.name}</dt>
-									<dd>
-										<span class="bar" style={`width: ${((t.time / longest) * 100).toFixed(1)}%`} />
-										<span>{duration(t.time)}</span>
-									</dd>
-								</div>
-							))}
-						</dl>
+				tabs.map((tab, i) => (
+					<div role="tabpanel" id={tab.id} aria-labelledby={`tab-${tab.id}`} hidden={i > 0}>
+						<div class="tests" set:html={views[tab.id](data, start)} />
+						{tab.id === "tasks" && <p>Each chart has its own scale.</p>}
+						{tab.id === "graphs" && <p>Each chart has its own scale. NetworkX has only run on the two smallest graphs so far.</p>}
+						{tab.id === "ranking" && (
+							<p>
+								×1 is the fastest tool in every test. ×5 took five times as long as the fastest, on average. Only tests
+								that every tool here finished are counted.
+							</p>
+						)}
+						{tab.id === "queries" && (
+							<p>
+								Questions such as friends of friends, on a generated social network. DuckDB runs them as plain SQL, and
+								DuckPGQ is its graph extension. ×1 is the fastest tool in every query.
+							</p>
+						)}
 					</div>
 				))
 			}
-		</figure>
-
-		<section aria-labelledby="rivals">
-			<h2 id="rivals">Ursa against each tool</h2>
-			<p>
-				Starting from a file, only {ahead[0]} is faster than Ursa. Once the data is already in memory, {ahead[1]} are.
-			</p>
-			<table class="rivals">
-				<thead>
-					<tr>
-						<th scope="col">Ursa compared with</th>
-						<th scope="col">From a file</th>
-						<th scope="col">Already in memory</th>
-					</tr>
-				</thead>
-				<tbody>
-					{
-						rivals.map((rival) => (
-							<tr>
-								<th scope="row">
-									{name(rival.id)}
-									<small>{rival.what}</small>
-								</th>
-								{rival.cells.map((v) =>
-									v ? <td class={v.ratio >= 1 ? "ahead" : "behind"}>{inWords(v.ratio)}</td> : <td class="none">can't read the file</td>,
-								)}
-							</tr>
-						))
-					}
-				</tbody>
-			</table>
+			<p class="board-gap" data-clock="files">GAP reads only its own file format, so it appears when you start from memory.</p>
 		</section>
 
-		<section aria-labelledby="times">
-			<h2 id="times">Every time we measured</h2>
-			<form class="board-controls" id="controls" hidden>
-				<label>
-					<span>Graph</span>
-					<select name="graph">
-						{
-							graphs.toReversed().map((g) => (
-								<option value={g.id}>
-									{g.name}, {millions(g.edges)} links
-								</option>
-							))
-						}
-					</select>
-				</label>
-				<label>
-					<span>Starting from</span>
-					<select name="clock">
-						<option value="files">A file</option>
-						<option value="loaded">Memory</option>
-					</select>
-				</label>
-			</form>
-			<div class="board-scroll" id="grid" role="region" aria-label="Times" tabindex="0" set:html={timesTable(tasks, tools, pictured, "files")} />
-			<p class="board-note">The fastest in each row is in bold.</p>
-		</section>
-
-		<section aria-labelledby="method" class="board-method">
-			<h2 id="method">How we tested</h2>
-			<p>
-				Every tool ran on the same machine and from the same Parquet files, {board.runs} times, and the middle time
-				counts. Every answer was checked against Ursa's. "Faster" is the typical result on the four graphs of over a
-				million links, where Ursa beat igraph and NetworKit from a file in {wins} of {ran} tests. On the two tiny graphs
-				everything takes a moment, and counting them the lead is about {Math.round(withSmall)} times.
-			</p>
-			<p>
-				<a href={source("usecases/_engines/README.md")}>The full method</a>, and the reports for{" "}
-				{board.graphs.map((g) => <><a href={source(g.report)}>{g.name}</a>,{" "}</>)}
-				<a href={source(board.patterns.report)}>pattern queries</a>. {board.date}, {board.ursa.split(" (")[0]}.
-			</p>
+		<section class="board-more" aria-label="More detail">
+			<details>
+				<summary>What each tool offers</summary>
+				<div class="board-scroll" role="region" aria-label="What each tool offers" tabindex="0">
+					<table>
+						<thead><tr><th scope="col">Feature</th>{covering.map((t) => <th scope="col">{t.name}</th>)}</tr></thead>
+						<tbody>
+							{
+								board.coverage.map((row) => (
+									<tr>
+										<th scope="row">{row.name}</th>
+										{covering.map((t) => (
+											<td>{(row.tools as Record<string, string | null>)[t.id] ? <span class="yes">Yes</span> : <span class="none">No</span>}</td>
+										))}
+									</tr>
+								))
+							}
+						</tbody>
+					</table>
+				</div>
+			</details>
+			<details>
+				<summary>The work around the algorithm</summary>
+				<p>{board.files.task}</p>
+				<div class="board-scroll" role="region" aria-label="The work around the algorithm" tabindex="0">
+					<table>
+						<thead><tr><th scope="col">From raw files</th>{board.files.tools.map((t) => <th scope="col">{t}</th>)}</tr></thead>
+						<tbody>{board.files.rows.map((r) => <tr><th scope="row">{r.label}</th>{r.values.map((v) => <td>{v}</td>)}</tr>)}</tbody>
+					</table>
+				</div>
+				<p><a href={source(board.files.report)}>The full report</a></p>
+			</details>
+			<details>
+				<summary>How we tested</summary>
+				<p>
+					Every tool ran on the same machine with {board.host.match(/\d+ CPUs/)![0]}. All but GAP started from the same
+					Parquet files. Each test ran {board.runs} times, and the middle time counts. Every answer was checked against
+					Ursa's. Shortest paths are counted in steps from one starting point. "Not tested" means the tool has no direct equivalent.
+				</p>
+				<p>
+					<a href={source("usecases/_engines/README.md")}>Full method</a>. Reports:{" "}
+					{board.graphs.map((g) => <><a href={source(g.report)}>{g.name.toLowerCase()}</a>,{" "}</>)}
+					<a href={source(board.patterns.report)}>SQL queries</a>.
+				</p>
+			</details>
+			<p class="board-date">{preview && <><strong>Preview.</strong> {board.note} </>}Ursa {board.ursa.replace(/^ursa /i, "").split(" (")[0]}, {board.date}.</p>
 		</section>
 	</div>
 	<script is:inline type="application/json" id="board-data" set:html={JSON.stringify(data).replaceAll("<", "\\u003c")} />
 	<script>
-		import { type Clock, type Graph, type Named, timesTable } from "../../board";
+		import { type Board, type Choice, views } from "../../board";
 
-		const { tasks, tools, graphs }: { tasks: Named[]; tools: Named[]; graphs: Graph[] } = JSON.parse(
-			document.getElementById("board-data")!.textContent!,
-		);
+		const data: Board = JSON.parse(document.getElementById("board-data")!.textContent!);
 		const form = document.getElementById("controls") as HTMLFormElement;
+		const tabs = [...document.querySelectorAll<HTMLElement>(".board-tabs [role=tab]")];
+		const panelOf = (tab: HTMLElement) => document.getElementById(tab.getAttribute("aria-controls")!)!;
+
 		const draw = () => {
-			const chosen = new FormData(form);
-			const graph = graphs.find((g) => g.id === chosen.get("graph"))!;
-			document.getElementById("grid")!.innerHTML = timesTable(tasks, tools, graph, chosen.get("clock") as Clock);
+			const choice = Object.fromEntries(new FormData(form)) as unknown as Choice;
+			for (const tab of tabs) {
+				const tests = panelOf(tab).querySelector(".tests")!;
+				const open = tests.querySelector("details")?.open;
+				tests.innerHTML = views[panelOf(tab).id](data, choice);
+				if (open) tests.querySelector("details")!.open = true;
+			}
+			document.querySelector<HTMLElement>(".board-gap")!.hidden = choice.clock !== "files" || !tabs[3].matches("[aria-selected=false]");
 		};
+		const show = (chosen: HTMLElement) => {
+			for (const tab of tabs) {
+				tab.setAttribute("aria-selected", String(tab === chosen));
+				tab.tabIndex = tab === chosen ? 0 : -1;
+				panelOf(tab).hidden = tab !== chosen;
+			}
+			for (const label of form.querySelectorAll<HTMLElement>("[data-for]")) label.hidden = label.dataset.for !== panelOf(chosen).id;
+			draw();
+		};
+		tabs.forEach((tab, i) => {
+			tab.addEventListener("click", () => show(tab));
+			tab.addEventListener("keydown", ({ key }) => {
+				const step = { ArrowRight: 1, ArrowLeft: -1 }[key];
+				if (!step) return;
+				const next = tabs[(i + step + tabs.length) % tabs.length];
+				next.focus();
+				show(next);
+			});
+		});
 		form.addEventListener("change", draw);
 		form.addEventListener("submit", (event) => event.preventDefault());
-		form.hidden = false;
 		draw();
 	</script>
 	<div class="board-foot not-content print:hidden">
