@@ -1,66 +1,80 @@
 # Which tool offers what: the name it goes by, or nothing if the tool has none.
-# `build.py` checks Ursa's names against the function reference;
-# `check_coverage.py` checks the others against the pinned packages.
-# DuckPGQ and Ursa SQL syntax (GRAPH_TABLE, read_parquet) is not a function to look up.
+#
+# The rows are chosen by a rule, so that they don't favour any tool: six tasks
+# most graph tools share, then one row for something each general tool is known
+# for (DuckPGQ, igraph, NetworKit, NetworkX, Ursa, in that order). A new shared
+# row is fine; a second row for one tool means a second row for every tool.
+#
+# `build.py` checks Ursa's names against its function reference, and
+# `check_coverage.py` the others against the pinned packages.
 
 [[rows]]
 name = "PageRank"
-ursa = "pagerank"
+duckpgq = "pagerank"
+gap = "pr"
 igraph = "Graph.pagerank"
 networkit = "centrality.PageRank"
 networkx = "pagerank"
-duckpgq = "pagerank"
+ursa = "pagerank"
+
+[[rows]]
+name = "Connected components"
+duckpgq = "weakly_connected_component"
+gap = "cc"
+igraph = "Graph.connected_components"
+networkit = "components.WeaklyConnectedComponents"
+networkx = "weakly_connected_components"
+ursa = "connected_components"
+
 [[rows]]
 name = "Shortest paths"
-ursa = "shortest_path"
-igraph = "Graph.distances"
-networkit = "distance.BFS"
-networkx = "shortest_path"
 duckpgq = "shortestpath"
-[[rows]]
-name = "Louvain communities"
-ursa = "louvain"
-igraph = "Graph.community_multilevel"
-networkit = "community.PLM"
-networkx = "community.louvain_communities"
+gap = "sssp"
+igraph = "Graph.distances"
+networkit = "distance.Dijkstra"
+networkx = "shortest_path"
+ursa = "shortest_path"
+
 [[rows]]
 name = "Betweenness"
-ursa = "betweenness"
+gap = "bc"
 igraph = "Graph.betweenness"
 networkit = "centrality.Betweenness"
 networkx = "betweenness_centrality"
+ursa = "betweenness"
+
+[[rows]]
+name = "Communities"
+igraph = "Graph.community_multilevel"
+networkit = "community.PLM"
+networkx = "community.louvain_communities"
+ursa = "louvain"
+
 [[rows]]
 name = "Maximum flow"
-ursa = "max_flow"
 igraph = "Graph.maxflow"
 networkit = "flow.EdmondsKarp"
 networkx = "maximum_flow"
+ursa = "max_flow"
+
 [[rows]]
-name = "Node similarity"
-ursa = "node_similarity"
-igraph = "Graph.similarity_jaccard"
-networkit = "linkprediction.JaccardIndex"
-networkx = "jaccard_coefficient"
-[[rows]]
-name = "Node embeddings"
-ursa = "fastrp"
-networkit = "embedding.Node2Vec"
-[[rows]]
-name = "Epidemic spread"
-ursa = "sir"
-networkit = "simulation.EpidemicSimulationSEIR"
-[[rows]]
-name = "Paths in time order"
-ursa = "earliest_arrival"
+name = "Patterns in SQL"
+duckpgq = "GRAPH_TABLE"
+ursa = "GRAPH_TABLE"
+
 [[rows]]
 name = "Graph isomorphism"
 igraph = "Graph.isomorphic"
 networkx = "is_isomorphic"
+
 [[rows]]
-name = "Patterns in SQL"
-ursa = "GRAPH_TABLE"
-duckpgq = "GRAPH_TABLE"
+name = "Updates a result as edges change"
+networkit = "centrality.DynBetweenness"
+
 [[rows]]
-name = "Reads Parquet directly"
-ursa = "read_parquet"
-duckpgq = "read_parquet"
+name = "Planarity test"
+networkx = "check_planarity"
+
+[[rows]]
+name = "Paths in time order"
+ursa = "earliest_arrival"

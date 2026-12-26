@@ -7,12 +7,13 @@ board.toml says what is on the page and which committed report each part comes
 from; coverage.toml says which tool offers what. This script copies the numbers
 out of the reports and refuses:
 
-- a speed table whose graphs ran on different machines or versions;
-- an answer that was not checked, or did not agree with Ursa's;
+- graphs that ran on different machines or versions of Ursa;
+- a report with a task or a tool that board.toml leaves out, so no result can be
+  dropped quietly;
 - a function Ursa's reference does not have.
 
-A tool that has no such algorithm, or was not run, is shown as that, never as a
-blank. Standard library only (Python 3.11 or later).
+A tool that has no such algorithm, was not run, or gave another answer is shown
+as that, never as a blank. Standard library only (Python 3.11 or later).
 """
 
 from __future__ import annotations
@@ -61,8 +62,22 @@ def one(pattern: str, text: str, what: str) -> str:
     return m[1]
 
 
+def times(cell: str | None) -> dict:
+    """One cell of a report: `loaded (files)` in seconds, or why there is none."""
+    if cell is None:
+        return {"status": "not run"}
+    if m := re.fullmatch(r"([\d.]+)(?: \(([\d.]+)\))?", cell):
+        found = {"status": "ok", "loaded": float(m[1])}
+        # GAP reads a file format of its own, so it has no time from files.
+        return found | ({"files": float(m[2])} if m[2] else {})
+    status = cell.strip("*")
+    if status not in {"unsupported", "timeout", "memory", "error"}:
+        raise BoardError(f"cannot read {cell!r}")
+    return {"status": status}
+
+
 def speed(graph: dict, tasks: list[dict], tools: list[dict], text: str) -> dict:
-    """One graph's table: seconds from files to answer, each answer checked."""
+    """One graph: every task and tool, on both clocks, each answer checked."""
     where = graph["id"]
     timed = checked = None
     for t in tables(text):
@@ -72,40 +87,60 @@ def speed(graph: dict, tasks: list[dict], tools: list[dict], text: str) -> dict:
             checked = {r["Algorithm"]: r for r in t}
     if not timed or not checked:
         raise BoardError(f"{where}: the report needs a table of times and one of checks")
+    if odd := set(timed) - {t["id"] for t in tasks}:
+        # A task that ran and is not shown would be a hidden result.
+        raise BoardError(f"{where}: the report has tasks the board leaves out: {sorted(odd)}")
+    ids = [t["id"] for t in tools]
+    ran = {c for r in timed.values() for c in r} - {"Algorithm", "Threads"}
+    if odd := ran - set(ids):
+        raise BoardError(f"{where}: the report has tools the board leaves out: {sorted(odd)}")
     rows = {}
     for task in (t["id"] for t in tasks):
         rows[task] = {}
-        for tool in (t["id"] for t in tools):
-            cell = timed.get(task, {}).get(tool)
-            if cell is None:
-                rows[task][tool] = {"status": "not run"}
-                continue
-            m = re.fullmatch(r"[\d.]+ \(([\d.]+)\)", cell)
-            if not m:
-                status = cell.strip("*")
-                if status not in {"unsupported", "timeout", "memory", "error"}:
-                    raise BoardError(f"{where}, {task}, {tool}: cannot read {cell!r}")
-                rows[task][tool] = {"status": status}
-                continue
-            if tool != "ursa":
-                verdict = checked.get(task, {}).get(tool, "missing")
+        for tool in ids:
+            cell = times(timed.get(task, {}).get(tool))
+            if cell["status"] == "ok" and tool != "ursa":
+                verdict = checked.get(task, {}).get(tool, "no check")
                 if not verdict.startswith("pass"):
-                    raise BoardError(f"{where}, {task}, {tool}: the answer's check is {verdict!r}")
-            rows[task][tool] = {"status": "ok", "seconds": float(m[1])}
-    nodes, edges = re.search(r"\(([\d,]+) nodes, ([\d,]+) stored edges\)", text).groups()
+                    cell = {"status": "disagreed"}
+            rows[task][tool] = cell
+    size = re.search(r"([\d,]+) nodes, ([\d,]+) stored edges \((directed|undirected)", text)
+    if not size:
+        raise BoardError(f"{where}: the graph's size is not in the report")
+    nodes, stored = (int(n.replace(",", "")) for n in size.groups()[:2])
     return {
-        "id": where,
-        "what": graph["what"],
-        "nodes": int(nodes.replace(",", "")),
-        "edges": int(edges.replace(",", "")),
-        "report": graph["report"],
+        **{k: graph[k] for k in ("id", "kind", "what", "report")},
+        "nodes": nodes,
+        # An undirected edge is stored both ways: count it once.
+        "edges": stored if size[3] == "directed" else stored // 2,
+        "directed": size[3] == "directed",
         "rows": rows,
     }
+
+
+def patterns(spec: dict, text: str) -> dict:
+    """The pattern queries: seconds per query for each tool that ran it."""
+    rows = [r for t in tables(text) for r in t if "Question" in r and "duckpgq" in r]
+    found = []
+    for r in rows:
+        cells = {}
+        for tool in spec["tools"]:
+            if (cell := r[tool]) == "-":
+                cells[tool] = {"status": "not run"}
+                continue
+            if tool != "ursa" and f"{tool} pass" not in r["checked against Ursa"]:
+                raise BoardError(f"patterns, {r['Question']}, {tool}: the answer did not pass")
+            cells[tool] = {"status": "ok", "seconds": float(cell.split(" / ")[0])}
+        # A query only one of the tools ran compares nothing.
+        if sum(c["status"] == "ok" for c in cells.values()) > 1:
+            found.append(cells)
+    return {"report": spec["report"], "queries": found}
 
 
 def files(spec: dict, text: str) -> dict:
     (table,) = tables(text)
     first, *names = table[0]
+    names.sort(key=str.lower)  # by name, like every table on the page
     by = {r[first]: r for r in table}
     if set(list(by["Same answers as Ursa"].values())[1:]) != {"yes"}:
         raise BoardError("files: the tools' answers differ")
@@ -113,22 +148,6 @@ def files(spec: dict, text: str) -> dict:
         {"label": r["label"], "values": [by[r["column"]][n] for n in names]} for r in spec["rows"]
     ]
     return {"task": spec["task"], "report": spec["report"], "tools": names, "rows": rows}
-
-
-def scale(spec: dict, text: str) -> dict:
-    section = text.split(spec["section"], 1)[1].split("\n### ", 1)[0]
-    steps = {r["Step"]: r for t in tables(section) for r in t if "Step" in r}
-    build, rank = steps["build_g"], steps["pagerank_g"]
-    if build["Check"] != "pass":
-        raise BoardError("scale: the index build's check did not pass")
-    return {
-        "graph": spec["graph"],
-        "edges": int(build["Answer"].strip("`").split(",")[1]),
-        "machine": one(r"^\| Machine \| ([\w.]+):", text, "machine"),
-        "build_seconds": float(build["Round 10 s"]),
-        "pagerank_seconds": float(rank["Round 10 s"]),
-        "report": spec["report"],
-    }
 
 
 def coverage(rows: list[dict], tools: list[dict], reference: str) -> list[dict]:
@@ -167,8 +186,8 @@ def build(root: Path = ROOT) -> dict:
         "tasks": spec["tasks"],
         "graphs": graphs,
         "coverage": coverage(cover, spec["tools"], read(REFERENCE)),
+        "patterns": patterns(spec["patterns"], read(spec["patterns"]["report"])),
         "files": files(spec["files"], read(spec["files"]["report"])),
-        "scale": scale(spec["scale"], read(spec["scale"]["report"])),
     }
 
 

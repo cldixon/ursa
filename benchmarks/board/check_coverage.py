@@ -4,7 +4,8 @@
 
 Needs networkx, igraph, networkit and duckdb at the versions in
 usecases/_engines/pins.toml, and DuckDB's extension host for DuckPGQ. It proves
-that a name listed exists; a missing one listed as missing is for a person to judge.
+that a name listed exists; whether a tool really lacks what is left blank is for a
+person to judge. GAP's names are its programs, and are not checked.
 """
 
 from __future__ import annotations

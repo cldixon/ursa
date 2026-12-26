@@ -9,6 +9,7 @@ import DocsNav from "../../components/DocsNav.astro";
 import ThemeToggle from "../../components/ThemeToggle.astro";
 import { GITHUB_URL } from "../../consts";
 import "../../styles/benchmarks.css";
+import { type Cell, type Grid, heat, ratio, renderGrid, size, summarize, type Test, testsOf, type View } from "../../board";
 import board from "../../../../benchmarks/board/board.json";
 
 export function getStaticPaths() {
@@ -16,33 +17,42 @@ export function getStaticPaths() {
 	return shown ? [{ params: { page: undefined } }] : [];
 }
 
-type Cell = { status: string; seconds?: number };
-
 const preview = board.status !== "published";
 const title = "Benchmarks";
-const description = "How Ursa compares with other graph tools, from a file on disk to an answer.";
+const description = "How graph tools compare, Ursa among them, by tool, graph and task.";
 const source = (path: string) => `${GITHUB_URL}/blob/main/${path}`;
 
-const count = (n: number) => n.toLocaleString("en-US");
-const millions = (n: number) => `${(n / 1e6).toFixed(1).replace(/\.0$/, "")} million`;
-const seconds = (n: number) => (n < 10 ? n.toFixed(1) : Math.round(n).toLocaleString("en-US"));
-const times = (n: number) => (n < 10 ? n.toFixed(1) : String(Math.round(n)));
-const WORDS: Record<string, string> = {
-	unsupported: "not offered",
-	timeout: "timed out",
-	memory: "out of memory",
-	error: "failed",
-};
+// The grid: the tools that ran on the shared graphs, in alphabetical order.
+const graphs = board.graphs as unknown as Grid["graphs"];
+const onGrid = (tool: string) =>
+	graphs.some((g) => Object.values(g.rows).some((row) => row[tool].status !== "not run"));
+const grid: Grid = { tasks: board.tasks, graphs, tools: board.tools.filter((t) => onGrid(t.id)) };
 
-const graphs = board.graphs.map((graph) => ({
-	...graph,
-	tasks: board.tasks.map((task) => {
-		const row = (graph.rows as Record<string, Record<string, Cell>>)[task.id];
-		const fastest = Math.min(...Object.values(row).flatMap((c) => (c.seconds === undefined ? [] : [c.seconds])));
-		return { ...task, cells: board.tools.map((tool) => ({ ...row[tool.id], fastest })) };
-	}),
-}));
-const { scale, files } = board;
+// The summary's columns, each a list of tests every tool in it is held to.
+const queries = (board.patterns.queries as unknown as Record<string, Cell & { seconds?: number }>[]).map(
+	(q): Test => Object.fromEntries(Object.entries(q).flatMap(([t, c]) => (c.seconds === undefined ? [] : [[t, c.seconds]]))),
+);
+const columns = [
+	{ name: "Graph loaded", says: "with the graph loaded", tests: testsOf(grid, "loaded") },
+	{ name: "From files", says: "from files to answer", tests: testsOf(grid, "files") },
+	{ name: "Pattern queries", says: "on pattern queries", tests: queries },
+];
+// The story, from the numbers: who is fastest most often, and how Ursa does there.
+const story = columns.map((column) => {
+	const of = (tool: string) => summarize(column.tests, tool);
+	const [lead] = board.tools.toSorted((a, b) => (of(b.id)?.first ?? 0) - (of(a.id)?.first ?? 0));
+	const ursa = lead.id === "ursa" ? "" : ` (Ursa in ${of("ursa")?.first ?? 0})`;
+	return `${column.says}, ${lead.name} is fastest in ${of(lead.id)?.first} of ${column.tests.length} tests${ursa}`;
+});
+
+// How far the smallest graph moves the summary.
+const loadedOn = (tool: string) => (on: Grid["graphs"]) =>
+	summarize(testsOf({ ...grid, graphs: on }, "loaded"), tool)!.typical;
+const [gap, ours] = [loadedOn("gap"), loadedOn("ursa")];
+
+const first: View = { clock: "loaded", rows: "tasks", pick: "all", tools: grid.tools.map((t) => t.id) };
+const { files, coverage } = board;
+const covered = board.tools.filter((t) => coverage.some((r) => (r.tools as Record<string, string | null>)[t.id]));
 ---
 
 <StarlightPage
@@ -62,78 +72,126 @@ const { scale, files } = board;
 >
 	<div class="board not-content">
 		{preview && <p class="board-preview"><strong>Preview.</strong> {board.note}</p>}
-		<p class="board-lead">{description} The fastest tool in each row is highlighted, whichever it is.</p>
-
-		<section aria-labelledby="speed">
-			<h2 id="speed">Speed</h2>
-			<p>Seconds from files to answer. The smaller number is how many times longer than the fastest.</p>
-			<div class="board-graphs">
-				{
-					graphs.map((graph, i) => (
-						<>
-							<input type="radio" name="graph" id={`graph-${i}`} checked={i === 0} />
-							<label for={`graph-${i}`}>
-								{graph.id}
-								<span>
-									{millions(graph.edges)} {graph.what}
-								</span>
-							</label>
-						</>
-					))
-				}
-				{
-					graphs.map((graph) => (
-						<div class="board-scroll" role="region" aria-label={`Speed on ${graph.id}`} tabindex="0">
-							<table>
-								<thead>
-									<tr>
-										<th scope="col">Task</th>
-										{board.tools.map((tool) => (
-											<th scope="col">{tool.name}</th>
-										))}
-									</tr>
-								</thead>
-								<tbody>
-									{graph.tasks.map((task) => (
-										<tr>
-											<th scope="row">{task.name}</th>
-											{task.cells.map((cell) =>
-												cell.seconds === undefined ? (
-													<td class="none">{WORDS[cell.status] ?? cell.status}</td>
-												) : (
-													<td class:list={{ fastest: cell.seconds === cell.fastest }}>
-														{seconds(cell.seconds)}
-														<small>{cell.seconds === cell.fastest ? "fastest" : `${times(cell.seconds / cell.fastest)}×`}</small>
-													</td>
-												),
-											)}
-										</tr>
-									))}
-								</tbody>
-							</table>
-						</div>
-					))
-				}
+		<section aria-labelledby="glance">
+			<h2 id="glance">At a glance</h2>
+			<p class="board-lead">
+				{new Set(story.map((s) => s.split(" is fastest")[0].split(", ")[1])).size > 1 && "No tool is fastest at everything. "}
+				{story.map((s) => `${s[0].toUpperCase()}${s.slice(1)}.`).join(" ")}
+			</p>
+			<div class="board-scroll" role="region" aria-label="Summary" tabindex="0">
+				<table class="heat glance">
+					<thead>
+						<tr>
+							<th scope="col">Tool</th>
+							{columns.map((column) => <th scope="col">{column.name}</th>)}
+						</tr>
+					</thead>
+					<tbody>
+						{
+							board.tools.map((tool) => (
+								<tr>
+									<th scope="row">
+										{tool.name}
+										<small>{tool.what}</small>
+									</th>
+									{columns.map((column) => {
+										const s = summarize(column.tests, tool.id);
+										return s ? (
+											<td class="timed" style={heat(s.typical)}>
+												{ratio(s.typical)}
+												<small>
+													<span>fastest in</span> {s.first} of {s.ran}
+												</small>
+											</td>
+										) : (
+											<td class="none">–</td>
+										);
+									})}
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
 			</div>
+			<details>
+				<summary>How the summary is calculated</summary>
+				<ol>
+					<li>A test is one task on one graph, or one pattern query, that at least two tools finished.</li>
+					<li>In each test, every tool's time is divided by the time of the fastest tool, whichever it is.</li>
+					<li>
+						The large number is the typical result: the geometric mean over the tests that tool finished. 1.0× would
+						mean fastest every time, and 2.0× twice as long as the fastest.
+					</li>
+					<li>
+						Tools are listed by name. They did not all finish the same tests, so read the number together with its count.
+						Slow tools were left out of the largest graphs, which can flatter them.
+					</li>
+				</ol>
+			</details>
+		</section>
+
+		<section aria-labelledby="explore">
+			<h2 id="explore">By tool, graph and task</h2>
+			<p id="says" aria-live="polite"></p>
+			<form class="board-controls" id="controls" hidden>
+				<fieldset>
+					<legend>Clock</legend>
+					<label><input type="radio" name="clock" value="loaded" checked />Graph loaded</label>
+					<label><input type="radio" name="clock" value="files" />From files</label>
+				</fieldset>
+				<fieldset>
+					<legend>Rows</legend>
+					<label><input type="radio" name="rows" value="tasks" checked />Tasks</label>
+					<label><input type="radio" name="rows" value="graphs" />Graphs</label>
+				</fieldset>
+				<label class="pick">
+					<span>Graph</span>
+					<select name="pick"><option value="all">All graphs</option></select>
+				</label>
+				<fieldset class="tools">
+					<legend>Tools</legend>
+					{
+						grid.tools.map((tool) => (
+							<label>
+								<input type="checkbox" name="tools" value={tool.id} checked />
+								{tool.name}
+							</label>
+						))
+					}
+				</fieldset>
+			</form>
+			<div class="board-scroll heat" id="grid" role="region" aria-label="Results" tabindex="0" set:html={renderGrid(grid, first)} />
+			<details>
+				<summary>The graphs</summary>
+				<ul>
+					{
+						graphs.map((g) => (
+							<li>
+								<strong>{g.id}</strong>: {g.what}. {size(g.nodes)} nodes, {size(g.edges)} edges.
+							</li>
+						))
+					}
+				</ul>
+			</details>
 		</section>
 
 		<section aria-labelledby="coverage">
 			<h2 id="coverage">Coverage</h2>
-			<p>What each tool offers out of the box. One example stands for each kind of work.</p>
+			<p>What each tool offers out of the box. The first six rows are tasks most of them share. Each of the last five is something one general tool is known for.</p>
 			<div class="board-scroll" role="region" aria-label="Coverage" tabindex="0">
 				<table class="coverage">
 					<thead>
 						<tr>
 							<th scope="col">Kind of work</th>
-							{board.tools.map((tool) => <th scope="col">{tool.name}</th>)}
+							{covered.map((tool) => <th scope="col">{tool.name}</th>)}
 						</tr>
 					</thead>
 					<tbody>
 						{
-							board.coverage.map((row) => (
+							coverage.map((row) => (
 								<tr>
 									<th scope="row">{row.name}</th>
-									{board.tools.map((tool) => {
+									{covered.map((tool) => {
 										const name = (row.tools as Record<string, string | null>)[tool.id];
 										return name ? (
 											<td title={name}>
@@ -157,7 +215,7 @@ const { scale, files } = board;
 
 		<section aria-labelledby="files">
 			<h2 id="files">Files to answer</h2>
-			<p>{files.task}</p>
+			<p>One example of the work around an algorithm, chosen by us. {files.task}</p>
 			<div class="board-scroll" role="region" aria-label="Files to answer" tabindex="0">
 				<table>
 					<thead>
@@ -179,50 +237,112 @@ const { scale, files } = board;
 			</div>
 		</section>
 
-		<section aria-labelledby="scale">
-			<h2 id="scale">Scale</h2>
-			<p>
-				On one rented 16-core server ({scale.machine}), Ursa indexes {scale.graph}, {count(scale.edges)} edges, in {
-					Math.round(scale.build_seconds)
-				} seconds and then ranks every account with PageRank in {Math.round(scale.pagerank_seconds)} seconds.
-			</p>
-		</section>
-
-		<details>
-			<summary>How this is measured</summary>
+		<section aria-labelledby="method">
+			<h2 id="method">How this is kept fair</h2>
 			<ul>
 				<li>
-					Speed was measured on {board.date} on {board.host}, with {board.ursa}. Every tool had four threads.
+					<strong>No home advantage.</strong> The yardstick is the fastest tool in each test, never Ursa. Every task and
+					graph that was run is shown, including the ones Ursa loses.
 				</li>
-				<li>Every answer in the speed table was checked against Ursa's. One that disagreed would stop this page from being built.</li>
-				{
-					preview && (
-						<li>
-							The clocks are not equal yet. Ursa reads Parquet; the libraries read arrays prepared for them, and that
-							preparation is not counted.
-						</li>
-					)
-				}
-				{
-					preview && (
-						<li>
-							NetworkX, DuckPGQ and the pattern query have not been run on these graphs. On other pattern queries, DuckPGQ
-							and plain DuckDB have been faster than Ursa.
-						</li>
-					)
-				}
 				<li>
-					Reports:{" "}
-					{board.graphs.map((graph) => (
-						<>
-							<a href={source(graph.report)}>{graph.id}</a>,{" "}
-						</>
-					))}
-					<a href={source(files.report)}>files to answer</a>, <a href={source(scale.report)}>scale</a>.
+					<strong>Two clocks.</strong> "Graph loaded" times the algorithm alone. "From files" adds reading the data and
+					building the graph. GAP reads only a format of its own, so it has no time from files.
+				</li>
+				<li>
+					<strong>Same machine, same limits.</strong> {board.host}, with four threads allowed. igraph and NetworkX mostly
+					use one.
+				</li>
+				<li>
+					<strong>Same answers.</strong> Each answer is compared with Ursa's, and a tool that disagreed would be marked.
+					Independent answers are published for three of these tasks on two of the graphs, and Ursa's{" "}
+					<a href={source("usecases/standard-graphs/README.md")}>match those</a>.
 				</li>
 			</ul>
-		</details>
+			{
+				preview && (
+					<>
+						<h3>Not fair yet</h3>
+						<ul>
+							<li>
+								Each test ran once, on a machine shared with other work, and one stall on a tiny graph can swing a result.
+								Without {graphs[0].id}, the smallest graph, GAP's typical result with the graph loaded goes from{" "}
+								{ratio(gap(graphs))} to {ratio(gap(graphs.slice(1)))}, and Ursa's from {ratio(ours(graphs))} to{" "}
+								{ratio(ours(graphs.slice(1)))}.
+							</li>
+							<li>
+								From files, the libraries read arrays prepared for them, and that work is not counted. This favours them
+								over Ursa, which reads Parquet.
+							</li>
+							<li>
+								On pattern queries, Ursa's time includes starting up and reading Parquet, while DuckDB and DuckPGQ had
+								their tables loaded. This favours them too.
+							</li>
+							<li>DuckDB and DuckPGQ have not been run on the six graphs. NetworkX was run only on the two smallest.</li>
+						</ul>
+					</>
+				)
+			}
+			<p class="board-sources">
+				Measured on {board.date} with {board.ursa}. Reports:{" "}
+				{board.graphs.map((g) => <><a href={source(g.report)}>{g.id}</a>,{" "}</>)}
+				<a href={source(board.patterns.report)}>pattern queries</a>, <a href={source(files.report)}>files to answer</a>.
+			</p>
+		</section>
 	</div>
+	<script is:inline type="application/json" id="board-data" set:html={JSON.stringify(grid).replaceAll("<", "\\u003c")} />
+	<script>
+		import { type Clock, type Grid, renderGrid, size, type View } from "../../board";
+
+		const grid: Grid = JSON.parse(document.getElementById("board-data")!.textContent!);
+		const form = document.getElementById("controls") as HTMLFormElement;
+		const table = document.getElementById("grid")!;
+		const says = document.getElementById("says")!;
+		const pick = form.elements.namedItem("pick") as HTMLSelectElement;
+		const value = (name: string) => String(new FormData(form).get(name));
+
+		/** The list to pick from is the axis the rows are not. */
+		function fill(chosen = "all") {
+			const byTask = value("rows") === "tasks";
+			const items = byTask
+				? grid.graphs.map((g) => new Option(`${g.id} (${g.kind.toLowerCase()}, ${size(g.edges)} edges)`, g.id))
+				: grid.tasks.map((t) => new Option(t.name, t.id));
+			pick.replaceChildren(new Option(byTask ? "All graphs" : "All tasks", "all"), ...items);
+			pick.previousElementSibling!.textContent = byTask ? "Graph" : "Task";
+			pick.value = chosen;
+		}
+		function draw() {
+			const view: View = {
+				clock: value("clock") as Clock,
+				rows: value("rows") as View["rows"],
+				pick: pick.value,
+				tools: new FormData(form).getAll("tools").map(String),
+			};
+			table.innerHTML = renderGrid(grid, view);
+			const other = view.rows === "tasks" ? "graphs" : "tasks";
+			says.textContent =
+				view.pick === "all"
+					? `Typical time over all ${other}, where 1.0× is always the fastest tool. The count is the tests a tool finished. Select a row to see its times.`
+					: "Time for each tool, and how many times longer than the fastest.";
+		}
+		form.addEventListener("change", (event) => {
+			if ((event.target as HTMLInputElement).name === "rows") fill();
+			draw();
+		});
+		form.addEventListener("submit", (event) => event.preventDefault());
+		// A row of the overview opens it: the other axis becomes the rows.
+		table.addEventListener("click", (event) => {
+			const id = (event.target as Element).closest<HTMLElement>("[data-open]")?.dataset.open;
+			if (!id) return;
+			const to = value("rows") === "tasks" ? "graphs" : "tasks";
+			form.querySelector<HTMLInputElement>(`input[name="rows"][value="${to}"]`)!.checked = true;
+			fill(id);
+			draw();
+			pick.focus();
+		});
+		form.hidden = false;
+		fill();
+		draw();
+	</script>
 	<div class="board-foot not-content print:hidden">
 		<div class="md:sl-hidden"><DocsNav /></div>
 		<ThemeToggle />

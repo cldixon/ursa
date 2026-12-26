@@ -5,7 +5,7 @@
 	--sl-content-width: 52rem;
 }
 
-.board > :is(section, details) {
+.board > section {
 	margin-top: 3.5rem;
 }
 .board h2 {
@@ -22,7 +22,6 @@
 	color: var(--ursa-muted);
 }
 .board .board-lead {
-	margin-top: 1.25rem;
 	color: var(--ursa-fg);
 }
 .board .board-preview {
@@ -79,13 +78,6 @@
 	font-size: var(--ursa-text-label);
 	white-space: nowrap;
 }
-.board .fastest,
-.board .fastest small {
-	color: var(--ursa-link);
-}
-.board .fastest {
-	font-weight: 600;
-}
 .board .none {
 	white-space: nowrap;
 	color: var(--ursa-muted);
@@ -101,64 +93,150 @@
 	vertical-align: -3px;
 }
 
-/* The graph switch: radios, so it works without a script. */
-.board-graphs {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 0.5rem;
-	margin-top: 1rem;
-}
-.board-graphs input {
-	position: absolute;
-	opacity: 0;
-}
-.board-graphs label {
-	padding: 0.375rem 0.875rem;
-	border: 1px solid var(--ursa-rule);
-	border-radius: var(--ursa-radius-sm);
-	color: var(--ursa-fg);
-	font-size: var(--ursa-text-small);
-	line-height: var(--ursa-leading-small);
+/* A cell is tinted by how near the fastest it is, the same for every tool. */
+.board .heat .timed {
+	border-inline-start: 3px solid var(--ursa-bg);
+	background: color-mix(in srgb, var(--ursa-primary) calc(var(--heat) * 0.45), var(--ursa-bg));
 	font-weight: 500;
-	cursor: pointer;
 }
-.board-graphs label span {
+.board .heat :is(th, td) {
+	padding-inline: 0.75rem;
+}
+.board .heat tr > :first-child {
+	padding-inline-start: 0;
+}
+.board .heat .timed small {
+	color: inherit;
+	font-weight: 400;
+	opacity: 0.85;
+}
+.board tbody th small {
 	display: block;
 	color: var(--ursa-muted);
 	font-size: var(--ursa-text-label);
-	font-weight: 400;
 }
-.board-graphs input:checked + label {
+.board tbody th button {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--ursa-link);
+	font: inherit;
+	text-align: start;
+	text-decoration: underline;
+	text-underline-offset: 0.18em;
+	cursor: pointer;
+}
+
+.board-controls {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: end;
+	gap: 0.75rem 1.5rem;
+	margin-top: 1.25rem;
+	font-size: var(--ursa-text-small);
+}
+.board-controls[hidden] {
+	display: none;
+}
+.board-controls fieldset {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.375rem;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+.board-controls :is(legend, .pick span) {
+	display: block;
+	margin-bottom: 0.25rem;
+	padding: 0;
+	color: var(--ursa-muted);
+	font-size: var(--ursa-text-label);
+}
+.board-controls :is(fieldset label, select) {
+	padding: 0.375rem 0.75rem;
+	border: 1px solid var(--ursa-rule);
+	border-radius: var(--ursa-radius-sm);
+	background: var(--ursa-bg);
+	color: var(--ursa-muted);
+	font: inherit;
+	line-height: 1.4;
+	cursor: pointer;
+}
+.board-controls select {
+	max-width: 100%;
+	color: var(--ursa-fg);
+}
+.board-controls input {
+	position: absolute;
+	opacity: 0;
+}
+.board-controls label:has(input) {
+	position: relative;
+}
+.board-controls label:has(input:checked) {
 	border-color: var(--ursa-link);
+	color: var(--ursa-fg);
 }
-.board-graphs input:focus-visible + label {
+.board-controls :is(label:has(input:focus-visible), select:focus-visible) {
 	outline: 2px solid var(--ursa-link);
 	outline-offset: 2px;
-}
-.board-graphs .board-scroll {
-	display: none;
-	flex: 1 0 100%;
-	min-width: 0;
-	max-width: 100%;
-}
-.board-graphs:has(#graph-0:checked) .board-scroll:nth-of-type(1),
-.board-graphs:has(#graph-1:checked) .board-scroll:nth-of-type(2) {
-	display: block;
 }
 
 .board summary {
 	color: var(--ursa-fg);
-	font-weight: 600;
+	font-size: var(--ursa-text-small);
+	font-weight: 500;
 	cursor: pointer;
 }
-.board details ul {
+.board section details {
+	margin-top: 1rem;
+}
+.board :is(ul, ol) {
+	max-width: 42rem;
 	margin: 0.75rem 0 0;
 	padding-inline-start: 1.25rem;
 	color: var(--ursa-muted);
 	font-size: var(--ursa-text-small);
+	line-height: 1.55;
 }
-.board details li + li {
+.board li + li {
 	margin-top: 0.5rem;
+}
+.board strong {
+	color: var(--ursa-fg);
+	font-weight: 600;
+}
+.board h3 {
+	margin: 1.5rem 0 0;
+	color: var(--ursa-fg);
+	font-size: 1rem;
+	font-weight: 600;
+}
+.board .board-sources {
+	margin-top: 1.5rem;
+	font-size: var(--ursa-text-small);
+}
+
+/* A phone shows the whole summary at once: no tool's best or worst column is
+   off the screen. */
+@media (max-width: 40rem) {
+	.board .glance :is(th, td) {
+		padding-inline: 0.375rem;
+	}
+	.board .glance tr > :first-child {
+		min-width: 0;
+		padding-inline-start: 0;
+	}
+	.board .glance :is(td small, thead th) {
+		white-space: normal;
+	}
+	.board .glance td small span {
+		display: block;
+	}
+	.board .glance tbody th small {
+		display: none;
+	}
 }
 
 .board-foot {

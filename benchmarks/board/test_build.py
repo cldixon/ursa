@@ -9,12 +9,14 @@ import build
 
 TASKS = [{"id": "pagerank"}, {"id": "pattern"}]
 TOOLS = [{"id": "ursa"}, {"id": "igraph"}, {"id": "networkx"}]
-GRAPH = {"id": "g", "what": "a graph", "report": "r.md"}
-REPORT = """## g (10 nodes, 1,200 stored edges)
+GRAPH = {"id": "g", "kind": "Test", "what": "a graph", "report": "r.md"}
+REPORT = """## g
 
 | Algorithm | Threads | ursa | igraph |
 |---|---:|---:|---:|
 | pagerank | 4 | 0.5 (1.5) | {time} |
+
+- Graph: 10 nodes, 1,200 stored edges (undirected, each edge both ways)
 
 | Algorithm | igraph |
 |---|---|
@@ -23,25 +25,36 @@ REPORT = """## g (10 nodes, 1,200 stored edges)
 
 
 class Speed(unittest.TestCase):
-    def rows(self, time="2.0 (3.0)", check="pass: exact"):
-        return build.speed(GRAPH, TASKS, TOOLS, REPORT.format(time=time, check=check))["rows"]
+    def graph(self, time="2.0 (3.0)", check="pass: exact", tasks=TASKS, tools=TOOLS):
+        return build.speed(GRAPH, tasks, tools, REPORT.format(time=time, check=check))
 
-    def test_takes_the_time_from_files_to_answer(self):
-        r = self.rows()["pagerank"]
-        self.assertEqual(r["ursa"], {"status": "ok", "seconds": 1.5})
-        self.assertEqual(r["igraph"], {"status": "ok", "seconds": 3.0})
+    def test_both_clocks(self):
+        r = self.graph()["rows"]["pagerank"]
+        self.assertEqual(r["ursa"], {"status": "ok", "loaded": 0.5, "files": 1.5})
+        self.assertEqual(r["igraph"], {"status": "ok", "loaded": 2.0, "files": 3.0})
+        only = self.graph(time="2.0")["rows"]["pagerank"]["igraph"]
+        self.assertEqual(only, {"status": "ok", "loaded": 2.0})
 
-    def test_what_did_not_run_says_so(self):
-        r = self.rows(time="unsupported", check="unsupported")
+    def test_an_undirected_edge_counts_once(self):
+        self.assertEqual(self.graph()["edges"], 600)
+
+    def test_what_has_no_time_says_why(self):
+        r = self.graph(time="unsupported", check="unsupported")["rows"]
         self.assertEqual(r["pagerank"]["igraph"], {"status": "unsupported"})
         self.assertEqual(r["pagerank"]["networkx"], {"status": "not run"})
         self.assertEqual(r["pattern"]["ursa"], {"status": "not run"})
+        r = self.graph(check="FAIL: 3 rows differ")["rows"]
+        self.assertEqual(r["pagerank"]["igraph"], {"status": "disagreed"})
 
-    def test_refuses_a_wrong_answer_and_a_cell_it_cannot_read(self):
+    def test_no_result_is_left_out_quietly(self):
         with self.assertRaises(build.BoardError):
-            self.rows(check="FAIL: 3 rows differ")
+            self.graph(tasks=TASKS[1:])
         with self.assertRaises(build.BoardError):
-            self.rows(time="soon")
+            self.graph(tools=TOOLS[:1])
+
+    def test_refuses_a_cell_it_cannot_read(self):
+        with self.assertRaises(build.BoardError):
+            self.graph(time="soon")
 
 
 class Coverage(unittest.TestCase):
