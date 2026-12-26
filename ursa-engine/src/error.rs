@@ -91,6 +91,10 @@ pub mod matched {
     /// (`could not find config namespace for key "threads"`). `ursa-sql`
     /// names the prefixes Ursa's settings have.
     pub const UNKNOWN_SETTING: &str = "could not find config namespace for key";
+
+    /// In DataFusion's error for memory past `datafusion.runtime.memory_limit`
+    /// (`Failed to allocate additional 24.0 MB for HashJoinInput[0] with …`).
+    pub const MEMORY_LIMIT: &str = "Failed to allocate additional";
 }
 
 /// `location`, an object store location, as the local path the user wrote
@@ -118,6 +122,12 @@ pub(crate) const CSV_COLUMNS_HINT: &str = "a header that names a column twice gi
      too few. To name the columns yourself, write read_csv(path, columns => {'a': 'BIGINT', 'b': 'VARCHAR'}), \
      with every column in the file's order (and header => false if the file has no header)";
 
+/// What to do about a query that needs more memory than the session may take
+/// and cannot, or not entirely, spill to disk (URSA-231).
+const MEMORY_LIMIT_HINT: &str = "the query needs more memory than \
+     datafusion.runtime.memory_limit allows; SHOW says the limit, by default 80% of the memory \
+     there is, and SET datafusion.runtime.memory_limit = '16G' raises it";
+
 /// The message to show a user for `err`: what went wrong, without the names of
 /// the internal error types it passed through.
 pub fn user_message(err: &DataFusionError) -> String {
@@ -127,6 +137,9 @@ pub fn user_message(err: &DataFusionError) -> String {
     }
     if message.contains(matched::CSV_FIELD_COUNT) && !message.contains(CSV_COLUMNS_HINT) {
         return format!("{message}; {CSV_COLUMNS_HINT}");
+    }
+    if message.contains(matched::MEMORY_LIMIT) && !message.contains(MEMORY_LIMIT_HINT) {
+        return format!("{message}\nhint: {MEMORY_LIMIT_HINT}");
     }
     message
 }
@@ -245,6 +258,7 @@ mod tests {
 
     use datafusion::common::tree_node::Transformed;
     use datafusion::common::DFSchema;
+    use datafusion::execution::memory_pool::{GreedyMemoryPool, MemoryConsumer, MemoryPool};
     use datafusion::logical_expr::{EmptyRelation, LogicalPlan};
     use datafusion::optimizer::{Optimizer, OptimizerConfig, OptimizerContext, OptimizerRule};
     use datafusion::prelude::SessionContext;
@@ -252,6 +266,15 @@ mod tests {
     use datafusion::sql::sqlparser::tokenizer::Tokenizer;
 
     use super::*;
+
+    #[test]
+    fn datafusion_still_words_the_memory_limit_the_same() {
+        let pool: Arc<dyn MemoryPool> = Arc::new(GreedyMemoryPool::new(10));
+        let held = MemoryConsumer::new("a join").register(&pool);
+        let message = user_message(&held.try_grow(11).unwrap_err());
+        assert!(message.contains(matched::MEMORY_LIMIT), "{message}");
+        assert!(message.ends_with(MEMORY_LIMIT_HINT), "{message}");
+    }
 
     /// An optimizer rule that always fails.
     #[derive(Debug)]
