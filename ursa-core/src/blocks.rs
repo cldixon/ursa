@@ -186,6 +186,25 @@ impl Blocks {
         self.map_mut(out, f);
     }
 
+    /// [`Blocks::for_each_mut`] where each item has `width` places in `out`,
+    /// end to end.
+    pub(crate) fn for_each_rows_mut<T: Send>(
+        &self,
+        out: &mut [T],
+        width: usize,
+        f: impl Fn(Range<usize>, &mut [T]) + Sync + Send,
+    ) {
+        assert_eq!(out.len(), self.bounds.last().unwrap() * width);
+        let mut pieces = Vec::with_capacity(self.bounds.len() - 1);
+        let mut rest = out;
+        for r in self.ranges() {
+            let (piece, tail) = rest.split_at_mut(r.len() * width);
+            pieces.push((r, piece));
+            rest = tail;
+        }
+        for_each_task(pieces, |(r, piece)| f(r, piece));
+    }
+
     /// [`Blocks::for_each_mut`], the results in block order.
     pub(crate) fn map_mut<T: Send, R: Send>(
         &self,
@@ -292,6 +311,13 @@ mod tests {
                 }
             });
             assert_eq!(got, (0..n).map(|i| i * 2).collect::<Vec<_>>());
+            let mut rows = vec![0; n * 3];
+            b.for_each_rows_mut(&mut rows, 3, |r, piece| {
+                for (row, i) in piece.chunks_mut(3).zip(r) {
+                    row.fill(i);
+                }
+            });
+            assert_eq!(rows, (0..n * 3).map(|i| i / 3).collect::<Vec<_>>());
             let list: Vec<usize> = (0..n).collect();
             assert_eq!(b.filter(&list, |x| x % 3 == 0).len(), n.div_ceil(3));
             assert!(b.len() >= 1);

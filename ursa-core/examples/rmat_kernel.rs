@@ -119,6 +119,12 @@
 //! `--weighted` gives it a weight per row, and `--direction both` the
 //! undirected view, built in the first of `--repeat R` runs.
 //!
+//! `--kernel hits` is `hits` (`--weighted` for a weight per row), `components`
+//! the weak components, and `components-without` those of the graph without
+//! the `--drop K` (1) nodes of highest degree; `without-nodes` makes that
+//! graph as an index of its own (URSA-249). `--shared` prints how many cores
+//! the work of these was shared among, going by each thread's CPU time.
+//!
 //! `--by-degree` numbers the nodes by in-degree, as the engine does, and
 //! prints how many of the in-edges lead to the first 16,384 of them (URSA-235).
 //!
@@ -139,7 +145,17 @@
 //! `fiedler --save FILE` writes the vector there, as little-endian `f64`s.
 //!
 //! `--kernel temporal` is `temporal_reach` (URSA-197) from each of
-//! `--sources K` sources, picked as for `bfs`, over a time per edge row drawn from the seconds of a year.
+//! `--sources K` sources, picked as for `bfs`, over a time per edge row drawn
+//! from the seconds of a year, or from `--times T` different ones (`--times
+//! 1000`: days, as a follow's date).
+//!
+//! `--kernel scc` and `wcc` are the strongly and the weakly connected
+//! components (URSA-231).
+//!
+//! `--edge-list FILE` reads the graph from a text file of an edge a line, its
+//! two node numbers first, in place of drawing one (SNAP's format: a line that
+//! starts with `#` is skipped). `--both-ways` adds the reverse of every edge
+//! to any graph, and `--shuffle` numbers its nodes at random.
 //!
 //! `--kernel closeness` is exact unweighted closeness from every node, along
 //! `--direction` (`out`, the default, `in` or `both`). `--sample K` estimates
@@ -222,16 +238,17 @@ use ursa_core::algo::{
     algebraic_connectivity, betweenness, betweenness_weighted, bfs_distances, brokerage_roles,
     cascade, closeness_directed, closeness_sampled, closeness_top_k, closeness_weighted_directed,
     clustering_coefficient, clustering_fagiolo, clustering_graphalytics, coloring,
-    connected_components_weak, constraint, core_number, dijkstra_distances, distances_masked,
-    edge_support, effective_size, fastrp, fiedler, flow_hierarchy, global_min_cut,
-    harmonic_sampled, harmonic_top_k, independent_set, influence_maximization,
-    k_hop_distances_masked, label_propagation, label_propagation_synchronous,
-    label_propagation_weighted, leiden, local_bridges, local_efficiency, louvain,
-    max_flow_value_between, maximal_cliques, min_node_cut, random_walk_with, reaching_centrality,
-    rewire_copies, shortest_path, shortest_path_counted, shortest_path_weighted, sir,
-    temporal_reach, trace, triad_census, triangle_count, trophic_incoherence, trophic_levels,
-    truss_number, voterank, Chance, ColoringStrategy, FastRpParams, LeidenObjective, RewireEdges,
-    Rmat, SpectralParams, Timetable, WalkOptions,
+    connected_components_strong, connected_components_weak, connected_components_weak_without,
+    constraint, core_number, dijkstra_distances, distances_masked, edge_support, effective_size,
+    fastrp, fiedler, flow_hierarchy, global_min_cut, harmonic_sampled, harmonic_top_k, hits,
+    independent_set, influence_maximization, k_hop_distances_masked, kept_nodes, label_propagation,
+    label_propagation_synchronous, label_propagation_weighted, leiden, local_bridges,
+    local_efficiency, louvain, max_flow_value_between, maximal_cliques, min_node_cut,
+    random_walk_with, reaching_centrality, rewire_copies, shortest_path, shortest_path_counted,
+    shortest_path_weighted, sir, temporal_reach, trace, triad_census, triangle_count,
+    trophic_incoherence, trophic_levels, truss_number, voterank, without_nodes, Chance,
+    ColoringStrategy, FastRpParams, LeidenObjective, RewireEdges, Rmat, SpectralParams, Timetable,
+    WalkOptions,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, EdgeMask, NodeOrder, Topology};
@@ -390,6 +407,25 @@ fn largest_component(n: usize, src: Vec<u32>, dst: Vec<u32>) -> (usize, Vec<u32>
     (count as usize, src, dst)
 }
 
+/// The graph of the text file at `path`: an edge a line, its two node numbers
+/// first; a line that starts with `#` is a comment.
+fn read_edges(path: &str) -> (usize, Vec<u32>, Vec<u32>) {
+    let text = std::fs::read_to_string(path).expect("a readable edge list");
+    let edge = |line: &str| {
+        let mut ends = line.split_ascii_whitespace();
+        let mut end = || ends.next()?.parse::<u32>().ok();
+        Some((end()?, end()?))
+    };
+    let lines = text
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty());
+    let (src, dst): (Vec<u32>, Vec<u32>) = lines
+        .map(|l| edge(l).unwrap_or_else(|| panic!("not an edge: {l}")))
+        .unzip();
+    let n = src.iter().chain(&dst).max().map_or(0, |&v| v as usize + 1);
+    (n, src, dst)
+}
+
 fn arg(args: &[String], name: &str) -> Option<String> {
     let i = args.iter().position(|a| a == name)?;
     Some(args.get(i + 1).expect("a value").replace('_', ""))
@@ -434,6 +470,37 @@ fn cpu_seconds() -> Option<f64> {
         }
     }
     None
+}
+
+/// The CPU seconds each thread of the process has used so far, by thread id,
+/// the main thread first (Linux; empty elsewhere).
+fn thread_seconds() -> Vec<(u32, f64)> {
+    let tasks = std::fs::read_dir("/proc/self/task").into_iter().flatten();
+    let mut threads: Vec<(u32, f64)> = tasks
+        .filter_map(|task| {
+            let task = task.ok()?;
+            let id = task.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(task.path().join("schedstat")).ok()?;
+            let nanos: u64 = stat.split(' ').next()?.parse().ok()?;
+            Some((id, nanos as f64 / 1e9))
+        })
+        .collect();
+    threads.sort_unstable_by_key(|t| t.0);
+    threads
+}
+
+/// The cores a run from `before` to `after` could have kept busy: its CPU
+/// time over that of the main thread and the busiest pool thread, which wait
+/// for each other. Unlike CPU over wall time, it says how evenly the work is
+/// shared on a machine busy with something else too (URSA-249).
+fn shared_among(before: &[(u32, f64)], after: &[(u32, f64)]) -> Option<f64> {
+    let used: Vec<f64> = after
+        .iter()
+        .map(|(id, s)| s - before.iter().find(|b| b.0 == *id).map_or(0.0, |b| b.1))
+        .collect();
+    let (main, pool) = used.split_first()?;
+    let longest = main + pool.iter().copied().fold(0.0, f64::max);
+    (longest > 0.0).then(|| used.iter().sum::<f64>() / longest)
 }
 
 /// One probability per edge row, if there are any, or `p` for every edge.
@@ -539,6 +606,9 @@ fn main() {
     let flag = |name: &str| args.iter().any(|a| a == name);
     let factor = |name: &str| arg(&args, name).map_or(1.0, |v| v.parse().expect("a number"));
     let seed = number("--seed").unwrap_or(1) as u64;
+    // As written: `arg` drops underscores.
+    let edge_list = args.iter().position(|a| a == "--edge-list");
+    let edge_list = edge_list.map(|i| args.get(i + 1).expect("a file").clone());
     let resolution =
         arg(&args, "--resolution").map_or(1.0, |v| v.parse::<f64>().expect("a number"));
     let tracing = args.iter().any(|a| a == "--trace");
@@ -550,7 +620,9 @@ fn main() {
         Some(other) => panic!("--direction is out, in or both, not {other}"),
     };
 
-    let (vertices, src, dst) = if let Some(percent) = number("--planted") {
+    let (vertices, src, dst) = if let Some(file) = &edge_list {
+        read_edges(file)
+    } else if let Some(percent) = number("--planted") {
         planted(edges, percent)
     } else if let Some(side) = number("--grid") {
         let (side, rows) = (side as u32, number("--rows").unwrap_or(side) as u32);
@@ -670,6 +742,23 @@ fn main() {
     } else {
         (src, dst)
     };
+    let (mut src, mut dst) = (src, dst);
+    if flag("--both-ways") {
+        let ahead = src.len();
+        src.extend_from_slice(&dst);
+        dst.extend_from_slice(&src[..ahead]);
+    }
+    if flag("--shuffle") {
+        let mut st = 59u64;
+        let mut number: Vec<u32> = (0..vertices as u32).collect();
+        for i in (1..number.len()).rev() {
+            number.swap(i, (next(&mut st) % (i as u64 + 1)) as usize);
+        }
+        for v in src.iter_mut().chain(&mut dst) {
+            *v = number[*v as usize];
+        }
+    }
+    let edges = src.len();
     let spectral = matches!(kernel.as_str(), "algebraic-connectivity" | "fiedler");
     let (vertices, src, dst) = match spectral {
         true => largest_component(vertices, src, dst),
@@ -703,8 +792,9 @@ fn main() {
     // The times of `temporal`, one per edge row.
     let at: Vec<i64> = if kernel == "temporal" {
         let mut st = 47u64;
+        let times = number("--times").unwrap_or(31_536_000) as u64;
         (0..src.len())
-            .map(|_| (next(&mut st) % 31_536_000) as i64)
+            .map(|_| (next(&mut st) % times) as i64)
             .collect()
     } else {
         Vec::new()
@@ -818,9 +908,21 @@ fn main() {
         println!("{} nodes, {} rows kept", size[largest], rows.n_kept());
         part = (Some(rows), keep);
     }
+    let inc_degree: Vec<u32> = match kernel.contains("without") {
+        true => (0..vertices as u32)
+            .map(|v| t.incoming().degree(v))
+            .collect(),
+        false => Vec::new(),
+    };
     if let Some((src, dst)) = again {
         // The same graph with no transpose built.
-        t = Topology::build(vertices, src, dst);
+        t = match flag("--by-degree") {
+            true => Topology::build_ordered(vertices, src, dst, NodeOrder::InDegree),
+            false => Topology::build(vertices, src, dst),
+        };
+        if flag("--compressed") {
+            t = t.compressed(None);
+        }
     }
     let real = |name: &str, default: f64| {
         arg(&args, name).map_or(default, |v| v.parse::<f64>().expect("a number"))
@@ -847,11 +949,25 @@ fn main() {
             say_errors(exact, &sampled(k.parse().expect("a number")));
         }
     };
+    // The nodes `components-without` and `without-nodes` keep: all but the
+    // `--drop K` (1) with the most in- and out-edges.
+    let mut kept = vec![true; t.n_nodes()];
+    if kernel.contains("without") {
+        let degree = |v: &u32| t.out().degree(*v) + inc_degree[*v as usize];
+        let mut by_degree: Vec<u32> = (0..t.n_nodes() as u32).collect();
+        by_degree.sort_by_key(|v| (std::cmp::Reverse(degree(v)), *v));
+        for &v in &by_degree[..number("--drop").unwrap_or(1)] {
+            kept[v as usize] = false;
+        }
+    }
     for _ in 0..number("--repeat").unwrap_or(1) {
         let mut communities = None;
         // Where `bfs` and `hop` stop the clock: before hashing their output.
         let mut stop = None;
+        // Each thread's CPU time then, for the kernels that `--shared` is for.
+        let mut busy = None;
         let rss_before = reset_peak();
+        let threads = thread_seconds();
         let (start, cpu) = (Instant::now(), cpu_seconds());
         let mut result = match kernel.as_str() {
             "none" => String::new(),
@@ -860,6 +976,50 @@ fn main() {
                 let total: u64 = counts.iter().sum();
                 let hash = fnv(counts.iter().copied());
                 format!("{} triangles, result hash {hash:016x}", total / 3)
+            }
+            "hits" => {
+                let w = weighted.then_some(&w[..]);
+                let run = hits(&t, w, mask, 100, 1e-8);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                busy = Some(thread_seconds());
+                let both = run.hubs.iter().chain(&run.authorities);
+                let hash = fnv(both.map(|x| x.to_bits()));
+                format!(
+                    "{} iterations, converged {}, result hash {hash:016x}",
+                    run.iterations, run.converged
+                )
+            }
+            "components" => {
+                let labels = connected_components_weak(&t, mask);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                busy = Some(thread_seconds());
+                let hash = fnv(labels.iter().map(|&l| u64::from(l)));
+                format!("result hash {hash:016x}")
+            }
+            "components-without" => {
+                let labels = connected_components_weak_without(&t, &kept, mask);
+                let nodes = kept_nodes(&t, &kept);
+                let labels: Vec<u32> = nodes.iter().map(|&v| labels[v as usize]).collect();
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                busy = Some(thread_seconds());
+                let hash = fnv(labels.iter().map(|&l| u64::from(l)));
+                format!("{} nodes, result hash {hash:016x}", labels.len())
+            }
+            "without-nodes" => {
+                let sub = without_nodes(&t, &kept, mask);
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                busy = Some(thread_seconds());
+                let out = sub.topology.out();
+                let hash = fnv(out.offsets.iter().copied());
+                let targets = fnv(out.targets.iter().map(|&v| u64::from(v)));
+                let ids = fnv(out.edge_ids.iter().map(|&e| u64::from(e)));
+                let rows = fnv(sub.edges().iter().map(|&e| u64::from(e)));
+                format!(
+                    "{} nodes, {} edges, result hash {hash:016x} {targets:016x} {ids:016x} \
+                     {rows:016x}",
+                    sub.topology.n_nodes(),
+                    sub.topology.n_edges()
+                )
             }
             "edge-support" | "truss" => {
                 let rows = match kernel.as_str() {
@@ -1339,6 +1499,19 @@ fn main() {
                 }));
                 format!("{dir:?}, {sources} sources, {reached} reached, result hash {hash:016x}")
             }
+            "scc" | "wcc" => {
+                let labels = match kernel.as_str() {
+                    "scc" => connected_components_strong(&t, mask),
+                    _ => connected_components_weak(&t, mask),
+                };
+                stop = Some((start.elapsed().as_secs_f64(), cpu_seconds()));
+                let mut size = vec![0u32; labels.len()];
+                labels.iter().for_each(|&l| size[l as usize] += 1);
+                let count = size.iter().filter(|&&s| s > 0).count();
+                let largest = size.iter().max().copied().unwrap_or(0);
+                let hash = fnv(labels.iter().map(|&l| u64::from(l)));
+                format!("{count} components, the largest {largest}, result hash {hash:016x}")
+            }
             "temporal" => {
                 let table = Timetable {
                     times: |e: u32| (at[e as usize], at[e as usize]),
@@ -1421,12 +1594,13 @@ fn main() {
                 panic!(
                     "--kernel is triangles, betweenness, label-propagation, louvain, leiden, closeness, harmonic, \
                  random-walk, bfs, hop, apl, path, dijkstra, distances, path-weighted, closeness-weighted, \
-                 betweenness-weighted or none, not {other}"
+                 betweenness-weighted, scc, wcc, temporal or none, not {other}"
                 )
             }
         };
         let (wall, cpu_end) =
             stop.unwrap_or_else(|| (start.elapsed().as_secs_f64(), cpu_seconds()));
+        let shared = shared_among(&threads, &busy.unwrap_or_else(thread_seconds));
         let cpu = cpu
             .zip(cpu_end)
             .map_or_else(|| "?".into(), |(a, b)| format!("{:.2}", b - a));
@@ -1446,6 +1620,9 @@ fn main() {
             }
         }
         println!("{kernel}: {edges} edges, {vertices} nodes: {wall:.2} s wall, {cpu} CPU-s");
+        if let Some(cores) = shared.filter(|_| flag("--shared")) {
+            println!("shared among {cores:.2} cores");
+        }
         if let (Some(before), Some(peak)) = (rss_before, status_kib("VmHWM:")) {
             // The kernel's own peak, above what the process held before it.
             println!(

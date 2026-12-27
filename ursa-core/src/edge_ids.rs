@@ -190,6 +190,13 @@ impl RowSource for SpilledRows {
     }
 }
 
+/// Ids that some other structure can compute (a graph with nodes removed
+/// reads them off its parent's: [`crate::algo::without_nodes`]).
+pub(crate) trait LateIds: Send + Sync {
+    /// The ids, one per slot.
+    fn ids(&self) -> Vec<u32>;
+}
+
 /// How an [`EdgeIds`] that is not built builds itself.
 pub(crate) enum Rebuild {
     /// Built at construction: nothing to rebuild.
@@ -202,6 +209,8 @@ pub(crate) enum Rebuild {
     Absent,
     /// `edge_ids[k] == k`.
     Identity,
+    /// Asked of whatever the adjacency was made from.
+    Late(Arc<dyn LateIds>),
     /// The out-adjacency's: a stable counting sort of the rows by source,
     /// into the segments `offsets` gives. `node[o]` is the node of original
     /// id `o` when the nodes were relabelled. `targets`, when the build kept
@@ -326,6 +335,11 @@ impl EdgeIds {
                 },
             ),
         }
+    }
+
+    /// The ids `from` gives, `len` of them, not built until read.
+    pub(crate) fn late(len: usize, from: Arc<dyn LateIds>) -> EdgeIds {
+        Self::lazy(len, Rebuild::Late(from))
     }
 
     pub(crate) fn lazy(len: usize, rebuild: Rebuild) -> EdgeIds {
@@ -460,6 +474,7 @@ impl EdgeIds {
             Rebuild::Built => unreachable!("built edge ids are always held"),
             Rebuild::Absent => panic!("this adjacency was made without edge ids"),
             Rebuild::Identity => (0..len as u32).collect::<Vec<u32>>(),
+            Rebuild::Late(from) => from.ids(),
             Rebuild::Sorted {
                 offsets,
                 rows,
@@ -562,6 +577,7 @@ impl fmt::Debug for EdgeIds {
             Rebuild::Built => "built",
             Rebuild::Absent => "absent",
             Rebuild::Identity => "identity",
+            Rebuild::Late(_) => "late",
             Rebuild::Rows { .. } => "from rows",
             Rebuild::Transpose { .. } => "transpose",
             Rebuild::Sorted { .. } => "sorted rows",
