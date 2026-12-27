@@ -173,8 +173,9 @@ const t0 = Date.now();
 await page.goto(base);
 await ready(page);
 const banner = await screen();
-// A release (CHANGELOG.md's latest), never the engine's development version.
-check(/Ursa Web Shell running\.\.\.\nUrsa v\d+\.\d+\.\d+\nEnter "\.help" for usage hints\.\nPick an example from the Examples menu, or type \.tour\nursa>/.test(banner), "banner", `${banner.match(/Ursa v\S+/)?.[0]} (${Date.now() - t0} ms)`);
+// The engine's own version: a release (0.17.0) on shell.ursagraph.dev, a
+// development one (0.18.0-dev) on a build of main.
+check(/Ursa Web Shell running\.\.\.\nUrsa v\d+\.\d+\.\d+(-[\w.]+)?\nEnter "\.help" for usage hints\.\nPick an example from the Examples menu, or type \.tour\nursa>/.test(banner), "banner", `${banner.match(/Ursa v\S+/)?.[0]} (${Date.now() - t0} ms)`);
 await page.click("#terminal");
 
 // The keyboard can leave the terminal: Tab and Shift+Tab move the focus on
@@ -365,7 +366,7 @@ await type("SELECT 1 AS one;");
 check((await after("SELECT 1 AS one")).includes("Run Time (s): real "), ".timer on");
 await type(".timer off");
 await type(".version");
-check(/^Ursa v\d+\.\d+\.\d+(\n|$)/.test(await after(".version")), ".version names the release");
+check(/^Ursa v\d+\.\d+\.\d+(-[\w.]+)?(\n|$)/.test(await after(".version")), ".version names the engine's version");
 // The page's own.
 await type(".files");
 check(lastTable(await after(".files")).rows.some((r) => r[0] === "karate_edges.parquet"), ".files");

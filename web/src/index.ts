@@ -19,6 +19,10 @@
  * - / on console.ursagraph.dev is the hosted Console (dist/console/, web/demo/);
  *   /console/ is too, on every host but shell.ursagraph.dev, which sends its
  *   visitors there.
+ * - shell.ursagraph.dev is the latest release's shell: every static asset asked
+ *   for there is read from dist/release/, the release's own dist/
+ *   (scripts/release.ts). Every other host has main's, in dist/. The engines
+ *   and datasets above are one set, for both.
  * - everything else is a static asset (dist/: the page, the engine's JS glue
  *   and engine.json, which names the current .wasm).
  *
@@ -40,6 +44,8 @@ import { withSecurityHeaders } from "./headers";
 const DATA_PREFIX = "/data/";
 const ENGINE_PREFIX = "/engine/";
 const USECASES_PREFIX = "/usecases/";
+/** Where the latest release's dist/ is in the static assets: shell.ursagraph.dev's own (scripts/release.ts). */
+const RELEASE_DIR = "/release";
 
 /** A dataset file name: no directories, no dot files. */
 const DATA_FILE = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
@@ -148,9 +154,9 @@ async function serveRanged(request: Request, headers: Headers, size: number, rea
  * Serves a use case's sample file from the static assets. It is read whole
  * (5 MB at most, which the build checks) and the range cut from it.
  */
-async function serveSample(request: Request, env: Env, path: string): Promise<Response> {
+async function serveSample(request: Request, assets: Assets, path: string): Promise<Response> {
 	if (request.method !== "GET" && request.method !== "HEAD") return methodNotAllowed();
-	const asset = await env.ASSETS.fetch(new URL(request.url));
+	const asset = await assets(new Request(request.url));
 	if (asset.status !== 200) return asset;
 	const bytes = await asset.arrayBuffer();
 	// Never kept by the browser, and with no validator. A sample's address
@@ -190,8 +196,32 @@ function decodePath(pathname: string): string | null {
 	}
 }
 
+/** Answers a request from the static assets of the site it is for. */
+type Assets = (request: Request) => Promise<Response>;
+
+/**
+ * The latest release's assets, for shell.ursagraph.dev: the same paths under
+ * RELEASE_DIR. The page never sees that directory, so a redirect (`/index.html`
+ * to `/`) is sent back without it.
+ */
+function releaseAssets(env: Env): Assets {
+	return async (request) => {
+		const url = new URL(request.url);
+		url.pathname = RELEASE_DIR + url.pathname;
+		const response = await env.ASSETS.fetch(new Request(url, request));
+		const location = response.headers.get("location");
+		if (!location) return response;
+		const to = new URL(location, url);
+		if (to.origin !== url.origin || !to.pathname.startsWith(`${RELEASE_DIR}/`)) return response;
+		const headers = new Headers(response.headers);
+		headers.set("location", to.pathname.slice(RELEASE_DIR.length) + to.search);
+		return new Response(null, { status: response.status, headers });
+	};
+}
+
 async function route(request: Request, env: Env): Promise<Response> {
 	const url = new URL(request.url);
+	const assets: Assets = url.hostname === SHELL_HOST ? releaseAssets(env) : (r) => env.ASSETS.fetch(r);
 	if (url.hostname === CONSOLE_HOST && url.pathname === "/") {
 		return env.ASSETS.fetch(new Request(new URL("/console/", url), request));
 	}
@@ -204,8 +234,8 @@ async function route(request: Request, env: Env): Promise<Response> {
 	if (path.startsWith(ENGINE_PREFIX) && path.endsWith(".wasm")) {
 		return serveEngine(request, env, path.slice(ENGINE_PREFIX.length));
 	}
-	if (path.startsWith(USECASES_PREFIX)) return serveSample(request, env, path);
-	return env.ASSETS.fetch(request);
+	if (path.startsWith(USECASES_PREFIX)) return serveSample(request, assets, path);
+	return assets(request);
 }
 
 export default {

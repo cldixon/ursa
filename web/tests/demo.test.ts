@@ -76,9 +76,31 @@ const ask = async (url: string) => {
 
 test("console.ursagraph.dev is the Console, and the shell's host sends /console/ there", async () => {
   expect(await ask("https://console.ursagraph.dev/?dataset=crates")).toEqual({ asked: ["/console/"], status: 200, to: null, csp: true });
-  expect(await ask("https://shell.ursagraph.dev/")).toMatchObject({ asked: ["/"], status: 200 });
+  expect(await ask("https://shell.ursagraph.dev/")).toMatchObject({ asked: ["/release/"], status: 200 });
   expect(await ask("https://shell.ursagraph.dev/console/?dataset=crates")).toMatchObject({ asked: [], status: 302, to: "https://console.ursagraph.dev/?dataset=crates" });
   expect(await ask("https://pr-1-ursa-shell.cl-dixon.workers.dev/console/")).toMatchObject({ asked: ["/console/"], status: 200 });
+});
+
+test("shell.ursagraph.dev has the latest release's assets, and every other host main's", async () => {
+  const asked = async (url: string) => (await ask(url)).asked;
+  for (const path of ["/", "/engine/engine.json", "/assets/index-1.js", "/usecases/airlines/routes.parquet", "/nothing", "/release/"]) {
+    expect(await asked(`https://shell.ursagraph.dev${path}`)).toEqual([`/release${path}`]);
+    for (const host of ["console.ursagraph.dev", "ursa-shell.cl-dixon.workers.dev"])
+      if (path !== "/") expect(await asked(`https://${host}${path}`)).toEqual([path]);
+  }
+  expect(await asked("https://ursa-shell.cl-dixon.workers.dev/")).toEqual(["/"]);
+
+  // The engines are one set, by content: a release's is asked of the bucket, not the assets.
+  const keys: string[] = [];
+  const env = { DATA: { get: async (key: string) => (keys.push(key), null) }, ANALYTICS: { writeDataPoint() {} } };
+  await (worker as any).fetch(new Request("https://shell.ursagraph.dev/engine/0123456789abcdef.wasm"), env);
+  expect(keys).toEqual(["engine/0123456789abcdef.wasm.br"]);
+});
+
+test("a redirect on shell.ursagraph.dev does not name the release's directory", async () => {
+  const env = { ASSETS: { fetch: async () => new Response(null, { status: 307, headers: { location: "/release/?example=tour" } }) }, ANALYTICS: { writeDataPoint() {} } };
+  const response = await (worker as any).fetch(new Request("https://shell.ursagraph.dev/index.html?example=tour"), env);
+  expect([response.status, response.headers.get("location")]).toEqual([307, "/?example=tour"]);
 });
 
 test("its page loads are counted by dataset, and nothing typed is", () => {
