@@ -1204,6 +1204,40 @@ def full_features() -> list[S]:
     # leiden, rewire, biconnected_components, spanning_tree with a weight) is on
     # bsky23 only. See the runbook.
     s("spanning_tree", "round 8", "SELECT count(*), sum(weight) FROM spanning_tree(g)", 900)
+    # Round 10 found label propagation at twice round 8's time: its default
+    # went from 20 sweeps to 100 (URSA-132). These are round 8's 20.
+    for name, how in (("parallel", ", parallel => true"), ("serial", "")):
+        s(
+            f"label_propagation_{name}_20",
+            "after round 10",
+            "SELECT count(*), count(DISTINCT label_propagation) "
+            f"FROM label_propagation(g, seed => 1, max_iter => 20{how})",
+            3600,
+        )
+    # A GROUP BY of more groups than its memory limit holds, which spills
+    # (URSA-231): every follow of bsky23 is a group.
+    out.append(
+        S(
+            "new_group_by_spill_2g",
+            "bsky23",
+            "after round 10",
+            "SET datafusion.runtime.memory_limit = '2G';"
+            'SELECT count(*), max(n) FROM (SELECT "from", "to", count(*) AS n FROM follows '
+            "GROUP BY 1, 2)",
+            1200,
+            needs=("bsky23.define",),
+        )
+    )
+    out.append(
+        S(
+            "new_show_memory_limit",
+            "bsky23",
+            "after round 10",
+            "SHOW datafusion.runtime.memory_limit",
+            60,
+            needs=("bsky23.define",),
+        )
+    )
     return out
 
 
