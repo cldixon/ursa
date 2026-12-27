@@ -1038,17 +1038,34 @@ bun install
 bun run engine          # build ursa-wasm into .engine/ (a few minutes: fat LTO)
 bun run upload:engine   # put engine/<hash>.wasm.br in the bucket
 bun run upload:data     # stage the sample datasets (CSV + Parquet) and upload them
-bun run deploy          # assemble dist/, package it (cf-wrangler build), deploy it (cf deploy --prebuilt)
+bun run build           # assemble dist/
+bun run release <dir> <version>   # put the latest release's dist/, built from its tag, in dist/release/
+bun run deploy          # package dist/ (cf-wrangler build) and deploy it (cf deploy --prebuilt)
 ```
+
+`bun run deploy` stops if `dist/release/` is not there, as shell.ursagraph.dev
+would have no page.
 
 Upload the engine before deploying the page that names it. The datasets only
 need uploading when they change.
 
-**From GitHub Actions.** `.github/workflows/shell-deploy.yml`: after the
-"Ursa Shell e2e" workflow passes on a push to main, the same commit is built,
-its engine uploaded, the Worker deployed with `cf`, and the e2e suite run
-against the live site. It can also be run by hand from the Actions tab, with an
-option to upload the datasets. `.github/workflows/shell-preview.yml`: each pull
+**Two sites, one Worker.** https://shell.ursagraph.dev is the latest release's
+shell, so what people try is what they can install. https://console.ursagraph.dev
+is the hosted Console, from main. The Worker picks by the host asked for: on
+shell.ursagraph.dev every static asset comes from `dist/release/`, the release's
+own `dist/`, and on any other host from `dist/`. So main's shell can still be
+opened, at https://ursa-shell.cl-dixon.workers.dev. The bucket is shared: each
+engine is under its own content hash, but the datasets are one set, so a
+dataset's file must keep working with the latest release's examples.
+
+**From GitHub Actions.** `.github/workflows/shell-deploy.yml` runs when a release
+is made (`release-cli.yml` starts it), after the "Ursa Shell e2e" workflow passes
+on a push to main, or by hand from the Actions tab, with an option to upload the
+datasets. It builds the latest release from its tag (once: the result is cached)
+and main at a commit whose e2e is green, uploads both engines, puts the
+release's page in `dist/release/` (`scripts/release.ts`), deploys the Worker with
+`cf`, and runs the release's e2e suite against the live shell and main's against
+the live Console. `.github/workflows/shell-preview.yml`: each pull
 request that changes the shell is uploaded as a preview version of the Worker
 (`cf workers versions create --preview-alias pr-<number>`), not deployed, at
 `https://pr-<number>-ursa-shell.cl-dixon.workers.dev`, updated on each push
@@ -1057,15 +1074,15 @@ and linked in a comment on the PR. Both build with
 (Workers Scripts: Edit, Workers R2 Storage: Edit) and `CLOUDFLARE_ACCOUNT_ID`.
 Pull requests from forks get no preview.
 
-**The version it names.** The banner and `.version` name the latest release
-(CHANGELOG.md's first dated heading, read by `vite.config.ts`), not the
-engine's own version, which on main is a development one (`0.16.0-dev`). So
-the live shell, though it deploys from main, says the version people can
-install.
+**The version it names.** The banner and `.version` name the engine's own
+version: a release (`0.17.0`) on shell.ursagraph.dev, a development one
+(`0.18.0-dev`) on a build of main.
 
 ## Local
 
-`bun run dev` (`cf-wrangler dev`) simulates the bucket under `.wrangler/state`; seed it with `--local`:
+`bun run dev` (`cf-wrangler dev`) serves main's build and simulates the bucket under
+`.wrangler/state`; seed it with `--local`. (With `--host shell.ursagraph.dev` in
+place of `localhost`, it answers as that site does, from `dist/release/`.)
 
 ```sh
 bun run engine && bun run upload:engine -- --local && bun run upload:data -- --local

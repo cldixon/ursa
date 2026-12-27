@@ -212,6 +212,10 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Changed
 
+- **Ursa Shell in the browser is the latest release** (URSA-56).
+  shell.ursagraph.dev was built from main; it now has the page and the engine
+  of the newest release, moves to the next one when it is made, and names its
+  own version in the banner. So what you try there is what you can install.
 - **A call that is given no node says so** (URSA-244), as one without `seeds`
   did: `source`, `target`, `nodes`, `pairs` and `communities` that are NULL, an
   empty list or a query that returns no ids. The functions are `distances`,
