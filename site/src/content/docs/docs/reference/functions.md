@@ -1128,12 +1128,12 @@ global_reaching_centrality(graph, sample => NULL, direction => 'out')
 A one-row summary: nodes, edges, density, mean degree, components.
 
 ```text
-describe(graph, full => false, direction => 'out', nodes => 'all')
+describe(graph, full => true, direction => 'out', nodes => 'all')
 ```
 
 | Parameter | Type | Default | Choices | Description |
 |---|---|---|---|---|
-| `full` | boolean | `false` | – | Also count the weak components (n_components is null otherwise). |
+| `full` | boolean | `true` | – | Count the weak components. false leaves n_components null, which saves the count on a very large graph. |
 | `direction` | string | `'out'` | `'out'`, `'in'`, `'both'` | Follow out-edges, in-edges, or both (the undirected view). |
 | `nodes` | string | `'all'` | `'all'`, `'touched'` | Describe every node, or only those at an end of a kept edge. |
 | `exclude` | node ids | `NULL` | – | Node ids to leave out of the graph for this call, with every edge at one of them: a query of one column, a list or one id. NULL leaves none out. |

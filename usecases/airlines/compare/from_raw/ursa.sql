@@ -7,18 +7,18 @@
 
 -- routes.dat: one row per airline per route; no header; \N for NULL.
 CREATE VIEW airports AS
-  SELECT column_5 AS code, column_2 AS name
+  SELECT column04 AS code, column01 AS name
   FROM read_csv('airports.dat', header => false)
-  WHERE column_5 <> '\N';
+  WHERE column04 <> '\N';
 
 -- The aggregation: one edge per airport pair, weighted by its airlines.
 CREATE VIEW routes AS
-  SELECT column_3 AS src, column_5 AS dst, count(DISTINCT column_1) AS airlines
+  SELECT column2 AS src, column4 AS dst, count(DISTINCT column0) AS airlines
   FROM read_csv('routes.dat', header => false)
-  WHERE column_8 = 0 AND column_3 <> column_5
-    AND column_3 IN (SELECT code FROM airports)
-    AND column_5 IN (SELECT code FROM airports)
-  GROUP BY column_3, column_5;
+  WHERE column7 = 0 AND column2 <> column4
+    AND column2 IN (SELECT code FROM airports)
+    AND column4 IN (SELECT code FROM airports)
+  GROUP BY column2, column4;
 
 CREATE PROPERTY GRAPH flights
   EDGE TABLES (routes SOURCE KEY (src) DESTINATION KEY (dst));

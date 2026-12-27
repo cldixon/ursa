@@ -2609,6 +2609,7 @@ impl GraphFunctions {
             1 => plans.pop().expect("one plan"),
             _ => union_combinations(plans)?,
         };
+        let plan = match_numbers(plan)?;
         // The schema says which pattern was matched.
         let edges = provenance_edges(&combinations);
         let pattern = provenance::pattern_json(&edges);
@@ -2661,7 +2662,11 @@ impl GraphFunctions {
             super::predicates::rewrite(condition, lowered, graph, context)?;
             path_functions(condition, &paths, &mut used, context)?;
         }
+        for (condition, _) in &conditions {
+            no_match_number(condition)?;
+        }
         for item in &mut columns {
+            match_number(item)?;
             // An unnamed path function is named as written: `path_length(p)`.
             if let ast::SelectItem::UnnamedExpr(expr @ ast::Expr::Function(_)) = item {
                 let written = expr.to_string();
@@ -4160,6 +4165,108 @@ fn common_marks(plans: &[LogicalPlan]) -> Vec<BTreeMap<String, String>> {
             marks.unwrap_or_default()
         })
         .collect()
+}
+
+/// The column a `MATCHNUM()` item of `COLUMNS` is planned as, before the
+/// matches are numbered ([`match_numbers`]): the name its number takes
+/// follows the prefix.
+const MATCH_NUMBER: &str = "__ursa_matchnum ";
+
+/// Whether `expr` is a call of `MATCHNUM`.
+fn is_match_number(expr: &ast::Expr) -> bool {
+    matches!(expr, ast::Expr::Function(f)
+        if f.name.0.len() == 1
+            && f.name.0[0]
+                .as_ident()
+                .is_some_and(|i| i.value.eq_ignore_ascii_case("matchnum")))
+}
+
+/// An error if `MATCHNUM` is called anywhere in `node`.
+fn no_match_number<V: Visit>(node: &V) -> Result<()> {
+    let flow = ast::visit_expressions(node, |expr: &ast::Expr| match is_match_number(expr) {
+        true => ControlFlow::Break(()),
+        false => ControlFlow::Continue(()),
+    });
+    match flow {
+        ControlFlow::Break(()) => Err(plan(
+            "in GRAPH_TABLE: MATCHNUM() numbers the matches, so it is a column of its own, as \
+             COLUMNS (MATCHNUM() AS n, a.id); to compute with the number or filter on it, do \
+             so in the query around GRAPH_TABLE"
+                .to_string(),
+        )),
+        ControlFlow::Continue(()) => Ok(()),
+    }
+}
+
+/// `MATCHNUM()` (SQL/PGQ's G803) as an item of `COLUMNS`: a placeholder that
+/// [`match_numbers`] replaces with the match's number once the whole pattern
+/// is planned, since a pattern can be several plans under a `UNION ALL`. It
+/// is named as written, `matchnum()`, unless it has an alias.
+fn match_number(item: &mut ast::SelectItem) -> Result<()> {
+    let name = match item {
+        ast::SelectItem::UnnamedExpr(expr) if is_match_number(expr) => "matchnum()".to_string(),
+        ast::SelectItem::ExprWithAlias { expr, alias } if is_match_number(expr) => {
+            match alias.quote_style {
+                Some(_) => alias.value.clone(),
+                None => alias.value.to_lowercase(),
+            }
+        }
+        _ => return no_match_number(item),
+    };
+    let (ast::SelectItem::UnnamedExpr(call) | ast::SelectItem::ExprWithAlias { expr: call, .. }) =
+        &*item
+    else {
+        unreachable!("matched above")
+    };
+    if let ast::Expr::Function(f) = call {
+        let bare = match &f.args {
+            FunctionArguments::List(list) => list.args.is_empty() && list.clauses.is_empty(),
+            FunctionArguments::None => true,
+            FunctionArguments::Subquery(_) => false,
+        };
+        if !bare || f.over.is_some() || f.filter.is_some() {
+            return Err(plan(format!(
+                "in GRAPH_TABLE: MATCHNUM() takes no argument and no OVER; got {call}"
+            )));
+        }
+    }
+    *item = ast::SelectItem::ExprWithAlias {
+        expr: parse_sql_expr("CAST(0 AS BIGINT)")?,
+        alias: ast::Ident::with_quote('"', format!("{MATCH_NUMBER}{name}")),
+    };
+    Ok(())
+}
+
+/// `plan`, the matches of a whole pattern, with each `MATCHNUM()` column the
+/// number of its row: 1, 2, … in the order the rows come, as DuckPGQ numbers
+/// them (the standard leaves the numbers to the implementation). A pattern
+/// without `MATCHNUM()` is returned as it is.
+fn match_numbers(plan: LogicalPlan) -> Result<LogicalPlan> {
+    let numbered = |name: &str| name.strip_prefix(MATCH_NUMBER).map(str::to_string);
+    if !plan
+        .schema()
+        .fields()
+        .iter()
+        .any(|f| numbered(f.name()).is_some())
+    {
+        return Ok(plan);
+    }
+    const NUMBER: &str = "__ursa_matchnum";
+    let number = datafusion::functions_window::expr_fn::row_number().alias(NUMBER);
+    let columns: Vec<Expr> = plan
+        .schema()
+        .iter()
+        .map(|(qualifier, field)| match numbered(field.name()) {
+            Some(name) => {
+                cast(Expr::Column(Column::from_name(NUMBER)), DataType::Int64).alias(name)
+            }
+            None => Expr::Column(Column::new(qualifier.cloned(), field.name())),
+        })
+        .collect();
+    LogicalPlanBuilder::from(plan)
+        .window(vec![number])?
+        .project(columns)?
+        .build()
 }
 
 fn union_combinations(plans: Vec<LogicalPlan>) -> Result<LogicalPlan> {

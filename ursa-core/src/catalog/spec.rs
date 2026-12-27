@@ -2189,8 +2189,9 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
             param(
                 "full",
                 ParamType::Bool,
-                Value::Bool(false),
-                "Also count the weak components (n_components is null otherwise).",
+                Value::Bool(true),
+                "Count the weak components. false leaves n_components null, which saves the \
+                 count on a very large graph.",
             ),
             DIRECTION_ALL,
             param(

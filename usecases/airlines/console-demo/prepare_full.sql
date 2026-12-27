@@ -11,18 +11,18 @@ CREATE VIEW code_changes AS
   SELECT CAST(old_code AS VARCHAR) AS old_code, CAST(new_code AS VARCHAR) AS new_code
   FROM read_csv('{code_changes}', header => true);
 CREATE VIEW seg AS
-  SELECT coalesce(o.new_code, CAST(s.column_3 AS VARCHAR)) AS origin,
-         CAST(s.column_6 AS VARCHAR) AS origin_city,
-         coalesce(d.new_code, CAST(s.column_7 AS VARCHAR)) AS dest,
-         CAST(s.column_10 AS VARCHAR) AS dest_city,
-         CAST(s.column_11 AS VARCHAR) AS carrier,
-         CAST(s.column_14 AS DOUBLE) AS miles,
-         CAST(s.column_23 AS BIGINT) AS passengers
+  SELECT coalesce(o.new_code, CAST(s.column02 AS VARCHAR)) AS origin,
+         CAST(s.column05 AS VARCHAR) AS origin_city,
+         coalesce(d.new_code, CAST(s.column06 AS VARCHAR)) AS dest,
+         CAST(s.column09 AS VARCHAR) AS dest_city,
+         CAST(s.column10 AS VARCHAR) AS carrier,
+         CAST(s.column13 AS DOUBLE) AS miles,
+         CAST(s.column22 AS BIGINT) AS passengers
   FROM read_csv('{t100}', header => false, delim => '|') s
-  LEFT JOIN code_changes o ON o.old_code = CAST(s.column_3 AS VARCHAR)
-  LEFT JOIN code_changes d ON d.old_code = CAST(s.column_7 AS VARCHAR)
-  WHERE s.column_15 = 'F' AND s.column_23 > 0
-    AND coalesce(o.new_code, CAST(s.column_3 AS VARCHAR)) <> coalesce(d.new_code, CAST(s.column_7 AS VARCHAR));
+  LEFT JOIN code_changes o ON o.old_code = CAST(s.column02 AS VARCHAR)
+  LEFT JOIN code_changes d ON d.old_code = CAST(s.column06 AS VARCHAR)
+  WHERE s.column14 = 'F' AND s.column22 > 0
+    AND coalesce(o.new_code, CAST(s.column02 AS VARCHAR)) <> coalesce(d.new_code, CAST(s.column06 AS VARCHAR));
 COPY (SELECT origin AS src, dest AS dst, sum(passengers) AS passengers,
              round(max(miles) * 1.609344, 1) AS distance_km,
              CAST(count(DISTINCT carrier) AS INT) AS airlines,

@@ -820,3 +820,218 @@ async fn graphs_over_differently_named_columns_are_apart() {
         .await;
     }
 }
+
+/// URSA-35, URSA-133: `read_csv` with `names`, `nullstr` and `all_varchar`,
+/// and DuckDB's names for the columns of a file without a header.
+#[tokio::test]
+async fn read_csv_takes_names_nullstr_and_all_varchar() {
+    let ctx = ursa_engine::new_session();
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path.display().to_string()
+    };
+    // No header: column0, column1, …, zero-based, as DuckDB names them.
+    let bare = file("bare.csv", "1,NA,007\n2,5,N/A\n");
+    same(
+        &ctx,
+        &format!("SELECT column0, column1, column2 FROM read_csv('{bare}', header => false)"),
+        "SELECT * FROM (VALUES (1, 'NA', '007'), (2, '5', 'N/A')) t(column0, column1, column2)",
+    )
+    .await;
+    // Twelve columns: column00 to column11.
+    let wide = file("wide.csv", "0,1,2,3,4,5,6,7,8,9,10,11\n");
+    same(
+        &ctx,
+        &format!("SELECT column00, column09, column11 FROM read_csv('{wide}', header = false)"),
+        "SELECT * FROM (VALUES (0, 9, 11)) t(column00, column09, column11)",
+    )
+    .await;
+    // The old name says what the new one is.
+    let message = err(
+        &ctx,
+        &format!("SELECT column_1 FROM read_csv('{bare}', header => false)"),
+    )
+    .await;
+    assert!(message.contains("column0"), "{message}");
+
+    // names: the first columns' names; the rest keep theirs. Types are
+    // still inferred.
+    same(
+        &ctx,
+        &format!(
+            "SELECT src + 1 AS next, dst, column2 FROM read_csv('{bare}', header => false, \
+             names => ['src', 'dst'])"
+        ),
+        "SELECT * FROM (VALUES (2, 'NA', '007'), (3, '5', 'N/A')) t(next, dst, column2)",
+    )
+    .await;
+    // Over a header, which is still skipped.
+    let headed = file("headed.csv", "a,b\n1,x\n");
+    same(
+        &ctx,
+        &format!("SELECT * FROM read_csv('{headed}', names = ['id', 'label'])"),
+        "SELECT * FROM (VALUES (1, 'x')) t(id, label)",
+    )
+    .await;
+
+    // nullstr: one text or several; the column's type is then the numbers'.
+    same(
+        &ctx,
+        &format!(
+            "SELECT column0, column1 + 1 AS n, column2 FROM read_csv('{bare}', header => false, \
+             nullstr => ['NA', 'N/A'], types => {{'column2': 'VARCHAR'}})"
+        ),
+        "SELECT * FROM (VALUES (1, NULL, '007'), (2, 6, NULL)) t(column0, n, column2)",
+    )
+    .await;
+    same(
+        &ctx,
+        &format!(
+            "SELECT column1 IS NULL AS missing FROM read_csv('{bare}', header => false, \
+             nullstr = 'NA') ORDER BY 1"
+        ),
+        "SELECT * FROM (VALUES (false), (true)) t(missing)",
+    )
+    .await;
+    // A text is matched whole, and as written.
+    let dotted = file("dotted.csv", "v\n.\nx.\nab\n");
+    same(
+        &ctx,
+        &format!("SELECT count(v) AS n FROM read_csv('{dotted}', nullstr => ['.', 'a|b'])"),
+        "SELECT 2 AS n",
+    )
+    .await;
+
+    // all_varchar: nothing is inferred, and codes keep their zeros.
+    same(
+        &ctx,
+        &format!("SELECT * FROM read_csv('{bare}', header => false, all_varchar => true)"),
+        "SELECT * FROM (VALUES ('1', 'NA', '007'), ('2', '5', 'N/A')) t(column0, column1, column2)",
+    )
+    .await;
+
+    for (options, part) in [
+        (
+            "names => ['a', 'b', 'c', 'd']",
+            "gives 4 names, and the file has 3 columns",
+        ),
+        ("names => ['a', 'a']", "names a column 'a' twice"),
+        ("names => 'a'", "must be a list of column names"),
+        ("nullstr => 1", "must be a text that stands for NULL"),
+        ("all_varchar => 1", "must be true or false"),
+        (
+            "names => ['a'], columns => {'a': 'INT', 'b': 'INT', 'c': 'INT'}",
+            "takes columns or names, not both",
+        ),
+    ] {
+        let message = err(
+            &ctx,
+            &format!("SELECT * FROM read_csv('{bare}', header => false, {options})"),
+        )
+        .await;
+        assert!(message.contains(part), "{options}: {message}");
+    }
+}
+
+/// `read_csv(skip => n)`: the first lines of each file are not data (URSA-35).
+#[tokio::test]
+async fn read_csv_skips_the_first_lines() {
+    let ctx = ursa_engine::new_session();
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path.display().to_string()
+    };
+    // A title and a note, then the header.
+    let titled = file(
+        "titled.csv",
+        "Flights, 2026\r\n# a \"note\", with a quote\nsrc,dst\n1,2\n3,4\n",
+    );
+    same(
+        &ctx,
+        &format!("SELECT src, dst FROM read_csv('{titled}', skip => 2)"),
+        "SELECT * FROM (VALUES (1, 2), (3, 4)) t(src, dst)",
+    )
+    .await;
+    // No header: the lines after the skipped ones are all rows.
+    same(
+        &ctx,
+        &format!(
+            "SELECT * FROM read_csv('{titled}', skip = 3, header = false, names = ['a', 'b'])"
+        ),
+        "SELECT * FROM (VALUES (1, 2), (3, 4)) t(a, b)",
+    )
+    .await;
+    // With the other options, and 0 for none.
+    same(
+        &ctx,
+        &format!(
+            "SELECT * FROM read_csv('{titled}', skip => 2, nullstr => '3', \
+             types => {{'dst': 'DOUBLE'}})"
+        ),
+        "SELECT * FROM (VALUES (1, 2.0), (NULL, 4.0)) t(src, dst)",
+    )
+    .await;
+    let plain = file("plain.csv", "src,dst\n1,2\n");
+    same(
+        &ctx,
+        &format!("SELECT * FROM read_csv('{plain}', skip => 0)"),
+        "SELECT * FROM (VALUES (1, 2)) t(src, dst)",
+    )
+    .await;
+    // The same file read whole afterwards is whole.
+    same(
+        &ctx,
+        &format!("SELECT count(*) AS n FROM read_csv('{titled}', header => false, delim => '|')"),
+        "SELECT 5 AS n",
+    )
+    .await;
+    // Each file of a glob loses its own first lines, and a large file read
+    // in several ranges loses only those.
+    let parts = dir.path().join("parts");
+    std::fs::create_dir(&parts).unwrap();
+    let mut total = 0_i64;
+    for part in 0..3_i64 {
+        let mut text = format!("part {part}\nid,v\n");
+        for row in 0..200_000_i64 {
+            text.push_str(&format!("{row},{part}\n"));
+            total += row + part;
+        }
+        std::fs::write(parts.join(format!("p{part}.csv")), text).unwrap();
+    }
+    same(
+        &ctx,
+        &format!(
+            "SELECT count(*) AS n, sum(id + v) AS total FROM read_csv('{}/p*.csv', skip => 1)",
+            parts.display()
+        ),
+        &format!("SELECT 600000 AS n, {total} AS total"),
+    )
+    .await;
+
+    let zipped = file("t.csv.gz", "");
+    for (sql, part) in [
+        (
+            format!("SELECT * FROM read_csv('{plain}', skip => -1)"),
+            "must be a number of lines",
+        ),
+        (
+            format!("SELECT * FROM read_csv('{plain}', skip => '1')"),
+            "must be a number of lines",
+        ),
+        (
+            format!("SELECT * FROM read_csv('{plain}', skip => 9, header => false)"),
+            "leaves nothing to read",
+        ),
+        (
+            format!("SELECT * FROM read_csv('{zipped}', skip => 1)"),
+            "does not read compressed files yet",
+        ),
+    ] {
+        let message = err(&ctx, &sql).await;
+        assert!(message.contains(part), "{sql}: {message}");
+    }
+}

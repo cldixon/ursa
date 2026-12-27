@@ -8,14 +8,14 @@
 -- their codes. The files have no header row; OpenFlights writes NULL as \N.
 
 CREATE VIEW raw_airports AS
-  SELECT CAST(column_1 AS BIGINT) AS id,
-         NULLIF(NULLIF(column_5, '\N'), '') AS iata,
-         NULLIF(NULLIF(column_6, '\N'), '') AS icao,
-         CAST(column_2 AS VARCHAR) AS name,
-         CAST(column_3 AS VARCHAR) AS city,
-         CAST(column_4 AS VARCHAR) AS country,
-         CAST(column_7 AS DOUBLE) AS lat,
-         CAST(column_8 AS DOUBLE) AS lon
+  SELECT CAST(column00 AS BIGINT) AS id,
+         NULLIF(NULLIF(column04, '\N'), '') AS iata,
+         NULLIF(NULLIF(column05, '\N'), '') AS icao,
+         CAST(column01 AS VARCHAR) AS name,
+         CAST(column02 AS VARCHAR) AS city,
+         CAST(column03 AS VARCHAR) AS country,
+         CAST(column06 AS DOUBLE) AS lat,
+         CAST(column07 AS DOUBLE) AS lon
   FROM read_csv('{raw}/airports.dat', header => false);
 
 -- A route names its airports by id, or by code where the id is \N. A code
@@ -28,14 +28,14 @@ CREATE VIEW airport_codes AS
   GROUP BY code;
 
 CREATE VIEW raw_routes AS
-  SELECT CAST(column_1 AS VARCHAR) AS airline,
-         CAST(column_3 AS VARCHAR) AS src_code,
-         TRY_CAST(column_4 AS BIGINT) AS src_id,
-         CAST(column_5 AS VARCHAR) AS dst_code,
-         TRY_CAST(column_6 AS BIGINT) AS dst_id,
-         CAST(column_8 AS VARCHAR) AS stops,
+  SELECT CAST(column0 AS VARCHAR) AS airline,
+         CAST(column2 AS VARCHAR) AS src_code,
+         TRY_CAST(column3 AS BIGINT) AS src_id,
+         CAST(column4 AS VARCHAR) AS dst_code,
+         TRY_CAST(column5 AS BIGINT) AS dst_id,
+         CAST(column7 AS VARCHAR) AS stops,
          -- 'Y' when the airline sells the route but another operates it.
-         coalesce(column_7 = 'Y', false) AS codeshare
+         coalesce(column6 = 'Y', false) AS codeshare
   FROM read_csv('{raw}/routes.dat', header => false);
 
 CREATE VIEW resolved AS

@@ -57,7 +57,7 @@ SELECT count(*) AS ties FROM read_csv('karate_edges.csv', header => true, delim 
 | Function       | Options |
 | -------------- | ------- |
 | `read_parquet` | none |
-| `read_csv`     | `header` (`true` or `false`), `delim` (one character), `quote` (one character, or `''` for no quoting), `types`, `columns`, `compression` |
+| `read_csv`     | `header` (`true` or `false`), `delim` (one character), `quote` (one character, or `''` for no quoting), `types`, `columns`, `names`, `all_varchar`, `nullstr`, `skip`, `compression` |
 | `read_json`    | `compression`; `format`: `'newline_delimited'` (the default) or `'array'`, for a file that holds one JSON array of objects |
 
 `compression` is `'auto'` (from the extension, the default), `'none'`, `'gzip'`, `'bzip2'`, `'xz'` or `'zstd'`. Options are named with `=>`, or with `=` as DuckDB writes them.
@@ -72,6 +72,15 @@ SELECT * FROM read_csv('edges.txt', header => false, delim => '|',
 ```
 
 A header that names one column twice cannot be read as it is: name the columns with `columns`.
+
+A file without a header gets DuckDB's names: `column0`, `column1` and so on, or `column00` to `column11` when it has twelve columns, so that the names sort in the file's order. `names` gives your own to the first columns and leaves the types inferred. `all_varchar => true` reads every column as text. `nullstr` is the text, or the list of texts, that the file writes for NULL. `skip` is the number of lines before the data, a title or a note; a header, if there is one, is the line after them. `skip` does not read compressed files yet.
+
+<!-- skip -->
+```sql
+SELECT * FROM read_csv('routes.dat', header => false, names => ['airline', 'airline_id', 'src'],
+                       nullstr => '\N');
+SELECT * FROM read_csv('report.csv', skip => 2, nullstr => ['NA', '-']);
+```
 
 Each also takes `hive_partitioning` (`true` or `false`), described next.
 

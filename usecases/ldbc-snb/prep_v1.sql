@@ -10,19 +10,19 @@
 -- WHERE drops the header rows. LDBC's files have no quoting, so the quote
 -- character is one that cannot occur in them.
 CREATE VIEW raw_person AS
-  SELECT column_1 AS id, column_2 AS first_name, column_3 AS last_name, column_4 AS gender,
-         column_5 AS birthday, column_6 AS created, column_7 AS ip, column_8 AS browser,
-         column_9 AS city_id
+  SELECT column0 AS id, column1 AS first_name, column2 AS last_name, column3 AS gender,
+         column4 AS birthday, column5 AS created, column6 AS ip, column7 AS browser,
+         column8 AS city_id
   FROM read_csv('{src}/dynamic/person_[0-9]*.csv', header => false, delim => '|', quote => '{q}')
-  WHERE column_1 <> 'id';
+  WHERE column0 <> 'id';
 CREATE VIEW raw_email AS
-  SELECT column_1 AS person_id, column_2 AS email
+  SELECT column0 AS person_id, column1 AS email
   FROM read_csv('{src}/dynamic/person_email_emailaddress_[0-9]*.csv', header => false, delim => '|', quote => '{q}')
-  WHERE column_1 <> 'Person.id';
+  WHERE column0 <> 'Person.id';
 CREATE VIEW raw_speaks AS
-  SELECT column_1 AS person_id, column_2 AS language
+  SELECT column0 AS person_id, column1 AS language
   FROM read_csv('{src}/dynamic/person_speaks_language_[0-9]*.csv', header => false, delim => '|', quote => '{q}')
-  WHERE column_1 <> 'Person.id';
+  WHERE column0 <> 'Person.id';
 CREATE VIEW raw_person_lists AS
   SELECT p.id, s.languages, e.emails
   FROM raw_person p
@@ -31,64 +31,64 @@ CREATE VIEW raw_person_lists AS
   LEFT JOIN (SELECT person_id, string_agg(email, ';' ORDER BY email) AS emails
              FROM raw_email GROUP BY person_id) e ON e.person_id = p.id;
 CREATE VIEW raw_knows AS
-  SELECT column_1 AS a, column_2 AS b, column_3 AS created
+  SELECT column0 AS a, column1 AS b, column2 AS created
   FROM read_csv('{src}/dynamic/person_knows_person_[0-9]*.csv', header => false, delim => '|', quote => '{q}')
-  WHERE column_1 <> 'Person.id';
+  WHERE column0 <> 'Person.id';
 CREATE VIEW raw_post AS
-  SELECT column_1 AS id, column_2 AS image_file, column_3 AS created, column_4 AS ip,
-         column_5 AS browser, column_6 AS language, column_7 AS content, column_8 AS length,
-         column_9 AS creator_id, column_10 AS forum_id, column_11 AS country_id
+  SELECT column00 AS id, column01 AS image_file, column02 AS created, column03 AS ip,
+         column04 AS browser, column05 AS language, column06 AS content, column07 AS length,
+         column08 AS creator_id, column09 AS forum_id, column10 AS country_id
   FROM read_csv('{src}/dynamic/post_[0-9]*.csv', header => false, delim => '|', quote => '{q}')
-  WHERE column_1 <> 'id';
+  WHERE column00 <> 'id';
 CREATE VIEW raw_comment AS
-  SELECT column_1 AS id, column_2 AS created, column_3 AS ip, column_4 AS browser,
-         column_5 AS content, column_6 AS length, column_7 AS creator_id, column_8 AS country_id,
-         column_9 AS reply_of_post, column_10 AS reply_of_comment
+  SELECT column0 AS id, column1 AS created, column2 AS ip, column3 AS browser,
+         column4 AS content, column5 AS length, column6 AS creator_id, column7 AS country_id,
+         column8 AS reply_of_post, column9 AS reply_of_comment
   FROM read_csv('{src}/dynamic/comment_[0-9]*.csv', header => false, delim => '|', quote => '{q}')
-  WHERE column_1 <> 'id';
+  WHERE column0 <> 'id';
 CREATE VIEW raw_forum AS
-  SELECT column_1 AS id, column_2 AS title, column_3 AS created, column_4 AS moderator_id
+  SELECT column0 AS id, column1 AS title, column2 AS created, column3 AS moderator_id
   FROM read_csv('{src}/dynamic/forum_[0-9]*.csv', header => false, delim => '|', quote => '{q}')
-  WHERE column_1 <> 'id';
+  WHERE column0 <> 'id';
 CREATE VIEW raw_member AS
-  SELECT column_1 AS forum_id, column_2 AS person_id, column_3 AS joined
+  SELECT column0 AS forum_id, column1 AS person_id, column2 AS joined
   FROM read_csv('{src}/dynamic/forum_hasMember_person_[0-9]*.csv', header => false, delim => '|', quote => '{q}')
-  WHERE column_1 <> 'Forum.id';
+  WHERE column0 <> 'Forum.id';
 CREATE VIEW raw_likes AS
-  SELECT column_1 AS person_id, column_2 AS message_id, column_3 AS created
+  SELECT column0 AS person_id, column1 AS message_id, column2 AS created
   FROM read_csv(['{src}/dynamic/person_likes_post_[0-9]*.csv', '{src}/dynamic/person_likes_comment_[0-9]*.csv'],
                 header => false, delim => '|', quote => '{q}')
-  WHERE column_1 <> 'Person.id';
+  WHERE column0 <> 'Person.id';
 CREATE VIEW raw_message_tag AS
-  SELECT column_1 AS message_id, column_2 AS tag_id
+  SELECT column0 AS message_id, column1 AS tag_id
   FROM read_csv(['{src}/dynamic/post_hasTag_tag_[0-9]*.csv', '{src}/dynamic/comment_hasTag_tag_[0-9]*.csv'],
                 header => false, delim => '|', quote => '{q}')
-  WHERE column_1 NOT IN ('Post.id', 'Comment.id');
+  WHERE column0 NOT IN ('Post.id', 'Comment.id');
 CREATE VIEW raw_interest AS
-  SELECT column_1 AS person_id, column_2 AS tag_id
+  SELECT column0 AS person_id, column1 AS tag_id
   FROM read_csv('{src}/dynamic/person_hasInterest_tag_[0-9]*.csv', header => false, delim => '|', quote => '{q}')
-  WHERE column_1 <> 'Person.id';
+  WHERE column0 <> 'Person.id';
 CREATE VIEW raw_study AS
-  SELECT column_1 AS person_id, column_2 AS organisation_id, column_3 AS class_year
+  SELECT column0 AS person_id, column1 AS organisation_id, column2 AS class_year
   FROM read_csv('{src}/dynamic/person_studyAt_organisation_[0-9]*.csv', header => false, delim => '|', quote => '{q}')
-  WHERE column_1 <> 'Person.id';
+  WHERE column0 <> 'Person.id';
 CREATE VIEW raw_work AS
-  SELECT column_1 AS person_id, column_2 AS organisation_id, column_3 AS work_from
+  SELECT column0 AS person_id, column1 AS organisation_id, column2 AS work_from
   FROM read_csv('{src}/dynamic/person_workAt_organisation_[0-9]*.csv', header => false, delim => '|', quote => '{q}')
-  WHERE column_1 <> 'Person.id';
+  WHERE column0 <> 'Person.id';
 CREATE VIEW raw_place AS
-  SELECT column_1 AS id, column_2 AS name, column_4 AS type, column_5 AS part_of
+  SELECT column0 AS id, column1 AS name, column3 AS type, column4 AS part_of
   FROM read_csv('{src}/static/place_[0-9]*.csv', header => false, delim => '|', quote => '{q}')
-  WHERE column_1 <> 'id';
+  WHERE column0 <> 'id';
 CREATE VIEW raw_organisation AS
-  SELECT column_1 AS id, column_2 AS type, column_3 AS name, column_5 AS place_id
+  SELECT column0 AS id, column1 AS type, column2 AS name, column4 AS place_id
   FROM read_csv('{src}/static/organisation_[0-9]*.csv', header => false, delim => '|', quote => '{q}')
-  WHERE column_1 <> 'id';
+  WHERE column0 <> 'id';
 CREATE VIEW raw_tag AS
-  SELECT column_1 AS id, column_2 AS name, column_4 AS class_id
+  SELECT column0 AS id, column1 AS name, column3 AS class_id
   FROM read_csv('{src}/static/tag_[0-9]*.csv', header => false, delim => '|', quote => '{q}')
-  WHERE column_1 <> 'id';
+  WHERE column0 <> 'id';
 CREATE VIEW raw_tagclass AS
-  SELECT column_1 AS id, column_2 AS name, column_4 AS parent_id
+  SELECT column0 AS id, column1 AS name, column3 AS parent_id
   FROM read_csv('{src}/static/tagclass_[0-9]*.csv', header => false, delim => '|', quote => '{q}')
-  WHERE column_1 <> 'id';
+  WHERE column0 <> 'id';
