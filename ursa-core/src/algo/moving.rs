@@ -1,5 +1,5 @@
-//! Leiden's local moving: serial in effect, most of its work done in parallel
-//! (URSA-202).
+//! Leiden's local moving, and the serial Louvain's: serial in effect, most of
+//! its work done in parallel (URSA-202, URSA-249).
 //!
 //! Local moving takes nodes off a queue one at a time, and each decides on the
 //! state the ones before it left. Most of a visit does not depend on that
@@ -91,6 +91,67 @@ const SHARED_THREADS: usize = 3;
 /// Work (adjacency slots) too small to share among threads.
 const SHARED_FROM: usize = 1 << 13;
 
+/// What a community is worth to a node, and whether a node may leave for an
+/// empty one.
+pub(super) trait Rule: Copy + Sync {
+    /// Whether a node better off alone moves to a community of its own.
+    const ALONE: bool;
+    /// What a node of mass `mu` is worth in a community of mass `total` (its
+    /// own not counted) that it has weight `into` into. It never rises with
+    /// `total`.
+    fn worth(self, mu: f64, into: f64, total: f64) -> f64;
+    /// What a unit of `mu * total` takes from it, but for rounding.
+    fn scale(self) -> f64;
+}
+
+/// Leiden's rule, `scale` as given.
+#[derive(Clone, Copy)]
+struct Scaled(f64);
+
+impl Rule for Scaled {
+    const ALONE: bool = true;
+    #[inline(always)]
+    fn worth(self, mu: f64, into: f64, total: f64) -> f64 {
+        into - self.0 * mu * total
+    }
+    fn scale(self) -> f64 {
+        self.0
+    }
+}
+
+/// Louvain's: a node only moves to a neighbouring community, and the worth is
+/// rounded as `louvain::one_level_in` always has.
+#[derive(Clone, Copy)]
+pub(super) struct Neighboring {
+    pub(super) resolution: f64,
+    pub(super) m2: f64,
+}
+
+impl Rule for Neighboring {
+    const ALONE: bool = false;
+    #[inline(always)]
+    fn worth(self, mu: f64, into: f64, total: f64) -> f64 {
+        into - self.resolution * total * mu / self.m2
+    }
+    fn scale(self) -> f64 {
+        self.resolution / self.m2
+    }
+}
+
+/// What local moving came to.
+#[derive(Debug, PartialEq)]
+pub(super) struct Moved {
+    /// The new communities, contiguous, and their number.
+    pub(super) comm: Vec<u32>,
+    pub(super) communities: usize,
+    /// The gain in edge weight.
+    pub(super) gain: f64,
+    /// Node visits, moves, and work in nodes and adjacency slots.
+    pub(super) visits: usize,
+    pub(super) moves: usize,
+    pub(super) work: usize,
+}
+
 /// Local moving over `graph` from the communities `comm` (contiguous): the new
 /// communities (contiguous), their number, and the gain in edge weight.
 ///
@@ -105,25 +166,33 @@ pub(super) fn move_nodes<W: Weight>(
     seed: u64,
     comm: Vec<u32>,
 ) -> (Vec<u32>, usize, f64) {
-    let share = Share {
-        slots: BATCH_SLOTS,
-        nodes: BATCH_NODES,
-        from: if current_num_threads() >= SHARED_THREADS {
-            SHARED_FROM
-        } else {
-            usize::MAX
-        },
-    };
-    move_nodes_by(graph, ws, mass, scale, seed, comm, share)
+    let share = Share::of_threads();
+    let moved = move_nodes_by(graph, ws, mass, scale, seed, comm, share);
+    (moved.comm, moved.communities, moved.gain)
 }
 
 /// How [`move_nodes`] cuts its work: [`BATCH_SLOTS`], [`BATCH_NODES`] and
 /// [`SHARED_FROM`], which tests set to cut it elsewhere.
 #[derive(Clone, Copy)]
-struct Share {
-    slots: usize,
-    nodes: usize,
-    from: usize,
+pub(super) struct Share {
+    pub(super) slots: usize,
+    pub(super) nodes: usize,
+    pub(super) from: usize,
+}
+
+impl Share {
+    /// The cut for the threads there are.
+    pub(super) fn of_threads() -> Share {
+        Share {
+            slots: BATCH_SLOTS,
+            nodes: BATCH_NODES,
+            from: if current_num_threads() >= SHARED_THREADS {
+                SHARED_FROM
+            } else {
+                usize::MAX
+            },
+        }
+    }
 }
 
 fn move_nodes_by<W: Weight>(
@@ -134,10 +203,28 @@ fn move_nodes_by<W: Weight>(
     seed: u64,
     comm: Vec<u32>,
     share: Share,
-) -> (Vec<u32>, usize, f64) {
-    let mut mover = Mover::new(graph, ws, mass, scale, comm);
-    let mut queue: VecDeque<u32> = shuffled_order(graph.n(), seed).into();
-    let mut pace = Pace::new(graph);
+) -> Moved {
+    let sweep = graph.n() + graph.n_slots();
+    let pace = Pace::new(graph.m2, sweep, SWEEP_GAIN_THRESHOLD, MAX_SWEEPS);
+    let order = shuffled_order(graph.n(), seed);
+    move_in_order(graph, ws, mass, Scaled(scale), order, comm, pace, share)
+}
+
+/// [`move_nodes`] by `rule`, visiting the nodes in `order` first, until `pace`
+/// says to stop.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn move_in_order<W: Weight, R: Rule>(
+    graph: &Graph,
+    ws: &[W],
+    mass: &[f64],
+    rule: R,
+    order: Vec<u32>,
+    comm: Vec<u32>,
+    mut pace: Pace,
+    share: Share,
+) -> Moved {
+    let mut mover = Mover::new(graph, ws, mass, rule, comm);
+    let mut queue: VecDeque<u32> = order.into();
     let mut batch = Batch::default();
     'moving: while !queue.is_empty() {
         let work = batch.fill(graph, &queue, share);
@@ -153,13 +240,16 @@ fn move_nodes_by<W: Weight>(
                 if let Some(&next) = queue.front() {
                     mover.expect_neighbors(next);
                 }
+                if pace.stops_before() {
+                    break 'moving;
+                }
                 mover.slot[u as usize].store(IDLE, Relaxed);
                 let gained = mover.visit(u);
                 if let Some(gained) = gained {
                     pace.gained(gained);
                     mover.queue_neighbors(u, &mut queue);
                 }
-                if pace.done(mover.degree(u) + 1) {
+                if pace.done(graph.degree(u) + 1) {
                     break 'moving;
                 }
             }
@@ -174,16 +264,32 @@ fn move_nodes_by<W: Weight>(
     }
     let c = mover.size.iter().filter(|&&s| s > 0).count();
     let comm: Vec<u32> = (0..graph.n() as u32).map(|u| mover.comm(u)).collect();
-    drop(mover);
-    (renumber(&comm), c, pace.total + pace.since_check)
+    drop((mover, queue, batch));
+    Moved {
+        comm: renumber(&comm),
+        communities: c,
+        gain: pace.total + pace.since_check,
+        visits: pace.visits,
+        moves: pace.moves,
+        work: pace.work,
+    }
 }
 
-/// When local moving stops: once a sweep's worth of visits gains too little,
-/// or after [`MAX_SWEEPS`] of them.
-struct Pace {
+/// When local moving stops: once a sweep's worth of visits gains less than a
+/// threshold, or after so many of them.
+pub(super) struct Pace {
     m2: f64,
     /// The work of a sweep, in nodes and adjacency slots.
     sweep: usize,
+    /// The work to stop at.
+    budget: usize,
+    threshold: f64,
+    /// Visits of nodes without an edge, which do nothing but add to the work:
+    /// those before each of the first visits, and after the last of them.
+    gaps: Vec<u32>,
+    tail: u32,
+    visits: usize,
+    moves: usize,
     work: usize,
     next_check: usize,
     since_check: f64,
@@ -192,11 +298,16 @@ struct Pace {
 }
 
 impl Pace {
-    fn new(graph: &Graph) -> Pace {
-        let sweep = graph.n() + graph.targets.len();
+    pub(super) fn new(m2: f64, sweep: usize, threshold: f64, max_sweeps: usize) -> Pace {
         Pace {
-            m2: graph.m2,
+            m2,
             sweep,
+            budget: sweep.saturating_mul(max_sweeps),
+            threshold,
+            gaps: Vec::new(),
+            tail: 0,
+            visits: 0,
+            moves: 0,
             work: 0,
             next_check: sweep,
             since_check: 0.0,
@@ -204,29 +315,65 @@ impl Pace {
         }
     }
 
+    /// With visits of nodes that are not in the graph, as they have no edge:
+    /// `gaps[i]` before the `i`-th visit, and `tail` after those.
+    pub(super) fn with_gaps(mut self, gaps: Vec<u32>, tail: u32) -> Pace {
+        (self.gaps, self.tail) = (gaps, tail);
+        self
+    }
+
     fn gained(&mut self, gain: f64) {
+        self.moves += 1;
         self.since_check += gain;
     }
 
-    /// Count a visit's work; whether to stop after it.
-    fn done(&mut self, work: usize) -> bool {
-        self.work += work;
-        if self.work < self.next_check {
-            return false;
+    /// Count the visits of nodes without an edge due before the next visit;
+    /// whether to stop at one of them.
+    #[inline(always)]
+    fn stops_before(&mut self) -> bool {
+        let run = match self.gaps.get(self.visits) {
+            Some(&gap) => gap,
+            None if self.visits == self.gaps.len() => self.tail,
+            None => return false,
+        };
+        // Each adds one, so a check falls on the one that reaches it.
+        let end = self.work + run as usize;
+        while end >= self.next_check {
+            self.work = self.next_check;
+            if self.check() {
+                return true;
+            }
         }
+        self.work = end;
+        false
+    }
+
+    /// Count a visit's work; whether to stop after it.
+    #[inline(always)]
+    fn done(&mut self, work: usize) -> bool {
+        self.visits += 1;
+        self.work += work;
+        self.work >= self.next_check && self.check()
+    }
+
+    /// Whether to stop, a sweep's worth of work after the last check.
+    fn check(&mut self) -> bool {
         let gain = std::mem::take(&mut self.since_check);
         self.total += gain;
         self.next_check = self.work + self.sweep;
-        gain * 2.0 / self.m2 < SWEEP_GAIN_THRESHOLD || self.work >= self.sweep * MAX_SWEEPS
+        gain * 2.0 / self.m2 < self.threshold || self.work >= self.budget
     }
 }
 
 /// The state nodes move in.
-struct Mover<'a, W> {
+struct Mover<'a, W, R> {
     graph: &'a Graph,
     ws: &'a [W],
     mass: &'a [f64],
-    scale: f64,
+    rule: R,
+    /// No worth is off by more than this for each unit of a node's mass, for
+    /// all the rounding in it.
+    rounding: f64,
     /// Whether weights can be taken from a sum again: sums are exact, and a
     /// weight of 0 never makes a community met.
     exact: bool,
@@ -243,14 +390,14 @@ struct Mover<'a, W> {
     better: Vec<(u32, f64)>,
 }
 
-impl<'a, W: Weight> Mover<'a, W> {
+impl<'a, W: Weight, R: Rule> Mover<'a, W, R> {
     fn new(
         graph: &'a Graph,
         ws: &'a [W],
         mass: &'a [f64],
-        scale: f64,
+        rule: R,
         comm: Vec<u32>,
-    ) -> Mover<'a, W> {
+    ) -> Mover<'a, W, R> {
         let n = graph.n();
         let alone = Cell {
             into: UNMET,
@@ -266,7 +413,8 @@ impl<'a, W: Weight> Mover<'a, W> {
             graph,
             ws,
             mass,
-            scale,
+            rule,
+            rounding: 1e-14 * rule.scale() * mass.iter().sum::<f64>(),
             exact: graph.exact
                 && match &graph.weights {
                     Weights::Counts(_) => true,
@@ -282,6 +430,7 @@ impl<'a, W: Weight> Mover<'a, W> {
         }
     }
 
+    /// How many entries node `u`'s adjacency has.
     fn degree(&self, u: u32) -> usize {
         self.graph.offsets[u as usize + 1] - self.graph.offsets[u as usize]
     }
@@ -310,7 +459,7 @@ impl<'a, W: Weight> Mover<'a, W> {
     /// own not counted) that it has weight `into` into.
     #[inline(always)]
     fn worth(&self, mu: f64, into: f64, total: f64) -> f64 {
-        into.max(0.0) - self.scale * mu * total
+        self.rule.worth(mu, into.max(0.0), total)
     }
 
     /// Visit node `u` as things stand: what it gained, if it moved.
@@ -379,10 +528,10 @@ impl<'a, W: Weight> Mover<'a, W> {
             }
         }
         // Alone, a node is worth 0.
-        if self.size[from as usize] > 0 && best < -EPS {
+        if R::ALONE && self.size[from as usize] > 0 && best < -EPS {
             to = (self.empty.pop()).expect("a community of two leaves one empty");
             best = 0.0;
-        } else if to != from && self.size[from as usize] == 0 {
+        } else if R::ALONE && to != from && self.size[from as usize] == 0 {
             self.empty.push(from);
         }
         self.cells[to as usize].total += mu;
@@ -428,6 +577,9 @@ impl<'a, W: Weight> Mover<'a, W> {
                     prefetch(&self.size, ahead.from as usize);
                     prefetch(&self.comm, ahead.node as usize);
                 }
+                if pace.stops_before() {
+                    return true;
+                }
                 let (u, from) = (seen.node, seen.from);
                 let last = batch.last_shift[seen.slot as usize];
                 let before = self.cells[from as usize].total;
@@ -443,7 +595,8 @@ impl<'a, W: Weight> Mover<'a, W> {
                     let stay = self.leave(from, mu, into_from);
                     // What the others are worth at most, now.
                     let most = seen.rest
-                        + (self.scale * mu * batch.losses.most) * (1.0 + 1e-9)
+                        + (self.rule.scale() * mu * batch.losses.most) * (1.0 + 1e-9)
+                        + mu * self.rounding
                         + 1e-9 * seen.into_all;
                     let known = last == NONE
                         && self.weigh_best(look, seen, &batch.changed, None, most, stay);
@@ -459,7 +612,7 @@ impl<'a, W: Weight> Mover<'a, W> {
                             self.better.clear();
                             self.shift(&batch.shifts, last);
                             self.shifted(from);
-                            self.weigh_all(look, seen, stay);
+                            self.weigh_all(look, seen, last != NONE, stay);
                         }
                     }
                     self.join(from, mu, stay)
@@ -543,14 +696,15 @@ impl<'a, W: Weight> Mover<'a, W> {
                 weigh(&mut self.better, near.comm, gain);
             }
         }
-        let Some((may_gain, _)) = again else {
+        let Some((may_gain, shifted)) = again else {
             return known && (rest <= bar || most > low);
         };
         for (i, &c) in look.comm[seen.near.clone()].iter().enumerate() {
             if c != seen.from && may_gain.has(c) {
                 let into = look.into[seen.near.start + i] + self.shifted(c);
-                // No weight into it: every neighbour there has left.
-                if into > 0.0 {
+                // No weight into it once some moved: every neighbour there has
+                // left. (Otherwise, its edges there weigh nothing.)
+                if into > 0.0 || !shifted {
                     let gain = self.worth(mu, into, self.cells[c as usize].total);
                     weigh(&mut self.better, c, gain);
                 }
@@ -572,7 +726,7 @@ impl<'a, W: Weight> Mover<'a, W> {
 
     /// Consider every community near a node, its neighbours' moves in the
     /// cells.
-    fn weigh_all(&mut self, look: &Look, seen: &Seen, stay: f64) {
+    fn weigh_all(&mut self, look: &Look, seen: &Seen, shifted: bool, stay: f64) {
         let mu = seen.mass;
         for i in seen.near.clone() {
             let c = look.comm[i];
@@ -580,7 +734,7 @@ impl<'a, W: Weight> Mover<'a, W> {
                 continue;
             }
             let into = look.into[i] + self.shifted(c);
-            if into > 0.0 {
+            if into > 0.0 || !shifted {
                 let gain = self.worth(mu, into, self.cells[c as usize].total);
                 self.consider(c, seen.from, gain, stay);
             }
@@ -818,7 +972,7 @@ impl Batch {
     }
 
     /// Look at every node of the batch as things stand.
-    fn look<W: Weight>(&mut self, mover: &Mover<W>, shared_from: usize) {
+    fn look<W: Weight, R: Rule>(&mut self, mover: &Mover<W, R>, shared_from: usize) {
         let nodes = &self.nodes;
         for (slot, &u) in nodes.iter().enumerate() {
             if let Some(&ahead) = nodes.get(slot + PREFETCH) {
@@ -852,9 +1006,9 @@ impl Batch {
 }
 
 impl Look {
-    fn at<W: Weight>(
+    fn at<W: Weight, R: Rule>(
         &mut self,
-        mover: &Mover<W>,
+        mover: &Mover<W, R>,
         nodes: &[u32],
         piece: Range<usize>,
         places: &mut Places,
@@ -948,7 +1102,7 @@ impl Look {
                 node: u,
                 slot: slot as u32,
                 from,
-                degree: nbrs.len() as u32,
+                degree: mover.graph.degree(u) as u32,
                 mass: mu,
                 into_from,
                 into_all,
@@ -1214,8 +1368,11 @@ mod tests {
                                     let share = Share { slots, nodes, from };
                                     let ahead =
                                         move_nodes_by(&g, ws, mass, scale, seed, start.clone(), share);
-                                    assert_eq!(ahead.0, one.0);
-                                    assert_eq!((ahead.1, ahead.2.to_bits()), (one.1, one.2.to_bits()));
+                                    assert_eq!(ahead.comm, one.0);
+                                    assert_eq!(
+                                        (ahead.communities, ahead.gain.to_bits()),
+                                        (one.1, one.2.to_bits())
+                                    );
                                 }
                             }
                         });
@@ -1224,6 +1381,48 @@ mod tests {
             }
         }
         assert!(moved > 400, "{moved}");
+    }
+
+    /// Without a community of its own to go to, a node can be best off where
+    /// its edges weigh nothing: one that was far from the best when looked at,
+    /// until its other member left in the same batch.
+    #[test]
+    fn an_edge_of_no_weight_still_leads_somewhere() {
+        // Node 0 is with 1 and 2; 3 with 4, but it belongs with 5; and there
+        // are twelve pairs from 7 on. Node 0 has edges of no weight to 4 and to
+        // one of each pair.
+        let mut edges = vec![(0, 1, 1.0), (1, 2, 200.0), (3, 5, 40.0), (4, 6, 1.0)];
+        edges.push((0, 4, 0.0));
+        let mut start = vec![0u32, 0, 0, 1, 1, 2, 3];
+        for i in 0..12u32 {
+            edges.push((7 + 2 * i, 8 + 2 * i, 5.0));
+            edges.push((0, 7 + 2 * i, 0.0));
+            start.extend([4 + i, 4 + i]);
+        }
+        let n = start.len();
+        let (src, dst) = edges.iter().map(|&(u, v, _)| (u, v)).unzip();
+        let weights: Vec<f64> = edges.iter().map(|e| e.2).collect();
+        let t = Topology::build(n, src, dst);
+        let g = Graph::from_topology(&t, Some(&weights), None, None);
+        let rule = Neighboring {
+            resolution: 2.0,
+            m2: g.m2,
+        };
+        let ran = |from| {
+            let share = Share {
+                slots: 1 << 20,
+                nodes: 2,
+                from,
+            };
+            let pace = Pace::new(g.m2, 1000, 1e-7, 1);
+            by_weights!(&g.weights, ws => {
+                move_in_order(&g, ws, &g.k, rule, vec![3, 0], start.clone(), pace, share)
+            })
+        };
+        let one = ran(usize::MAX);
+        assert_eq!(one.moves, 2);
+        assert_eq!(one.comm[0], one.comm[4]);
+        assert_eq!(ran(0), one);
     }
 
     #[test]

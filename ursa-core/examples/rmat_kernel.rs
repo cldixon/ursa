@@ -39,6 +39,10 @@
 //!     --kernel louvain --edges 16000000 --scale 20
 //! ```
 //!
+//! With `--initial`, it starts from the communities of a run with the next seed
+//! that one node in twenty has lost and one in twenty changed, as `louvain(g,
+//! seed => 1, initial => ...)` does, and only that is timed.
+//!
 //! `--kernel leiden` is `leiden(g, seed => 1)` and prints, with those, how many
 //! of its communities are in more than one piece (none; URSA-202). For it and
 //! louvain, `--seed S` and `--resolution R` set the two, and `--trace` prints the
@@ -241,14 +245,14 @@ use ursa_core::algo::{
     connected_components_strong, connected_components_weak, connected_components_weak_without,
     constraint, core_number, dijkstra_distances, distances_masked, edge_support, effective_size,
     fastrp, fiedler, flow_hierarchy, global_min_cut, harmonic_sampled, harmonic_top_k, hits,
-    independent_set, influence_maximization, k_hop_distances_masked, kept_nodes, label_propagation,
-    label_propagation_synchronous, label_propagation_weighted, leiden, local_bridges,
-    local_efficiency, louvain, max_flow_value_between, maximal_cliques, min_node_cut,
-    random_walk_with, reaching_centrality, rewire_copies, shortest_path, shortest_path_counted,
-    shortest_path_weighted, sir, temporal_reach, trace, triad_census, triangle_count,
-    trophic_incoherence, trophic_levels, truss_number, voterank, without_nodes, Chance,
-    ColoringStrategy, FastRpParams, LeidenObjective, RewireEdges, Rmat, SpectralParams, Timetable,
-    WalkOptions,
+    independent_set, influence_maximization, k_hop_distances_masked, keep_community_numbers,
+    kept_nodes, label_propagation, label_propagation_synchronous, label_propagation_weighted,
+    leiden, local_bridges, local_efficiency, louvain, louvain_levels, max_flow_value_between,
+    maximal_cliques, min_node_cut, random_walk_with, reaching_centrality, rewire_copies,
+    shortest_path, shortest_path_counted, shortest_path_weighted, sir, temporal_reach, trace,
+    triad_census, triangle_count, trophic_incoherence, trophic_levels, truss_number, voterank,
+    without_nodes, Chance, ColoringStrategy, FastRpParams, LeidenObjective, RewireEdges, Rmat,
+    SpectralParams, Timetable, WalkOptions,
 };
 use ursa_core::catalog::stats::avg_path_length;
 use ursa_core::{Direction, EdgeMask, NodeOrder, Topology};
@@ -966,9 +970,9 @@ fn main() {
         let mut stop = None;
         // Each thread's CPU time then, for the kernels that `--shared` is for.
         let mut busy = None;
-        let rss_before = reset_peak();
+        let mut rss_before = reset_peak();
         let threads = thread_seconds();
-        let (start, cpu) = (Instant::now(), cpu_seconds());
+        let (mut start, mut cpu) = (Instant::now(), cpu_seconds());
         let mut result = match kernel.as_str() {
             "none" => String::new(),
             "triangles" => {
@@ -1377,7 +1381,37 @@ fn main() {
                 )
             }
             "louvain" => {
-                let run = || louvain(&t, None, resolution, Some(seed), parallel);
+                let given: Option<Vec<Option<u32>>> = flag("--initial").then(|| {
+                    let from = louvain(&t, None, resolution, Some(seed + 1), parallel);
+                    let other = |i: usize| from[(i * 7919 + 1) % from.len()];
+                    let given = from.iter().enumerate().map(|(i, &c)| match i % 20 {
+                        3 => None,
+                        11 => Some(other(i)),
+                        _ => Some(c),
+                    });
+                    given.collect()
+                });
+                if given.is_some() {
+                    rss_before = reset_peak();
+                    (start, cpu) = (Instant::now(), cpu_seconds());
+                }
+                let run = || match &given {
+                    None => louvain(&t, None, resolution, Some(seed), parallel),
+                    Some(given) => {
+                        let levels = louvain_levels(
+                            &t,
+                            None,
+                            None,
+                            resolution,
+                            Some(seed),
+                            parallel,
+                            Some(given),
+                        );
+                        let mut labels = levels.labels(usize::MAX);
+                        keep_community_numbers(&mut labels, given);
+                        labels
+                    }
+                };
                 communities = Some(match tracing {
                     true => trace::traced(Box::new(|l| println!("  {l}")), run),
                     false => run(),

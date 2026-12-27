@@ -487,7 +487,8 @@ fn figure(x: f64) -> String {
 /// 4. **A layout's two columns**, `x` and `y`, from one simulation.
 /// 5. **The lowpoint search** behind `articulation_points`, `bridges` and
 ///    `biconnected_components` ([`Lowpoint`]), run by whichever is asked for first;
-///    `local_bridges` reads the bridges off it too.
+///    `local_bridges` reads the bridges off it too where it has been run, and
+///    finds them for less where not.
 ///
 /// A neighbour aggregation is not stored: it is a single segmented reduction,
 /// cheaper than the key it would need.
@@ -990,7 +991,7 @@ impl<'a> Evaluator<'a> {
             Call::EdgeSupport => edge_count_columns(edge_support(topo, mask)),
             Call::TrussNumber => edge_count_columns(truss_number(topo, mask)),
             Call::LocalBridges => {
-                let rows = local_bridges_from(topo, mask, self.lowpoint());
+                let rows = local_bridges_from(topo, mask, self.lowpoint.as_ref());
                 vec![
                     Arc::new(UInt32Array::from(rows.src)),
                     Arc::new(UInt32Array::from(rows.dst)),

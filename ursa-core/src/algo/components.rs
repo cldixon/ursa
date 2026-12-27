@@ -321,17 +321,17 @@ fn weak_over(topo: &Topology, mask: Option<&EdgeMask>, linked: Option<&Linked>) 
 /// step that must not act on old news, hooking a root, is a compare-exchange
 /// on that root's own parent, which sees its latest value. The final reads
 /// come after the loop's threads have joined.
-struct SharedSets(Vec<AtomicU32>);
+pub(super) struct SharedSets(Vec<AtomicU32>);
 
 impl SharedSets {
-    fn new(n: usize) -> Self {
+    pub(super) fn new(n: usize) -> Self {
         SharedSets((0..n as u32).into_par_iter().map(AtomicU32::new).collect())
     }
 
     /// The root of `x`'s tree as this thread sees it, halving the path. (It
     /// may have been hooked since: [`SharedSets::join`] checks.)
     #[inline]
-    fn root(&self, mut x: u32) -> u32 {
+    pub(super) fn root(&self, mut x: u32) -> u32 {
         loop {
             let p = self.0[x as usize].load(Relaxed);
             if p == x {
@@ -350,7 +350,15 @@ impl SharedSets {
     /// Joins the sets of `a` and `b`. Returns a node above both in the one
     /// tree: the place to start the next join of `a` from.
     #[inline]
-    fn join(&self, mut a: u32, mut b: u32) -> u32 {
+    fn join(&self, a: u32, b: u32) -> u32 {
+        self.join_by(a, b, |_| {})
+    }
+
+    /// [`SharedSets::join`], calling `hooked` with the root that this join put
+    /// under another one, if it did: each node at most once over all joins, and
+    /// over all threads.
+    #[inline]
+    pub(super) fn join_by(&self, mut a: u32, mut b: u32, hooked: impl FnOnce(u32)) -> u32 {
         loop {
             a = self.root(a);
             b = self.root(b);
@@ -366,6 +374,7 @@ impl SharedSets {
                 .compare_exchange(hi, lo, Relaxed, Relaxed)
                 .is_ok()
             {
+                hooked(hi);
                 return lo;
             }
         }

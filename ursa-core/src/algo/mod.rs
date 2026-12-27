@@ -96,6 +96,7 @@ mod triangle_corners;
 pub mod triangle_match;
 mod trophic;
 mod trophic_eliminate;
+mod two_edge;
 mod undirected;
 mod voterank;
 pub mod walks;
