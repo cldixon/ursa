@@ -685,6 +685,7 @@ pub fn unknown_param_text(
 ) -> String {
     let names: Vec<&str> = params.iter().map(|(n, _)| *n).collect();
     let hint = suggest(name, given, params)
+        .filter(|s| *s != name)
         .map(|s| format!("; did you mean '{s}'?"))
         .unwrap_or_else(|| ".".to_string());
     format!(

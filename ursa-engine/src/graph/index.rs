@@ -76,6 +76,7 @@ use futures::future::BoxFuture;
 use object_store::ObjectStoreExt;
 use ursa_core::{EdgeMask, IdMap, Topology};
 
+use super::partition_split::{PartitionRowsExec, SplitEdges};
 use super::result_cache::{IndexResults, ResultCache};
 use super::subgraph::{bare, with_aliases_of};
 use crate::database::mapped::Unverified;
@@ -486,6 +487,11 @@ pub fn fingerprint(plan: &LogicalPlan) -> Option<String> {
                 p.downcast_ref::<ListingTable>()
                     .map(listing_key)
                     .or_else(|| p.downcast_ref::<crate::hive::HiveFileTable>().map(hive_key))
+                    .or_else(|| {
+                        // One value's edges, read once for a `partition =>`.
+                        p.downcast_ref::<SplitEdges>()?
+                            .key(scan.projection.as_deref())
+                    })
             });
             match listing {
                 Some(listing) => {
@@ -714,7 +720,12 @@ pub async fn file_identities(
     context: &TaskContext,
 ) -> Result<Vec<FileIdentity>> {
     let mut files = Vec::new();
+    // Of files looked up already.
+    let mut known: Vec<FileIdentity> = Vec::new();
     let _ = plan.apply(|node| {
+        if let Some(rows) = node.downcast_ref::<PartitionRowsExec>() {
+            known.extend_from_slice(rows.files());
+        }
         if let Some(config) = node
             .downcast_ref::<DataSourceExec>()
             .and_then(|exec| exec.data_source().downcast_ref::<FileScanConfig>())
@@ -769,7 +780,9 @@ pub async fn file_identities(
             e_tag: meta.e_tag,
         });
     }
+    identities.extend(known);
     identities.sort();
+    identities.dedup();
     Ok(identities)
 }
 
@@ -1258,7 +1271,7 @@ async fn build_noticed(
     } else {
         NoticeLevel::All
     };
-    notifier.say(level, || {
+    let text = || {
         format!(
             "built the {}index for {} ({} edges){}{outcome}",
             match index.topology.is_compressed() {
@@ -1269,7 +1282,11 @@ async fn build_noticed(
             notices::count(index.topology.n_edges() as u64),
             took(started)
         )
-    });
+    };
+    match announced {
+        true => notifier.say_now(level, text),
+        false => notifier.say(level, text),
+    }
     Ok(index)
 }
 
