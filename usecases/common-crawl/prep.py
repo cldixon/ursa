@@ -116,11 +116,11 @@ def convert(
     # A name never holds a quote, and a stray one must not swallow lines.
     text = "header => false, delim => '\t', quote => '\x01', compression => 'gzip'"
     ranks = files(raw, level, "ranks")
-    n_hosts = "CAST(column_3 AS INT)" if level == "domain" else "CAST(NULL AS INT)"
-    best = f" AND TRY_CAST(column_1 AS BIGINT) <= {keep}" if keep else ""
+    n_hosts = "CAST(column2 AS INT)" if level == "domain" else "CAST(NULL AS INT)"
+    best = f" AND TRY_CAST(column0 AS BIGINT) <= {keep}" if keep else ""
     # In a join of a text file and a cut, the cut comes first: ursa holds the
     # first side in memory when it does not know how many rows a text file has.
-    kept, on = (f"'{o}/ranks.parquet' k JOIN", "ON k.name = v.column_2") if keep else ("", "")
+    kept, on = (f"'{o}/ranks.parquet' k JOIN", "ON k.name = v.column1") if keep else ("", "")
 
     def step(what: str, sql: str) -> None:
         t0 = time.monotonic()
@@ -130,20 +130,20 @@ def convert(
     # The header's names start with '#'; read it as data and leave it out.
     step(
         "ranks",
-        f"""COPY (SELECT CAST(column_1 AS BIGINT) AS hc_pos, CAST(column_2 AS DOUBLE) AS hc_val,
-             CAST(column_3 AS BIGINT) AS pr_pos, CAST(column_4 AS DOUBLE) AS pr_val,
-             column_5 AS name
+        f"""COPY (SELECT CAST(column0 AS BIGINT) AS hc_pos, CAST(column1 AS DOUBLE) AS hc_val,
+             CAST(column2 AS BIGINT) AS pr_pos, CAST(column3 AS DOUBLE) AS pr_val,
+             column4 AS name
       FROM read_csv({sql_list(ranks)}, {text})
-      WHERE column_1 NOT LIKE '#%'{best}) TO '{o}/ranks.parquet'""",
+      WHERE column0 NOT LIKE '#%'{best}) TO '{o}/ranks.parquet'""",
     )
     step(
         "nodes",
-        f"""COPY (SELECT CAST(v.column_1 AS BIGINT) AS id, v.column_2 AS name,
-             split_part(v.column_2, '.', 1) AS tld, {n_hosts} AS n_hosts
+        f"""COPY (SELECT CAST(v.column0 AS BIGINT) AS id, v.column1 AS name,
+             split_part(v.column1, '.', 1) AS tld, {n_hosts} AS n_hosts
       FROM {kept} read_csv({sql_list(files(raw, level, "vertices"))}, {text}) v {on})
       TO '{o}/nodes.parquet'""",
     )
-    links = f"""(SELECT CAST(column_1 AS BIGINT) AS src, CAST(column_2 AS BIGINT) AS dst
+    links = f"""(SELECT CAST(column0 AS BIGINT) AS src, CAST(column1 AS BIGINT) AS dst
       FROM read_csv({edges}, {text})) e"""
     if keep:
         links = f"""'{o}/nodes.parquet' t JOIN (SELECT e.src, e.dst FROM '{o}/nodes.parquet' s
@@ -211,7 +211,7 @@ def count(ursa: str, out: Path, edges: str, kept: int, want: dict | None) -> Non
         f"""SELECT count(*), count(e.s_id), count(t.id), count(e.s_id + t.id)
 FROM '{o}/nodes.parquet' t RIGHT JOIN (
   SELECT e.src, e.dst, s.id AS s_id FROM '{o}/nodes.parquet' s RIGHT JOIN (
-    SELECT CAST(column_1 AS BIGINT) AS src, CAST(column_2 AS BIGINT) AS dst
+    SELECT CAST(column0 AS BIGINT) AS src, CAST(column1 AS BIGINT) AS dst
     FROM read_csv({edges}, header => false, delim => '\t', quote => '\x01',
                   compression => 'gzip')) e ON s.id = e.src) e ON t.id = e.dst""",
     )

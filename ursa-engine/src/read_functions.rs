@@ -9,7 +9,10 @@
 //!
 //! - `read_csv`: `header`, `delim` (or `sep` or `delimiter`), `quote` (`''`
 //!   for none), `types` (or `dtypes` or `column_types`) for the types of some
-//!   columns, `columns` for the names and types of all, and `compression`;
+//!   columns, `columns` for the names and types of all, `names` for the
+//!   names alone, `all_varchar` for every column as text, `nullstr` for the
+//!   texts that stand for NULL, `skip` for the lines before the data, and
+//!   `compression`;
 //! - `read_json`: `compression`, and `format => 'array'` for a file holding
 //!   one JSON array of objects rather than one object per line;
 //! - `read_parquet`: none of its own.
@@ -36,15 +39,19 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
+use datafusion::arrow::datatypes::{DataType, SchemaRef};
 use datafusion::catalog::default_table_source::provider_as_source;
 use datafusion::catalog::TableProvider;
 use datafusion::common::parsers::CompressionTypeVariant;
+use datafusion::common::{Column, ScalarValue};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::execution::context::SessionState;
 use datafusion::logical_expr::planner::{
     PlannedRelation, RelationPlanner, RelationPlannerContext, RelationPlanning,
 };
-use datafusion::logical_expr::LogicalPlanBuilder;
+use datafusion::logical_expr::{
+    cast, in_list, lit, when, Expr as Plain, LogicalPlan, LogicalPlanBuilder,
+};
 use datafusion::prelude::SessionConfig;
 use datafusion::sql::parser::{CopyToSource, Statement as DFStatement};
 use datafusion::sql::sqlparser::ast::{
@@ -99,6 +106,10 @@ impl Function {
                 "dtypes",
                 "column_types",
                 "columns",
+                "names",
+                "nullstr",
+                "all_varchar",
+                "skip",
                 "compression",
                 "hive_partitioning",
             ],
@@ -131,7 +142,92 @@ pub struct ReadTables {
 }
 
 /// A call's table, and how many statements being planned use it.
-type Shared = (Arc<dyn TableProvider>, usize);
+type Shared = (Opened, usize);
+
+/// What a call reads.
+#[derive(Debug, Clone)]
+struct Opened {
+    table: Arc<dyn TableProvider>,
+    /// For `read_csv(nullstr => …)`: `table` has every column of the files
+    /// as text, and these are the columns as asked for.
+    nulls: Option<Nulls>,
+}
+
+/// `read_csv(nullstr => …)`: DataFusion's CSV reader takes the texts that
+/// stand for NULL when it infers a column's type, but not when it reads the
+/// column, so `NA` in a column of numbers was an error. The columns are read
+/// as text instead, and [`Nulls::plan`] makes each what it was to be.
+#[derive(Debug, Clone)]
+struct Nulls {
+    texts: Vec<String>,
+    /// The table's schema as asked for.
+    schema: SchemaRef,
+}
+
+impl Nulls {
+    /// `scan`, of the table read as text, with the NULLs and types asked for.
+    fn plan(&self, scan: LogicalPlan) -> Result<LogicalPlan> {
+        let mut columns = Vec::with_capacity(self.schema.fields().len());
+        for ((qualifier, read), asked) in scan.schema().iter().zip(self.schema.fields()) {
+            let column = Plain::Column(Column::from((qualifier, read.as_ref())));
+            // A partition column is not text in a file.
+            if read.data_type() != &DataType::Utf8 {
+                columns.push(column);
+                continue;
+            }
+            let mut texts: Vec<Plain> = self.texts.iter().map(lit).collect();
+            // As the CSV reader has it: nothing at all is no number or date.
+            if asked.data_type() != &DataType::Utf8 {
+                texts.push(lit(""));
+            }
+            let value = when(
+                in_list(column.clone(), texts, false),
+                lit(ScalarValue::Utf8(None)),
+            )
+            .otherwise(column)?;
+            let value = if asked.data_type() == &DataType::Utf8 {
+                value
+            } else {
+                cast(value, asked.data_type().clone())
+            };
+            columns.push(value.alias_qualified(qualifier.cloned(), asked.name()));
+        }
+        LogicalPlanBuilder::from(scan).project(columns)?.build()
+    }
+}
+
+/// Open what `call` reads.
+async fn open_call(state: &SessionState, call: &ReadCall) -> Result<Opened> {
+    if call.options.null_strings.is_empty() {
+        let table = open_files(state, &call.locations, &call.options).await?;
+        return Ok(Opened { table, nulls: None });
+    }
+    // Once for the columns as asked for, their types inferred with the texts
+    // taken for NULL, and once to read: each column as text.
+    let schema = open_files(state, &call.locations, &call.options)
+        .await?
+        .schema();
+    let text = |columns: &[(String, String)]| -> Vec<(String, String)> {
+        let names = columns.iter().map(|(name, _)| name.clone());
+        names.map(|name| (name, "VARCHAR".to_string())).collect()
+    };
+    let as_text = FileOptions {
+        null_strings: Vec::new(),
+        types: Vec::new(),
+        all_varchar: call.options.columns.is_none(),
+        columns: call.options.columns.as_deref().map(text),
+        ..call.options.clone()
+    };
+    let table = open_files(state, &call.locations, &as_text).await?;
+    let nulls = Nulls {
+        texts: call.options.null_strings.clone(),
+        schema,
+    };
+    Ok(Opened {
+        table,
+        nulls: Some(nulls),
+    })
+}
 
 /// `config` with a place for the tables of `read_*` calls.
 pub(crate) fn with_read_tables(config: SessionConfig) -> SessionConfig {
@@ -187,7 +283,7 @@ pub async fn open_reads(state: &SessionState, statement: &DFStatement) -> Result
         keys: Vec::new(),
     };
     for (key, call) in calls.calls {
-        let table = open_files(state, &call.locations, &call.options).await?;
+        let table = open_call(state, &call).await?;
         let mut tables = tables.tables.lock();
         tables
             .entry(key.clone())
@@ -401,6 +497,31 @@ fn parse_call(name: &str, function: Function, args: &TableFunctionArgs) -> Resul
             "header" => {
                 options.has_header = Some(boolean(value).ok_or_else(|| invalid("true or false"))?)
             }
+            "all_varchar" => {
+                options.all_varchar = boolean(value).ok_or_else(|| invalid("true or false"))?
+            }
+            "skip" => {
+                options.skip = match value {
+                    Expr::Value(v) => match &v.value {
+                        Value::Number(n, _) => n.parse().ok(),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+                .ok_or_else(|| invalid("a number of lines, 0 or more"))?
+            }
+            "names" => {
+                options.names = strings(value)
+                    .filter(|names| matches!(value, Expr::Array(_)) && !names.is_empty())
+                    .ok_or_else(|| invalid("a list of column names, as ['src', 'dst']"))?
+            }
+            "nullstr" => {
+                options.null_strings = strings(value)
+                    .filter(|texts| texts.iter().all(|text| !text.is_empty()))
+                    .ok_or_else(|| {
+                        invalid("a text that stands for NULL, or a list of them, as ['NA', '-']")
+                    })?
+            }
             "hive_partitioning" => {
                 options.hive_partitioning =
                     Some(boolean(value).ok_or_else(|| invalid("true or false"))?)
@@ -442,6 +563,17 @@ fn parse_call(name: &str, function: Function, args: &TableFunctionArgs) -> Resul
                 }
             }
             _ => unreachable!("checked against the function's options"),
+        }
+    }
+    for (given, with) in [
+        (!options.names.is_empty(), "names"),
+        (options.all_varchar, "all_varchar"),
+    ] {
+        if given && options.columns.is_some() {
+            return Err(plan_error(format!(
+                "{name}() takes columns or {with}, not both: columns names every column with \
+                 its type"
+            )));
         }
     }
     if options.columns.is_some() && !options.types.is_empty() {
@@ -494,6 +626,14 @@ fn string(expr: &Expr) -> Option<String> {
         },
         Expr::Nested(inner) => string(inner),
         _ => None,
+    }
+}
+
+/// A string, or a list of them.
+fn strings(expr: &Expr) -> Option<Vec<String>> {
+    match expr {
+        Expr::Array(array) => array.elem.iter().map(string).collect(),
+        expr => string(expr).map(|s| vec![s]),
     }
 }
 
@@ -575,12 +715,7 @@ impl RelationPlanner for ReadFunctions {
             return Ok(RelationPlanning::Original(Box::new(relation)));
         };
         let key = call_key(name, args);
-        let table = self
-            .tables
-            .tables
-            .lock()
-            .get(&key)
-            .map(|(t, _)| Arc::clone(t));
+        let table = self.tables.tables.lock().get(&key).map(|(t, _)| t.clone());
         let Some(table) = table else {
             // Not opened: the statement did not come through `open_reads`.
             // Read the arguments anyway, so a bad one is reported as such.
@@ -614,8 +749,13 @@ impl RelationPlanner for ReadFunctions {
         {
             return Err(plan_error(format!("{function}() takes no table modifiers")));
         }
-        let plan = LogicalPlanBuilder::scan(function.as_str(), provider_as_source(table), None)?
-            .build()?;
+        let plan =
+            LogicalPlanBuilder::scan(function.as_str(), provider_as_source(table.table), None)?
+                .build()?;
+        let plan = match &table.nulls {
+            Some(nulls) => nulls.plan(plan)?,
+            None => plan,
+        };
         Ok(RelationPlanning::Planned(Box::new(PlannedRelation::new(
             plan, alias,
         ))))
@@ -676,7 +816,8 @@ mod tests {
         assert_eq!(
             message("read_csv('a.csv', hedaer => true)"),
             "read_csv() has no option 'hedaer'; did you mean 'header'? (it takes header, \
-             delim, sep, delimiter, quote, types, dtypes, column_types, columns, compression, \
+             delim, sep, delimiter, quote, types, dtypes, column_types, columns, names, nullstr, \
+             all_varchar, skip, compression, \
              hive_partitioning)"
         );
         assert_eq!(

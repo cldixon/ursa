@@ -4,9 +4,9 @@
 -- demo; freight is every class's, in pounds (mail left out), as in the freight
 -- network of ../post-t100.md. The fields are ../t100_segment.sql's.
 WITH seg AS (
-  SELECT export, column_1 * 100 + column_2 AS ym, CAST(column_3 AS VARCHAR) AS origin,
-         CAST(column_7 AS VARCHAR) AS dest,
-         CASE WHEN column_15 = 'F' THEN column_23 ELSE 0 END AS passengers, column_24 AS freight
+  SELECT export, column00 * 100 + column01 AS ym, CAST(column02 AS VARCHAR) AS origin,
+         CAST(column06 AS VARCHAR) AS dest,
+         CASE WHEN column14 = 'F' THEN column22 ELSE 0 END AS passengers, column23 AS freight
   FROM ({exports})
 ), newest AS (
   SELECT ym, max(export) AS export FROM seg GROUP BY ym

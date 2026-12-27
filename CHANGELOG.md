@@ -210,12 +210,27 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   and `partition` with the function's own parameters, and suggests them:
   `excludes => …` gets "did you mean 'exclude'?".
 
+- **`read_csv` takes `names`, `all_varchar`, `nullstr` and `skip`**, as DuckDB
+  does (URSA-35). `names => ['src', 'dst']` names the first columns and leaves
+  their types inferred; `all_varchar => true` reads every column as text;
+  `nullstr => 'NA'`, or a list, is what the file writes for NULL, in a column
+  of any type; `skip => 2` leaves out the lines before the data, a title or a
+  note, and a header is then the line after them. `skip` does not read
+  compressed files yet, and says so.
+
 ### Changed
 
 - **Ursa Shell in the browser is the latest release** (URSA-56).
   shell.ursagraph.dev was built from main; it now has the page and the engine
   of the newest release, moves to the next one when it is made, and names its
   own version in the banner. So what you try there is what you can install.
+- **A CSV file without a header has DuckDB's column names** (URSA-133):
+  `read_csv(path, header => false)` names its columns `column0`, `column1`, …
+  where it named them `column_1`, `column_2`, …, and `column00` to `column11`
+  for twelve columns, as DuckDB pads them. A query that names `column_1` must
+  be changed to `column0` (the error names the new column), or name the
+  columns itself with `names => [...]`. A table made by `CREATE EXTERNAL TABLE`
+  without columns keeps the old names.
 - **A call that is given no node says so** (URSA-244), as one without `seeds`
   did: `source`, `target`, `nodes`, `pairs` and `communities` that are NULL, an
   empty list or a query that returns no ids. The functions are `distances`,

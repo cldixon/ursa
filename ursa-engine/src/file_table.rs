@@ -146,6 +146,16 @@ pub struct FileOptions {
     /// CSV: the names and SQL types of all the columns, in the file's order.
     /// Nothing is inferred, and a header line is skipped.
     pub columns: Option<Vec<(String, String)>>,
+    /// CSV: the names of the first columns, in the file's order, in place of
+    /// the header's or of `column0`, `column1`, …. Types are still inferred.
+    pub names: Vec<String>,
+    /// CSV: the texts that stand for NULL, besides an empty field.
+    pub null_strings: Vec<String>,
+    /// CSV: every column is text; nothing is inferred.
+    pub all_varchar: bool,
+    /// CSV: how many lines at the start of each file are not data (a title, a
+    /// comment). A header, if any, is the line after them.
+    pub skip: usize,
     /// JSON: one object per line (`true`), or one array of objects (`false`).
     pub newline_delimited: Option<bool>,
     /// Whether `key=value` directories are partition columns: `None` when
@@ -201,6 +211,22 @@ pub async fn open_files(
     let (ext, suffix) =
         first_file.ok_or_else(|| DataFusionError::Plan("no file to read".into()))?;
     let named = ext.as_deref().and_then(FileFormat::from_extension);
+    if options.skip > 0 {
+        let compressed = match options.compression {
+            Some(c) => c != CompressionTypeVariant::UNCOMPRESSED,
+            None => suffix.is_some(),
+        };
+        if compressed {
+            return Err(DataFusionError::Plan(format!(
+                "read_csv(skip =>) does not read compressed files yet, and '{shown}' is one; \
+                 decompress it first, or read it with header => false and drop the first rows \
+                 with WHERE"
+            )));
+        }
+        for url in &mut urls {
+            *url = crate::skipped_lines::url_of(state.runtime_env(), url, options.skip)?;
+        }
+    }
     let format = options.format.or(named).ok_or_else(|| {
         DataFusionError::Plan(format!(
             "cannot tell the format of '{shown}' from its extension; Ursa reads .parquet, \
@@ -232,6 +258,9 @@ pub async fn open_files(
         }
         if let Some(Some(quote)) = options.quote {
             set("quote", char::from(quote).to_string());
+        }
+        if !options.null_strings.is_empty() {
+            set("null_regex", null_regex(&options.null_strings));
         }
     }
     if format == FileFormat::Json {
@@ -291,7 +320,11 @@ pub async fn open_files(
                     .map_err(|e| failed(&e))?
                     .file_schema
                     .ok_or_else(|| DataFusionError::Internal("no schema inferred".into()))?;
-                let file_schema = with_types(state, file_schema, &options.types)?;
+                let file_schema = if columns.is_none() && format == FileFormat::Csv {
+                    as_asked(state, file_schema, options)?
+                } else {
+                    file_schema
+                };
                 let table = crate::hive::HiveFileTable::try_new(
                     urls,
                     &listing,
@@ -321,13 +354,17 @@ pub async fn open_files(
             .await
             .map_err(|e| failed(&e))?;
     }
+    let declared = columns.is_some();
     if let Some(columns) = columns {
         config = config.with_schema(columns);
     }
     let mut config = config.infer_schema(state).await.map_err(|e| failed(&e))?;
-    if let (Some(schema), false) = (&config.file_schema, options.types.is_empty()) {
-        let schema = with_types(state, Arc::clone(schema), &options.types)?;
-        config = config.with_schema(schema);
+    if let (Some(schema), false, true) = (&config.file_schema, declared, format == FileFormat::Csv)
+    {
+        let asked = as_asked(state, Arc::clone(schema), options)?;
+        if &asked != schema {
+            config = config.with_schema(asked);
+        }
     }
     // A file column with a partition's name wins, as in DuckDB (URSA-155):
     // the partition is dropped, rather than a duplicate field name.
@@ -362,6 +399,80 @@ fn declared_schema(state: &SessionState, columns: &[(String, String)]) -> Result
         ));
     }
     Ok(Arc::new(Schema::new(fields)))
+}
+
+/// A regular expression that matches each of `texts` whole, and nothing else.
+fn null_regex(texts: &[String]) -> String {
+    let escaped: Vec<String> = texts
+        .iter()
+        .map(|text| {
+            let mut escaped = String::with_capacity(text.len());
+            for c in text.chars() {
+                if !c.is_alphanumeric() && c != ' ' && c != '_' {
+                    escaped.push('\\');
+                }
+                escaped.push(c);
+            }
+            escaped
+        })
+        .collect();
+    format!("^({})$", escaped.join("|"))
+}
+
+/// The inferred `schema` of a CSV file as `read_csv`'s options ask for it:
+/// DuckDB's names for the columns of a file without a header, then `names`,
+/// `all_varchar` and `types`, which goes by the names the columns then have.
+fn as_asked(state: &SessionState, schema: SchemaRef, options: &FileOptions) -> Result<SchemaRef> {
+    let mut fields: Vec<Field> = schema.fields().iter().map(|f| f.as_ref().clone()).collect();
+    if fields.is_empty() && options.skip > 0 {
+        return Err(DataFusionError::Plan(format!(
+            "read_csv(skip => {}) leaves nothing to read: the file has no more lines than that",
+            options.skip
+        )));
+    }
+    if options.has_header == Some(false) {
+        // As DuckDB: `column0`, `column1`, …, and `column00` to `column11`
+        // for twelve, so that the names sort in the columns' order.
+        let width = fields.len().saturating_sub(1).to_string().len();
+        for (i, field) in fields.iter_mut().enumerate() {
+            if field.name() == &format!("column_{}", i + 1) {
+                *field = field.clone().with_name(format!("column{i:0width$}"));
+            }
+        }
+    }
+    if options.names.len() > fields.len() {
+        return Err(DataFusionError::Plan(format!(
+            "read_csv(names =>) gives {} names, and the file has {} columns",
+            options.names.len(),
+            fields.len()
+        )));
+    }
+    for (i, name) in options.names.iter().enumerate() {
+        fields[i] = fields[i].clone().with_name(name);
+    }
+    for (i, field) in fields.iter().enumerate() {
+        if fields[..i].iter().any(|f| f.name() == field.name()) {
+            let from = if options.names.is_empty() {
+                "the file"
+            } else {
+                "read_csv(names =>)"
+            };
+            return Err(DataFusionError::Plan(format!(
+                "{from} names a column '{}' twice; give each column its own name",
+                field.name()
+            )));
+        }
+    }
+    if options.all_varchar {
+        for field in &mut fields {
+            *field = field
+                .clone()
+                .with_data_type(DataType::Utf8)
+                .with_nullable(true);
+        }
+    }
+    let schema = Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()));
+    with_types(state, schema, &options.types)
 }
 
 /// `schema` with the types `read_csv(types => …)` declares.
