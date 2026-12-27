@@ -289,11 +289,15 @@ async fn statistics_return_one_row() {
 | 34      | 78      | 0.13903743315508021 | 4.588235294117647 | 1            | 0               | 0                  |
 +---------+---------+---------------------+-------------------+--------------+-----------------+--------------------+"
     );
-    // Without `full`, n_components is NULL.
+    // The components are counted unless `full => false` (URSA-37).
+    assert_eq!(
+        csv(&ctx, "SELECT n_components FROM describe(karate)").await,
+        "n_components\n1\n"
+    );
     assert_eq!(
         csv(
             &ctx,
-            "SELECT n_components IS NULL AS unset FROM describe(karate)"
+            "SELECT n_components IS NULL AS unset FROM describe(karate, full => false)"
         )
         .await,
         "unset\ntrue\n"

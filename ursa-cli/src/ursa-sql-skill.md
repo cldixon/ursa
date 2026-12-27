@@ -492,10 +492,10 @@ FROM hop(lesmis_strong, seeds => ['Valjean'], steps => 2, direction => 'both');
 └─────────┘
 ```
 
-A summary of the graph, read as undirected. `n_components` is NULL unless you pass `full => true`:
+A summary of the graph, read as undirected. `n_components` counts the weak components (`full => false` skips the count and leaves it NULL; before 0.18 it was NULL unless you passed `full => true`):
 
 ```sql
-SELECT * FROM describe(karate, direction => 'both', full => true);
+SELECT * FROM describe(karate, direction => 'both');
 ```
 
 ```text

@@ -251,7 +251,7 @@ fn pagerank_defaults_are_networkxs() {
     assert_eq!(
         defaults("describe"),
         [
-            ("full", Bool(false)),
+            ("full", Bool(true)),
             ("direction", Str("out")),
             ("nodes", Str("all")),
         ]

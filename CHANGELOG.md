@@ -224,6 +224,10 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   shell.ursagraph.dev was built from main; it now has the page and the engine
   of the newest release, moves to the next one when it is made, and names its
   own version in the banner. So what you try there is what you can install.
+- **`describe(g)` counts the components** (URSA-37): `n_components` was NULL
+  unless the call said `full => true`, which read as a fault. `full` is now
+  `true` unless you say otherwise; `full => false` leaves the count out, and
+  the column NULL, for a graph so large that the count is worth saving.
 - **A CSV file without a header has DuckDB's column names** (URSA-133):
   `read_csv(path, header => false)` names its columns `column0`, `column1`, …
   where it named them `column_1`, `column_2`, …, and `column00` to `column11`
