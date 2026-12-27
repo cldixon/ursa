@@ -18,7 +18,11 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   on console.ursagraph.dev and from `ursa serve`, now has four things and one
   loop: the session's graphs and tables, one SQL box with Run, the result as a
   graph or a table, and what is selected in either, with its values. It is the
-  same for any data. A menu in the header, a layer around the Console, opens
+  same for any data. The result has the whole window. The SQL box lies over it
+  at the upper left and minimizes to one line; the data and the query history
+  open under it, and what is selected at the right; one button clears all of
+  it down to the graph. A query in the history goes back in the box, to run
+  again. A menu in the header, a layer around the Console, opens
   one of six example datasets; under `ursa serve` an example has a session of
   its own, so it never touches your tables or your database file. The full Console, with its panels, layouts, Record and agents,
   is unchanged at `/console/full/`. In the protocol, `hello {session: "new",

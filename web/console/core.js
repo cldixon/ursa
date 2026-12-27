@@ -6,6 +6,10 @@
 //   result     what came back, as a graph and as a table
 //   selection  the node, edge or row picked in either, with its values
 //
+// The result has the whole window. The rest lies over it and can be put away
+// (core-layout.js): the query, the data and what ran before (core-history.js)
+// at the left, the selection at the right.
+//
 // Everything else the full Console has (/console/full/) comes back on top of
 // this, a layer at a time.
 //
@@ -26,6 +30,8 @@ import { tableFromIPC } from "./vendor/arrow.mjs";
 import { shownNumber } from "./numbers.js";
 import { createPane } from "/graph-pane.js";
 import { encoding } from "./encoding.js";
+import { createLayout } from "./core-layout.js";
+import { bare, newHistory, onHistory, ran, readHistory, when } from "./core-history.js";
 
 export { session };
 
@@ -60,6 +66,8 @@ const pane = createPane({
   explore: false,
 });
 
+const layout = createLayout({ pane });
+
 $("show-graph").addEventListener("click", () => show("graph", true));
 $("show-table").addEventListener("click", () => show("table", true));
 
@@ -77,6 +85,10 @@ function show(view, chosen = false) {
   else drawTable();
   showKey();
   about();
+  history();
+  // (Its canvas has its size back a frame after it is shown.)
+  if (view === "graph") requestAnimationFrame(() => requestAnimationFrame(layout.measure));
+  else layout.measure();
 }
 
 // ---------------------------------------------------------------- running
@@ -97,7 +109,9 @@ async function run(sql) {
     }
     return got;
   } catch (error) {
-    say(error.kind === "cancelled" ? "Stopped" : "That did not run");
+    say(error.kind === "cancelled" ? "Stopped" : "That did not run", error.kind !== "cancelled");
+    // (The editor says why, at the statement.)
+    if (error.kind !== "cancelled") layout.set("query", true);
     return { error };
   } finally {
     if (running === reply) {
@@ -168,7 +182,7 @@ const quoted = (name) => (/^[a-z_][a-z0-9_]*$/.test(name) ? name : `"${name.repl
 
 async function drawGraph() {
   const mine = shown;
-  if (mine.graph) return markInGraph();
+  if (mine.graph) return void requestAnimationFrame(() => requestAnimationFrame(() => shown === mine && mine.view === "graph" && markInGraph()));
   mine.graph = "drawing";
   const { reply } = mine;
   const by = reply.graph === "nodes" ? encoding(reply.columns, tableFromIPC(reply.arrow)) : {};
@@ -272,6 +286,7 @@ async function pickedInGraph() {
     picked = null;
     return about();
   }
+  layout.peek();
   if (!node) {
     picked = { from: "graph", key: null, row: null, title: `${edge.from} – ${edge.to}`, kind: "edge", fields: edge.values.map(([name, text]) => ({ name, text })) };
     return about();
@@ -305,6 +320,7 @@ function pickedInTable({ row, ready, fields }) {
   const c = keyColumn(shown);
   const key = c < 0 ? null : fields[c].text;
   picked = { from: "table", key, row, title: key ?? `Row ${number(row + 1)}`, kind: key === null ? "row" : "node", fields: fields.map((f) => ({ name: f.name, type: f.fullType, text: f.text })) };
+  layout.peek();
   const node = key !== null && shown.graph === "drawn" ? nodeOf(key) : null;
   if (node) picked.title = node.name ?? key;
   about();
@@ -333,45 +349,102 @@ function markInTable() {
 }
 document.querySelector(".core-result").addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || shown?.view !== "table" || !picked) return;
-  picked = null;
-  shown.table.clearRow();
-  about();
+  deselect();
 });
+/** Nothing is selected, in either view. */
+function deselect() {
+  picked = null;
+  marking = true;
+  pane.view()?.clearSelection();
+  shown?.table?.clearRow();
+  marking = false;
+  about();
+}
 
-// ---------------------------------------------------------------- what is selected, or what is here
+// ---------------------------------------------------------------- the panels
+
+/** What is selected, at the right, while something is. */
+function about() {
+  $("picked").hidden = !picked;
+  if (!picked) {
+    $("picked").replaceChildren();
+    return layout.pickedAt(null);
+  }
+  const list = el("dl");
+  const add = (name, text, type) => {
+    const dd = el("dd", text === null ? "null" : "", text === null ? "NULL" : type ? shownNumber(text, type) : text);
+    if (text !== null && dd.textContent !== text) dd.title = text;
+    list.append(el("dt", "", name), dd);
+  };
+  for (const f of picked.fields) if (!(picked.kind === "node" && f.text === picked.title)) add(f.name, f.text ?? null, f.type);
+  const edges = picked.edges ?? (picked.key != null && shown.graph === "drawn" ? pane.view().degreeAt(nodeOf(picked.key)?.slot) : null);
+  if (edges != null) add("edges shown", String(edges), "Int64");
+  const close = el("button", "core-close", "", { type: "button", "aria-label": "Close", title: "Close (Esc)" });
+  close.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+  close.addEventListener("click", deselect);
+  const head = el("div", "core-picked-head");
+  head.append(el("h2", `core-picked ${picked.kind}`, picked.title), close);
+  $("picked").replaceChildren(head, list);
+  layout.pickedAt(picked.from === "graph" && picked.key != null ? pane.view().nodePlace(picked.key) : null);
+}
 
 /** The session's tables and graphs, as the last `catalog` said: [{name, path, of, graph?, error?}]; and whether it has said. */
 let here = [];
 let known = false;
 
-/** Under the query: what is selected, if anything is, then the session's tables and graphs. */
-function about() {
+/** The data: the session's graphs, then its tables. */
+function data() {
   const parts = [];
-  if (picked) {
-    const list = el("dl");
-    const add = (name, text, type) => {
-      const dd = el("dd", text === null ? "null" : "", text === null ? "NULL" : type ? shownNumber(text, type) : text);
-      if (text !== null && dd.textContent !== text) dd.title = text;
-      list.append(el("dt", "", name), dd);
-    };
-    for (const f of picked.fields) if (!(picked.kind === "node" && f.text === picked.title)) add(f.name, f.text ?? null, f.type);
-    const edges = picked.edges ?? (picked.key != null && shown.graph === "drawn" ? pane.view().degreeAt(nodeOf(picked.key)?.slot) : null);
-    if (edges != null) add("edges shown", String(edges), "Int64");
-    const section = el("section", "core-selected", "", { "aria-label": "Selected" });
-    section.append(el("h2", `core-picked ${picked.kind}`, picked.title), list);
-    parts.push(section);
+  for (const [name, all] of [["Graphs", here.filter((t) => t.graph)], ["Tables", here.filter((t) => !t.graph)]]) {
+    if (all.length) parts.push(el("h2", "", name), ...all.map(entry));
   }
-  const graphs = here.filter((t) => t.graph);
-  const tables = here.filter((t) => !t.graph);
-  for (const [name, all] of [["Graphs", graphs], ["Tables", tables]]) {
-    if (!all.length) continue;
-    const section = el("section", "core-here", "", { "aria-label": name });
-    section.append(el("h2", "", name), ...all.map(entry));
-    parts.push(section);
-  }
-  if (!here.length && known) parts.push(el("p", "core-note", "No tables or graphs yet"));
-  $("about").replaceChildren(...parts);
+  if (!here.length && known) parts.push(el("h2", "", "No tables or graphs yet"));
+  $("data").replaceChildren(...parts);
 }
+
+/** What ran, newest first: one pressed goes back in the query box. */
+function history() {
+  const all = ran();
+  const text = bare(window.ursaConsole.editor?.text ?? "");
+  const current = all.find((e) => bare(e.summary) === text);
+  const how = (e) => {
+    if (e.state === "running") return "running";
+    if (e.error) return e.error === "cancelled" ? "stopped" : "did not run";
+    return e.rows == null ? "done" : count(e.rows, "row");
+  };
+  const list = all.map((e) => {
+    const sql = bare(e.summary);
+    const button = el("button", "", "", { type: "button", title: sql, ...(e === current ? { "aria-current": "true" } : {}) });
+    const words = [when(e), how(e)];
+    if (e.client?.kind === "agent") words.push(e.client.name);
+    if (e.result && e.result === shown?.reply.result && e.client?.id === session.hello?.client?.id) words.push("on screen");
+    button.append(el("b", "", sql.split("\n").slice(0, 2).join("\n")), el("span", e.error && e.error !== "cancelled" ? "wrong" : "", words.join(" · ")));
+    button.disabled = Boolean(e.truncated);
+    button.addEventListener("click", () => {
+      written.add(sql);
+      window.ursaConsole.editor.setText(sql);
+      layout.set("query", true);
+      say(`Ran at ${when(e)} · ${how(e)}`);
+      if (layout.phone()) layout.set("history", false);
+    });
+    return button;
+  });
+  // (What has the keyboard keeps it.)
+  const had = [...$("history").querySelectorAll("button")].indexOf(document.activeElement);
+  $("history").replaceChildren(el("h2", "", list.length ? "History" : "Nothing has run yet"), ...list);
+  if (had >= 0) $("history").querySelectorAll("button")[had]?.focus();
+}
+onHistory(history);
+
+/** The query's first line, for when it is minimized. */
+function line() {
+  const lines = window.ursaConsole.editor.text.trim().split("\n");
+  $("query-line").textContent = lines[0] ? lines[0] + (lines.length > 1 ? " …" : "") : "Write a query";
+}
+$("editor-body").addEventListener("ursa:change", () => {
+  line();
+  history();
+});
 
 /** A table or graph in the list: press it to query it. */
 function entry(t) {
@@ -409,8 +482,8 @@ async function look(t) {
   } finally {
     once = null;
   }
-  // (On a phone the result is above: bring it back.)
-  if (matchMedia("(max-width: 760px)").matches) $("result").scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  // (On a phone the list covers the result.)
+  if (layout.phone()) layout.set("data", false);
 }
 
 async function describe() {
@@ -426,7 +499,7 @@ async function describe() {
     ),
   ];
   known = true;
-  about();
+  data();
 }
 
 // ---------------------------------------------------------------- with nothing to show
@@ -453,11 +526,15 @@ export function start({ own = false, load = null, open = null } = {}) {
   empty(load ? "Loading" : "Connecting");
   session.on("connect", async () => {
     try {
+      newHistory();
       await load?.();
+      await readHistory({ loaded: Boolean(load) });
       await describe();
       await editorReady;
+      line();
+      history();
       if (!opened && open) await open({ here, look });
-      empty("No result yet", here.length ? "Write a query, or pick a graph or table from the list." : "Write a query to see its result.");
+      empty("No result yet", here.length ? "Write a query, or open Data and pick a graph or table." : "Write a query to see its result.");
       opened = true;
       if (!running) $("run").disabled = false;
       document.documentElement.dataset.console = "ready";

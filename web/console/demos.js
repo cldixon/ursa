@@ -32,7 +32,7 @@ if (!HOSTED) menu.append(item("Your data", "What this session has: your files an
 menu.append(...DATASETS.map((d) => item(d.title, d.note, `?dataset=${d.id}`, d === dataset)));
 // Under its button, wherever the name before it ends.
 menu.addEventListener("beforetoggle", () => menu.style.setProperty("--menu-left", `${button.offsetLeft}px`));
-document.querySelector(".core-head").append(button, menu);
+document.querySelector(".core-title").after(button, menu);
 
 // ---------------------------------------------------------------- the data
 

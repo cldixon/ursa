@@ -37,7 +37,7 @@ test("every dataset offers the same things", () => {
 });
 
 test("the Console's core knows nothing of the datasets, but for the layer around it", () => {
-  for (const file of ["core.js", "encoding.js", "core.css"]) {
+  for (const file of ["core.js", "core-layout.js", "core-history.js", "encoding.js", "core.css"]) {
     const source = readFileSync(join(WEB, "console", file), "utf8");
     expect(source).not.toMatch(/examples\.js";/);
     for (const d of DATASETS) expect(source).not.toMatch(new RegExp(`${d.id}|${d.title}`, "i"));

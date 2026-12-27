@@ -724,7 +724,9 @@ const state = EditorState.create({
     }),
     EditorView.updateListener.of((update) => {
       if (update.docChanged || update.selectionSet) saveSoon(update.view);
-      if (update.docChanged) markEmpty(update.state);
+      if (!update.docChanged) return;
+      markEmpty(update.state);
+      mount.dispatchEvent(new CustomEvent("ursa:change"));
     }),
   ],
 });

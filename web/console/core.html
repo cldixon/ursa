@@ -21,6 +21,8 @@
   <link rel="stylesheet" href="/console/core.css">
   <link rel="modulepreload" href="/console/vendor/codemirror.mjs">
   <link rel="modulepreload" href="/console/core.js">
+  <link rel="modulepreload" href="/console/core-layout.js">
+  <link rel="modulepreload" href="/console/core-history.js">
   <!-- Example data to pick from, in the header: a layer around the Console, which it starts. -->
   <link rel="stylesheet" href="/console/demos.css">
   <script type="module" src="/console/demos.js"></script>
@@ -33,28 +35,40 @@
       <a href="https://ursagraph.dev/" target="_blank" rel="noopener" title="ursagraph.dev" translate="no">Ursa<span class="sr-only"> (opens in a new tab)</span></a>
       <a class="here" href="/console/">Console</a>
     </div>
-  </header>
-
-  <main id="result" class="core-result" aria-label="Result">
+    <div class="core-opens" role="group" aria-label="Panels">
+      <button id="open-data" type="button" aria-controls="data" aria-expanded="false">Data</button>
+      <button id="open-history" type="button" aria-controls="history" aria-expanded="false">History</button>
+    </div>
     <div class="core-views" role="group" aria-label="Show the result as">
       <button id="show-graph" type="button" aria-pressed="true" disabled>Graph</button>
       <button id="show-table" type="button" aria-pressed="false" disabled>Table</button>
     </div>
+    <button id="clear" class="core-clear" type="button" title="Clear the view" aria-label="Clear the view"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  </header>
+
+  <!-- Over the result: core-layout.js opens, minimizes and clears these. -->
+  <div id="left" class="core-left">
+    <section id="query" class="core-panel core-query" aria-label="Query">
+      <div id="editor-body" class="panel-body core-editor" data-mount="editor" data-editor="core"></div>
+      <button id="query-line" class="core-line" type="button" title="Open the query"></button>
+      <div class="core-run">
+        <p id="said" role="status"></p>
+        <button id="run" type="button" aria-describedby="run-keys"><span id="run-word">Run</span> <kbd id="run-keys"></kbd></button>
+      </div>
+      <button id="query-size" class="core-size" type="button" aria-label="Query" aria-controls="editor-body"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 12.5 10 7.5 15 12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <div id="width" class="core-width" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Width of the query" aria-valuemin="360"></div>
+    </section>
+    <section id="data" class="core-panel core-list" aria-label="Data" hidden></section>
+    <section id="history" class="core-panel core-list" aria-label="History" hidden></section>
+  </div>
+
+  <main id="result" class="core-result" aria-label="Result">
     <div id="graph" class="core-graph"></div>
     <div id="table" class="core-table" hidden></div>
     <div id="empty" class="core-empty"></div>
     <footer id="key" class="core-key" hidden></footer>
   </main>
 
-  <aside class="core-side">
-    <section class="core-query" aria-label="Query">
-      <div id="editor-body" class="panel-body core-editor" data-mount="editor" data-editor="core"></div>
-      <div class="core-run">
-        <p id="said" role="status"></p>
-        <button id="run" type="button" aria-describedby="run-keys"><span id="run-word">Run</span> <kbd id="run-keys"></kbd></button>
-      </div>
-    </section>
-    <section id="about" class="core-about" aria-label="Data and selection"></section>
-  </aside>
+  <aside id="picked" class="core-panel core-selected" aria-label="Selected" hidden></aside>
 </body>
 </html>
