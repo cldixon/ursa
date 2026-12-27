@@ -112,6 +112,17 @@ jobs:
       - name: check ursa-format on wasm32
         run: cargo check -p ursa-format --target wasm32-unknown-unknown --locked
 
+      # The test binaries of ursa-core, ursa-io and ursa-format have run and
+      # are not used again. With them on disk, linking the engine's test
+      # binaries in the next step ran out of space (No space left on device,
+      # then the linker's signal 7) once the engine had 60 test files and its examples.
+      - name: free disk (core, io and format test binaries that have run)
+        run: |
+          df -h .
+          find target/debug/deps -maxdepth 1 -type f -executable -size +50M \
+            ! -name '*.so' ! -name '*.rlib' ! -name '*.rmeta' -delete
+          df -h .
+
       # The SQL engine (#232): the engine session, the parser, the shell, and
       # the `ursa` binary's integration tests (which read the bundled
       # datasets in datasets/).
