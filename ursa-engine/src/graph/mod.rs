@@ -75,6 +75,7 @@ mod late_ids;
 mod match_count;
 mod node;
 mod partition;
+mod partition_split;
 pub mod path_search;
 pub mod pattern;
 mod pattern_expand;
