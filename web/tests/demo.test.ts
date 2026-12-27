@@ -7,7 +7,8 @@ import { basename, join } from "node:path";
 import { agentFor } from "../demo/agent";
 import { DATASETS, datasetOf, setupAt } from "../demo/datasets";
 import { WEB } from "../scripts/common";
-import { FILES, hostedPage } from "../scripts/demo";
+import { hostedPage } from "../scripts/demo";
+import { FILES } from "../scripts/examples";
 import { pageView } from "../src/analytics";
 import worker from "../src/index";
 
@@ -35,6 +36,17 @@ test("every dataset offers the same things", () => {
   }
 });
 
+test("the core asks each dataset the same number of questions, in plain SQL", () => {
+  for (const d of DATASETS) {
+    expect(d.questions).toHaveLength(3);
+    for (const q of d.questions) {
+      expect(q.title.length).toBeLessThanOrEqual(48);
+      expect(q.sql).not.toMatch(/^\s*\./m);
+      expect(q.sql).toMatch(/SELECT|FROM/);
+    }
+  }
+});
+
 test("the address names a dataset; the first for one it does not know", () => {
   for (const d of DATASETS) expect(datasetOf(`?dataset=${d.id}`)).toBe(d);
   expect(datasetOf("?dataset=nope").id).toBe("karate");
@@ -42,11 +54,19 @@ test("the address names a dataset; the first for one it does not know", () => {
 });
 
 test("the hosted page loads the demo before the Console", () => {
-  const html = hostedPage(readFileSync(join(WEB, "console", "console.html"), "utf8"));
+  const html = hostedPage(readFileSync(join(WEB, "console", "console.html"), "utf8"), true);
   expect(html.indexOf("/console/demo.js")).toBeGreaterThan(0);
   expect(html.indexOf("/console/demo.js")).toBeLessThan(html.indexOf("/console/console.js"));
   expect(html).not.toContain("on this machine");
   // Not linked from the site yet, so not for search engines either.
+  expect(html).toContain('<meta name="robots" content="noindex">');
+});
+
+test("the hosted core has the examples only, and no agent", () => {
+  const html = hostedPage(readFileSync(join(WEB, "console", "core.html"), "utf8"));
+  expect(html).toContain('<meta name="ursa-examples" content="only">');
+  expect(html).toContain("/console/core.js");
+  expect(html).not.toContain("/console/demo.js");
   expect(html).toContain('<meta name="robots" content="noindex">');
 });
 

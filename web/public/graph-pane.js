@@ -38,6 +38,10 @@
 // title}) or closes (detail: null), so the host can show what it shows
 // when nothing is selected.
 //
+// With `explore: false` the view is to look at and select in (graph.js's
+// show): Esc clears the selection and never closes the pane, `/` does not
+// search, and nothing asks the engine what is not shown.
+//
 // The pane owns its markup (a <section> with its header, search box, legend,
 // list of matches not shown and stage; ids `${prefix}-pane`,
 // `${prefix}-status`, …, which graph-pane.css styles by class: the host
@@ -108,7 +112,7 @@ function markup(container, prefix) {
 }
 
 /** The graph pane in `container`, for a host: see the top of this file. */
-export function createPane({ container, engine, commands, status: report, focus = () => {}, prefix = "graph", inspector = null, selection = null }) {
+export function createPane({ container, engine, commands, status: report, focus = () => {}, prefix = "graph", inspector = null, selection = null, explore: exploring = true }) {
   const ui = markup(container, prefix);
   const call = (op, args = {}) => engine.call(op, args);
 
@@ -190,6 +194,7 @@ export function createPane({ container, engine, commands, status: report, focus 
    * dropped.
    */
   function countNotShown() {
+    if (!exploring) return;
     call("graph.notShown").then(
       ({ counts }) => isOpen() && view?.setNotShown(counts),
       () => {},
@@ -256,6 +261,7 @@ export function createPane({ container, engine, commands, status: report, focus 
         onSelect: selection,
         onFind: () => search.open(),
         prefix,
+        explore: exploring,
       });
     } catch (e) {
       // Closed (Esc) before it was drawn: nothing went wrong.
@@ -456,6 +462,10 @@ export function createPane({ container, engine, commands, status: report, focus 
     focus();
   };
   ui.pane.addEventListener("keydown", (e) => {
+    if (!exploring) {
+      if (e.key === "Escape" && view?.clearSelection()) e.preventDefault();
+      return;
+    }
     // `/` searches, from anywhere in the pane.
     if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();

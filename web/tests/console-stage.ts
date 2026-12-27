@@ -37,6 +37,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cargoTargetDir, DATA_DIR, WEB } from "../scripts/common";
 import { joinSession, readScript, run as runScript } from "../scripts/agent";
+import { fullConsole } from "./console-link";
 
 const port = Number(Bun.argv[2] ?? 9172);
 const bin = Bun.argv[3] || process.env.URSA_BIN || join(cargoTargetDir(), "release", "ursa");
@@ -66,7 +67,7 @@ async function serve(port: number) {
     const { value, done } = await reader.read();
     if (done) throw new Error(`ursa serve stopped:\n${printed}`);
     printed += new TextDecoder().decode(value);
-    const link = printed.match(/http:\/\/127\.0\.0\.1:\d+\/\S*\?token=[A-Za-z0-9_-]+/)?.[0];
+    const link = fullConsole(printed);
     if (link && /once the link has opened\.\n/.test(printed)) {
       reader.releaseLock();
       return { link, stop, root };
@@ -350,7 +351,7 @@ async function drive(size: "desktop" | "phone", port: number) {
   // ---------------------------------------------------------------- kept, and left
 
   await press("#tab-sql");
-  const plain = new URL("/console/", link).href;
+  const plain = new URL("/console/full/", link).href;
   await page.goto(plain);
   await connected();
   say((await layout()) === "stage" && (await stage()).tab === "sql" && (await stage()).drawer === null, "opened again, it is the stage, on the tab it had", await stage());

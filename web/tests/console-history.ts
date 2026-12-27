@@ -34,6 +34,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cargoTargetDir, DATA_DIR, WEB } from "../scripts/common";
+import { fullConsole } from "./console-link";
 
 const port = Number(Bun.argv[2] ?? 9121);
 const bin = Bun.argv[3] || process.env.URSA_BIN || join(cargoTargetDir(), "release", "ursa");
@@ -62,7 +63,7 @@ let link: string | undefined;
     const { value, done } = await reader.read();
     if (done) throw new Error(`ursa serve stopped:\n${printed}`);
     printed += new TextDecoder().decode(value);
-    link = printed.match(/http:\/\/127\.0\.0\.1:\d+\/\S*\?token=[A-Za-z0-9_-]+/)?.[0];
+    link = fullConsole(printed);
   }
   reader.releaseLock();
 }
@@ -109,7 +110,7 @@ await page.goto(link!);
 await connected(page);
 const second = await context.newPage();
 watch(second, "second page");
-await second.goto(`${base}/console/`);
+await second.goto(`${base}/console/full/`);
 await connected(second);
 
 check(
@@ -251,7 +252,7 @@ check(agentRan === true && agent && marked, "an agent's query shows as the agent
 
 const late = await context.newPage();
 watch(late, "late page");
-await late.goto(`${base}/console/`);
+await late.goto(`${base}/console/full/`);
 await connected(late);
 const lateGot = await late
   .waitForFunction((n) => (window as any).ursaConsole.history.entries().length >= n, (await entries(page)).length, { timeout: 10_000 })

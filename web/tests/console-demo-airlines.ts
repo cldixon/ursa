@@ -49,6 +49,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { cargoTargetDir, REPO, WEB } from "../scripts/common";
 import { joinSession, readScript, run } from "../scripts/agent";
+import { fullConsole } from "./console-link";
 
 const port = Number(Bun.argv[2] ?? 9161);
 const bin = resolve(Bun.argv[3] || process.env.URSA_BIN || join(cargoTargetDir(), "release", "ursa"));
@@ -136,7 +137,7 @@ let link = "";
     const { value, done } = await reader.read();
     if (done) throw new Error(`ursa serve stopped:\n${printed}`);
     printed += new TextDecoder().decode(value);
-    link = printed.match(/http:\/\/127\.0\.0\.1:\d+\/\S*\?token=[A-Za-z0-9_-]+/)?.[0] ?? "";
+    link = fullConsole(printed) ?? "";
   }
   reader.releaseLock();
 }

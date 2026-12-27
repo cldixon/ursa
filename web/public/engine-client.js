@@ -58,9 +58,10 @@ const PROTOCOL = 1;
 /**
  * A client of the session on the other end of `transport`. `client` is
  * {name, kind: "human" | "agent"}; `session` is "new" (a session of the
- * client's own, as the shell wants) or "shared".
+ * client's own, as the shell wants) or "shared"; `database` false leaves the
+ * server's database file out of a new one.
  */
-export function connect(transport, client = { name: "shell", kind: "human" }, { session = "shared" } = {}) {
+export function connect(transport, client = { name: "shell", kind: "human" }, { session = "shared", database } = {}) {
   let nextId = 0;
   const calls = new Map();
   const listeners = new Map();
@@ -106,7 +107,7 @@ export function connect(transport, client = { name: "shell", kind: "human" }, { 
   // Each call's promise, to the id its request was sent with.
   const requests = new WeakMap();
 
-  const ready = opened.then(() => send("hello", { protocol: PROTOCOL, client, session }));
+  const ready = opened.then(() => send("hello", { protocol: PROTOCOL, client, session, database }));
   ready.catch(() => {});
   return {
     ready,

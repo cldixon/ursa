@@ -1,0 +1,228 @@
+/* The Console's core page (core.html, core.js): on top of style.css's roles,
+   graph-pane.css, results.css's table and editor.css's SQL. The result has
+   the room; the query and what is selected are one column beside it, and on a
+   narrow screen they are under it. Data is the brightest thing on the page. */
+
+.core {
+  --side: color-mix(in srgb, var(--fg) 3%, var(--bg));
+  display: grid;
+  grid-template: 48px minmax(0, 1fr) / minmax(0, 1fr) 376px;
+  height: 100dvh;
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/20px var(--ursa-font-sans);
+}
+.core button { font: inherit; color: inherit; cursor: pointer; }
+.core button:disabled { cursor: default; }
+.core :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.core [hidden] { display: none !important; }
+
+/* ---------------------------------------------------------------- head */
+
+.core-head {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--border);
+}
+.core-brand { color: var(--fg); font-size: 16px; font-weight: 600; letter-spacing: -0.01em; text-decoration: none; }
+.core-menu-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  font-weight: 500 !important;
+}
+.core-menu-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.core-menu-button svg { flex: none; width: 12px; height: 12px; color: var(--muted); }
+.core-menu-button:hover { border-color: var(--faint); }
+.core-menu {
+  inset: 46px auto auto 66px;
+  width: min(380px, calc(100vw - 24px));
+  max-height: calc(100dvh - 62px);
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--side);
+  color: var(--fg);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.24);
+}
+.core-menu a, .core-start a {
+  display: block;
+  padding: 9px 12px;
+  border-radius: 8px;
+  color: inherit;
+  text-decoration: none;
+}
+.core-menu b, .core-start b { display: block; font-weight: 500; }
+.core-menu a span, .core-start a span { color: var(--muted); font-size: 13px; }
+.core-menu a:hover, .core-start a:hover, .core-menu a[aria-current] { background: color-mix(in srgb, var(--fg) 7%, transparent); }
+
+/* ---------------------------------------------------------------- the result */
+
+.core-result { position: relative; min-width: 0; min-height: 0; }
+.core-views {
+  position: absolute;
+  z-index: 3;
+  top: 12px;
+  right: 16px;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--side);
+}
+.core-views button { height: 28px; padding: 0 14px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-weight: 500; }
+.core-views button:hover:enabled { color: var(--fg); }
+.core-views button[aria-pressed="true"]:enabled { background: color-mix(in srgb, var(--fg) 14%, transparent); color: var(--fg); }
+.core-views button:disabled { opacity: 0.45; }
+
+.core-graph { position: absolute; inset: 0; display: flex; }
+.core-graph .graph-pane { border: 0; }
+/* The pane's own head and legend: the key says it here, in words. */
+.core-graph .graph-head, .core-graph .graph-legend, .core-graph .graph-found { display: none; }
+.core-graph .graph-stage { --graph-clear-top: 52px; --graph-clear-bottom: 52px; }
+.core-graph .graph-said { bottom: 56px; }
+.core-key {
+  position: absolute;
+  z-index: 2;
+  inset: auto 0 0;
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 20px 16px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.core-key-means, .core-key ul { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; padding: 0; list-style: none; }
+.core-key li { display: flex; align-items: center; gap: 8px; color: var(--fg); }
+.core-key .swatch { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--graph-other); }
+.core-key .swatch.c0 { background: var(--graph-c0); }
+.core-key .swatch.c1 { background: var(--graph-c1); }
+.core-key .swatch.c2 { background: var(--graph-c2); }
+.core-key .swatch.c3 { background: var(--graph-c3); }
+.core-key .swatch.c4 { background: var(--graph-c4); }
+.core-key .swatch.c5 { background: var(--graph-c5); }
+.core-key .swatch.c6 { background: var(--graph-c6); }
+.core-key .swatch.c7 { background: var(--graph-c7); }
+.core-key-count { flex: none; }
+
+.core-table { position: absolute; inset: 60px 0 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+.core-table > * { flex: 1; min-height: 0; }
+/* What a column is to a graph is the drawing's to show; and no cell is marked before one is picked. */
+.core-table .rt-role { display: none; }
+.core-table .rt-scroll:not(:focus) .rt-cell.active { box-shadow: none; }
+
+.core-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  gap: 8px;
+  padding: 72px 24px 24px;
+  overflow-y: auto;
+  text-align: center;
+}
+.core-empty h1 { margin: 0; font-size: 20px; font-weight: 500; line-height: 28px; letter-spacing: -0.01em; }
+.core-empty p { max-width: 46ch; margin: 0; color: var(--muted); }
+.core-start { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: min(640px, 100%); margin-top: 24px; text-align: left; }
+.core-start a { padding: 12px 14px; border: 1px solid var(--border); }
+
+/* ---------------------------------------------------------------- the query */
+
+.core-side { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border); background: var(--side); }
+.core-query { flex: none; display: flex; flex-direction: column; height: min(340px, 44%); border-bottom: 1px solid var(--border); }
+.core-editor { flex: 1; min-height: 0; }
+.core-editor .editor-host { border: 0; }
+.core-editor .editor-host:has(.cm-focused) { box-shadow: none; }
+.core-editor .cm-editor { background: none !important; font-size: 14px !important; }
+.core-editor .cm-scroller { line-height: 24px !important; }
+.core-editor .cm-content { padding: 16px 0 !important; }
+.core-editor .cm-line { padding: 0 20px; }
+.core-editor .editor-empty { color: var(--muted); font: inherit; }
+.core-run { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 16px 16px 20px; }
+.core-run p { min-width: 0; margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.core-run p.wrong { color: var(--error); }
+.core-run button {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--ursa-primary);
+  color: var(--ursa-on-primary);
+  font-weight: 500;
+}
+.core-run button:hover:enabled { filter: brightness(1.1); }
+.core-run button:disabled { opacity: 0.55; }
+.core-run kbd { font: 400 13px/20px var(--ursa-font-sans); opacity: 0.8; }
+
+/* ---------------------------------------------------------------- the data, or what is selected */
+
+.core-about { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 20px; padding: 20px; overflow-y: auto; scrollbar-color: var(--scrollbar) transparent; }
+.core-about > * { flex: none; }
+.core-note { margin: 0; color: var(--muted); line-height: 22px; }
+.core-note code { color: var(--fg); font-family: var(--ursa-font-mono); font-size: 13px; }
+.core-about dl { display: grid; grid-template-columns: minmax(104px, max-content) minmax(0, 1fr); gap: 12px 16px; margin: 0; font-family: var(--ursa-font-mono); }
+.core-about dt { color: var(--muted); overflow-wrap: anywhere; }
+.core-about dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.core-about dd.null { color: var(--faint); }
+.core-about dl.core-tables dt { color: var(--fg); }
+.core-about dl.core-tables dd { color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.core-about dl.core-tables dd.graph { font-family: var(--ursa-font-sans); }
+.core-picked { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 20px; font-weight: 600; line-height: 26px; overflow-wrap: anywhere; }
+.core-picked::before { content: ""; flex: none; box-sizing: border-box; width: 12px; height: 12px; border: 2px solid var(--ursa-actor-you); border-radius: 50%; }
+.core-picked.edge::before { height: 2px; border-width: 1px; border-radius: 1px; }
+.core-picked.row::before { border-radius: 3px; }
+.core-examples { display: flex; flex-direction: column; gap: 2px; padding-top: 20px; border-top: 1px solid var(--border); }
+.core-examples h2 { margin: 0 0 6px; color: var(--muted); font-size: 14px; font-weight: 400; line-height: 22px; }
+.core-examples button { padding: 9px 12px; border: 0; border-radius: 8px; background: none; text-align: left; }
+.core-examples button:hover { background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.core-examples button[aria-current] { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+
+/* ---------------------------------------------------------------- a narrow screen: one column, which scrolls */
+
+@media (max-width: 760px) {
+  .core { display: block; height: auto; min-height: 100dvh; overflow: auto; }
+  .core-head { position: sticky; z-index: 5; top: 0; height: 56px; padding: 0 16px; background: var(--bg); }
+  .core-menu-button { height: 40px; }
+  .core-menu { inset: 54px auto auto 12px; }
+  .core-result { height: min(408px, 62dvh); scroll-margin-top: 56px; }
+  .core-result:has(.core-start) { height: auto; }
+  .core-result:has(.core-start) .core-empty { position: static; }
+  .core-start { grid-template-columns: minmax(0, 1fr); }
+  .core-views button { height: 38px; padding: 0 16px; }
+  .core-graph .graph-stage { --graph-clear-top: 60px; --graph-clear-bottom: 44px; }
+  .core-key { padding: 0 16px 12px; }
+  .core-key-count { display: none; }
+  .core-table { top: 68px; }
+  .core-side { border: 0; border-top: 1px solid var(--border); }
+  .core-query { height: auto; }
+  /* 16px: a phone zooms the page to type in anything smaller. */
+  .core-editor .cm-editor { height: auto !important; min-height: 96px; font-size: 16px !important; }
+  .core-editor .cm-line { padding: 0 16px; }
+  .core-run { padding: 8px 16px 16px; }
+  .core-run button { height: 44px; padding: 0 26px; }
+  .core-run kbd { display: none; }
+  .core-about { padding: 20px 16px 32px; }
+  .core-examples button { min-height: 44px; }
+}

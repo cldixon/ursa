@@ -381,6 +381,10 @@ export function positionsHint(edges, graph) {
  * changes (node slots, in the order selected): paired mode's page sends it
  * to the session (selection.set).
  * `onFind()`, if given, opens the pane's search box (the menu's "Find nodes").
+ * `explore: false` is a view to look at and select in, and no more (the
+ * Console's core page): no menu, no key or double-click that changes what is
+ * drawn, no moving a node, and no inspector: the host says what is selected
+ * (selected()), and what the sizes and colours mean (legendOf()).
  * `prefix` is the ids' (the list of nodes has them).
  * `times` gets the moments each step ended (performance.now()), for
  * graphTimings. Resolves once the view is made (it draws when the layout's
@@ -388,8 +392,9 @@ export function positionsHint(edges, graph) {
  * `saved` whether it is drawn at saved positions, `graph` the property
  * graph drawn, if it is one.
  */
-export async function show(stage, sent, { status, legend, onError, onCommand, times = {}, run, inspect, inspector = null, onSelect = null, onFind = null, prefix = "graph" }) {
+export async function show(stage, sent, { status, legend, onError, onCommand, times = {}, run, inspect, inspector = null, onSelect = null, onFind = null, prefix = "graph", explore = true }) {
   close();
+  if (!explore) onCommand = null;
   // What is drawn: read again from the view's result after each delta.
   let graph = drawingOf(readResult(sent.ugr), sent.skipped);
   const mine = ++seq;
@@ -454,8 +459,10 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
       `Graph of ${plural(nodes, "node")} and ${plural(edges, "edge")}${styled ? `, ${styled} (see the legend)` : ""}. ` +
         "Drag or arrow keys to pan, wheel, pinch or plus and minus to zoom, double-click empty space or press 0 to fit. " +
         "Click a node to select it, Shift+click to add another, click empty space or press Escape to clear the selection. " +
-        "Double-click or double tap a node, or press Enter with nodes selected, to add its neighbours. Slash finds nodes, F fits the selection. " +
-        "Drag a node to move it and pin it there. Right-click, or press the menu key, for what can be done with the selection; question mark lists the keys. " +
+        (explore
+          ? "Double-click or double tap a node, or press Enter with nodes selected, to add its neighbours. Slash finds nodes, F fits the selection. " +
+            "Drag a node to move it and pin it there. Right-click, or press the menu key, for what can be done with the selection; question mark lists the keys. "
+          : "Alt and an arrow select the nearest node that way, and the square brackets go through its neighbours. F fits the selection. ") +
         "A large graph is drawn as groups of nodes once it is laid out, which open as the view zooms in: click a group to select its nodes, and press A for every node and edge." +
         (graph.grouped ? ` This one is drawn as its groups, ${groupedText(graph.grouped.by, graph.grouped.groups)}: double-click a group, or press Enter with it selected, to open it where it is, and again to close it.` : ""),
     );
@@ -1439,7 +1446,9 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     roomStop();
     roomMove();
   };
-  state.inspector = mountInspector(state, stage, { run, inspect, selectionChanged, redraw, moved: roomSoon, dock: inspector });
+  state.inspector = explore
+    ? mountInspector(state, stage, { run, inspect, selectionChanged, redraw, moved: roomSoon, dock: inspector })
+    : { selectionChanged() {}, inset: () => hostInset(stage, canvas.width / Math.max(1, canvas.clientWidth)), focus: () => false, pinsChanged() {}, state: () => null, remove() {} };
   // What the host keeps of the canvas, from the first fit on.
   state.room = state.inspector.inset();
   if (state.room.some(Boolean)) view.setFitInset(...state.room);
@@ -1552,6 +1561,7 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
     expandOrFit(x, y, e.shiftKey, e.timeStamp);
   });
   on(canvas, "contextmenu", (e) => {
+    if (!explore) return;
     e.preventDefault();
     // The menu key's own event, after the key opened the menu (actionKey).
     if (state.menu) return;
@@ -2149,7 +2159,8 @@ export async function show(stage, sent, { status, legend, onError, onCommand, ti
       const id = { h: e.shiftKey ? "hideOthers" : "hide", Delete: "hide", Backspace: "hide", p: "pin", u: e.shiftKey ? "redo" : "undo", i: "inspect", "?": "keys" }[key];
       if (id) run = () => run1(id);
     }
-    if (!run) return false;
+    // (With no exploring, the keys that go from node to node are all there are.)
+    if (!run || (!explore && !e.altKey && key !== "[" && key !== "]")) return false;
     e.preventDefault();
     e.stopImmediatePropagation();
     cancelFit();
@@ -3185,6 +3196,38 @@ function spread(values) {
   const sorted = Float64Array.from(values).sort();
   const at = (q) => (sorted.length ? Math.round(sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] * 100) / 100 : null);
   return { count: sorted.length, p50: at(0.5), p95: at(0.95), max: at(1) };
+}
+
+/**
+ * What is selected, for a host that shows it itself: {nodes: [{slot, key,
+ * name, degree, values}], edge: {from, to, values} or null}, `values` the
+ * drawing's own ([name, text] pairs), nodes in the order selected.
+ */
+export function selected() {
+  if (!current) return { nodes: [], edge: null };
+  const { graph, ids, degree, selection, edge } = current;
+  const node = (slot) => ({ slot, key: String(ids.get(slot)), name: graph.nameOf(slot), degree: degree[slot], values: slot < graph.n ? graph.valuesOf(slot) : [] });
+  return { nodes: selection.map(node), edge: edge && { from: called(edge.src), to: called(edge.dst), values: edge.edge < graph.src.length ? graph.edgeOf(edge.edge).values : [] } };
+}
+
+/** How many drawn edges node `slot` has; null with no such node. */
+export function degreeAt(slot) {
+  return current?.degree[slot] ?? null;
+}
+
+/**
+ * What the drawing's sizes and colours mean, for a host that says it itself:
+ * {nodes, edges, size, weight, color, colors: [{swatch, label, count}]}, the
+ * columns' names or null, and each colour's swatch class (graph-pane.css).
+ * Null with nothing drawn.
+ */
+export function legendOf() {
+  if (!current) return null;
+  const { graph, nodes, edges } = current;
+  const colors = graph.color ? graph.colorLabels.map((label, i) => ({ swatch: `c${i}`, label, count: graph.colorCounts[i] })) : [];
+  const others = (graph.colorOther ?? 0) + (graph.colorMissing ?? 0);
+  if (graph.color && others) colors.push({ swatch: "other", label: graph.colorOther ? "Other" : "No value", count: others });
+  return { nodes, edges, size: graph.size ? graph.sizeBy : null, weight: graph.weight ? graph.weightBy : null, color: graph.color ? graph.colorBy : null, colors };
 }
 
 /** For tests: what is drawn. */

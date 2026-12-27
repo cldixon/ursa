@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <!-- The Ursa Console's core (design/console.md §6.1), the page at /console/:
+       data, a query, its result and what is selected in it, and nothing else
+       (core.js). The full Console it was taken down from is console.html, at
+       /console/full/. The build (scripts/console.ts) puts both in place. -->
+  <title>Ursa Console</title>
+  <meta name="description" content="Ursa's console: SQL and graphs over a live engine session on this machine.">
+  <script src="/theme.js"></script>
+  <link rel="preload" href="/fonts/geist-mono-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/fonts.css">
+  <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/graph-pane.css">
+  <link rel="stylesheet" href="/console/console.css">
+  <link rel="stylesheet" href="/console/results.css">
+  <link rel="stylesheet" href="/console/editor.css">
+  <link rel="stylesheet" href="/console/core.css">
+  <link rel="modulepreload" href="/console/vendor/codemirror.mjs">
+  <script type="module" src="/console/core.js"></script>
+  <script type="module" src="/console/editor.js"></script>
+</head>
+<body class="core">
+  <header class="core-head">
+    <a class="core-brand" href="/console/">Ursa</a>
+    <button id="data-button" type="button" class="core-menu-button" popovertarget="data-menu"><span id="data-title"></span>
+      <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <nav id="data-menu" class="core-menu" popover aria-label="Data"></nav>
+  </header>
+
+  <main id="result" class="core-result" aria-label="Result">
+    <div class="core-views" role="group" aria-label="Show the result as">
+      <button id="show-graph" type="button" aria-pressed="true" disabled>Graph</button>
+      <button id="show-table" type="button" aria-pressed="false" disabled>Table</button>
+    </div>
+    <div id="graph" class="core-graph"></div>
+    <div id="table" class="core-table" hidden></div>
+    <div id="empty" class="core-empty"></div>
+    <footer id="key" class="core-key" hidden></footer>
+  </main>
+
+  <aside class="core-side">
+    <section class="core-query" aria-label="Query">
+      <div id="editor-body" class="panel-body core-editor" data-mount="editor" data-editor="core"></div>
+      <div class="core-run">
+        <p id="said" role="status"></p>
+        <button id="run" type="button" aria-describedby="run-keys"><span id="run-word">Run</span> <kbd id="run-keys"></kbd></button>
+      </div>
+    </section>
+    <section id="about" class="core-about" aria-label="Data and selection"></section>
+  </aside>
+</body>
+</html>

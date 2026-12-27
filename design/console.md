@@ -189,7 +189,7 @@ Part kinds:
 
 | op | args | result | notes |
 |---|---|---|---|
-| `hello` | `protocol: 1`, `client: {name, kind}`, `session: "new" \| "shared"` | `{protocol: 1, version, transport: "native" \| "wasm", capabilities: [...], session: {kind, id?, database?, cwd?}}` | Must be first: the session refuses any other request before it, and a `protocol` it doesn't speak. `kind` is `"human"` or `"agent"` (§9). The shell asks for a `new` session (its `start` replaces it); the console and agents for the `shared` one. |
+| `hello` | `protocol: 1`, `client: {name, kind}`, `session: "new" \| "shared"`, `database?: false` | `{protocol: 1, version, transport: "native" \| "wasm", capabilities: [...], session: {kind, id?, database?, cwd?}}` | Must be first: the session refuses any other request before it, and a `protocol` it doesn't speak. `kind` is `"human"` or `"agent"` (§9). The shell asks for a `new` session (its `start` replaces it); the console and agents for the `shared` one. |
 | `cancel` | `target: id` | `{}` | Stops the running request `target`: it replies `cancelled`. Capability `cancel`, native only. The shell's dropping of typed input is `cancelInput`. |
 | `settings` | `set?: {name: value}` | all settings | The same as `SET` and `RESET` statements. |
 
@@ -458,6 +458,25 @@ The console is plain JavaScript modules served as they are, like the shell, with
 - **The Graph view** is offered when `query`'s `graph` names a rule: the engine reads the columns with the Phase 1 rules (`rules::rule_of`, which reads the schema only, so it costs nothing and needs no `graph.check` op). graph.js draws one view per page, so the page has one graph pane, which moves to the tab whose Graph view is shown and draws that tab's result (`graph.open {result}`); another tab's Graph view draws its own when shown. The pane's commands go to the commands sink, `results.setCommandsSink(fn)`, which History (URSA-17) takes; without History a list under the graph shows them.
 - **The Plan view** is `explain {sql}`: the last statement's logical and physical plans as text.
 - **The SQL box** in the Editor panel is temporary, until URSA-13; `ursaConsole.run(sql)` is the run function the editor calls.
+
+### 6.1 The core, and the layers on it
+
+The page at `/console/` is the Console's core (`web/console/core.html`, `core.js`); everything above is the full Console, at `/console/full/`. The core is what is left when nothing more can be taken away, and each layer comes back on top of it once the one below is right:
+
+| Layer | What it adds |
+|---|---|
+| **0.1 Look** | Data, a query, its result as a graph or a table, and what is selected |
+| **0.2 Keep** | What ran before, several results, saving and sharing |
+| **0.3 Your data** | Browsing files and buckets, the catalog, importing |
+| **0.4 Explore** | Expanding, hiding, pinning and searching the graph; paths and metrics |
+| **0.5 Together** | The agent, the Record, notes and proposals |
+
+What 0.1 decides:
+
+- **One loop:** pick data, run a query, see the result, select something. There is one query box, one result and one selection, which the graph and the table share. Neither has a menu, a drag or an inspector (`graph.js`'s and `graph-pane.js`'s `explore: false`).
+- **The columns say how a graph is drawn.** For rows that are nodes, the first number sizes them, the first category colours them (an algorithm's groups, or text whose values repeat), and `name` or `title` labels them (`encoding.js`). A result that is a graph only by a guess opens as a table, with Graph there to press.
+- **Examples work everywhere.** `web/demo/datasets.ts` has six, each with three questions in plain SQL; `web/scripts/examples.ts` copies their files beside both pages. An example (`?dataset=karate`) opens with its first question run. Under `ursa serve` it is in a session of the page's own that does not open the served database (`hello {session: "new", database: false}`), so its tables never meet yours. With no example the page is the shared session: your data.
+- **Nothing else.** No completion, no dot-commands, no layouts and no agent, until their layer.
 
 ## 7. The web shell
 

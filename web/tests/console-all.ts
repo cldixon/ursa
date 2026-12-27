@@ -6,6 +6,8 @@
 //
 // The suites, by name:
 //
+// - `core`: tests/console-core.ts (the page at /console/: its examples, its one
+//   selection, your data; the other suites are the full Console's);
 // - `console`: tests/console.ts (the layout, the keyboard, the connection,
 //   Cancel, the shell at /) and tests/console-results.ts (the result tabs);
 // - `editor`: tests/console-editor.ts (the SQL editor);
@@ -57,6 +59,7 @@ import { join, resolve } from "node:path";
 import { WEB } from "../scripts/common";
 
 const SUITES: Record<string, string> = {
+  core: "console-core.ts",
   console: "console.ts",
   editor: "console-editor.ts",
   panels: "console-panels.ts",

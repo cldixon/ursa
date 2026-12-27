@@ -238,13 +238,19 @@ jobs:
       # then its page, start to finish.
       - name: The hosted Console's unit tests
         if: matrix.transport == 'worker'
-        run: bun test tests/hub.test.ts tests/demo.test.ts tests/analytics.test.ts
+        run: bun test tests/hub.test.ts tests/demo.test.ts tests/encoding.test.ts tests/analytics.test.ts
 
-      - name: Run the hosted Console's suite
+      - name: Run the hosted Console's suite, its core
+        if: matrix.transport == 'worker' && !cancelled()
+        run: |
+          mkdir -p e2e-out/core
+          bun run test:console-core "http://localhost:$PORT/console/" e2e-out/core 2>&1 | tee e2e-out/core.log
+
+      - name: Run the hosted full Console's suite
         if: matrix.transport == 'worker' && !cancelled()
         run: |
           mkdir -p e2e-out/hosted
-          bun run test:console-hosted "http://localhost:$PORT/console/" e2e-out/hosted 2>&1 | tee e2e-out/hosted.log
+          bun run test:console-hosted "http://localhost:$PORT/console/full/" e2e-out/hosted 2>&1 | tee e2e-out/hosted.log
 
       # The native server: `ursa serve` with the page's files from dist/.
       # A debug build: with cargo's dependencies cached, the workspace's crates

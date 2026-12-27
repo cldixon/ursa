@@ -1,44 +1,39 @@
 // Build the hosted Console (console.ursagraph.dev) into dist/console/, which
 // the Worker serves (src/index.ts): the Console as scripts/console.ts built it
-// for `ursa serve`, with example data and its menus (demo/) added. `bun run build`
-// calls it, after the rest of dist/ and dist-console/.
+// for `ursa serve`, over the engine in the page. `bun run build` calls it,
+// after the rest of dist/ and dist-console/.
 //
 //   dist/console/                       dist-console/console/, copied
-//   dist/console/index.html             the same page, which loads the demo too
+//   dist/console/index.html             the core page, told it has examples only
+//   dist/console/full/index.html        the full Console, which loads the demo
+//                                       too: its menus and scripted agent
 //   dist/console/demo.js, demo.css      demo/
 //   dist/usecases/console-<dataset>/    each dataset's files, and its licence
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
-import { REPO, WEB } from "./common";
+import { cpSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { WEB } from "./common";
 import { CONSOLE_DIST } from "./console";
+import { copyExamples } from "./examples";
 
 const DEMO = join(WEB, "demo");
-const CLASSICS = join(REPO, "datasets");
-const USECASES = join(REPO, "usecases");
-/** Each dataset's files (demo/datasets.ts), from the repository; its source and licence go with it. */
-export const FILES: Record<string, string[]> = {
-  karate: ["karate_nodes.csv", "karate_edges.csv", "LICENSES.md"].map((f) => join(CLASSICS, f)),
-  lesmis: ["lesmis_edges.csv", "LICENSES.md"].map((f) => join(CLASSICS, f)),
-  florentine: ["florentine_edges.csv", "LICENSES.md"].map((f) => join(CLASSICS, f)),
-  airlines: ["airports", "routes", "routes_monthly", "airports_monthly", "places"].map((f) => join(USECASES, "airlines", "console-demo", "year", `${f}.parquet`)).concat(join(USECASES, "airlines", "console-demo", "year", "PROVENANCE.md")),
-  ownership: ["nodes.parquet", "edges.parquet", "PROVENANCE.md"].map((f) => join(USECASES, "ownership", "sample", "gleif", f)),
-  crates: ["nodes.parquet", "edges.parquet", "PROVENANCE.md"].map((f) => join(USECASES, "crates", "sample", f)),
-};
-
-/** `html`, the Console's page, as the hosted one: its own words in the head, out of search engines (the site does not link it yet), and the demo before the Console's script. */
-export function hostedPage(html: string): string {
+/** `html`, one of the Console's two pages, as the hosted one: its own words in the head, and out of search engines (the site does not link it yet). The core page is told that it has the examples only; the full one loads the demo before the Console's script. */
+export function hostedPage(html: string, full = false): string {
   const swaps: [string | RegExp, string][] = [
     [/<title>.*?<\/title>/, "<title>Ursa Console: graph analytics in SQL, in your browser</title>"],
     [
       /<meta name="description"[^>]*>/,
       `<meta name="description" content="Try Ursa's console in your browser: SQL and graphs on example data, or your own queries. Nothing leaves the page.">\n  <meta name="robots" content="noindex">`,
     ],
-    ['<link rel="modulepreload"', '<link rel="stylesheet" href="/console/demo.css">\n  <link rel="modulepreload"'],
-    ['<script type="module" src="/console/console.js">', '<script type="module" src="/console/demo.js"></script>\n  <script type="module" src="/console/console.js">'],
+    ...((full
+      ? [
+          ['<link rel="modulepreload"', '<link rel="stylesheet" href="/console/demo.css">\n  <link rel="modulepreload"'],
+          ['<script type="module" src="/console/console.js">', '<script type="module" src="/console/demo.js"></script>\n  <script type="module" src="/console/console.js">'],
+        ]
+      : [["<title>", '<meta name="ursa-examples" content="only">\n  <title>']]) as [string, string][]),
   ];
   for (const [from, to] of swaps) {
     const next = html.replace(from, () => to);
-    if (next === html) throw new Error(`console.html has no ${from}: the hosted page (scripts/demo.ts) needs it`);
+    if (next === html) throw new Error(`the Console's page has no ${from}: the hosted page (scripts/demo.ts) needs it`);
     html = next;
   }
   return html;
@@ -69,12 +64,9 @@ export async function buildDemo(): Promise<void> {
   }
   await Bun.write(join(out, "demo.js"), built.outputs[0]);
   cpSync(join(DEMO, "demo.css"), join(out, "demo.css"));
-  writeFileSync(join(out, "index.html"), hostedPage(readFileSync(join(out, "index.html"), "utf8")));
-  for (const [id, files] of Object.entries(FILES)) {
-    const data = join(WEB, "dist", "usecases", `console-${id}`);
-    mkdirSync(data, { recursive: true });
-    for (const file of files) cpSync(file, join(data, basename(file)));
-  }
+  for (const [page, full] of [["index.html", false], ["full/index.html", true]] as const)
+    writeFileSync(join(out, page), hostedPage(readFileSync(join(out, page), "utf8"), full));
+  copyExamples(join(WEB, "dist"));
   console.log("built dist/console/, the hosted Console");
 }
 
