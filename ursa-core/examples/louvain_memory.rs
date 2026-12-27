@@ -12,16 +12,17 @@
 //!
 //! ```text
 //! cargo run --release -p ursa-core --example louvain_memory -- \
-//!     --edges 40000000 [--weighted] [--parallel] [--planted 30]
+//!     --edges 40000000 [--weighted] [--parallel] [--planted 30 [--degree 8]]
 //! ```
 //!
 //! The graph is R-MAT by default: the edges of the Graph500 generator
 //! (quadrants 0.57, 0.19, 0.19, 0.05; `edges / 16` node slots), from a seeded
 //! stream, so every run sees the same graph. `--planted P` makes a
-//! planted-partition graph instead: `edges / 8` nodes in communities of 8 to
-//! 519 nodes, a skewed choice of each edge's source, and P% of the edges with a
+//! planted-partition graph instead: `edges / 8` nodes (`--degree D`: `edges / D`)
+//! in communities of 8 to 519 nodes, a skewed choice of each edge's source, and P% of the edges with a
 //! destination drawn from the whole graph (the rest inside the source's
-//! community).
+//! community). `--repeated K` makes the first K edges the same one, as the full
+//! Bluesky graph has an edge more than 255 times (URSA-249).
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -115,12 +116,12 @@ fn rmat_graph(edges: usize) -> (usize, Vec<u32>, Vec<u32>) {
     (n as usize, src, dst)
 }
 
-/// A planted-partition graph: `edges / 8` nodes cut into consecutive
+/// A planted-partition graph: `edges / degree` nodes cut into consecutive
 /// communities of 8 to 519 nodes; each edge's source skewed toward low ids
 /// (`n · r²`), and its destination drawn from the whole graph for `percent`%
 /// of the edges, from the source's community otherwise.
-fn planted_graph(edges: usize, percent: usize) -> (usize, Vec<u32>, Vec<u32>) {
-    let n = (edges / 8).max(16);
+fn planted_graph(edges: usize, percent: usize, degree: usize) -> (usize, Vec<u32>, Vec<u32>) {
+    let n = (edges / degree).max(16);
     let mut st = 7u64;
     let mut start = vec![0u32; n];
     let mut size = vec![0u32; n];
@@ -184,9 +185,16 @@ fn main() {
         .iter()
         .any(|a| a == "--planted")
         .then(|| arg(&args, "--planted", 30));
-    let make = || match planted {
-        None => rmat_graph(edges),
-        Some(p) => planted_graph(edges, p),
+    let degree = arg(&args, "--degree", 8);
+    let repeated = arg(&args, "--repeated", 0);
+    let make = || {
+        let (n, mut src, mut dst) = match planted {
+            None => rmat_graph(edges),
+            Some(p) => planted_graph(edges, p, degree),
+        };
+        src[..repeated].fill(0);
+        dst[..repeated].fill(1);
+        (n, src, dst)
     };
 
     let (n, src, dst) = make();
