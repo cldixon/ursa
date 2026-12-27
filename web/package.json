@@ -32,6 +32,7 @@
     "upload:data": "bun scripts/upload-data.ts",
     "upload:engine": "bun scripts/upload-engine.ts",
     "test:e2e": "bun tests/e2e.ts",
+    "test:console-core": "bun tests/console-core.ts",
     "test:console": "bun tests/console.ts",
     "test:console-panels": "bun tests/console-panels.ts",
     "test:console-editor": "bun tests/console-editor.ts",

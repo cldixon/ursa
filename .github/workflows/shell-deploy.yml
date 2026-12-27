@@ -126,8 +126,9 @@ jobs:
             curl -sf -o /dev/null "$CONSOLE/" && break
             sleep 10
           done
-          mkdir -p e2e-out/hosted
-          bun run test:console-hosted "$CONSOLE/" e2e-out/hosted 2>&1 | tee e2e-out/hosted.log
+          mkdir -p e2e-out/core e2e-out/hosted
+          bun run test:console-core "$CONSOLE/" e2e-out/core 2>&1 | tee e2e-out/core.log
+          bun run test:console-hosted "$CONSOLE/console/full/" e2e-out/hosted 2>&1 | tee e2e-out/hosted.log
 
       - name: Upload the live check's screenshots and logs
         if: failure()

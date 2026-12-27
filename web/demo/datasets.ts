@@ -1,9 +1,13 @@
-// The datasets of the hosted Console (console.ursagraph.dev). The page is the
-// same for each: what differs is data, all of it here. A dataset says how to
-// set itself up, what to draw first, which examples its menu offers, and the
-// few words the scripted agent (agent.ts) needs to name its nodes.
+// The Console's example datasets, for the menu around it (console/demos.js, at
+// console.ursagraph.dev and in `ursa serve`: scripts/examples.ts makes
+// console/examples.js of them). The Console is the same for each: a dataset has
+// a name, a line about it for the menu, and how to set itself up.
 //
-// `{data}` in a setup is the address of its files, which scripts/demo.ts
+// The rest is for the hosted full Console (demo.ts, at /console/full/): what
+// to draw first, which examples its menu offers, and the few words the
+// scripted agent (agent.ts) needs to name its nodes.
+//
+// `{data}` in a setup is the address of its files, which scripts/examples.ts
 // copies from the repository (FILES there).
 import AIRLINES from "../../usecases/airlines/console-demo/setup.sql" with { type: "text" };
 

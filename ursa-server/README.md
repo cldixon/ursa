@@ -46,7 +46,9 @@ bound.serve_with_shutdown(async { tokio::signal::ctrl_c().await.ok(); }).await?;
   session per tab; `hello {session: "shared"}`, the default, attaches it to
   the server's one shared session, which every such connection sees, as the
   console and agents want. `hello`'s result names it: `session: {kind, id,
-  cwd}`. The shared session's later `hello`s are answered at once, not
+  cwd}`. With `database: false`, a `"new"` session does not open the served
+  database file: the console's examples, which define tables of their own, ask
+  for that. The shared session's later `hello`s are answered at once, not
   behind its running request.
 - **The session actor:** each session is a thread of its own that owns an
   `ursa_shell::session::Session` (`Handle::block_on` of the server's
@@ -160,8 +162,9 @@ reach, so only the user's own browser tab may reach it (§5):
 ## Files
 
 - **The pages** need no token: they hold no data. The console is at
-  `/console/` (`web/dist-console/console/`), and `Bound::url()`, the link
-  `ursa serve` prints, opens it when the assets have it; the Web Shell is at
+  `/console/` (`web/dist-console/console/`), and the full console, which
+  that is the core of, at `/console/full/`. `Bound::url()`, the link `ursa
+  serve` prints, opens the first when the assets have it; the Web Shell is at
   `/` (`web/dist`), where the demo's addresses and share links have it. Both
   are built by `bun run build`, the console into a directory of its own so
   the deployed `web/dist` has none of it. With the `embed` feature both are

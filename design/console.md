@@ -189,7 +189,7 @@ Part kinds:
 
 | op | args | result | notes |
 |---|---|---|---|
-| `hello` | `protocol: 1`, `client: {name, kind}`, `session: "new" \| "shared"` | `{protocol: 1, version, transport: "native" \| "wasm", capabilities: [...], session: {kind, id?, database?, cwd?}}` | Must be first: the session refuses any other request before it, and a `protocol` it doesn't speak. `kind` is `"human"` or `"agent"` (§9). The shell asks for a `new` session (its `start` replaces it); the console and agents for the `shared` one. |
+| `hello` | `protocol: 1`, `client: {name, kind}`, `session: "new" \| "shared"`, `database?: false` | `{protocol: 1, version, transport: "native" \| "wasm", capabilities: [...], session: {kind, id?, database?, cwd?}}` | Must be first: the session refuses any other request before it, and a `protocol` it doesn't speak. `kind` is `"human"` or `"agent"` (§9). The shell asks for a `new` session (its `start` replaces it); the console and agents for the `shared` one. |
 | `cancel` | `target: id` | `{}` | Stops the running request `target`: it replies `cancelled`. Capability `cancel`, native only. The shell's dropping of typed input is `cancelInput`. |
 | `settings` | `set?: {name: value}` | all settings | The same as `SET` and `RESET` statements. |
 
@@ -458,6 +458,28 @@ The console is plain JavaScript modules served as they are, like the shell, with
 - **The Graph view** is offered when `query`'s `graph` names a rule: the engine reads the columns with the Phase 1 rules (`rules::rule_of`, which reads the schema only, so it costs nothing and needs no `graph.check` op). graph.js draws one view per page, so the page has one graph pane, which moves to the tab whose Graph view is shown and draws that tab's result (`graph.open {result}`); another tab's Graph view draws its own when shown. The pane's commands go to the commands sink, `results.setCommandsSink(fn)`, which History (URSA-17) takes; without History a list under the graph shows them.
 - **The Plan view** is `explain {sql}`: the last statement's logical and physical plans as text.
 - **The SQL box** in the Editor panel is temporary, until URSA-13; `ursaConsole.run(sql)` is the run function the editor calls.
+
+### 6.1 The core, and the layers on it
+
+The page at `/console/` is the Console's core (`web/console/core.html`, `core.js`); everything above is the full Console, at `/console/full/`. The core is what is left when nothing more can be taken away, and each layer comes back on top of it once the one below is right:
+
+| Layer | What it adds |
+|---|---|
+| **0.1 Look** | Data, a query, its result as a graph or a table, what is selected, and what ran before |
+| **0.2 Keep** | Several results, saving and sharing |
+| **0.3 Your data** | Browsing files and buckets, the catalog, importing |
+| **0.4 Explore** | Expanding, hiding, pinning and searching the graph; paths and metrics |
+| **0.5 Together** | The agent, the Record, notes and proposals |
+
+What 0.1 decides:
+
+- **One loop:** pick data, run a query, see the result, select something. There is one query box, one result and one selection, which the graph and the table share. Neither has a menu, a drag or an inspector (`graph.js`'s and `graph-pane.js`'s `explore: false`).
+- **The result is the background, and everything else lies over it** (`core-layout.js`). At the left, a column: the query, then Data and History under it when they are opened, since one reads from the query to its result and a query grows downwards. The query minimizes to one line that still runs, and its edge drags the column wider. At the right, what is selected, while something is; a selected area of the graph would go there too, later. One button clears all of it, down to the graph, and brings it back; a node picked meanwhile still shows its values. The drawing is fitted to what is not covered (`--graph-clear-*`), and does not move for the selection's panel unless that covers what was picked. What is open is kept in the browser.
+- **History is the session's list, not the page's** (`core-history.js`): `history` and the `activity` event, so another tab's queries are in it and an agent's will be. An entry pressed goes back in the query and does not run until Run is pressed, since it may change data. It lasts as long as the session. Replaying a session, or going back to the data as it was, is for a later layer, over the same list.
+- **The columns say how a graph is drawn.** For rows that are nodes, the first number sizes them, the first category colours them (an algorithm's groups, or text whose values repeat), and `name` or `title` labels them (`encoding.js`). A result that is a graph only by a guess opens as a table, with Graph there to press.
+- **It is the same for any data.** The page says nothing about the data that the session did not. Its list is `catalog`'s tables and graphs; one pressed is queried in the box, a table's first 100 rows or a graph's first 1,000 edges, after whatever a person has written there.
+- **Example data is a layer around it.** `web/console/demos.js` adds one menu to the header and starts the Console (`core.js`'s `start()`), which knows nothing of it. A dataset (`?dataset=karate`; `web/demo/datasets.ts`, `web/scripts/examples.ts`) opens on its first graph, as if pressed in the list. Under `ursa serve` it is in a session of the page's own that does not open the served database (`hello {session: "new", database: false}`), so its tables never meet yours. With no dataset the page is the shared session: your data.
+- **Nothing else.** No completion, no dot-commands, no layouts and no agent, until their layer.
 
 ## 7. The web shell
 

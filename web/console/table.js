@@ -779,6 +779,19 @@ export function createTable({ container, columns, rows: total, first, fetch, lab
     focus: () => scroller.focus(),
     /** Make view row `v` (and column `c`) the active cell, on screen. */
     goTo: (v, c = active.c) => move(v, c, false),
+    /** Make the result's row `r` the selected one, on screen, wherever a sort has it; false if it is not there. */
+    showRow(r) {
+      const v = order ? order.indexOf(r) : r;
+      if (v < 0 || v >= viewRows()) return false;
+      move(v, active.c, false);
+      return true;
+    },
+    /** Select no row. */
+    clearRow() {
+      picked = false;
+      told = null;
+      schedule(true);
+    },
     /** Select view rows r0..r1 and columns c0..c1. */
     select(r0, c0, r1, c1) {
       anchor = { r: r0, c: c0 };

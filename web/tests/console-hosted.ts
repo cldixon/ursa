@@ -1,12 +1,13 @@
-// End-to-end test of the hosted Console (console.ursagraph.dev; demo/), in
+// End-to-end test of the hosted full Console (demo/), in
 // headless Chromium: the engine in the page, and the scripted agent beside the
 // person in its one session. It needs no `ursa serve`.
 //
 //   bun tests/console-hosted.ts [url] [screenshot dir]
-//   bun run test:console-hosted http://localhost:8788/console/
+//   bun run test:console-hosted http://localhost:8788/console/full/
 //
-// The URL is the hosted page's: /console/ on scripts/preview.ts (after `bun run
-// build`) or a preview, or https://console.ursagraph.dev/. It checks:
+// The page at /console/ is the Console's core: tests/console-core.ts. The URL
+// here is /console/full/ on scripts/preview.ts (after `bun run
+// build`) or a preview, or on https://console.ursagraph.dev. It checks:
 //
 // - every dataset (demo/datasets.ts): it opens drawn, each of its examples
 //   runs, the scripted agent answers its question about it, rightly, and the
@@ -27,7 +28,7 @@ import { chromium, type Page } from "playwright";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-const base = Bun.argv[2] ?? "http://localhost:8788/console/";
+const base = Bun.argv[2] ?? "http://localhost:8788/console/full/";
 const shots = Bun.argv[3];
 /** Just these, by name: ONLY=karate,phone. */
 const only = process.env.ONLY?.split(",");

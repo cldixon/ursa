@@ -84,12 +84,14 @@ pub struct Op {
 pub const OPS: &[Op] = &[
     Op {
         name: "hello",
-        args: "`protocol`, `client?: {id?, name, kind}`, `session?: \"new\" \\| \"shared\"`",
+        args: "`protocol`, `client?: {id?, name, kind}`, `session?: \"new\" \\| \"shared\"`, `database?: false`",
         result: "`{protocol, version, transport, capabilities, session: {kind}, client}`",
         about: "Must be the first request: any other before it fails with `protocol`. \
                 Refuses a `protocol` other than 1. `session` asks the host for a session \
                 of its own (`new`, the shell's) or the one it shares (`shared`, the \
-                default: the console's and agents'). `client` is the client as the session \
+                default: the console's and agents'). `database: false`, with `new` and a host \
+                of capability `detach`, asks for one that leaves the host's database file \
+                unopened. `client` is the client as the session \
                 names it, with the `id` its host gave it (or `c1`, `c2`, …)",
     },
     Op {

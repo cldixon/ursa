@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <!-- The Ursa Console's core (design/console.md §6.1), the page at /console/:
+       data, a query, its result and what is selected in it, and nothing else
+       (core.js). The full Console it was taken down from is console.html, at
+       /console/full/. The build (scripts/console.ts) puts both in place. -->
+  <title>Ursa Console</title>
+  <meta name="description" content="Ursa's console: SQL and graphs over a live engine session on this machine.">
+  <script src="/theme.js"></script>
+  <link rel="preload" href="/fonts/geist-mono-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/fonts.css">
+  <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/graph-pane.css">
+  <link rel="stylesheet" href="/console/console.css">
+  <link rel="stylesheet" href="/console/results.css">
+  <link rel="stylesheet" href="/console/editor.css">
+  <link rel="stylesheet" href="/console/core.css">
+  <link rel="modulepreload" href="/console/vendor/codemirror.mjs">
+  <link rel="modulepreload" href="/console/core.js">
+  <link rel="modulepreload" href="/console/core-layout.js">
+  <link rel="modulepreload" href="/console/core-history.js">
+  <!-- Example data to pick from, in the header: a layer around the Console, which it starts. -->
+  <link rel="stylesheet" href="/console/demos.css">
+  <script type="module" src="/console/demos.js"></script>
+  <script type="module" src="/console/editor.js"></script>
+</head>
+<body class="core">
+  <header class="core-head">
+    <!-- The name as the docs ("Ursa Docs") and the shell ("Ursa Shell") have it: "Ursa" links home, "Console" to this page. -->
+    <div class="core-title">
+      <a href="https://ursagraph.dev/" target="_blank" rel="noopener" title="ursagraph.dev" translate="no">Ursa<span class="sr-only"> (opens in a new tab)</span></a>
+      <a class="here" href="/console/">Console</a>
+    </div>
+    <div class="core-opens" role="group" aria-label="Panels">
+      <button id="open-data" type="button" aria-controls="data" aria-expanded="false">Data</button>
+      <button id="open-history" type="button" aria-controls="history" aria-expanded="false">History</button>
+    </div>
+    <div class="core-views" role="group" aria-label="Show the result as">
+      <button id="show-graph" type="button" aria-pressed="true" disabled>Graph</button>
+      <button id="show-table" type="button" aria-pressed="false" disabled>Table</button>
+    </div>
+    <button id="clear" class="core-clear" type="button" title="Clear the view" aria-label="Clear the view"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  </header>
+
+  <!-- Over the result: core-layout.js opens, minimizes and clears these. -->
+  <div id="left" class="core-left">
+    <section id="query" class="core-panel core-query" aria-label="Query">
+      <div id="editor-body" class="panel-body core-editor" data-mount="editor" data-editor="core"></div>
+      <button id="query-line" class="core-line" type="button" title="Open the query"></button>
+      <div class="core-run">
+        <p id="said" role="status"></p>
+        <button id="run" type="button" aria-describedby="run-keys"><span id="run-word">Run</span> <kbd id="run-keys"></kbd></button>
+      </div>
+      <button id="query-size" class="core-size" type="button" aria-label="Query" aria-controls="editor-body"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 12.5 10 7.5 15 12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <div id="width" class="core-width" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Width of the query" aria-valuemin="360"></div>
+    </section>
+    <section id="data" class="core-panel core-list" aria-label="Data" hidden></section>
+    <section id="history" class="core-panel core-list" aria-label="History" hidden></section>
+  </div>
+
+  <main id="result" class="core-result" aria-label="Result">
+    <div id="graph" class="core-graph"></div>
+    <div id="table" class="core-table" hidden></div>
+    <div id="empty" class="core-empty"></div>
+    <footer id="key" class="core-key" hidden></footer>
+  </main>
+
+  <aside id="picked" class="core-panel core-selected" aria-label="Selected" hidden></aside>
+</body>
+</html>

@@ -36,6 +36,7 @@
 import { chromium, type Page } from "playwright";
 import { join } from "node:path";
 import { cargoTargetDir, DATA_DIR, WEB } from "../scripts/common";
+import { fullConsole } from "./console-link";
 
 const port = Number(Bun.argv[2] ?? 8982);
 const bin = Bun.argv[3] || process.env.URSA_BIN || join(cargoTargetDir(), "release", "ursa");
@@ -59,7 +60,7 @@ while (!link || !/once the link has opened\.\n/.test(printed)) {
   const { value, done } = await reader.read();
   if (done) throw new Error(`ursa serve stopped:\n${printed}`);
   printed += new TextDecoder().decode(value);
-  link = printed.match(/http:\/\/127\.0\.0\.1:\d+\/\S*\?token=[A-Za-z0-9_-]+/)?.[0];
+  link = fullConsole(printed);
 }
 reader.releaseLock();
 const base = new URL(link).origin;
@@ -83,7 +84,7 @@ const page = await context.newPage();
 watch(page);
 
 /** Load the console and wait for the editor and the session. */
-async function open(url = `${base}/console/`) {
+async function open(url = `${base}/console/full/`) {
   await page.goto(url);
   await page.waitForFunction(() => (window as any).ursaConsole?.session.state === "connected" && (window as any).ursaConsole?.editor, null, { timeout: 30_000 });
 }

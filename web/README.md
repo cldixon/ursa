@@ -932,9 +932,20 @@ static assets and an R2 bucket.
   serve`'s own page has none of it. There is no Cancel (the engine is one
   thread): reload the page for a fresh session.
   `bun test tests/hub.test.ts tests/demo.test.ts`, and, with `bun run preview`
-  up, `bun run test:console-hosted http://localhost:8788/console/ [shots]`.
-- `console/`: the Ursa Console (`design/console.md` §6), `ursa serve`'s
-  page at `/console/` (the shell stays at `/`). Plain modules, no framework:
+  up, `bun run test:console-hosted http://localhost:8788/console/full/ [shots]`.
+- `console/core.*`: the Console's core, version 0.1 (`design/console.md` §6.1),
+  the page at `/console/` in both the hosted Console and `ursa serve`:
+  `core.html`, `core.js`, `core.css`, `core-layout.js` (what lies over the
+  result: opened, minimized and cleared), `core-history.js` (the session's
+  queries) and `encoding.js` (what a result's columns draw), over the full Console's session, editor, table and graph pane. It is
+  the same for any data. The menu of example data is a layer around it,
+  `demos.js` and `demos.css`, over `demo/datasets.ts` (built by
+  `scripts/examples.ts`). Test:
+  `bun run test:console-core -- 8987 ../target/debug/ursa [shots]` over `ursa
+  serve`, or `bun run test:console-core http://localhost:8788/console/ [shots]`
+  for the hosted page.
+- `console/`: the full Ursa Console (`design/console.md` §6), `ursa serve`'s
+  page at `/console/full/` (the shell stays at `/`). Plain modules, no framework:
   `console.html` (the page), `layout.js` (three columns of panels, the
   splitters, folding, the drawers under 1024px, skip links and F6),
   `session.js` (one engine client on the shared session, reconnecting when

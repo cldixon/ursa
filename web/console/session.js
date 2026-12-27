@@ -89,8 +89,13 @@ class Session {
     return Boolean(this.hello?.capabilities?.includes("cancel"));
   }
 
-  /** Connect, and keep connecting. */
-  start() {
+  /**
+   * Connect, and keep connecting: to the session every client shares, or with
+   * `own` to one of this page's own, a new one at every connection, which
+   * leaves the database file `ursa serve` has open alone.
+   */
+  start({ own = false } = {}) {
+    this.own = own;
     if (!this.client && !this.timer) this.open();
   }
 
@@ -106,7 +111,7 @@ class Session {
     this.setState(this.tries === 0 && !this.hello ? "connecting" : "reconnecting");
     let client;
     const transport = watched(defaultTransport(), (message) => this.lost(client, message));
-    client = connect(transport, { name: clientName(), kind: "human" }, { session: "shared" });
+    client = connect(transport, { name: clientName(), kind: "human" }, this.own ? { session: "new", database: false } : { session: "shared" });
     this.opening = client;
     for (const [event, fns] of this.eventListeners) for (const fn of fns) client.on(event, fn);
     try {

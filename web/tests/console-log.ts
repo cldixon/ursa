@@ -44,6 +44,7 @@ import { join } from "node:path";
 import { cargoTargetDir, DATA_DIR, WEB } from "../scripts/common";
 import { intent } from "../console/intent.js";
 import { joinSession, readScript, run as runScript } from "../scripts/agent";
+import { fullConsole } from "./console-link";
 
 const port = Number(Bun.argv[2] ?? 9171);
 const bin = Bun.argv[3] || process.env.URSA_BIN || join(cargoTargetDir(), "release", "ursa");
@@ -73,7 +74,7 @@ let link: string | undefined;
     const { value, done } = await reader.read();
     if (done) throw new Error(`ursa serve stopped:\n${printed}`);
     printed += new TextDecoder().decode(value);
-    link = printed.match(/http:\/\/127\.0\.0\.1:\d+\/\S*\?token=[A-Za-z0-9_-]+/)?.[0];
+    link = fullConsole(printed);
   }
   reader.releaseLock();
 }
@@ -154,7 +155,7 @@ let state = await canvas();
 check(state.entry === null && state.can.length === 0 && /Choose an entry in the log/.test((await page.locator("#canvas-text").innerText())), "with nothing focused, the canvas says what it is for", JSON.stringify(state));
 await shot("empty");
 
-await page.goto(new URL("/console/", link!).href);
+await page.goto(new URL("/console/full/", link!).href);
 await connected();
 check((await layout()) === "log", "the layout is kept in the browser, without the parameter");
 await page.locator("#rail-graph").click();

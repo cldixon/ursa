@@ -1,11 +1,11 @@
 //! The page's files, and the served directory's data files at `/data/`.
 //!
-//! The page's files hold no data and need no token (§5). There are two
-//! pages: the console at `/console/` (`web/console/`, built into
-//! `web/dist-console/console/`), which `ursa serve`'s link opens, and the
-//! Web Shell at `/` (`web/dist/index.html`), where the browser demo's
-//! addresses and share links have it. Either, with the run's token, sets it
-//! as a cookie and drops it from the address; each is served with a
+//! The page's files hold no data and need no token (§5). There are
+//! three pages: the console at `/console/` (`web/console/`, built into
+//! `web/dist-console/console/`), which `ursa serve`'s link opens; the full
+//! console it is the core of, at `/console/full/`; and the Web Shell at `/` (`web/dist/index.html`), where the browser demo's
+//! addresses and share links have it. Each, with the run's token, sets it
+//! as a cookie and drops it from the address, and is served with a
 //! `<meta name="ursa-transport" content="socket">`, which tells the page to
 //! talk to this server (`socket-transport.js`) and not start the wasm
 //! engine. `/data/PATH` serves a file under the root directory (no `..`,
@@ -97,12 +97,16 @@ pub const CONSOLE: &str = "/console/";
 /// The console's page, among the page's files.
 const CONSOLE_INDEX: &str = "console/index.html";
 
-/// The page served at `path`, if `path` is one: the shell's index, or the
-/// console's.
+/// The full Console, which the page at [`CONSOLE`] is the core of.
+const CONSOLE_FULL: &str = "console/full/index.html";
+
+/// The page served at `path`, if `path` is one: the shell's index, or one of
+/// the console's two.
 fn page(path: &str) -> Option<&'static str> {
     match path {
         "/" | "/index.html" => Some("index.html"),
         "/console/" | "/console/index.html" => Some(CONSOLE_INDEX),
+        "/console/full/" | "/console/full/index.html" => Some(CONSOLE_FULL),
         _ => None,
     }
 }

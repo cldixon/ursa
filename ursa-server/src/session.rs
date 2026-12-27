@@ -44,7 +44,7 @@ pub(crate) fn options(config: &Config) -> Options {
     Options {
         version: config.version.clone(),
         transport: "native",
-        capabilities: vec!["cancel", "uploads"],
+        capabilities: vec!["cancel", "uploads", "detach"],
         // The files a page adds (`addFile`), and the shell's copies.
         uploads: true,
         root: Some(Root::Dir(config.root.clone())),
@@ -194,9 +194,11 @@ impl Sessions {
     }
 
     /// A new session, for one connection: it ends when that connection's
-    /// handle is dropped.
-    pub(crate) fn new_session(&self) -> std::io::Result<SessionHandle> {
-        self.spawn(false)
+    /// handle is dropped. Without `database` it does not open the server's
+    /// database file, so what it defines is in memory, and the file stays
+    /// free for the session that has it.
+    pub(crate) fn new_session(&self, database: bool) -> std::io::Result<SessionHandle> {
+        self.spawn(false, database)
     }
 
     /// The shared session, started on first use, and again if its engine
@@ -206,7 +208,7 @@ impl Sessions {
         match &*shared {
             Some(handle) if !handle.is_closed() => Ok(handle.clone()),
             _ => {
-                let handle = self.spawn(true)?;
+                let handle = self.spawn(true, true)?;
                 *shared = Some(handle.clone());
                 Ok(handle)
             }
@@ -218,7 +220,7 @@ impl Sessions {
         self.shared.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
-    fn spawn(&self, shared: bool) -> std::io::Result<SessionHandle> {
+    fn spawn(&self, shared: bool, database: bool) -> std::io::Result<SessionHandle> {
         let id = format!("s{}", self.next.fetch_add(1, Ordering::Relaxed));
         let (jobs, queue) = mpsc::unbounded_channel();
         let engine = self.engine.handle();
@@ -228,6 +230,7 @@ impl Sessions {
         // own keeps them in memory ([`options`]).
         let options = Options {
             copy_to_disk: shared,
+            database: self.options.database.clone().filter(|_| database),
             ..self.options.clone()
         };
         let actor = Actor {
