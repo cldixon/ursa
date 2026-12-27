@@ -29,7 +29,7 @@
   padding: 0 20px;
   border-bottom: 1px solid var(--border);
 }
-/* "Ursa Console", in the size and weights of the docs' and the shell's names, then their rule. */
+/* "Ursa Console", in the size and weights of the docs' and the shell's names. */
 .core-title {
   display: flex;
   flex: none;
@@ -45,46 +45,6 @@
 .core-title .here { color: var(--muted); font-weight: 400; }
 .core-title .here:hover { color: var(--fg); }
 .core-title .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.core-title::after { content: ""; align-self: center; width: 1px; height: 24px; margin-left: 8px; background: var(--border); }
-.core-menu-button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: none;
-  font-weight: 500 !important;
-}
-.core-menu-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.core-menu-button svg { flex: none; width: 12px; height: 12px; color: var(--muted); }
-.core-menu-button:hover { border-color: var(--faint); }
-.core-menu {
-  inset: 46px auto auto var(--menu-left, 180px);
-  width: min(380px, calc(100vw - 24px));
-  max-height: calc(100dvh - 62px);
-  margin: 0;
-  padding: 6px;
-  overflow-y: auto;
-  box-sizing: border-box;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--side);
-  color: var(--fg);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 0.24);
-}
-.core-menu a, .core-start a {
-  display: block;
-  padding: 9px 12px;
-  border-radius: 8px;
-  color: inherit;
-  text-decoration: none;
-}
-.core-menu b, .core-start b { display: block; font-weight: 500; }
-.core-menu a span, .core-start a span { color: var(--muted); font-size: 13px; }
-.core-menu a:hover, .core-start a:hover, .core-menu a[aria-current] { background: color-mix(in srgb, var(--fg) 7%, transparent); }
 
 /* ---------------------------------------------------------------- the result */
 
@@ -157,8 +117,6 @@
 }
 .core-empty h1 { margin: 0; font-size: 20px; font-weight: 500; line-height: 28px; letter-spacing: -0.01em; }
 .core-empty p { max-width: 46ch; margin: 0; color: var(--muted); }
-.core-start { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: min(640px, 100%); margin-top: 24px; text-align: left; }
-.core-start a { padding: 12px 14px; border: 1px solid var(--border); }
 
 /* ---------------------------------------------------------------- the query */
 
@@ -202,18 +160,20 @@
 .core-about dt { color: var(--muted); overflow-wrap: anywhere; }
 .core-about dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .core-about dd.null { color: var(--faint); }
-.core-about dl.core-tables dt { color: var(--fg); }
-.core-about dl.core-tables dd { color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.core-about dl.core-tables dd.graph { font-family: var(--ursa-font-sans); }
+.core-about h2 { margin: 0; }
+.core-selected { display: flex; flex-direction: column; gap: 20px; padding-bottom: 20px; border-bottom: 1px solid var(--border); }
+/* The session's graphs and tables: pressed, one is queried. */
+.core-here { display: flex; flex-direction: column; gap: 2px; margin: 0 -12px; }
+.core-here h2 { padding: 0 12px 4px; color: var(--muted); font-size: 13px; font-weight: 400; line-height: 20px; }
+.core-here button { display: grid; gap: 2px; padding: 8px 12px; border: 0; border-radius: 8px; background: none; font-family: var(--ursa-font-mono) !important; text-align: left; }
+.core-here button:not(:disabled):hover { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.core-here b { font-weight: 400; overflow-wrap: anywhere; }
+.core-here span { overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.core-here span.wrong { color: var(--error, var(--fg)); white-space: normal; }
 .core-picked { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 20px; font-weight: 600; line-height: 26px; overflow-wrap: anywhere; }
 .core-picked::before { content: ""; flex: none; box-sizing: border-box; width: 12px; height: 12px; border: 2px solid var(--ursa-actor-you); border-radius: 50%; }
 .core-picked.edge::before { height: 2px; border-width: 1px; border-radius: 1px; }
 .core-picked.row::before { border-radius: 3px; }
-.core-examples { display: flex; flex-direction: column; gap: 2px; padding-top: 20px; border-top: 1px solid var(--border); }
-.core-examples h2 { margin: 0 0 6px; color: var(--muted); font-size: 14px; font-weight: 400; line-height: 22px; }
-.core-examples button { padding: 9px 12px; border: 0; border-radius: 8px; background: none; text-align: left; }
-.core-examples button:hover { background: color-mix(in srgb, var(--fg) 5%, transparent); }
-.core-examples button[aria-current] { background: color-mix(in srgb, var(--fg) 8%, transparent); }
 
 /* ---------------------------------------------------------------- a narrow screen: one column, which scrolls */
 
@@ -221,13 +181,7 @@
   .core { display: block; height: auto; min-height: 100dvh; overflow: auto; }
   .core-head { position: sticky; z-index: 5; top: 0; height: 56px; padding: 0 16px; background: var(--bg); }
   .core-title { font-size: 18px; line-height: 24px; }
-  .core-title::after { margin-left: 4px; }
-  .core-menu-button { height: 40px; }
-  .core-menu { inset: 54px auto auto 12px; }
   .core-result { height: min(408px, 62dvh); scroll-margin-top: 56px; }
-  .core-result:has(.core-start) { height: auto; }
-  .core-result:has(.core-start) .core-empty { position: static; }
-  .core-start { grid-template-columns: minmax(0, 1fr); }
   .core-views button { height: 38px; padding: 0 16px; }
   .core-graph .graph-stage { --graph-clear-top: 60px; --graph-clear-bottom: 44px; }
   .core-key { padding: 0 16px 12px; }
@@ -242,5 +196,4 @@
   .core-run button { height: 44px; padding: 0 26px; }
   .core-run kbd { display: none; }
   .core-about { padding: 20px 16px 32px; }
-  .core-examples button { min-height: 44px; }
 }

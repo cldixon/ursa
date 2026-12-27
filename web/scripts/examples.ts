@@ -1,6 +1,6 @@
 // The Console's example data (demo/datasets.ts), for a build: each dataset's
 // files with their source and licence, and console/examples.js, the module the
-// core page reads what to offer from.
+// menu around the Console (console/demos.js) reads.
 import { cpSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { REPO, WEB } from "./common";
@@ -27,16 +27,14 @@ export function copyExamples(dist: string): void {
   }
 }
 
-/** console/examples.js: DATASETS, with what the core page needs of each. Its setup names its files as the session's own. */
+/** console/examples.js: DATASETS, with what the menu around the Console needs of each. Its setup names its files as the session's own. */
 export function examplesModule(): string {
-  const datasets = DATASETS.map(({ id, title, note, setup, questions, tables }) => ({
+  const datasets = DATASETS.map(({ id, title, note, setup }) => ({
     id,
     title,
     note,
     files: FILES[id].map((file) => basename(file)).filter((name) => !name.endsWith(".md")),
     setup: setup.replaceAll("{data}/", ""),
-    questions,
-    ...(tables ? { tables } : {}),
   }));
   return `// Made by scripts/examples.ts from demo/datasets.ts.\nexport const DATASETS = ${JSON.stringify(datasets, null, 1)};\n`;
 }

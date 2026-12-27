@@ -936,8 +936,10 @@ static assets and an R2 bucket.
 - `console/core.*`: the Console's core, version 0.1 (`design/console.md` §6.1),
   the page at `/console/` in both the hosted Console and `ursa serve`:
   `core.html`, `core.js`, `core.css` and `encoding.js` (what a result's columns
-  draw), over the full Console's session, editor, table and graph pane. Its
-  examples are `demo/datasets.ts`'s, built by `scripts/examples.ts`. Test:
+  draw), over the full Console's session, editor, table and graph pane. It is
+  the same for any data. The menu of example data is a layer around it,
+  `demos.js` and `demos.css`, over `demo/datasets.ts` (built by
+  `scripts/examples.ts`). Test:
   `bun run test:console-core -- 8987 ../target/debug/ursa [shots]` over `ursa
   serve`, or `bun run test:console-core http://localhost:8788/console/ [shots]`
   for the hosted page.

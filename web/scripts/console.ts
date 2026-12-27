@@ -9,8 +9,8 @@
 //                                                  core page
 //   dist-console/console/full/index.html           web/console/console.html, the
 //                                                  full Console
-//   dist-console/console/examples.js               what the core page offers to
-//                                                  try (scripts/examples.ts; the
+//   dist-console/console/examples.js               the example data its menu
+//                                                  has (scripts/examples.ts; the
 //                                                  data is dist/'s, scripts/demo.ts)
 //   dist-console/console/*.js, *.css               web/console/, as they are
 //   dist-console/console/vendor/arrow.mjs          apache-arrow (Apache-2.0),

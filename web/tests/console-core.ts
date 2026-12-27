@@ -7,8 +7,10 @@
 // The URL is the hosted page's: /console/ on scripts/preview.ts (after `bun run
 // build`) or a preview, or https://console.ursagraph.dev/. It checks:
 //
-// - every example (demo/datasets.ts): it opens drawn, each of its questions
-//   runs, and what its graph shows is said under it;
+// - every dataset in the menu around it (console/demos.js): it opens on its
+//   graph, its tables and graphs are listed as the catalog has them, each of
+//   them pressed is queried, and nothing in the Console says what the data is;
+// - a query a person wrote is not lost when something in the list is pressed;
 // - one selection: a node picked in the graph is marked in the table, and a
 //   row picked in the table is ringed in the graph, with its values beside it;
 // - a query that is wrong says so and leaves the last result where it was;
@@ -27,6 +29,8 @@ import { cargoTargetDir, REPO, WEB } from "../scripts/common";
 const hosted = /^https?:/.test(Bun.argv[2] ?? "");
 const shots = Bun.argv[hosted ? 3 : 4];
 if (shots) mkdirSync(shots, { recursive: true });
+/** Rows that are nodes, with a number and a category: what sizes and colours them. */
+const PAGERANK = "SELECT id, club, pagerank FROM members JOIN pagerank(karate, direction => 'both') USING (id) ORDER BY pagerank DESC";
 /** A long statement: a sum over 10^11 rows, which runs until it is stopped. */
 const FOREVER = "SELECT sum(value) AS s FROM range(0, 100000000000)";
 let failed = 0;
@@ -118,7 +122,7 @@ async function ask(page: Page, sql: string) {
 
 if (!hosted) await serve();
 try {
-  // ---------------------------------------------------------------- the examples
+  // ---------------------------------------------------------------- the datasets
   for (const d of DATASETS)
     await visit(d.id, `?dataset=${d.id}`, async (page) => {
       await settled(page);
@@ -126,24 +130,31 @@ try {
       check(first.view === "graph" && first.graph === "drawn", `${d.id}: opens drawn`, `${first.legend?.nodes} nodes, ${first.legend?.edges} edges`);
       const key = (await page.locator("#key").textContent()) ?? "";
       check(key.includes(`${first.legend.nodes.toLocaleString("en-US")} node`), `${d.id}: says what is drawn`, key);
-      const tables = await page.locator(".core-tables dt").allTextContents();
-      check(tables.length >= 2, `${d.id}: lists its tables`, tables.join(", "));
-      const buttons = page.locator(".core-examples button");
-      check((await buttons.count()) === d.questions.length, `${d.id}: offers its questions`);
-      for (const [i, q] of d.questions.entries()) {
-        if (!i) continue;
-        await buttons.nth(i).click();
-        await page.waitForTimeout(100);
+      const names = await page.locator(".core-here b").allTextContents();
+      const catalog: string[] = await page.evaluate(async () => {
+        const c = await (window as any).ursaConsole.session.run("catalog");
+        return [...c.graphs.map((g: any) => g.name), ...c.databases.flatMap((d: any) => d.schemas.filter((s: any) => s.name !== "explorer").flatMap((s: any) => s.tables.map((t: any) => t.name)))];
+      });
+      check(names.length === catalog.length && names.every((n, i) => n.endsWith(catalog[i])), `${d.id}: lists what the catalog has`, names.join(", "));
+      const inside = (await page.locator("main, aside").allInnerTexts()).join("\n");
+      check(!inside.includes(d.note) && !inside.includes(d.title), `${d.id}: the Console says nothing of its own about the data`);
+      for (const [i, name] of names.entries()) {
+        const entry = page.locator(".core-here button").nth(i);
+        await entry.click();
+        // (Its own result, not the one before it.)
+        await page.waitForFunction((n) => (window as any).ursaConsole.runs > n, i + 1, { timeout: 30_000 });
         await settled(page);
         const now = await state(page);
         const errors = await page.evaluate(() => (window as any).ursaConsole.editor.errors.length);
-        check(now.rows > 0 && !errors, `${d.id}: "${q.title}"`, `${now.rows} rows, as a ${now.view}`);
-        check((await buttons.nth(i).getAttribute("aria-current")) === "true", `${d.id}: the question asked is marked`);
+        check(now.rows > 0 && !errors, `${d.id}: ${name}, pressed, is queried`, `${now.rows} rows, as a ${now.view}`);
       }
     });
 
   // ---------------------------------------------------------------- one selection
   await visit("selection", "?dataset=karate", async (page) => {
+    await settled(page);
+    await ask(page, PAGERANK);
+    await page.waitForFunction(() => (window as any).ursaConsole.state().legend?.size === "pagerank");
     await settled(page);
     // A click on a node, where it is drawn.
     const box = (await page.locator("#graph canvas").boundingBox())!;
@@ -152,7 +163,7 @@ try {
     await page.waitForFunction(() => (window as any).ursaConsole.state().picked?.row != null);
     const { picked } = await state(page);
     check(picked.from === "graph" && picked.kind === "node", "a node picked in the graph is the selection", picked.title);
-    const beside = await page.locator("#about dl").textContent();
+    const beside = await page.locator(".core-selected dl").textContent();
     check(/pagerank/.test(beside!) && /club/.test(beside!) && /edges shown/.test(beside!), "its row is beside it", beside!);
     if (shots) await page.screenshot({ path: join(shots, "selection-graph.png") });
     await page.locator("#show-table").click();
@@ -169,7 +180,7 @@ try {
     check(ringed.length === 1 && ringed[0] === next.key, "and is ringed in the graph", ringed);
     await page.locator("#graph canvas").focus();
     await page.keyboard.press("Escape");
-    check((await state(page)).picked === null && (await page.locator(".core-examples").isVisible()), "Escape clears it, and the questions are back");
+    check((await state(page)).picked === null && (await page.locator(".core-selected").count()) === 0 && (await page.locator(".core-here").first().isVisible()), "Escape clears it, and the list stays");
   });
 
   // ---------------------------------------------------------------- a wrong query
@@ -179,10 +190,15 @@ try {
     await page.waitForFunction(() => (window as any).ursaConsole.editor.errors.length > 0);
     const now = await state(page);
     check((await said(page)) === "That did not run", "a wrong query says so", (await said(page))!);
-    check(now.rows === 34 && now.view === "graph", "and the last result stays");
+    check(now.rows === 78 && now.view === "graph", "and the last result stays");
     await ask(page, "SELECT 1 AS one");
     await page.waitForFunction(() => (window as any).ursaConsole.state().rows === 1);
     check((await state(page)).view === "table" && (await page.locator("#show-graph").isDisabled()), "a result that is no graph is a table");
+    // A query of one's own stays when something in the list is pressed.
+    await page.locator(".core-here button").last().click();
+    await page.waitForFunction(() => (window as any).ursaConsole.state().rows === 34);
+    const text = await page.evaluate(() => (window as any).ursaConsole.editor.text);
+    check(text.startsWith("SELECT 1 AS one") && /LIMIT 100/.test(text), "a query of one's own is kept when a table is pressed", text);
   });
 
   // ---------------------------------------------------------------- a phone, and light
@@ -193,16 +209,16 @@ try {
       await settled(page);
       const wide = await page.evaluate(() => [document.documentElement.scrollWidth, innerWidth]);
       check(wide[0] <= wide[1], "phone: nothing is wider than the screen", wide);
-      await page.locator("#data-button").tap();
-      const menu = (await page.locator("#data-menu").boundingBox())!;
+      await page.locator("#demo-button").tap();
+      const menu = (await page.locator("#demo-menu").boundingBox())!;
       check(menu.x >= 0 && menu.x + menu.width <= 390, "phone: the menu fits", menu);
       if (shots) await page.screenshot({ path: join(shots, "phone-menu.png") });
       await page.keyboard.press("Escape");
-      await page.locator(".core-examples button").nth(1).tap();
+      await page.locator(".core-here button").nth(1).tap();
       await page.waitForTimeout(600);
       await settled(page);
       const result = (await page.locator("#result").boundingBox())!;
-      check(result.y >= -1 && result.y < 200, "phone: a question brings its result into view", result);
+      check(result.y >= -1 && result.y < 200, "phone: a table pressed brings its result into view", result);
       if (shots) await page.screenshot({ path: join(shots, "phone-whole.png"), fullPage: true });
     },
     { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
@@ -224,14 +240,14 @@ try {
   if (hosted)
     await visit("first", "", async (page) => {
       await settled(page);
-      check((await page.locator("#data-title").textContent()) === DATASETS[0].title, "the hosted page opens the first example");
+      check((await page.locator("#demo-button span").textContent()) === DATASETS[0].title, "the hosted page opens the first dataset");
     });
   else {
     const before = readFileSync(club);
     await visit("yours", "", async (page) => {
-      check((await page.locator("#data-title").textContent()) === "Your data", "with no example, the page is your data");
-      check((await page.locator(".core-tables dt").allTextContents()).join() === "members", "and lists what the database has");
-      check((await page.locator(".core-start a").count()) === DATASETS.length, "with the examples to start from");
+      check((await page.locator("#demo-button span").textContent()) === "Your data", "with no example, the page is your data");
+      check((await page.locator(".core-here b").allTextContents()).join() === "members", "and lists what the database has");
+      check((await page.locator("#empty").innerText()).includes("No result yet"), "with nothing run");
       if (shots) await page.screenshot({ path: join(shots, "yours-empty.png") });
       await ask(page, "SELECT * FROM 'karate_edges.csv'");
       await settled(page);

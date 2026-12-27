@@ -36,14 +36,11 @@ test("every dataset offers the same things", () => {
   }
 });
 
-test("the core asks each dataset the same number of questions, in plain SQL", () => {
-  for (const d of DATASETS) {
-    expect(d.questions).toHaveLength(3);
-    for (const q of d.questions) {
-      expect(q.title.length).toBeLessThanOrEqual(48);
-      expect(q.sql).not.toMatch(/^\s*\./m);
-      expect(q.sql).toMatch(/SELECT|FROM/);
-    }
+test("the Console's core knows nothing of the datasets, but for the layer around it", () => {
+  for (const file of ["core.js", "encoding.js", "core.css"]) {
+    const source = readFileSync(join(WEB, "console", file), "utf8");
+    expect(source).not.toMatch(/examples\.js";/);
+    for (const d of DATASETS) expect(source).not.toMatch(new RegExp(`${d.id}|${d.title}`, "i"));
   }
 });
 

@@ -20,7 +20,10 @@
   <link rel="stylesheet" href="/console/editor.css">
   <link rel="stylesheet" href="/console/core.css">
   <link rel="modulepreload" href="/console/vendor/codemirror.mjs">
-  <script type="module" src="/console/core.js"></script>
+  <link rel="modulepreload" href="/console/core.js">
+  <!-- Example data to pick from, in the header: a layer around the Console, which it starts. -->
+  <link rel="stylesheet" href="/console/demos.css">
+  <script type="module" src="/console/demos.js"></script>
   <script type="module" src="/console/editor.js"></script>
 </head>
 <body class="core">
@@ -30,10 +33,6 @@
       <a href="https://ursagraph.dev/" target="_blank" rel="noopener" title="ursagraph.dev" translate="no">Ursa<span class="sr-only"> (opens in a new tab)</span></a>
       <a class="here" href="/console/">Console</a>
     </div>
-    <button id="data-button" type="button" class="core-menu-button" popovertarget="data-menu"><span id="data-title"></span>
-      <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-    </button>
-    <nav id="data-menu" class="core-menu" popover aria-label="Data"></nav>
   </header>
 
   <main id="result" class="core-result" aria-label="Result">
