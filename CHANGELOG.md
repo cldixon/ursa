@@ -218,6 +218,13 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   note, and a header is then the line after them. `skip` does not read
   compressed files yet, and says so.
 
+- **`MATCHNUM()` in `GRAPH_TABLE`'s `COLUMNS`** (SQL/PGQ feature G803, part of
+  URSA-144), as DuckPGQ has it: `COLUMNS (MATCHNUM() AS n, a.id)` numbers the
+  matches of the pattern from 1, as a `BIGINT`, whatever the pattern is:
+  joined edges, an undirected edge, a path search, or a variable that can be a
+  row of several tables. It is a column of its own; the query around
+  `GRAPH_TABLE` computes with the number or filters on it.
+
 ### Changed
 
 - **Ursa Shell in the browser is the latest release** (URSA-56).
