@@ -21,8 +21,9 @@ use datafusion::arrow::compute::{
 use datafusion::arrow::datatypes::{DataType, Float64Type, UInt32Type};
 use datafusion::common::ScalarValue;
 use datafusion::error::{DataFusionError, Result};
-use ursa_core::algo::AggKind;
-use ursa_core::algo::Subgraph;
+use ursa_core::algo::{
+    connected_components_weak_without, kept_nodes, without_nodes, AggKind, Subgraph,
+};
 use ursa_core::catalog::{Call, ColumnType, DispatchError, Evaluator, Inputs, OutputDtype};
 use ursa_core::topology::EdgeMask;
 
@@ -75,20 +76,35 @@ pub fn batch(
     let first = usize::from(per_node);
     // Excluded edges are masked out of the index; excluded nodes leave it,
     // so the calls run over the compacted graph, its weights and values
-    // gathered to its edges and nodes (URSA-131).
+    // gathered to its edges and nodes (URSA-131), unless every one of them
+    // passes over the nodes itself (URSA-249).
     // A filtered subgraph's edges are masked out too, and its results then
     // given as its own index would give them (URSA-46, `super::subgraph`).
+    let without = match exclusion {
+        Some(Exclusion::Nodes(without)) => Some(without),
+        _ => None,
+    };
+    let passed_over = without.filter(|_| outputs.iter().all(Without::passes_over));
+    let compacted = match passed_over {
+        Some(_) => None,
+        None => without.map(|w| without_nodes(&index.topology, &w.keep, w.edges.as_ref())),
+    };
+    let kept = passed_over.map(|w| kept_nodes(&index.topology, &w.keep));
+    // Every output is then the same column.
+    let components = passed_over
+        .zip(kept.as_ref())
+        .map(|(without, kept)| without.components(index, kept));
     let (topology, mask, sub, view) = match exclusion {
         None => (&*index.topology, None, None, None),
         Some(Exclusion::Edges(mask)) => (&*index.topology, Some(mask), None, None),
-        Some(Exclusion::Nodes(sub)) => (&sub.topology, None, Some(sub), None),
+        Some(Exclusion::Nodes(_)) => match &compacted {
+            Some(sub) => (&sub.topology, None, Some(sub), None),
+            None => (&*index.topology, None, None, None),
+        },
         Some(Exclusion::Filtered(view)) => (&*index.topology, Some(&view.mask), None, Some(view)),
     };
     let sub_weights: Vec<Vec<f64>> = match sub {
-        Some(sub) => weights
-            .iter()
-            .map(|w| sub.edges.iter().map(|&e| w[e as usize]).collect())
-            .collect(),
+        Some(sub) => weights.iter().map(|w| sub.gather(w)).collect(),
         None => Vec::new(),
     };
     let sub_values: Option<Vec<Option<f64>>> = sub
@@ -117,11 +133,15 @@ pub fn batch(
         )
     });
     let id_order = match by_id {
-        true => Some(nodes_by_id(index, sub.map(|s| &**s))?),
+        true => Some(nodes_by_id(index, sub)?),
         false => None,
     };
     let mut eval = Evaluator::new(topology, mask).with_id_order(id_order.as_deref());
-    let mut rows = per_node.then(|| view.map_or(topology.n_nodes(), |v| v.n_nodes(index)));
+    let mut rows = per_node.then(|| match (&kept, view) {
+        (Some(kept), _) => kept.len(),
+        (None, Some(view)) => view.n_nodes(index),
+        (None, None) => topology.n_nodes(),
+    });
     let mut computed = Vec::with_capacity(outputs.len());
     // The rows of an `exclude` query have no identity to keep a result under.
     let results = match exclusion {
@@ -134,7 +154,9 @@ pub fn batch(
     let mut caveats = Vec::new();
     for (i, o) in outputs.iter().enumerate() {
         // An output of the SQL engine's own (`functions::outputs`).
-        let column = if o.field >= o.call.spec().outputs.len() {
+        let column = if let Some(components) = &components {
+            Arc::clone(components)
+        } else if o.field >= o.call.spec().outputs.len() {
             match super::functions::outputs(o.call.spec()).get(o.field) {
                 // The weight each node strands (URSA-163), over the graph
                 // the call runs on; a node with no value weighs nothing.
@@ -249,7 +271,7 @@ pub fn batch(
     let nodes = match (sub, view) {
         (Some(sub), _) => Some(&sub.nodes),
         (None, Some(view)) => view.nodes.as_ref(),
-        (None, None) => None,
+        (None, None) => kept.as_ref(),
     };
     let order = index
         .topology
@@ -342,6 +364,39 @@ fn numbers(column: ArrayRef) -> UInt32Array {
     column.as_primitive::<UInt32Type>().clone()
 }
 
+/// The nodes a call keeps when it leaves some out, and the edges.
+///
+/// How the call runs without them is up to [`batch`] (URSA-249): the weak
+/// components pass over them in the kernel, at the cost of the plain call;
+/// for everything else they leave a copy of the index
+/// ([`without_nodes`]), 4 bytes per kept edge for the call, because what a
+/// removed node changes is more than its edges (the node count in PageRank's
+/// teleport, a sample's draw, a statistic's denominator).
+#[derive(Debug)]
+pub struct Without {
+    /// Whether each node of the index is kept.
+    pub keep: Vec<bool>,
+    /// The edges kept, when edges are left out too.
+    pub edges: Option<EdgeMask>,
+}
+
+impl Without {
+    /// Whether `o`'s kernel can pass over the nodes left out.
+    fn passes_over(o: &Output) -> bool {
+        matches!(o.call, Call::ConnectedComponents { strong: false })
+            && o.field < o.call.spec().outputs.len()
+    }
+
+    /// The component of each of `nodes`, the kept ones: the original number of
+    /// its first node, as [`in_parent`] names it.
+    fn components(&self, index: &GraphIndex, nodes: &[u32]) -> ArrayRef {
+        let labels =
+            connected_components_weak_without(&index.topology, &self.keep, self.edges.as_ref());
+        let labels = nodes.iter().map(|&v| labels[v as usize]);
+        Arc::new(UInt32Array::from_iter_values(labels))
+    }
+}
+
 /// What a call leaves out of the graph (URSA-131): edges, masked out of the
 /// index, or nodes (with any edges), which leave it.
 #[derive(Debug)]
@@ -349,8 +404,8 @@ pub enum Exclusion {
     /// Only edges: the graph keeps every node.
     Edges(EdgeMask),
     /// Nodes, and with them every edge at one of them, and any edges
-    /// excluded too: the calls run over the compacted graph.
-    Nodes(Box<Subgraph>),
+    /// excluded too.
+    Nodes(Without),
     /// The edges a filtered subgraph drops, over the index of the graph it
     /// filters: the calls run through the view's mask, and give the rows of
     /// the subgraph's own nodes.
@@ -382,7 +437,10 @@ fn in_parent(
     };
     match ty {
         Some(ColumnType::Node) => map(&|v| sub.nodes[v as usize]),
-        Some(ColumnType::Edge) => map(&|e| sub.edges[e as usize]),
+        Some(ColumnType::Edge) => {
+            let edges = sub.edges();
+            map(&|e| edges[e as usize])
+        }
         Some(ColumnType::UInt32) if names_node => {
             map(&|l| index.topology.original_id(sub.nodes[l as usize]))
         }

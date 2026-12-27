@@ -139,7 +139,9 @@ pub use clustering::{
 pub use cohesion::{edge_support, truss_number, EdgeCounts};
 pub use coloring::{coloring, independent_set, ColoringStrategy};
 pub use communities::{community_totals, CommunityTotals};
-pub use components::{connected_components_strong, connected_components_weak};
+pub use components::{
+    connected_components_strong, connected_components_weak, connected_components_weak_without,
+};
 pub use dag::{
     find_cycle, longest_path, topological_sort, Cycle, Cyclic, LongestPath, TopologicalOrder,
 };
@@ -215,7 +217,7 @@ pub use similarity::{
 };
 pub use spanning_tree::{spanning_tree, Objective};
 pub use spread::{cascade, cascade_sizes, sir, Cascades, Chance, Epidemic};
-pub use subgraph::{nodes_by_first_edge, without_nodes, Subgraph};
+pub use subgraph::{kept_nodes, nodes_by_first_edge, without_nodes, Subgraph};
 pub use temporal::{earliest_arrival, temporal_reach, Arrivals, TemporalPath, Timetable};
 pub use top_closeness::{closeness_top_k, harmonic_top_k, TopNodes, TopWork};
 pub use triangle::{

@@ -25,11 +25,24 @@
 //!
 //! **One summation order.** Each node's sum runs over its adjacency in slot
 //! order and is its own, so the scores are the same bits on any thread
-//! count. The maxima, sums and the change are folded serially, in node
-//! order.
+//! count. The nodes are shared among the threads by degree, not by count: the
+//! in-degree relabel puts the heavy nodes together, and an even split by count
+//! left most of the edges to one thread (URSA-249, see [`Blocks`]). The
+//! largest hub score is a maximum, which does not depend on the order it is
+//! taken in. The sums of the final scaling are folded in node order, and so,
+//! as far as anything can tell, is each round's change (see [`change_below`]).
+//!
+//! **The in-adjacency** is the cached one or a transpose for the call
+//! ([`Topology::incoming_for_call`]), and no edge ids are read unless a
+//! weight or a mask needs them. Its segments must be in row order for the sums
+//! to be the same bits; where ascending sources are in row order already (rows
+//! grouped by source, or a compressed graph) the transpose of the targets
+//! alone is that, and takes half the memory.
 
+use super::pagerank::l1_delta;
+use crate::blocks::Blocks;
 use crate::parallel::*;
-use crate::topology::{Direction, EdgeMask, Topology};
+use crate::topology::{Adjacency, Direction, EdgeMask, Topology};
 
 /// The result of a HITS run.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,10 +75,21 @@ pub fn hits(
             converged: true,
         };
     }
-    topo.out().edge_ids.get();
-    topo.incoming().edge_ids.get();
-    let weight = |e: u32| weights.map_or(1.0, |w| w[e as usize]);
-    let kept = |e: u32| mask.is_none_or(|m| m.keep(e));
+    let out = topo.out();
+    let by_row = weights.is_some() || mask.is_some();
+    let inc = match by_row {
+        false if out.edge_ids.is_identity() || out.is_packed() => topo.in_neighbors_for_call(),
+        _ => topo.incoming_for_call(),
+    };
+    if by_row {
+        // Built here, not on first read inside a parallel loop.
+        out.edge_ids.get();
+        inc.edge_ids.get();
+    }
+    let (in_blocks, out_blocks) = (
+        Blocks::of_offsets(&inc.offsets),
+        Blocks::of_offsets(&out.offsets),
+    );
     let mut h = vec![1.0 / n as f64; n];
     let mut a = vec![0.0f64; n];
     let mut next = vec![0.0f64; n];
@@ -76,31 +100,20 @@ pub fn hits(
         converged: false,
     };
     for it in 1..=max_iter {
-        a.par_iter_mut().enumerate().for_each(|(v, s)| {
-            let mut sum = 0.0;
-            topo.incoming().for_each_neighbor_row(v as u32, |u, e| {
-                if kept(e) {
-                    sum += h[u as usize] * weight(e);
-                }
-            });
-            *s = sum;
-        });
-        next.par_iter_mut().enumerate().for_each(|(u, s)| {
-            let mut sum = 0.0;
-            topo.out().for_each_neighbor_row(u as u32, |v, e| {
-                if kept(e) {
-                    sum += a[v as usize] * weight(e);
-                }
-            });
-            *s = sum;
-        });
-        let max = next.iter().copied().fold(0.0f64, f64::max);
+        gather(&in_blocks, &inc, weights, mask, &h, &mut a);
+        gather(&out_blocks, out, weights, mask, &a, &mut next);
+        let max = next
+            .par_chunks(CHUNK)
+            .map(|c| c.iter().copied().fold(0.0f64, f64::max))
+            .collect::<Vec<f64>>()
+            .into_iter()
+            .fold(0.0f64, f64::max);
         if max > 0.0 {
-            next.iter_mut().for_each(|x| *x /= max);
+            divide(&mut next, max);
         }
-        let change: f64 = next.iter().zip(&h).map(|(p, q)| (p - q).abs()).sum();
+        let stop = change_below(&next, &h, tol);
         std::mem::swap(&mut h, &mut next);
-        if change < tol {
+        if stop {
             run.iterations = it;
             run.converged = true;
             break;
@@ -113,11 +126,77 @@ pub fn hits(
     run
 }
 
+/// The nodes one task of a pass over a vector takes.
+const CHUNK: usize = 1 << 13;
+
+/// `into[v] = Σ of[u] * weight` over `v`'s kept rows in `adj`, in slot order,
+/// for every node, `blocks` being `adj`'s.
+fn gather(
+    blocks: &Blocks,
+    adj: &Adjacency,
+    weights: Option<&[f64]>,
+    mask: Option<&EdgeMask>,
+    of: &[f64],
+    into: &mut [f64],
+) {
+    // One loop per way to read a node's rows: unweighted and unmasked, no
+    // edge id is.
+    macro_rules! sums {
+        ($sum:ident, $v:ident, $rows:expr) => {
+            blocks.for_each_mut(into, |nodes, slots| {
+                for ($v, slot) in nodes.zip(slots) {
+                    let mut $sum = 0.0;
+                    $rows;
+                    *slot = $sum;
+                }
+            })
+        };
+    }
+    match (weights, mask) {
+        (None, None) => sums!(sum, v, {
+            adj.for_each_neighbor(v as u32, |u| sum += of[u as usize])
+        }),
+        (Some(w), None) => sums!(sum, v, {
+            adj.for_each_neighbor_row(v as u32, |u, e| sum += of[u as usize] * w[e as usize])
+        }),
+        (w, Some(m)) => sums!(sum, v, {
+            adj.for_each_neighbor_row(v as u32, |u, e| {
+                if m.keep(e) {
+                    sum += of[u as usize] * w.map_or(1.0, |w| w[e as usize]);
+                }
+            })
+        }),
+    }
+}
+
+/// Whether the L1 change from `h` to `next`, its terms added in node order,
+/// is under `tol`.
+///
+/// Added in chunks in parallel, the change differs from that by rounding
+/// alone. Either sum of `n` terms that are not negative is within
+/// `n * EPSILON` of the true one, relatively, so only a change that close to
+/// `tol` is added again in node order.
+fn change_below(next: &[f64], h: &[f64], tol: f64) -> bool {
+    let change = l1_delta(next, h);
+    let rounding = 4.0 * next.len() as f64 * f64::EPSILON * change;
+    if (change - tol).abs() > rounding {
+        return change < tol;
+    }
+    let change: f64 = next.iter().zip(h).map(|(p, q)| (p - q).abs()).sum();
+    change < tol
+}
+
+/// Divides every value of `x` by `by`.
+fn divide(x: &mut [f64], by: f64) {
+    x.par_chunks_mut(CHUNK)
+        .for_each(|c| c.iter_mut().for_each(|v| *v /= by));
+}
+
 /// Scales `x` to sum to 1; a vector of zeros stays zeros.
 fn scale_to_sum_one(x: &mut [f64]) {
     let sum: f64 = x.iter().sum();
     if sum > 0.0 {
-        x.iter_mut().for_each(|v| *v /= sum);
+        divide(x, sum);
     }
 }
 
@@ -132,28 +211,35 @@ pub fn avg_neighbor_degree(
     dir: Direction,
 ) -> Vec<f64> {
     let degree = super::degree(topo, mask, dir);
-    if dir != Direction::Out {
-        topo.incoming().edge_ids.get();
-    }
-    if dir != Direction::In {
-        topo.out().edge_ids.get();
-    }
-    let mut out = vec![0.0f64; topo.n_nodes()];
-    out.par_iter_mut().enumerate().for_each(|(u, s)| {
-        let (mut total, mut over) = (0.0f64, 0.0f64);
-        match weights {
-            Some(w) => topo.for_each_weighted_neighbor(u as u32, w, dir, mask, |v, x| {
-                total += x * f64::from(degree[v as usize]);
-                over += x;
-            }),
-            None => topo.for_each_neighbor(u as u32, dir, mask, |v| {
-                total += f64::from(degree[v as usize]);
-                over += 1.0;
-            }),
+    let out = (dir != Direction::In).then(|| topo.out());
+    let inc = (dir != Direction::Out).then(|| topo.incoming());
+    if weights.is_some() || mask.is_some() {
+        // Built here, not on first read inside the parallel loop.
+        for adj in [out, inc].into_iter().flatten() {
+            adj.edge_ids.get();
         }
-        *s = if over > 0.0 { total / over } else { 0.0 };
+    }
+    let blocks = Blocks::new(topo.n_nodes(), |u| {
+        [out, inc].into_iter().flatten().map(|a| a.offsets[u]).sum()
     });
-    out
+    let mut scores = vec![0.0f64; topo.n_nodes()];
+    blocks.for_each_mut(&mut scores, |nodes, slots| {
+        for (u, s) in nodes.zip(slots) {
+            let (mut total, mut over) = (0.0f64, 0.0f64);
+            match weights {
+                Some(w) => topo.for_each_weighted_neighbor(u as u32, w, dir, mask, |v, x| {
+                    total += x * f64::from(degree[v as usize]);
+                    over += x;
+                }),
+                None => topo.for_each_neighbor(u as u32, dir, mask, |v| {
+                    total += f64::from(degree[v as usize]);
+                    over += 1.0;
+                }),
+            }
+            *s = if over > 0.0 { total / over } else { 0.0 };
+        }
+    });
+    scores
 }
 
 #[cfg(test)]
@@ -190,6 +276,112 @@ mod tests {
             &[0.0, 0.2928932188134515, 0.7071067811865451, 0.0],
             1e-12,
         );
+    }
+
+    /// [`hits`] as it was before URSA-249, serially: the sums, the largest and
+    /// the change each in one pass in order.
+    fn in_order(
+        topo: &Topology,
+        weights: Option<&[f64]>,
+        mask: Option<&EdgeMask>,
+        max_iter: u32,
+        tol: f64,
+    ) -> Hits {
+        let n = topo.n_nodes();
+        let pass = |adj: &Adjacency, of: &[f64]| -> Vec<f64> {
+            let sum = |v: usize| {
+                let mut sum = 0.0;
+                adj.for_each_neighbor_row(v as u32, |u, e| {
+                    if mask.is_none_or(|m| m.keep(e)) {
+                        sum += of[u as usize] * weights.map_or(1.0, |w| w[e as usize]);
+                    }
+                });
+                sum
+            };
+            (0..n).map(sum).collect()
+        };
+        let (mut h, mut a) = (vec![1.0 / n as f64; n], vec![0.0; n]);
+        let (mut iterations, mut converged) = (max_iter, false);
+        for it in 1..=max_iter {
+            a = pass(topo.incoming(), &h);
+            let mut next = pass(topo.out(), &a);
+            let max = next.iter().copied().fold(0.0f64, f64::max);
+            if max > 0.0 {
+                next.iter_mut().for_each(|x| *x /= max);
+            }
+            let change: f64 = next.iter().zip(&h).map(|(p, q)| (p - q).abs()).sum();
+            h = next;
+            if change < tol {
+                (iterations, converged) = (it, true);
+                break;
+            }
+        }
+        for x in [&mut h, &mut a] {
+            let sum: f64 = x.iter().sum();
+            if sum > 0.0 {
+                x.iter_mut().for_each(|v| *v /= sum);
+            }
+        }
+        Hits {
+            hubs: h,
+            authorities: a,
+            iterations,
+            converged,
+        }
+    }
+
+    #[test]
+    fn hits_is_the_serial_run_bit_for_bit() {
+        let mut state = 5u64;
+        let mut next = |k: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % k
+        };
+        let (n, m) = (20_000u64, 100_000u64);
+        // Low ids are drawn more often: hubs, together in an even split.
+        let mut end = |_| (next(n) * next(n) / n) as u32;
+        let src: Vec<u32> = (0..m).map(&mut end).collect();
+        let dst: Vec<u32> = (0..m).map(&mut end).collect();
+        let weights: Vec<f64> = (0..m).map(|_| next(1000) as f64 / 7.0).collect();
+        let keep: Vec<bool> = (0..m).map(|_| next(5) > 0).collect();
+        let mask = EdgeMask::from_bools(&keep);
+        let sorted = {
+            let mut rows: Vec<(u32, u32)> = src.iter().copied().zip(dst.clone()).collect();
+            rows.sort_by_key(|r| r.0);
+            let (src, dst) = rows.into_iter().unzip();
+            move || Topology::build(n as usize, src, dst)
+        };
+        let by_degree = || {
+            let order = crate::topology::NodeOrder::InDegree;
+            Topology::build_ordered(n as usize, src.clone(), dst.clone(), order)
+        };
+        for topo in [sorted(), by_degree(), by_degree().compressed(None)] {
+            assert!(topo.incoming_if_built().is_none());
+            for w in [None, Some(&weights[..])] {
+                for m in [None, Some(&mask)] {
+                    for (max_iter, tol) in [(3, 1e-8), (100, 1e-8)] {
+                        // Before the oracle builds the transpose, and after.
+                        let cold = hits(&topo, w, m, max_iter, tol);
+                        let want = in_order(&topo, w, m, max_iter, tol);
+                        assert_eq!(cold, want);
+                        assert_eq!(hits(&topo, w, m, max_iter, tol), want);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_next_to_the_tolerance_is_added_in_order() {
+        let h = vec![0.0; 30_000];
+        let next: Vec<f64> = (0..h.len()).map(|i| 1.0 / (i + 1) as f64).collect();
+        let change: f64 = next.iter().sum();
+        assert!(!change_below(&next, &h, change));
+        assert!(change_below(&next, &h, change.next_up()));
+        assert!(change_below(&next, &h, 2.0 * change));
+        assert!(!change_below(&next, &h, change / 2.0));
     }
 
     #[test]

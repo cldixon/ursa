@@ -4091,8 +4091,7 @@ pub(crate) fn batch_masked(
                 // same nodes and adds in the same order.
                 Some(keep) => {
                     let sub = without_nodes(topology, keep, mask);
-                    let weights: Option<Vec<f64>> =
-                        weights.map(|w| sub.edges.iter().map(|&e| w[e as usize]).collect());
+                    let weights: Option<Vec<f64>> = weights.map(|w| sub.gather(w));
                     let mut top = run(&sub.topology, weights.as_deref(), None);
                     for v in &mut top.node {
                         *v = sub.nodes[*v as usize];

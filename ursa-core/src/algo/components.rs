@@ -40,9 +40,12 @@
 //!   smallest id that reaches it; the nodes of a colour that reach back to
 //!   the node of that id are its component), round after round. A component
 //!   is named by a member: a trimmed node by itself, a coloured component by
-//!   the node its colour is the id of. A colouring round that would take too
-//!   many passes (a long cycle) hands what is left to serial Tarjan, which
-//!   names a component by its root among the nodes left.
+//!   the node its colour is the id of. A colour moves an edge at a time, so
+//!   where paths are long (a road network, a grid, a long cycle) a round
+//!   costs many passes over the nodes, and serial Tarjan's one is sooner. So
+//!   what is left goes to Tarjan, which names a component by its root among
+//!   the nodes left, when a short search says that paths are long
+//!   ([`paths_are_long`]), or once a round has cost several passes (URSA-231).
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
@@ -240,12 +243,42 @@ impl Bits {
 /// numbering, never on the order the kernel did its work in, nor on a
 /// locality relabel (#150, #172).
 pub fn connected_components_weak(topo: &Topology, mask: Option<&EdgeMask>) -> Vec<u32> {
-    let linked = linked_nodes(topo, mask);
+    // In parallel over every node: finding the linked ones is a pass over the
+    // edges, as long as the kernel's own, and an isolated node costs it a
+    // parent and one look (URSA-249).
     let mut labels = if parallel(topo.n_edges()) {
-        weak_parallel(topo, mask, linked.as_ref())
+        weak_parallel(topo, mask, None)
     } else {
-        weak_over(topo, mask, linked.as_ref())
+        weak_over(topo, mask, linked_nodes(topo, mask).as_ref())
     };
+    topo.canonical_labels(&mut labels);
+    labels
+}
+
+/// The weak components of `topo` without the nodes `keep` does not keep
+/// (`keep[v]`, one flag per dense node), every edge at one of them, and the
+/// edges `within` does not keep: [`connected_components_weak`] over
+/// [`without_nodes`](super::without_nodes)'s graph, each label the parent's
+/// original id of the component's first node, with no copy of the graph
+/// (URSA-249). A node not kept is labelled by itself.
+///
+/// The kernel's loop passes over the nodes left out, and over the edges to
+/// them: a bit per node, and no edge id read unless `within` is given.
+pub fn connected_components_weak_without(
+    topo: &Topology,
+    keep: &[bool],
+    within: Option<&EdgeMask>,
+) -> Vec<u32> {
+    assert_eq!(keep.len(), topo.n_nodes(), "one flag per node");
+    let kept = Bits(
+        keep.par_chunks(64)
+            .map(|c| {
+                let bits = c.iter().enumerate();
+                AtomicU64::new(bits.fold(0, |w, (i, &k)| w | u64::from(k) << i))
+            })
+            .collect(),
+    );
+    let mut labels = weak_joined(topo, within, None, |v| kept.get(v as usize));
     topo.canonical_labels(&mut labels);
     labels
 }
@@ -343,16 +376,34 @@ impl SharedSets {
 /// given: the partition of [`weak_over`], each component labelled by its
 /// smallest node (see the module docs).
 fn weak_parallel(topo: &Topology, mask: Option<&EdgeMask>, linked: Option<&Linked>) -> Vec<u32> {
+    weak_joined(topo, mask, linked, |_| true)
+}
+
+/// [`weak_parallel`] over the edges whose two (compact) nodes `keep` holds
+/// for.
+fn weak_joined(
+    topo: &Topology,
+    mask: Option<&EdgeMask>,
+    linked: Option<&Linked>,
+    keep: impl Fn(u32) -> bool + Sync + Send,
+) -> Vec<u32> {
+    if mask.is_some() {
+        // Built here, not on first read inside the parallel loop.
+        topo.out().edge_ids.get();
+    }
     let view = View::new(topo, mask, linked);
     let sets = SharedSets::new(view.n);
     view.blocks().for_each(|nodes| {
         for u in nodes {
             let u = u as u32;
+            if !keep(u) {
+                continue;
+            }
             // A node above `u` in its tree: each join starts where the last
             // one ended, not from `u` again.
             let mut up = u;
             view.each(u, |v| {
-                if v != u {
+                if v != u && keep(v) {
                     up = sets.join(up, v);
                 }
             });
@@ -472,10 +523,24 @@ const NONE: u32 = u32::MAX;
 const FRONTIER_SERIAL: usize = if cfg!(test) { 8 } else { 1 << 10 };
 const FRONTIER_GROWN: usize = if cfg!(test) { 64 } else { 1 << 14 };
 
-/// Colouring rounds, and backward passes within a round, before what is left
-/// goes to serial Tarjan: a long cycle needs a pass per step around it.
+/// Colouring rounds before what is left goes to serial Tarjan.
 const MAX_ROUNDS: usize = 64;
-const MAX_PASSES: usize = 64;
+
+/// What a colouring round may cost before serial Tarjan takes over: sweeps
+/// over the nodes left; then the nodes read from frontiers, and those read by
+/// the backward passes, each as a multiple of the nodes left. Where paths are
+/// short a round takes 1 to 5 sweeps, a frontier of a few nodes, and backward
+/// passes that read each node once or twice (8 sweeps and 12 passes on a
+/// uniform graph of 3 edges per node).
+const MAX_SWEEPS: usize = 16;
+const MAX_READS: usize = 8;
+
+/// The search of [`paths_are_long`]: its steps, and the nodes it has to
+/// find in them, this share of those left up to a number (so that it costs
+/// next to nothing on a large graph).
+const PROBE_LEVELS: usize = 32;
+const PROBE_SHARE: usize = 16;
+const PROBE_NODES: usize = 1 << 18;
 
 /// Fewer unassigned nodes than this go straight to serial Tarjan.
 const SERIAL_REST: usize = if cfg!(test) { 16 } else { 1 << 12 };
@@ -490,6 +555,41 @@ fn strong_parallel(topo: &Topology, mask: Option<&EdgeMask>, linked: Option<&Lin
         None => labels,
         Some(l) => l.expand_labels(&labels),
     }
+}
+
+/// Whether paths among the unassigned nodes `rest` look long: a breadth-first
+/// search from the one with the most out-edges is still going after
+/// [`PROBE_LEVELS`] steps and has found few nodes. Where paths are short it
+/// finds enough of them in a handful of steps. One that runs out of nodes
+/// says nothing. `seen` is clean, and left clean.
+fn paths_are_long(view: &View, scc: &[AtomicU32], rest: &[u32], seen: &Bits) -> bool {
+    let enough = (rest.len() / PROBE_SHARE).clamp(1, PROBE_NODES);
+    let hub = rest
+        .par_iter()
+        .copied()
+        .max_by_key(|&v| (view.out.degree(view.node(v)), std::cmp::Reverse(v)));
+    let mut found: Vec<u32> = hub.into_iter().collect();
+    found.iter().for_each(|&v| {
+        seen.set(v as usize);
+    });
+    let (mut level, mut levels) = (0..found.len(), 0);
+    while levels < PROBE_LEVELS && !level.is_empty() && found.len() < enough {
+        let end = level.end;
+        for i in level {
+            view.each(found[i], |v| {
+                if scc[v as usize].load(Relaxed) == NONE && !seen.set(v as usize) {
+                    found.push(v);
+                }
+            });
+            if found.len() >= enough {
+                break;
+            }
+        }
+        level = end..found.len();
+        levels += 1;
+    }
+    found.iter().for_each(|&v| seen.clear(v as usize));
+    !level.is_empty() && found.len() < enough
 }
 
 /// The strong components, in parallel: each node's component, named by one of
@@ -573,7 +673,10 @@ fn strong_partition(view: &View) -> Vec<u32> {
         if rest.is_empty() {
             break;
         }
-        if rest.len() < SERIAL_REST || rounds == MAX_ROUNDS {
+        if rest.len() < SERIAL_REST
+            || rounds == MAX_ROUNDS
+            || paths_are_long(view, &scc, &rest, &reached)
+        {
             tarjan_rest(view, &scc, &rest);
             break;
         }
@@ -606,7 +709,8 @@ fn strong_partition(view: &View) -> Vec<u32> {
             queued.set(v as usize);
         });
         let rest_blocks = view.list_blocks(&rest);
-        loop {
+        let mut sweeps = 0;
+        let settled = loop {
             let changed: usize = rest_blocks
                 .map(|block| {
                     let mut changed = 0;
@@ -627,8 +731,16 @@ fn strong_partition(view: &View) -> Vec<u32> {
                 .iter()
                 .sum();
             if changed * 64 < rest.len() {
-                break;
+                break true;
             }
+            sweeps += 1;
+            if sweeps == MAX_SWEEPS {
+                break false;
+            }
+        };
+        if !settled {
+            tarjan_rest(view, &scc, &rest);
+            break;
         }
         // Invariant: a node in `frontier` has its `queued` bit clear.
         let mut frontier: Vec<u32> = rest
@@ -637,7 +749,8 @@ fn strong_partition(view: &View) -> Vec<u32> {
             .filter(|&v| queued.get(v as usize))
             .collect();
         frontier.par_iter().for_each(|&v| queued.clear(v as usize));
-        while !frontier.is_empty() {
+        let mut reads = 0;
+        while !frontier.is_empty() && reads <= MAX_READS * rest.len() {
             if frontier.len() < FRONTIER_SERIAL {
                 let mut stack = frontier;
                 stack.iter().for_each(|&v| {
@@ -646,19 +759,25 @@ fn strong_partition(view: &View) -> Vec<u32> {
                 while let Some(u) = stack.pop() {
                     queued.clear(u as usize);
                     push(u, &mut stack);
-                    if stack.len() > FRONTIER_GROWN {
+                    reads += 1;
+                    if stack.len() > FRONTIER_GROWN || reads > MAX_READS * rest.len() {
                         break;
                     }
                 }
                 stack.iter().for_each(|&v| queued.clear(v as usize));
                 frontier = stack;
             } else {
+                reads += frontier.len();
                 let next: Vec<u32> = view
                     .list_blocks(&frontier)
                     .flat_map(&frontier, |u, to| push(u, to));
                 next.par_iter().for_each(|&v| queued.clear(v as usize));
                 frontier = next;
             }
+        }
+        if !frontier.is_empty() {
+            tarjan_rest(view, &scc, &rest);
+            break;
         }
 
         // The component of each colour's own node: the nodes of that colour
@@ -674,9 +793,10 @@ fn strong_partition(view: &View) -> Vec<u32> {
             .copied()
             .filter(|&v| !reached.get(v as usize))
             .collect();
-        let mut passes = 0;
+        let mut reads = 0;
         let converged = loop {
             let before = pending.len();
+            reads += before;
             pending = view.list_blocks(&pending).filter(&pending, |v| {
                 let c = color[v as usize].load(Relaxed);
                 let back = view.any(v, |w| {
@@ -693,13 +813,11 @@ fn strong_partition(view: &View) -> Vec<u32> {
             if pending.len() == before {
                 break true;
             }
-            passes += 1;
-            if passes == MAX_PASSES {
+            if reads > MAX_READS * rest.len() {
                 break false;
             }
         };
         if !converged {
-            rest.par_iter().for_each(|&v| reached.clear(v as usize));
             tarjan_rest(view, &scc, &rest);
             break;
         }
@@ -993,6 +1111,48 @@ mod tests {
 
     /// Long cycles, in id order, against it, and with chords, through the
     /// colouring's serial frontier and its fallback to serial Tarjan.
+    /// Where paths are long, with a hub whose search says so and with one
+    /// that reaches a few nodes only, so that a round's own limits do.
+    #[test]
+    fn parallel_strong_where_paths_are_long() {
+        use crate::algo::rng::{shuffled_order, SplitMix64};
+        let side = 70u32;
+        let n = side * side;
+        let grid = (0..n).flat_map(|v| {
+            let across = (v % side + 1 < side).then_some((v, v + 1));
+            across
+                .into_iter()
+                .chain((v + side < n).then_some((v, v + side)))
+        });
+        let path = (0..n - 1).map(|v| (v, v + 1));
+        let shapes: [Vec<(u32, u32)>; 2] = [grid.collect(), path.collect()];
+        let mut rng = SplitMix64::keyed(231, 0);
+        for one_way in [0, 10, 40] {
+            for (shape, pocket) in shapes.iter().flat_map(|s| [(s, false), (s, true)]) {
+                let number = shuffled_order(n as usize, one_way);
+                let mut edges: Vec<(u32, u32)> = Vec::new();
+                for &(a, b) in shape {
+                    let (a, b) = (number[a as usize], number[b as usize]);
+                    edges.push((a, b));
+                    if rng.below_u64(100) >= one_way {
+                        edges.push((b, a));
+                    }
+                }
+                if pocket {
+                    // The most out-edges, and nowhere to go.
+                    edges.extend((1..9).flat_map(|i| [(n, n + i), (n + i, n)]));
+                }
+                let (src, dst) = edges.into_iter().unzip();
+                let t = Topology::build(n as usize + 9, src, dst);
+                let want = canonical(&t, strong_over(&t, None, None));
+                for threads in [1, 4] {
+                    let got = on_pool(threads, || strong_parallel(&t, None, None));
+                    assert_eq!(canonical(&t, got), want, "{one_way}% one way, {pocket}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn parallel_strong_on_long_cycles() {
         let n = 5_000u32;
