@@ -6,6 +6,7 @@ use std::path::Path;
 use datafusion::arrow::util::pretty::pretty_format_batches;
 use datafusion::common::TableReference;
 use datafusion::prelude::SessionContext;
+use ursa_engine::graph::index_builds;
 use ursa_engine::graph::{registry_of, EdgeTable, GraphDef};
 use ursa_engine::{new_session, user_message};
 
@@ -216,4 +217,64 @@ async fn outer_columns_inside_query_arguments() {
 | zero | 3      |
 +------+--------+"
     );
+}
+
+/// Calls run several at a time, over inputs planned once (URSA-231), give the
+/// rows of calls made one after another, in the same order, and the first
+/// error. (At `ursa.notices = 'all'` they are made one after another.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn calls_at_once_are_the_calls_in_turn() {
+    let ctx = karate().await;
+    let run = |sql: &'static str| async {
+        ctx.sql(sql).await.unwrap().collect().await.unwrap();
+    };
+    run("SET datafusion.execution.target_partitions = 4").await;
+    run(
+        "CREATE VIEW timed AS SELECT src, dst, (src * 7 + dst * 5) % 11 AS at, \
+         1.0 + (src + dst) % 3 AS cost FROM ties",
+    )
+    .await;
+    // One partition of rows, so that they have an order.
+    run(
+        "CREATE VIEW people AS SELECT * FROM (VALUES (0), (1), (2), (3), (4), (5), (6), (8), \
+         (13), (21), (27), (31), (32), (33)) t(id)",
+    )
+    .await;
+    registry_of(&ctx).put(GraphDef {
+        name: "meetings".into(),
+        edges: EdgeTable::new(TableReference::bare("timed"), "src", "dst"),
+        vertices: None,
+    });
+    let queries = [
+        "SELECT * FROM people p, LATERAL temporal_reach(meetings, seeds => p.id, time => at) r",
+        "SELECT * FROM people p, LATERAL temporal_reach(meetings, seeds => p.id, time => at, \
+         start => p.id % 5, direction => 'both') r",
+        "SELECT * FROM people p, LATERAL distances(meetings, source => p.id, weight => cost) r",
+        "SELECT * FROM people p LEFT JOIN LATERAL hop(karate, seeds => p.id, steps => 2) r \
+         ON r.id > p.id + 20",
+        "SELECT p.id, r.* FROM people p, LATERAL (SELECT count(*) AS n, max(distance) AS far \
+         FROM distances(karate, source => p.id, direction => 'both') WHERE id <> p.id) r",
+        "SELECT * FROM people p, LATERAL connected_components(karate, exclude => p.id) c",
+        "SELECT p.id, c.* FROM people p, LATERAL pagerank(meetings, weight => cost, \
+         exclude => (SELECT id FROM hubs WHERE hubs.id = p.id)) c",
+        // A value in two rows together, and one in two rows apart.
+        "SELECT * FROM (VALUES (3, 1), (3, 2), (5, 3), (8, 4)) p(id, n), \
+         LATERAL hop(karate, seeds => p.id) r",
+        "SELECT * FROM (VALUES (3, 1), (5, 2), (3, 3), (8, 4)) p(id, n), \
+         LATERAL hop(karate, seeds => p.id) r",
+    ];
+    for sql in queries {
+        let at_once = table(&ctx, sql).await;
+        let builds = index_builds(&ctx);
+        assert_eq!(at_once, table(&ctx, sql).await, "{sql}");
+        run("SET ursa.notices = 'all'").await;
+        assert_eq!(at_once, table(&ctx, sql).await, "{sql}");
+        run("SET ursa.notices = 'on'").await;
+        // The calls and the other statements share an index.
+        assert_eq!(index_builds(&ctx), builds, "{sql}");
+    }
+    let sql = "SELECT * FROM (VALUES (1), (2), (3), (4), (98), (5), (99)) p(id), \
+               LATERAL distances(karate, source => p.id) r";
+    let found = error(&ctx, sql).await;
+    assert!(found.contains("98 is not a node"), "{found}");
 }
