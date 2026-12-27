@@ -12,6 +12,8 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-27
+
 ### Added
 
 - **The Console, stripped to its core: version 0.1.** The page at `/console/`,
@@ -209,6 +211,14 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   error for an unknown named argument now lists `exclude`, `exclude_edges`
   and `partition` with the function's own parameters, and suggests them:
   `excludes => …` gets "did you mean 'exclude'?".
+- **Closeness from a sample: `closeness(g, sample => 0.01, seed => 1)`**
+  (URSA-106), for a graph where a search from every node is out of reach. A
+  notice states the sample and the error at 95% confidence. For the exact most
+  central nodes use `closeness_top_k`.
+- **`partition =>` takes any expression over the edge table's columns**
+  (URSA-249), such as `partition => date_trunc('month', departed_at)`. An
+  aggregate, a window function, a subquery, a volatile function or a constant
+  is refused with a message that says why.
 
 ### Changed
 
@@ -235,6 +245,88 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   max_iter => 10, tol => 0)` is ten rounds, as asked, and no longer says that it
   did not converge. Also `personalized_pagerank`, `eigenvector`, `hits` and
   `katz` (which still says when its scores grow without bound).
+- **A default memory limit** (URSA-231). A session's SQL operators hold at most
+  80% of the memory there is (the machine's, or less where a container or
+  `ulimit -v` allows less), as in DuckDB. A `GROUP BY`, a sort or a shared CTE
+  that needs more spills to disk, where a large `GROUP BY` could abort the
+  process; a join well past the limit is an error that names the setting. `SET
+  datafusion.runtime.memory_limit` changes the limit and `RESET` goes back to
+  the default. Graph indexes and algorithms do not count towards it. Windows
+  and the browser have no default limit.
+- **An index with more than 2 GiB of string node ids is stored in format
+  version 8** (URSA-45), which earlier versions cannot read: one that opens the
+  database for writing removes that index. All other indexes are still written
+  as version 7.
+- **`fiedler` may return another, equally valid vector** on a graph whose
+  lowest Laplacian eigenvalue is repeated, such as a square grid (URSA-211).
+- **A notice that differs only in its numbers is said once for all the runs of
+  a `partition =>` call** (URSA-249), with the range of each number and the
+  count of runs, instead of once per value.
+
+### Performance
+
+- **A repeated algorithm call is not computed again** (URSA-99). A session
+  keeps the numeric results of recent algorithm calls in memory, so a second
+  `pagerank(g)`, or a query that reads the same call twice, is answered from
+  the first. The same call means the same graph, function and arguments, weight
+  and seed included, and a data file that changes drops them. They take at most
+  `ursa.result_cache_limit` (512 MiB) together, least recently used first out;
+  `SET ursa.result_cache = false` turns it off. `describe(g)` has a new last
+  column, `result_cache_bytes`. Functions with a row per edge, `fastrp`,
+  traversals, and calls with `exclude`, node values or labels are always
+  computed.
+- **`personalized_pagerank` runs on every core and no longer copies the edges**
+  (URSA-236): about 4 times faster on 4 cores on a graph of 50M edges, with
+  less than half the working memory and the same scores to the last bit.
+- **`label_propagation` is faster and needs less memory** (URSA-234): on
+  LiveJournal (69M edges, 4 cores) 9.4 s instead of 15.8 s, and 0.42 GB instead
+  of 0.67 GB. Labels are unchanged.
+- **`leiden` is 16 to 28% faster on four cores** (URSA-202), with identical
+  communities.
+- **`local_bridges` is about four times faster on large graphs with few
+  triangles** (URSA-208): 10 s instead of 37 s on a uniform random graph of 1M
+  nodes and 10M edges.
+- **Brokerage measures on graphs with large hubs** (URSA-208). `effective_size`
+  with weights takes less than half the CPU time, `local_efficiency` about 30%
+  less and `constraint` 15 to 25% less, with the same results to the bit. The
+  weighted `effective_size` uses about a third more memory at its peak on such
+  graphs.
+- **Spectral, spread and hierarchy measures** (URSA-211, URSA-212).
+  `algebraic_connectivity` and `fiedler` take 4 to 25 times less on grids and
+  paths; `cascade`, `sir` and `influence_maximization` are 5 to 7 times faster,
+  with the same results for a seed; exact `reaching_centrality` on a graph
+  without cycles is about 1.5 times faster.
+- **Building a graph index and running an algorithm in one query takes less
+  memory** (URSA-231). The peak of a build of 32M edges with string ids is
+  about 15% lower, that of a weighted build about 40%, and that of weighted
+  `distances` right after a build about 40%.
+- **Cross joins with a small table** (URSA-231). A cross join holds its smaller
+  side in memory when no column of the larger one is used, and, under an
+  aggregate, when the other side is one row and the size of the larger is not
+  known, as for a graph function: a million rows by one row takes 0.01 s
+  instead of 1.6 s.
+- **`partition =>` reads the edge table once** (URSA-231), where it scanned it
+  once for every value: `degree` over a view with 300 values takes 0.6 s
+  instead of 35 s, and 100 values over a Parquet file of 10M rows about 5 s
+  instead of 33 s, for 300 to 400 MB more memory. Larger edge tables, and views
+  with a limit, window or outer join, run as before. Stored per-value indexes
+  are rebuilt once.
+- **`exclude =>` no longer rebuilds the graph** (URSA-249).
+  `connected_components(g, exclude => …)` passes over the excluded nodes and
+  costs about what the plain call does: 0.44 s of CPU instead of 3.5 s, and
+  0.48 GB instead of 1.6 GB, on 40M edges. Every other function that takes
+  `exclude =>` makes its copy in parallel, with 4 bytes per edge instead of
+  about 32 unless it reads weights or edge rows. `connected_components` also
+  takes about half the CPU time without it.
+- **`hits` shares its work evenly among the cores** (URSA-249): on 40M edges it
+  keeps 3.7 of 4 cores busy instead of 1.9, with a third less CPU time and the
+  same scores to the last bit. `fastrp` and `avg_neighbor_degree` split their
+  work the same way.
+- **`strongly_connected_components` is about ten times faster on graphs with
+  long paths** (URSA-231), such as road networks and grids, on several threads:
+  SNAP's roadNet-PA takes 0.10 s instead of 1.18 s on 4.
+- **`temporal_reach` runs on every thread once a search is large** (URSA-249):
+  1.1 s instead of 2.0 s on 2 threads, on an R-MAT graph of 40M edges.
 
 ### Fixed
 
@@ -258,6 +350,24 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   still being drawn could close the pane and the newer graph's tab in the
   session. A stopped drawing now leaves the pane alone, and closing a tab
   whose drawing is still on its way closes its graph tab too.
+- **A CTE read more than once is one table** (URSA-233, URSA-227). A `WITH`
+  query holding `random()`, `uuid()` or another volatile function was evaluated
+  again at each reference, so `WITH l AS (SELECT random() AS r) SELECT a.r =
+  b.r FROM l a, l b` could be false. Such a CTE, and one holding a graph
+  algorithm or traversal, is now evaluated once and shared. `AS MATERIALIZED`
+  shares any CTE except a recursive one, and `AS NOT MATERIALIZED` keeps it
+  inline. Shared rows count against the memory limit and spill to disk.
+- **Graphs with more than 2 GiB of string node ids** (URSA-45) build, store,
+  load and answer queries, where the build failed. The browser build cannot
+  open such an index, and says so.
+- **`trophic_level` converges on long two-way chains and grids** (URSA-211),
+  where it stopped at `max_iter` with levels far too low.
+- **Queries over remote files in the browser no longer fetch the same small
+  files again and again.** The browser engine had no cache, so a query that
+  opens a graph many times sent thousands of requests, and the airlines example
+  about towns cut off when a hub closes took about three minutes. It now keeps
+  remote files of up to 8 MiB in memory, 128 MiB at most, until the page is
+  closed, and asks for each file's size and ETag once per statement.
 
 ## [0.17.0] — 2026-12-25
 
