@@ -57,6 +57,7 @@ use futures::TryStreamExt;
 
 use super::id_batches::{batches_as, concat_fitting, rows_fitting};
 use super::node::{GraphAlgorithmNode, GraphTraversalNode};
+use super::partition_split::EdgeSplit;
 use crate::notices::without_repeats;
 
 /// The lateral side of a join: one call per distinct tuple of the left
@@ -520,16 +521,24 @@ impl Run {
         let right_fields = &self.schema.fields()[n_left..];
         // What every call says, such as that it was given no source
         // (URSA-244), is said once.
+        let (config, _repeating) = without_repeats(context.session_config().clone());
         let context = Arc::new(TaskContext::new(
             context.task_id(),
             context.session_id(),
-            without_repeats(context.session_config().clone()),
+            config,
             context.scalar_functions().clone(),
             context.higher_order_functions().clone(),
             context.aggregate_functions().clone(),
             context.window_functions().clone(),
             context.runtime_env(),
         ));
+        // A partition's edges are read once for its runs (URSA-231).
+        let mut split = match self.ordered && left.num_rows() > 1 {
+            true => EdgeSplit::plan(&self.template, &self.state, &context)
+                .await
+                .unwrap_or(None),
+            false => None,
+        };
         // The template's rows per distinct tuple, run once each, in the
         // order the tuples first come.
         let mut results: HashMap<Vec<ScalarValue>, Vec<RecordBatch>> = HashMap::new();
@@ -541,7 +550,19 @@ impl Run {
                 .map(|(_, i)| ScalarValue::try_from_array(left.column(*i), row))
                 .collect::<Result<Vec<_>>>()?;
             if !results.contains_key(&tuple) {
-                let batch = self.call(&tuple, right_fields, &context).await?;
+                let run = match (&split, tuple.as_slice()) {
+                    (Some(split), [value]) => split.call(value, &context).await.ok(),
+                    _ => None,
+                };
+                let batch = match run {
+                    Some(batches) => typed(&batches, right_fields)?,
+                    // Too many edges to keep, or an error, which the call
+                    // over its own edges gives: these runs each read theirs.
+                    None => {
+                        split = None;
+                        self.call(&tuple, right_fields, &context).await?
+                    }
+                };
                 results.insert(tuple.clone(), batch);
             }
             tuple_of.push(tuple);
@@ -663,13 +684,20 @@ impl Run {
             .data;
         let physical = self.state.create_physical_plan(&plan).await?;
         let batches = collect(physical, Arc::clone(context)).await?;
-        // The rows' columns, typed as the join planned them; joined into as
-        // few batches as their strings fit (URSA-45).
-        let schema = Arc::new(datafusion::arrow::datatypes::Schema::new(fields.to_vec()));
-        let mut typed = Vec::with_capacity(batches.len());
-        for batch in &batches {
-            typed.extend(batches_as(&schema, batch)?);
-        }
-        concat_fitting(&schema, typed)
+        typed(&batches, fields)
     }
+}
+
+/// A call's rows as columns of the types `fields`, as the join planned them;
+/// joined into as few batches as their strings fit (URSA-45).
+fn typed(
+    batches: &[RecordBatch],
+    fields: &[datafusion::arrow::datatypes::FieldRef],
+) -> Result<Vec<RecordBatch>> {
+    let schema = Arc::new(datafusion::arrow::datatypes::Schema::new(fields.to_vec()));
+    let mut typed = Vec::with_capacity(batches.len());
+    for batch in batches {
+        typed.extend(batches_as(&schema, batch)?);
+    }
+    concat_fitting(&schema, typed)
 }
