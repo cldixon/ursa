@@ -546,3 +546,62 @@ async fn a_cross_join_stays_as_written_when_join_reordering_is_off() {
         "{held}"
     );
 }
+
+// ---- A filter above a total (URSA-170) -------------------------------------
+
+#[tokio::test]
+async fn a_filter_on_a_constant_column_drops_the_row_of_a_total() {
+    let ctx = ursa_engine::new_session();
+    rows(&ctx, "CREATE TABLE v AS VALUES (1), (2)").await;
+    let none: Vec<String> = Vec::new();
+    for sql in [
+        // The issue's two queries.
+        "SELECT * FROM (SELECT false AS x, n FROM (SELECT count(*) AS n FROM v) AS c) WHERE x",
+        "SELECT * FROM (SELECT 'a' AS x, n FROM (SELECT count(*) AS n FROM v) AS c) WHERE x = 'b'",
+        // The constant beside the aggregate, and under two filters.
+        "SELECT * FROM (SELECT false AS x, count(*) AS n FROM v) WHERE x",
+        "SELECT * FROM (SELECT * FROM (SELECT false AS x, 1 AS y, count(*) AS n FROM v)
+          WHERE y = 1) WHERE x",
+        "SELECT count(*) AS n FROM v HAVING false",
+        // As SUMMARIZE PROPERTY GRAPH met it: one arm of a UNION ALL.
+        "SELECT n FROM (SELECT true AS is_vertex, count(*) AS n FROM v WHERE column1 = 1
+                        UNION ALL SELECT false, count(*) FROM v) WHERE NOT is_vertex AND n = 1",
+    ] {
+        assert_eq!(rows(&ctx, sql).await, none, "{sql}");
+    }
+    // A condition that holds keeps the row, with the count of every row.
+    assert_eq!(
+        rows(
+            &ctx,
+            "SELECT * FROM (SELECT true AS x, count(*) AS n FROM v) WHERE x"
+        )
+        .await,
+        ["true 2"]
+    );
+    assert_eq!(
+        rows(
+            &ctx,
+            "SELECT n FROM (SELECT true AS is_vertex, count(*) AS n FROM v WHERE column1 = 1
+                            UNION ALL SELECT false, count(*) FROM v) WHERE NOT is_vertex"
+        )
+        .await,
+        ["2"]
+    );
+}
+
+#[tokio::test]
+async fn a_filter_on_a_group_key_is_still_moved_below_the_aggregate() {
+    let ctx = ursa_engine::new_session();
+    rows(&ctx, "CREATE TABLE v AS VALUES (1), (2)").await;
+    let plan = rows(
+        &ctx,
+        "EXPLAIN SELECT * FROM (SELECT column1 AS a, count(*) AS n FROM v GROUP BY column1)
+         WHERE a = 1",
+    )
+    .await
+    .join("\n");
+    let logical = plan.split("physical_plan").next().unwrap();
+    let filter = logical.find("column1 = Int64(1)").expect(&plan);
+    let aggregate = logical.find("Aggregate:").expect(&plan);
+    assert!(aggregate < filter, "{plan}");
+}

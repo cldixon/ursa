@@ -118,6 +118,42 @@ fn a_session_in_the_shell() {
     assert!(catalog.contains("CREATE PROPERTY GRAPH g"), "{catalog}");
 }
 
+/// The shell uses no CPU to speak of, some seconds after `what` was stopped.
+#[track_caller]
+fn assert_idle(home: &std::path::Path, what: &str) {
+    // The CPU time of the process so far, in clock ticks (a hundredth of a
+    // second): the 14th and 15th fields of its `stat`, counted after the
+    // command's name, which may hold spaces.
+    #[cfg(target_os = "linux")]
+    {
+        // The shell is the process that runs in `home`.
+        let home = home.canonicalize().unwrap();
+        let shell = std::fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .find(|process| std::fs::read_link(process.join("cwd")).is_ok_and(|cwd| cwd == home))
+            .expect("the shell's process");
+        let ticks = || -> u64 {
+            let stat = std::fs::read_to_string(shell.join("stat")).unwrap();
+            let fields: Vec<&str> = stat[stat.rfind(')').unwrap() + 1..]
+                .split_whitespace()
+                .collect();
+            fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
+        };
+        // A turn of an unoptimized build takes a while to end.
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let before = ticks();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let used = ticks() - before;
+        assert!(
+            used < 20,
+            "{what} used {used} hundredths of a second of CPU in a second, after it was stopped"
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (home, what);
+}
+
 #[test]
 fn ctrl_c_cancels_a_running_query() {
     let home = tempfile::tempdir().unwrap();
@@ -130,14 +166,23 @@ fn ctrl_c_cancels_a_running_query() {
     )
     .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(500));
-    // N39: `Interrupted`, then the prompt, at once, though the query keeps
-    // every worker busy.
+    // N39: `Interrupted`, then the prompt, at once.
     let sent = std::time::Instant::now();
     p.send_control('c').unwrap();
     p.exp_string("Interrupted\r\n").unwrap();
     p.exp_string("ursa> ").unwrap();
     let waited = sent.elapsed();
     assert!(waited.as_secs() < 5, "the prompt took {waited:?}");
+    // And the query is gone: it does not keep the cores (URSA-247). So is a
+    // join on a condition, which gives no rows to say it is still there.
+    assert_idle(home.path(), "the cross join");
+    p.send_line("SELECT count(*) FROM range(3000000) a(x), range(3000000) b(y) WHERE x * y = -1;")
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    p.send_control('c').unwrap();
+    p.exp_string("Interrupted\r\n").unwrap();
+    p.exp_string("ursa> ").unwrap();
+    assert_idle(home.path(), "the join on a condition");
     // An algorithm too, which runs on a blocking thread (#328): the prompt
     // comes back, and the shell still exits at once after it.
     p.send_line(

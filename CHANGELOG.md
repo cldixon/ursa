@@ -238,6 +238,21 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ### Fixed
 
+- **A wrong row from a filter on a constant column above a total**
+  (URSA-170). `SELECT * FROM (SELECT false AS x, count(*) AS n FROM v) WHERE
+  x` returned `(false, 0)`, and so did any filter that is false for a column
+  defined as a constant beside an aggregate with no `GROUP BY`: one arm of a
+  `UNION ALL` of labelled totals, for one. The answer is no rows. DataFusion's
+  planner moved the condition below the aggregate, where it emptied the input
+  instead of dropping the row; Ursa now keeps it above.
+- **A stopped cross join kept every core** (URSA-247). After Ctrl-C in the
+  shell, or Stop in the Console, a `CROSS JOIN` or a join on a condition that
+  is not an equality (`FROM a, b WHERE a.x * b.y % 7 = 3`, `ON a.t < b.t`, a
+  `NOT EXISTS` with such a condition) over large inputs went on computing
+  until `ursa` was quit, and under `ursa serve` the server could not answer
+  meanwhile. These joins now stop within a fraction of a second, whether or
+  not any rows match, and run as fast as before, with the same rows in the
+  same order.
 - **A graph drawing stopped by the next one closed that next graph.** In the
   Console and the shell's graph pane, starting a drawing while another was
   still being drawn could close the pane and the newer graph's tab in the

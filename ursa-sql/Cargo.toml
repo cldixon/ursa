@@ -23,7 +23,7 @@ async-trait = "0.1"
 tokio = { version = "1", features = ["rt"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time"] }
 tempfile = "3"
 # The graph view's model, to read what graph::view returns (tests/graph_rules.rs).
 ursa-viz = { path = "../ursa-viz", version = "0.18.0-dev", default-features = false }
