@@ -29,7 +29,23 @@
   padding: 0 20px;
   border-bottom: 1px solid var(--border);
 }
-.core-brand { color: var(--fg); font-size: 16px; font-weight: 600; letter-spacing: -0.01em; text-decoration: none; }
+/* "Ursa Console", in the size and weights of the docs' and the shell's names, then their rule. */
+.core-title {
+  display: flex;
+  flex: none;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 22px;
+  line-height: 28px;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+.core-title a { color: var(--fg); font-weight: 600; text-decoration: none; }
+.core-title .here { color: var(--muted); font-weight: 400; }
+.core-title .here:hover { color: var(--fg); }
+.core-title .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.core-title::after { content: ""; align-self: center; width: 1px; height: 24px; margin-left: 8px; background: var(--border); }
 .core-menu-button {
   display: flex;
   align-items: center;
@@ -46,7 +62,7 @@
 .core-menu-button svg { flex: none; width: 12px; height: 12px; color: var(--muted); }
 .core-menu-button:hover { border-color: var(--faint); }
 .core-menu {
-  inset: 46px auto auto 66px;
+  inset: 46px auto auto var(--menu-left, 180px);
   width: min(380px, calc(100vw - 24px));
   max-height: calc(100dvh - 62px);
   margin: 0;
@@ -204,6 +220,8 @@
 @media (max-width: 760px) {
   .core { display: block; height: auto; min-height: 100dvh; overflow: auto; }
   .core-head { position: sticky; z-index: 5; top: 0; height: 56px; padding: 0 16px; background: var(--bg); }
+  .core-title { font-size: 18px; line-height: 24px; }
+  .core-title::after { margin-left: 4px; }
   .core-menu-button { height: 40px; }
   .core-menu { inset: 54px auto auto 12px; }
   .core-result { height: min(408px, 62dvh); scroll-margin-top: 56px; }

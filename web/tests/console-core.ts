@@ -213,6 +213,8 @@ try {
     async (page) => {
       await settled(page);
       const ground = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+      const name = (await page.locator(".core-title").innerText()).replace(/\s+/g, " ").replace(" (opens in a new tab)", "");
+      check(name.trim() === "Ursa Console", "it is named as the docs and the shell are", name);
       check(/rgba?\(2[2-5]\d, 2[2-5]\d, 2[2-5]\d/.test(ground), "light: the page is light", ground);
     },
     { colorScheme: "light" },

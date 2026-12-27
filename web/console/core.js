@@ -51,6 +51,8 @@ const dataset = DATASETS.find((d) => d.id === asked) ?? (HOSTED ? DATASETS[0] : 
 $("editor-body").dataset.keep = String(!dataset);
 
 const menu = $("data-menu");
+// Under its button, wherever the name before it ends.
+menu.addEventListener("beforetoggle", () => menu.style.setProperty("--menu-left", `${$("data-button").offsetLeft}px`));
 $("data-title").textContent = dataset?.title ?? "Your data";
 const item = (title, note, href, here) => {
   const a = el("a", "", "", { href, ...(here ? { "aria-current": "page" } : {}) });
