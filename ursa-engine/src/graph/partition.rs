@@ -18,8 +18,9 @@
 //! value, the template. So each value's run is the call as it would be over
 //! a graph of those rows, and every argument (weights, `exclude =>`, node
 //! values) works as it does there. Each value's graph gets an index of its
-//! own, cached (and, in a database, stored) under its filtered plan as any
-//! graph's is.
+//! own, cached (and, in a database, stored) as any graph's is. The edge table
+//! is read once for all the values where it can be
+//! ([`super::partition_split`], URSA-231).
 
 use std::sync::Arc;
 
@@ -29,15 +30,15 @@ use datafusion::common::{Column, DFSchema};
 use datafusion::error::Result;
 use datafusion::logical_expr::planner::RelationPlannerContext;
 use datafusion::logical_expr::{
-    col, Expr, ExprSchemable, Extension, JoinType, LogicalPlan, LogicalPlanBuilder,
+    col, Expr, ExprSchemable, Extension, JoinType, LogicalPlan, LogicalPlanBuilder, Volatility,
 };
 use datafusion::sql::sqlparser::ast::{self, FunctionArg, FunctionArgExpr, FunctionArgOperator};
 use ursa_core::catalog::{ParamType, Range, Value};
 
 use super::apply::GraphApplyNode;
 use super::exclude::{EXCLUDE, EXCLUDE_EDGES};
-use super::functions::plan;
-use super::traversal::{TraversalParam, TraversalParamType};
+use super::functions::{self, plan, ALGORITHMS};
+use super::traversal::{self, TraversalParam, TraversalParamType};
 
 /// `partition =>`: the edge column a call runs once per value of.
 pub const PARTITION: TraversalParam = TraversalParam {
@@ -55,14 +56,14 @@ pub const PARTITION: TraversalParam = TraversalParam {
 pub const CALL_PARAMS: &[&TraversalParam] = &[&EXCLUDE, &EXCLUDE_EDGES, &PARTITION];
 
 /// The qualifier of the distinct values, which the call refers to.
-const VALUES: &str = "__ursa_partition";
+pub(super) const VALUES: &str = "__ursa_partition";
 
 /// The column name for a partition expression that is not a column.
 const UNNAMED: &str = "partition";
 
 /// A call's `partition =>` argument among `args`, and the other arguments;
-/// `None` when not given or NULL. Inside `algorithms()`, `partition =>
-/// degree()` would name a column, so a function call is not taken.
+/// `None` when not given or NULL. In `algorithms()`, `partition => degree()`
+/// names the column of a call, so a graph function's is left to it.
 pub fn take(
     function: &str,
     args: Vec<FunctionArg>,
@@ -73,13 +74,21 @@ pub fn take(
     for arg in args {
         if let FunctionArg::Named {
             name,
-            arg: FunctionArgExpr::Expr(expr),
+            arg: value,
             operator: FunctionArgOperator::RightArrow,
         } = &arg
         {
-            if !matches!(expr, ast::Expr::Function(_))
-                && context.normalize_ident(name.clone()) == PARTITION.name
-            {
+            let names_a_call = || {
+                function == ALGORITHMS
+                    && matches!(value, FunctionArgExpr::Expr(e) if graph_call(e, context).is_some())
+            };
+            if context.normalize_ident(name.clone()) == PARTITION.name && !names_a_call() {
+                let FunctionArgExpr::Expr(expr) = value else {
+                    return Err(plan(format!(
+                        "{function}(partition =>) must be an expression over the edge table's \
+                         columns; got {value}"
+                    )));
+                };
                 if found.replace(expr.clone()).is_some() {
                     return Err(plan(format!(
                         "{function}() was given 'partition' more than once"
@@ -92,6 +101,55 @@ pub fn take(
     }
     let found = found.filter(|e| !matches!(e, ast::Expr::Value(v) if v.value == ast::Value::Null));
     Ok((found, rest))
+}
+
+/// The graph function `expr` is a call to, if it is one.
+fn graph_call(expr: &ast::Expr, context: &dyn RelationPlannerContext) -> Option<String> {
+    let ast::Expr::Function(f) = expr else {
+        return None;
+    };
+    let [part] = f.name.0.as_slice() else {
+        return None;
+    };
+    let name = context.normalize_ident(part.as_ident()?.clone());
+    let known = functions::lookup(&name).is_some()
+        || functions::duckpgq(&name).is_some()
+        || traversal::lookup(&name).is_some();
+    known.then_some(name)
+}
+
+/// Why `expr` has no value of its own for each edge, if it has none.
+fn not_of_an_edge(expr: &Expr) -> Result<Option<&'static str>> {
+    let mut why = None;
+    expr.apply(|e| {
+        why = match e {
+            Expr::AggregateFunction(_) => {
+                Some("an aggregate, which is one value of many edges; compute it in a view")
+            }
+            Expr::WindowFunction(_) => {
+                Some("a window function, which reads other edges; compute it in a view")
+            }
+            Expr::ScalarSubquery(_)
+            | Expr::Exists(_)
+            | Expr::InSubquery(_)
+            | Expr::SetComparison(_) => Some("a subquery; join the two in a view"),
+            Expr::Unnest(_) => {
+                Some("unnest(), which is several values of one edge; unnest it in a view")
+            }
+            Expr::ScalarFunction(f) if f.func.signature().volatility == Volatility::Volatile => {
+                Some(
+                    "a function whose value changes each time it is read, such as random(); \
+                     store its values in a table",
+                )
+            }
+            _ => None,
+        };
+        Ok(match why {
+            Some(_) => TreeNodeRecursion::Stop,
+            None => TreeNodeRecursion::Continue,
+        })
+    })?;
+    Ok(why)
 }
 
 /// A planned `partition =>`: the expression over the edge table, and the
@@ -122,9 +180,21 @@ impl Partition {
                 crate::user_message(&e).replace('\n', " ")
             ))
         };
+        let must = "must be a value of each edge, computed from its columns";
+        if let Some(name) = graph_call(&written, context) {
+            return Err(plan(format!(
+                "{function}(partition => {text}) {must}; {name}() is a graph function, which \
+                 returns rows"
+            )));
+        }
         let expr = context
             .sql_to_expr(written, edges.schema())
             .map_err(in_context)?;
+        if let Some(why) = not_of_an_edge(&expr)? {
+            return Err(plan(format!(
+                "{function}(partition => {text}) {must}; it has {why}"
+            )));
+        }
         let data_type = expr.get_type(edges.schema()).map_err(in_context)?;
         if expr.column_refs().is_empty() {
             return Err(plan(format!(

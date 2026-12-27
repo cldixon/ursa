@@ -315,6 +315,15 @@ impl InOrder {
         }
     }
 
+    /// The partition the batch given last is of.
+    pub(crate) fn partition(&self) -> usize {
+        match &self.inner {
+            Inner::Serial(serial) => serial.next.saturating_sub(1),
+            #[cfg(not(target_arch = "wasm32"))]
+            Inner::Parallel(parallel) => parallel.head(),
+        }
+    }
+
     /// The next batch, in partition order; `None` after the last.
     pub(crate) async fn next(&mut self) -> Option<Result<RecordBatch>> {
         match &mut self.inner {
@@ -512,6 +521,10 @@ mod parallel {
                     plan, partition, context, budget, tx,
                 )));
             }
+        }
+
+        pub(super) fn head(&self) -> usize {
+            self.head
         }
 
         pub(super) async fn next(&mut self) -> Option<Result<RecordBatch>> {

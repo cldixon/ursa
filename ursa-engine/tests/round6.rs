@@ -510,6 +510,47 @@ async fn partition_errors() {
             "degree(partition => degree): No field named degree.",
         ),
         (
+            "SELECT * FROM degree(monthly, partition => max(ym))",
+            "degree(partition => max(ym)) must be a value of each edge, computed from its \
+             columns; it has an aggregate, which is one value of many edges; compute it in a view",
+        ),
+        (
+            "SELECT * FROM degree(monthly, partition => row_number() OVER (ORDER BY ym))",
+            "degree(partition => row_number() OVER (ORDER BY ym)) must be a value of each edge, \
+             computed from its columns; it has a window function",
+        ),
+        (
+            "SELECT * FROM degree(monthly, partition => ym + (SELECT 1))",
+            "degree(partition => ym + (SELECT 1)) must be a value of each edge, computed from \
+             its columns; it has a subquery",
+        ),
+        (
+            "SELECT * FROM degree(monthly, partition => ym + random())",
+            "degree(partition => ym + random()) must be a value of each edge, computed from its \
+             columns; it has a function whose value changes",
+        ),
+        (
+            "SELECT * FROM degree(monthly, partition => pagerank())",
+            "degree(partition => pagerank()) must be a value of each edge, computed from its \
+             columns; pagerank() is a graph function, which returns rows",
+        ),
+        (
+            "SELECT * FROM degree(monthly, partition => lower('a'))",
+            "degree(partition => lower('a')) must read the edge table",
+        ),
+        (
+            "SELECT * FROM degree(monthly, partition => nosuch(ym))",
+            "degree(partition => nosuch(ym)): Invalid function 'nosuch'",
+        ),
+        (
+            "SELECT * FROM degree(monthly, partition => *)",
+            "degree(partition =>) must be an expression over the edge table's columns; got *",
+        ),
+        (
+            "SELECT * FROM hop(monthly, seeds => ['A'], partition => abs(ym))",
+            "hop() takes no 'partition'",
+        ),
+        (
             "WITH h(id) AS (VALUES ('A')) SELECT * FROM h, \
              LATERAL pagerank(monthly, exclude => h.id, partition => ym) p",
             "pagerank(partition =>) cannot be a LATERAL call yet",
@@ -518,6 +559,88 @@ async fn partition_errors() {
         let got = error(&ctx, sql).await;
         assert!(got.starts_with(want), "{sql}:\n{got}");
     }
+}
+
+/// Any expression over the edge table's columns, a function call too
+/// (URSA-249), in every function that takes `partition`.
+#[tokio::test]
+async fn partition_by_any_expression_in_every_function() {
+    let ctx = session().await;
+    let day = "make_date(CAST(ym / 100 AS INT), CAST(ym % 100 AS INT), 15)";
+    for (partition, want) in [
+        (format!("date_trunc('month', {day})"), 2),
+        ("abs(ym)".into(), 2),
+        ("upper(src)".into(), 6),
+        ("CAST(ym AS VARCHAR)".into(), 2),
+        ("ym::VARCHAR || '-'".into(), 2),
+        ("(ym - 202600) * 2".into(), 2),
+        ("CASE WHEN ym = 202601 THEN 'a' ELSE 'b' END".into(), 2),
+        ("ym = 202601".into(), 2),
+        ("coalesce(ym, 0)".into(), 3),
+        ("round(w)".into(), 0),
+    ] {
+        let of = |sql: &str| sql.replace("{p}", &partition);
+        let values = rows(
+            &ctx,
+            &of("SELECT DISTINCT {p} AS partition FROM monthly WHERE {p} IS NOT NULL ORDER BY 1"),
+        )
+        .await;
+        if want > 0 {
+            assert_eq!(values.len(), want, "{partition}");
+        }
+        for call in [
+            "density(monthly",
+            "algorithms(monthly, degree(), d => pagerank()",
+        ] {
+            let sql = of("SELECT DISTINCT partition FROM {c}, partition => {p}) ORDER BY 1");
+            let got = rows(&ctx, &sql.replace("{c}", call)).await;
+            assert_eq!(got, values, "{partition}: {call}");
+        }
+    }
+    // Every function that lists the parameter takes a call for it.
+    let functions = rows(
+        &ctx,
+        "SELECT name FROM (SELECT name, unnest(parameters) AS p FROM ursa_functions()) \
+         WHERE p['name'] = 'partition' ORDER BY name",
+    )
+    .await;
+    assert!(functions.len() > 50);
+    for f in functions {
+        let f = &f[0];
+        let sql = |args: &str| format!("SELECT * FROM {f}(monthly{args}, partition => abs(ym))");
+        let mut last = String::new();
+        let planned = [
+            "",
+            ", values => (SELECT src, w FROM monthly)",
+            ", degree()",
+            ", target => ['A'], source => ['B']",
+        ];
+        let mut any = false;
+        for args in planned {
+            match ctx.sql(&sql(args)).await {
+                Ok(df) => {
+                    assert_eq!(df.schema().field(0).name(), "partition", "{f}");
+                    any = true;
+                }
+                Err(e) => {
+                    last = user_message(&e);
+                    assert!(!last.contains("'partition'"), "{f}: {last}");
+                }
+            }
+        }
+        assert!(any, "{f}: {last}");
+    }
+    // In algorithms(), a graph function's call is still a column of that name.
+    assert_eq!(
+        rows(
+            &ctx,
+            "SELECT id, partition FROM algorithms(monthly, partition => degree()) \
+             ORDER BY id LIMIT 1"
+        )
+        .await
+        .len(),
+        1
+    );
 }
 
 #[tokio::test]

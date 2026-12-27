@@ -1936,7 +1936,7 @@ ORDER BY id, ym;
 └────────┴──────┴──────────┘
 ```
 
-Palm Beach ranks three times higher in January, Anchorage has routes only in July, and Gunnison, a ski town, ranks lower in summer. The column is named after the edge column, or `partition` for any other expression, such as `partition => ym % 100` for the month of the year. Every algorithm and statistic takes it, `algorithms(...)` too, and the other arguments apply to each run, `exclude` included. A statistic gives one row per value:
+Palm Beach ranks three times higher in January, Anchorage has routes only in July, and Gunnison, a ski town, ranks lower in summer. The column is named after the edge column, or `partition` for any other expression over its columns, such as `partition => ym % 100` for the month of the year, or `partition => date_trunc('month', departed_at)` for a table with a timestamp. Every algorithm and statistic takes it, `algorithms(...)` too, and the other arguments apply to each run, `exclude` included. A statistic gives one row per value:
 
 ```sql
 SELECT * FROM describe(flights, partition => ym);

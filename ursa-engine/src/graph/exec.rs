@@ -123,6 +123,7 @@ use super::node::{
     time_column, weight_column, Excluded, GraphAlgorithmNode, GraphTraversalNode, Output,
     WEIGHTED_DESTINATION, WEIGHTED_SOURCE,
 };
+use super::partition_split::PartitionRowsExec;
 use super::path_search::{self, PathSearchNode, Search};
 use super::pattern_expand::PatternExpandExec;
 use super::projection::{self, Columns};
@@ -2395,7 +2396,10 @@ pub(super) fn preserves_order(plan: &Arc<dyn ExecutionPlan>) -> bool {
         {
             return Ok(TreeNodeRecursion::Jump);
         }
-        let reorders = node.downcast_ref::<RepartitionExec>().is_some()
+        let reorders = node
+            .downcast_ref::<PartitionRowsExec>()
+            .is_some_and(|rows| !rows.ordered())
+            || node.downcast_ref::<RepartitionExec>().is_some()
             || node.downcast_ref::<CoalescePartitionsExec>().is_some()
             || node.downcast_ref::<AggregateExec>().is_some()
             || node.downcast_ref::<UnionExec>().is_some()
@@ -3177,7 +3181,7 @@ fn build_info(shape: &Edges, input: &Arc<dyn ExecutionPlan>) -> BuildInfo {
 }
 
 /// The rows `plan`'s statistics say it gives, and whether that is exact.
-fn plan_rows(plan: &Arc<dyn ExecutionPlan>) -> Option<(u64, bool)> {
+pub(super) fn plan_rows(plan: &Arc<dyn ExecutionPlan>) -> Option<(u64, bool)> {
     StatisticsContext::new()
         .compute(plan.as_ref(), &StatisticsArgs::new())
         .ok()

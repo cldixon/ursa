@@ -27,6 +27,9 @@
 //!   lookup, the search and the rows of the result (URSA-100).
 //! - `off`: nothing.
 //!
+//! A statement that makes one call many times over (a `LATERAL` join, a
+//! `partition =>`) says each notice once ([`without_repeats`]).
+//!
 //! A notice decided on a background thread (a failed write, a chunk appended
 //! when the database closes) goes to the sink of the session that started the
 //! work, at the level it had then ([`Notifier`]).
@@ -53,6 +56,9 @@ pub const BUILD_NOTICE_AFTER: Duration = Duration::from_secs(1);
 #[derive(Default)]
 pub struct NoticeSlot {
     sink: Mutex<Option<Sink>>,
+    /// For a statement that makes one call many times over
+    /// ([`without_repeats`]): what its calls said.
+    repeats: Option<Arc<Repeats>>,
 }
 
 impl fmt::Debug for NoticeSlot {
@@ -67,13 +73,20 @@ pub(crate) fn with_notice_slot(config: SessionConfig) -> SessionConfig {
     config.with_extension(Arc::new(NoticeSlot::default()))
 }
 
-/// `config` with each notice said only the first time: for a statement that
-/// makes one call many times over, whose calls can all have the same to say.
-pub(crate) fn without_repeats(config: SessionConfig) -> SessionConfig {
+/// `config` with each notice said once: for a statement that makes one call
+/// many times over, whose calls can all have the same to say. A notice with a
+/// number in it, which may differ from call to call, is said when the
+/// [`Repeating`] is dropped, after the last call: one line, with the least and
+/// the greatest of the number, and how many calls it is from.
+pub(crate) fn without_repeats(config: SessionConfig) -> (SessionConfig, Repeating) {
     let slot = config.get_extension::<NoticeSlot>();
+    // Within another such statement, its calls are that one's.
+    if slot.as_ref().is_some_and(|s| s.repeats.is_some()) {
+        return (config, Repeating(None));
+    }
     let sink = slot.and_then(|s| s.sink.lock().unwrap_or_else(|e| e.into_inner()).clone());
     let Some(sink) = sink else {
-        return config;
+        return (config, Repeating(None));
     };
     let said = Mutex::new(HashSet::new());
     let once: Sink = Arc::new(move |text: &str| {
@@ -82,9 +95,146 @@ pub(crate) fn without_repeats(config: SessionConfig) -> SessionConfig {
             sink(text);
         }
     });
-    config.with_extension(Arc::new(NoticeSlot {
+    let repeats = Arc::new(Repeats {
+        sink: Arc::clone(&once),
+        held: Mutex::new(Some(Vec::new())),
+    });
+    let config = config.with_extension(Arc::new(NoticeSlot {
         sink: Mutex::new(Some(once)),
-    }))
+        repeats: Some(Arc::clone(&repeats)),
+    }));
+    (config, Repeating(Some(repeats)))
+}
+
+/// The calls of one statement ([`without_repeats`]): dropped, it says what
+/// was held until the last of them.
+pub(crate) struct Repeating(Option<Arc<Repeats>>);
+
+impl Drop for Repeating {
+    fn drop(&mut self) {
+        let Some(repeats) = &self.0 else {
+            return;
+        };
+        let held = repeats.lock().take();
+        for notice in held.into_iter().flatten() {
+            (repeats.sink)(&notice.text());
+        }
+    }
+}
+
+/// The notices of a statement's calls that hold numbers.
+struct Repeats {
+    sink: Sink,
+    /// `None` once the last call is done: one said later (by a write in the
+    /// background) is said at once.
+    held: Mutex<Option<Vec<Held>>>,
+}
+
+impl Repeats {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Vec<Held>>> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn say(&self, text: &str) {
+        let (words, numbers) = words_and_numbers(text);
+        if !numbers.is_empty() {
+            if let Some(held) = self.lock().as_mut() {
+                match held.iter_mut().find(|h| h.words == words) {
+                    Some(same) => same.add(&numbers),
+                    None => held.push(Held {
+                        words: words.iter().map(|w| w.to_string()).collect(),
+                        ranges: numbers
+                            .iter()
+                            .map(|n| [n.to_string(), n.to_string()])
+                            .collect(),
+                        calls: 1,
+                    }),
+                }
+                return;
+            }
+        }
+        (self.sink)(text);
+    }
+}
+
+/// A notice that calls said with the same words, and the least and the
+/// greatest of each of its numbers, which come between the words.
+struct Held {
+    words: Vec<String>,
+    ranges: Vec<[String; 2]>,
+    calls: usize,
+}
+
+impl Held {
+    fn add(&mut self, numbers: &[&str]) {
+        let value = |text: &str| text.parse::<f64>().unwrap_or(f64::NAN);
+        self.calls += 1;
+        for ([least, greatest], n) in self.ranges.iter_mut().zip(numbers) {
+            if value(n) < value(least) {
+                *least = n.to_string();
+            }
+            if value(n) > value(greatest) {
+                *greatest = n.to_string();
+            }
+        }
+    }
+
+    fn text(&self) -> String {
+        let mut text = self.words[0].clone();
+        for ([least, greatest], word) in self.ranges.iter().zip(&self.words[1..]) {
+            text.push_str(least);
+            if least != greatest {
+                text.push_str(" to ");
+                text.push_str(greatest);
+            }
+            text.push_str(word);
+        }
+        if self
+            .ranges
+            .iter()
+            .any(|[least, greatest]| least != greatest)
+        {
+            text.push_str(&format!(" (in {} runs of the call)", self.calls));
+        }
+        text
+    }
+}
+
+/// `text` cut at its numbers: the words around them (one more than there are
+/// numbers), and the numbers. Digits in a name (`g2`), in quotes (`'2024'`) or
+/// after a dash are words.
+fn words_and_numbers(text: &str) -> (Vec<&str>, Vec<&str>) {
+    let (mut words, mut numbers) = (Vec::new(), Vec::new());
+    let bytes = text.as_bytes();
+    let digits = |from: usize| {
+        let n = bytes[from..].iter().take_while(|b| b.is_ascii_digit());
+        from + n.count()
+    };
+    let (mut from, mut at, mut quoted) = (0, 0, false);
+    while at < bytes.len() {
+        let before = at.checked_sub(1).map(|i| bytes[i]);
+        let in_word = before
+            .is_some_and(|b| b.is_ascii_alphanumeric() || !b.is_ascii() || b"_.-".contains(&b));
+        match bytes[at] {
+            // A quote within a word is an apostrophe.
+            b'\'' if quoted || !in_word => quoted = !quoted,
+            b if b.is_ascii_digit() && !quoted && !in_word => {
+                let mut end = digits(at);
+                if bytes.get(end) == Some(&b'.') && digits(end + 1) > end + 1 {
+                    end = digits(end + 1);
+                }
+                words.push(&text[from..at]);
+                numbers.push(&text[at..end]);
+                from = end;
+                at = end;
+                continue;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    words.push(&text[from..]);
+    (words, numbers)
 }
 
 /// Send the session's notices to `sink` (`None`: say nothing).
@@ -100,6 +250,8 @@ pub fn set_sink(state: &SessionState, sink: Option<Sink>) {
 pub struct Notifier {
     sink: Option<Sink>,
     level: NoticeLevel,
+    /// Set in a statement that makes one call many times over.
+    repeats: Option<Arc<Repeats>>,
 }
 
 impl fmt::Debug for Notifier {
@@ -111,10 +263,12 @@ impl fmt::Debug for Notifier {
 impl Notifier {
     /// The notifier of the session `config` belongs to.
     pub fn of(config: &SessionConfig) -> Self {
-        let sink = config
-            .get_extension::<NoticeSlot>()
-            .and_then(|slot| slot.sink.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        let slot = config.get_extension::<NoticeSlot>();
+        let repeats = slot.as_ref().and_then(|slot| slot.repeats.clone());
+        let sink =
+            slot.and_then(|slot| slot.sink.lock().unwrap_or_else(|e| e.into_inner()).clone());
         Self {
+            repeats,
             level: if sink.is_some() {
                 crate::options::notice_level(config)
             } else {
@@ -135,6 +289,7 @@ impl Notifier {
         Self {
             sink: Some(sink),
             level,
+            repeats: None,
         }
     }
 
@@ -147,8 +302,21 @@ impl Notifier {
         }
     }
 
-    /// Say `text` if the level is at least `level`.
+    /// Say `text` if the level is at least `level`. In a statement that makes
+    /// one call many times over, a notice said by default is said once, with
+    /// the numbers of every call ([`without_repeats`]).
     pub fn say(&self, level: NoticeLevel, text: impl FnOnce() -> String) {
+        match &self.repeats {
+            Some(repeats) if level == NoticeLevel::On && self.level() >= level => {
+                repeats.say(&text())
+            }
+            _ => self.say_now(level, text),
+        }
+    }
+
+    /// [`Self::say`], at once: about work that is one call's own and long
+    /// enough to be announced.
+    pub(crate) fn say_now(&self, level: NoticeLevel, text: impl FnOnce() -> String) {
         if level == NoticeLevel::Off || self.level() < level {
             return;
         }
@@ -311,6 +479,51 @@ pub fn phase(duration: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repeated_notice_is_said_once_with_the_range_of_its_numbers() {
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let config = with_notice_slot(crate::options::with_options(SessionConfig::new()));
+        let into = Arc::clone(&said);
+        let sink: Sink = Arc::new(move |text: &str| into.lock().unwrap().push(text.to_string()));
+        *config
+            .get_extension::<NoticeSlot>()
+            .unwrap()
+            .sink
+            .lock()
+            .unwrap() = Some(sink);
+        let (config, repeating) = without_repeats(config);
+        // A statement within it is part of it.
+        let (config, inner) = without_repeats(config);
+        drop(inner);
+        let notifier = Notifier::of(&config);
+        for (n, share) in [(9, "0.5"), (10, "2.25"), (2, "0.75")] {
+            notifier.say(NoticeLevel::On, || "no number of g2, nor '7'".into());
+            notifier.say(NoticeLevel::On, || {
+                format!("skipped {n} ids of graph 'g{n}'s'")
+            });
+            notifier.say(NoticeLevel::On, || {
+                format!("the graph's bound is {share}% after 100 rounds")
+            });
+            notifier.say(NoticeLevel::On, || "stopped after 100 rounds".into());
+        }
+        let took = |said: &Mutex<Vec<String>>| std::mem::take(&mut *said.lock().unwrap());
+        assert_eq!(took(&said), ["no number of g2, nor '7'"]);
+        drop(repeating);
+        assert_eq!(
+            took(&said),
+            [
+                "skipped 9 ids of graph 'g9's'",
+                "the graph's bound is 0.5 to 2.25% after 100 rounds (in 3 runs of the call)",
+                "stopped after 100 rounds",
+                "skipped 10 ids of graph 'g10's'",
+                "skipped 2 ids of graph 'g2's'",
+            ]
+        );
+        // What the background says later is not lost.
+        notifier.say(NoticeLevel::On, || "could not write 3 files".into());
+        assert_eq!(took(&said), ["could not write 3 files"]);
+    }
 
     fn collecting(level: NoticeLevel) -> (Notifier, Arc<Mutex<Vec<String>>>) {
         let said = Arc::new(Mutex::new(Vec::new()));
