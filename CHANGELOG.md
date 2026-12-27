@@ -12,6 +12,19 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ## [Unreleased]
 
+## [0.17.1] — 2026-12-27
+
+### Fixed
+
+- **Queries over remote files in the Ursa Shell in a browser no longer fetch
+  the same small files again and again.** The browser engine had no cache, so a
+  query that opens a graph many times sent thousands of requests; the airlines
+  example about towns cut off when a hub closes took about three minutes. It
+  now keeps remote files of up to 8 MiB in memory, 128 MiB at most, until the
+  page is closed, and asks for each file's size and ETag once per statement.
+  The command-line tool already had a cache on disk; 0.17.1 changes nothing
+  else in it.
+
 ## [0.17.0] — 2026-12-25
 
 ### Added

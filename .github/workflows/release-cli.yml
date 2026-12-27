@@ -14,7 +14,8 @@ name: Release ursa-cli
 #      changelog. Merge it once CI is green.
 #   2. This workflow builds and smoke-tests every target, tags the commit it
 #      built as ursa-cli-v0.8.0, publishes to crates.io, and makes the GitHub
-#      Release. No one needs to click anything.
+#      Release. Then it starts shell-deploy.yml, which moves
+#      shell.ursagraph.dev to the release. No one needs to click anything.
 #   3. A follow-up PR moves main to the next development version (0.9.0-dev),
 #      which also restarts the nightly channel.
 #
@@ -296,3 +297,20 @@ jobs:
           Install with \`curl -fsSL https://ursagraph.dev/install.sh | sh\` on Linux or macOS, \`irm https://ursagraph.dev/install.ps1 | iex\` in PowerShell on Windows, or \`cargo install ursa-cli\`. Or download the archive for your platform below. Each archive holds the \`ursa\` binary; check it against its \`.sha256\` file.
 
           Changes: see [CHANGELOG.md](https://github.com/cldixon/ursa/blob/$TAG/CHANGELOG.md). Docs: https://ursagraph.dev/docs/"
+
+  shell:
+    name: Move Ursa Shell to this release
+    # shell.ursagraph.dev is the latest release's shell: its deploy builds it
+    # from the new tag. Started by hand here, as a release made with the
+    # workflow's token starts no workflow of its own. Not for a release
+    # candidate, which is never the latest.
+    if: always() && needs.github-release.result == 'success' && !contains(needs.version.outputs.version, '-')
+    needs: [version, github-release]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start the shell's deploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run shell-deploy.yml --repo "$GITHUB_REPOSITORY" --ref main
