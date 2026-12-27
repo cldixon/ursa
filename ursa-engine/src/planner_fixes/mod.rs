@@ -19,6 +19,10 @@
 //!   waited for ever for a partition no one reads (URSA-230).
 //! - [`build_side`]: a cross join that held its larger side in memory, when no
 //!   column of it is used or its size is not known (URSA-231).
+//! - [`total_filter`]: a filter on a constant column moved below an aggregate
+//!   with no `GROUP BY`, which kept the row the filter drops (URSA-170).
+//! - [`stoppable`]: a cross join, or a join on any condition, that kept every
+//!   core after its query was stopped (URSA-247).
 //! - [`subqueries`]: `EXISTS`, `IN (SELECT …)` and correlated subqueries
 //!   refused outside `WHERE` (URSA-179), and wrong in some conditions of it.
 
@@ -33,7 +37,9 @@ mod build_side;
 mod cross_join;
 mod dependencies;
 mod filter_pushdown;
+mod stoppable;
 mod subqueries;
+mod total_filter;
 mod union_schema;
 
 use filter_pushdown::Skipped;
@@ -49,6 +55,10 @@ pub(crate) fn optimizer_rules(rules: &[Rule]) -> Vec<Rule> {
     for rule in rules {
         if rule.name() == cross_join::NAME {
             corrected.push(Arc::new(cross_join::EliminateCrossJoin));
+            continue;
+        }
+        if rule.name() == total_filter::NAME {
+            corrected.push(Arc::new(total_filter::PushDownFilter(Arc::clone(rule))));
             continue;
         }
         if rule.name() == subqueries::DECORRELATE {
@@ -72,6 +82,10 @@ pub(crate) fn physical_optimizer_rules(rules: &[PhysicalRule]) -> Vec<PhysicalRu
     if let Some(at) = rules.iter().position(|r| r.name() == build_side::AFTER) {
         rules.insert(at + 1, Arc::new(build_side::SmallerBuildSide));
     }
+    // After DataFusion's rules, which know its joins by their types, and
+    // before the session's last, which draws the plan.
+    let at = rules.len().saturating_sub(1);
+    rules.insert(at, Arc::new(stoppable::StoppableJoins));
     rules
 }
 
