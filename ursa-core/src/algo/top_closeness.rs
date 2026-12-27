@@ -591,13 +591,14 @@ const MAX_SETS: usize = if cfg!(test) { 3 } else { 16 };
 /// The reverse of a directed graph is built when the searches left would read
 /// more than this many times the graph's edges.
 const REVERSE_ABOVE: u64 = 64;
-/// A level that reads more than one in this many of the graph's edges is
-/// pulled. A push writes to a node far off in memory for each edge; a pull
-/// writes in order, and stops at a node once it has every search.
-const PULL_SHARE: u64 = 8;
-/// The same on a graph with so few nodes that all of a pass's memory is near.
-const PULL_SHARE_SMALL: u64 = 2;
-const SMALL: usize = if cfg!(test) { 40 } else { 1 << 16 };
+/// A level that reads more neighbours than the graph has nodes over this goes
+/// over all the nodes, and is pulled if that reads less.
+const PUSH_SHARE: u64 = 2;
+/// A pull reads a neighbour or more of each node not found, and is not
+/// considered for a level that reads no more than so many for each node.
+const PULL_ABOVE: u64 = if cfg!(test) { 0 } else { 2 };
+/// What a pull would read is told from one node in so many.
+const PULL_SAMPLE: usize = if cfg!(test) { 5 } else { 64 };
 
 /// The breadth-first searches, [`BATCH`] at a time, in turns, each twice as
 /// long as the one before. After a turn the best scores rule out more of the
@@ -642,6 +643,8 @@ fn unweighted<'a, G: PassGraph>(
     let pool = ScratchPool::new();
     let pays = Pays::default();
     let mut back = reversed(false);
+    // The distances a set was no use for, and the `k`-th best score then.
+    let mut idle: Vec<(usize, u64)> = vec![];
     let mut turn = match cfg!(test) {
         true => 5,
         false => BATCH * current_num_threads(),
@@ -669,7 +672,6 @@ fn unweighted<'a, G: PassGraph>(
             let pass = Pass {
                 graph,
                 back: back.as_ref(),
-                edges,
                 walks: &walks,
                 searches: &searches.collect::<Vec<_>>(),
                 bound,
@@ -696,27 +698,45 @@ fn unweighted<'a, G: PassGraph>(
             false => left.len() as u64 * each / edges.max(1),
         };
         // A set for the first distance that has room for every node: for as long
-        // as it rules many out, and then for the one that comes after.
+        // as it rules many out, and then for the one that comes after. Where
+        // that distance has nearly every node, its set holds them all and tells
+        // nothing, and one for the distance before may (URSA-246). What was no
+        // use is not counted again until the `k`-th best score has moved.
+        let last = best.last.load(Relaxed);
+        idle.retain(|&(_, then)| then == last);
+        let mut tried: Vec<usize> = idle.iter().map(|&(step, _)| step).collect();
         let (mut step, mut again) = (0, false);
-        for set in 0..MAX_SETS {
+        let all = some_of(&left).map(most).max().unwrap_or(0);
+        for _ in 0..MAX_SETS {
             if cost(&left) < BOUND_ABOVE {
                 break;
             }
-            if !again {
-                let apart = if set == 0 { &[] } else { &walks.apart[..] };
-                let next = walks.first_full(graph, &left, apart, most);
-                if next < 2 || next > walks.steps.len() || next == step {
-                    break;
-                }
+            let first_of_step = !again;
+            if first_of_step {
+                let apart = if tried.len() == idle.len() {
+                    &[]
+                } else {
+                    &walks.apart[..]
+                };
+                let full = walks.first_full(graph, &left, apart, most);
+                let next = [full, full.saturating_sub(1)]
+                    .into_iter()
+                    .find(|next| (2..=walks.steps.len()).contains(next) && !tried.contains(next));
+                let Some(next) = next else { break };
                 step = next;
+                tried.push(step);
             }
-            walks.set_apart(graph, &left, step);
             let before = left.len();
-            left.par_iter_mut()
-                .for_each(|c| c.upper = c.upper.min(first(&walks, c.slot)));
-            sort(&mut left);
-            keep(&mut left);
+            if walks.set_apart(graph, &left, step, all) {
+                left.par_iter_mut()
+                    .for_each(|c| c.upper = c.upper.min(first(&walks, c.slot)));
+                sort(&mut left);
+                keep(&mut left);
+            }
             again = left.len() < before / 10 * 9;
+            if first_of_step && !again {
+                idle.push((step, last));
+            }
         }
         if back.is_none() && cost(&left) > REVERSE_ABOVE {
             back = reversed(true);
@@ -895,8 +915,15 @@ impl Walks {
     /// Set apart the nodes that more than one walk of up to `step` edges leads
     /// to on average, over some of the `candidates`. A node costs a bound one if
     /// it is in the set, and the walks that lead to it if not, so for them on
-    /// average no other set is better. (Any set gives a bound.)
-    fn set_apart<G: PassGraph>(&mut self, graph: &G, candidates: &[Candidate], step: usize) {
+    /// average no other set is better. (Any set gives a bound.) `false`, and the
+    /// sets as they were, if that is nearly all of the `most` nodes they reach.
+    fn set_apart<G: PassGraph>(
+        &mut self,
+        graph: &G,
+        candidates: &[Candidate],
+        step: usize,
+        most: i64,
+    ) -> bool {
         let slots = graph.n_slots() as u32;
         let zeros = || -> Vec<AtomicU64> {
             let zeros = (0..slots).into_par_iter().map(|_| AtomicU64::new(0));
@@ -926,6 +953,9 @@ impl Walks {
         }
         let inside = |v: u32| all[v as usize] > sampled;
         let size = (0..slots).into_par_iter().filter(|&v| inside(v)).count() as i64;
+        if size > most - most / 64 {
+            return false;
+        }
         let out = |v: u32| {
             let mut out = 0;
             graph.for_each_neighbor(v, |w| out += u32::from(!inside(w)));
@@ -938,6 +968,7 @@ impl Walks {
         self.apart.retain(|a| a.steps.len() != steps.len());
         self.apart.push(Apart { size, steps });
         self.apart.sort_unstable_by_key(|a| a.steps.len());
+        true
     }
 }
 
@@ -1056,33 +1087,67 @@ impl Scratch {
         read
     }
 
+    /// The same where there are many to read: hand every word on, without a
+    /// look at what it adds, and then go over all the nodes.
+    fn push_all<G: PassGraph>(&mut self, graph: &G) -> u64 {
+        let (state, reached) = (&mut self.state, &mut self.reached);
+        let mut read = 0;
+        for &(v, word) in &self.frontier {
+            graph.for_each_neighbor(v, |w| {
+                read += 1;
+                state[w as usize][1] |= word;
+            });
+        }
+        for (w, [seen, next]) in state.iter_mut().enumerate() {
+            let new = std::mem::take(next) & !*seen;
+            if new != 0 {
+                reached.push((w as u32, new));
+            }
+        }
+        read
+    }
+
     /// The same, from each node that one of the searches `going` has not found:
-    /// it reads the nodes it is a neighbour of until it has them all.
-    fn pull(&mut self, back: &Reversed, going: u64) -> u64 {
+    /// it reads the nodes it is a neighbour of until it has them all. `None`,
+    /// and nothing done, if that would cost more than a push that reads `push`
+    /// neighbours: early on few nodes are found by every search, and it reads
+    /// nearly the whole graph (URSA-246).
+    fn pull(&mut self, back: &Reversed, going: u64, push: u64) -> Option<u64> {
         let (state, reached) = (&mut self.state, &mut self.reached);
         for &(v, word) in &self.frontier {
             state[v as usize][1] = word;
         }
-        let mut read = 0;
-        for w in 0..state.len() {
+        // The nodes that `w` still lacks, and how many it reads for them.
+        let find = |state: &[[u64; 2]], w: usize| {
             let missing = going & !state[w][0];
-            if missing == 0 {
-                continue;
+            let (mut new, mut read) = (0u64, 0u64);
+            if missing != 0 {
+                back.any_neighbor(w as u32, |v| {
+                    read += 1;
+                    new |= state[v as usize][1] & missing;
+                    new == missing
+                });
             }
-            let mut new = 0u64;
-            back.any_neighbor(w as u32, |v| {
-                read += 1;
-                new |= state[v as usize][1] & missing;
-                new == missing
-            });
-            if new != 0 {
-                reached.push((w as u32, new));
+            (new, read)
+        };
+        let some = (0..state.len()).step_by(PULL_SAMPLE);
+        let cost: u64 = some.map(|w| find(state, w).1).sum();
+        // A neighbour pulled costs less than one pushed, which is written to.
+        let pays = cost * PULL_SAMPLE as u64 <= push.saturating_mul(3) / 2;
+        let mut read = 0;
+        if pays {
+            for w in 0..state.len() {
+                let (new, here) = find(state, w);
+                read += here;
+                if new != 0 {
+                    reached.push((w as u32, new));
+                }
             }
         }
         for &(v, _) in &self.frontier {
             state[v as usize][1] = 0;
         }
-        read
+        pays.then_some(read)
     }
 
     /// Make the nodes `reached` the frontier.
@@ -1113,8 +1178,6 @@ impl Scratch {
 struct Pass<'a, G> {
     graph: &'a G,
     back: Option<&'a Reversed<'a>>,
-    /// How many neighbours the graph has in all.
-    edges: u64,
     walks: &'a Walks,
     searches: &'a [Search],
     bound: Bound,
@@ -1128,10 +1191,8 @@ impl<G: PassGraph> Pass<'_, G> {
         let searches = self.searches;
         debug_assert!(searches.len() <= BATCH);
         let degree = &self.walks.steps[0];
-        let share = match sc.state.len() <= SMALL {
-            true => PULL_SHARE_SMALL,
-            false => PULL_SHARE,
-        };
+        // A level that reads no more than this is pushed node by node.
+        let few = sc.state.len() as u64 / PUSH_SHARE;
         let mut going = 0u64;
         // The neighbours of each search's frontier.
         let mut near = [0u64; BATCH];
@@ -1150,15 +1211,25 @@ impl<G: PassGraph> Pass<'_, G> {
         while going != 0 {
             let alone = each_bit(going).map(|i| near[i]).sum::<u64>();
             search_edges += alone;
-            let heavy = |sc: &Scratch| {
-                // Together the searches read no more than each alone.
-                let degrees = sc.frontier.iter().map(|f| u64::from(degree[f.0 as usize]));
-                alone > self.edges / share && degrees.sum::<u64>() > self.edges / share
+            // Together the searches read no more than each alone.
+            let push = match alone > few {
+                true => sc
+                    .frontier
+                    .iter()
+                    .map(|f| u64::from(degree[f.0 as usize]))
+                    .sum(),
+                false => alone,
             };
-            let read = match self.back {
-                Some(back) if heavy(sc) => sc.pull(back, going),
-                _ => sc.push(self.graph),
+            let pulled = match self.back {
+                Some(back) if push > PULL_ABOVE * sc.state.len() as u64 => {
+                    sc.pull(back, going, push)
+                }
+                _ => None,
             };
+            let read = pulled.unwrap_or_else(|| match push > few {
+                true => sc.push_all(self.graph),
+                false => sc.push(self.graph),
+            });
             edges_read += read;
             spare += read / 2;
             sc.commit();
@@ -1705,7 +1776,7 @@ mod tests {
                     })
                     .collect();
                 for step in 2..=walks.steps.len().min(2 + round as usize % 5) {
-                    walks.set_apart(&graph, &some, step);
+                    walks.set_apart(&graph, &some, step, i64::MAX);
                 }
                 let inside: Vec<bool> =
                     (0..n).map(|_| next(&mut state).is_multiple_of(2)).collect();
@@ -1945,6 +2016,93 @@ mod tests {
         ] {
             assert!(top.work.searched < u64::from(n) / 4, "{:?}", top.work);
         }
+    }
+
+    /// A level gives the same nodes and words however it is read.
+    #[test]
+    fn levels_pushed_and_pulled_are_the_same() {
+        let mut state = 246u64;
+        let (mut pulled, mut left) = (0, 0);
+        for round in 0..60u64 {
+            let n = 20 + next(&mut state) as u32 % 200;
+            let m = (next(&mut state) % (8 * u64::from(n))) as usize;
+            let (src, dst) = random(&mut state, n, m, round % 4);
+            let t = Topology::build(n as usize, src, dst);
+            let graph = Whole {
+                topo: &t,
+                mask: None,
+                dir: Direction::Both,
+            };
+            let ways = vec![Cow::Borrowed(t.out()), Cow::Borrowed(t.incoming())];
+            let back = Reversed::Whole(ways);
+            let going = next(&mut state) | 1;
+            let mut sc = Scratch::new(n as usize);
+            // Nearly all found, so that a pull reads little, or few.
+            let most = next(&mut state).is_multiple_of(2);
+            for v in 0..n {
+                let some = next(&mut state) & next(&mut state);
+                let seen = going
+                    & if most {
+                        !(some & next(&mut state))
+                    } else {
+                        some
+                    };
+                let word = seen & next(&mut state);
+                sc.state[v as usize][0] = seen;
+                if word != 0 {
+                    sc.frontier.push((v, word));
+                }
+            }
+            let take = |sc: &mut Scratch| {
+                assert!(sc.state.iter().all(|st| st[1] == 0), "{round}");
+                let mut reached = std::mem::take(&mut sc.reached);
+                reached.sort_unstable();
+                reached
+            };
+            let read = sc.push(&graph);
+            let want = take(&mut sc);
+            assert_eq!(sc.push_all(&graph), read);
+            assert_eq!(take(&mut sc), want, "{round}");
+            assert!(sc.pull(&back, going, u64::MAX).is_some());
+            assert_eq!(take(&mut sc), want, "{round}");
+            // As the kernel asks, for all or for nothing.
+            match sc.pull(&back, going, read / 4) {
+                Some(_) => {
+                    pulled += 1;
+                    assert_eq!(take(&mut sc), want, "{round}");
+                }
+                None => {
+                    left += 1;
+                    assert_eq!(take(&mut sc), []);
+                }
+            }
+        }
+        assert!(pulled > 0 && left > 0, "{pulled} {left}");
+    }
+
+    /// Where three steps reach nearly every node a set for that distance holds
+    /// them all and rules out nobody; one for two steps does (URSA-246).
+    #[test]
+    fn a_nearer_set_is_tried_where_one_holds_every_node() {
+        let mut state = 246u64;
+        // Hubs, groups of nodes that most edges stay within, and one node that a
+        // fifth of the others lead to.
+        let (n, groups) = (1u32 << 14, 50);
+        let mut end = || {
+            let x = (next(&mut state) >> 11) as f64 / (1u64 << 53) as f64;
+            (x.powi(3) * f64::from(n)) as u32
+        };
+        let (src, dst): (Vec<u32>, Vec<u32>) = (0..10 * n)
+            .map(|e| match (e % 5, end(), end()) {
+                (0, u, v) => (u, v),
+                (_, u, v) => (u, (v - v % groups + u % groups).min(n - 1)),
+            })
+            .chain((0..n).step_by(5).map(|v| (v, n)))
+            .unzip();
+        let t = Topology::build(n as usize + 1, src, dst);
+        let top = closeness_top_k(&t, None, None, 30, Direction::Both, true);
+        // 3,047 without the nearer set, 540 with it.
+        assert!(top.work.searched < 1500, "{:?}", top.work);
     }
 
     #[test]

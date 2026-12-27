@@ -123,6 +123,14 @@
 //! prints how many of the in-edges lead to the first 16,384 of them (URSA-235).
 //!
 //! `--uniform` draws both ends of every edge uniformly, in place of R-MAT.
+//! `--skew S` draws them toward the low ids, `n x^S` for a uniform `x`, sources
+//! and targets by their own shuffles of the nodes: degrees with a heavy tail
+//! (`S` 1: uniform), and with `--within P` P% of the edges stay within one of
+//! `--groups G` groups of nodes, each with its own hubs. `--in-skew S` is
+//! another `S` for the targets, and `--cut C` leaves out the first C ranks, so
+//! that no hub has most of the edges. To any graph, `--hub P` adds a node that P% of the nodes
+//! have an edge to, and `--pieces C` that many small components of 2 to 5
+//! nodes, as a social network has them (URSA-246).
 //! `--grid N` is the grid of `N x N` nodes instead, or `--rows R` rows of `N`
 //! (`--rows 1`: a path).
 //!
@@ -580,6 +588,31 @@ fn main() {
         let src: Vec<u32> = (0..edges).map(&mut end).collect();
         let dst = (0..edges).map(end).collect();
         (vertices, src, dst)
+    } else if let Some(skew) = arg(&args, "--skew") {
+        let skew: f64 = skew.parse().expect("a number");
+        let mut st = 42u64;
+        // Odd factors shuffle the nodes of a power of two.
+        let (percent, groups) = (number("--within").unwrap_or(0), number("--groups"));
+        let groups = groups.unwrap_or(50) as u64;
+        let in_skew = arg(&args, "--in-skew").map_or(skew, |s| s.parse().expect("a number"));
+        let cut = number("--cut").unwrap_or(0) as f64;
+        let (src, dst) = (0..edges)
+            .map(|_| {
+                let mut end = |skew: f64, factor: u64| {
+                    let least = (cut / slots as f64).powf(1.0 / skew);
+                    let x = (next(&mut st) >> 11) as f64 / (1u64 << 53) as f64;
+                    let x = least + (1.0 - least) * x;
+                    let rank = (x.powf(skew) * slots as f64 - cut) as u64;
+                    rank.wrapping_mul(factor) % slots as u64
+                };
+                let (u, v) = (end(skew, 0x9E37_79B1), end(in_skew, 0x85EB_CA77));
+                let near = next(&mut st) % 100 < percent as u64;
+                // The group of a node is its id's remainder.
+                let v = if near { v - v % groups + u % groups } else { v };
+                (u as u32, v.min(slots as u64 - 1) as u32)
+            })
+            .unzip();
+        (vertices, src, dst)
     } else if let Some(percent) = number("--local") {
         let (mut st, n) = (42u64, vertices as u64);
         let (src, dst) = (0..edges)
@@ -598,6 +631,28 @@ fn main() {
                 .chain(dst.iter_mut())
                 .for_each(|v| *v *= step);
         }
+        (vertices, src, dst)
+    };
+    let (vertices, src, dst) = if flag("--hub") || flag("--pieces") {
+        let (mut n, mut src, mut dst): (usize, Vec<u32>, Vec<u32>) = (vertices, src, dst);
+        let mut st = 246u64;
+        if let Some(percent) = number("--hub") {
+            let to = n as u32;
+            let from = (0..to).filter(|_| next(&mut st) % 100 < percent as u64);
+            src.extend(from);
+            dst.resize(src.len(), to);
+            n += 1;
+        }
+        for _ in 0..number("--pieces").unwrap_or(0) {
+            let size = 2 + (next(&mut st) % 4) as usize;
+            for v in n + 1..n + size {
+                src.push(v as u32);
+                dst.push((n + (next(&mut st) % (v - n) as u64) as usize) as u32);
+            }
+            n += size;
+        }
+        (n, src, dst)
+    } else {
         (vertices, src, dst)
     };
     let (src, dst) = if args.iter().any(|a| a == "--acyclic") {
