@@ -18,8 +18,10 @@
 //!
 //! Neither builds a second index. The call runs over the graph's own index
 //! (cached as any call's): excluded edges are masked out of it through the
-//! kernels' [`EdgeMask`], and excluded nodes compact it
-//! ([`ursa_core::algo::without_nodes`]), with no ids read or hashed again.
+//! kernels' [`EdgeMask`], and excluded nodes are passed over by the kernel
+//! (the weak components) or compact it for the call
+//! ([`ursa_core::algo::without_nodes`]), with no ids read or hashed again: see
+//! [`Without`](super::kernels::Without).
 //! Each argument is planned as a child of the graph node and runs when the
 //! node runs, as `seeds =>` does.
 //!
@@ -29,14 +31,13 @@
 use datafusion::arrow::array::{Array, ArrayRef};
 use datafusion::arrow::compute::{cast_with_options, CastOptions};
 use datafusion::error::{DataFusionError, Result};
-use ursa_core::algo::without_nodes;
 use ursa_core::catalog::{Range, Value};
 use ursa_core::topology::EdgeMask;
 
 use super::exec::{first_uncast, not_nodes, sql_text};
 use super::id_batches::concat_wide;
 use super::index::GraphIndex;
-use super::kernels::Exclusion;
+use super::kernels::{Exclusion, Without};
 use super::node::Excluded;
 use super::sides::{Sides, TwoSided};
 use super::traversal::{self, TraversalParam, TraversalParamType};
@@ -110,14 +111,9 @@ impl Excluding<'_> {
         nodes: Option<Vec<Vec<ArrayRef>>>,
         edges: Option<Vec<Vec<ArrayRef>>>,
     ) -> Result<Option<Exclusion>> {
-        let topo = &index.topology;
         let (keep_nodes, mask) = self.parts(index, nodes, edges)?;
         Ok(match (keep_nodes, mask) {
-            (Some(keep), mask) => Some(Exclusion::Nodes(Box::new(without_nodes(
-                topo,
-                &keep,
-                mask.as_ref(),
-            )))),
+            (Some(keep), edges) => Some(Exclusion::Nodes(Without { keep, edges })),
             (None, Some(mask)) if mask.n_kept() < mask.n_edges() => Some(Exclusion::Edges(mask)),
             (None, _) => None,
         })
@@ -159,7 +155,7 @@ impl Excluding<'_> {
         let topo = &index.topology;
         // Where ids are looked up.
         let named = self.two_sided.map_or(index, |(keys, _, _)| keys);
-        let mut keep_edges: Option<Vec<bool>> = None;
+        let mut keep_edges: Option<EdgeMask> = None;
         if let Some(batches) = edges {
             let column = |i: usize| batches.iter().map(|b| b[i].clone()).collect::<Vec<_>>();
             let src = self.dense(named, &EXCLUDE_EDGES, column(0), true, "edge ends")?;
@@ -177,7 +173,7 @@ impl Excluding<'_> {
                 .collect();
             pairs.sort_unstable();
             pairs.dedup();
-            let mut keep = vec![true; topo.n_edges()];
+            let mut dropped: Vec<u32> = Vec::new();
             let out = topo.out();
             let mut i = 0;
             while i < pairs.len() {
@@ -186,12 +182,12 @@ impl Excluding<'_> {
                 let targets = &pairs[i..end];
                 out.for_each_neighbor_row(u, |v, e| {
                     if targets.binary_search(&(u, v)).is_ok() {
-                        keep[e as usize] = false;
+                        dropped.push(e);
                     }
                 });
                 i = end;
             }
-            keep_edges = Some(keep);
+            keep_edges = Some(EdgeMask::without_rows(topo.n_edges(), dropped));
         }
         let mut keep_nodes: Option<Vec<bool>> = None;
         if let Some(batches) = nodes {
@@ -214,7 +210,7 @@ impl Excluding<'_> {
             }
             keep_nodes = any.then_some(keep);
         }
-        Ok((keep_nodes, keep_edges.map(|k| EdgeMask::from_bools(&k))))
+        Ok((keep_nodes, keep_edges))
     }
 
     /// The id of node `v` of `keys`, given to `exclude =>`, is a key of both

@@ -34,6 +34,7 @@
 use std::borrow::Cow;
 
 use super::rng::{SplitMix64, DEFAULT_SEED};
+use crate::blocks::{for_each_task, Blocks};
 use crate::parallel::*;
 use crate::prefetch::prefetch;
 use crate::topology::{EdgeMask, Topology};
@@ -70,6 +71,10 @@ pub fn fastrp(
     };
     let weight = |k: usize| params.iteration_weights[k] as f32;
     let rows = Rows::new(topo, weights, mask);
+    // Blocks of nodes of about equal degree: after the in-degree relabel the
+    // heavy nodes are together, and an even split by count left most of the
+    // edges to a few threads (URSA-249).
+    let blocks = Blocks::of_offsets(&rows.offsets);
     let mut from = random_rows(topo, &rows, params);
     let mut to = vec![0.0f32; n * d];
     // The sum of the iterations before the last but one, if any has a weight.
@@ -82,9 +87,11 @@ pub fn fastrp(
                 .zip(from.par_chunks(d))
                 .for_each(|(s, row)| add_unit(s, row, weight(k - 1)));
         }
-        to.par_chunks_mut(d)
-            .enumerate()
-            .for_each(|(v, out)| rows.mean(v, &from, out));
+        blocks.for_each_rows_mut(&mut to, d, |nodes, out| {
+            for (v, out) in nodes.zip(out.chunks_mut(d)) {
+                rows.mean(v, &from, out);
+            }
+        });
         std::mem::swap(&mut from, &mut to);
     }
     // The last iteration's rows are not kept: each is added to the sum where
@@ -93,10 +100,10 @@ pub fn fastrp(
         0 => 0.0,
         k => weight(k - 1),
     };
-    to.par_chunks_mut(d).enumerate().for_each_init(
-        || vec![0.0f32; d],
-        |mean, (v, out)| {
-            rows.mean(v, &from, mean);
+    blocks.for_each_rows_mut(&mut to, d, |nodes, out| {
+        let mut mean = vec![0.0f32; d];
+        for (v, out) in nodes.zip(out.chunks_mut(d)) {
+            rows.mean(v, &from, &mut mean);
             match &sum {
                 Some(sum) => out.copy_from_slice(&sum[v * d..(v + 1) * d]),
                 None => out.fill(0.0),
@@ -104,9 +111,9 @@ pub fn fastrp(
             if before != 0.0 {
                 add_unit(out, &from[v * d..(v + 1) * d], before);
             }
-            add_unit(out, mean, weight(last));
-        },
-    );
+            add_unit(out, &mean, weight(last));
+        }
+    });
     to
 }
 
@@ -185,28 +192,24 @@ impl<'a> Rows<'a> {
             }
             row.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.2.total_cmp(&b.2)));
         };
-        const CHUNK: usize = 4096;
-        let nodes = |c: usize| c * CHUNK..((c + 1) * CHUNK).min(n);
         type Part = (Vec<usize>, Vec<u32>, Vec<f32>, Vec<f32>);
-        let parts: Vec<Part> = (0..n.div_ceil(CHUNK))
-            .into_par_iter()
-            .map_init(Vec::new, |row, c| {
-                let (mut lens, mut near) = (Vec::with_capacity(CHUNK), Vec::new());
-                let (mut shares, mut sums) = (Vec::new(), Vec::new());
-                for v in nodes(c) {
-                    read(v, row);
-                    lens.push(row.len());
-                    near.extend(row.iter().map(|r| r.1));
-                    if weights.is_some() {
-                        let most = row.iter().map(|r| r.2).fold(0.0, f64::max);
-                        let share = |w: f64| if most > 0.0 { w / most } else { 0.0 };
-                        shares.extend(row.iter().map(|r| share(r.2) as f32));
-                        sums.push(row.iter().map(|r| share(r.2)).sum::<f64>() as f32);
-                    }
+        let parts: Vec<Part> = Blocks::of_offsets(&out.offsets).map(|nodes| {
+            let row = &mut Vec::new();
+            let (mut lens, mut near) = (Vec::with_capacity(nodes.len()), Vec::new());
+            let (mut shares, mut sums) = (Vec::new(), Vec::new());
+            for v in nodes {
+                read(v, row);
+                lens.push(row.len());
+                near.extend(row.iter().map(|r| r.1));
+                if weights.is_some() {
+                    let most = row.iter().map(|r| r.2).fold(0.0, f64::max);
+                    let share = |w: f64| if most > 0.0 { w / most } else { 0.0 };
+                    shares.extend(row.iter().map(|r| share(r.2) as f32));
+                    sums.push(row.iter().map(|r| share(r.2)).sum::<f64>() as f32);
                 }
-                (lens, near, shares, sums)
-            })
-            .collect();
+            }
+            (lens, near, shares, sums)
+        });
         let mut offsets = Vec::with_capacity(n + 1);
         offsets.push(0);
         let mut end = 0;
@@ -214,14 +217,23 @@ impl<'a> Rows<'a> {
             end += *len as u64;
             offsets.push(end);
         }
-        let mut neighbors = Vec::with_capacity(end as usize);
-        let mut shares = Vec::with_capacity(if weights.is_some() { end as usize } else { 0 });
+        // The parts end to end, each copied and dropped by one task.
+        let mut neighbors = vec![0u32; end as usize];
+        let mut shares = vec![0.0f32; if weights.is_some() { end as usize } else { 0 }];
         let mut sums = Vec::new();
+        let mut tasks = Vec::with_capacity(parts.len());
+        let (mut to_near, mut to_shares) = (&mut neighbors[..], &mut shares[..]);
         for (_, near, share, sum) in parts {
-            neighbors.extend(near);
-            shares.extend(share);
+            let (a, rest) = to_near.split_at_mut(near.len());
+            let (b, rest_shares) = to_shares.split_at_mut(share.len());
+            (to_near, to_shares) = (rest, rest_shares);
             sums.extend(sum);
+            tasks.push((a, near, b, share));
         }
+        for_each_task(tasks, |(a, near, b, share)| {
+            a.copy_from_slice(&near);
+            b.copy_from_slice(&share);
+        });
         Rows {
             offsets: Cow::Owned(offsets),
             neighbors: Cow::Owned(neighbors),

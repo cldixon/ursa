@@ -82,6 +82,23 @@ impl EdgeMask {
         }
     }
 
+    /// Every row of `n_edges` but those `dropped` gives (in any order, a row
+    /// given twice is dropped once): one bit per row, however few leave.
+    pub fn without_rows(n_edges: usize, dropped: impl IntoIterator<Item = u32>) -> Self {
+        let mut words = full_words(n_edges);
+        let mut n_kept = n_edges;
+        for e in dropped {
+            let (word, bit) = (&mut words[(e >> 6) as usize], 1u64 << (e & 63));
+            n_kept -= usize::from(*word & bit != 0);
+            *word &= !bit;
+        }
+        EdgeMask {
+            words,
+            n_edges,
+            n_kept,
+        }
+    }
+
     /// Build from an Arrow boolean array (`keep[e]` = row `e` retained), treating a
     /// null as *not kept*. Works on the packed bits directly: the validity bitmap is
     /// ANDed in and the 64-bit words are copied across, with no per-row loop.
@@ -145,26 +162,54 @@ impl EdgeMask {
 
     /// The subgraph of `topo` induced by a node set: an edge row is kept iff both
     /// of its endpoints are in `nodes` (`nodes[v]`, one flag per dense node).
-    /// Built in dense space off the CSR, one pass over the reached nodes' out-slots
+    /// Built in dense space off the CSR, one parallel pass over the out-slots
     /// (#116). Further restricted by `within` when given (a traversal over a view).
     pub fn induced(topo: &Topology, nodes: &[bool], within: Option<&EdgeMask>) -> EdgeMask {
+        Self::induced_in(topo.out(), nodes, within)
+    }
+
+    /// [`Self::induced`] over a graph's out-adjacency.
+    ///
+    /// The bits written, each an atomic update, are those of the fewer rows:
+    /// the dropped ones when most nodes stay (a call that leaves a hub out,
+    /// URSA-249), else the kept ones.
+    pub(crate) fn induced_in(
+        out: &Adjacency,
+        nodes: &[bool],
+        within: Option<&EdgeMask>,
+    ) -> EdgeMask {
         use crate::parallel::*;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        let n_edges = topo.n_edges();
-        let words: Vec<AtomicU64> = (0..n_edges.div_ceil(64))
-            .map(|_| AtomicU64::new(0))
-            .collect();
-        let out = topo.out();
-        (0..topo.n_nodes() as u32)
-            .into_par_iter()
-            .filter(|&u| nodes[u as usize])
-            .for_each(|u| {
-                out.for_each_neighbor_row(u, |v, e| {
-                    if nodes[v as usize] && within.is_none_or(|m| m.keep(e)) {
-                        words[(e >> 6) as usize].fetch_or(1u64 << (e & 63), Ordering::Relaxed);
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        let n_edges = out.n_slots();
+        let n_nodes = nodes.par_iter().filter(|&&keep| keep).count();
+        let dropping = n_nodes > nodes.len() / 2 && within.is_none_or(|m| m.n_edges == n_edges);
+        let words = match (dropping, within) {
+            (false, _) => vec![0u64; n_edges.div_ceil(64)],
+            (true, None) => full_words(n_edges),
+            (true, Some(m)) => m.words.clone(),
+        };
+        let words: Vec<AtomicU64> = words.into_iter().map(AtomicU64::new).collect();
+        // Built here, not on first read inside the parallel loop.
+        out.edge_ids.get();
+        each_node(
+            &out.offsets,
+            || (),
+            |_, u| {
+                let from = nodes[u];
+                if !from && !dropping {
+                    return;
+                }
+                out.for_each_neighbor_row(u as u32, |v, e| {
+                    let (word, bit) = (&words[(e >> 6) as usize], 1u64 << (e & 63));
+                    let keep = from && nodes[v as usize];
+                    if dropping && !keep {
+                        word.fetch_and(!bit, Relaxed);
+                    } else if !dropping && keep && within.is_none_or(|m| m.keep(e)) {
+                        word.fetch_or(bit, Relaxed);
                     }
                 });
-            });
+            },
+        );
         let words: Vec<u64> = words.into_iter().map(AtomicU64::into_inner).collect();
         let n_kept = words.iter().map(|w| w.count_ones() as usize).sum();
         EdgeMask {
@@ -179,6 +224,15 @@ impl EdgeMask {
     pub fn words(&self) -> &[u64] {
         &self.words
     }
+}
+
+/// The words of a mask that keeps every one of `n_edges` rows.
+fn full_words(n_edges: usize) -> Vec<u64> {
+    let mut words = vec![u64::MAX; n_edges.div_ceil(64)];
+    if let (Some(last), rest @ 1..) = (words.last_mut(), n_edges % 64) {
+        *last = (1u64 << rest) - 1;
+    }
+    words
 }
 
 /// One direction's adjacency in CSR form.
@@ -2813,6 +2867,23 @@ impl Topology {
             }
     }
 
+    /// A topology over an out-adjacency its maker vouches for: well formed,
+    /// its nodes numbered `0..n_nodes` in their original order.
+    pub(crate) fn from_out(n_nodes: usize, out: Adjacency) -> Topology {
+        debug_assert_eq!(out.offsets.len(), n_nodes + 1);
+        Topology {
+            n_nodes,
+            n_edges: out.n_slots(),
+            out,
+            inc: OnceLock::new(),
+            inc_loader: LazyIncoming::default(),
+            undirected: OnceLock::new(),
+            symmetric: OnceLock::new(),
+            self_transpose: false,
+            relabel: None,
+        }
+    }
+
     /// A symmetric topology taken directly from an undirected CSR: node `u`'s
     /// out-segment is its sorted, deduplicated neighbour list, and slot `k` is row
     /// `k` (`edge_ids` is the identity). That is exactly what [`Topology::build`]
@@ -3923,6 +3994,47 @@ pub(crate) mod tests {
         assert_eq!(inc, vec![0, 1]);
         // node 0's only in-neighbour is 2
         assert_eq!(t.incoming().neighbors(0), &[2]);
+    }
+
+    #[test]
+    fn a_mask_of_dropped_rows_keeps_the_others() {
+        for n in [0usize, 1, 63, 64, 65, 200] {
+            for step in [1usize, 3, 64, 1000] {
+                let dropped = (0..n as u32).step_by(step);
+                let keep: Vec<bool> = (0..n).map(|e| e % step != 0).collect();
+                let want = EdgeMask::from_bools(&keep);
+                // Given twice, and not in order.
+                let got = EdgeMask::without_rows(n, dropped.clone().chain(dropped.rev()));
+                assert_eq!(got.words(), want.words(), "{n} by {step}");
+                assert_eq!((got.n_edges(), got.n_kept()), (n, want.n_kept()));
+            }
+        }
+    }
+
+    #[test]
+    fn an_induced_mask_is_the_same_from_either_side() {
+        // Most nodes kept, and few: the dropped rows' bits written, or the kept.
+        let (n, m) = (50u32, 400u32);
+        let ends = |a: u32| (0..m).map(|e| (e * a + e / 7) % n).collect::<Vec<_>>();
+        let (src, dst) = (ends(13), ends(29));
+        let topo = Topology::build(n as usize, src.clone(), dst.clone());
+        let within = EdgeMask::from_bools(&(0..m).map(|e| e % 5 != 0).collect::<Vec<_>>());
+        for few in [2u32, 10, 40] {
+            let nodes: Vec<bool> = (0..n).map(|v| v >= few).collect();
+            for mask in [None, Some(&within)] {
+                let keep: Vec<bool> = (0..m)
+                    .map(|e| {
+                        src[e as usize] >= few
+                            && dst[e as usize] >= few
+                            && mask.is_none_or(|k| k.keep(e))
+                    })
+                    .collect();
+                let want = EdgeMask::from_bools(&keep);
+                let got = EdgeMask::induced(&topo, &nodes, mask);
+                assert_eq!(got.words(), want.words());
+                assert_eq!(got.n_kept(), want.n_kept());
+            }
+        }
     }
 
     #[test]
