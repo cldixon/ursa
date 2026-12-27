@@ -12,6 +12,13 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ## [Unreleased]
 
+### Changed
+
+- **The graph view's layout is about 1.2 times faster in the browser.** Its
+  kernels are now compiled for speed and not for size: a graph of a million
+  edges is laid out in 6.0 s where it took 7.5 (Chromium, 4 cores), to the
+  same positions, for 25 KB more to download.
+
 ## [0.18.0] — 2026-12-27
 
 ### Added
