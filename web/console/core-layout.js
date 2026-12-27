@@ -13,7 +13,9 @@
 // (graph.js's hostInset), so that both use what is clear.
 const $ = (id) => document.getElementById(id);
 const KEY = "ursa-console-core";
-const [NARROWEST, WIDTH] = [360, 480];
+const NARROWEST = 360;
+/** The column's width until it is dragged: enough for a line of SQL, and most of the window left to the result. */
+const usual = () => Math.round(Math.min(720, Math.max(480, innerWidth * 0.45)));
 /** Beside a panel, the least room worth fitting a result in; with less, it goes under. */
 const ROOM = 360;
 const GAP = 16;
@@ -22,7 +24,7 @@ export function createLayout({ pane }) {
   const body = document.body;
   const result = $("result");
   const phone = matchMedia("(max-width: 760px)");
-  const open = { query: !phone.matches, data: false, history: false, width: WIDTH };
+  const open = { query: !phone.matches, data: false, history: false, dragged: 0 };
   try {
     const was = JSON.parse(localStorage.getItem(KEY) ?? "{}");
     for (const k of Object.keys(open)) if (typeof was[k] === typeof open[k]) open[k] = was[k];
@@ -32,6 +34,7 @@ export function createLayout({ pane }) {
       localStorage.setItem(KEY, JSON.stringify(open));
     } catch {}
   };
+  const width = () => open.dragged || usual();
   /** Whether the drawing makes room for the selection's panel, which it does only where that covers what was picked. */
   let aside = false;
 
@@ -43,9 +46,12 @@ export function createLayout({ pane }) {
       $(name).hidden = !open[name];
       $(`open-${name}`).setAttribute("aria-expanded", String(open[name]));
     }
-    $("left").style.setProperty("--width", `${open.width}px`);
-    $("width").setAttribute("aria-valuenow", String(open.width));
+    size();
     measure();
+  }
+  function size() {
+    $("left").style.setProperty("--width", `${width()}px`);
+    $("width").setAttribute("aria-valuenow", String(width()));
   }
   function set(name, on) {
     open[name] = on;
@@ -76,9 +82,8 @@ export function createLayout({ pane }) {
 
   const widest = () => Math.max(NARROWEST, Math.round(innerWidth * 0.7));
   const widen = (px) => {
-    open.width = Math.round(Math.min(widest(), Math.max(NARROWEST, px)));
-    $("left").style.setProperty("--width", `${open.width}px`);
-    $("width").setAttribute("aria-valuenow", String(open.width));
+    open.dragged = Math.round(Math.min(widest(), Math.max(NARROWEST, px)));
+    size();
   };
   $("width").addEventListener("pointerdown", (e) => {
     e.preventDefault();
@@ -92,7 +97,7 @@ export function createLayout({ pane }) {
     const by = { ArrowLeft: -24, ArrowRight: 24 }[e.key];
     if (!by) return;
     e.preventDefault();
-    widen(open.width + by);
+    widen(width() + by);
     keep();
   });
 
@@ -126,7 +131,7 @@ export function createLayout({ pane }) {
   }
   const sizes = new ResizeObserver(measure);
   for (const node of [document.querySelector(".core-head"), $("key"), $("picked"), $("left"), ...$("left").children]) sizes.observe(node);
-  addEventListener("resize", measure);
+  addEventListener("resize", () => (size(), measure()));
   phone.addEventListener("change", apply);
   apply();
 

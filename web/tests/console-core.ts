@@ -214,6 +214,7 @@ try {
       });
     const query = (await box("#query"))!;
     check(query.x < 40 && query.y < 80, "the query is at the upper left", query);
+    check(query.width === 648, "and as wide as a line of SQL, by the window", query.width);
     const beside = await drawn();
     check(beside.left > query.x + query.width, "the drawing is beside it", beside);
     await page.locator("#query-size").click();
