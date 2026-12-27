@@ -28,6 +28,14 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   row of several tables. It is a column of its own; the query around
   `GRAPH_TABLE` computes with the number or filters on it.
 
+- **`element_id(e)` of an edge in a plain pattern** (SQL/PGQ feature G100, the
+  rest of URSA-144): `MATCH (a)-[e]->(b) COLUMNS (element_id(e))` is the edge's
+  row in its table, from 0, the number `edges(p)` lists for a searched path.
+  It was refused unless the path had a variable. It works in `COLUMNS` and in
+  `WHERE`, for several edges of a pattern and for an undirected edge. The
+  edge's table is then read on one thread, in its own order, so that the
+  numbers are the graph index's.
+
 ### Changed
 
 - **`describe(g)` counts the components** (URSA-37): `n_components` was NULL

@@ -521,3 +521,143 @@ async fn matchnum_numbers_the_matches() {
         "MATCHNUM() takes no argument",
     );
 }
+
+/// `element_id(e)` of an edge read by a join is its row in the edge table,
+/// the number a path search gives it (URSA-144).
+#[tokio::test]
+async fn element_id_of_a_joined_edge_is_its_row() {
+    let ctx = ursa_engine::new_session();
+    ok(&ctx, STUDENTS).await;
+    ok(
+        &ctx,
+        "CREATE PROPERTY GRAPH pg
+           VERTEX TABLES (Student)
+           EDGE TABLES (know SOURCE KEY (src) REFERENCES Student (id)
+                             DESTINATION KEY (dst) REFERENCES Student (id))",
+    )
+    .await;
+    // know's `edge` column is 10 + the row.
+    let wrong = |pattern: &str, columns: &str, check: &str| {
+        format!(
+            "SELECT count(*) AS matches, count(*) FILTER (WHERE NOT ({check})) AS wrong \
+             FROM GRAPH_TABLE (pg MATCH {pattern} COLUMNS ({columns}))"
+        )
+    };
+    for (pattern, columns, check, matches) in [
+        (
+            "(a:Student)-[k:know]->(b:Student)",
+            "element_id(k) AS row, k.edge",
+            "row = edge - 10",
+            8,
+        ),
+        // A condition on the edge does not renumber its rows.
+        (
+            "(a:Student)-[k:know WHERE k.edge > 13]->(b:Student)",
+            "element_id(k) AS row, k.edge",
+            "row = edge - 10",
+            4,
+        ),
+        // In a condition.
+        (
+            "(a:Student)-[k:know]->(b:Student) WHERE element_id(k) IN (3, 5)",
+            "k.edge",
+            "edge IN (13, 15)",
+            2,
+        ),
+        // Either way along an undirected edge.
+        (
+            "(a:Student)-[k:know]-(b:Student)",
+            "element_id(k) AS row, k.edge",
+            "row = edge - 10",
+            16,
+        ),
+        // Two edges, each with its own row.
+        (
+            "(a:Student)-[k:know]->(b:Student)-[l:know]->(c:Student)",
+            "element_id(k) AS k, k.edge AS ke, element_id(l) AS l, l.edge AS le",
+            "k = ke - 10 AND l = le - 10",
+            11,
+        ),
+        // The edge is read for its row alone.
+        (
+            "(a:Student)-[k:know]->(b:Student)",
+            "element_id(k) AS row, a.id AS a, b.id AS b",
+            "(row, a, b) IN ((0, 0, 1), (1, 0, 2), (2, 0, 3), (3, 3, 0), (4, 1, 2), (5, 1, 3), \
+             (6, 2, 3), (7, 4, 3))",
+            8,
+        ),
+    ] {
+        assert_contains(
+            &ok(&ctx, &wrong(pattern, columns, check)).await,
+            &format!("| {matches} | 0 |"),
+        );
+    }
+    // The same numbers as the path search's.
+    let rows = |pattern: &str| {
+        format!(
+            "SELECT a, b, row FROM GRAPH_TABLE (pg MATCH {pattern} \
+             COLUMNS (a.id AS a, b.id AS b, element_id(k) AS row)) ORDER BY a, b, row"
+        )
+    };
+    assert_eq!(
+        ok(&ctx, &rows("(a:Student)-[k:know]->(b:Student)")).await,
+        ok(&ctx, &rows("p = (a:Student)-[k:know]->(b:Student)")).await,
+    );
+    // The row is not a property: k.* is the table's columns.
+    assert_contains(
+        &ok(
+            &ctx,
+            "SELECT * FROM GRAPH_TABLE (pg MATCH (a:Student)-[k:know WHERE k.edge = 17]->(b:Student)
+                                        COLUMNS (k.*, element_id(k) AS row))",
+        )
+        .await,
+        "| src | dst | edge | row |",
+    );
+
+    // A table of several files, read on several threads: the rows are still
+    // numbered in the files' order.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().display();
+    for part in 0..4 {
+        ok(
+            &ctx,
+            &format!(
+                "COPY (SELECT value % 1000 AS src, (value * 7 + 1) % 1000 AS dst, value AS n
+                       FROM range({part} * 50000, ({part} + 1) * 50000) ORDER BY value)
+                 TO '{path}/part-{part}.parquet'"
+            ),
+        )
+        .await;
+    }
+    ok(
+        &ctx,
+        &format!(
+            "CREATE VIEW big AS SELECT * FROM read_parquet(['{path}/part-0.parquet', \
+             '{path}/part-1.parquet', '{path}/part-2.parquet', '{path}/part-3.parquet']);
+             CREATE PROPERTY GRAPH g EDGE TABLES (big SOURCE KEY (src) DESTINATION KEY (dst))"
+        ),
+    )
+    .await;
+    assert_contains(
+        &ok(
+            &ctx,
+            &wrong("(a)-[k:big]->(b)", "element_id(k) AS row, k.n", "row = n")
+                .replace("(pg MATCH", "(g MATCH"),
+        )
+        .await,
+        "| 200000 | 0 |",
+    );
+    // And they are the rows the index has: a path search gives the same.
+    let rows = |pattern: &str| {
+        format!(
+            "SELECT b, row FROM GRAPH_TABLE (g MATCH {pattern} \
+             COLUMNS (b.id AS b, element_id(k) AS row)) ORDER BY b, row"
+        )
+    };
+    let joined = ok(&ctx, &rows("(a WHERE a.id = 5)-[k:big]->(b)")).await;
+    assert_eq!(joined.lines().count(), 200 + 4, "{joined}");
+    assert_eq!(
+        joined,
+        ok(&ctx, &rows("p = (a WHERE a.id = 5)-[k:big]->(b)")).await
+    );
+}

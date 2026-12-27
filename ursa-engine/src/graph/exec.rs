@@ -199,6 +199,15 @@ impl ExtensionPlanner for GraphPlanner {
                 Arc::new(node.schema().as_arrow().clone()),
             )?)));
         }
+        if let Some(node) = node
+            .as_any()
+            .downcast_ref::<super::edge_rows::EdgeRowsNode>()
+        {
+            return Ok(Some(Arc::new(super::edge_rows::EdgeRowsExec::new(
+                Arc::clone(&physical_inputs[0]),
+                node.endpoints,
+            ))));
+        }
         if let Some(node) = node.as_any().downcast_ref::<super::apply::GraphApplyNode>() {
             let state = session_state
                 .as_any()
@@ -2300,6 +2309,9 @@ impl PhysicalOptimizerRule for KeepEdgeOrder {
                     keys.extend(exec.constants.iter().map(|_| vec![]));
                     keys.extend(exec.exclude.plans().map(|_| vec![]));
                     keys
+                } else if let Some(exec) = node.downcast_ref::<super::edge_rows::EdgeRowsExec>() {
+                    // An edge table's rows, numbered as the index numbers them.
+                    vec![endpoint_keys(exec.endpoints)]
                 } else if let Some(exec) = node.downcast_ref::<TriangleExec>() {
                     exec.input_keys()
                 } else if let Some(exec) = path_search_of(&node) {

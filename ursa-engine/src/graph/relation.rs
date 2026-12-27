@@ -2686,6 +2686,27 @@ impl GraphFunctions {
             path_functions(item, &paths, &mut used, context)?;
         }
 
+        // The joined edges whose row numbers are read (`element_id(e)`).
+        let mut numbered: BTreeSet<String> = BTreeSet::new();
+        {
+            let mut read = |expr: &ast::Expr| {
+                if let ast::Expr::CompoundIdentifier(parts) = expr {
+                    if let [var, column] = parts.as_slice() {
+                        if column.value == super::edge_rows::EDGE_ROW {
+                            numbered.insert(var.value.clone());
+                        }
+                    }
+                }
+                ControlFlow::<()>::Continue(())
+            };
+            for (condition, _) in &conditions {
+                let _ = ast::visit_expressions(condition, &mut read);
+            }
+            for item in &columns {
+                let _ = ast::visit_expressions(item, &mut read);
+            }
+        }
+        let numbered = &numbered;
         // One variable's relation: its element table, aliased by the variable.
         let relation_of = |source: &super::pattern::Source,
                            context: &dyn RelationPlannerContext|
@@ -2704,10 +2725,37 @@ impl GraphFunctions {
                 }
             }
             let mut scan = LogicalPlanBuilder::scan(source.table.clone(), table, None)?;
+            let row = numbered.contains(&source.var);
+            if row {
+                let edge = graph
+                    .edge_tables
+                    .iter()
+                    .find(|e| e.table == source.table)
+                    .ok_or_else(|| {
+                        DataFusionError::Internal(format!(
+                            "'{}' has its rows numbered and is not an edge table",
+                            source.var
+                        ))
+                    })?;
+                let at = |name: &str| scan.schema().as_arrow().index_of(name);
+                let endpoints = (at(&edge.source)?, at(&edge.destination)?);
+                let rows =
+                    super::edge_rows::EdgeRowsNode::try_new(Arc::new(scan.build()?), endpoints)?;
+                scan = LogicalPlanBuilder::from(LogicalPlan::Extension(Extension {
+                    node: Arc::new(rows),
+                }));
+            }
             if let Some(columns) = &source.columns {
-                scan = scan.project(columns.iter().map(|(column, name)| {
-                    Expr::Column(Column::new_unqualified(column)).alias(name)
-                }))?;
+                let row =
+                    row.then(|| Expr::Column(Column::new_unqualified(super::edge_rows::EDGE_ROW)));
+                scan = scan.project(
+                    columns
+                        .iter()
+                        .map(|(column, name)| {
+                            Expr::Column(Column::new_unqualified(column)).alias(name)
+                        })
+                        .chain(row),
+                )?;
             }
             // Another of the variable's tables' properties: NULL here (#412).
             if !source.nulls.is_empty() {
@@ -3062,6 +3110,10 @@ impl GraphFunctions {
                         );
                         let of_var = |(q, _): &(Option<&TableReference>, &Arc<Field>)| {
                             q.is_some_and(|q| q.table() == var)
+                        };
+                        // An edge's row number is not one of its properties.
+                        let of_var = |(q, f): &(Option<&TableReference>, &Arc<Field>)| {
+                            of_var(&(*q, *f)) && f.name() != super::edge_rows::EDGE_ROW
                         };
                         let columns: Vec<Expr> = match lowered.shared.get(&var) {
                             // A variable over several tables: the properties

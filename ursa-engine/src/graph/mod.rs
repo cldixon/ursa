@@ -49,6 +49,7 @@ use datafusion::prelude::{SessionConfig, SessionContext};
 
 mod define;
 mod describe;
+mod edge_rows;
 pub mod schema;
 
 pub use define::{

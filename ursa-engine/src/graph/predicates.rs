@@ -7,8 +7,9 @@
 //! rewrite once the pattern is lowered (see [`super::pattern::lower`]):
 //!
 //! - `element_id(a)` of a node is its key, `a.<key>`; of an edge, its row in
-//!   the edge table, the number `edges(p)` lists, which only a path search
-//!   reads: the edge must be the one edge of a path with a variable;
+//!   the edge table, the number `edges(p)` lists: the first of `edges(p)`
+//!   for the one edge of a searched path, and for a joined edge the number
+//!   its relation gives each row ([`super::edge_rows`]);
 //! - `SAME(a, b, …)` is `a.<key> = b.<key> AND …`, and `FALSE` for nodes of
 //!   two tables;
 //! - `ALL_DIFFERENT(a, b, …)` is `<>` between each pair of nodes of one
@@ -288,7 +289,8 @@ fn element<'a>(var: &str, lowered: &'a Lowered, graph: &'a PropertyGraph) -> Opt
 }
 
 /// `element_id(e)` of the edge variable `e`: its row in the edge table, the
-/// first of `edges(p)` when `e` is the one edge of path `p`.
+/// first of `edges(p)` when `e` is the one edge of path `p`, and the row
+/// number of its relation when `e` is joined.
 fn edge_element_id(e: &str, lowered: &Lowered) -> Result<ast::Expr> {
     let segment = lowered.segments.iter().find(|s| s.edge == e);
     match segment {
@@ -299,6 +301,10 @@ fn edge_element_id(e: &str, lowered: &Lowered) -> Result<ast::Expr> {
             ))),
         },
         Some(_) => Err(several_edges(e, lowered)),
+        // A joined edge: its relation numbers its rows ([`super::edge_rows`]).
+        None if lowered.sources.iter().any(|s| s.var == e && s.joined) => {
+            Ok(column(e, super::edge_rows::EDGE_ROW))
+        }
         None => Err(plan(format!(
             "in GRAPH_TABLE: element_id({e}) of an edge is its row in the edge table, which only a path search reads for now; name the path, as p = (a)-[{e}]->(b), or return edges(p)"
         ))),
