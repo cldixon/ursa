@@ -213,6 +213,10 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   (URSA-106), for a graph where a search from every node is out of reach. A
   notice states the sample and the error at 95% confidence. For the exact most
   central nodes use `closeness_top_k`.
+- **`partition =>` takes any expression over the edge table's columns**
+  (URSA-249), such as `partition => date_trunc('month', departed_at)`. An
+  aggregate, a window function, a subquery, a volatile function or a constant
+  is refused with a message that says why.
 
 ### Changed
 
@@ -253,6 +257,9 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   as version 7.
 - **`fiedler` may return another, equally valid vector** on a graph whose
   lowest Laplacian eigenvalue is repeated, such as a square grid (URSA-211).
+- **A notice that differs only in its numbers is said once for all the runs of
+  a `partition =>` call** (URSA-249), with the range of each number and the
+  count of runs, instead of once per value.
 
 ### Performance
 
@@ -296,6 +303,28 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
   aggregate, when the other side is one row and the size of the larger is not
   known, as for a graph function: a million rows by one row takes 0.01 s
   instead of 1.6 s.
+- **`partition =>` reads the edge table once** (URSA-231), where it scanned it
+  once for every value: `degree` over a view with 300 values takes 0.6 s
+  instead of 35 s, and 100 values over a Parquet file of 10M rows about 5 s
+  instead of 33 s, for 300 to 400 MB more memory. Larger edge tables, and views
+  with a limit, window or outer join, run as before. Stored per-value indexes
+  are rebuilt once.
+- **`exclude =>` no longer rebuilds the graph** (URSA-249).
+  `connected_components(g, exclude => …)` passes over the excluded nodes and
+  costs about what the plain call does: 0.44 s of CPU instead of 3.5 s, and
+  0.48 GB instead of 1.6 GB, on 40M edges. Every other function that takes
+  `exclude =>` makes its copy in parallel, with 4 bytes per edge instead of
+  about 32 unless it reads weights or edge rows. `connected_components` also
+  takes about half the CPU time without it.
+- **`hits` shares its work evenly among the cores** (URSA-249): on 40M edges it
+  keeps 3.7 of 4 cores busy instead of 1.9, with a third less CPU time and the
+  same scores to the last bit. `fastrp` and `avg_neighbor_degree` split their
+  work the same way.
+- **`strongly_connected_components` is about ten times faster on graphs with
+  long paths** (URSA-231), such as road networks and grids, on several threads:
+  SNAP's roadNet-PA takes 0.10 s instead of 1.18 s on 4.
+- **`temporal_reach` runs on every thread once a search is large** (URSA-249):
+  1.1 s instead of 2.0 s on 2 threads, on an R-MAT graph of 40M edges.
 
 ### Fixed
 
