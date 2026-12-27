@@ -12,6 +12,8 @@ versions, 0.1.0 to 0.5.0, are kept at the bottom under
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-27
+
 ### Added
 
 - **The Console, stripped to its core: version 0.1.** The page at `/console/`,
